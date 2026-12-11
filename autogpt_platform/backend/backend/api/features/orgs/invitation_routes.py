@@ -1,5 +1,6 @@
 """Invitation API routes for organization membership."""
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
@@ -17,13 +18,16 @@ from prisma.types import OrgInvitationWhereInput
 from backend.api.live_auth import requires_live_org_permission
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.db import execute_raw_with_schema, prisma, transaction
+from backend.data.org_access import has_org_access
 from backend.data.tenancy import lock_live_org_permission_scope
 from backend.util.exceptions import NotFoundError
 
 from .db import check_membership_count, lock_org_membership
+from .invitation_email import send_invitation_email
 from .invitation_limits import check_invitation_rate
 from .model import (
     CreateInvitationRequest,
+    InvitationAcceptResponse,
     InvitationCreateResponse,
     InvitationResponse,
     UserInvitationResponse,
@@ -233,10 +237,20 @@ async def _create_invitation_locked(
             409, detail="A pending invitation already exists"
         ) from error
 
-    # TODO: Send email via Postmark with invitation link
-    # link = f"{frontend_base_url}/org/invite/{invitation.token}"
+    if target_user is not None:
+        await _forget_cached_org_access(target_user.id)
+    email_sent = await send_invitation_email(invitation, INVITATION_TTL_DAYS)
+    return InvitationCreateResponse.from_db(invitation, email_sent=email_sent)
 
-    return InvitationCreateResponse.from_db(invitation)
+
+async def _forget_cached_org_access(user_id: str) -> None:
+    """An existing account an invitation now passes organizations on to: its
+    cached "no access" answer would refuse its link for up to a minute. Best
+    effort, since the invitation is already saved."""
+    try:
+        await asyncio.to_thread(has_org_access.cache_delete, user_id)
+    except Exception as e:
+        logger.warning(f"Org access cache not refreshed: {type(e).__name__}")
 
 
 @org_router.get(
@@ -326,7 +340,8 @@ async def resend_invitation(
         Security(requires_org_permission(OrgAction.MANAGE_MEMBERS)),
     ],
 ) -> InvitationCreateResponse:
-    """Refresh a pending (possibly expired) invitation: new token, new TTL.
+    """Refresh a pending (possibly expired) invitation: new token, new TTL,
+    and a new email to its address.
 
     Rotating the token invalidates any previously sent link, so a resend
     also acts as a soft revoke of the old email.
@@ -339,6 +354,9 @@ async def resend_invitation(
         await _lock_invitation_admin(tx, org_id, ctx.user_id, preliminary.targetUserId)
         invitation = await _get_org_invitation(org_id, invitation_id, tx)
         _reject_if_not_pending(invitation)
+        if invitation.expiresAt <= datetime.now(timezone.utc):
+            # An expired invitation gave its seat back; reviving it takes one.
+            await assert_free_seat(tx, org_id, ctx.user_id, accepting=False)
 
         updated_count = await tx.orginvitation.update_many(
             where={
@@ -362,8 +380,8 @@ async def resend_invitation(
         if refreshed is None:
             raise NotFoundError(f"Invitation {invitation_id} not found")
 
-    # TODO: Send email via Postmark with invitation link (same gap as create).
-    return InvitationCreateResponse.from_db(refreshed)
+    email_sent = await send_invitation_email(refreshed, INVITATION_TTL_DAYS)
+    return InvitationCreateResponse.from_db(refreshed, email_sent=email_sent)
 
 
 async def _surviving_team_ids(
@@ -406,13 +424,23 @@ async def _surviving_team_ids(
 async def accept_invitation(
     token: str,
     user_id: Annotated[str, Security(get_user_id)],
-) -> dict:
+) -> InvitationAcceptResponse:
     await require_org_collaboration(user_id)
     invitation = await prisma.orginvitation.find_unique(
         where={"token": token}, include={"Org": True}
     )
     if invitation is None:
         raise NotFoundError("Invitation not found")
+    return await join_from_invitation(invitation, user_id)
+
+
+async def join_from_invitation(
+    invitation: OrgInvitation, user_id: str
+) -> InvitationAcceptResponse:
+    """Make *user_id* a member through *invitation*, found by its link's token
+    or by its id in the invitee's own list. The only way into an
+    organization: the signed-in account's email must be the invitation's."""
+    token = invitation.token
     if invitation.acceptedAt is not None:
         raise HTTPException(400, detail="Invitation already accepted")
     if invitation.revokedAt is not None:
@@ -588,7 +616,9 @@ async def accept_invitation(
 
     if already_member:
         raise HTTPException(409, detail="This user is already a member")
-    return {"orgId": invitation.orgId, "message": "Invitation accepted"}
+    return InvitationAcceptResponse(
+        orgId=invitation.orgId, message="Invitation accepted"
+    )
 
 
 async def _inviter_may_grant_billing(
@@ -622,7 +652,12 @@ async def decline_invitation(
     )
     if invitation is None:
         raise NotFoundError("Invitation not found")
+    await decline_loaded_invitation(invitation, user_id)
 
+
+async def decline_loaded_invitation(invitation: OrgInvitation, user_id: str) -> None:
+    """Turn *invitation* down for *user_id*, whose email must be its own."""
+    token = invitation.token
     # State checks — same as accept_invitation
     if invitation.acceptedAt is not None:
         raise HTTPException(400, detail="Invitation already accepted")

@@ -1,0 +1,126 @@
+"""The invitation email: who invited the reader, to which organization, and
+one link to join, in both parts, in the shared service-email frame."""
+
+import re
+from html import unescape
+
+import pytest
+
+from backend.notifications.org_invitation import (
+    MAX_SHOWN_NAME,
+    OrgInvitationEmail,
+    render_org_invitation_email,
+)
+
+JOIN_URL = "https://platform.example.com/org/invite/tok-123"
+ADDRESS = "3rd Floor, 1 Ashley Road, Altrincham, WA14 2DT, UK"
+
+
+def _email(**overrides) -> OrgInvitationEmail:
+    fields = {
+        "recipient": "sam@example.com",
+        "org_name": "Acme Inc",
+        "inviter_name": "Jane Doe",
+        "inviter_email": "jane@acme.test",
+        "join_url": JOIN_URL,
+        "expires_in_days": 7,
+    }
+    return OrgInvitationEmail(**{**fields, **overrides})
+
+
+def test_it_names_the_inviter_and_the_organization():
+    email = render_org_invitation_email(_email())
+    html = unescape(email.html)
+
+    assert email.subject == "Jane Doe invited you to join Acme Inc on AutoGPT"
+    assert email.preheader == "Accept the invitation to join Acme Inc on AutoGPT."
+    assert f"<title>{email.subject}</title>" in html
+    assert ">Join Acme Inc on AutoGPT<" in html
+    intro = "Jane Doe (jane@acme.test) invited you to join Acme Inc on AutoGPT."
+    for part in (html, email.text):
+        assert intro in part
+        assert "The invitation expires in 7 days." in part
+        assert "with this address, sam@example.com, so the invitation finds you" in (
+            part
+        )
+
+
+def test_the_only_join_link_is_the_invitations_in_both_parts():
+    email = render_org_invitation_email(_email())
+
+    in_text = re.findall(r"https?://\S+/org/invite/\S+", email.text)
+    in_html = set(re.findall(r'href="([^"]*/org/invite/[^"]*)"', email.html))
+    assert in_text == [JOIN_URL]
+    assert in_html == {JOIN_URL}
+    assert ">Accept invitation<" in email.html
+
+
+@pytest.mark.parametrize(
+    "is_admin, is_billing_manager, phrase",
+    [
+        (True, False, "on AutoGPT as an admin."),
+        (False, True, "on AutoGPT as a billing manager."),
+        (True, True, "on AutoGPT as an admin and billing manager."),
+        (False, False, "on AutoGPT."),
+    ],
+)
+def test_it_says_the_role_the_invitation_gives(is_admin, is_billing_manager, phrase):
+    email = render_org_invitation_email(
+        _email(is_admin=is_admin, is_billing_manager=is_billing_manager)
+    )
+
+    assert f"invited you to join Acme Inc {phrase}" in email.text
+
+
+@pytest.mark.parametrize(
+    "name, inviter_email, subject_start, intro_start",
+    [
+        (None, "jane@acme.test", "jane@acme.test invited", "jane@acme.test invited"),
+        ("jane@acme.test", "jane@acme.test", "jane@acme.test", "jane@acme.test inv"),
+        (None, None, "You're invited", "Someone invited"),
+    ],
+)
+def test_an_inviter_without_a_name_is_shown_by_their_email(
+    name, inviter_email, subject_start, intro_start
+):
+    email = render_org_invitation_email(
+        _email(inviter_name=name, inviter_email=inviter_email)
+    )
+
+    assert email.subject.startswith(subject_start)
+    assert email.text.splitlines()[2].startswith(intro_start)
+
+
+def test_a_name_stays_on_one_line_and_is_cut_short():
+    email = render_org_invitation_email(
+        _email(org_name="Acme\nInc\r\n  Bcc: x@y.z", inviter_name="J" * 200)
+    )
+
+    assert "\n" not in email.subject and "\r" not in email.subject
+    assert "Acme Inc Bcc: x@y.z" in email.subject
+    shown = email.subject.split(" invited you")[0]
+    assert len(shown) == MAX_SHOWN_NAME
+    assert shown.endswith("…")
+
+
+def test_names_are_escaped_in_the_html_part():
+    email = render_org_invitation_email(
+        _email(org_name="<script>alert(1)</script>", inviter_name="<b>Jane</b>")
+    )
+
+    assert "<script>" not in email.html
+    assert "&lt;script&gt;" in email.html
+    assert "<b>Jane</b>" not in email.html
+
+
+def test_it_uses_the_shared_frame_and_the_copy_rules():
+    email = render_org_invitation_email(_email())
+    html = unescape(email.html)
+
+    assert email.html.startswith("<!doctype html>")
+    assert ADDRESS in html and ADDRESS in email.text
+    assert "<svg" not in email.html.lower()
+    assert "mailto:" in email.html
+    for part in (email.subject, email.preheader, html, email.text):
+        assert "—" not in part and "–" not in part
+        assert not re.search(r"\b(agents?|graphs?)\b", part, re.I)

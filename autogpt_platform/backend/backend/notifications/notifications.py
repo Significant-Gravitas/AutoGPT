@@ -48,7 +48,7 @@ from backend.data.user import (
 from backend.notifications import briefing_runner, mailerlite, owner_email
 from backend.notifications.consent import log_kept_out_skip
 from backend.notifications.dedupe import claim_daily_send, release_daily_send
-from backend.notifications.email import EmailSender
+from backend.notifications.email import AUTH_EMAIL_TAG, EmailSender
 from backend.notifications.owner_email_body import BodyFormat, InlineImage
 from backend.notifications.preferences import SERVICE_MESSAGES, wants_notification
 from backend.notifications.queue import (
@@ -323,11 +323,12 @@ class NotificationManager(AppService):
         body: str,
         text_body: str | None = None,
         reply_to: str | None = None,
+        tag: str = AUTH_EMAIL_TAG,
     ):
         """One-off transactional email (e.g. Better Auth password-reset links
-        forwarded by the REST API). A delivery failure reaches the RPC caller;
-        a recipient Postmark has marked inactive arrives as
-        EmailUndeliverableError."""
+        forwarded by the REST API, or an organization invitation). A delivery
+        failure reaches the RPC caller; a recipient Postmark has marked
+        inactive arrives as EmailUndeliverableError."""
         try:
             await asyncio.to_thread(
                 self.email_sender.send_email_or_raise,
@@ -336,6 +337,7 @@ class NotificationManager(AppService):
                 body,
                 text_body,
                 reply_to,
+                tag=tag,
             )
         except ClientError as e:
             if e.error_code != INACTIVE_RECIPIENT_ERROR_CODE:

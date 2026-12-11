@@ -2342,21 +2342,30 @@ class TestInvitationAcceptance:
 
 
 def test_an_org_member_is_added_only_by_their_own_acceptance():
-    """An admin invites; membership starts when the invitee accepts."""
+    """An admin invites; membership starts when the invitee accepts, through
+    the invitation's link or from their own list."""
     from fastapi.routing import APIRoute
 
+    from backend.api.features.orgs.invitation_routes import join_from_invitation
     from backend.api.rest_api import app
 
     # Accepting writes the OrgMember row itself, inside its claim transaction.
     member_writes = ("add_org_member", "orgmember.upsert", "orgmember.create")
+    assert "orgmember.upsert" in inspect.getsource(join_from_invitation)
     adders = {
         f"{method} {route.path}"
         for route in app.routes
         if isinstance(route, APIRoute)
-        and any(write in inspect.getsource(route.endpoint) for write in member_writes)
+        and any(
+            write in inspect.getsource(route.endpoint)
+            for write in (*member_writes, "join_from_invitation")
+        )
         for method in route.methods
     }
-    assert adders == {"POST /api/invitations/{token}/accept"}
+    assert adders == {
+        "POST /api/invitations/{token}/accept",
+        "POST /api/invitations/by-id/{invitation_id}/accept",
+    }
 
 
 class TestInvitationListPending:

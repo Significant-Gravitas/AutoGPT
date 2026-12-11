@@ -54,6 +54,8 @@ SUPPRESSION_LOOKUP_TIMEOUT_SECONDS = 2
 AUTH_EMAIL_TAG = "auth"
 # Postmark tag for SendEmailToMeBlock's emails to the account owner.
 OWNER_EMAIL_TAG = "owner_email"
+# Postmark tag for the email that invites someone into an organization.
+ORG_INVITATION_EMAIL_TAG = "org_invitation"
 
 
 class TypedPostmarkClient(PostmarkClient):
@@ -147,12 +149,14 @@ class EmailSender:
         body: str,
         text_body: str | None = None,
         reply_to: str | None = None,
+        tag: str = AUTH_EMAIL_TAG,
     ) -> None:
         """Send a one-off transactional email (e.g. Better Auth password-reset
-        and verification links) with no notification templating or preference
-        gating. Raises if the Postmark client is not configured so callers can
-        surface the failure instead of silently dropping an auth email.
-        Fake preview recipients are intentionally skipped."""
+        and verification links, or an organization invitation) with no
+        notification templating or preference gating. Raises if the Postmark
+        client is not configured so callers can surface the failure instead of
+        silently dropping the email. Fake preview recipients are intentionally
+        skipped. ``tag`` says what the email is, for Postmark's webhooks."""
         if _suppress_preview_email(user_email):
             return
         if not self.postmark:
@@ -165,9 +169,10 @@ class EmailSender:
             HtmlBody=body,
             TextBody=text_body,
             MessageStream=settings.config.postmark_transactional_stream,
-            Tag=AUTH_EMAIL_TAG,
-            # A reset or verification link holds a token; link tracking would
-            # route it through Postmark's redirect and into the click webhook.
+            Tag=tag,
+            # A reset, verification or invitation link holds a token; link
+            # tracking would route it through Postmark's redirect and into the
+            # click webhook.
             **_tracking(False),
         )
 

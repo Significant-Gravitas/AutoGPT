@@ -343,3 +343,29 @@ def test_reply_to_crosses_the_rpc_boundary_as_a_keyword():
 
     client.send_email_or_raise("user@example.org", "S", "<p>B</p>")
     assert manager.email_sender.send_email_or_raise.call_args.args[-1] is None
+
+
+def test_a_tag_crosses_the_rpc_boundary_and_names_the_email():
+    """An organization invitation goes out tagged as one, so Postmark's
+    webhooks report it under its own name; every other caller keeps auth's."""
+    sender = delivery.EmailSender.__new__(delivery.EmailSender)
+    sender.postmark = MagicMock()
+    manager = NotificationManager.__new__(NotificationManager)
+    manager.email_sender = sender
+    app = FastAPI()
+    app.post("/send_email_or_raise")(
+        manager._create_fastapi_endpoint(NotificationManager.send_email_or_raise)
+    )
+    client = get_service_client(NotificationManagerClient)
+    vars(client)["_sync_clients"][NotificationManager.__name__] = TestClient(app)
+
+    client.send_email_or_raise(
+        "user@example.org", "S", "<p>B</p>", tag=delivery.ORG_INVITATION_EMAIL_TAG
+    )
+    envelope = sender.postmark.emails.send.call_args.kwargs
+    assert envelope["Tag"] == "org_invitation"
+    # Its link holds the invitation's token, so it is never tracked either.
+    assert (envelope["TrackOpens"], envelope["TrackLinks"]) == (False, "None")
+
+    client.send_email_or_raise("user@example.org", "S", "<p>B</p>")
+    assert sender.postmark.emails.send.call_args.kwargs["Tag"] == "auth"

@@ -16,8 +16,9 @@ payload; Postmark receives those bodies rather than a hosted template ID.
 | Ops | Refund request, refund processed | Internal amount band and compact Otto; admin action; no unsubscribe |
 | Auth | Verify email, set/reset password, confirm new email | Compact layout without hero; action button and complete fallback URL; HTML and text; original subjects and origin validation |
 | Sign-in | Sign-in code, new sign-in method | Compact auth layout without a button or link: the code sits in its own panel and is typed into the page that asked for it; neither the subject nor the preheader shows it. Questions and replies go to the shared inbox |
+| Organization invitation | Sent on create and on every resend (a new link each time) | Compact auth layout naming the organization and the inviter (name and email); one Accept button and the full fallback link to `/org/invite/<token>`; tagged `org_invitation`, never tracked, since the link holds the token. A failed send leaves the invitation in place and the inviter is told to share the link |
 
-Organization invitations have no email sender yet. SMTP/Gmail workflow blocks
+SMTP/Gmail workflow blocks
 send user-authored content and are not platform transactional notices. The
 onboarding/changelog files remain marketing references; updating them does not
 publish content or settings to MailerLite.
