@@ -85,11 +85,14 @@ async def _derive_from_workflows(
         if library_agent is None:
             continue
         try:
+            # In the expert's organization, where the hire installed it: a
+            # read outside it finds no marketplace workflow's graph.
             graph = await get_graph(
                 library_agent.agentGraphId,
                 library_agent.agentGraphVersion,
                 user_id,
                 include_subgraphs=True,
+                organization_id=expert.organizationId,
             )
             # A workflow whose graph is gone resolves to nothing and always
             # will; that is a complete answer, not a failure to retry.
