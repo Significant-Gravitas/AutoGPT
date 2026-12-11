@@ -1,7 +1,8 @@
 """
 A member sees a colleague's org-home graphs through v2, but the writes beneath
 these routes are the owner's, so each refuses a colleague before acting. A
-colleague's run isn't found at all: a run is private to whoever started it.
+colleague's run isn't found at all, since a run is private to whoever started
+it; one shared with the team is found, and its stop and delete refuse them too.
 A graph the organization itself owns is its members' to change by their role.
 
 These drive the real data layer: the defect sits between an org-visible read and
@@ -16,7 +17,7 @@ import httpx
 import prisma.models
 import pytest
 import pytest_mock
-from prisma.enums import APIKeyPermission
+from prisma.enums import APIKeyPermission, ResourceVisibility
 from pydantic import BaseModel
 
 from backend.data import execution as execution_db
@@ -76,12 +77,25 @@ async def colleagues(server: SpinTestServer) -> Colleagues:
     return Colleagues(owner=owner, mate=mate, graph_id=graph.id, run_id=run.id)
 
 
+# A private run isn't found. A run shared with the team is, so the owner check
+# beneath the read is what refuses the write.
+REFUSALS = pytest.mark.parametrize(
+    "visibility, refusal",
+    [(ResourceVisibility.PRIVATE, 404), (ResourceVisibility.TEAM, 403)],
+    ids=["private run", "run shared with the team"],
+)
+
+
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_colleagues_run_is_not_deleted(colleagues: Colleagues) -> None:
+@REFUSALS
+async def test_a_colleagues_run_is_not_deleted(
+    colleagues: Colleagues, visibility: ResourceVisibility, refusal: int
+) -> None:
+    await _mark(colleagues.run_id, visibility)
+
     refused = await _call("DELETE", f"/runs/{colleagues.run_id}", colleagues.mate)
 
-    # Not found: a run is private to whoever started it.
-    assert refused.status_code == 404, refused.text
+    assert refused.status_code == refusal, refused.text
     assert not (await _run_row(colleagues.run_id)).isDeleted
 
     deleted = await _call("DELETE", f"/runs/{colleagues.run_id}", colleagues.owner)
@@ -91,8 +105,12 @@ async def test_a_colleagues_run_is_not_deleted(colleagues: Colleagues) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@REFUSALS
 async def test_a_colleagues_run_is_not_cancelled(
-    colleagues: Colleagues, mocker: pytest_mock.MockFixture
+    colleagues: Colleagues,
+    mocker: pytest_mock.MockFixture,
+    visibility: ResourceVisibility,
+    refusal: int,
 ) -> None:
     queue = Mock(publish_message=AsyncMock())
     mocker.patch(
@@ -100,11 +118,14 @@ async def test_a_colleagues_run_is_not_cancelled(
         new_callable=AsyncMock,
         return_value=queue,
     )
+    await _mark(colleagues.run_id, visibility)
+    before = (await _run_row(colleagues.run_id)).executionStatus
 
     refused = await _call("POST", f"/runs/{colleagues.run_id}/stop", colleagues.mate)
 
-    assert refused.status_code == 404, refused.text
+    assert refused.status_code == refusal, refused.text
     queue.publish_message.assert_not_awaited()
+    assert (await _run_row(colleagues.run_id)).executionStatus == before
 
     stopped = await _call("POST", f"/runs/{colleagues.run_id}/stop", colleagues.owner)
 
@@ -209,6 +230,12 @@ async def _call(
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://v2") as client:
         return await client.request(method, path, json=json)
+
+
+async def _mark(run_id: str, visibility: ResourceVisibility) -> None:
+    await prisma.models.AgentGraphExecution.prisma().update(
+        where={"id": run_id}, data={"visibility": visibility}
+    )
 
 
 async def _run_row(run_id: str) -> prisma.models.AgentGraphExecution:

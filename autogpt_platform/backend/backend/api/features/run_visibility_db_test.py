@@ -153,43 +153,56 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
     try:
         yield world
     finally:
-        await _clean_up(world)
+        await _clean_up([owner, runner, teammate], org.id)
+
+
+@pytest.fixture
+def membership_cache():
+    """The External API caches who holds a membership; empty it before and
+    after the test, whether or not the test passes."""
+    middleware.holds_membership.cache_clear()
+    yield
+    middleware.holds_membership.cache_clear()
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_teammate_does_not_see_a_members_private_run(server: SpinTestServer):
     """The first release promises runs private to whoever started them."""
-    owner, runner, teammate = await _user(), await _user(), await _user()
+    users = [await _user() for _ in range(3)]
+    owner, runner, teammate = users
     org = await orgs_db.create_org("Recheck org", f"recheck-{_hex()}", owner)
-    for user_id in (runner, teammate):
-        await orgs_db.add_org_member(org.id, user_id)
-    default_team = await prisma.models.Team.prisma().find_first_or_raise(
-        where={"orgId": org.id, "isDefault": True}
-    )
-    graph = await prisma.models.AgentGraph.prisma().create(
-        data={
-            "userId": runner,
-            "name": "Recheck workflow",
-            "organizationId": org.id,
-            "teamId": default_team.id,
-        }
-    )
-    run = await prisma.models.AgentGraphExecution.prisma().create(
-        data={
-            "agentGraphId": graph.id,
-            "agentGraphVersion": graph.version,
-            "userId": runner,
-            "organizationId": org.id,
-            "teamId": default_team.id,
-            "visibility": "PRIVATE",
-        }
-    )
+    try:
+        for user_id in (runner, teammate):
+            await orgs_db.add_org_member(org.id, user_id)
+        default_team = await prisma.models.Team.prisma().find_first_or_raise(
+            where={"orgId": org.id, "isDefault": True}
+        )
+        graph = await prisma.models.AgentGraph.prisma().create(
+            data={
+                "userId": runner,
+                "name": "Recheck workflow",
+                "organizationId": org.id,
+                "teamId": default_team.id,
+            }
+        )
+        run = await prisma.models.AgentGraphExecution.prisma().create(
+            data={
+                "agentGraphId": graph.id,
+                "agentGraphVersion": graph.version,
+                "userId": runner,
+                "organizationId": org.id,
+                "teamId": default_team.id,
+                "visibility": "PRIVATE",
+            }
+        )
 
-    seen = await get_graph_executions_paginated(
-        user_id=teammate, graph_id=graph.id, organization_id=org.id
-    )
+        seen = await get_graph_executions_paginated(
+            user_id=teammate, graph_id=graph.id, organization_id=org.id
+        )
 
-    assert run.id not in {execution.id for execution in seen.executions}
+        assert run.id not in {execution.id for execution in seen.executions}
+    finally:
+        await _clean_up(users, org.id)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -327,6 +340,10 @@ async def test_the_credit_history_links_only_to_runs_its_reader_can_open(
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_teammate_cannot_subscribe_to_a_teammates_run(world: World):
     """Nor do its events reach their subscription to the workflow's runs."""
+    # Subscriptions are per user: a subscription to one run finds it among the
+    # subscriber's own runs, and each channel carries one user's runs. These
+    # checks pass with or without run_reader_filter, so they cover the
+    # websocket, not the run rule.
     manager = ConnectionManager()
     sockets = {user_id: _socket() for user_id in (*world.others(), world.runner)}
     redis_client.get_redis.cache_clear()
@@ -399,10 +416,10 @@ async def test_otto_cannot_read_a_teammates_run(world: World):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.usefixtures("membership_cache")
 async def test_the_external_api_does_not_read_a_teammates_run(world: World, mocker):
     # v1's per-key request counter lives in Redis; its own tests cover it.
     mocker.patch.object(rate_limit, "_incr_window", AsyncMock(return_value=1))
-    middleware.holds_membership.cache_clear()
     results = f"/v1/graphs/{world.graph_id}/executions/{world.run}/results"
     async with (
         httpx.AsyncClient(
@@ -425,7 +442,6 @@ async def test_the_external_api_does_not_read_a_teammates_run(world: World, mock
                 assert (SECRET in response.text) is ran, name
             assert listed.status_code == 200, listed.text
             assert (world.run in listed.text) is ran
-    middleware.holds_membership.cache_clear()
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -565,12 +581,11 @@ async def _key(user_id: str, organization_id: str) -> str:
     return plaintext
 
 
-async def _clean_up(world: World) -> None:
-    users = [world.owner, world.runner, world.teammate]
+async def _clean_up(users: list[str], org: str) -> None:
     memberships = await prisma.models.OrgMember.prisma().find_many(
         where={"userId": {"in": users}}
     )
-    orgs = sorted({membership.orgId for membership in memberships} | {world.org})
+    orgs = sorted({membership.orgId for membership in memberships} | {org})
     # Their runs go with them; the team's workflow and entry go by the org.
     await prisma.models.User.prisma().delete_many(where={"id": {"in": users}})
     await prisma.models.LibraryAgent.prisma().delete_many(

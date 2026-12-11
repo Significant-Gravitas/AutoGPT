@@ -88,11 +88,21 @@ async def client(server: SpinTestServer) -> AsyncIterator[httpx.AsyncClient]:
     app.dependency_overrides.update(previous)
 
 
+@pytest_asyncio.fixture(loop_scope="session")
+async def members(server: SpinTestServer) -> AsyncIterator[tuple[Member, Member]]:
+    """Alice and Bob. Afterwards they go, with every organization they're in."""
+    alice, bob = await _member("alice"), await _member("bob")
+    try:
+        yield alice, bob
+    finally:
+        await _clean_up(alice, bob)
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_run_in_a_team_organization_is_read_only_by_whoever_started_it(
-    client: httpx.AsyncClient,
+    client: httpx.AsyncClient, members: tuple[Member, Member]
 ):
-    alice, bob = await _member("alice"), await _member("bob")
+    alice, bob = members
     org_id = await _team_organization(client, alice, bob)
     for member in (alice, bob):
         member.key = await _key(member, org_id)
@@ -263,7 +273,10 @@ async def _reads(
 
 async def _subscribes(member: Member, run_id: str) -> bool:
     """Whether the websocket's request handler accepts the member's
-    subscription to the run, as the server answers a client asking for it."""
+    subscription to the run, as the server answers a client asking for it.
+
+    A subscription finds the run among the member's own runs (channels are per
+    user), so this answer is the same with or without run_reader_filter."""
     manager = ConnectionManager()
     websocket = AsyncMock(spec=WebSocket)
     replies: list[dict] = []
@@ -301,6 +314,26 @@ async def _member(name: str) -> Member:
     email = f"private-runs-{name}-{uuid.uuid4().hex[:8]}@example.com"
     user = await get_or_create_user({"sub": str(uuid.uuid4()), "email": email})
     return Member(user_id=user.id, email=email)
+
+
+async def _clean_up(*members: Member) -> None:
+    """The members, and every organization they belong to: the team one and
+    their personal ones."""
+    users = [member.user_id for member in members]
+    memberships = await prisma.models.OrgMember.prisma().find_many(
+        where={"userId": {"in": users}}
+    )
+    orgs = sorted({membership.orgId for membership in memberships})
+    # Their runs and keys go with them; the organization's workflow and its
+    # library entry go by the organization.
+    await prisma.models.User.prisma().delete_many(where={"id": {"in": users}})
+    await prisma.models.LibraryAgent.prisma().delete_many(
+        where={"organizationId": {"in": orgs}}
+    )
+    await prisma.models.AgentGraph.prisma().delete_many(
+        where={"organizationId": {"in": orgs}}
+    )
+    await prisma.models.Organization.prisma().delete_many(where={"id": {"in": orgs}})
 
 
 async def _key(member: Member, org_id: str) -> str:
