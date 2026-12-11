@@ -112,13 +112,15 @@ export function AddToLibraryButton({
   const isLoaded = useOrgTeamStore((s) => s.isLoaded);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
-  // Teams are a team organization's. A personal workspace keeps one Add, as
-  // its other create screens offer no team to pick.
+  // Only a team organization has teams to pick between; a personal workspace
+  // offers one Add, like its other create screens.
   const picksTeam = showOrgSettings && isTeamOrg;
   const currentTeams = picksTeam
     ? teams.filter((team) => team.orgId === activeOrgID)
     : [];
-  const personalTeamId = showOrgSettings
+  // That one Add names the default team, where the server files the row
+  // anyway, so a workflow already added there is seen and Add hides.
+  const personalTeamId = picksTeam
     ? null
     : (teams.find((team) => team.orgId === activeOrgID && team.isDefault)?.id ??
       null);

@@ -174,7 +174,7 @@ describe("AddToLibraryButton", () => {
     );
   });
 
-  it("keeps one Add in a personal workspace with organizations on, adding to its home", async () => {
+  it("keeps one Add in a personal workspace with organizations on, adding to its default team", async () => {
     const personalTeam = { ...TEAM_A, id: "personal-default", isDefault: true };
     seedTeams([personalTeam], null, { isPersonal: true });
     const add = captureAddHeader();
@@ -191,9 +191,33 @@ describe("AddToLibraryButton", () => {
     await userEvent.click(button);
 
     await waitFor(() => expect(add.called).toBe(1));
-    expect(add.teamHeader).toBeNull();
+    expect(add.teamHeader).toBe(personalTeam.id);
     // Nothing to remember: there was no choice.
     expect(window.localStorage.getItem("create-surface-teams")).toBeNull();
+  });
+
+  it("hides Add in a personal workspace with organizations on once its default team has the workflow", async () => {
+    const personalTeam = { ...TEAM_A, id: "personal-default", isDefault: true };
+    seedTeams([personalTeam], null, { isPersonal: true });
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler(
+        getGetV2ListLibraryAgentsResponseMock({
+          agents: [{ ...LIB_AGENT, team_id: personalTeam.id }],
+        }),
+      ),
+    );
+    renderButton();
+
+    // Shown, waiting, while the Library list loads; gone once it shows the
+    // workflow already there.
+    expect(
+      screen.getByRole("button", { name: "Add Test Agent to library" }),
+    ).toBeDefined();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Add Test Agent to library" }),
+      ).toBeNull(),
+    );
   });
 
   it("renders the plain Add button with no caret for solo users", async () => {
