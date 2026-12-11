@@ -299,13 +299,11 @@ async def resolve_owner(
     db = platform_linking_db()
 
     if platform_server_id:
-        owner = await db.find_server_link_owner_for_sender(
-            platform, platform_server_id, platform_user_id, open_only=True
+        owner = await db.find_server_link_owner(
+            platform, platform_server_id, open_only=True
         )
         if owner is None:
-            raise NotFoundError(
-                "Only the account owner who linked this server can use AutoGPT here."
-            )
+            raise NotFoundError("This server is not linked to an AutoGPT account.")
         return owner
 
     owner = await db.find_user_link_owner(platform, platform_user_id, open_only=True)

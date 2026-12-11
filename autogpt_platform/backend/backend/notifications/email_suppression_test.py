@@ -31,6 +31,7 @@ def sender(postmark: MagicMock, api_post: AsyncMock) -> EmailSender:
     sender = EmailSender.__new__(EmailSender)
     sender.postmark = postmark
     sender.server_token = "test-token"
+    sender._email_url = "https://api.postmarkapp.com/email"
     sender._http_client = MagicMock(post=api_post)
     return sender
 

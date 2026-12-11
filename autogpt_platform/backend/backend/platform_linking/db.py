@@ -193,23 +193,6 @@ async def find_server_link_owner(
     return await _owner(link.userId if link else None, open_only)
 
 
-async def find_server_link_owner_for_sender(
-    platform: str,
-    platform_server_id: str,
-    platform_user_id: str,
-    *,
-    open_only: bool = False,
-) -> str | None:
-    link = await PlatformLink.prisma().find_first(
-        where={
-            "platform": platform,
-            "platformServerId": platform_server_id,
-            "ownerPlatformUserId": platform_user_id,
-        }
-    )
-    return await _owner(link.userId if link else None, open_only)
-
-
 async def find_user_link_owner(
     platform: str, platform_user_id: str, *, open_only: bool = False
 ) -> str | None:

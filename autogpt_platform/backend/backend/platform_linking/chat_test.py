@@ -18,7 +18,7 @@ from .chat import (
     ensure_chat_session,
     evaluate_turn_gate,
     list_user_chats,
-    resolve_chat_owner,
+    resolve_owner,
     start_chat_turn,
     upload_workspace_file,
 )
@@ -234,17 +234,20 @@ class TestStartChatTurn:
         assert (event["used"], event["cap"]) == (3, 3)
 
     @pytest.mark.asyncio
-    async def test_server_sender_must_be_link_owner(self):
-        db_mock = MagicMock()
-        db_mock.find_server_link_owner_for_sender = AsyncMock(return_value=None)
+    async def test_anyone_in_a_linked_server_runs_as_the_linking_account(self):
+        """For every account, orgs off included: any sender in a linked
+        server runs as the account that linked it."""
+        links = MagicMock()
+        links.find_server_link_owner = AsyncMock(return_value="linking-account")
         with patch(
             "backend.platform_linking.chat.platform_linking_db",
-            return_value=db_mock,
+            return_value=links,
         ):
-            with pytest.raises(NotFoundError):
-                await resolve_chat_owner(_request(platform_server_id="guild-1"))
-        db_mock.find_server_link_owner_for_sender.assert_awaited_once_with(
-            "DISCORD", "guild-1", "pu1", open_only=True
+            owner = await resolve_owner("DISCORD", "server-1", "a-teammate")
+
+        assert owner == "linking-account"
+        links.find_server_link_owner.assert_awaited_once_with(
+            "DISCORD", "server-1", open_only=True
         )
 
     @pytest.mark.asyncio
@@ -522,7 +525,7 @@ class TestStartChatTurn:
     @pytest.mark.asyncio
     async def test_shared_server_replaces_cached_expert_session(self):
         db_mock = MagicMock()
-        db_mock.find_server_link_owner_for_sender = AsyncMock(return_value="owner-1")
+        db_mock.find_server_link_owner = AsyncMock(return_value="owner-1")
         expert_session = MagicMock(
             session_id="expert-session",
             expert_id="expert-1",
@@ -584,7 +587,7 @@ class TestStartChatTurn:
         self,
     ):
         db_mock = MagicMock()
-        db_mock.find_server_link_owner_for_sender = AsyncMock(return_value="owner-1")
+        db_mock.find_server_link_owner = AsyncMock(return_value="owner-1")
         expert_session = MagicMock(
             session_id="expert-session",
             expert_id="expert-1",
@@ -722,10 +725,7 @@ class TestClosedAccountOwner:
     @pytest.mark.parametrize(
         "server_id,message",
         [
-            (
-                "guild-1",
-                "Only the account owner who linked this server can use AutoGPT here.",
-            ),
+            ("guild-1", "This server is not linked to an AutoGPT account."),
             (None, "Your DMs are not linked to an AutoGPT account."),
         ],
     )
@@ -733,7 +733,7 @@ class TestClosedAccountOwner:
         self, server_id: str | None, message: str
     ):
         db_mock = MagicMock()
-        db_mock.find_server_link_owner_for_sender = AsyncMock(return_value=None)
+        db_mock.find_server_link_owner = AsyncMock(return_value=None)
         db_mock.find_user_link_owner = AsyncMock(return_value=None)
 
         with (
@@ -750,9 +750,8 @@ class TestClosedAccountOwner:
                 await start_chat_turn(_request(platform_server_id=server_id))
 
         if server_id:
-            # Only the sender who linked the server, and only while open.
-            db_mock.find_server_link_owner_for_sender.assert_awaited_once_with(
-                "DISCORD", server_id, "pu1", open_only=True
+            db_mock.find_server_link_owner.assert_awaited_once_with(
+                "DISCORD", server_id, open_only=True
             )
         else:
             db_mock.find_user_link_owner.assert_awaited_once_with(
@@ -1079,7 +1078,7 @@ class TestUploadWorkspaceFile:
         upload must never land files inside an expert-scoped session folder."""
         write = AsyncMock(return_value=MagicMock(id="file-1"))
         db = MagicMock()
-        db.find_server_link_owner_for_sender = AsyncMock(return_value="owner-1")
+        db.find_server_link_owner = AsyncMock(return_value="owner-1")
         with (
             patch("backend.platform_linking.chat.platform_linking_db", return_value=db),
             patch(
@@ -1213,7 +1212,7 @@ class TestEnsureChatSession:
     @pytest.mark.asyncio
     async def test_shared_server_replaces_cached_expert_before_file_upload(self):
         db = MagicMock()
-        db.find_server_link_owner_for_sender = AsyncMock(return_value="owner-1")
+        db.find_server_link_owner = AsyncMock(return_value="owner-1")
         expert_session = MagicMock(
             session_id="expert-session",
             expert_id="expert-1",
