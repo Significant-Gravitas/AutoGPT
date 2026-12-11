@@ -34,9 +34,11 @@ const audioMimeTypes = [
   "audio/mpeg",
   "audio/ogg",
   "audio/wav",
+  "audio/x-wav",
   "audio/webm",
   "audio/aac",
   "audio/flac",
+  "audio/x-flac",
 ];
 
 function buildDownloadURL(fileID: string, shareToken?: string): string {

@@ -1,6 +1,6 @@
 """The files a Replicate model makes are saved to the user's workspace.
 
-Replicate deletes them after 24 hours. Both blocks keep giving Replicate's
+Replicate deletes them after an hour. Both blocks keep giving Replicate's
 answer on ``result``, unchanged, and give the saved copies on ``files``.
 """
 

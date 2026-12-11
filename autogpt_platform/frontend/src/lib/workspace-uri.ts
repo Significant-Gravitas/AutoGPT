@@ -49,8 +49,15 @@ export function isWorkspaceURI(value: unknown): value is string {
  * Any other value gives none.
  */
 export function listWorkspaceURIs(value: unknown): string[] {
-  const values = Array.isArray(value) ? value.flat(Infinity) : [value];
-  return values.every(isWorkspaceURI) ? values : [];
+  if (!Array.isArray(value)) return isWorkspaceURI(value) ? [value] : [];
+
+  const uris: string[] = [];
+  for (const item of value) {
+    const itemURIs = listWorkspaceURIs(item);
+    if (itemURIs.length === 0) return [];
+    uris.push(...itemURIs);
+  }
+  return uris;
 }
 
 /**

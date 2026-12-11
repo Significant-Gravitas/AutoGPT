@@ -116,7 +116,7 @@ class ReplicateModelBlock(Block):
         result: str = SchemaField(
             description=(
                 "The output from the Replicate model. A file comes as a link "
-                "that stops working after 24 hours; use `files` for the copy "
+                "that stops working after an hour; use `files` for the copy "
                 "that lasts"
             )
         )
@@ -137,7 +137,7 @@ class ReplicateModelBlock(Block):
             description=(
                 "Run Replicate models synchronously. Files a model makes are "
                 "saved to your Files and given in `files`, which lasts; a file "
-                "link in `result` stops working after 24 hours."
+                "link in `result` stops working after an hour."
             ),
             categories={BlockCategory.AI},
             input_schema=ReplicateModelBlock.Input,

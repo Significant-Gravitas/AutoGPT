@@ -34,7 +34,9 @@ _RETRY_MAX_ATTEMPTS = 5
 _RETRY_BACKOFF_SECONDS = 0.5
 _RETRY_MAX_WAIT_SECONDS = 30
 _FILE_HOST = "replicate.delivery"
-_SAVE_TIMEOUT_SECONDS = 120
+# Otto's run of a block ends, with nothing to show, after MAX_TOOL_WAIT_SECONDS:
+# leave the model most of that.
+_SAVE_TIMEOUT_SECONDS = 60
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -291,7 +293,7 @@ async def save_output_files(
     output: Any, execution_context: ExecutionContext
 ) -> list[MediaFileType]:
     """Save the files in a prediction's output to the user's workspace, since
-    Replicate deletes its own copies after 24 hours.
+    Replicate deletes its own copies after an hour.
 
     The prediction is already paid for by now, and the block still gives
     Replicate's URLs, so a file that can't be saved is left out rather than
