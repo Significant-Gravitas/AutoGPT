@@ -14,7 +14,11 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
-from backend.blocks.replicate._helper import run_prediction
+from backend.blocks.replicate._helper import (
+    ReplicateAPIError,
+    ReplicatePredictionError,
+    run_prediction,
+)
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
     APIKeyCredentials,
@@ -23,6 +27,7 @@ from backend.data.model import (
     SchemaField,
 )
 from backend.integrations.providers import ProviderName
+from backend.util.exceptions import BlockExecutionError
 from backend.util.file import store_media_file
 from backend.util.type import MediaFileType
 
@@ -45,6 +50,10 @@ TEST_CREDENTIALS_INPUT = {
 
 MUSICGEN_MODEL = "meta/musicgen"
 MUSICGEN_VERSION = "671ac645ce5e552cc63a54a2bbff63fcf798043055d2dac5fc9e36a837eedcfb"
+
+# What Replicate answers for a rejected key, bad inputs or a rate limit: the
+# user's to fix. Anything else, such as our own key out of credit, is ours.
+_USER_ERRORS = (401, 403, 422, 429)
 
 
 # Model version enum
@@ -146,15 +155,12 @@ class AIMusicGeneratorBlock(Block):
                 "output_format": AudioFormat.WAV,
                 "normalization_strategy": NormalizationStrategy.LOUDNESS,
             },
-            test_output=[
-                # Without a workspace, as here, the saved file is a data URI
-                ("result", lambda x: x.startswith("data:audio/")),
-            ],
+            test_output=[("result", "workspace://track#audio/x-wav")],
             test_mock={
-                # A data URI, so that saving it downloads nothing
                 "run_model": lambda *args, **kwargs: (
-                    "data:audio/mpeg;base64,SUQzBAAAAAAAAA=="
+                    "https://replicate.delivery/track/out.wav"
                 ),
+                "_save_track": lambda *args, **kwargs: "workspace://track#audio/x-wav",
             },
             test_credentials=TEST_CREDENTIALS,
             effect=BlockEffect.WORKSPACE,
@@ -215,22 +221,27 @@ class AIMusicGeneratorBlock(Block):
         output_format: AudioFormat,
         normalization_strategy: NormalizationStrategy,
     ) -> str:
-        prediction = await run_prediction(
-            api_key,
-            MUSICGEN_MODEL,
-            {
-                "prompt": prompt,
-                "music_gen_model_version": music_gen_model_version,
-                "duration": duration,
-                "temperature": temperature,
-                "top_k": top_k,
-                "top_p": top_p,
-                "classifier_free_guidance": classifier_free_guidance,
-                "output_format": output_format,
-                "normalization_strategy": normalization_strategy,
-            },
-            version=MUSICGEN_VERSION,
-        )
+        model_inputs = {
+            "prompt": prompt,
+            "music_gen_model_version": music_gen_model_version,
+            "duration": duration,
+            "temperature": temperature,
+            "top_k": top_k,
+            "top_p": top_p,
+            "classifier_free_guidance": classifier_free_guidance,
+            "output_format": output_format,
+            "normalization_strategy": normalization_strategy,
+        }
+        try:
+            prediction = await run_prediction(
+                api_key, MUSICGEN_MODEL, model_inputs, version=MUSICGEN_VERSION
+            )
+        except (ReplicateAPIError, ReplicatePredictionError) as e:
+            if isinstance(e, ReplicateAPIError) and e.status not in _USER_ERRORS:
+                raise
+            raise BlockExecutionError(
+                message=str(e), block_name=self.name, block_id=self.id
+            ) from e
         output = prediction.output
         if not isinstance(output, str) or not output.startswith("https://"):
             raise RuntimeError("Replicate returned no audio file")

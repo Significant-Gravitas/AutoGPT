@@ -6,6 +6,7 @@ the user's workspace.
 
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from backend.api.features.store.exceptions import VirusDetectedError
@@ -22,7 +23,7 @@ from backend.blocks.replicate.replicate_official_models_test import (  # noqa: F
     fake_api,
 )
 from backend.data.execution import ExecutionContext
-from backend.util.exceptions import BlockUnknownError
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 
 TRACK_URL = "https://replicate.delivery/yhqm/abc/out.wav"
 SAVED_TRACK = "workspace://file-1#audio/x-wav"
@@ -88,10 +89,33 @@ async def test_run_gives_the_saved_track_from_one_prediction(
 async def test_failed_prediction_is_not_made_again(fake_api, store):  # noqa: F811
     fake = fake_api(statuses=("starting", "failed"), error="out of memory")
 
-    with pytest.raises(BlockUnknownError, match="failed: out of memory") as e:
+    with pytest.raises(BlockExecutionError, match="failed: out of memory") as e:
         await _run()
 
     assert isinstance(e.value.__cause__, ReplicatePredictionError)
+    assert _creates(fake) == 1
+    store.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, error",
+    [
+        (401, BlockExecutionError),
+        (422, BlockExecutionError),
+        (429, BlockExecutionError),
+        (402, BlockUnknownError),
+        (503, BlockUnknownError),
+    ],
+)
+async def test_refused_prediction_is_not_asked_for_again(
+    fake_api, store, status, error  # noqa: F811
+):
+    fake = fake_api(create_error=httpx.Response(status, json={"detail": "no"}))
+
+    with pytest.raises(error, match=f"Replicate API error {status}: no"):
+        await _run()
+
     assert _creates(fake) == 1
     store.assert_not_awaited()
 
