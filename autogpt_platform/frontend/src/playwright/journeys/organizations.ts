@@ -1,12 +1,14 @@
 import { expect, type Page } from "@playwright/test";
 import { backendURL } from "./backend";
 import type { Person } from "./fixtures";
+import { withJourneyDatabase } from "./journey-database";
 import { authHeaders } from "./journey-user";
 import { echoGraph, type Workflow } from "./library-organization";
 
-// Organizations, their members and their workflows, set up through the API:
-// the app has no page for any of them yet. Switching, and what each person
-// then sees, go through the app: organization-menu.ts and library-watch.ts.
+// Organizations, their members and their workflows, set up through the API
+// (a team organization itself in the database, while making one is off): the
+// app has no page for any of them yet. Switching, and what each person then
+// sees, go through the app: organization-menu.ts and library-watch.ts.
 
 export interface Org {
   id: string;
@@ -35,20 +37,96 @@ export async function personalOrg(page: Page) {
   return only;
 }
 
-/** A team organization the user owns, made through the API until the
- * account menu can make one (#17535). `deleteTeamOrg` deletes it. */
+/**
+ * Why this run can't make a team organization, or undefined when it can.
+ * Making one writes the stack's database (see createTeamOrg), which needs
+ * PLAYWRIGHT_JOURNEY_DATABASE_URL or DATABASE_URL; a preview has neither.
+ */
+export function teamOrgUnavailable(): string | undefined {
+  if (process.env.PLAYWRIGHT_JOURNEY_DATABASE_URL ?? process.env.DATABASE_URL) {
+    return undefined;
+  }
+  return (
+    "making a team organization writes the stack's database: set " +
+    "PLAYWRIGHT_JOURNEY_DATABASE_URL (or DATABASE_URL) to the stack's"
+  );
+}
+
+/** A team organization the user owns. The hosted stack refuses to create one
+ * until SHOW_ORG_SETTINGS is on (`orgs/rollout.py`), so it is made the way an
+ * operator would, in the stack's database: the rows `create_org` in
+ * `orgs/db.py` writes. `deleteTeamOrg` deletes it through the API. */
 export async function createTeamOrg(page: Page, stamp: string) {
   // Where the backend is, before anything is made: without it, a remote
   // stack's organization couldn't be used or deleted, only left behind.
   backendURL();
-  const response = await page.request.post("/api/proxy/api/internal/orgs", {
+  const personal = await personalOrg(page);
+  const name = `Journey org ${stamp}`;
+  const slug = `journey-org-${stamp}`;
+  const org = await withJourneyDatabase("making a team organization", (db) =>
+    db.query<Org>(TEAM_ORG_INSERT, [personal.id, name, slug]),
+  );
+  expect(
+    org.rows,
+    `making a team organization for the owner of ${personal.id}`,
+  ).toHaveLength(1);
+  return org.rows[0];
+}
+
+// $1 the owner's personal organization, $2 the name, $3 the slug. One
+// statement, so it lands whole or not at all. Every value create_org sets is
+// written here too, defaults included, so a changed default can't make the
+// two differ.
+const TEAM_ORG_INSERT = `
+WITH owner AS (
+  SELECT "userId" FROM platform."OrgMember"
+  WHERE "orgId" = $1 AND "isOwner" AND status = 'ACTIVE'
+), org AS (
+  INSERT INTO platform."Organization"
+    (id, name, slug, "isPersonal", settings, "bootstrapUserId", "updatedAt")
+  SELECT gen_random_uuid()::text, $2, $3, false, '{}'::jsonb, "userId", now()
+  FROM owner
+  RETURNING id, name, slug, "isPersonal", "bootstrapUserId" AS owner
+), member AS (
+  INSERT INTO platform."OrgMember"
+    (id, "orgId", "userId", "isOwner", "isAdmin", status, "updatedAt")
+  SELECT gen_random_uuid()::text, id, owner, true, true, 'ACTIVE'::platform."OrgMemberStatus", now()
+  FROM org
+), team AS (
+  INSERT INTO platform."Team"
+    (id, name, "orgId", "isDefault", "joinPolicy", "createdByUserId",
+     "updatedAt")
+  SELECT gen_random_uuid()::text, 'Default', id, true, 'OPEN'::platform."TeamJoinPolicy", owner, now()
+  FROM org
+  RETURNING id, "createdByUserId" AS owner
+), team_member AS (
+  INSERT INTO platform."TeamMember"
+    (id, "teamId", "userId", "isAdmin", status, "updatedAt")
+  SELECT gen_random_uuid()::text, id, owner, true, 'ACTIVE'::platform."OrgMemberStatus", now()
+  FROM team
+), profile AS (
+  INSERT INTO platform."OrganizationProfile"
+    ("organizationId", username, "displayName", "updatedAt")
+  SELECT id, slug, name, now() FROM org
+), seat AS (
+  INSERT INTO platform."OrganizationSeatAssignment"
+    (id, "organizationId", "userId", "seatType", status, "assignedByUserId",
+     "updatedAt")
+  SELECT gen_random_uuid()::text, id, owner, 'FREE'::platform."SeatType",
+    'ACTIVE'::platform."SeatStatus", owner, now()
+  FROM org
+), balance AS (
+  INSERT INTO platform."OrgBalance" ("orgId", balance, "updatedAt")
+  SELECT id, 0, now() FROM org
+)
+SELECT id, name, slug, "isPersonal" AS is_personal FROM org`;
+
+/** What the API says to the signed-in user asking it to create a team
+ * organization: refused while SHOW_ORG_SETTINGS is off for them. */
+export async function askToCreateOrg(page: Page, stamp: string) {
+  return page.request.post("/api/proxy/api/internal/orgs", {
     data: { name: `Journey org ${stamp}`, slug: `journey-org-${stamp}` },
   });
-  expect(
-    response.ok(),
-    `creating an organization: ${response.status()} ${await response.text()}`,
-  ).toBe(true);
-  return (await response.json()) as Org;
 }
 
 /** Deletes a team organization the user owns. Returns what went wrong, or

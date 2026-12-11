@@ -38,14 +38,22 @@ import {
 } from "./organization-menu";
 import {
   addMember,
+  askToCreateOrg,
   createTeamOrg,
   createWorkflowIn,
   deleteTeamOrg,
   inOrg,
+  listOrgs,
   personalOrg,
   removeMember,
+  teamOrgUnavailable,
   type Org,
 } from "./organizations";
+
+// The tests that need a team organization make it in the stack's database
+// (making one through the app is off); on a run that can't reach it, such as
+// a preview, they skip and the rest still run.
+const noTeamOrgs = teamOrgUnavailable();
 
 // A person in two organizations: the personal one every user has, and a team
 // one they made. The app lists both in the account menu and lets them switch.
@@ -121,6 +129,8 @@ const test = journeyTest.extend<{ teamOrgs: TeamOrgs; member: Person }>({
 });
 
 test.describe("organizations journey: switching", () => {
+  test.skip(Boolean(noTeamOrgs), noTeamOrgs);
+
   test(
     "a person in two organizations sees only the active one's workflows in the Library, and the first one's again on switching back",
     {
@@ -276,6 +286,7 @@ test.describe("organizations journey: switching", () => {
 });
 
 test.describe("organizations journey: members", () => {
+  test.skip(Boolean(noTeamOrgs), noTeamOrgs);
   test.use({ expectedResponses: [REFUSED_WORKFLOW] });
 
   test(
@@ -368,6 +379,7 @@ test.describe("organizations journey: members", () => {
 });
 
 test.describe("organizations journey: links", () => {
+  test.skip(Boolean(noTeamOrgs), noTeamOrgs);
   test.use({ expectedResponses: [REFUSED_WORKFLOW_OR_ENTRY] });
 
   test(
@@ -406,7 +418,38 @@ test.describe("organizations journey: links", () => {
   );
 });
 
+test.describe("organizations journey: making one while organizations are off", () => {
+  test("the account menu offers no Create organization, and the API refuses to make one", async ({
+    page,
+    journeyUser: _user,
+  }) => {
+    const before = await listOrgs(page);
+    const personal = await personalOrg(page);
+    // The page asks for its flags as it loads. The button's absence is checked
+    // once they have been served, not against the default shown before.
+    const flagsServed = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/internal/feature-flags") && response.ok(),
+    );
+    await openLibrary(page);
+    await flagsServed;
+    const menu = await openOrgMenu(page);
+    await expect(orgRow(menu, personal)).toBeVisible();
+    await expect(
+      menu.getByRole("button", { name: "Create organization" }),
+    ).toHaveCount(0);
+    await closeMenus(page);
+
+    const refused = await askToCreateOrg(page, uniqueStamp());
+    expect(refused.status(), await refused.text()).toBe(403);
+    expect(await listOrgs(page)).toEqual(before);
+  });
+});
+
 test.describe("organizations journey: making one", () => {
+  // The menu's button, as it shows once organizations are on.
+  test.use({ flagOverrides: { SHOW_ORG_SETTINGS: true } });
+
   test(
     "Create organization in the account menu opens a dialog to make one",
     {

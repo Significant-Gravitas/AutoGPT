@@ -38,6 +38,8 @@ class FrontendFlag(str, Enum):
     A key the backend reads too comes from the backend's `Flag`, so it is written once.
     """
 
+    # Shows "Create organization" in the account menu.
+    SHOW_ORG_SETTINGS = Flag.SHOW_ORG_SETTINGS.value
     MARKETPLACE_SEARCH_TERMS = "marketplace-search-terms"
     CHAT_MODE_OPTION = Flag.CHAT_MODE_OPTION.value
     LOCAL_PC_EXECUTOR = Flag.LOCAL_PC_EXECUTOR.value
