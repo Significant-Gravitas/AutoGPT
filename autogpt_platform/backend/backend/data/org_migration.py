@@ -880,7 +880,61 @@ async def assign_resources_to_teams(
         renew_lock=renew_lock,
     )
 
-    results["StoreListingVersion"] = await _assign_org_tenancy(
+    for table_name, count in results.items():
+        if count > 0:
+            logger.info(f"Org migration: assigned {count} {table_name} rows")
+
+    return results
+
+
+async def migrate_store_listings() -> int:
+    """Set owningOrgId on StoreListings that lack it.
+
+    Runs after ``assign_resources_to_teams``: the database refuses a listing
+    whose workflow is not already in the listing's organization. A listing
+    whose workflow sits in another organization keeps no organization and is
+    counted, so one such row cannot stop the rest of the bootstrap.
+
+    Returns the number of listings migrated.
+    """
+    result = await prisma.execute_raw(
+        """
+        UPDATE "StoreListing" sl
+        SET "owningOrgId" = o."id"
+        FROM "OrgMember" om
+        JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
+        WHERE sl."owningUserId" = om."userId"
+          AND om."isOwner" = true
+          AND sl."owningOrgId" IS NULL
+          AND EXISTS (
+              SELECT 1 FROM "AgentGraph" graph
+              WHERE graph."id" = sl."agentGraphId"
+                AND graph."organizationId" = o."id"
+          )
+        """
+    )
+    if result > 0:
+        logger.info(f"Org migration: assigned {result} store listings to orgs")
+    left = await prisma.query_raw(
+        'SELECT count(*)::int AS "count" FROM "StoreListing" WHERE "owningOrgId" IS NULL'
+    )
+    if left and left[0]["count"] > 0:
+        logger.warning(
+            f"Org migration: {left[0]['count']} store listings still have no org "
+            "(their workflow is in another org, or their owner has no personal org)"
+        )
+    return result
+
+
+async def assign_store_listing_versions(
+    renew_lock: _RenewLock | None = None,
+) -> int:
+    """Give each listing version its workflow's org and team.
+
+    Runs after ``migrate_store_listings``: a version takes an org only when
+    its listing is already in its workflow's org.
+    """
+    updated = await _assign_org_tenancy(
         """
         UPDATE "StoreListingVersion" slv
         SET "organizationId" = o."id", "teamId" = graph."teamId"
@@ -897,33 +951,9 @@ async def assign_resources_to_teams(
         """,
         renew_lock=renew_lock,
     )
-
-    for table_name, count in results.items():
-        if count > 0:
-            logger.info(f"Org migration: assigned {count} {table_name} rows")
-
-    return results
-
-
-async def migrate_store_listings() -> int:
-    """Set owningOrgId on StoreListings that lack it.
-
-    Returns the number of listings migrated.
-    """
-    result = await prisma.execute_raw(
-        """
-        UPDATE "StoreListing" sl
-        SET "owningOrgId" = o."id"
-        FROM "OrgMember" om
-        JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
-        WHERE sl."owningUserId" = om."userId"
-          AND om."isOwner" = true
-          AND sl."owningOrgId" IS NULL
-        """
-    )
-    if result > 0:
-        logger.info(f"Org migration: assigned {result} store listings to orgs")
-    return result
+    if updated > 0:
+        logger.info(f"Org migration: assigned {updated} StoreListingVersion rows")
+    return updated
 
 
 async def create_store_listing_aliases() -> int:
@@ -1136,9 +1166,15 @@ async def run_migration() -> None:
         await renew_lock()
         await migrate_credit_transactions()
         await renew_lock()
+        # Workflows, then listings, then listing versions: the database
+        # refuses a listing whose workflow is not yet in its org.
+        resource_counts = await assign_resources_to_teams(renew_lock=renew_lock)
+        await renew_lock()
         await migrate_store_listings()
         await renew_lock()
-        resource_counts = await assign_resources_to_teams(renew_lock=renew_lock)
+        resource_counts["StoreListingVersion"] = await assign_store_listing_versions(
+            renew_lock=renew_lock
+        )
         await renew_lock()
         await create_store_listing_aliases()
         await renew_lock()
