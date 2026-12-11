@@ -339,12 +339,19 @@ async def delete_row(
 async def get_row(
     collection_id: CollectionID,
     row_id: RowID,
+    hops: Annotated[
+        list[str],
+        Query(
+            max_length=MAX_HOPS,
+            description="Fields one link away to fill in, as link_field.field.",
+        ),
+    ] = [],
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> RowDetail:
     """One row with what links to it, its notes and its newest changes."""
     await _require_flag(user_id)
     owned = await _owned(user_id, collection_id)
-    detail = await db.row_detail(user_id, owned.id, row_id=row_id)
+    detail = await db.row_detail(user_id, owned.id, row_id=row_id, hops=hops)
     if detail is None:
         raise NotFoundError(f"Row #{row_id} not found")
     return detail

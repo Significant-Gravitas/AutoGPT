@@ -57,7 +57,7 @@ export function HeldValue({
           <Button
             size="inline-xs"
             variant="ghost"
-            aria-label={`${held.who} wrote a newer ${label}`}
+            aria-label={`Newer value for ${label}, from ${held.who}`}
           >
             <HeldDot />
             Newer value

@@ -87,6 +87,17 @@ async def test_each_write_path_records_its_kind_with_the_old_and_new_values(
     assert edited.revision > row.revision
 
 
+async def test_the_first_write_to_a_new_collection_names_its_rows_in_history(
+    user_id: str,
+):
+    written = await db.write_rows(user_id, "Leads", [{"name": "Acme"}], writer=SYNC)
+
+    (created,) = await db.row_history(
+        user_id, written.collection.id, written.rows[0].id
+    )
+    assert (created.kind, created.row_title) == ("created", "Acme")
+
+
 async def test_keeping_my_value_records_kept_with_mine_and_the_declined_one(
     user_id: str, ledger: str
 ):
@@ -110,6 +121,24 @@ async def test_keeping_my_value_records_kept_with_mine_and_the_declined_one(
     newest = (await db.row_history(user_id, ledger, row.id))[0]
     assert (newest.kind, newest.writer) == ("kept", "user")
     assert _values(newest) == {"amount": (340, 3700)}
+
+
+async def test_a_newer_empty_value_held_over_mine_is_recorded(
+    user_id: str, ledger: str
+):
+    row = await db.get_row(user_id, ledger, key="INV-7")
+    assert row is not None
+    await db.edit_row(user_id, ledger, row.id, {"amount": 340}, based_on=row.revision)
+
+    held = await db.update_row(
+        user_id, "Invoices", {"amount": None}, writer=SYNC, key="INV-7"
+    )
+
+    assert held.pending == {"amount": None}
+    recorded = await db.row_history(user_id, ledger, row.id)
+    (newer,) = [c for c in recorded if c.kind == "held"]
+    assert newer.writer == SYNC
+    assert _values(newer) == {"amount": (340, None)}
 
 
 async def test_a_write_that_changes_nothing_records_nothing(user_id: str, ledger: str):
@@ -228,6 +257,36 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
     assert created.changes["company"].stored == StoredChange(old=None, new=company_id)
 
 
+async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str):
+    companies = await db.create_collection(
+        user_id, "Companies", [FieldSpec(name="domain", type=TEXT)], key_field="domain"
+    )
+    await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=TEXT),
+            FieldSpec(name="company", type=LINK, target=companies.id),
+        ],
+        key_field="deal",
+    )
+    for deal in ("Annual plan", "Pilot"):
+        await db.write_rows(
+            user_id,
+            "Deals",
+            [{"deal": deal, "company": "acme.com"}],
+            writer=SYNC,
+            create_missing_links=True,
+        )
+
+    acme = await db.get_row(user_id, companies.id, key="acme.com")
+    assert acme is not None
+    changes = await db.row_history(user_id, companies.id, acme.id)
+    assert [(c.kind, c.writer, c.row_title) for c in changes] == [
+        ("created", SYNC, "acme.com")
+    ]
+
+
 async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str):
     invoices = await db.create_collection(
         user_id, "Invoices", [FieldSpec(name="invoice", type=TEXT)], key_field="invoice"
@@ -294,6 +353,8 @@ async def test_notes_are_kept_newest_first_capped_and_only_the_owners(
         await db.add_note(user_id, "Invoices", "  ", author=SYNC, key="INV-7")
     with pytest.raises(CollectionError, match="at most"):
         await db.add_note(user_id, "Invoices", "x" * 4_001, author=SYNC, key="INV-7")
+    with pytest.raises(CollectionError, match="NUL"):
+        await db.add_note(user_id, "Invoices", "a\x00b", author=SYNC, key="INV-7")
 
     stranger = await _user()
     with pytest.raises(CollectionNotFoundError):

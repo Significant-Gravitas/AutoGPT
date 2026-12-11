@@ -337,7 +337,7 @@ async def _add_by_key(
         )
     data = json.dumps({key_field.name: coerce(key_field, key)})
     # ON CONFLICT, not a create: a unique violation would abort the transaction.
-    await execute_raw_with_schema(
+    inserted = await execute_raw_with_schema(
         'INSERT INTO {schema_prefix}"CollectionRow" '
         '("id", "collectionId", "userId", "key", "data", "sourceData", "writtenBy") '
         "VALUES ($1, $2, $3, $4, $5::jsonb, $5::jsonb, $6) "
@@ -354,6 +354,8 @@ async def _add_by_key(
         where={"collectionId": target.id, "key": key}
     )
     assert row is not None
+    if inserted:
+        await history.created(tx, row, target)
     return row.id
 
 

@@ -308,6 +308,138 @@ test("cards show their fields and a chart with nothing to show says so", async (
   expect(screen.getByText("Nothing to chart yet.")).toBeDefined();
 });
 
+test("a row of another collection opened from the panel shows none of the section's buttons", async () => {
+  serve();
+  const brief = {
+    ...idea("b1", "unused", 0, "New"),
+    key: "Q1 brief",
+    values: { brief: "Q1 brief", idea: "i1" },
+  };
+  function collection(id: string, name: string, key: string) {
+    return HttpResponse.json({
+      collection: {
+        id,
+        name,
+        fields: [{ name: key, type: "text" }],
+        key_field: key,
+        revision: 1,
+        updated_at: "2026-11-21T12:00:00Z",
+      },
+      limits: { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 },
+    });
+  }
+  server.use(
+    http.get("/api/proxy/api/collections/ideas", () =>
+      collection("ideas", "Content ideas", "keyword"),
+    ),
+    http.get("/api/proxy/api/collections/briefs", () =>
+      collection("briefs", "Briefs", "brief"),
+    ),
+    http.get("/api/proxy/api/collections/ideas/rows/i1", () =>
+      HttpResponse.json({
+        row: idea("i1", "cohort retention chart", 1900, "New"),
+        related: [
+          {
+            collection_id: "briefs",
+            collection_name: "Briefs",
+            field: "idea",
+            count: 1,
+            title_field: "brief",
+          },
+        ],
+        notes: [],
+        history: [],
+      }),
+    ),
+    http.get("/api/proxy/api/collections/ideas/rows/i1/related", () =>
+      HttpResponse.json({ rows: [brief], total: 1 }),
+    ),
+    http.get("/api/proxy/api/collections/briefs/rows/b1", () =>
+      HttpResponse.json({ row: brief, related: [], notes: [], history: [] }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  await userEvent.click(
+    (
+      await screen.findAllByRole("button", {
+        name: "Open cohort retention chart",
+      })
+    )[0],
+  );
+  const panel = within(await screen.findByRole("dialog"));
+  expect(
+    await panel.findByRole("button", { name: "Draft: cohort retention chart" }),
+  ).toBeDefined();
+  await userEvent.click(await panel.findByRole("button", { name: "Q1 brief" }));
+
+  expect(await panel.findByRole("heading", { name: "Q1 brief" })).toBeDefined();
+  expect(panel.queryByRole("button", { name: /^Draft:/ })).toBeNull();
+});
+
+test("a card's open row stays open when a refresh leaves the cards empty", async () => {
+  serve();
+  let reads = 0;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () => {
+      reads += 1;
+      const resolved = page();
+      if (reads > 1) {
+        Object.assign(resolved.sections[1], { rows: [], total: 0 });
+      }
+      return HttpResponse.json(resolved);
+    }),
+    http.get("/api/proxy/api/collections/ideas", () =>
+      HttpResponse.json({
+        collection: {
+          id: "ideas",
+          name: "Content ideas",
+          fields: [{ name: "keyword", type: "text" }],
+          key_field: "keyword",
+          revision: 1,
+          updated_at: "2026-11-21T12:00:00Z",
+        },
+        limits: { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 },
+      }),
+    ),
+    http.get("/api/proxy/api/collections/ideas/rows/i1", () =>
+      HttpResponse.json({
+        row: idea("i1", "cohort retention chart", 1900, "New"),
+        related: [],
+        notes: [],
+        history: [],
+      }),
+    ),
+    http.post("/api/proxy/api/collections/ideas/rows/i1/notes", () =>
+      HttpResponse.json({
+        id: "n1",
+        row_id: "i1",
+        author: "user",
+        body: "Drafted.",
+        created_at: "2026-11-21T15:00:00Z",
+      }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  await userEvent.click(
+    (
+      await screen.findAllByRole("button", {
+        name: "Open cohort retention chart",
+      })
+    )[1],
+  );
+  const panel = within(await screen.findByRole("dialog"));
+  await userEvent.type(
+    await panel.findByRole("textbox", { name: "New note" }),
+    "Drafted.",
+  );
+  await userEvent.click(panel.getByRole("button", { name: "Add note" }));
+
+  expect(await screen.findByText("No rows.")).toBeDefined();
+  expect(screen.getByRole("dialog")).toBeDefined();
+});
+
 test("the activity section words a change as the row's history does", async () => {
   serve();
   const activity = {
@@ -417,4 +549,68 @@ test("the activity section lists who changed what and opens a changed row", asyn
   expect(
     await panel.findByRole("heading", { name: "cohort retention chart" }),
   ).toBeDefined();
+});
+
+test("a button in the row panel reads its field one link away", async () => {
+  serve();
+  const started: unknown[] = [];
+  server.use(
+    http.get("/api/proxy/api/collections/ideas", () =>
+      HttpResponse.json({
+        collection: {
+          id: "ideas",
+          name: "Content ideas",
+          fields: [{ name: "keyword", type: "text" }],
+          key_field: "keyword",
+          revision: 1,
+          updated_at: "2026-11-21T12:00:00Z",
+        },
+        limits: { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 },
+      }),
+    ),
+    http.get("/api/proxy/api/collections/ideas/rows/i1", ({ request }) => {
+      const asked = new URL(request.url).searchParams.getAll("hops");
+      const { hops, ...bare } = idea(
+        "i1",
+        "cohort retention chart",
+        1900,
+        "New",
+      );
+      return HttpResponse.json({
+        row: asked.includes("company.domain") ? { ...bare, hops } : bare,
+        related: [],
+        notes: [],
+        history: [],
+      });
+    }),
+    http.post(
+      "/api/proxy/api/graphs/graph-draft/execute/3",
+      async ({ request }) => {
+        started.push(await request.json());
+        return HttpResponse.json({ id: "run-1", graph_id: "graph-draft" });
+      },
+    ),
+    http.get("/api/proxy/api/graphs/graph-draft/executions/run-1", () =>
+      HttpResponse.json({ id: "run-1", status: "COMPLETED" }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  await userEvent.click(
+    (
+      await screen.findAllByRole("button", {
+        name: "Open cohort retention chart",
+      })
+    )[0],
+  );
+  const panel = within(await screen.findByRole("dialog"));
+  await userEvent.click(
+    await panel.findByRole("button", { name: "Draft: cohort retention chart" }),
+  );
+
+  await waitFor(() =>
+    expect(started).toEqual([
+      { inputs: { keyword: "cohort retention chart", site: "tidewell.com" } },
+    ]),
+  );
 });

@@ -61,7 +61,7 @@ async def saved(
     if accepted:
         return
     was, held = _data(before.pending), _data(after.pending)
-    newly = {k: v for k, v in held.items() if was.get(k) != v}
+    newly = {k: v for k, v in held.items() if k not in was or was[k] != v}
     held_changes = await _diff(tx, {k: new.get(k) for k in newly}, newly, collection)
     if held_changes:
         await _record(tx, after, collection, after.writtenBy, "held", held_changes)

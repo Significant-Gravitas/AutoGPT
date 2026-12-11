@@ -252,6 +252,7 @@ async def row_detail(
     row_id: str | None = None,
     notes_shown: int = MAX_NOTES_PER_ROW,
     changes_shown: int = MAX_CHANGES_PER_ROW,
+    hops: list[str] | None = None,
 ) -> RowDetail | None:
     """One row with what links to it, its newest notes and its newest changes."""
     found = await _find(user_id, collection)
@@ -262,7 +263,7 @@ async def row_detail(
     )
     if row is None:
         return None
-    (record,) = await _with_links(user_id, [row], _fields(found))
+    (record,) = await _with_links(user_id, [row], _fields(found), hops)
     return RowDetail(
         row=record,
         related=await _related(user_id, row.id),
@@ -788,7 +789,11 @@ async def _insert(
         }
     )
     await links.sync(tx, created, fields.fields)
-    await history.created(tx, created, locked)
+    # Fields this write inferred are stored on the collection only after the loop.
+    current = locked.model_copy(
+        update={"fields": [f.model_dump(mode="json") for f in fields.fields]}
+    )
+    await history.created(tx, created, current)
     return created
 
 

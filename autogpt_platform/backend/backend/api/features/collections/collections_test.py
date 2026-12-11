@@ -799,6 +799,10 @@ async def test_links_reach_the_tool_the_routes_and_a_delete_that_takes_children(
         f"/api/collections/{lines.id}/rows",
         params={"links_to": inv1["id"], "hops": ["invoice.supplier", "invoice.amount"]},
     )
+    opened = await http.get(
+        f"/api/collections/{lines.id}/rows/{linking.json()['rows'][0]['id']}",
+        params={"hops": "invoice.supplier"},
+    )
     titles = await http.get(f"{base}/titles", params={"search": "inv-7"})
     refused = await http.delete(f"{base}/rows/{inv1['id']}")
     kept = (await http.get(f"/api/collections/{lines.id}/rows")).json()
@@ -816,6 +820,7 @@ async def test_links_reach_the_tool_the_routes_and_a_delete_that_takes_children(
         "invoice.supplier": "Harbour Pallets BV",
         "invoice.amount": 640,
     }
+    assert opened.json()["row"]["hops"] == {"invoice.supplier": "Harbour Pallets BV"}
     assert [t["title"] for t in titles.json()] == ["INV-7"]
     assert refused.status_code == 409 and refused.json()["children"] == 1
     assert kept["total"] == 2
