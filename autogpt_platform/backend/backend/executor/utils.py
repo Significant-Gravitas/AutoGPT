@@ -32,7 +32,6 @@ from backend.blocks._platform_credentials import (
 from backend.copilot.model import pauses_irreversible_actions
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.data import execution as execution_db
-from backend.data import grants as grants_db
 from backend.data import graph as graph_db
 from backend.data import human_review as human_review_db
 from backend.data import onboarding as onboarding_db
@@ -599,12 +598,6 @@ CRED_ERR_INVALID_PREFIX = "Invalid credentials:"
 CRED_ERR_INVALID_TYPE_MISMATCH = "Invalid credentials: type/provider mismatch"
 CRED_ERR_NOT_AVAILABLE_PREFIX = "Credentials not available:"
 CRED_ERR_UNKNOWN_PREFIX = "Unknown credentials #"
-CRED_ERR_OWNER_REFERENCE_ONLY = (
-    "OWNER credential mode does not support runtime-managed credential references"
-)
-CRED_ERR_OWNER_UNSAFE_BLOCK = (
-    "OWNER credential mode is not allowed for blocks that execute user-controlled code"
-)
 
 # Markers used by ``is_credential_validation_error_message`` to classify a
 # message. Each entry is (match_mode, lowercased_marker) — "exact" means
@@ -619,8 +612,6 @@ _CREDENTIAL_ERROR_MARKERS: tuple[tuple[_MatchMode, str], ...] = (
     ("prefix", CRED_ERR_INVALID_PREFIX.lower()),
     ("prefix", CRED_ERR_NOT_AVAILABLE_PREFIX.lower()),
     ("prefix", CRED_ERR_UNKNOWN_PREFIX.lower()),
-    ("prefix", CRED_ERR_OWNER_REFERENCE_ONLY.lower()),
-    ("exact", CRED_ERR_OWNER_UNSAFE_BLOCK.lower()),
 )
 
 
@@ -652,7 +643,6 @@ async def _validate_node_input_credentials(
     graph: GraphModel,
     user_id: str,
     nodes_input_masks: Optional[NodesInputMasks] = None,
-    credentials_owner_id: Optional[str] = None,
     user_credentials: CredentialsSnapshot | None = None,
 ) -> tuple[dict[str, dict[str, str]], set[str]]:
     """
@@ -660,11 +650,6 @@ async def _validate_node_input_credentials(
     and a set of nodes that should be skipped due to optional missing credentials.
     *user_credentials* is the snapshot to read them from, which a caller passes
     to learn afterwards whether the store could be read at all.
-
-    When ``credentials_owner_id`` is set (OWNER-mode grant run), the graph's own
-    stored credential references validate against that user's (the graph owner's)
-    store instead of the executing ``user_id``, mirroring execution-time
-    resolution so validation doesn't reject credentials the run can actually use.
 
     Returns:
         tuple[
@@ -677,10 +662,6 @@ async def _validate_node_input_credentials(
     linked_inputs = _linked_inputs(graph)
     if user_credentials is None:
         user_credentials = _credentials_snapshot(user_id)
-    # The graph owner's, for the references an OWNER-mode run resolves there.
-    owner_credentials = (
-        _credentials_snapshot(credentials_owner_id) if credentials_owner_id else None
-    )
     # Read only once an expired key needs dating in the user's own zone.
     user_timezone: str | None = None
 
@@ -692,17 +673,6 @@ async def _validate_node_input_credentials(
         auto_credentials_fields = block.input_schema.get_auto_credentials_fields()
         if not credentials_fields and not auto_credentials_fields:
             continue
-        if credentials_owner_id and not block.allow_owner_credentials:
-            credential_errors[node.id]["credentials"] = CRED_ERR_OWNER_UNSAFE_BLOCK
-            continue
-
-        # Field-bound OWNER references. A credential id is trusted only for the
-        # exact field in which the graph owner baked it.
-        owner_references = (
-            owner_referenced_credentials(node.input_default, block.input_schema)
-            if credentials_owner_id
-            else {}
-        )
 
         # Track if any credential field is missing for this node
         has_missing_credentials = False
@@ -744,16 +714,8 @@ async def _validate_node_input_credentials(
                 if not field_info.requires_credentials(discriminator_value):
                     continue
             try:
-                # A baked OWNER reference is authoritative for this exact field.
-                # Fields without one retain the normal consumer override path.
                 field_value = None
                 if (
-                    credentials_owner_id
-                    and field_name in owner_references
-                    and field_name in node.input_default
-                ):
-                    field_value = node.input_default[field_name]
-                elif (
                     nodes_input_masks
                     and (node_input_mask := nodes_input_masks.get(node.id))
                     and field_name in node_input_mask
@@ -762,7 +724,7 @@ async def _validate_node_input_credentials(
                 elif field_name in node.input_default:
                     # For optional credentials, don't use input_default - treat as missing
                     # This prevents stale credential IDs from failing validation
-                    if field_is_optional and field_name not in owner_references:
+                    if field_is_optional:
                         field_value = None
                     else:
                         field_value = node.input_default[field_name]
@@ -782,16 +744,6 @@ async def _validate_node_input_credentials(
                         continue
 
                 credentials_meta = credentials_meta_type.model_validate(field_value)
-
-                if (
-                    credentials_owner_id
-                    and field_name in owner_references
-                    and reference_only
-                ):
-                    credential_errors[node.id][
-                        field_name
-                    ] = CRED_ERR_OWNER_REFERENCE_ONLY
-                    continue
 
             except ValidationError as e:
                 # Validation error means credentials were provided but invalid
@@ -827,14 +779,7 @@ async def _validate_node_input_credentials(
 
             try:
                 # Fetch the corresponding Credentials and perform sanity checks.
-                # OWNER mode resolves the graph's own referenced ids against the
-                # owner's store; anything else against the executing user.
-                credentials = await (
-                    owner_credentials
-                    if owner_credentials is not None
-                    and owner_references.get(field_name) == credentials_meta.id
-                    else user_credentials
-                ).get(credentials_meta.id)
+                credentials = await user_credentials.get(credentials_meta.id)
             except Exception as e:
                 # Handle any errors fetching credentials
                 # If credentials were explicitly configured but unavailable, it's an error
@@ -883,11 +828,7 @@ async def _validate_node_input_credentials(
                 field_is_optional = is_creds_optional or _is_optional_picker(
                     block.input_schema, field_name
                 )
-                # A baked OWNER picker is authoritative as a whole (credential
-                # and resource id). Other picker fields may use consumer masks.
-                if credentials_owner_id and field_name in owner_references:
-                    field_value = node.input_default.get(field_name)
-                elif nodes_input_masks and node.id in nodes_input_masks:
+                if nodes_input_masks and node.id in nodes_input_masks:
                     field_value = nodes_input_masks[node.id].get(
                         field_name, node.input_default.get(field_name)
                     )
@@ -966,12 +907,7 @@ async def _validate_node_input_credentials(
                         )
                         continue
                     try:
-                        creds = await (
-                            owner_credentials
-                            if owner_credentials is not None
-                            and owner_references.get(field_name) == cred_id
-                            else user_credentials
-                        ).get(cred_id)
+                        creds = await user_credentials.get(cred_id)
                     except Exception as e:
                         # The store, or the call to it, couldn't be read: a
                         # failed lookup, not a missing file, so even an
@@ -1046,37 +982,6 @@ def _run_credentials(user_id: str, organization_id: str | None) -> RunCredential
         user_id,
         organization_id,
     )
-
-
-def owner_referenced_credentials(
-    input_default: Mapping[str, Any],
-    input_model: type[BlockSchema],
-) -> dict[str, str]:
-    """Field-to-credential mapping baked into a graph node.
-
-    Collected from the owner's baked ``input_default`` — both regular
-    ``CredentialsMetaInput`` fields (``id``) and auto-credential file fields
-    (``_credentials_id``). Used as an allowlist so OWNER-mode credential
-    Keeping the field name bound to the id prevents a consumer from moving a
-    visible owner credential id into another picker field.
-    """
-    references: dict[str, str] = {}
-    for field_name in input_model.get_credentials_fields():
-        value = input_default.get(field_name)
-        if (
-            isinstance(value, dict)
-            and isinstance(value.get("id"), str)
-            and value["id"].strip()
-        ):
-            references[field_name] = value["id"]
-    for info in input_model.get_auto_credentials_fields().values():
-        field_name = info["field_name"]
-        value = input_default.get(field_name)
-        if isinstance(value, dict):
-            cred_id = value.get("_credentials_id")
-            if isinstance(cred_id, str) and cred_id.strip():
-                references[field_name] = cred_id
-    return references
 
 
 async def _user_timezone(user_id: str) -> str:
@@ -1155,16 +1060,11 @@ async def validate_graph_with_credentials(
     graph: GraphModel,
     user_id: str,
     nodes_input_masks: Optional[NodesInputMasks] = None,
-    credentials_owner_id: Optional[str] = None,
     user_credentials: CredentialsSnapshot | None = None,
 ) -> tuple[Mapping[str, Mapping[str, str]], set[str]]:
     """
     Validate graph including credentials and return structured errors per node,
     along with a set of nodes that should be skipped due to optional missing credentials.
-
-    ``credentials_owner_id`` (OWNER-mode grant) validates the graph's own
-    credential references against the graph owner's store — see
-    :func:`_validate_node_input_credentials`.
 
     Returns:
         tuple[
@@ -1185,7 +1085,6 @@ async def validate_graph_with_credentials(
         graph,
         user_id,
         nodes_input_masks,
-        credentials_owner_id=credentials_owner_id,
         user_credentials=user_credentials,
     )
 
@@ -1204,7 +1103,6 @@ async def _construct_starting_node_execution_input(
     graph_inputs: GraphInput,
     nodes_input_masks: Optional[NodesInputMasks] = None,
     dry_run: bool = False,
-    credentials_owner_id: Optional[str] = None,
     trigger_setup: bool = False,
     organization_id: Optional[str] = None,
 ) -> tuple[list[tuple[str, BlockInput]], set[str]]:
@@ -1238,7 +1136,6 @@ async def _construct_starting_node_execution_input(
         graph,
         user_id,
         nodes_input_masks,
-        credentials_owner_id=credentials_owner_id,
         user_credentials=user_credentials,
     )
     # Dry runs simulate every block, and trigger setup runs before credentials are
@@ -1330,7 +1227,6 @@ async def validate_and_construct_node_execution_input(
     nodes_input_masks: Optional[NodesInputMasks] = None,
     parent_graph_exec_id: str | None = None,
     dry_run: bool = False,
-    credentials_owner_id: Optional[str] = None,
     organization_id: Optional[str] = None,
     team_id_restriction: Optional[str] = None,
     trigger_setup: bool = False,
@@ -1346,11 +1242,6 @@ async def validate_and_construct_node_execution_input(
         graph_version: The version of the graph to use.
         graph_credentials_inputs: Credentials inputs to use.
         nodes_input_masks: Node inputs to use.
-        credentials_owner_id: When set (OWNER-mode grant run), the run resolves
-            the graph's own stored credential references against this user's
-            (the graph owner's) store. Consumer-supplied ``graph_credentials_inputs``
-            are ignored so the consumer cannot substitute/redirect credentials;
-            validation is done against the owner's store to match execution.
         parent_graph_exec_id: For a sub-graph, the run whose node starts it.
 
     Returns:
@@ -1395,16 +1286,10 @@ async def validate_and_construct_node_execution_input(
         team_id_restriction=team_id_restriction,
     )
 
-    # In OWNER mode the graph runs on its owner's stored credentials, so any
-    # consumer-supplied credential inputs are dropped — they must not be able
-    # to substitute credentials or redirect resolution into the owner's store.
-    effective_credentials_inputs = (
-        None if credentials_owner_id else graph_credentials_inputs
-    )
     nodes_input_masks = _merge_nodes_input_masks(
         (
-            make_node_credentials_input_map(graph, effective_credentials_inputs)
-            if effective_credentials_inputs
+            make_node_credentials_input_map(graph, graph_credentials_inputs)
+            if graph_credentials_inputs
             else {}
         ),
         nodes_input_masks or {},
@@ -1422,7 +1307,6 @@ async def validate_and_construct_node_execution_input(
         graph_inputs=graph_inputs,
         nodes_input_masks=nodes_input_masks,
         dry_run=dry_run,
-        credentials_owner_id=credentials_owner_id,
         trigger_setup=trigger_setup,
         organization_id=organization_id,
     )
@@ -2105,27 +1989,10 @@ async def _add_graph_execution(
     else:
         edb = ldb = udb = gdb = odb = wdb = get_database_manager_async_client()
 
-    # ``resolve_execution_credentials_owner`` lives in backend.data.grants (not
-    # backend.data.graph), so call it directly in-process; the DB-manager client
-    # re-exports it for the executor (out-of-process) path.
-    resolve_credentials_owner = (
-        grants_db.resolve_execution_credentials_owner
-        if prisma.is_connected()
-        else get_database_manager_async_client().resolve_execution_credentials_owner
-    )
-
-    # OWNER-mode credential resolution: does this run execute on the graph
-    # OWNER's credentials (consumer reaches it only via an OWNER-mode grant)?
-    # Resolved here for validation/queueing and revalidated by the executor at
-    # every node before any owner credential is touched.
-    # Only top-level runs qualify; sub-graphs (``parent_execution_id`` set) run
-    # in CONSUMER mode (see credential-mode notes in ``resolve_execution_credentials_owner``).
     parent_exec_id = (
         execution_context.parent_execution_id if execution_context else None
     )
     root_exec_id = execution_context.root_execution_id if execution_context else None
-    credentials_owner_id: Optional[str] = None
-    credentials_grant_id: Optional[str] = None
 
     # Get or create the graph execution
     if graph_exec_id:
@@ -2275,20 +2142,6 @@ async def _add_graph_execution(
         # TODO: Consider storing nodes_to_skip in DB if we need to preserve it across resumes
         nodes_to_skip: set[str] = set()
 
-        # Re-resolve OWNER credential mode on resume too (re-checks live team
-        # membership) so a consumer who lost access can't resume onto the
-        # owner's credentials. The persisted masks already exclude consumer
-        # credential overrides from the original OWNER-mode run.
-        if parent_exec_id is None:
-            owner_info = await resolve_credentials_owner(
-                user_id=user_id,
-                graph_id=graph_id,
-                graph_version=graph_exec.graph_version,
-                team_id_restriction=team_id,
-            )
-            if owner_info:
-                credentials_owner_id, credentials_grant_id = owner_info
-
         logger.info(f"Resuming graph execution #{graph_exec.id} for graph #{graph_id}")
     else:
         parent_exec_id = (
@@ -2372,16 +2225,6 @@ async def _add_graph_execution(
         if execution_context and execution_context.dry_run:
             dry_run = True
 
-        if parent_exec_id is None:
-            owner_info = await resolve_credentials_owner(
-                user_id=user_id,
-                graph_id=graph_id,
-                graph_version=graph_version,
-                team_id_restriction=team_id,
-            )
-            if owner_info:
-                credentials_owner_id, credentials_grant_id = owner_info
-
         # Create new execution
         (
             graph,
@@ -2397,7 +2240,6 @@ async def _add_graph_execution(
             nodes_input_masks=nodes_input_masks,
             parent_graph_exec_id=parent_exec_id,
             dry_run=dry_run,
-            credentials_owner_id=credentials_owner_id,
             organization_id=organization_id,
             team_id_restriction=team_id,
         )
@@ -2509,9 +2351,6 @@ async def _add_graph_execution(
             # Same recovery rule as org/team: explicit param on create,
             # persisted row on resume/requeue.
             expert_id=expert_id or graph_exec.expert_id,
-            # OWNER-mode credential resolution (None for normal runs).
-            credentials_owner_id=credentials_owner_id,
-            credentials_grant_id=credentials_grant_id,
         )
     elif expert_id:
         # Expert tenancy is authoritative even for caller-supplied contexts.
@@ -2528,16 +2367,11 @@ async def _add_graph_execution(
                 "team_id": team_id,
                 "expert_id": expert_id,
                 "parent_execution_id": parent_exec_id,
-                "credentials_owner_id": credentials_owner_id,
-                "credentials_grant_id": credentials_grant_id,
             }
         )
     else:
         # A caller-supplied context (e.g. review-resume, sub-graph via
-        # AgentExecutorBlock, admin-requeue) is reused. Backfill org/team, and
-        # set the credential owner from THIS resolution — never inherit it from
-        # a parent context. Sub-graphs (parent_execution_id set) always run in
-        # CONSUMER mode; top-level resumes use the value re-resolved above.
+        # AgentExecutorBlock, admin-requeue) is reused, with org/team backfilled.
         context_updates: dict[str, Any] = {
             "user_id": user_id,
             "graph_id": graph_id,
@@ -2545,12 +2379,6 @@ async def _add_graph_execution(
             "graph_version": graph_exec.graph_version,
             "root_execution_id": root_exec_id,
             "parent_execution_id": parent_exec_id,
-            "credentials_owner_id": (
-                None if parent_exec_id is not None else credentials_owner_id
-            ),
-            "credentials_grant_id": (
-                None if parent_exec_id is not None else credentials_grant_id
-            ),
         }
         if not is_new_execution:
             # A resumed run's context gets the org/team the run is stored with,
@@ -2565,16 +2393,6 @@ async def _add_graph_execution(
             context_updates["organization_id"] = graph_exec.organization_id
             context_updates["team_id"] = graph_exec.team_id
         execution_context = execution_context.model_copy(update=context_updates)
-
-    # Audit: record when a run engages OWNER-mode credentials. No secrets —
-    # only ids — so this is safe to emit at info level for every such run.
-    if execution_context.credentials_owner_id:
-        logger.info(
-            "OWNER-mode credentials engaged for execution "
-            f"#{graph_exec.id}: graph #{graph_id} runs on owner "
-            f"#{execution_context.credentials_owner_id}'s credentials via grant "
-            f"#{credentials_grant_id}; executed by consumer #{user_id}"
-        )
 
     # Identity always comes from the persisted row. A caller-supplied context
     # (review-resume builds one with only safety/user settings) would

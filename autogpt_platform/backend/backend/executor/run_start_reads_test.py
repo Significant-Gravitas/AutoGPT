@@ -55,7 +55,6 @@ def _database_manager(mocker: MockerFixture, run: MagicMock) -> MagicMock:
     db.resolve_member_tenancy = AsyncMock(
         side_effect=lambda user_id, org_id, team_id: (org_id, team_id)
     )
-    db.resolve_execution_credentials_owner = AsyncMock(return_value=None)
     mocker.patch(
         "backend.executor.utils.validate_and_construct_node_execution_input",
         return_value=(MagicMock(version=1), [], {}, set()),

@@ -130,8 +130,8 @@ written one row at a time (`backend/data/shared_credentials.py`,
   again when the run validates and at each node: once they leave the team,
   the next node can't read it, and a connection they may not use reads as
   unknown, as a missing one does. Its title stays out of the run's record.
-  In an OWNER-mode run (a grant), the workflow owner's references are read
-  in the owner's store only.
+  Someone running a workflow shared with their team (a grant) does the same:
+  a run never reads its workflow owner's own connections (SECRT-3068).
 
 ## Not yet
 
@@ -145,5 +145,4 @@ written one row at a time (`backend/data/shared_credentials.py`,
   expire or someone revokes them there.
 - Publishing a team's workflow to the marketplace. Submission looks the
   workflow up by its person.
-- OWNER-mode grants, which have no person's credentials to run on.
 - Experts, chats, files and folders.

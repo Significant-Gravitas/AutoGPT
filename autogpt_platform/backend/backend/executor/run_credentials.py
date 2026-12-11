@@ -10,9 +10,8 @@ role is read again every time a run validates or a node reads it, so someone
 removed from the team stops being able to use it at the next node. Anything
 else reads as unknown, as a missing connection does.
 
-In an OWNER-mode run (a grant), the workflow owner's references are read in
-the owner's store only; fields the person running it fills in themselves
-resolve as in their own run.
+Nothing else: a run never reads another person's own store, so whoever runs a
+workflow someone shared with them uses their own connections.
 """
 
 import asyncio
@@ -87,7 +86,6 @@ async def read_run_credentials(
     creds_manager: IntegrationCredentialsManager,
     *,
     user_id: str,
-    resolve_user_id: str,
     organization_id: str | None,
     credentials_id: str,
 ) -> tuple[T, str]:
@@ -97,11 +95,7 @@ async def read_run_credentials(
     It reads through the person's own store, and only when that raises
     ``ValueError`` (no such connection there) through the store of the team
     or organization that owns *credentials_id*, if they may use it in
-    *organization_id*; otherwise the own store's error stands. An OWNER-mode
-    reference (*resolve_user_id* is the workflow owner) is read in the
-    owner's store alone."""
-    if resolve_user_id != user_id:
-        return await read(creds_manager, resolve_user_id), resolve_user_id
+    *organization_id*; otherwise the own store's error stands."""
     try:
         return await read(creds_manager, user_id), user_id
     except ValueError:
