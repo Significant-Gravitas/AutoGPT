@@ -584,6 +584,11 @@ async def test_setting_up_a_webhook_logs_no_secret_or_ingress_credential(
         integrations_db, "find_webhook_by_graph_and_props", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(integrations_db, "create_webhook", stored)
+    monkeypatch.setattr(
+        webhooks_utils,
+        "tenancy_for_new_row",
+        AsyncMock(return_value=("personal-org", "personal-team")),
+    )
     for config in (webhooks_base.app_config, webhooks_utils.app_config):
         monkeypatch.setattr(config, "platform_base_url", "https://platform.example")
 

@@ -602,11 +602,14 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
     graph = mocker.Mock(id="graph-id")
-    existing_version = mocker.Mock(version=1, is_active=True)
+    existing_version = mocker.Mock(
+        version=1, is_active=True, organization_id=None, team_id=None
+    )
     graph_model = mocker.Mock(is_active=False)
-    created_graph = mocker.Mock(id="graph-id", version=2, is_active=False)
+    tenancy = {"organization_id": "org-fallback", "team_id": "team-fallback"}
+    created_graph = mocker.Mock(id="graph-id", version=2, is_active=False, **tenancy)
     current_library_agent = mocker.Mock()
-    updated_library_agent = mocker.Mock()
+    updated_library_agent = mocker.Mock(**tenancy)
 
     mocker.patch(
         "backend.api.features.library.db.graph_db.graph_owner_id",
@@ -677,7 +680,13 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.get_graph_all_versions",
-        new=mocker.AsyncMock(return_value=[mocker.Mock(version=1, is_active=True)]),
+        new=mocker.AsyncMock(
+            return_value=[
+                mocker.Mock(
+                    version=1, is_active=True, organization_id=None, team_id=None
+                )
+            ]
+        ),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.make_graph_model",
@@ -687,11 +696,16 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
         "backend.api.features.library.db.before_graph_activate",
         new=mocker.AsyncMock(return_value=graph_model),
     )
+    tenancy = {"organization_id": "org-fallback", "team_id": "team-fallback"}
     mocker.patch(
         "backend.api.features.library.db.graph_db.create_graph",
         new=mocker.AsyncMock(
             return_value=mocker.Mock(
-                id="graph-id", version=2, is_active=True, webhook_input_node=object()
+                id="graph-id",
+                version=2,
+                is_active=True,
+                webhook_input_node=object(),
+                **tenancy,
             )
         ),
     )
@@ -701,7 +715,7 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     )
     mocker.patch(
         "backend.api.features.library.db.update_agent_version_in_library",
-        new=mocker.AsyncMock(),
+        new=mocker.AsyncMock(return_value=mocker.Mock(**tenancy)),
     )
     mocker.patch(
         "backend.api.features.library.db.graph_db.set_graph_active_version",

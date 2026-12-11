@@ -115,9 +115,16 @@ def _queries(write: Exception, ownership: Exception | None = None):
         update=AsyncMock(side_effect=write),
         find_many=AsyncMock(return_value=[]),
     )
+    # The user's folder from before orgs: a folder made in it has no org or
+    # team to take, so no membership is checked on the way to the write.
+    folder = MagicMock(organization_id=None, team_id=None)
     with (
         patch.object(prisma.models.LibraryFolder, "prisma", return_value=client),
-        patch.object(library_db, "get_folder", AsyncMock(side_effect=ownership)),
+        patch.object(
+            library_db,
+            "get_folder",
+            AsyncMock(side_effect=ownership, return_value=folder),
+        ),
         # The write tags the row with the user's org, which this user does not have.
         patch.object(
             library_db,

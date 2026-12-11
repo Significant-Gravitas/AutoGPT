@@ -1827,6 +1827,33 @@ async def test_create_autopilot_session_keeps_caller_tenancy(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_session_made_without_an_org_takes_its_rows_org_and_team(
+    mocker: MockerFixture,
+) -> None:
+    """The row is written with the personal org when the caller names none,
+    and the session takes it from the row. Kept as None, a background
+    subtask's scope check refused the chat it was launched from."""
+    mock_chat_db = mocker.MagicMock()
+    mock_chat_db.create_chat_session = mocker.AsyncMock(
+        return_value=mocker.MagicMock(
+            expert_id=None, organization_id="personal-org", team_id="personal-team"
+        )
+    )
+    mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
+    mocker.patch(
+        "backend.copilot.model.cache_chat_session", new_callable=mocker.AsyncMock
+    )
+
+    session = await create_chat_session("owner-1", dry_run=False)
+
+    assert mock_chat_db.create_chat_session.await_args.kwargs["organization_id"] is None
+    assert (session.organization_id, session.team_id) == (
+        "personal-org",
+        "personal-team",
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_save_session_to_db_backfills_late_tool_calls(
     mocker: MockerFixture,
 ) -> None:

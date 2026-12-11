@@ -5,14 +5,23 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ConnectMethodView } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/ConnectMethodView/ConnectMethodView";
-import { ConnectProviderRow } from "./ConnectProviderRow";
+import type { ConnectableProvider } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/helpers";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-import { Plug01Icon, Search01Icon } from "@hugeicons/core-free-icons";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { useEffect } from "react";
-import { useConnectToolsPanel } from "./useConnectToolsPanel";
-import { isKey } from "@/lib/keyboard";
+import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { duration, ease } from "@/components/styles/motion";
+import { isKey } from "@/lib/keyboard";
+import {
+  Add01Icon,
+  CheckmarkCircle02Icon,
+  Plug01Icon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import Image from "next/image";
+import { useEffect, useState, type MutableRefObject } from "react";
+import { ConnectProviderRow } from "./ConnectProviderRow";
+import type { ConnectToolsSurface } from "./connectToolsTracking";
+import { useConnectToolsPanel } from "./useConnectToolsPanel";
 
 interface Props {
   onBack: () => void;
@@ -20,6 +29,14 @@ interface Props {
   /** Footer wording; the defaults read as a step in a longer flow. */
   backLabel?: string;
   nextLabel?: string;
+  /** Subtitle under the heading when rendered as an onboarding step. */
+  subtitle?: string;
+  /** Where the panel is mounted, recorded on PostHog connect events. */
+  surface?: ConnectToolsSurface;
+  /** Optional ref populated with a dismiss tracker for modal backdrop close. */
+  onDismissRef?: MutableRefObject<(() => void) | null>;
+  /** Whether pressing Escape on the provider list triggers `onBack` (true in modal dialogs). */
+  closeOnEscape?: boolean;
 }
 
 const stepVariants = {
@@ -36,20 +53,46 @@ const reducedVariants = {
 
 const STEP_TRANSITION = { duration: duration.fast, ease: ease.out };
 
-// The provider picker embedded in the welcome dialog: same list → detail
-// flow as ConnectServiceDialog, but connecting never closes the dialog —
-// success slides back to the list so more tools can be wired up in one go.
+function onboardingSubtitle({
+  hasConversationPicks,
+  hasInboxPicks,
+}: {
+  hasConversationPicks: boolean;
+  hasInboxPicks: boolean;
+}) {
+  if (hasConversationPicks && hasInboxPicks) {
+    return "Connect the tools from our conversation and your inbox so your team can get straight to work.";
+  }
+  if (hasConversationPicks) {
+    return "Connect the tools from our conversation so your team can get straight to work.";
+  }
+  if (hasInboxPicks) {
+    return "Connect the tools we found in your stack so your team can get straight to work.";
+  }
+  return "Connect the tools you use every day so your team can get straight to work.";
+}
+
+// The provider picker embedded in the post-paywall onboarding step and the
+// first-run walkthrough dialog: same list → detail flow as
+// ConnectServiceDialog, but connecting never closes the host — success slides
+// back to the list so more tools can be wired up in one go.
 export function ConnectToolsPanel({
   onBack,
   onNext,
   backLabel = "Back",
   nextLabel = "Next",
+  subtitle,
+  surface = "tour_dialog",
+  onDismissRef,
+  closeOnEscape = true,
 }: Props) {
   const {
     query,
     setQuery,
     providers,
     recommendedProviders,
+    inboxProviders,
+    inboxSourceLabel,
     isPersonalized,
     isLoading,
     isError,
@@ -58,19 +101,42 @@ export function ConnectToolsPanel({
     selectedProvider,
     direction,
     connectedProviders,
+    connectedInSessionCount,
     selectedMethod,
     setSelectedMethod,
     apiKeyForm,
     handleApiKeySubmit,
+    mcpSignIn,
+    isShowingMcpPanel,
     showContinue,
     isContinueDisabled,
     isConnecting,
     handleSelect,
     handleBackToList,
+    handleInlineConnectSuccess,
     handleContinue,
-  } = useConnectToolsPanel();
+    trackCompletion,
+  } = useConnectToolsPanel({ surface });
   const reduceMotion = useReducedMotion();
   const variants = reduceMotion ? reducedVariants : stepVariants;
+
+  function handleBackExit() {
+    trackCompletion("skip");
+    onBack();
+  }
+
+  function handleNextExit() {
+    trackCompletion("continue");
+    onNext();
+  }
+
+  useEffect(() => {
+    if (!onDismissRef) return;
+    onDismissRef.current = () => trackCompletion("dismiss");
+    return () => {
+      onDismissRef.current = null;
+    };
+  });
 
   // Escape steps back one level (detail → list → out) instead of closing
   // whatever hosts the panel, which would drop a half-typed API key.
@@ -81,17 +147,52 @@ export function ConnectToolsPanel({
         handleBackToList();
         return;
       }
+      if (!closeOnEscape) return;
+      trackCompletion("dismiss");
       onBack();
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedProvider, handleBackToList, onBack]);
+  }, [
+    selectedProvider,
+    closeOnEscape,
+    handleBackToList,
+    onBack,
+    trackCompletion,
+  ]);
+
+  const primaryOrigin = isPersonalized
+    ? "conversation_pick"
+    : "popular_fallback";
+  const effectiveSubtitle =
+    subtitle ??
+    (surface === "onboarding_step"
+      ? onboardingSubtitle({
+          hasConversationPicks: isPersonalized,
+          hasInboxPicks: inboxProviders.length > 0,
+        })
+      : undefined);
 
   return (
     <div className="flex flex-col gap-4 px-5 pt-4 pb-5">
-      <Text variant="h5" tone="primary">
-        Connect your tools
-      </Text>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <Text variant="h5" tone="primary">
+            Connect your tools
+          </Text>
+          {effectiveSubtitle && (
+            <Text variant="small" tone="muted">
+              {effectiveSubtitle}
+            </Text>
+          )}
+        </div>
+        {connectedInSessionCount > 0 && (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-pill bg-success-surface px-2.5 py-1 text-caption font-medium text-success">
+            <Icon icon={CheckmarkCircle02Icon} size={14} tone="success" />
+            {connectedInSessionCount} connected
+          </span>
+        )}
+      </div>
 
       <div className="overflow-hidden">
         <AnimatePresence mode="wait" initial={false} custom={direction}>
@@ -111,10 +212,11 @@ export function ConnectToolsPanel({
                 onSelectMethod={setSelectedMethod}
                 apiKeyForm={apiKeyForm}
                 onApiKeySubmit={handleApiKeySubmit}
-                // Without this, approving on the phone drops the user back on
-                // the initial "Connect <provider>" screen, which reads as a
-                // failure. OAuth and API key both return to the list.
-                onInlineConnectSuccess={handleBackToList}
+                mcpSignIn={mcpSignIn}
+                // Without this, approving on the phone or finishing MCP OAuth
+                // drops the user back on the initial "Connect <provider>"
+                // screen, which reads as a failure. All flows return to the list.
+                onInlineConnectSuccess={handleInlineConnectSuccess}
               />
             </motion.div>
           ) : (
@@ -177,7 +279,7 @@ export function ConnectToolsPanel({
                           <li key={provider.id}>
                             <ConnectProviderRow
                               provider={provider}
-                              onSelect={handleSelect}
+                              onSelect={(id) => handleSelect(id, "search")}
                               isConnected={connectedProviders.has(provider.id)}
                             />
                           </li>
@@ -185,18 +287,67 @@ export function ConnectToolsPanel({
                       </ul>
                     )
                   ) : recommendedProviders.length > 0 ? (
+                    <>
+                      <div className="flex flex-col gap-2">
+                        <Text variant="eyebrow" as="span">
+                          {isPersonalized
+                            ? "Recommended from our conversation"
+                            : "Popular places to start"}
+                        </Text>
+                        <ul className="grid grid-cols-2 gap-2">
+                          {recommendedProviders.map((provider) => (
+                            <li key={provider.id}>
+                              <ConnectProviderRow
+                                provider={provider}
+                                onSelect={(id) =>
+                                  handleSelect(id, primaryOrigin)
+                                }
+                                isConnected={connectedProviders.has(
+                                  provider.id,
+                                )}
+                                description={provider.description}
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      {inboxProviders.length > 0 && (
+                        <div className="flex flex-col gap-2">
+                          <Text variant="eyebrow" as="span">
+                            {`Also found in your ${inboxSourceLabel}`}
+                          </Text>
+                          <ul
+                            aria-label={`Tools found in your ${inboxSourceLabel}`}
+                            className="flex flex-wrap gap-1.5"
+                          >
+                            {inboxProviders.map((provider) => (
+                              <li key={provider.id}>
+                                <InboxProviderChip
+                                  provider={provider}
+                                  isConnected={connectedProviders.has(
+                                    provider.id,
+                                  )}
+                                  onSelect={(id) =>
+                                    handleSelect(id, "inbox_chip")
+                                  }
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </>
+                  ) : inboxProviders.length > 0 ? (
                     <div className="flex flex-col gap-2">
                       <Text variant="eyebrow" as="span">
-                        {isPersonalized
-                          ? "Recommended from our conversation"
-                          : "Popular places to start"}
+                        {`Found in your ${inboxSourceLabel}`}
                       </Text>
                       <ul className="grid grid-cols-2 gap-2">
-                        {recommendedProviders.map((provider) => (
+                        {inboxProviders.map((provider) => (
                           <li key={provider.id}>
                             <ConnectProviderRow
                               provider={provider}
-                              onSelect={handleSelect}
+                              onSelect={(id) => handleSelect(id, "inbox_chip")}
                               isConnected={connectedProviders.has(provider.id)}
                               description={provider.description}
                             />
@@ -220,41 +371,105 @@ export function ConnectToolsPanel({
         </AnimatePresence>
       </div>
 
-      <div className="flex items-center justify-end gap-2">
-        {selectedProvider ? (
-          <>
-            <Button
-              variant="outline"
-              size="xs"
-              shape="sharp"
-              onClick={handleBackToList}
-            >
-              Back
-            </Button>
-            {showContinue && (
+      {!isShowingMcpPanel && (
+        <div className="flex items-center justify-end gap-2">
+          {selectedProvider ? (
+            <>
+              <Button
+                variant="outline"
+                size="xs"
+                shape="sharp"
+                onClick={handleBackToList}
+              >
+                Back
+              </Button>
+              {showContinue && (
+                <Button
+                  variant="primary"
+                  size="xs"
+                  shape="sharp"
+                  disabled={isContinueDisabled}
+                  loading={isConnecting}
+                  onClick={handleContinue}
+                >
+                  {isConnecting ? "Connecting…" : "Continue"}
+                </Button>
+              )}
+            </>
+          ) : (
+            <>
+              <Button
+                variant="outline"
+                size="xs"
+                shape="sharp"
+                onClick={handleBackExit}
+              >
+                {backLabel}
+              </Button>
               <Button
                 variant="primary"
                 size="xs"
                 shape="sharp"
-                disabled={isContinueDisabled}
-                loading={isConnecting}
-                onClick={handleContinue}
+                onClick={handleNextExit}
               >
-                {isConnecting ? "Connecting…" : "Continue"}
+                {nextLabel}
               </Button>
-            )}
-          </>
-        ) : (
-          <>
-            <Button variant="outline" size="xs" shape="sharp" onClick={onBack}>
-              {backLabel}
-            </Button>
-            <Button variant="primary" size="xs" shape="sharp" onClick={onNext}>
-              {nextLabel}
-            </Button>
-          </>
-        )}
-      </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+function InboxProviderChip({
+  provider,
+  isConnected,
+  onSelect,
+}: {
+  provider: ConnectableProvider;
+  isConnected: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const src = integrationIconSrc(provider.iconId ?? provider.id);
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
+  const broken = !src || brokenSrc === src;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(provider.id)}
+      className="group inline-flex h-8 items-center gap-1.5 rounded-pill border border-border-base bg-surface px-2.5 text-caption font-medium text-foreground-strong transition-colors hover:bg-surface-muted focus-visible:ring-1 focus-visible:ring-action-hover focus-visible:outline-none active:bg-surface-hover"
+    >
+      {broken ? (
+        <span
+          aria-hidden
+          className="flex size-4 shrink-0 items-center justify-center rounded-sm bg-surface-hover text-tiny font-semibold text-foreground-secondary uppercase"
+        >
+          {provider.name?.charAt(0) ?? provider.id.charAt(0)}
+        </span>
+      ) : (
+        <Image
+          src={src}
+          alt=""
+          width={16}
+          height={16}
+          loading="lazy"
+          className="size-4 shrink-0 object-contain"
+          onError={() => setBrokenSrc(src)}
+        />
+      )}
+      <span className="max-w-[9rem] truncate">{provider.name}</span>
+      {isConnected ? (
+        <Icon
+          icon={CheckmarkCircle02Icon}
+          size={14}
+          tone="success"
+          className="shrink-0"
+        />
+      ) : (
+        <Icon icon={Add01Icon} size={12} tone="subtle" className="shrink-0" />
+      )}
+    </button>
   );
 }

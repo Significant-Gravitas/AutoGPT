@@ -45,6 +45,7 @@ from backend.blocks._base import Block, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
+from backend.blocks.own_model_lists import own_model_replacement
 from backend.data.llm_registry.llm_models import is_llm_model_field
 from backend.data.tenancy import (
     get_user_team_ids,
@@ -237,10 +238,19 @@ class NodeModel(Node):
 
     @staticmethod
     def from_db(node: AgentNode, for_export: bool = False) -> "NodeModel":
+        input_default = type_utils.convert(node.constantInput, BlockInput)
+        # A node saved on a model its block's own list no longer offers reads
+        # as the model it runs, so the builder shows, and saves, that one.
+        if (
+            moved := own_model_replacement(
+                node.agentBlockId, input_default.get("model")
+            )
+        ) is not None:
+            input_default = {**input_default, "model": moved}
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
-            input_default=type_utils.convert(node.constantInput, BlockInput),
+            input_default=input_default,
             metadata=type_utils.convert(node.metadata, dict[str, Any]),
             graph_id=node.agentGraphId,
             graph_version=node.agentGraphVersion,
@@ -2801,6 +2811,7 @@ async def fork_graph(
             team_id=team_id,
         )
 
+    graph.organization_id, graph.team_id = organization_id, team_id
     return graph
 
 
@@ -2823,8 +2834,11 @@ async def copy_graph(
     Copies a graph to a (possibly different) team within an org.
 
     Unlike fork_graph, copy_graph preserves the original graph name
-    and accepts a target_team_id for cross-team copying.
+    and accepts a target_team_id for cross-team copying, which needs the
+    organization the team is in.
     """
+    if target_team_id and not organization_id:
+        raise ValueError("A copy into a team needs the team's organization")
     graph = await get_graph(graph_id, graph_version, user_id=user_id, for_export=True)
     if not graph:
         raise ValueError(f"Graph {graph_id} v{graph_version} not found")
@@ -2850,6 +2864,7 @@ async def copy_graph(
             team_id=dest_team,
         )
 
+    graph.organization_id, graph.team_id = organization_id, dest_team
     return graph
 
 

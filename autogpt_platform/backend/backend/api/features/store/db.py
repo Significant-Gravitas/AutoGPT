@@ -1575,7 +1575,10 @@ async def review_store_submission(
     try:
         submission = await prisma.models.StoreListingVersion.prisma().find_unique(
             where={"id": store_listing_version_id},
-            include={"AgentGraph": {"include": AGENT_GRAPH_INCLUDE}},
+            include={
+                "AgentGraph": {"include": AGENT_GRAPH_INCLUDE},
+                "StoreListing": True,
+            },
         )
 
         if not submission:
@@ -1586,6 +1589,7 @@ async def review_store_submission(
         creator_user_id = submission.AgentGraph.userId
 
         sub_graphs = []
+        submission_org_id = None
         if is_approved:
             if submission.isDeleted:
                 raise ConflictError(
@@ -1598,11 +1602,19 @@ async def review_store_submission(
                     f"{_format_graph_refs(foreign_refs)}, so it can't be approved."
                 )
             sub_graphs = await get_sub_graphs(submission.AgentGraph)
+            # The listing's org, not the version's: a version written before
+            # versions carried an org has the personal org the org bootstrap
+            # gave it, whichever org the listing is in.
+            listing = submission.StoreListing
+            submission_org_id = (
+                listing.owningOrgId if listing else submission.organizationId
+            )
 
         reviewed_submission, reactivated_id = await _record_submission_review(
             submission,
             submission.AgentGraph,
             sub_graphs,
+            organization_id=submission_org_id,
             is_approved=is_approved,
             external_comments=external_comments,
             internal_comments=internal_comments,
@@ -1642,6 +1654,7 @@ async def _record_submission_review(
     root_graph: prisma.models.AgentGraph,
     sub_graphs: list[prisma.models.AgentGraph],
     *,
+    organization_id: str | None,
     is_approved: bool,
     external_comments: str,
     internal_comments: str,
@@ -1650,6 +1663,11 @@ async def _record_submission_review(
     reactivated_id = None
     async with transaction() as tx:
         if is_approved:
+            if organization_id is None:
+                raise ValueError(
+                    "Approving a submission needs the organization its "
+                    "sub-workflows are listed in"
+                )
             # Direct and parent reviews may write the same listings. Include the
             # review target in the order in which dependencies are approved.
             for graph in sorted([root_graph, *sub_graphs], key=lambda graph: graph.id):
@@ -1662,7 +1680,7 @@ async def _record_submission_review(
                         submission.name,
                         submission.agentGraphVersion,
                         root_graph.userId,
-                        submission.organizationId,
+                        organization_id,
                     )
 
         else:

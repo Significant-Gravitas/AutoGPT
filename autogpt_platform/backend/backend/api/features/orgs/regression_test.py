@@ -1097,12 +1097,18 @@ class TestRegressionLibraryAgents:
 
             result = await fork_library_agent(LIBRARY_AGENT_ID, USER_ID)
 
-        # fork_graph must be called with the caller's user_id
+        # fork_graph must be called with the caller's user_id, and without an
+        # org given, with the personal org the library entry gets too
         mock_fork.assert_called_once_with(
-            GRAPH_ID, GRAPH_VERSION, USER_ID, organization_id=None, team_id=None
+            GRAPH_ID,
+            GRAPH_VERSION,
+            USER_ID,
+            organization_id=PERSONAL_ORG_ID,
+            team_id="team-default",
         )
         # create_library_agent must use the caller's user_id
         assert mock_create_lib.call_args.args[1] == USER_ID
+        assert mock_create_lib.call_args.kwargs["organization_id"] == PERSONAL_ORG_ID
         assert result.id == "lib-forked"
 
     @pytest.mark.asyncio
@@ -1849,6 +1855,7 @@ class TestPR10WebhookTenancy:
         mock_review.editable = True
 
         mock_actions = AsyncMock()
+        mock_actions.find_unique = AsyncMock(return_value=None)
         mock_actions.upsert = AsyncMock(return_value=mock_review)
 
         with patch(
