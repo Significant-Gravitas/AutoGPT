@@ -173,6 +173,10 @@ const test = journeyTest.extend<{
         return org;
       },
     });
+    // No page of the app stays open while its organizations go: one left
+    // open in a team organization keeps asking for it, and each ask after
+    // the delete is refused. A closed page has nothing to stop.
+    if (made.length) await page.goto("about:blank").catch(() => undefined);
     // Noted, not failed: a second error would make CI reject a test that is
     // pinned to a known bug.
     for (const org of made) {
