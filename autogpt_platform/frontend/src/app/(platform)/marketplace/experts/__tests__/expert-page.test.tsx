@@ -9,7 +9,9 @@ import { ExpertDayOneItem } from "@/app/api/__generated__/models/expertDayOneIte
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { getGetV1ListSystemProvidersMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -465,6 +467,28 @@ describe("Marketplace expert page", () => {
     expect(screen.queryByText("On your team")).toBeNull();
 
     releaseRoster();
+
+    expect(await screen.findByText("On your team")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
+  });
+
+  // The page renders before the workspace has loaded, and the roster waits
+  // for it: until it answers, a hire could make a second Maria.
+  test("waits for the workspace before offering to hire an expert already hired", async () => {
+    server.use(
+      getListExpertTemplatesMockHandler([mariaTemplate]),
+      getListExpertsMockHandler([hiredMaria]),
+    );
+    useOrgTeamStore.setState({ isLoaded: false });
+
+    renderPage();
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Maria" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
 
     expect(await screen.findByText("On your team")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Hire Maria" })).toBeNull();

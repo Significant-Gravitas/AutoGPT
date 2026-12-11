@@ -47,6 +47,7 @@ const ROUTES = listAppRoutes();
 // id, so any id shows it.
 const BROWSER_RENDERED = new Set([
   "/link/[token]",
+  "/org/invite/[token]",
   "/share/[token]",
   "/share/chat/[token]",
   "/library/agents/[id]",

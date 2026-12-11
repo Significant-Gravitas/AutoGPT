@@ -4,6 +4,8 @@ import { CopilotPage } from "../copilot/CopilotPage";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
 export default function HomePage() {
-  const organizationId = useOrgTeamStore((state) => state.activeOrgID);
-  return <CopilotPage key={organizationId ?? "personal"} />;
+  // Rebuilt on an organization switch only, never as the workspace first
+  // loads: that would drop what the page already shows.
+  const switchCount = useOrgTeamStore((state) => state.switchCount);
+  return <CopilotPage key={switchCount} />;
 }

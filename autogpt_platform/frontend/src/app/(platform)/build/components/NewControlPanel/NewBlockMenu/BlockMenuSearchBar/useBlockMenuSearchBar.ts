@@ -4,8 +4,6 @@ import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
 import { useShallow } from "zustand/react/shallow";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { getGetV2GetBuilderSuggestionsQueryKey } from "@/app/api/__generated__/endpoints/default/default";
-import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
-import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
 const SEARCH_DEBOUNCE_MS = 300;
 
@@ -20,23 +18,16 @@ export const useBlockMenuSearchBar = () => {
     })),
   );
   const queryClient = getQueryClient();
-  const tenantScope = useBuilderTenantScope();
 
+  // Every workspace's suggestions, so this stays the same when the workspace
+  // loads: a new one rebuilds the debounced search below, which cancels the
+  // search the person just typed.
   const clearSearchSession = useCallback(() => {
     setSearchId(undefined);
     queryClient.invalidateQueries({
-      queryKey: getTeamScopedQueryKey(
-        getGetV2GetBuilderSuggestionsQueryKey(),
-        tenantScope.organizationId,
-        tenantScope.teamId,
-      ),
+      queryKey: getGetV2GetBuilderSuggestionsQueryKey(),
     });
-  }, [
-    queryClient,
-    setSearchId,
-    tenantScope.organizationId,
-    tenantScope.teamId,
-  ]);
+  }, [queryClient, setSearchId]);
 
   const debouncedSetSearchQuery = useCallback(
     debounce((value: string) => {

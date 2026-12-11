@@ -48,7 +48,7 @@ from backend.data.user import (
 from backend.notifications import briefing_runner, mailerlite, owner_email
 from backend.notifications.consent import log_kept_out_skip
 from backend.notifications.dedupe import claim_daily_send, release_daily_send
-from backend.notifications.email import EmailSender
+from backend.notifications.email import AUTH_EMAIL_TAG, EmailSender
 from backend.notifications.owner_email_body import BodyFormat, InlineImage
 from backend.notifications.preferences import SERVICE_MESSAGES, wants_notification
 from backend.notifications.queue import (
@@ -64,6 +64,7 @@ from backend.notifications.tenancy import (
     authorized_notification_scopes,
     run_with_notification_guards,
     scope_keys,
+    scope_org_ids,
 )
 from backend.notifications.trial import trial_notice_disposition
 from backend.util.clients import get_database_manager_async_client
@@ -323,11 +324,12 @@ class NotificationManager(AppService):
         body: str,
         text_body: str | None = None,
         reply_to: str | None = None,
+        tag: str = AUTH_EMAIL_TAG,
     ):
         """One-off transactional email (e.g. Better Auth password-reset links
-        forwarded by the REST API). A delivery failure reaches the RPC caller;
-        a recipient Postmark has marked inactive arrives as
-        EmailUndeliverableError."""
+        forwarded by the REST API, or an organization invitation). A delivery
+        failure reaches the RPC caller; a recipient Postmark has marked
+        inactive arrives as EmailUndeliverableError."""
         try:
             await asyncio.to_thread(
                 self.email_sender.send_email_or_raise,
@@ -336,6 +338,7 @@ class NotificationManager(AppService):
                 body,
                 text_body,
                 reply_to,
+                tag=tag,
             )
         except ClientError as e:
             if e.error_code != INACTIVE_RECIPIENT_ERROR_CODE:
@@ -416,9 +419,12 @@ class NotificationManager(AppService):
                     logger.info("Dropping verdict whose reviewed version was removed")
                     return True
                 scope = event.authorization_scopes[0]
-                async with agent_graph_attachment_lease([graph_id]) as source_guard:
+                delivered_in = scope_org_ids(event.authorization_scopes)
+                async with agent_graph_attachment_lease(
+                    [graph_id], organization_ids=delivered_in
+                ) as source_guard:
                     async with store_listing_version_delivery_lease(
-                        source_id
+                        source_id, organization_ids=delivered_in
                     ) as version_guard:
                         expected_status = event.expected_store_listing_status
                         expected_reviewed_at = event.expected_store_listing_reviewed_at

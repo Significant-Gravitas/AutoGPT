@@ -1541,7 +1541,10 @@ class RunAgentTool(BaseTool):
                 emit_tool_display_name(library_agent.name)
                 return library_agent, result, False
 
-            async with agent_graph_attachment_lease([graph.id]) as attachment_guard:
+            async with agent_graph_attachment_lease(
+                [graph.id],
+                organization_ids=[graph.organization_id, session.organization_id],
+            ) as attachment_guard:
                 library_agent, result, duplicate = await attachment_guard.run(
                     attach_and_schedule()
                 )

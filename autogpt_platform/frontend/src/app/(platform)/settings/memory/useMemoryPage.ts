@@ -187,7 +187,8 @@ export function useMemoryPage() {
   return {
     ...scope,
     facts,
-    isLoadingFacts: factsQuery.isLoading,
+    // Still waiting for the workspace counts as loading, not "no memories".
+    isLoadingFacts: factsQuery.isLoading || !isLoaded,
     isFactsError: factsQuery.isError,
     factsError: factsQuery.error,
     refetchFacts: factsQuery.refetch,

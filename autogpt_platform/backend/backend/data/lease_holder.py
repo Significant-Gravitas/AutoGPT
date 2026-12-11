@@ -13,7 +13,8 @@ database manager refuses an id that names another instance
 
 An id that names no holder was made in-process (the API server holds its own
 leases), or where the database manager advertises no address: a stack running
-a single replica of it, such as docker compose.
+a single replica of it, such as docker compose. So is the id of a lease that
+isn't held (`backend.data.lease_mode`), which any replica answers.
 """
 
 import logging
@@ -25,8 +26,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from backend.data.lease_mode import live_lease_mode
 from backend.util.exceptions import ConflictError
-from backend.util.settings import Config
+from backend.util.settings import Config, LiveLeaseMode
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +153,8 @@ def require_held_here(lease_id: str) -> None:
 
 def require_routable() -> None:
     """Raise when this database manager can't grant a lease a client could
-    reach again (`refuse_unroutable_leases`)."""
+    reach again (`refuse_unroutable_leases`). Asked only of a lease it is
+    about to hold: one granted unheld needs no route back."""
     if _refusing_leases:
         raise LeaseRoutingUnavailable(
             f"database manager has no {LEASE_HOST_ENV}; refusing leases"
@@ -162,15 +165,30 @@ def refuse_unroutable_leases() -> None:
     """Called as the database manager starts. In Kubernetes it runs as
     several replicas behind one service, and without an address to route by
     every later call about a lease it granted would land on a replica at
-    random: so it refuses every lease, loudly, rather than grant ones that
-    fail later at random."""
+    random: so it refuses every lease it would hold, loudly, rather than grant
+    ones that fail later at random. With leases off it holds none, so it
+    refuses none (`backend.data.lease_mode`)."""
     global _refusing_leases
     _refusing_leases = bool(os.environ.get("KUBERNETES_SERVICE_HOST")) and (
         own_holder() is None
     )
-    if _refusing_leases:
-        logger.error(
+    if not _refusing_leases:
+        return
+    mode = live_lease_mode()
+    if mode is LiveLeaseMode.OFF:
+        logger.info(
             f"{LEASE_HOST_ENV} is not set on this database manager, which runs "
-            "in Kubernetes: every lease is refused until the deployment sets it "
-            "to the pod's IP"
+            "in Kubernetes. Live leases are off, so none is held or refused; "
+            "set it before turning them on"
         )
+        return
+    refused = (
+        "every lease on a resource in a team org"
+        if mode is LiveLeaseMode.TEAM_ORGS
+        else "every lease"
+    )
+    logger.error(
+        f"{LEASE_HOST_ENV} is not set on this database manager, which runs "
+        f"in Kubernetes: {refused} is refused until the deployment sets it "
+        "to the pod's IP"
+    )

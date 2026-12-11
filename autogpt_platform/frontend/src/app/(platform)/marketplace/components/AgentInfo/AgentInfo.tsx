@@ -37,6 +37,9 @@ interface AgentInfoProps {
   version: string;
   storeListingVersionId: string;
   libraryAgent?: LibraryAgent;
+  // Whether the lookup of this listing in the Library is still to answer:
+  // until it has, adding could make a second copy.
+  libraryAgentPending?: boolean;
   creatorSlug?: string;
   agentSlug?: string;
 }
@@ -55,6 +58,7 @@ export const AgentInfo = ({
   version,
   storeListingVersionId,
   libraryAgent,
+  libraryAgentPending = false,
   creatorSlug,
   agentSlug,
 }: AgentInfoProps) => {
@@ -191,7 +195,9 @@ export const AgentInfo = ({
                   className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-glow hover:shadow-brand/40"
                   /* oxlint-enable design-system/no-restyle */
                   data-testid="agent-add-library-button"
-                  disabled={isAddingAgentToLibrary}
+                  // Disabled until the Library lookup answers: adding before
+                  // then could make a second copy.
+                  disabled={isAddingAgentToLibrary || libraryAgentPending}
                   loading={isAddingAgentToLibrary}
                   leftIcon={
                     !isAddingAgentToLibrary && !libraryAgent ? (
@@ -224,6 +230,7 @@ export const AgentInfo = ({
                   agentSlug={agentSlug}
                   agentName={name}
                   agentGraphID={agentGraphID}
+                  libraryLookupPending={libraryAgentPending}
                   variant="primary"
                   size="large"
                   /* oxlint-disable design-system/no-arbitrary-values -- the hover glow has no shadow token */

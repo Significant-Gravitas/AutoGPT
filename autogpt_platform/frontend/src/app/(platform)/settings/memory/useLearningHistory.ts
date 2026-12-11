@@ -162,9 +162,10 @@ export function useLearningHistory(scopeExpertID: string | null) {
     closeRecord: () => setOpenRecord(null),
     refreshHistory,
     items: historyQuery.data ?? [],
-    isLoading: historyQuery.isLoading,
+    // Still waiting for the workspace counts as loading, not an empty history.
+    isLoading: historyQuery.isLoading || !isReady,
     decisions: decisionsQuery.data ?? [],
-    isDecisionsLoading: decisionsQuery.isLoading,
+    isDecisionsLoading: decisionsQuery.isLoading || !isReady,
     decideProposal,
     isDeciding,
   };

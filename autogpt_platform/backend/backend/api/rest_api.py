@@ -71,6 +71,7 @@ import backend.api.features.onboarding_dump.routes as onboarding_dump_routes
 import backend.api.features.onboarding_dump.voice_handoff as voice_handoff
 import backend.api.features.orgs.grant_routes
 import backend.api.features.orgs.invitation_routes
+import backend.api.features.orgs.invitee_routes
 import backend.api.features.orgs.memory_routes
 import backend.api.features.orgs.routes as org_routes
 import backend.api.features.orgs.team_routes
@@ -715,6 +716,11 @@ app.include_router(
 )
 app.include_router(
     backend.api.features.orgs.invitation_routes.router,
+    tags=["v2", "invitations"],
+    prefix="/api/invitations",
+)
+app.include_router(
+    backend.api.features.orgs.invitee_routes.router,
     tags=["v2", "invitations"],
     prefix="/api/invitations",
 )

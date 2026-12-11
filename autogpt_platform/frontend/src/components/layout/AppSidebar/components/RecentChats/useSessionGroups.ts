@@ -56,7 +56,9 @@ export function useSessionGroups(pinnedSeparately: boolean) {
     pinnedSessions: (data?.pinned ?? []).filter(
       (session) => !deletingIds.includes(session.id),
     ),
-    isLoading: query.isLoading,
+    // Waiting for the workspace is loading too: a query that waits reports it
+    // isn't, and "No conversations yet" would show on every page load.
+    isLoading: query.isLoading || !isReady,
     // Only a read that never succeeded counts: a failed poll keeps showing
     // the chats it already has.
     loadError: !data && query.isError ? query.error : null,

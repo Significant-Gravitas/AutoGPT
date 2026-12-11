@@ -19,8 +19,9 @@ import { useLearningHistory } from "./useLearningHistory";
 import { useMemoryPage } from "./useMemoryPage";
 
 export default function SettingsMemoryPage() {
-  const organizationID = useOrgTeamStore((state) => state.activeOrgID);
-  return <SettingsMemoryContent key={organizationID ?? "personal"} />;
+  // Rebuilt on an organization switch only, never as the workspace first loads.
+  const switchCount = useOrgTeamStore((state) => state.switchCount);
+  return <SettingsMemoryContent key={switchCount} />;
 }
 
 function SettingsMemoryContent() {
