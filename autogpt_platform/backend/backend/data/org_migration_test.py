@@ -1299,6 +1299,35 @@ class TestMigrateStoreListings:
         result = await migrate_store_listings()
         assert result == 3
 
+    @pytest.mark.asyncio
+    async def test_names_why_listings_are_left_without_an_org(
+        self, mock_prisma, caplog
+    ):
+        mock_prisma.query_raw = AsyncMock(
+            return_value=[{"total": 3, "noPersonalOrg": 1, "sample": ["l1", "l2"]}]
+        )
+
+        with caplog.at_level(logging.WARNING, logger="backend.data.org_migration"):
+            await migrate_store_listings()
+
+        assert (
+            "3 store listings still have no org: 1 whose owner has no personal org, "
+            "2 whose workflow is not in the owner's personal org. First ids: l1, l2"
+        ) in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_says_nothing_when_every_listing_has_an_org(
+        self, mock_prisma, caplog
+    ):
+        mock_prisma.query_raw = AsyncMock(
+            return_value=[{"total": 0, "noPersonalOrg": 0, "sample": None}]
+        )
+
+        with caplog.at_level(logging.WARNING, logger="backend.data.org_migration"):
+            await migrate_store_listings()
+
+        assert "still have no org" not in caplog.text
+
 
 # ---------------------------------------------------------------------------
 # run_migration (orchestrator)

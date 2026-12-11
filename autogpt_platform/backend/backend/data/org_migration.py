@@ -915,15 +915,38 @@ async def migrate_store_listings() -> int:
     )
     if result > 0:
         logger.info(f"Org migration: assigned {result} store listings to orgs")
-    left = await prisma.query_raw(
-        'SELECT count(*)::int AS "count" FROM "StoreListing" WHERE "owningOrgId" IS NULL'
-    )
-    if left and left[0]["count"] > 0:
-        logger.warning(
-            f"Org migration: {left[0]['count']} store listings still have no org "
-            "(their workflow is in another org, or their owner has no personal org)"
-        )
+    await _warn_about_listings_left_without_an_org()
     return result
+
+
+async def _warn_about_listings_left_without_an_org() -> None:
+    """Name why listings are still without an org, with a few of their ids,
+    so whoever reads the start-up log can find and fix them."""
+    rows = await prisma.query_raw(
+        """
+        SELECT count(*)::int AS "total",
+               count(*) FILTER (WHERE personal."id" IS NULL)::int AS "noPersonalOrg",
+               (array_agg(sl."id" ORDER BY sl."id"))[1:5] AS "sample"
+        FROM "StoreListing" sl
+        LEFT JOIN LATERAL (
+            SELECT o."id"
+            FROM "OrgMember" om
+            JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
+            WHERE om."userId" = sl."owningUserId" AND om."isOwner" = true
+            LIMIT 1
+        ) personal ON true
+        WHERE sl."owningOrgId" IS NULL
+        """
+    )
+    if not rows or not rows[0]["total"]:
+        return
+    total, no_personal_org = rows[0]["total"], rows[0]["noPersonalOrg"]
+    logger.warning(
+        f"Org migration: {total} store listings still have no org: "
+        f"{no_personal_org} whose owner has no personal org, "
+        f"{total - no_personal_org} whose workflow is not in the owner's personal org. "
+        f"First ids: {', '.join(rows[0]['sample'] or [])}"
+    )
 
 
 async def assign_store_listing_versions(

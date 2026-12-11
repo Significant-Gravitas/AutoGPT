@@ -72,8 +72,9 @@ async def db() -> AsyncIterator[None]:
 async def test_a_pre_orgs_listing_and_its_version_take_their_workflows_org(
     db: None, mocker: MockerFixture
 ):
-    seller = await _person()
+    made: list[str] = []
     try:
+        seller = await _person(made)
         rows = await _pre_orgs_listing(seller=seller.user, workflow_owner=seller.user)
 
         placement = await _bootstrap(mocker, rows)
@@ -85,15 +86,16 @@ async def test_a_pre_orgs_listing_and_its_version_take_their_workflows_org(
             later_steps_ran=True,
         )
     finally:
-        await _forget(seller)
+        await _forget(made)
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_listing_whose_workflow_is_in_another_org_is_left_and_the_rest_runs(
     db: None, mocker: MockerFixture
 ):
-    seller, workflow_owner = await _person(), await _person()
+    made: list[str] = []
     try:
+        seller, workflow_owner = await _person(made), await _person(made)
         rows = await _pre_orgs_listing(
             seller=seller.user, workflow_owner=workflow_owner.user
         )
@@ -107,7 +109,7 @@ async def test_a_listing_whose_workflow_is_in_another_org_is_left_and_the_rest_r
             later_steps_ran=True,
         )
     finally:
-        await _forget(seller, workflow_owner)
+        await _forget(made)
 
 
 async def _bootstrap(mocker: MockerFixture, rows: PreOrgsListing) -> Placement:
@@ -164,8 +166,11 @@ async def _placement(
     )
 
 
-async def _person() -> Person:
+async def _person(made: list[str]) -> Person:
+    """A user with their personal org, recorded in *made* before anything is
+    written, so the test's cleanup finds whatever got created."""
     user = f"bootstrap-{uuid.uuid4().hex[:8]}"
+    made.append(user)
     await prisma.user.create(data={"id": user, "email": f"{user}@example.com"})
     org = await create_personal_org(user, user, user)
     team = await prisma.team.find_first_or_raise(
@@ -216,12 +221,11 @@ async def _pre_orgs_listing(seller: str, workflow_owner: str) -> PreOrgsListing:
     return PreOrgsListing(graph=graph.id, listing=listing.id, version=version.id)
 
 
-async def _forget(*people: Person) -> None:
-    users = [person.user for person in people]
+async def _forget(users: list[str]) -> None:
     await prisma.storelisting.delete_many(where={"owningUserId": {"in": users}})
     await prisma.profile.delete_many(where={"userId": {"in": users}})
     await prisma.agentgraph.delete_many(where={"userId": {"in": users}})
     await prisma.user.delete_many(where={"id": {"in": users}})
     await prisma.organization.delete_many(
-        where={"id": {"in": [person.org for person in people]}}
+        where={"isPersonal": True, "bootstrapUserId": {"in": users}}
     )
