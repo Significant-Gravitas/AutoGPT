@@ -1,11 +1,13 @@
-"""A fake Replicate HTTP API, so tests drive the real SDK through httpx.MockTransport."""
+"""A fake Replicate HTTP API, mounted with an httpx.MockTransport under the
+blocks' real request code."""
 
 import json
 from typing import Any
 
 import httpx
 import pytest
-from replicate.client import Client as RealReplicateClient
+
+from backend.blocks.replicate import _helper
 
 NOT_FOUND = {"detail": "The requested resource could not be found.", "status": 404}
 
@@ -18,6 +20,8 @@ class FakeReplicate:
         self.versions: dict[str, set[str]] = {}
         self.requests: list[tuple[str, str, dict]] = []
         self.status = "succeeded"
+        # Statuses a new prediction reports before ``status``, one per poll.
+        self.running: tuple[str, ...] = ()
         self.error: str | None = None
         self.output: Any = "a cat on a sofa"
         self.metrics: dict | None = {"predict_time": 1.5}
@@ -66,13 +70,16 @@ class FakeReplicate:
         if self.fail_with:
             return httpx.Response(self.fail_with[0], json=self.fail_with[1])
         if request.method == "POST" and path == "/v1/predictions":
-            return httpx.Response(201, json=self._prediction("", body))
+            return httpx.Response(201, json=self._prediction("", body["version"]))
         if request.method == "POST" and path.endswith("/predictions"):
             name = path.removeprefix("/v1/models/").removesuffix("/predictions")
             model = self.models.get(name)
             if model is None or not model["is_official"]:
                 return httpx.Response(404, json=NOT_FOUND)
-            return httpx.Response(201, json=self._prediction(name, body))
+            # Replicate answers an official model's prediction with no version.
+            return httpx.Response(201, json=self._prediction(name, None))
+        if request.method == "GET" and path == "/v1/predictions/pred-1":
+            return httpx.Response(200, json=self._prediction("", None))
 
         if request.method == "GET" and path.startswith("/v1/models/"):
             name, _, version = path.removeprefix("/v1/models/").partition("/versions/")
@@ -90,13 +97,15 @@ class FakeReplicate:
     def predictions_created(self) -> list[str]:
         return [p for m, p, _ in self.requests if m == "POST"]
 
-    def _prediction(self, model: str, body: dict) -> dict:
+    def _prediction(self, model: str, version: str | None) -> dict:
+        if self.running:
+            status, self.running = self.running[0], self.running[1:]
+            return {"id": "pred-1", "model": model, "status": status, "metrics": {}}
         return {
             "id": "pred-1",
             "model": model,
-            "version": body.get("version", ""),
+            "version": version,
             "status": self.status,
-            "input": body.get("input", {}),
             "output": self.output,
             "logs": "",
             "error": self.error,
@@ -108,13 +117,9 @@ class FakeReplicate:
 @pytest.fixture
 def fake_replicate(monkeypatch) -> FakeReplicate:
     fake = FakeReplicate()
-
-    def build(**kwargs):
-        return RealReplicateClient(
-            transport=httpx.MockTransport(fake.handler), **kwargs
-        )
-
     monkeypatch.setattr(
-        "backend.blocks.replicate.replicate_block.ReplicateClient", build
+        _helper, "_transport", lambda: httpx.MockTransport(fake.handler)
     )
+    monkeypatch.setattr(_helper, "_POLL_SECONDS", 0)
+    monkeypatch.setattr(_helper, "_RETRY_BACKOFF_SECONDS", 0)
     return fake

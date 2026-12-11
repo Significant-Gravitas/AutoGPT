@@ -1,17 +1,32 @@
+import asyncio
 import logging
 import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any
 
-from pydantic import BaseModel, ValidationError
-from replicate.client import Client as ReplicateClient
-from replicate.exceptions import ReplicateError
+import httpx
+from pydantic import BaseModel, Field, SecretStr
 from replicate.helpers import FileOutput
-from replicate.prediction import Prediction
 
 logger = logging.getLogger(__name__)
 
 ReplicateOutputs = FileOutput | list[FileOutput] | list[str] | str | list[dict]
 
-_MODEL_NAME = re.compile(r"[\w.-]+/[\w.-]+")
+REPLICATE_API = "https://api.replicate.com/v1"
+_REQUEST_TIMEOUT_SECONDS = 30
+_CANCEL_TIMEOUT_SECONDS = 10
+_POLL_SECONDS = 0.5
+_RUNNING_STATUSES = ("starting", "processing")
+# GET requests (the polls and the model lookup) that meet one of these, or a
+# connection error, are sent again, after the wait Retry-After names or a
+# backoff. Creating a prediction is a POST and is never retried: a second one
+# would be billed.
+_RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
+_RETRY_MAX_ATTEMPTS = 5
+_RETRY_BACKOFF_SECONDS = 0.5
+_RETRY_MAX_WAIT_SECONDS = 30
+_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 _VERSION = re.compile(r"[A-Za-z0-9]+")
 
 
@@ -19,82 +34,165 @@ class ReplicateModelNotRunnableError(ValueError):
     """The block can't run this model or version, so no prediction was made."""
 
 
-async def start_prediction(
-    client: ReplicateClient,
+class ReplicateAPIError(RuntimeError):
+    """Replicate's API answered with an error status."""
+
+    def __init__(self, status: int, detail: str):
+        self.status = status
+        self.detail = detail
+        super().__init__(f"Replicate API error {status}: {detail}")
+
+
+class ReplicatePredictionError(RuntimeError):
+    """The prediction ended without succeeding (failed or canceled)."""
+
+    def __init__(self, status: str, error: Any):
+        self.status = status
+        self.error = error
+        if status == "canceled":
+            message = "Replicate prediction was canceled"
+        else:
+            message = f"Replicate prediction {status}: {error or 'unknown error'}"
+        super().__init__(message)
+
+
+class FinishedPrediction(BaseModel):
+    id: str
+    # The output as Replicate sent it (URLs are plain strings).
+    output: Any = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+async def runnable_version(
+    api_key: SecretStr, model_name: str, version: str | None, *, priced: bool
+) -> str | None:
+    """Check the block may run this model, and return the version to run.
+
+    A model the block has no price for runs only if it is a community model,
+    which Replicate bills by run time.
+    """
+    _require_model_name(model_name)
+    if priced and not version:
+        return None
+    headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
+    async with _client(headers) as http:
+        if not version:
+            model = await _require_community_model(http, model_name)
+            return _latest_version_id(model, model_name)
+        await _require_version_of(http, model_name, version)
+        if not priced:
+            await _require_community_model(http, model_name)
+        return version
+
+
+async def run_prediction(
+    api_key: SecretStr,
     model_name: str,
-    version: str | None,
     model_inputs: dict,
     *,
-    priced: bool,
-) -> Prediction:
-    """Start a run; a model the block has no price for runs only if it is a
-    community model, which Replicate bills by run time."""
-    if not _MODEL_NAME.fullmatch(model_name):
-        raise ReplicateModelNotRunnableError(
-            f"Replicate model name '{model_name}' must look like 'owner/model-name'."
-        )
-    if version:
-        await _require_version_of(client, model_name, version)
-        if not priced:
-            await _require_community_model(client, model_name)
-        return await client.predictions.async_create(
-            version=version, input=model_inputs
-        )
-    if priced:
-        return await create_unpinned_prediction(client, model_name, model_inputs)
-    listing = await _require_community_model(client, model_name)
-    return await client.predictions.async_create(
-        version=_latest_version_id(listing, model_name), input=model_inputs
-    )
+    version: str | None = None,
+) -> FinishedPrediction:
+    """Run a Replicate model and wait for its result, over plain HTTP.
 
+    Not the replicate SDK: for official models Replicate answers a new
+    prediction with ``"version": null``, which replicate 1.x can't parse
+    (the prediction would start, and be billed, but the call would fail).
 
-async def create_unpinned_prediction(
-    client: ReplicateClient, model_name: str, model_inputs: dict
-) -> Prediction:
-    """Start a prediction for a model given without a version hash.
+    A pinned ``version`` runs through ``/v1/predictions``. Without one the
+    model-level endpoint runs the model; it only serves official models and
+    answers 404 for community models, so on a 404 we run the model's latest
+    published version instead.
 
-    Replicate's model-level endpoint (``/v1/models/{owner}/{name}/predictions``)
-    only serves official models and answers 404 for community models, so on
-    a 404 we run the model's latest published version instead.
+    If we stop waiting before the prediction finishes (an error, a timeout or
+    a cancelled task), the prediction is cancelled so it is not billed on.
+    A cancel that lands while the create request is still in flight can't
+    stop the prediction: we never learn its id.
     """
-    try:
-        return await client.predictions.async_create(
-            model=model_name, input=model_inputs
+    headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
+    async with _client(headers) as http:
+        prediction = await _create(http, model_name, model_inputs, version)
+        prediction_id = prediction.get("id")
+        if not isinstance(prediction_id, str) or not prediction_id:
+            raise RuntimeError(
+                f"Replicate sent no prediction id: {_shorten(repr(prediction))}"
+            )
+        try:
+            while prediction.get("status") in _RUNNING_STATUSES:
+                await asyncio.sleep(_POLL_SECONDS)
+                prediction = await _request_json(
+                    http, "GET", f"/predictions/{prediction_id}"
+                )
+            status = prediction.get("status")
+            if status != "succeeded":
+                raise ReplicatePredictionError(str(status), prediction.get("error"))
+            return FinishedPrediction(
+                id=prediction_id,
+                output=prediction.get("output"),
+                metrics=prediction.get("metrics") or {},
+            )
+        finally:
+            if prediction.get("status") in _RUNNING_STATUSES:
+                await _send_cancel_shielded(headers, prediction_id)
+
+
+async def _create(
+    http: httpx.AsyncClient, model_name: str, model_inputs: dict, version: str | None
+) -> dict:
+    if version:
+        # The name isn't sent: the version hash alone picks the model.
+        return await _request_json(
+            http,
+            "POST",
+            "/predictions",
+            json={"version": version, "input": model_inputs},
         )
-    except ReplicateError as e:
+    _require_model_name(model_name)
+    try:
+        return await _request_json(
+            http,
+            "POST",
+            f"/models/{model_name}/predictions",
+            json={"input": model_inputs},
+        )
+    except ReplicateAPIError as e:
         if e.status != 404:
             raise
-
-    listing = await _get_listing(client, model_name)
-    return await client.predictions.async_create(
-        version=_latest_version_id(listing, model_name), input=model_inputs
+    latest = await _resolve_latest_version(http, model_name)
+    return await _request_json(
+        http, "POST", "/predictions", json={"version": latest, "input": model_inputs}
     )
 
 
-class _VersionRef(BaseModel):
-    id: str
+async def _resolve_latest_version(http: httpx.AsyncClient, model_name: str) -> str:
+    return _latest_version_id(await _get_model(http, model_name), model_name)
 
 
-class _ModelListing(BaseModel):
-    is_official: bool
-    latest_version: _VersionRef | None = None
+def _require_model_name(model_name: str) -> None:
+    if not _MODEL_NAME.fullmatch(model_name):
+        raise ReplicateModelNotRunnableError(
+            f"Replicate model '{model_name}' is not a model name. Use "
+            "'owner/model-name', as shown on the model's page on Replicate."
+        )
 
 
-async def _require_community_model(
-    client: ReplicateClient, model_name: str
-) -> _ModelListing:
-    listing = await _get_listing(client, model_name)
-    if listing.is_official:
+async def _require_community_model(http: httpx.AsyncClient, model_name: str) -> dict:
+    model = await _get_model(http, model_name)
+    is_official = model.get("is_official")
+    if not isinstance(is_official, bool):
+        raise RuntimeError(
+            f"Replicate returned an unexpected listing for model '{model_name}'"
+        )
+    if is_official:
         raise ReplicateModelNotRunnableError(
             f"Replicate model '{model_name}' is an official model with its own "
             "price, and the Replicate block can't run it yet. Use another model, "
             "or a block made for this one."
         )
-    return listing
+    return model
 
 
 async def _require_version_of(
-    client: ReplicateClient, model_name: str, version: str
+    http: httpx.AsyncClient, model_name: str, version: str
 ) -> None:
     """Replicate runs a version by its hash alone, so check it is the named model's."""
     if not _VERSION.fullmatch(version):
@@ -102,10 +200,8 @@ async def _require_version_of(
             f"Version '{version}' is not a Replicate version hash."
         )
     try:
-        await client._async_request(
-            "GET", f"/v1/models/{model_name}/versions/{version}"
-        )
-    except ReplicateError as e:
+        await _request_json(http, "GET", f"/models/{model_name}/versions/{version}")
+    except ReplicateAPIError as e:
         if e.status != 404:
             raise
         raise ReplicateModelNotRunnableError(
@@ -115,33 +211,140 @@ async def _require_version_of(
         ) from e
 
 
-async def _get_listing(client: ReplicateClient, model_name: str) -> _ModelListing:
+async def _get_model(http: httpx.AsyncClient, model_name: str) -> dict:
     try:
-        # The SDK's Model drops `is_official`, so read the listing directly.
-        response = await client._async_request("GET", f"/v1/models/{model_name}")
-    except ReplicateError as e:
+        return await _request_json(http, "GET", f"/models/{model_name}")
+    except ReplicateAPIError as e:
         if e.status != 404:
             raise
         raise ReplicateModelNotRunnableError(
             f"Replicate model '{model_name}' was not found. Check that the name "
             "is 'owner/model-name' and that your API key can access it."
         ) from e
-    try:
-        return _ModelListing.model_validate(response.json())
-    except ValidationError as e:
-        raise RuntimeError(
-            f"Replicate returned an unexpected listing for model '{model_name}'"
-        ) from e
 
 
-def _latest_version_id(listing: _ModelListing, model_name: str) -> str:
-    if listing.latest_version is None:
+def _latest_version_id(model: dict, model_name: str) -> str:
+    latest_version = model.get("latest_version")
+    if not isinstance(latest_version, dict) or not latest_version.get("id"):
         raise ReplicateModelNotRunnableError(
             f"Replicate model '{model_name}' has no published version to run. "
             "Set 'version' to a version hash from the model's Versions tab on "
             "Replicate."
         )
-    return listing.latest_version.id
+    return str(latest_version["id"])
+
+
+async def _request_json(
+    http: httpx.AsyncClient, method: str, path: str, *, json: dict | None = None
+) -> dict:
+    response = await _send(http, method, path, json=json)
+    if response.is_error:
+        raise ReplicateAPIError(response.status_code, _error_detail(response))
+    try:
+        body = response.json()
+    except ValueError as e:
+        raise RuntimeError(f"Replicate sent no JSON ({response.status_code})") from e
+    if not isinstance(body, dict):
+        raise RuntimeError(f"Unexpected answer from Replicate: {_shorten(repr(body))}")
+    return body
+
+
+async def _send(
+    http: httpx.AsyncClient, method: str, path: str, *, json: dict | None = None
+) -> httpx.Response:
+    """Send one request. A GET that meets a connection error or a status in
+    ``_RETRY_STATUS_CODES`` is sent again, up to ``_RETRY_MAX_ATTEMPTS`` times
+    in all. A POST is sent once: a second create would start a second
+    prediction."""
+    url = f"{REPLICATE_API}{path}"
+    retries_left = _RETRY_MAX_ATTEMPTS - 1 if method == "GET" else 0
+    attempt = 1
+    while True:
+        try:
+            response = await http.request(method, url, json=json)
+        except httpx.TransportError:
+            if retries_left < 1:
+                raise
+            wait = _retry_wait(attempt, None)
+        else:
+            if retries_left < 1 or response.status_code not in _RETRY_STATUS_CODES:
+                return response
+            wait = _retry_wait(attempt, response.headers.get("Retry-After"))
+            await response.aclose()
+        logger.debug("Retrying Replicate %s %s in %.1fs", method, path, wait)
+        await asyncio.sleep(wait)
+        attempt += 1
+        retries_left -= 1
+
+
+def _retry_wait(attempt: int, retry_after: str | None) -> float:
+    """Seconds to wait before sending a GET again: what Retry-After names (in
+    seconds or as a date), else a backoff that doubles each attempt. Never
+    more than ``_RETRY_MAX_WAIT_SECONDS``."""
+    wait = _RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1)
+    retry_after = (retry_after or "").strip()
+    if retry_after.isdigit():
+        wait = float(retry_after)
+    elif retry_after:
+        try:
+            until = parsedate_to_datetime(retry_after)
+            wait = (until - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError):
+            pass
+    return max(0.0, min(wait, _RETRY_MAX_WAIT_SECONDS))
+
+
+def _error_detail(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        return _shorten(response.text or response.reason_phrase)
+    if isinstance(body, dict):
+        return _shorten(str(body.get("detail") or body.get("title") or body))
+    return _shorten(str(body))
+
+
+def _shorten(text: str) -> str:
+    """Keep error messages short: Replicate echoes inputs, which can hold
+    uploaded files as data URIs of several MB."""
+    limit = 500
+    return text if len(text) <= limit else f"{text[:limit]}…"
+
+
+def _client(headers: dict[str, str]) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=_transport(), headers=headers, timeout=_REQUEST_TIMEOUT_SECONDS
+    )
+
+
+def _transport() -> httpx.AsyncBaseTransport:
+    return httpx.AsyncHTTPTransport()
+
+
+# Cancel requests still running after their caller was cancelled again.
+_pending_cancels: set[asyncio.Task] = set()
+
+
+async def _send_cancel_shielded(headers: dict[str, str], prediction_id: str) -> None:
+    """Cancel the prediction. Shielded, so a caller that is cancelled again
+    while it waits still sends the request."""
+    task = asyncio.ensure_future(_cancel(headers, prediction_id))
+    _pending_cancels.add(task)
+    task.add_done_callback(_pending_cancels.discard)
+    await asyncio.shield(task)
+
+
+async def _cancel(headers: dict[str, str], prediction_id: str) -> None:
+    try:
+        async with asyncio.timeout(_CANCEL_TIMEOUT_SECONDS):
+            async with _client(headers) as http:
+                await _request_json(
+                    http, "POST", f"/predictions/{prediction_id}/cancel"
+                )
+    except Exception:
+        logger.warning(
+            "Could not cancel Replicate prediction %s", prediction_id, exc_info=True
+        )
 
 
 def extract_result(output: ReplicateOutputs) -> str:

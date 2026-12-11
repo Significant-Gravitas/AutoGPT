@@ -33,7 +33,6 @@ from backend.blocks.enrichlayer.linkedin import (
 )
 from backend.blocks.fal.ai_video_generator import AIVideoGeneratorBlock
 from backend.blocks.flux_kontext import AIImageEditorBlock, FluxKontextModelName
-from backend.blocks.ideogram import IdeogramModelBlock
 from backend.blocks.jina.chunking import JinaChunkingBlock
 from backend.blocks.jina.embeddings import JinaEmbeddingBlock
 from backend.blocks.jina.fact_checker import FactCheckerBlock
@@ -84,7 +83,6 @@ from backend.integrations.credentials_store import (
     enrichlayer_credentials,
     fal_credentials,
     groq_credentials,
-    ideogram_credentials,
     jina_credentials,
     llama_api_credentials,
     mem0_credentials,
@@ -457,30 +455,6 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
             },
         )
     ],
-    # Ideogram V2/default = $0.08/image; V3 Quality = $0.09/image.
-    IdeogramModelBlock: [
-        BlockCost(
-            cost_amount=12,
-            cost_filter={
-                "credentials": {
-                    "id": ideogram_credentials.id,
-                    "provider": ideogram_credentials.provider,
-                    "type": ideogram_credentials.type,
-                }
-            },
-        ),
-        BlockCost(
-            cost_amount=14,
-            cost_filter={
-                "ideogram_model_name": "V_3",
-                "credentials": {
-                    "id": ideogram_credentials.id,
-                    "provider": ideogram_credentials.provider,
-                    "type": ideogram_credentials.type,
-                },
-            },
-        ),
-    ],
     ReplicateFluxAdvancedModelBlock: [
         BlockCost(
             cost_amount=10,
@@ -548,6 +522,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
             cost_amount=14,  # Nano Banana 2
             cost_filter={
                 "model": FluxKontextModelName.NANO_BANANA_2,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
+        BlockCost(
+            # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=6,
+            cost_filter={
+                "model": FluxKontextModelName.NANO_BANANA_3,
                 "credentials": {
                     "id": replicate_credentials.id,
                     "provider": replicate_credentials.provider,
@@ -770,6 +757,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                 },
             },
         ),
+        BlockCost(
+            # Nano Banana 3: $0.0504/image at 2K x 1.5 = 7.56, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=8,
+            cost_filter={
+                "model": ImageGenModel.NANO_BANANA_3,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
     ],
     AIImageCustomizerBlock: [
         BlockCost(
@@ -798,6 +798,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
             cost_amount=21,  # Nano Banana 2: same pricing tier as Pro
             cost_filter={
                 "model": GeminiImageModel.NANO_BANANA_2,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
+        BlockCost(
+            # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=6,
+            cost_filter={
+                "model": GeminiImageModel.NANO_BANANA_3,
                 "credentials": {
                     "id": replicate_credentials.id,
                     "provider": replicate_credentials.provider,

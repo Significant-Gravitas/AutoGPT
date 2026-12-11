@@ -1,9 +1,9 @@
 """What ReplicateModelBlock charges for a run.
 
 Official models are charged their published Replicate price (``_pricing.py``),
-community models their run time. Runs go through the real SDK against
-``conftest.FakeReplicate``, and the charge is read with the executor's own
-``block_usage_cost``, as it is billed.
+community models their run time. Runs go through the real request code
+against ``conftest.FakeReplicate``, and the charge is read with the executor's
+own ``block_usage_cost``, as it is billed.
 """
 
 import pytest
@@ -56,6 +56,29 @@ async def test_official_model_is_charged_its_replicate_price(fake_replicate):
         fake_replicate, "google/veo-3.1", {"duration": 4, "generate_audio": False}
     )
 
+    assert block.execution_stats.provider_cost == pytest.approx(0.80)
+    assert _charged_credits(block) == 120
+
+
+@pytest.mark.asyncio
+async def test_official_model_is_charged_from_the_finished_prediction(
+    fake_replicate,
+):
+    """Replicate answers an official model's new prediction with no version,
+    metrics or output; the charge is the quantity the finished run reports."""
+    fake_replicate.add_model("google/veo-3.1", official=True)
+    fake_replicate.running = ("starting", "processing")
+    fake_replicate.metrics = {"billing.video_output_duration_seconds": 4}
+
+    block = await _run(
+        fake_replicate, "google/veo-3.1", {"duration": 8, "generate_audio": False}
+    )
+
+    assert [(m, p) for m, p, _ in fake_replicate.requests] == [
+        ("POST", "/v1/models/google/veo-3.1/predictions"),
+        ("GET", "/v1/predictions/pred-1"),
+        ("GET", "/v1/predictions/pred-1"),
+    ]
     assert block.execution_stats.provider_cost == pytest.approx(0.80)
     assert _charged_credits(block) == 120
 

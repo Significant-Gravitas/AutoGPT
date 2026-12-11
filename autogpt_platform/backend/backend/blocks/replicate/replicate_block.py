@@ -2,8 +2,6 @@ import logging
 from typing import Optional
 
 from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
-from replicate.prediction import Prediction
 
 from backend.blocks._base import (
     DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
@@ -20,9 +18,11 @@ from backend.blocks.replicate._auth import (
     ReplicateCredentialsInput,
 )
 from backend.blocks.replicate._helper import (
+    FinishedPrediction,
     ReplicateModelNotRunnableError,
     extract_result,
-    start_prediction,
+    run_prediction,
+    runnable_version,
 )
 from backend.blocks.replicate._pricing import (
     OFFICIAL_MODEL_PRICES,
@@ -252,9 +252,9 @@ class ReplicateModelBlock(Block):
         """
         Run the Replicate model. This method can be mocked for testing.
 
-        Uses predictions.async_create + async_wait instead of async_run so
-        we can read ``prediction.metrics`` after completion and emit the
-        run's price as ``provider_cost`` for the COST_USD resolver.
+        Waits for the prediction to finish so we can read its metrics and
+        emit the run's price as ``provider_cost`` for the COST_USD resolver.
+        A failed or canceled prediction raises before anything is billed.
 
         Args:
             model_ref: The model reference (e.g., "owner/model-name:version")
@@ -264,9 +264,6 @@ class ReplicateModelBlock(Block):
         Returns:
             Model output (same shape as previous async_run path)
         """
-        api_key_str = api_key.get_secret_value()
-        client = ReplicateClient(api_token=api_key_str)
-
         model_name, _, version = model_ref.partition(":")
         price = OFFICIAL_MODEL_PRICES.get(model_name)
         refusal = OFFICIAL_PRICES.unpriced.get(model_name) or (
@@ -276,21 +273,12 @@ class ReplicateModelBlock(Block):
             raise ReplicateModelNotRunnableError(
                 f"The Replicate block can't run '{model_name}': {refusal}."
             )
-        prediction = await start_prediction(
-            client, model_name, version, model_inputs, priced=price is not None
+        run_version = await runnable_version(
+            api_key, model_name, version or None, priced=price is not None
         )
-
-        await prediction.async_wait()
-
-        # async_wait returns normally on "failed"/"canceled" — only async_run
-        # raises. Without this check we'd bill partial compute time on a
-        # failed run and silently yield empty output.
-        if prediction.status == "failed":
-            raise RuntimeError(
-                f"Replicate prediction failed: {prediction.error or 'unknown error'}"
-            )
-        if prediction.status == "canceled":
-            raise RuntimeError("Replicate prediction was canceled")
+        prediction = await run_prediction(
+            api_key, model_name, model_inputs, version=run_version
+        )
 
         cost_usd = _run_cost_usd(price, model_inputs, prediction)
         if cost_usd > 0:
@@ -306,9 +294,11 @@ class ReplicateModelBlock(Block):
 
 
 def _run_cost_usd(
-    price: OfficialModelPrice | None, model_inputs: dict, prediction: Prediction
+    price: OfficialModelPrice | None,
+    model_inputs: dict,
+    prediction: FinishedPrediction,
 ) -> float:
-    metrics = prediction.metrics or {}
+    metrics = prediction.metrics
     if price is not None:
         return official_run_cost_usd(price, model_inputs, metrics, prediction.output)
     return float(metrics.get("predict_time") or 0) * _REPLICATE_USD_PER_SEC

@@ -1,9 +1,9 @@
 """Tests for which Replicate model and version ReplicateModelBlock runs.
 
 Replicate's model-level endpoint (``POST /v1/models/{owner}/{name}/predictions``)
-only serves official models; community models answer 404 there. The HTTP
-layer is faked (``conftest.FakeReplicate``) so the real Replicate SDK builds
-the requests:
+only serves official models; community models answer 404 there, and official
+models answer ``"version": null`` as Replicate does. The HTTP layer is faked
+(``conftest.FakeReplicate``) under the real request code:
 
 1. Community model, no version → resolves ``latest_version`` and runs it
 2. Official model, no version → runs through the model endpoint, no lookup
