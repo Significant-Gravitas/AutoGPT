@@ -316,6 +316,26 @@ def test_hubspot_effect_map_names_exactly_the_published_tools():
     assert mcp_tool_effect("https://mcp.hubspot.com", "manage_onboarding") is None
 
 
+def test_mercury_money_movement_and_deletes_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_mercury"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "requestSendMoney",
+            "requestTransferMoney",
+            "archiveBudget",
+            "approveReimbursement",
+            "cancelReimbursement",
+            "denyReimbursement",
+            "markReimbursementPaid",
+            "deleteBooksCategorizationRule",
+            "bulkDeleteBooksJournalEntries",
+            "deleteBooksLedgers",
+            "deleteBooksPaymentApplications",
+            "createBooksClose",
+        ]
+    )
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
@@ -547,6 +567,8 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.mercury.com/mcp", "updateTransaction", "external"),
         ("https://mcp.mercury.com/mcp", "requestSendMoney", "irreversible"),
         ("https://mcp.mercury.com/mcp", "approveReimbursement", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "cancelReimbursement", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "not_published", None),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )
