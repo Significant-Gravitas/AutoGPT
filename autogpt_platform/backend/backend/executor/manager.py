@@ -48,6 +48,7 @@ from backend.data.db_accessors import (
     acquire_named_live_resource_lease_sync,
     experts_db,
     release_live_lease,
+    release_live_lease_sync,
 )
 from backend.data.dynamic_fields import parse_execution_output, sanitize_pin_name
 from backend.data.entitlement_limits import platform_spend_refusal
@@ -65,7 +66,6 @@ from backend.data.execution import (
     NodesInputMasks,
 )
 from backend.data.graph import Link, Node
-from backend.data.lease_mode import is_unheld
 from backend.data.model import (
     APIKeyCredentials,
     Credentials,
@@ -322,10 +322,7 @@ def _handle_completion_communications(
             graph_exec, execution_meta, execution_stats
         )
     finally:
-        released = is_unheld(lease_id) or db_client.release_live_resource_lease(
-            lease_id
-        )
-        if not released:
+        if not release_live_lease_sync(db_client.release_live_resource_lease, lease_id):
             raise LiveResourceAccessRevoked("execution_lease_lost")
     return True
 
@@ -766,12 +763,15 @@ async def execute_node(
         db_client = get_db_async_client()
         try:
             if grant_id is not None:
+                # An OWNER grant runs one member's workflow for another, so
+                # the workflow's org, the grant's, has two members and is a
+                # team org (a personal org has one), whatever org the run is
+                # in. Naming no orgs holds the lease under team_orgs
+                # (`backend.data.lease_policy.holds_lease`).
                 lease_id = await acquire_named_lease(
                     db_client,
                     lambda name: db_client.acquire_agent_graph_attachment_lease(
-                        [data.graph_id],
-                        lease_id=name,
-                        organization_ids=[data.execution_context.organization_id],
+                        [data.graph_id], lease_id=name, organization_ids=None
                     ),
                     db_client.release_agent_graph_attachment_lease,
                 )
@@ -805,14 +805,12 @@ async def execute_node(
             finally:
                 await iterator.aclose()
         finally:
-            if lease_id is not None:
-                released = is_unheld(
-                    lease_id
-                ) or await db_client.release_agent_graph_attachment_lease(lease_id)
-                if not released:
-                    raise RuntimeError(
-                        "OWNER grant authorization lease expired during execution"
-                    )
+            if lease_id is not None and not await release_live_lease(
+                db_client.release_agent_graph_attachment_lease, lease_id
+            ):
+                raise RuntimeError(
+                    "OWNER grant authorization lease expired during execution"
+                )
 
 
 async def _execute_node_authorized(
@@ -2500,12 +2498,10 @@ class ExecutionProcessor:
                     )
                     break
                 finally:
-                    if dispatch_lease_id is not None:
-                        released = is_unheld(
-                            dispatch_lease_id
-                        ) or db_client.release_live_resource_lease(dispatch_lease_id)
-                        if not released:
-                            raise LiveResourceAccessRevoked("execution_lease_lost")
+                    if dispatch_lease_id is not None and not release_live_lease_sync(
+                        db_client.release_live_resource_lease, dispatch_lease_id
+                    ):
+                        raise LiveResourceAccessRevoked("execution_lease_lost")
 
                 # Poll until queue refills or all inflight work done ----
                 while execution_queue.empty() and (

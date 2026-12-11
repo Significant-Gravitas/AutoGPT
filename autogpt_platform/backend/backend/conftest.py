@@ -335,9 +335,8 @@ def set_live_leases(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture(autouse=True)
 def every_lease_held(set_live_leases):
-    """The lease suites were written for leases that are held, so tests run
-    with ``all``, as everything did before the switch. Tests of ``off`` and
-    ``team_orgs`` set their own."""
+    """Tests run with ``all``, which holds every lease, as the lease suites
+    expect. Tests of ``off`` and ``team_orgs`` set their own."""
     set_live_leases(LiveLeaseMode.ALL)
 
 

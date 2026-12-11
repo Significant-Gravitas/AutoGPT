@@ -240,8 +240,10 @@ class LiveResourceLeaseGuard(_LiveGuard):
 
     async def _check_until_lost(self) -> None:
         if is_unheld(self.lease_id):
-            # Nothing is held, so there is nothing to renew or to lose.
+            # Nothing is held, so there is nothing to renew or to lose: this
+            # waits until it is cancelled.
             await asyncio.Event().wait()
+            return
         await super()._check_until_lost()
 
 
@@ -659,11 +661,10 @@ def _acquire_under_name_sync(
     try:
         return acquire(lease_id)
     except BaseException:
-        if not is_unheld(lease_id):
-            try:
-                release(lease_id)
-            except Exception as error:
-                logger.warning("Releasing live lease %s failed: %s", lease_id, error)
+        try:
+            release_live_lease_sync(release, lease_id)
+        except Exception as error:
+            logger.warning("Releasing live lease %s failed: %s", lease_id, error)
         raise
 
 
@@ -671,8 +672,16 @@ async def release_live_lease(
     release: Callable[[str], Awaitable[bool]], lease_id: str
 ) -> bool:
     """*release* of *lease_id*, which a cancel of the caller doesn't stop:
-    the caller stops waiting, and the release still runs to its end."""
+    the caller stops waiting, and the release still runs to its end. A lease
+    granted unheld (`backend.data.lease_mode`) has nothing to release, so it
+    takes no call. Every release of a lease goes through here or
+    `release_live_lease_sync`."""
     return await asyncio.shield(release_live_lease_in_background(release, lease_id))
+
+
+def release_live_lease_sync(release: Callable[[str], bool], lease_id: str) -> bool:
+    """`release_live_lease` for synchronous code."""
+    return is_unheld(lease_id) or release(lease_id)
 
 
 def release_live_lease_in_background(
@@ -768,10 +777,9 @@ async def agent_graph_attachment_lease(
     try:
         yield guard
     finally:
-        released = is_unheld(
-            lease_id
-        ) or await lease_db.release_agent_graph_attachment_lease(lease_id)
-        if not released:
+        if not await release_live_lease(
+            lease_db.release_agent_graph_attachment_lease, lease_id
+        ):
             raise LiveResourceAccessRevoked("graph_attachment_lease_lost")
 
 
@@ -793,10 +801,9 @@ async def alert_condition_delivery_lease(
     try:
         yield guard
     finally:
-        released = is_unheld(
-            lease_id
-        ) or await lease_db.release_alert_condition_delivery_lease(lease_id)
-        if not released:
+        if not await release_live_lease(
+            lease_db.release_alert_condition_delivery_lease, lease_id
+        ):
             raise LiveResourceAccessRevoked("alert_condition_lease_lost")
 
 
@@ -819,10 +826,9 @@ async def store_listing_version_delivery_lease(
     try:
         yield guard
     finally:
-        released = is_unheld(
-            lease_id
-        ) or await lease_db.release_store_listing_version_delivery_lease(lease_id)
-        if not released:
+        if not await release_live_lease(
+            lease_db.release_store_listing_version_delivery_lease, lease_id
+        ):
             raise LiveResourceAccessRevoked("store_listing_version_lease_lost")
 
 

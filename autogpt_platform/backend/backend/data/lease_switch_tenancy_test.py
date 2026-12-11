@@ -3,6 +3,7 @@ membership tables: what it grants on a Kubernetes replica that has no pod
 address to route leases by (`backend.data.lease_mode`)."""
 
 import asyncio
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -12,7 +13,7 @@ from backend.api.features.orgs.db import (
     create_org,
     get_user_default_team,
 )
-from backend.data import lease_holder, tenancy
+from backend.data import lease_holder, lease_policy, tenancy
 from backend.data.db import prisma
 from backend.data.lease_holder import LeaseRoutingUnavailable
 from backend.data.lease_mode import is_unheld, new_unheld_lease_id
@@ -187,19 +188,15 @@ async def test_team_orgs_holds_team_org_leases_where_they_can_be_routed(
 
     lease_id = await acquire_live_resource_lease(owner_id, org_id, team_id, "execute")
 
-    assert lease_id is not None and not is_unheld(lease_id)
-    try:
-        assert lease_id in tenancy._live_resource_leases
-    finally:
-        assert await release_live_resource_lease(lease_id)
+    await _assert_held(lease_id)
 
 
 async def test_team_orgs_holds_a_converted_orgs_leases_at_once(
     monkeypatch, set_live_leases
 ) -> None:
     """Whether an org is a team org is cached for every process, and
-    converting one drops the entry: a member could join it straight away, so
-    its next lease is held, not granted on the cached answer."""
+    converting one stores the new answer: a member could join it straight
+    away, so its next lease is held, not granted on the old answer."""
     monkeypatch.setattr(lease_holder, "_refusing_leases", False)
     set_live_leases(LiveLeaseMode.TEAM_ORGS)
     user_id, org_id, team_id = await _personal_account("tos-convert")
@@ -209,11 +206,60 @@ async def test_team_orgs_holds_a_converted_orgs_leases_at_once(
     converted = await acquire_live_resource_lease(user_id, org_id, team_id, "execute")
 
     assert personal is not None and is_unheld(personal)
-    assert converted is not None and not is_unheld(converted)
-    try:
-        assert converted in tenancy._live_resource_leases
-    finally:
-        assert await release_live_resource_lease(converted)
+    await _assert_held(converted)
+
+
+async def test_a_lease_checked_as_an_org_converts_cant_make_it_personal_again(
+    monkeypatch, set_live_leases
+) -> None:
+    """A lease reads the org's row while it is still personal, then stalls
+    until the conversion has committed before it caches what it read. That
+    answer must not replace the conversion's, or the org's leases would go
+    unheld for the minute it is cached."""
+    monkeypatch.setattr(lease_holder, "_refusing_leases", False)
+    set_live_leases(LiveLeaseMode.TEAM_ORGS)
+    user_id, org_id, team_id = await _personal_account("tos-race")
+    read, converted = asyncio.Event(), asyncio.Event()
+    query = lease_policy.query_is_team_org
+
+    async def read_before_the_conversion(organization_id: str) -> bool:
+        team = await query(organization_id)
+        read.set()
+        await converted.wait()
+        return team
+
+    monkeypatch.setattr(lease_policy, "query_is_team_org", read_before_the_conversion)
+    before = asyncio.create_task(
+        acquire_live_resource_lease(user_id, org_id, team_id, "execute")
+    )
+    async with asyncio.timeout(UNCONTENDED_SECONDS):
+        await read.wait()
+    monkeypatch.setattr(lease_policy, "query_is_team_org", query)
+    await convert_personal_org(org_id, user_id)
+    converted.set()
+
+    granted_before = await before
+    after = await acquire_live_resource_lease(user_id, org_id, team_id, "execute")
+
+    assert granted_before is not None and is_unheld(granted_before)
+    await _assert_held(after)
+
+
+async def test_a_conversion_the_shared_cache_cant_record_doesnt_happen(
+    monkeypatch,
+) -> None:
+    """Otherwise the org would be a team org that every process still reads
+    as personal for up to a minute."""
+    user_id, org_id, _ = await _personal_account("tos-unrecorded")
+    redis = MagicMock(set=AsyncMock(side_effect=ConnectionError("cache down")))
+    monkeypatch.setattr(lease_policy, "get_async_redis", AsyncMock(return_value=redis))
+
+    with pytest.raises(ConnectionError):
+        await convert_personal_org(org_id, user_id)
+
+    org = await prisma.organization.find_unique(where={"id": org_id})
+    assert org is not None and org.isPersonal
+    assert await prisma.orgmember.count(where={"userId": user_id}) == 1
 
 
 @pytest.mark.usefixtures("kubernetes_replica_without_address")
@@ -252,6 +298,15 @@ async def test_a_replica_set_to_all_holds_nothing_a_service_set_to_off_names_unh
     assert await is_live_resource_lease_active(name)
     assert await release_live_resource_lease(name)
     assert not tenancy._live_transaction_lease_holders
+
+
+async def _assert_held(lease_id: str | None) -> None:
+    """*lease_id* is a resource lease this process holds; it is released."""
+    assert lease_id is not None and not is_unheld(lease_id)
+    try:
+        assert lease_id in tenancy._live_resource_leases
+    finally:
+        assert await release_live_resource_lease(lease_id)
 
 
 async def _personal_account(prefix: str) -> tuple[str, str, str]:

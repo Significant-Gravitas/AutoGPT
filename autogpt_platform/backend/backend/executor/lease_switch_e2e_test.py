@@ -7,7 +7,7 @@ the handlers the API uses, and an executor pod runs it. The pod is a fresh
 process, configured from its environment like a deployed one, running the
 executor and the database manager it takes its leases from. With
 ``LIVE_LEASES=off``, or ``team_orgs`` (the run is in the user's personal org),
-the run completes. With ``LIVE_LEASES=all``, as before the switch, the
+the run completes. With ``LIVE_LEASES=all``, which holds every lease, the
 database manager refuses the run's first lease, and the run never completes.
 The test reads what a user sees afterwards: the run's status and the value its
 last step stored.

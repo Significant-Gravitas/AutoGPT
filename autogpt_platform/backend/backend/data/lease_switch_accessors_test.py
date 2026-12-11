@@ -17,6 +17,8 @@ from backend.data.db_accessors import (
     acquire_named_lease_sync,
     agent_graph_attachment_lease,
     end_live_lease,
+    release_live_lease,
+    release_live_lease_sync,
 )
 from backend.data.lease_mode import is_unheld, new_unheld_lease_id, unheld_lease_id
 from backend.platform_linking.chat import PlatformLinkLeaseGuard
@@ -98,6 +100,21 @@ async def test_an_unheld_resource_lease_is_never_renewed_or_released_by_call(
 
     assert bool(lease_db.is_live_resource_lease_active.await_count) is renewed
     assert lease_db.release_live_resource_lease.await_count == int(renewed)
+
+
+@pytest.mark.parametrize(
+    ("lease_id", "called"), [(new_unheld_lease_id(), False), (HELD, True)]
+)
+async def test_releasing_an_unheld_lease_takes_no_call(lease_id: str, called: bool):
+    """Every release goes through these two, async and sync."""
+    release = AsyncMock(return_value=True)
+    release_sync = MagicMock(return_value=True)
+
+    assert await release_live_lease(release, lease_id)
+    assert release_live_lease_sync(release_sync, lease_id)
+
+    assert release.await_count == int(called)
+    assert release_sync.call_count == int(called)
 
 
 @pytest.mark.parametrize(

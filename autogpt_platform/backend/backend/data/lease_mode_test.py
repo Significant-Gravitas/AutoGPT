@@ -1,7 +1,9 @@
 """The live-lease switch: which leases each position holds, and the ids of
 those it lets go unheld (`backend.data.lease_mode`, `backend.data.lease_policy`)."""
 
+import asyncio
 import logging
+from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -18,10 +20,13 @@ from backend.data.lease_holder import (
 )
 from backend.data.lease_mode import is_unheld, new_unheld_lease_id, unheld_lease_id
 from backend.data.lease_policy import (
-    forget_org_kind,
+    TEAM_ORG,
+    converting_to_team_org,
     holds_lease,
     holds_platform_link_lease,
+    is_team_org,
 )
+from backend.util.cache_redis import get_async_redis
 from backend.util.settings import Config, LiveLeaseMode
 
 OFF, TEAM_ORGS, ALL = LiveLeaseMode.OFF, LiveLeaseMode.TEAM_ORGS, LiveLeaseMode.ALL
@@ -89,7 +94,7 @@ def org_kinds(monkeypatch) -> AsyncMock:
         (TEAM_ORGS, [PERSONAL], False),
         (TEAM_ORGS, [None], False),
         (TEAM_ORGS, [], False),
-        # A caller that names no orgs gets its lease held, as before the switch.
+        # A caller that names no orgs gets its lease held.
         (TEAM_ORGS, None, True),
     ],
 )
@@ -128,11 +133,11 @@ def test_only_all_holds_a_platform_link_lease(
     assert holds_platform_link_lease(None) is held
 
 
-async def test_an_orgs_kind_is_read_once_until_it_is_converted(monkeypatch) -> None:
-    """Every process shares the answer, so a lease reads no row to find it;
-    converting an org drops it, so the next lease reads the org again."""
-    team, personal, deleted = (f"org-{uuid4()}" for _ in range(3))
-    is_personal = {team: False, personal: True}
+@pytest.fixture
+def org_rows(monkeypatch) -> tuple[dict[str, bool], AsyncMock]:
+    """Whether each org's row says it is personal, read through Prisma; an
+    org with no row is absent."""
+    is_personal: dict[str, bool] = {}
 
     async def find_unique(where: dict) -> MagicMock | None:
         if where["id"] not in is_personal:
@@ -143,26 +148,127 @@ async def test_an_orgs_kind_is_read_once_until_it_is_converted(monkeypatch) -> N
     monkeypatch.setattr(
         lease_policy, "prisma", MagicMock(organization=MagicMock(find_unique=find))
     )
+    return is_personal, find
+
+
+@pytest.fixture
+async def new_orgs():
+    """Ids of orgs no test has asked about, whose cached kinds go after."""
+    made: list[str] = []
+
+    def make(count: int) -> list[str]:
+        made.extend(f"org-{uuid4()}" for _ in range(count))
+        return made[-count:]
+
+    yield make
+    redis = await get_async_redis()
+    for org in made:
+        await redis.delete(lease_policy._org_kind_key(org))
+
+
+async def test_an_orgs_kind_is_read_once_for_every_process(
+    org_rows, new_orgs: Callable[[int], list[str]]
+) -> None:
+    """Every process shares the answer, so a lease reads no row to find it."""
+    team, personal, deleted = new_orgs(3)
+    is_personal, find = org_rows
+    is_personal.update({team: False, personal: True})
+
     asked = [team, team, personal, personal, deleted, deleted]
-    try:
-        assert [await lease_policy.is_team_org(org) for org in asked] == [
-            True,
-            True,
-            False,
-            False,
-            False,
-            False,
-        ]
-        assert find.await_count == 3
 
-        is_personal[personal] = False
-        forget_org_kind(personal)
+    assert [await is_team_org(org) for org in asked] == [
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+    ]
+    assert find.await_count == 3
 
-        assert await lease_policy.is_team_org(personal)
-        assert find.await_count == 4
-    finally:
-        for org in (team, personal, deleted):
-            forget_org_kind(org)
+
+async def test_a_conversion_makes_every_process_read_a_team_org_before_it_commits(
+    org_rows, new_orgs: Callable[[int], list[str]]
+) -> None:
+    (org,) = new_orgs(1)
+    is_personal, find = org_rows
+    is_personal[org] = True
+    assert not await is_team_org(org)
+
+    async with converting_to_team_org(org):
+        assert await is_team_org(org)
+        is_personal[org] = False
+
+    assert await is_team_org(org)
+    assert find.await_count == 1
+
+
+async def test_an_answer_read_before_a_conversion_never_replaces_the_one_it_stored(
+    monkeypatch, new_orgs: Callable[[int], list[str]]
+) -> None:
+    """A process reads the row of an org about to be converted, then stalls
+    until the conversion has committed before it caches what it read."""
+    (org,) = new_orgs(1)
+    read, converted = asyncio.Event(), asyncio.Event()
+
+    async def read_before_the_conversion(organization_id: str) -> bool:
+        read.set()
+        await converted.wait()
+        return False
+
+    monkeypatch.setattr(lease_policy, "query_is_team_org", read_before_the_conversion)
+    stale = asyncio.create_task(is_team_org(org))
+    async with asyncio.timeout(30):
+        await read.wait()
+    async with converting_to_team_org(org):
+        pass
+    converted.set()
+
+    assert not await stale
+    monkeypatch.setattr(
+        lease_policy,
+        "query_is_team_org",
+        AsyncMock(side_effect=AssertionError("the cached answer was dropped")),
+    )
+    assert await is_team_org(org)
+    assert await (await get_async_redis()).get(lease_policy._org_kind_key(org)) == (
+        TEAM_ORG
+    )
+
+
+async def test_a_conversion_the_cache_cant_record_doesnt_start(
+    monkeypatch, new_orgs: Callable[[int], list[str]]
+) -> None:
+    """Otherwise the org would turn into a team org that a process can still
+    read as personal for up to a minute."""
+    (org,) = new_orgs(1)
+    redis = MagicMock(set=AsyncMock(side_effect=ConnectionError("cache down")))
+    monkeypatch.setattr(lease_policy, "get_async_redis", AsyncMock(return_value=redis))
+    flip = AsyncMock()
+
+    with pytest.raises(ConnectionError):
+        async with converting_to_team_org(org):
+            await flip()
+
+    flip.assert_not_awaited()
+
+
+async def test_a_conversion_still_succeeds_when_only_the_later_write_fails(
+    monkeypatch, caplog, new_orgs: Callable[[int], list[str]]
+) -> None:
+    """The answer stored before the flip still covers it."""
+    (org,) = new_orgs(1)
+    redis = MagicMock(set=AsyncMock(side_effect=[True, ConnectionError("cache down")]))
+    monkeypatch.setattr(lease_policy, "get_async_redis", AsyncMock(return_value=redis))
+    flip = AsyncMock()
+
+    with caplog.at_level(logging.WARNING, logger=lease_policy.logger.name):
+        async with converting_to_team_org(org):
+            await flip()
+
+    flip.assert_awaited_once()
+    assert redis.set.await_count == 2
+    assert "still holds" in caplog.text
 
 
 @pytest.mark.parametrize(

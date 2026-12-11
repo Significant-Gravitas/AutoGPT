@@ -4,9 +4,10 @@ in Kubernetes that has no pod address to route leases by.
 Every turn starts under a lease on its chat's workspace. With every lease
 held, that replica refuses it, so no turn would start for any account. With
 leases off, or held for team orgs only, a turn in a personal account runs: the
-lease is only the check of its user's access. The lease is taken and checked
-for real, against the membership tables; the model, the stream the browser
-reads and the allowance are stood in for.
+lease is only the check of its user's access. Held for team orgs only, a turn
+in a team org is refused like any other whose lease is held. The lease is
+taken and checked for real, against the membership tables; the model, the
+stream the browser reads and the allowance are stood in for.
 """
 
 import logging
@@ -17,7 +18,7 @@ from uuid import uuid4
 
 import pytest
 
-from backend.api.features.orgs.db import get_user_default_team
+from backend.api.features.orgs.db import create_org, get_user_default_team
 from backend.copilot.executor.processor import CoPilotProcessor
 from backend.copilot.executor.utils import CoPilotExecutionEntry, CoPilotLogMetadata
 from backend.copilot.model import ChatMessage, ChatSession
@@ -70,11 +71,18 @@ async def test_an_otto_turn_in_a_personal_account_runs(
     assert is_unheld(lease.spy_return)
 
 
-async def test_with_every_lease_held_the_same_turn_never_starts(
-    set_live_leases,
+@pytest.mark.parametrize(
+    ("mode", "in_team_org"),
+    [(LiveLeaseMode.ALL, False), (LiveLeaseMode.TEAM_ORGS, True)],
+    ids=["every-lease-held", "team-org-turn"],
+)
+async def test_a_turn_whose_workspace_lease_is_held_never_starts(
+    set_live_leases, mode, in_team_org: bool
 ) -> None:
-    set_live_leases(LiveLeaseMode.ALL)
-    turn = await _Turn.in_personal_org()
+    """With every lease held, or in a team org under team_orgs, the turn's
+    workspace lease is held, which this replica refuses."""
+    set_live_leases(mode)
+    turn = await (_Turn.in_team_org() if in_team_org else _Turn.in_personal_org())
 
     with pytest.raises(LeaseRoutingUnavailable):
         await turn.run()
@@ -85,7 +93,7 @@ async def test_with_every_lease_held_the_same_turn_never_starts(
 
 
 class _Turn:
-    """A turn in a user's own workspace, run by ``_execute_async``."""
+    """A turn in a user's workspace, run by ``_execute_async``."""
 
     def __init__(self, session: ChatSession) -> None:
         self.session = session
@@ -95,11 +103,29 @@ class _Turn:
 
     @classmethod
     async def in_personal_org(cls) -> "_Turn":
+        user_id = await cls._new_user()
+        org_id, team_id = await get_user_default_team(user_id)
+        return cls._in(user_id, org_id, team_id)
+
+    @classmethod
+    async def in_team_org(cls) -> "_Turn":
+        """In the default team of a team org its user owns."""
+        user_id = await cls._new_user()
+        org = await create_org("Lease turn", f"lease-turn-{uuid4()}", user_id)
+        team = await prisma.team.find_first(where={"orgId": org.id, "isDefault": True})
+        assert team is not None
+        return cls._in(user_id, org.id, team.id)
+
+    @staticmethod
+    async def _new_user() -> str:
         user_id = f"lease-switch-turn-{uuid4()}"
         await prisma.user.create(
             data={"id": user_id, "email": f"{user_id}@example.com"}
         )
-        org_id, team_id = await get_user_default_team(user_id)
+        return user_id
+
+    @classmethod
+    def _in(cls, user_id: str, org_id: str | None, team_id: str | None) -> "_Turn":
         session = ChatSession.new(
             user_id, dry_run=False, organization_id=org_id, team_id=team_id
         )

@@ -33,14 +33,23 @@ A lease that isn't held is still taken, renewed and released, and each succeeds;
 
 An unheld lease's id says so (`unheld:<uuid>`). It names no holder, so it is never routed. Whoever took it doesn't renew it and doesn't call to release it, and every database manager answers a renewal or release of one as granted, whatever its own setting.
 
+Whoever takes a lease names it, so any caller can name its lease unheld, and no database manager holds a lease so named, even one set to `all`. The database manager's acquire calls must therefore stay internal, reachable only by the backend's own services, as all its calls are today. A caller from outside could otherwise take every lease unheld.
+
 **Which org a lease is in.** Under `team_orgs`, a lease is held when any org it covers is a team org. Its caller names the orgs, so no lease reads its resource to find them:
 
 - resource leases and multi-scope leases already name their org and team;
-- graph attachment, alert condition and store listing version leases take `organization_ids` from their callers: the run's org (executor), the chat's org and the workflow's own (Otto scheduling), the notification's scopes (briefings, alerts, verdicts);
+- graph attachment, alert condition and store listing version leases take `organization_ids` from their callers: the chat's org and the workflow's own (Otto scheduling), the notification's scopes (briefings, alerts, verdicts);
+- the executor takes a graph attachment lease only for a run on an OWNER grant, which runs one member's workflow for another. The workflow's org then has two members, so it is a team org (a personal org has one), whatever org the run is in. That lease names no orgs, so `team_orgs` holds it;
 - a platform link belongs to a person, and bot chats run in the owner's personal org, so `team_orgs` never holds its lease;
-- a caller that names no orgs gets its lease held, as before the switch.
+- under `team_orgs`, a caller that names no orgs gets its lease held.
 
-Whether an org is a team org is read from `Organization.isPersonal` into the shared cache (Redis) for a minute (`lease_policy.is_team_org`), so a lease reads no database row to find out, only that cache. An org only ever turns from personal to team, by conversion, and converting one drops its entry at once (`forget_org_kind`, beside the billing and plan caches' own), since a member could join it straight away.
+Whether an org is a team org is read from `Organization.isPersonal` into the shared cache (Redis) for a minute (`lease_policy.is_team_org`), so a lease reads no database row to find out, only that cache. An org only ever turns from personal to team, by conversion, and a member could join it straight after, so the conversion makes every process read it as a team org before it commits (`converting_to_team_org`):
+
+- it stores "team" over whatever the cache holds, just before the transaction that flips the org. If Redis doesn't take it, the conversion fails and nothing is converted;
+- a process that read the org's row stores its answer only where none is stored yet (`SET NX`), so an answer read just before the flip can't replace "team";
+- it stores "team" again after the commit. If that fails, it is only logged: the first entry lasts a minute, twice the 30 s bound on the conversion's transaction, so it outlasts the commit.
+
+Nothing ever turns an org back, so a "team" entry is never withdrawn. A conversion that fails after the first write leaves its org reading as a team org for that minute, its leases held as under `all`.
 
 **Both sides read it.** The database manager decides whether to hold a lease, by its own setting and the lease's orgs. Every service that takes leases reads it too: set to `off`, it asks no database manager which replica to name its leases after, and names each lease unheld, so no database manager holds it. A process holding its own leases (the API server) does both. Set the same value everywhere. While they disagree, as during a rollout, no work fails; only which leases are held changes:
 

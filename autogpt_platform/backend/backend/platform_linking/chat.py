@@ -41,6 +41,7 @@ from backend.data.db_accessors import (
     acquire_named_lease,
     orgs_db,
     platform_linking_db,
+    release_live_lease,
     workspace_db,
 )
 from backend.data.entitlement import is_user_paywalled
@@ -350,8 +351,7 @@ async def _live_platform_link(
             raise NotFoundError("The platform link is no longer active.")
         yield PlatformLinkLeaseGuard(db, lease_id)
     finally:
-        released = is_unheld(lease_id) or await db.release_platform_link_lease(lease_id)
-        if not released:
+        if not await release_live_lease(db.release_platform_link_lease, lease_id):
             raise NotFoundError("The platform link is no longer active.")
 
 
