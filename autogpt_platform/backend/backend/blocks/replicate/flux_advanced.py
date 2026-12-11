@@ -120,8 +120,8 @@ class ReplicateFluxAdvancedModelBlock(Block):
     class Output(BlockSchemaOutput):
         result: str = SchemaField(
             description=(
-                "Link to the image on Replicate. It stops working after an "
-                "hour; use `files` for the copy that lasts"
+                "Link to the image on Replicate. It soon stops working; use "
+                "`files` for the copy that lasts"
             )
         )
         files: list[MediaFileType] = SchemaField(
@@ -137,7 +137,7 @@ class ReplicateFluxAdvancedModelBlock(Block):
             description=(
                 "This block runs Flux models on Replicate with advanced settings. "
                 "`files` is the copy saved to your Files, which lasts; the "
-                "`result` link stops working after an hour."
+                "`result` link soon stops working."
             ),
             categories={BlockCategory.AI, BlockCategory.MULTIMEDIA},
             input_schema=ReplicateFluxAdvancedModelBlock.Input,

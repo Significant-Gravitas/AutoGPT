@@ -1,12 +1,13 @@
 """The files a Replicate model makes are saved to the user's workspace.
 
-Replicate deletes them after an hour. Both blocks keep giving Replicate's
+Replicate soon deletes them. Both blocks keep giving Replicate's
 answer on ``result``, unchanged, and give the saved copies on ``files``.
 """
 
 import asyncio
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
@@ -21,7 +22,15 @@ from backend.util.virus_scanner import LIMITS_EXCEEDED
 
 A = "https://replicate.delivery/xezq/a/out-0.webp"
 B = "https://pbxt.replicate.delivery/b/out-1"
-SAVED = {A: "workspace://file-a#image/webp", B: "workspace://file-b#image/png"}
+# Replicate runs some models through a partner, whose links are signed.
+C = "https://outputs.acct.r2.example.com/out/c?X-Amz-Expires=86400&X-Amz-Signature=s"
+SAVED = {
+    A: "workspace://file-a#image/webp",
+    B: "workspace://file-b#image/png",
+    C: "workspace://file-c#image/webp",
+}
+FILE = {"type": "string", "format": "uri"}
+TEXT = {"type": "string"}
 CONTEXT = ExecutionContext(
     user_id="user-1", graph_exec_id="exec-1", workspace_id="workspace-1"
 )
@@ -34,15 +43,39 @@ def store(monkeypatch):
     return mock
 
 
+class FakeReplicate:
+    """Answers the requests for a model's output schema."""
+
+    def __init__(self):
+        self.schemas: dict = {"Output": TEXT}
+        self.status = 200
+        self.paths: list[str] = []
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        self.paths.append(request.url.raw_path.decode())
+        published = {"openapi_schema": {"components": {"schemas": self.schemas}}}
+        if "/versions/" not in self.paths[-1]:
+            published = {"latest_version": published}
+        return httpx.Response(self.status, json=published)
+
+
+@pytest.fixture(autouse=True)
+def replicate(monkeypatch):
+    fake = FakeReplicate()
+    monkeypatch.setattr(_helper, "_transport", lambda: httpx.MockTransport(fake.answer))
+    return fake
+
+
 @pytest.fixture
 def run_generic(monkeypatch):
-    async def run(output, context=CONTEXT) -> list[tuple]:
+    async def run(output, context=CONTEXT, **inputs) -> list[tuple]:
         _answer(monkeypatch, replicate_block, output)
         return await _outputs(
             ReplicateModelBlock(),
             ReplicateModelBlock.Input(
                 credentials=TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
                 model_name="owner/model",
+                **inputs,
             ),
             context,
         )
@@ -112,12 +145,74 @@ def _generic_outputs(result: str, files: list[str] | None = None) -> list[tuple]
     ],
 )
 async def test_files_are_saved_and_result_is_unchanged(
-    run_generic, store, output, result, files
+    run_generic, store, replicate, output, result, files
 ):
     assert await run_generic(output) == _generic_outputs(result, files)
     for call in store.await_args_list:
         assert call.kwargs["execution_context"] is CONTEXT
         assert call.kwargs["return_format"] == "for_block_output"
+    assert not replicate.paths
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "schemas",
+    [
+        pytest.param({"Output": FILE}, id="a file"),
+        pytest.param({"Output": {"type": "array", "items": FILE}}, id="files"),
+        pytest.param(
+            {"Output": {"anyOf": [FILE, {"type": "null"}]}}, id="perhaps a file"
+        ),
+        pytest.param(
+            {
+                "Output": {"properties": {"images": {"$ref": "#/a/Images"}}},
+                "Images": {"items": {"$ref": "#/a/Image"}},
+                "Image": {"properties": {"url": FILE, "next": {"$ref": "#/a/Image"}}},
+            },
+            id="files in JSON",
+        ),
+    ],
+)
+async def test_files_on_any_host_are_saved(run_generic, store, replicate, schemas):
+    replicate.schemas = schemas
+
+    assert await run_generic(C) == _generic_outputs(C, [SAVED[C]])
+    assert await run_generic([A, C]) == _generic_outputs(A + C, [SAVED[A], SAVED[C]])
+
+
+@pytest.mark.asyncio
+async def test_the_schema_of_the_version_that_ran_is_read(run_generic, replicate):
+    await run_generic(C)
+    await run_generic(C, version="abc/1")
+
+    assert replicate.paths == [
+        "/v1/models/owner/model",
+        "/v1/models/owner/model/versions/abc%2F1",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, schemas",
+    [(404, {}), (200, {}), (200, {"Output": None})],
+    ids=["no model", "no schema", "no output schema"],
+)
+async def test_a_link_is_saved_if_the_schema_cannot_be_read(
+    run_generic, store, replicate, status, schemas
+):
+    replicate.status, replicate.schemas = status, schemas
+
+    assert await run_generic(C) == _generic_outputs(C, [SAVED[C]])
+
+
+@pytest.mark.asyncio
+async def test_a_link_from_a_model_without_files_is_logged(run_generic, store, caplog):
+    # A link on Replicate's own host is a file, whatever the model declares.
+    assert await run_generic([C, A]) == _generic_outputs(C + A, [SAVED[A]])
+
+    [record] = [r for r in caplog.records if r.name == _helper.__name__]
+    assert "outputs.acct.r2.example.com" in record.message
+    assert "X-Amz" not in record.message
 
 
 @pytest.mark.asyncio
@@ -126,6 +221,7 @@ async def test_files_are_saved_and_result_is_unchanged(
     [
         pytest.param("a cat", "a cat", id="text"),
         pytest.param(["a ", "cat"], "a cat", id="text in pieces"),
+        pytest.param(["See ", C], f"See {C}", id="a link in pieces of text"),
         pytest.param(f"See {A}", f"See {A}", id="text naming a file"),
         pytest.param(f"{A} is it", f"{A} is it", id="text starting with a file"),
         pytest.param(
@@ -149,9 +245,10 @@ async def test_text_and_json_are_left_alone(run_generic, store, output, result):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("output", [A, [A], [A, B]])
+@pytest.mark.parametrize("output", [A, [A], [A, B], C])
 async def test_flux_block_saves_the_image_it_gives(run_flux, store, output):
-    assert await run_flux(output) == [("result", A), ("files", [SAVED[A]])]
+    url = output if isinstance(output, str) else output[0]
+    assert await run_flux(output) == [("result", url), ("files", [SAVED[url]])]
 
 
 @pytest.mark.asyncio
