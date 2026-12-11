@@ -412,13 +412,15 @@ async function expectRunViewShowsEveryValue(page: Page) {
   ).toHaveText(tableCells(TABLE));
 }
 
-// The run view's link to download the file output.
+// The run view's link to download the file output. It may name the run's
+// organization and team in its query, so the file is read where the run made
+// it, whichever one is active (getWorkspaceDownloadHref).
 async function fileLink(page: Page) {
   const link = shownOutput(page, "file").locator("a[download]");
   await expect(
     link,
     "the run view should link to the file to download",
-  ).toHaveAttribute("href", /\/download$/);
+  ).toHaveAttribute("href", /\/download(\?|$)/);
   return String(await link.getAttribute("href"));
 }
 
