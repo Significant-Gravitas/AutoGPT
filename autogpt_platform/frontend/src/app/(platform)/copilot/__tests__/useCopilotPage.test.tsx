@@ -1,9 +1,10 @@
 import { act, renderHook } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The page hook reads three fields of the copilot UI store. A write to any
-// other field (a panel resize writes `contextPanelWidth` every frame of a
-// drag) must not re-render it, because it re-renders the whole chat host.
+const flags = vi.hoisted(() => ({ localPC: true }));
+const chatSessionCalls = vi.hoisted(
+  () => [] as { executionTarget?: unknown }[],
+);
 
 const streamState = vi.hoisted(() => ({
   status: "ready" as "ready" | "submitted" | "streaming" | "error",
@@ -18,8 +19,10 @@ const setPendingFileParts = vi.hoisted(() => vi.fn());
 vi.mock("@/services/feature-flags/use-get-flag", () => ({
   Flag: {
     CHAT_MODE_OPTION: "chat-mode-option",
+    LOCAL_PC_EXECUTOR: "local-pc-executor",
   },
-  useGetFlag: () => false,
+  useGetFlag: (flag: string) =>
+    flag === "local-pc-executor" ? flags.localPC : false,
 }));
 
 vi.mock("nuqs", () => ({
@@ -53,27 +56,30 @@ vi.mock("../useExpertMap", async (importOriginal) => {
 });
 
 vi.mock("../useChatSession", () => ({
-  useChatSession: () => ({
-    sessionId: "session-1",
-    setSessionId: vi.fn(),
-    sessionLlmAuthProvider: "platform",
-    sessionExpertId: null,
-    isAdoptingExpertSession: false,
-    hydratedMessages: [],
-    rawSessionMessages: [],
-    historicalTurnStats: new Map(),
-    hasActiveStream: false,
-    activeStreamStartedAt: null,
-    hasMoreMessages: false,
-    oldestSequence: null,
-    isLoadingSession: false,
-    isSessionError: false,
-    createSession: vi.fn(),
-    isCreatingSession: false,
-    refetchSession: vi.fn(),
-    sessionDryRun: false,
-    sessionChatStatus: "idle",
-  }),
+  useChatSession: (args: { executionTarget?: unknown }) => {
+    chatSessionCalls.push(args);
+    return {
+      sessionId: "session-1",
+      setSessionId: vi.fn(),
+      sessionLlmAuthProvider: "platform",
+      sessionExpertId: null,
+      isAdoptingExpertSession: false,
+      hydratedMessages: [],
+      rawSessionMessages: [],
+      historicalTurnStats: new Map(),
+      hasActiveStream: false,
+      activeStreamStartedAt: null,
+      hasMoreMessages: false,
+      oldestSequence: null,
+      isLoadingSession: false,
+      isSessionError: false,
+      createSession: vi.fn(),
+      isCreatingSession: false,
+      refetchSession: vi.fn(),
+      sessionDryRun: false,
+      sessionChatStatus: "idle",
+    };
+  },
 }));
 
 vi.mock("../useCopilotStream", () => ({
@@ -137,15 +143,20 @@ import { useCopilotPage } from "../useCopilotPage";
 
 const initialState = useCopilotUIStore.getState();
 
+const LOCAL_TARGET = {
+  kind: "local" as const,
+  machineID: "machine-1",
+  machineLabel: "Workstation",
+  connectionID: "connection-1",
+  browseID: "browse-1",
+  directoryRef: "directory-1",
+  displayPath: "/Users/ada/project",
+};
+
 beforeEach(() => {
   streamState.status = "ready";
   sendNewMessage.mockResolvedValue(undefined);
-  useCopilotUIStore.setState({
-    contextPanelWidth: DEFAULT_PANEL_WIDTH,
-    copilotLlmModel: "standard",
-    isDryRun: false,
-    initialPrompt: null,
-  });
+  chatSessionCalls.length = 0;
 });
 
 afterEach(() => {
@@ -155,16 +166,20 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-function renderCountedPage() {
-  const counter = { renders: 0 };
-  const view = renderHook(() => {
-    counter.renders++;
-    return useCopilotPage();
-  });
-  return { ...view, counter };
-}
-
+// The page hook reads three fields of the copilot UI store. A write to any
+// other field (a panel resize writes `contextPanelWidth` every frame of a
+// drag) must not re-render it, because it re-renders the whole chat host.
 describe("useCopilotPage — copilot UI store reads", () => {
+  beforeEach(() => {
+    flags.localPC = false;
+    useCopilotUIStore.setState({
+      contextPanelWidth: DEFAULT_PANEL_WIDTH,
+      copilotLlmModel: "standard",
+      isDryRun: false,
+      initialPrompt: null,
+    });
+  });
+
   it("does not re-render for writes to fields it does not read", async () => {
     const { counter } = renderCountedPage();
     await act(async () => {});
@@ -194,3 +209,40 @@ describe("useCopilotPage — copilot UI store reads", () => {
     expect(counter.renders).toBeGreaterThan(afterModel);
   });
 });
+
+// A Local PC target picked while the rollout flag was on can't be sent once
+// it's off: the backend refuses the create, and the picker that could switch
+// back to Cloud is hidden, so every send failed.
+describe("useCopilotPage — new chat execution target", () => {
+  beforeEach(() => {
+    flags.localPC = true;
+  });
+
+  it("sends a picked Local PC target while Local PC is on", async () => {
+    useCopilotUIStore.getState().setNewChatExecutionTarget(LOCAL_TARGET);
+
+    renderHook(() => useCopilotPage());
+    await act(async () => {});
+
+    expect(chatSessionCalls.at(-1)?.executionTarget).toEqual(LOCAL_TARGET);
+  });
+
+  it("holds a picked Local PC target back once Local PC is off", async () => {
+    useCopilotUIStore.getState().setNewChatExecutionTarget(LOCAL_TARGET);
+    flags.localPC = false;
+
+    renderHook(() => useCopilotPage());
+    await act(async () => {});
+
+    expect(chatSessionCalls.at(-1)?.executionTarget).toBeUndefined();
+  });
+});
+
+function renderCountedPage() {
+  const counter = { renders: 0 };
+  const view = renderHook(() => {
+    counter.renders++;
+    return useCopilotPage();
+  });
+  return { ...view, counter };
+}
