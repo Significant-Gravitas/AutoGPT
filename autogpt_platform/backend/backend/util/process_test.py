@@ -205,21 +205,22 @@ def test_local_starts_no_flags(mocker):
     assert order == NO_FLAGS
 
 
-def test_a_service_says_its_live_lease_mode_as_it_starts(mocker, caplog):
-    """Every service, so a rollout can find one the setting missed
-    (`backend.data.lease_mode.log_live_lease_mode`)."""
+def test_a_service_says_its_live_lease_mode_before_it_runs(mocker):
+    """Every service, as it starts, so a rollout can find one the setting
+    missed (`backend.data.lease_mode.log_live_lease_mode`). Said once `run`
+    had begun, a long-running service would say it only as it stops."""
     instance = _NoopProcess()
-    _record_lifecycle(mocker, instance)
+    order = _record_lifecycle(mocker, instance)
+    mocker.patch.object(
+        process_module,
+        "log_live_lease_mode",
+        lambda service_name: order.append(f"live_leases:{service_name}"),
+    )
     mocker.patch.object(process_module.config, "app_env", AppEnvironment.LOCAL)
 
-    with caplog.at_level(logging.INFO):
-        instance.execute_run_command(silent=False)
+    instance.execute_run_command(silent=False)
 
-    assert [
-        message
-        for message in caplog.messages
-        if message.startswith("[_NoopProcess] Live leases: ")
-    ]
+    assert order == ["live_leases:_NoopProcess", *NO_FLAGS]
 
 
 @pytest.fixture
