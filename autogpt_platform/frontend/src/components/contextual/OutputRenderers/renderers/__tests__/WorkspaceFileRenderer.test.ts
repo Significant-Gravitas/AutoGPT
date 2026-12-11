@@ -136,4 +136,16 @@ describe("workspaceFileRenderer.getDownloadContent", () => {
       "/api/proxy/api/public/shared/abc-token-123/files/file-123/download",
     );
   });
+
+  it.each([
+    ["audio/x-wav", "file.wav"],
+    ["audio/wav", "file.wav"],
+    ["audio/mpeg", "file.mp3"],
+    ["image/png", "file.png"],
+  ])("names a downloaded %s file %s", (mimeType, filename) => {
+    const result = workspaceFileRenderer.getDownloadContent(
+      `workspace://file-123#${mimeType}`,
+    );
+    expect(result?.filename).toBe(filename);
+  });
 });

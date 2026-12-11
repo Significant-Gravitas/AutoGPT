@@ -40,6 +40,12 @@ const audioMimeTypes = [
   "audio/flac",
 ];
 
+// Audio types whose subtype isn't the extension players know the file by.
+const audioExtensions: Record<string, string> = {
+  "audio/mpeg": "mp3",
+  "audio/x-wav": "wav",
+};
+
 function buildDownloadURL(fileID: string, shareToken?: string): string {
   if (shareToken) {
     return `/api/proxy/api/public/shared/${shareToken}/files/${fileID}/download`;
@@ -212,7 +218,7 @@ function getDownloadContentWorkspaceFile(
 
   const mimeType =
     uri.mimeType || metadata?.mimeType || "application/octet-stream";
-  const ext = mimeType.split("/")[1] || "bin";
+  const ext = audioExtensions[mimeType] || mimeType.split("/")[1] || "bin";
   const filename = metadata?.filename || `file.${ext}`;
 
   return {
