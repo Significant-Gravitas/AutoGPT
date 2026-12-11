@@ -18,6 +18,7 @@ from backend.blocks.ai_music_generator import AIMusicGeneratorBlock
 from backend.blocks.apollo.organization import SearchOrganizationsBlock
 from backend.blocks.apollo.people import SearchPeopleBlock
 from backend.blocks.apollo.person import GetPersonDetailBlock
+from backend.blocks.atomcode import AtomCodeBlock
 from backend.blocks.claude_code import ClaudeCodeBlock
 from backend.blocks.code_executor import (
     ExecuteCodeBlock,
@@ -1097,6 +1098,22 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
     # ClaudeCodeBlock: the platform's E2B sandbox, by walltime at the E2B blocks'
     # rate. The model runs on the user's own Anthropic key, so it is not billed.
     ClaudeCodeBlock: [
+        BlockCost(
+            cost_amount=1,
+            cost_type=BlockCostType.SECOND,
+            cost_divisor=10,
+            cost_filter={
+                "e2b_credentials": {
+                    "id": e2b_credentials.id,
+                    "provider": e2b_credentials.provider,
+                    "type": e2b_credentials.type,
+                }
+            },
+        )
+    ],
+    # AtomCodeBlock: the platform's E2B sandbox, by walltime at the E2B blocks'
+    # rate. The model runs on the user's own AtomCode key, so it is not billed.
+    AtomCodeBlock: [
         BlockCost(
             cost_amount=1,
             cost_type=BlockCostType.SECOND,

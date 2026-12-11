@@ -17,6 +17,7 @@ from backend.blocks.ayrshare.post_to_threads import PostToThreadsBlock
 from backend.blocks.ayrshare.post_to_tiktok import PostToTikTokBlock
 from backend.blocks.ayrshare.post_to_x import PostToXBlock
 from backend.blocks.ayrshare.post_to_youtube import PostToYouTubeBlock
+from backend.blocks.atomcode import AtomCodeBlock
 from backend.blocks.bannerbear._config import bannerbear
 from backend.blocks.bannerbear.text_overlay import BannerbearTextOverlayBlock
 from backend.blocks.code_executor import (
@@ -175,6 +176,28 @@ def test_e2b_sandbox_blocks_bill_per_walltime_second():
         stats = NodeExecutionStats(walltime=25.0)
         cost, _ = block_usage_cost(block_cls(), creds, stats=stats)
         assert cost == 3, f"{block_cls.__name__} @ 25s must be 3 credits, got {cost}"
+
+
+def test_atomcode_block_bills_the_platform_e2b_sandbox():
+    """AtomCodeBlock bills the platform's E2B sandbox like ClaudeCodeBlock, and
+    stays free when the caller brings their own E2B key."""
+    platform_creds = {
+        "e2b_credentials": {
+            "id": e2b_credentials.id,
+            "provider": e2b_credentials.provider,
+            "type": e2b_credentials.type,
+        }
+    }
+    stats = NodeExecutionStats(walltime=25.0)
+    cost, _ = block_usage_cost(AtomCodeBlock(), platform_creds, stats=stats)
+    assert cost == 3, f"AtomCodeBlock @ 25s must be 3 credits, got {cost}"
+
+    # A user-owned E2B key does not match the platform credential filter.
+    own_creds = {
+        "e2b_credentials": {"id": "own", "provider": "e2b", "type": "api_key"}
+    }
+    cost, _ = block_usage_cost(AtomCodeBlock(), own_creds, stats=stats)
+    assert cost == 0, f"user-owned E2B key must not be billed, got {cost}"
 
 
 def test_fal_video_generator_bills_per_walltime_second():
