@@ -13,6 +13,7 @@ import {
   capabilityLabel,
   capabilityOptions,
   GrantCapability,
+  sharingRestriction,
   teamName,
 } from "./helpers";
 import { useShareAgentDialog } from "./useShareAgentDialog";
@@ -49,6 +50,8 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
 
   if (!isEnabled) return null;
 
+  const restriction = sharingRestriction(agent.owner_type);
+
   return (
     <Dialog
       controlled={{ isOpen, set: setIsOpen }}
@@ -60,6 +63,11 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
           <Text variant="body" className="text-foreground-secondary">
             Share “{agent.name}” with a team in your organization.
           </Text>
+          {restriction ? (
+            <Text variant="small" tone="muted" data-testid="share-restriction">
+              {restriction}
+            </Text>
+          ) : null}
 
           <Select
             id="share-team"

@@ -140,12 +140,25 @@ describe("SharedWithTeamsSection", () => {
   });
 
   it("renders nothing (and makes no request) in a personal workspace", () => {
-    // No server.use handler: a request would fail the test, so the query
-    // stays off where no one else could have shared anything.
+    const requested = vi.fn();
+    server.use(
+      http.get(RECEIVED_URL, () => {
+        requested();
+        return HttpResponse.json([RECEIVED_GRANT], { status: 200 });
+      }),
+    );
     seedTeams([TEAM_A], { ...TEAM_ORG, isPersonal: true });
+    const queryClient = new QueryClient();
 
-    render(<SharedWithTeamsSection />);
+    render(<SharedWithTeamsSection />, { queryClient });
 
+    // An enabled query starts fetching as it mounts; this one stays idle.
+    const queryKey = getGetV2ListGrantsSharedWithMyTeamsQueryKey("org-1");
+    expect(queryClient.isFetching({ queryKey })).toBe(0);
+    expect(queryClient.getQueryState(queryKey)?.fetchStatus ?? "idle").toBe(
+      "idle",
+    );
+    expect(requested).not.toHaveBeenCalled();
     expect(screen.queryByTestId("shared-with-teams-section")).toBeNull();
   });
 

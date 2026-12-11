@@ -254,6 +254,28 @@ describe("ShareAgentDialog", () => {
     );
   });
 
+  it.each([
+    ["a team", "TEAM", true],
+    ["the organization", "ORG", true],
+    ["a person", "USER", false],
+  ] as const)(
+    "says who can share a workflow that belongs to %s before anyone tries",
+    async (_owner, ownerType, restricted) => {
+      server.use(
+        http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+      );
+
+      renderDialog({ ...AGENT, owner_type: ownerType });
+
+      await screen.findByTestId("share-agent-dialog");
+      expect(
+        screen.queryByText(
+          "Only an organization owner or admin can share a workflow that belongs to a team or the organization.",
+        ) !== null,
+      ).toBe(restricted);
+    },
+  );
+
   it("explains whose connections a run uses only when the team may run it", async () => {
     server.use(
       http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),

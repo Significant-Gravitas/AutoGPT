@@ -1,3 +1,4 @@
+import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import type { SelectOption } from "@/components/atoms/Select/Select";
 
 // The grant's principal is always a team in this UI (org-home / user grants
@@ -20,22 +21,41 @@ export function capabilityLabel(capability: string): string {
   return capability === GrantCapability.Execute ? "Can run" : "Can view";
 }
 
-interface OrgTeamScope {
+interface ActiveOrgScope {
   activeOrgID: string | null;
   orgs: { id: string; isPersonal: boolean }[];
+}
+
+interface OrgTeamScope extends ActiveOrgScope {
   teams: { orgId: string }[];
 }
 
-// Sharing targets a team of a team organization; a personal workspace has no
-// one to share with. The store lists the teams the person belongs to, and the
-// dialog offers every team they can see.
-export function canShareWithATeam(state: OrgTeamScope): boolean {
-  const isTeamOrg = state.orgs.some(
+export function isTeamOrg(state: ActiveOrgScope): boolean {
+  return state.orgs.some(
     (org) => org.id === state.activeOrgID && !org.isPersonal,
   );
+}
+
+// Offered in a team organization where the person is in a team; a personal
+// workspace has no one to share with. The store lists the teams the person
+// belongs to, and the dialog offers every team they can see. Whether they may
+// share this workflow is the server's call (see sharingRestriction).
+export function canShareWithATeam(state: OrgTeamScope): boolean {
   return (
-    isTeamOrg && state.teams.some((team) => team.orgId === state.activeOrgID)
+    isTeamOrg(state) &&
+    state.teams.some((team) => team.orgId === state.activeOrgID)
   );
+}
+
+// A workflow's personal owner can share it, and so can an organization owner
+// or admin. One that belongs to a team or the organization has no personal
+// owner, so the dialog says who can share it before anyone tries.
+export function sharingRestriction(
+  ownerType: string | null | undefined,
+): string | null {
+  return ownerType === OwnerType.TEAM || ownerType === OwnerType.ORG
+    ? "Only an organization owner or admin can share a workflow that belongs to a team or the organization."
+    : null;
 }
 
 export function teamName(
