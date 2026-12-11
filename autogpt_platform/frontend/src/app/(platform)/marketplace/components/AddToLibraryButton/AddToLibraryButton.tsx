@@ -20,6 +20,7 @@ import {
   getLastUsedTeam,
   getTeamScopedQueryKey,
   getTenantRequestInit,
+  isTeamOrgActive,
   setLastUsedTeam,
 } from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
@@ -110,7 +111,11 @@ export function AddToLibraryButton({
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const isLoaded = useOrgTeamStore((s) => s.isLoaded);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
-  const currentTeams = showOrgSettings
+  const isTeamOrg = useOrgTeamStore(isTeamOrgActive);
+  // Teams are a team organization's. A personal workspace keeps one Add, as
+  // its other create screens offer no team to pick.
+  const picksTeam = showOrgSettings && isTeamOrg;
+  const currentTeams = picksTeam
     ? teams.filter((team) => team.orgId === activeOrgID)
     : [];
   const personalTeamId = showOrgSettings
@@ -189,7 +194,7 @@ export function AddToLibraryButton({
       // Only remember this target once the add actually succeeds, so a failed
       // request can't leave the split button defaulting to a team/Organization
       // that never received the agent.
-      if (showOrgSettings && activeOrgID) {
+      if (picksTeam && activeOrgID) {
         setLastUsedTeam(activeOrgID, CreateSurface.MarketplaceAdd, teamId);
       }
 
