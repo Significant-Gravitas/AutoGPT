@@ -9,6 +9,12 @@ import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/Cop
 import type { RunReviewTarget } from "../../ChatMessagesContainer/helpers";
 import { CopilotPendingReviews } from "../CopilotPendingReviews";
 
+const { toastSpy } = vi.hoisted(() => ({ toastSpy: vi.fn() }));
+vi.mock("@/components/molecules/Toast/use-toast", () => ({
+  toast: toastSpy,
+  useToast: () => ({ toast: toastSpy, dismiss: vi.fn() }),
+}));
+
 // The yellow "Your review is needed" card, as an MCP call raises it.
 function mcpReview(
   overrides: Partial<PendingHumanReviewModel> = {},
@@ -141,15 +147,14 @@ test.each(["Approve", "Reject"])(
   },
 );
 
-test("a note waits for the chat's other reviews, then says which it was for", async () => {
-  serve([
-    mcpReview(),
-    mcpReview({
-      node_exec_id: "copilot-node-mcp2:cd34",
-      node_id: "copilot-node-mcp2",
-      instructions: "send_message on mcp.slack.com",
-    }),
-  ]);
+const slackReview = mcpReview({
+  node_exec_id: "copilot-node-mcp2:cd34",
+  node_id: "copilot-node-mcp2",
+  instructions: "send_message on mcp.slack.com",
+});
+
+test("a note is sent at once while other reviews wait, so leaving the chat can't lose it", async () => {
+  serve([mcpReview(), slackReview]);
   const onSend = renderChat();
 
   const [first] = await screen.findAllByRole("textbox", {
@@ -157,14 +162,63 @@ test("a note waits for the chat's other reviews, then says which it was for", as
   });
   await userEvent.type(first, "Use the shared drive instead");
   await userEvent.click(screen.getAllByRole("button", { name: "Reject" })[0]);
+
+  expect(await sentMessage(onSend)).toBe(
+    "Rejected “create_issue on mcp.linear.app”: Use the shared drive instead",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2), {
+    timeout: 5000,
+  });
+  expect(onSend.mock.calls[1][0]).toMatch(
+    /^All pending reviews have been processed\. .*resume_capability/,
+  );
+});
+
+test("a last rejection's note still has an earlier approval resumed", async () => {
+  serve([mcpReview(), slackReview]);
+  const onSend = renderChat();
+
+  await userEvent.click(
+    (await screen.findAllByRole("button", { name: "Approve" }))[0],
+  );
   await waitFor(() =>
     expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1),
   );
+  // The first answer settles for half a second before it looks at what is left.
+  await new Promise((resolve) => setTimeout(resolve, 1000));
   expect(onSend).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+  const field = screen.getByRole("textbox", { name: "Note for Otto" });
+  await waitFor(() => expect((field as HTMLInputElement).disabled).toBe(false));
+  await userEvent.type(field, "Email them instead");
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
 
   expect(await sentMessage(onSend)).toMatch(
-    /^Rejected “create_issue on mcp\.linear\.app”: Use the shared drive instead\n\n.*resume_capability/,
+    /^Rejected “send_message on mcp\.slack\.com”: Email them instead\n\n.*resume_capability/,
+  );
+});
+
+test("a note the chat fails to send is handed back to the person", async () => {
+  serve([mcpReview()]);
+  const onSend = renderChat();
+  onSend.mockRejectedValue(new Error("offline"));
+
+  await userEvent.type(
+    await screen.findByRole("textbox", { name: "Note for Otto" }),
+    "Use the shared drive instead",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+
+  await waitFor(
+    () =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Your answer was saved, but your note wasn't sent",
+          description:
+            "Send it as a message: Rejected: Use the shared drive instead",
+        }),
+      ),
+    { timeout: 5000 },
   );
 });
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef } from "react";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import {
   type GroupDecision,
@@ -13,7 +14,7 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import type { RunReviewTarget } from "../ChatMessagesContainer/helpers";
 import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
-import { reviewsMessage } from "./helpers";
+import { answeredMessage, notedMessage } from "./helpers";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
 type Props =
@@ -47,20 +48,32 @@ export function CopilotPendingReviews(props: Props) {
     (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
   );
 
-  // Decisions made here since the chat last heard, with their notes.
-  const decided = useRef<GroupDecision[]>([]);
+  // Answers the chat has not heard of: they wait for its other reviews.
+  const unheard = useRef(false);
+
+  // The answer is already in, so a send that fails hands the note back.
+  async function say(message: string) {
+    try {
+      await onSend(message);
+    } catch {
+      toast({
+        title: "Your answer was saved, but your note wasn't sent",
+        description: `Send it as a message: ${message.split("\n\n")[0]}`,
+        variant: "destructive",
+      });
+    }
+  }
 
   async function handleHeldCallAnswered(
     turnFollows: boolean,
     said: string | null,
   ) {
     await refetch();
-    if (said) onSend(said);
+    if (said) await say(said);
     else if (turnFollows) onBackendTurn?.();
   }
 
   async function handleReviewComplete(decision?: GroupDecision) {
-    if (decision) decided.current.push(decision);
     const shownRuns = runIDs(otherReviews);
     const decidedRuns = shownRuns.length
       ? shownRuns
@@ -71,11 +84,22 @@ export function CopilotPendingReviews(props: Props) {
       (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
     );
 
-    if (remaining.length > 0) return;
-
-    const decisions = decided.current;
-    decided.current = [];
-    onSend(reviewsMessage(decisions, runs ? decidedRuns : null));
+    const left = remaining.length > 0;
+    const othersAnswered = unheard.current;
+    // A note is never held back: kept only here, leaving the chat would lose it.
+    if (decision?.note) {
+      unheard.current = left && othersAnswered;
+      await say(
+        notedMessage(decision, {
+          left,
+          othersAnswered,
+          decidedRuns: runs ? decidedRuns : null,
+        }),
+      );
+      return;
+    }
+    unheard.current = left && (othersAnswered || !!decision);
+    if (!left) onSend(answeredMessage(runs ? decidedRuns : null));
   }
 
   return (
