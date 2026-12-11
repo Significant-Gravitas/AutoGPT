@@ -397,6 +397,10 @@ class CollectionError(ValueError):
     """A write or a query the collection refuses; the message says why."""
 
 
+class CollectionFullError(CollectionError):
+    """A collection, or the account's collections together, has no room for a row."""
+
+
 class CollectionNotFoundError(NotFoundError):
     pass
 

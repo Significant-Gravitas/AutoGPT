@@ -24,9 +24,16 @@ export function changedTypes(
   columns: ImportColumn[],
   chosen: Record<string, FieldType>,
 ) {
-  return columns
-    .filter((c) => !c.field && chosen[c.name] && chosen[c.name] !== c.type)
-    .map((c) => ({ name: c.name, type: chosen[c.name] }));
+  return columns.flatMap((c) => {
+    const type = pickedType(chosen, c.name);
+    return !c.field && type && type !== c.type ? [{ name: c.name, type }] : [];
+  });
+}
+
+/** The type the person picked for a column; a column named like an object's
+ *  built-in key ("constructor") has none until they pick. */
+export function pickedType(chosen: Record<string, FieldType>, column: string) {
+  return Object.hasOwn(chosen, column) ? chosen[column] : undefined;
 }
 
 export function importToast(result: ImportResult, into: string) {

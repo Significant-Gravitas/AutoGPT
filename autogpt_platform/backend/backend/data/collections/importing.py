@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from backend.util.csv_delimiter import guess_delimiter
 
 from . import db
-from .fields import FieldSet, check_row_size, infer_type
+from .fields import FieldSet, check_row_size, coerce, infer_type, key_text
 from .import_model import (
     IMPORT_BATCH,
     IMPORTABLE,
@@ -32,10 +32,13 @@ from .model import (
     MAX_FIELDS,
     MAX_OPTIONS,
     CollectionError,
+    CollectionField,
+    CollectionFullError,
     CollectionInfo,
     CollectionNotFoundError,
     FieldSpec,
     FieldType,
+    WriteResult,
 )
 from .schema import SchemaChange
 
@@ -54,6 +57,9 @@ SKIPPED_SHOWN = 5
 class ParsedCsv(BaseModel):
     columns: list[str]
     rows: list[list[str]]
+    # Each row's number as a spreadsheet shows the file: blank rows count, and a
+    # cell over several lines is one row.
+    lines: list[int]
 
 
 async def preview(user_id: str, raw: bytes, collection_id: str | None) -> ImportPreview:
@@ -108,6 +114,7 @@ async def keep_table(
     parsed = ParsedCsv(
         columns=_names(headers),
         rows=[_padded([_text(cell) for cell in row], len(headers)) for row in rows],
+        lines=list(range(2, len(rows) + 2)),
     )
     columns = [
         _column(column, [row[i] for row in parsed.rows], None)
@@ -123,12 +130,12 @@ def parse_csv(raw: bytes) -> ParsedCsv:
             f"A CSV file can be up to {MAX_IMPORT_BYTES // (1024 * 1024)} MB"
         )
     text = _decode(raw)
-    lines = _rows(text, ",")
-    if lines and len(lines[0]) < 2 and (other := guess_delimiter(text, ",")):
-        lines = _rows(text, other)
-    if len(lines) < 2:
+    records = _rows(text, ",")
+    if records and len(records[0][1]) < 2 and (other := guess_delimiter(text, ",")):
+        records = _rows(text, other)
+    if len(records) < 2:
         raise CollectionError("That file has no rows under its header row")
-    header, body = lines[0], lines[1:]
+    (_, header), body = records[0], records[1:]
     if len(header) > MAX_FIELDS:
         raise CollectionError(
             f"That file has {len(header)} columns; a collection takes {MAX_FIELDS}"
@@ -138,8 +145,8 @@ def parse_csv(raw: bytes) -> ParsedCsv:
             f"That file has {len(body):,} rows; an import takes {MAX_IMPORT_ROWS:,} at a time"
         )
     columns = _names(header)
-    rows = [_padded([_unguarded(c) for c in row], len(columns)) for row in body]
-    return ParsedCsv(columns=columns, rows=rows)
+    rows = [_padded([_unguarded(c) for c in row], len(columns)) for _, row in body]
+    return ParsedCsv(columns=columns, rows=rows, lines=[n for n, _ in body])
 
 
 def guess(name: str, values: list[str]) -> ImportColumn:
@@ -175,7 +182,11 @@ def typed(column: ImportColumn, text: str) -> Any:
     if not clean:
         return None
     if column.type is FieldType.NUMBER and (m := _NUMBER.fullmatch(clean)):
-        number = float(m["n"].replace(",", ""))
+        digits = m["n"].replace(",", "")
+        # Through a float, an integer past 2**53 comes back rounded.
+        if "." not in digits:
+            return int(digits)
+        number = float(digits)
         return int(number) if number.is_integer() else number
     if column.type is FieldType.CHECKBOX and clean.casefold() in _TRUE | _FALSE:
         return clean.casefold() in _TRUE
@@ -251,7 +262,8 @@ async def _new(
         if settings.key not in parsed.columns:
             raise CollectionError(f"The file has no column '{settings.key}'")
         index = parsed.columns.index(settings.key)
-        if not _could_be_key([row[index] for row in parsed.rows]):
+        keys = _stored_keys(columns[index], [row[index] for row in parsed.rows])
+        if not _could_be_key(keys):
             raise CollectionError(
                 f"'{settings.key}' is empty or repeated in some rows, so it can't name each row"
             )
@@ -266,9 +278,9 @@ async def _write(
     fields = FieldSet(info.fields)
     targets = [fields.find(c.field or c.name) for c in columns]
     key = info.key_field
-    rows: list[dict[str, Any]] = []
+    rows: list[tuple[int, dict[str, Any]]] = []
     skipped: list[SkippedRow] = []
-    for line, row in enumerate(parsed.rows, start=2):
+    for line, row in zip(parsed.lines, parsed.rows):
         values = {
             field.name: typed(column, text)
             for column, field, text in zip(columns, targets, row)
@@ -278,28 +290,63 @@ async def _write(
         if reason:
             skipped.append(SkippedRow(line=line, reason=reason))
         elif values:
-            rows.append(values)
-    result = ImportResult(
-        collection=info, skipped=len(skipped), skipped_rows=skipped[:SKIPPED_SHOWN]
-    )
+            rows.append((line, values))
+    result = ImportResult(collection=info)
     for start in range(0, len(rows), IMPORT_BATCH):
+        batch = rows[start : start + IMPORT_BATCH]
         try:
-            written = await db.write_rows(
-                user_id,
-                info.id,
-                rows[start : start + IMPORT_BATCH],
-                writer=IMPORTED,
-                match_on_key=key is not None,
-                create=False,
-            )
-        except CollectionError as error:
+            _count(result, await _write_rows(user_id, info, [v for _, v in batch]))
+        except CollectionFullError as error:
             result.stopped = str(error)
             break
-        result.collection = written.collection
-        result.added += written.added
-        result.updated += written.updated
-        result.held += sum(written.held.values())
+        except CollectionError:
+            # A row naming a missing linked row or file fails its whole batch;
+            # written a row at a time, only that row is skipped.
+            result.stopped = await _row_by_row(user_id, info, batch, result, skipped)
+            if result.stopped:
+                break
+    skipped.sort(key=lambda row: row.line)
+    result.skipped, result.skipped_rows = len(skipped), skipped[:SKIPPED_SHOWN]
     return result
+
+
+async def _row_by_row(
+    user_id: str,
+    info: CollectionInfo,
+    batch: list[tuple[int, dict[str, Any]]],
+    result: ImportResult,
+    skipped: list[SkippedRow],
+) -> str | None:
+    """Writes *batch* one row at a time, skipping each row refused; why writing
+    stopped, when the collection or the account filled up."""
+    for line, values in batch:
+        try:
+            _count(result, await _write_rows(user_id, info, [values]))
+        except CollectionFullError as error:
+            return str(error)
+        except CollectionError as error:
+            skipped.append(SkippedRow(line=line, reason=str(error)))
+    return None
+
+
+async def _write_rows(
+    user_id: str, info: CollectionInfo, rows: list[dict[str, Any]]
+) -> WriteResult:
+    return await db.write_rows(
+        user_id,
+        info.id,
+        rows,
+        writer=IMPORTED,
+        match_on_key=info.key_field is not None,
+        create=False,
+    )
+
+
+def _count(result: ImportResult, written: WriteResult) -> None:
+    result.collection = written.collection
+    result.added += written.added
+    result.updated += written.updated
+    result.held += sum(written.held.values())
 
 
 def _refusal(fields: FieldSet, values: dict[str, Any], key: str | None) -> str | None:
@@ -321,6 +368,18 @@ def _spec(column: ImportColumn) -> FieldSpec:
     )
 
 
+def _stored_keys(column: ImportColumn, values: list[str]) -> list[str]:
+    """Each value as the key its row is matched on: as numbers, 01 and 1 are one."""
+    field = CollectionField(name=column.name, type=column.type, unit=column.unit)
+    keys: list[str] = []
+    for text in values:
+        try:
+            keys.append(key_text(coerce(field, typed(column, text))) or "")
+        except (TypeError, ValueError):
+            keys.append(text)
+    return keys
+
+
 def _could_be_key(values: list[str]) -> bool:
     clean = [v.strip().casefold() for v in values]
     return all(clean) and len(set(clean)) == len(clean)
@@ -333,11 +392,13 @@ def _decode(raw: bytes) -> str:
         return raw.decode("cp1252", errors="replace")
 
 
-def _rows(text: str, delimiter: str) -> list[list[str]]:
+def _rows(text: str, delimiter: str) -> list[tuple[int, list[str]]]:
+    """The file's rows that hold anything, each with its number in the file."""
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     try:
         return [
-            row
-            for row in csv.reader(io.StringIO(text), delimiter=delimiter)
+            (number, row)
+            for number, row in enumerate(reader, start=1)
             if any(cell.strip() for cell in row)
         ]
     except csv.Error as error:
