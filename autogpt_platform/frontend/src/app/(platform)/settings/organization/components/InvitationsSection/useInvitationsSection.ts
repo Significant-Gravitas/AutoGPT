@@ -12,12 +12,18 @@ import {
   usePostV2ResendInvitation,
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import { useGetV2ListWorkspaces } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import type { InvitationCreateResponse } from "@/app/api/__generated__/models/invitationCreateResponse";
 import type { InvitationResponse } from "@/app/api/__generated__/models/invitationResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
 import { ORG_ROLE_VALUES, roleToFlags } from "../OrgRoleSelect/roleAccess";
-import { getSeatRefusal } from "./helpers";
+import {
+  getSeatRefusal,
+  sentInvitation,
+  sentToast,
+  type SentInvitation,
+} from "./helpers";
 
 const inviteSchema = z.object({
   email: z.string().trim().email("Enter a valid email address"),
@@ -36,6 +42,7 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [resendingId, setResendingId] = useState<string | null>(null);
   const [seatRefusal, setSeatRefusal] = useState<string | null>(null);
+  const [sent, setSent] = useState<SentInvitation | null>(null);
 
   const invitationsQuery = useGetV2ListPendingInvitations(orgId, undefined, {
     query: {
@@ -73,7 +80,7 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
             return;
           }
           toast({
-            title: "Failed to send invitation",
+            title: "Couldn't create the invitation",
             description:
               error instanceof Error ? error.message : "Please try again.",
             variant: "destructive",
@@ -98,8 +105,9 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
   async function handleInvite(values: InviteFormValues) {
     const flags = roleToFlags(values.role);
     setSeatRefusal(null);
+    let response;
     try {
-      await createInvitation({
+      response = await createInvitation({
         orgId,
         data: {
           email: values.email,
@@ -111,9 +119,14 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
     } catch {
       return;
     }
-    toast({ title: `Invitation sent to ${values.email}`, variant: "success" });
+    showSent(sentInvitation(response.data as InvitationCreateResponse, false));
     form.reset();
     invitationsQuery.refetch();
+  }
+
+  function showSent(invitation: SentInvitation) {
+    setSent(invitation);
+    toast({ ...sentToast(invitation), variant: "success" });
   }
 
   const { mutateAsync: resendInvitation } = usePostV2ResendInvitation({
@@ -137,6 +150,8 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
         title: `Invitation to ${invitation.email} revoked`,
         variant: "success",
       });
+      // Its link no longer works, so stop offering it.
+      if (sent?.email === invitation.email) setSent(null);
       // Revoking frees the seat the invitation held.
       setSeatRefusal(null);
       invitationsQuery.refetch();
@@ -150,11 +165,11 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
   async function handleResend(invitation: InvitationResponse) {
     setResendingId(invitation.id);
     try {
-      await resendInvitation({ orgId, invitationId: invitation.id });
-      toast({
-        title: "Invitation resent — previous link no longer works",
-        variant: "success",
+      const response = await resendInvitation({
+        orgId,
+        invitationId: invitation.id,
       });
+      showSent(sentInvitation(response.data as InvitationCreateResponse, true));
       invitationsQuery.refetch();
     } catch {
       return;
@@ -171,10 +186,12 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
     isLoading: invitationsQuery.isLoading,
     isInviting,
     seatRefusal,
+    sent,
     revokingId,
     resendingId,
     handleInvite,
     handleRevoke,
     handleResend,
+    dismissSent: () => setSent(null),
   };
 }

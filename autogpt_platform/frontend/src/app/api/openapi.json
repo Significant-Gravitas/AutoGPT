@@ -12546,6 +12546,87 @@
         }
       }
     },
+    "/api/invitations/by-id/{invitation_id}/accept": {
+      "post": {
+        "tags": ["v2", "invitations"],
+        "summary": "Accept invitation by id",
+        "operationId": "postV2Accept invitation by id",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "invitation_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Invitation Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationAcceptResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": {
+            "description": "The account hasn't proved its email is its own"
+          },
+          "404": {
+            "description": "No invitation with this id was sent to this account"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invitations/by-id/{invitation_id}/decline": {
+      "post": {
+        "tags": ["v2", "invitations"],
+        "summary": "Decline invitation by id",
+        "operationId": "postV2Decline invitation by id",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "invitation_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Invitation Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": {
+            "description": "The account hasn't proved its email is its own"
+          },
+          "404": {
+            "description": "No invitation with this id was sent to this account"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/invitations/pending": {
       "get": {
         "tags": ["v2", "invitations", "invitations"],
@@ -12593,9 +12674,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Postv2Accept Invitation"
+                  "$ref": "#/components/schemas/InvitationAcceptResponse"
                 }
               }
             }
@@ -12633,6 +12712,48 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invitations/{token}/details": {
+      "get": {
+        "tags": ["v2", "invitations"],
+        "summary": "Get invitation details",
+        "description": "What an invitation's link shows the signed-in account. An account it\nwasn't sent to sees where it went only partly, so it knows which account\nto sign in with.",
+        "operationId": "getV2Get invitation details",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Token" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationDetailsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The organization isn't taking new members" },
+          "404": { "description": "No invitation has this token" },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -16998,7 +17119,7 @@
       "post": {
         "tags": ["v2", "orgs", "invitations", "orgs", "invitations"],
         "summary": "Resend invitation",
-        "description": "Refresh a pending (possibly expired) invitation: new token, new TTL.\n\nRotating the token invalidates any previously sent link, so a resend\nalso acts as a soft revoke of the old email.",
+        "description": "Refresh a pending (possibly expired) invitation: new token, new TTL,\nand a new email to its address.\n\nRotating the token invalidates any previously sent link, so a resend\nalso acts as a soft revoke of the old email.",
         "operationId": "postV2Resend invitation",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -34233,6 +34354,15 @@
         "title": "IntroCardResponse",
         "description": "Content for the copilot home's onboarding greeting.\n\n``path`` is \"A\" when we have something to reflect back and \"B\" when\nthe greeting's job is to invite a recording instead. ``greeting_done``\nis the server-side \"already seen it\" flag — when true the client\nshows nothing and caches the fact locally."
       },
+      "InvitationAcceptResponse": {
+        "properties": {
+          "orgId": { "type": "string", "title": "Orgid" },
+          "message": { "type": "string", "title": "Message" }
+        },
+        "type": "object",
+        "required": ["orgId", "message"],
+        "title": "InvitationAcceptResponse"
+      },
       "InvitationCreateResponse": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -34257,7 +34387,13 @@
             "type": "array",
             "title": "Team Ids"
           },
-          "token": { "type": "string", "title": "Token" }
+          "token": { "type": "string", "title": "Token" },
+          "email_sent": {
+            "type": "boolean",
+            "title": "Email Sent",
+            "description": "Whether the invitation's link was emailed to its address. When it wasn't, the link can be shared by hand.",
+            "default": false
+          }
         },
         "type": "object",
         "required": [
@@ -34271,7 +34407,59 @@
           "token"
         ],
         "title": "InvitationCreateResponse",
-        "description": "Extended response returned only from POST /invitations -- includes the token."
+        "description": "Returned only by create and resend: includes the token, which the\ninvitation's link carries."
+      },
+      "InvitationDetailsResponse": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "invited_by": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Invited By",
+            "description": "Who sent it, as the members list shows them: name, else email. None once their account is gone."
+          },
+          "email": {
+            "type": "string",
+            "title": "Email",
+            "description": "The address it was sent to; partly hidden unless it is the signed-in account's."
+          },
+          "email_matches": { "type": "boolean", "title": "Email Matches" },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "accepted", "revoked", "expired"],
+            "title": "Status"
+          },
+          "is_member": {
+            "type": "boolean",
+            "title": "Is Member",
+            "description": "Whether the signed-in account is already a member of the org."
+          },
+          "is_admin": { "type": "boolean", "title": "Is Admin" },
+          "is_billing_manager": {
+            "type": "boolean",
+            "title": "Is Billing Manager"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "org_id",
+          "org_name",
+          "invited_by",
+          "email",
+          "email_matches",
+          "status",
+          "is_member",
+          "is_admin",
+          "is_billing_manager",
+          "expires_at"
+        ],
+        "title": "InvitationDetailsResponse",
+        "description": "An invitation as its link shows it to a signed-in account."
       },
       "InvitationResponse": {
         "properties": {
@@ -46658,7 +46846,7 @@
           "created_at"
         ],
         "title": "UserInvitationResponse",
-        "description": "Invitation as seen by the INVITEE (GET /invitations/pending).\n\nIncludes the inviting organization's display information. The acceptance\ntoken is delivered separately through the invitation email."
+        "description": "Invitation as seen by the INVITEE (GET /invitations/pending).\n\nIncludes the inviting organization's display information. The token stays\nin the invitation's email; the invitee accepts or declines from this list\nby id instead."
       },
       "UserOnboarding": {
         "properties": {
