@@ -1,3 +1,4 @@
+import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import type { SelectOption } from "@/components/atoms/Select/Select";
 
 // The grant's principal is always a team in this UI (org-home / user grants
@@ -11,23 +12,60 @@ export const GrantCapability = {
   Execute: "EXECUTE",
 } as const;
 
-// Whose connected accounts a shared run uses. CONSUMER = the team runs with
-// their own credentials; OWNER = runs use the sharer's credentials.
-export const CredentialMode = {
-  Consumer: "CONSUMER",
-  Owner: "OWNER",
-} as const;
-
 export const capabilityOptions: SelectOption[] = [
   { value: GrantCapability.View, label: "Can view" },
   { value: GrantCapability.Execute, label: "Can run" },
 ];
 
-export const credentialModeOptions: SelectOption[] = [
-  { value: CredentialMode.Consumer, label: "Run with their credentials" },
-  { value: CredentialMode.Owner, label: "Run with my credentials" },
-];
-
 export function capabilityLabel(capability: string): string {
   return capability === GrantCapability.Execute ? "Can run" : "Can view";
+}
+
+interface ActiveOrgScope {
+  activeOrgID: string | null;
+  orgs: { id: string; isPersonal: boolean }[];
+}
+
+interface OrgTeamScope extends ActiveOrgScope {
+  teams: { orgId: string }[];
+}
+
+export function isTeamOrg(state: ActiveOrgScope): boolean {
+  return state.orgs.some(
+    (org) => org.id === state.activeOrgID && !org.isPersonal,
+  );
+}
+
+// Offered in a team organization where the person is in a team; a personal
+// workspace has no one to share with. The store lists the teams the person
+// belongs to, and the dialog offers every team they can see. Whether they may
+// share this workflow is the server's call (see sharingRestriction).
+export function canShareWithATeam(state: OrgTeamScope): boolean {
+  return (
+    isTeamOrg(state) &&
+    state.teams.some((team) => team.orgId === state.activeOrgID)
+  );
+}
+
+// A workflow's personal owner can share it, and so can an organization owner
+// or admin. One that belongs to a team or the organization has no personal
+// owner, so the dialog says who can share it before anyone tries.
+export function sharingRestriction(
+  ownerType: string | null | undefined,
+): string | null {
+  return ownerType === OwnerType.TEAM || ownerType === OwnerType.ORG
+    ? "Only an organization owner or admin can share a workflow that belongs to a team or the organization."
+    : null;
+}
+
+// Shown instead of the sharing controls when the server says this person
+// may not share the workflow.
+export const SHARING_NOT_ALLOWED =
+  "Only this workflow's owner, or an organization owner or admin, can share it.";
+
+export function teamName(
+  teams: { id: string; name: string }[],
+  teamId: string,
+): string {
+  return teams.find((team) => team.id === teamId)?.name ?? "A team";
 }

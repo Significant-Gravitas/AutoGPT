@@ -187,12 +187,8 @@ async def test_worker_uses_saved_scope_after_switch(owner, monkeypatch):
         yield "output", "saved-org"
 
     monkeypatch.setattr(execution, "_execute_node_authorized", run)
-    monkeypatch.setattr(execution, "_revalidate_owner_credentials", AsyncMock())
-    monkeypatch.setattr(execution, "get_db_async_client", lambda: None)
     saved = SimpleNamespace(
-        execution_context=SimpleNamespace(
-            credentials_grant_id=None, organization_id=personal
-        ),
+        execution_context=SimpleNamespace(organization_id=personal),
         user_id=owner_id,
         graph_id="graph",
         graph_version=1,

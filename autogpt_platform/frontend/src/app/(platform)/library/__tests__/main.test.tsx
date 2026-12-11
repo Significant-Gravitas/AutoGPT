@@ -4,8 +4,10 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
+import { getGetV2ListGrantsSharedWithMyTeamsMockHandler } from "@/app/api/__generated__/endpoints/grants/grants.msw";
 import {
   getGetV2ListLibraryAgentsMockHandler,
   getGetV2ListLibraryAgentsResponseMock,
@@ -287,6 +289,57 @@ describe("LibraryPage", () => {
       }
     },
   );
+
+  test("lists workflows shared with the person's teams in a team organization", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    setupHandlers();
+    server.use(
+      getGetV2ListGrantsSharedWithMyTeamsMockHandler([
+        {
+          id: "grant-1",
+          agent_graph_id: "graph-9",
+          agent_graph_version: 2,
+          follow_latest: true,
+          principal_id: "team-a",
+          capability: "EXECUTE",
+          credential_mode: "CONSUMER",
+          graph_name: "Ops Runbook",
+          graph_description: null,
+          created_at: new Date("2026-07-01T00:00:00Z"),
+        },
+      ]),
+    );
+    useOrgTeamStore.setState({
+      activeOrgID: "org-1",
+      activeTeamID: null,
+      orgs: [
+        {
+          id: "org-1",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 3,
+        },
+      ],
+      teams: [
+        {
+          id: "team-a",
+          name: "Team A",
+          slug: "team-a",
+          isDefault: false,
+          joinPolicy: "OPEN",
+          orgId: "org-1",
+        },
+      ],
+      isLoaded: true,
+    });
+
+    render(<LibraryPage />);
+
+    const section = await screen.findByTestId("shared-with-teams-section");
+    expect(await within(section).findByText("Ops Runbook")).toBeDefined();
+  });
 
   test("shows See tasks link on agent card", async () => {
     setupHandlers({

@@ -103,8 +103,6 @@ def _mock_execution_database(mocker: MockerFixture, graph: GraphModel):
     database.resolve_member_tenancy = AsyncMock(
         side_effect=lambda _user_id, org_id, team_id: (org_id, team_id)
     )
-    # No owner-mode grant: the library user runs on their own credentials.
-    database.resolve_execution_credentials_owner = AsyncMock(return_value=None)
     database.create_graph_execution = AsyncMock(side_effect=ExecutionReachedPersistence)
     mocker.patch("backend.executor.utils.prisma", MagicMock(is_connected=lambda: False))
     mocker.patch(

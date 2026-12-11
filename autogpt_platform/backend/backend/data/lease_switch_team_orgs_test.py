@@ -9,9 +9,8 @@ ahead without waiting for the work. A personal org's lease held would be
 refused by a replica with no address to route it by, the case ``team_orgs``
 exists for. So a caller that names the wrong org fails its team-org case, and
 one that names none, which holds the lease (`holds_lease`), fails its
-personal-org case. An OWNER grant's run names none on purpose and is held in
-both. The leases are taken for real by the database manager code in this
-process, against the membership tables; what the work does besides is stood in
+personal-org case. The leases are taken for real by the database manager code
+in this process, against the membership tables; what the work does besides is stood in
 for.
 """
 
@@ -29,10 +28,8 @@ from backend.copilot.model import ChatSession
 from backend.copilot.tools.run_agent import RunAgentTool
 from backend.data import db_manager, lease_holder
 from backend.data.db import prisma
-from backend.data.execution import ExecutionContext, NodeExecutionEntry
 from backend.data.lease_mode import is_unheld
 from backend.data.notifications import NotificationScope
-from backend.executor import manager
 from backend.notifications import alerts, briefing, briefing_runner, notifications
 from backend.notifications import tenancy as notification_tenancy
 from backend.notifications.notifications import NotificationManager
@@ -53,52 +50,6 @@ def team_org_leases_held(monkeypatch, set_live_leases) -> None:
     """``team_orgs``, on a replica with an address to route leases by."""
     monkeypatch.setattr(lease_holder, "_refusing_leases", False)
     set_live_leases(LiveLeaseMode.TEAM_ORGS)
-
-
-@pytest.mark.parametrize("run_in", ["team_org", "personal_org"])
-async def test_a_run_on_an_owner_grant_holds_its_attachment_lease(
-    mocker, monkeypatch, run_in: str
-) -> None:
-    """An OWNER grant is in a team org, whatever org the run is in."""
-    owner_id, team_org_id, team_id = await _team_org("grant-run")
-    consumer_id = f"grant-consumer-{uuid4()}"
-    await prisma.user.create(
-        data={"id": consumer_id, "email": f"{consumer_id}@example.com"}
-    )
-    org_id, team = (
-        (team_org_id, team_id)
-        if run_in == "team_org"
-        else await get_user_default_team(consumer_id)
-    )
-    acquire = mocker.spy(db_manager, "acquire_agent_graph_attachment_lease")
-    release = mocker.spy(db_manager, "release_agent_graph_attachment_lease")
-    monkeypatch.setattr(manager, "get_db_async_client", lambda: db_manager)
-    monkeypatch.setattr(manager, "_revalidate_owner_credentials", AsyncMock())
-    monkeypatch.setattr(manager, "_execute_node_authorized", _one_output)
-    entry = NodeExecutionEntry(
-        user_id=consumer_id,
-        graph_exec_id=str(uuid4()),
-        graph_id=str(uuid4()),
-        graph_version=1,
-        node_exec_id=str(uuid4()),
-        node_id=str(uuid4()),
-        block_id=str(uuid4()),
-        inputs={},
-        execution_context=ExecutionContext(
-            organization_id=org_id,
-            team_id=team,
-            credentials_owner_id=owner_id,
-            credentials_grant_id=str(uuid4()),
-        ),
-    )
-
-    outputs = [
-        output async for output in manager.execute_node(MagicMock(), entry, MagicMock())
-    ]
-
-    assert outputs == [("result", "done")]
-    assert _held(acquire)
-    assert release.spy_return is True
 
 
 @pytest.mark.parametrize(
@@ -277,10 +228,6 @@ async def test_a_verdict_holds_its_leases_in_a_team_org(
 
 class _Scheduled(Exception):
     """The schedule was asked for, with the workflow attached under its lease."""
-
-
-async def _one_output(*_args, **_kwargs):
-    yield "result", "done"
 
 
 def _held(acquire: MagicMock) -> bool:

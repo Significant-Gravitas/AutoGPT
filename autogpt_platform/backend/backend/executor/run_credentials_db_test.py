@@ -110,7 +110,6 @@ async def _node_reads(
             ),
             creds_manager,
             user_id=user_id,
-            resolve_user_id=user_id,
             organization_id=organization_id,
             credentials_id=key.id,
         )

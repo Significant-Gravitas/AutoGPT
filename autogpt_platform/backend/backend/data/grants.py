@@ -1,6 +1,12 @@
-"""Access resolution for team grants on AgentGraph."""
+"""Access resolution for team grants on AgentGraph.
 
-from prisma.enums import GrantCapability, GrantCredentialMode, GrantPrincipalType
+A grant opens a workflow to a team; it never lends the workflow's credentials.
+Whoever runs a workflow they don't own uses their own connections, or a team's
+or the organization's they may use, whatever credential mode the grant row
+stores (SECRT-3068).
+"""
+
+from prisma.enums import GrantCapability, GrantPrincipalType
 from prisma.models import AgentGraphGrant
 
 from backend.data.db import prisma
@@ -8,33 +14,6 @@ from backend.data.db import prisma
 
 class GrantPrincipalNotSupportedError(Exception):
     """A grant row carries a principal type enforcement does not support yet."""
-
-
-class AmbiguousGrantCredentialModeError(ValueError):
-    """Covering grants disagree about whose credentials an execution uses."""
-
-
-class OwnerGrantConsentError(ValueError):
-    """An OWNER grant lacks consent from the graph's current owner."""
-
-
-async def _is_active_org_member(user_id: str, organization_id: str | None) -> bool:
-    if organization_id is None:
-        return False
-    membership = await prisma.orgmember.find_first(
-        where={
-            "userId": user_id,
-            "orgId": organization_id,
-            "status": "ACTIVE",
-            "Org": {"is": {"deletedAt": None}},
-        }
-    )
-    return bool(
-        membership
-        and (
-            membership.isOwner or membership.isAdmin or not membership.isBillingManager
-        )
-    )
 
 
 async def resolve_graph_grant(
@@ -139,131 +118,3 @@ async def resolve_graph_grants(
 
 def grant_covers_version(grant: AgentGraphGrant, version: int) -> bool:
     return grant.followLatest or grant.agentGraphVersion == version
-
-
-async def resolve_execution_credentials_owner(
-    user_id: str,
-    graph_id: str,
-    graph_version: int | None = None,
-    team_id_restriction: str | None = None,
-) -> tuple[str, str] | None:
-    if graph_version is not None:
-        graph = await prisma.agentgraph.find_unique(
-            where={"graphVersionId": {"id": graph_id, "version": graph_version}}
-        )
-    else:
-        graph = await prisma.agentgraph.find_first(
-            where={"id": graph_id, "isActive": True}, order={"version": "desc"}
-        )
-    if graph is None or graph.userId == user_id:
-        return None
-    resolved_version: int = graph.version
-
-    grants = await resolve_graph_grants(
-        user_id,
-        graph_id,
-        capability=GrantCapability.EXECUTE,
-        team_id_restriction=team_id_restriction,
-    )
-    covering_grants = [
-        grant
-        for grant in grants
-        if graph.organizationId == grant.organizationId
-        and grant_covers_version(grant, resolved_version)
-        and (not grant.followLatest or graph.isActive)
-    ]
-    if not covering_grants:
-        return None
-
-    credential_modes = {grant.credentialMode for grant in covering_grants}
-    if len(credential_modes) > 1:
-        grant_ids = ", ".join(grant.id for grant in covering_grants)
-        raise AmbiguousGrantCredentialModeError(
-            f"Graph #{graph_id} has covering execution grants with conflicting "
-            f"credential modes ({grant_ids}); make the grants agree before running"
-        )
-    if credential_modes == {GrantCredentialMode.CONSUMER}:
-        return None
-
-    owner_grants = [
-        grant
-        for grant in covering_grants
-        if grant.credentialMode == GrantCredentialMode.OWNER
-    ]
-    if not owner_grants:
-        return None
-
-    owner_id = graph.userId
-    if owner_id is None:
-        raise OwnerGrantConsentError(
-            f"Graph #{graph_id} belongs to a team or organization, which has no "
-            "credentials of its own for an OWNER grant to run on"
-        )
-    unconsented = [grant for grant in owner_grants if grant.createdByUserId != owner_id]
-    if unconsented:
-        grant_ids = ", ".join(grant.id for grant in unconsented)
-        raise OwnerGrantConsentError(
-            f"OWNER grants {grant_ids} were not consented to by graph "
-            f"#{graph_id}'s current owner"
-        )
-    if not await _is_active_org_member(owner_id, graph.organizationId):
-        raise OwnerGrantConsentError(
-            f"Graph #{graph_id}'s current owner is no longer an active member "
-            "of the grant organization"
-        )
-
-    return owner_id, owner_grants[0].id
-
-
-async def validate_execution_credentials_owner(
-    user_id: str,
-    graph_id: str,
-    graph_version: int,
-    owner_user_id: str,
-    grant_id: str,
-) -> bool:
-    graph = await prisma.agentgraph.find_unique(
-        where={"graphVersionId": {"id": graph_id, "version": graph_version}}
-    )
-    if graph is None or graph.userId != owner_user_id or graph.userId == user_id:
-        return False
-    if not await _is_active_org_member(owner_user_id, graph.organizationId):
-        return False
-
-    grants = await resolve_graph_grants(
-        user_id, graph_id, capability=GrantCapability.EXECUTE
-    )
-    covering_grants = [
-        grant
-        for grant in grants
-        if graph.organizationId == grant.organizationId
-        and grant_covers_version(grant, graph_version)
-        and (not grant.followLatest or graph.isActive)
-    ]
-    credential_modes = {grant.credentialMode for grant in covering_grants}
-    if len(credential_modes) > 1:
-        raise AmbiguousGrantCredentialModeError(
-            f"Graph #{graph_id} now has covering grants with conflicting "
-            "credential modes"
-        )
-    if credential_modes != {GrantCredentialMode.OWNER}:
-        return False
-
-    selected = next((grant for grant in covering_grants if grant.id == grant_id), None)
-    if not (
-        selected
-        and selected.createdByUserId == owner_user_id
-        and selected.principalType == GrantPrincipalType.TEAM
-        and selected.capability == GrantCapability.EXECUTE
-    ):
-        return False
-    return (
-        await prisma.team.find_first(
-            where={
-                "id": selected.principalId,
-                "orgId": selected.organizationId,
-                "archivedAt": None,
-            }
-        )
-        is not None
-    )

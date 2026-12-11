@@ -4,9 +4,7 @@ import logging
 
 from prisma.enums import GrantCapability, GrantCredentialMode, GrantPrincipalType
 
-from backend.blocks import get_block
 from backend.data.db import prisma
-from backend.data.includes import AGENT_GRAPH_INCLUDE
 from backend.data.tenancy import agent_graph_attachment_mutation_barrier
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
@@ -14,35 +12,10 @@ from .grant_model import GrantResponse, ReceivedGrantResponse
 
 logger = logging.getLogger(__name__)
 
-
-def _owner_reference_only_field(graph) -> tuple[str, str] | None:
-    """Return the first active baked runtime-managed credential reference."""
-    for node in graph.Nodes or []:
-        block = get_block(node.agentBlockId)
-        if block is None:
-            raise ValueError(
-                f"Cannot verify OWNER credential safety for unknown block "
-                f"#{node.agentBlockId}"
-            )
-        defaults = node.constantInput if isinstance(node.constantInput, dict) else {}
-        for (
-            field_name,
-            field_info,
-        ) in block.input_schema.get_credentials_fields_info().items():
-            if not field_info.credential_reference_only:
-                continue
-            if field_info.discriminator and not field_info.requires_credentials(
-                defaults.get(field_info.discriminator)
-            ):
-                continue
-            value = defaults.get(field_name)
-            if (
-                isinstance(value, dict)
-                and isinstance(value.get("id"), str)
-                and value["id"].strip()
-            ):
-                return node.id, field_name
-    return None
+OWNER_CREDENTIALS_REFUSED = (
+    "A shared workflow can't run on your connections. Teammates run it with "
+    "their own, or with ones their team or organization lets them use."
+)
 
 
 async def upsert_grant(
@@ -60,10 +33,12 @@ async def upsert_grant(
 ) -> GrantResponse:
     """Create or update the grant for (graph, principal), pinning a version.
 
-    Re-sharing updates the existing row's pin/capability/mode rather than
-    stacking a second grant. Raises ``ValueError`` for unsupported principals
-    or capability/mode values (route maps to 400) and ``NotFoundError`` when
-    the graph/team isn't in this org.
+    Re-sharing updates the existing row's pin and capability rather than
+    stacking a second grant, and stores it as CONSUMER: a teammate runs a shared
+    workflow on their own connections, never its owner's (SECRT-3068). Raises
+    ``ValueError`` for unsupported principals, capabilities or credential modes
+    (route maps to 400) and ``NotFoundError`` when the graph/team isn't in this
+    org.
     """
     async with agent_graph_attachment_mutation_barrier(graph_id):
         return await _upsert_grant_locked(
@@ -100,10 +75,9 @@ async def _upsert_grant_locked(
         )
     if capability not in (GrantCapability.VIEW, GrantCapability.EXECUTE):
         raise ValueError(f"Unknown capability '{capability}'")
-    if credential_mode not in (
-        GrantCredentialMode.CONSUMER,
-        GrantCredentialMode.OWNER,
-    ):
+    if credential_mode == GrantCredentialMode.OWNER:
+        raise ValueError(OWNER_CREDENTIALS_REFUSED)
+    if credential_mode != GrantCredentialMode.CONSUMER:
         raise ValueError(f"Unknown credential mode '{credential_mode}'")
 
     team = await prisma.team.find_first(
@@ -119,38 +93,17 @@ async def _upsert_grant_locked(
         graph_where["isActive"] = True
     graph = await prisma.agentgraph.find_first(
         where=graph_where,
-        include=AGENT_GRAPH_INCLUDE,
         order={"version": "desc"},
     )
     if graph is None:
         raise NotFoundError(
-            f"Graph #{graph_id}"
+            f"Workflow #{graph_id}"
             + (f" v{graph_version}" if graph_version is not None else "")
             + " not found in this organization"
         )
     if graph.userId != created_by_user_id and not sharer_is_org_admin:
-        raise NotAuthorizedError("Only the graph's owner or an org admin can share it")
-
-    # OWNER credential-mode exposes the graph owner's stored credentials to
-    # everyone on the team at execution time. Only the owner may consent to
-    # that — an org admin sharing someone else's graph must not be able to
-    # hand out a third party's secrets. (400 via ValueError.)
-    if (
-        credential_mode == GrantCredentialMode.OWNER
-        and graph.userId != created_by_user_id
-    ):
-        raise ValueError(
-            "OWNER credential-mode grants may only be created by the graph's "
-            "owner, not by an org admin sharing another user's graph"
-        )
-    if credential_mode == GrantCredentialMode.OWNER and (
-        unsupported := _owner_reference_only_field(graph)
-    ):
-        node_id, field_name = unsupported
-        raise ValueError(
-            "OWNER credential mode does not yet support runtime-managed "
-            f"credential references (node #{node_id}, field '{field_name}'); "
-            "use CONSUMER mode or the platform transport"
+        raise NotAuthorizedError(
+            "Only the workflow's owner or an organization admin can share it"
         )
 
     grant = await prisma.agentgraphgrant.upsert(
@@ -169,7 +122,7 @@ async def _upsert_grant_locked(
                 "principalType": GrantPrincipalType.TEAM,
                 "principalId": principal_id,
                 "capability": GrantCapability(capability),
-                "credentialMode": GrantCredentialMode(credential_mode),
+                "credentialMode": GrantCredentialMode.CONSUMER,
                 "organizationId": org_id,
                 "createdByUserId": created_by_user_id,
             },
@@ -177,7 +130,7 @@ async def _upsert_grant_locked(
                 "agentGraphVersion": graph.version,
                 "followLatest": follow_latest,
                 "capability": GrantCapability(capability),
-                "credentialMode": GrantCredentialMode(credential_mode),
+                "credentialMode": GrantCredentialMode.CONSUMER,
                 "createdByUserId": created_by_user_id,
             },
         },
@@ -202,10 +155,11 @@ async def list_grants_for_graph(
         order={"version": "desc"},
     )
     if graph is None:
-        raise NotFoundError(f"Graph #{graph_id} not found")
+        raise NotFoundError(f"Workflow #{graph_id} not found")
     if graph.userId != requested_by_user_id and not requester_is_org_admin:
         raise NotAuthorizedError(
-            "Only the graph's owner or an org admin can list its grants"
+            "Only the workflow's owner or an organization admin can see who it's "
+            "shared with"
         )
     grants = await prisma.agentgraphgrant.find_many(
         where={"agentGraphId": graph_id, "organizationId": org_id},
@@ -288,7 +242,7 @@ async def _revoke_grant_locked(
         and not revoker_is_org_admin
     ):
         raise NotAuthorizedError(
-            "Only the graph's owner or an org admin can revoke a grant"
+            "Only the workflow's owner or an organization admin can stop sharing it"
         )
 
     deleted = await prisma.agentgraphgrant.delete_many(
