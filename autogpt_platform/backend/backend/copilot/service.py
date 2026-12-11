@@ -21,6 +21,7 @@ from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from openai.types.chat import ChatCompletion
 
 from backend.copilot.chat_platform_header import strip_chat_platform_header
+from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
 from backend.data.db_accessors import chat_db, understanding_db
@@ -39,6 +40,7 @@ from backend.util.settings import AppEnvironment, Settings
 
 from .anthropic_rate_card import compute_anthropic_cost_usd
 from .config import ChatConfig, CopilotLLMModel
+from .context_blocks import ContextBlock, render_context_blocks
 from .expert_context import OWNED_BLOCK_TAGS as _EXPERT_BLOCK_TAGS
 from .expert_context import build_expert_context, escape_prompt_xml_tags
 from .expert_kickoff import is_expert_kickoff_message
@@ -305,10 +307,11 @@ CACHEABLE_SYSTEM_PROMPT = _CACHEABLE_SYSTEM_PROMPT
 # ---------------------------------------------------------------------------
 #
 # These two helpers are the *single source of truth* for the on-the-wire format
-# of the injected `<user_context>` block. `inject_user_context()` writes via
-# `format_user_context_prefix()`; the chat-history GET endpoint reads via
-# `strip_user_context_prefix()`. Keeping both behind a shared format prevents
-# silent drift between the writer and the reader.
+# of the injected `<user_context>` block. `inject_user_context()` writes it as
+# a `ContextBlock`, whose text `format_user_context_prefix()` renders; the
+# chat-history GET endpoint reads via `strip_user_context_prefix()`. Keeping
+# both behind a shared format prevents silent drift between the writer and the
+# reader.
 
 # Matches a `<user_context>...</user_context>` block at the very start of a
 # message followed by exactly the `\n\n` separator that the formatter writes.
@@ -337,6 +340,7 @@ SERVER_INJECTED_BLOCK_TAGS: tuple[str, ...] = (
     SEEN_CAPABILITIES_TAG,
     VOICE_TURN_TAG,
     SANDBOX_STATUS_TAG,
+    INTERVIEW_STATE_TAG,
     *_EXPERT_BLOCK_TAGS,
 )
 
@@ -382,7 +386,7 @@ def format_user_context_prefix(formatted_understanding: str) -> str:
     `inject_user_context()` prepends to the first user message and the same
     sequence `strip_user_context_prefix()` is built to remove.
     """
-    return f"<{USER_CONTEXT_TAG}>\n{formatted_understanding}\n</{USER_CONTEXT_TAG}>\n\n"
+    return ContextBlock(tag=USER_CONTEXT_TAG, head=formatted_understanding).text
 
 
 def strip_user_context_prefix(content: str) -> str:
@@ -651,15 +655,23 @@ async def _build_system_prompt(
     Returns:
         Tuple of (static_prompt, understanding_object_or_None)
     """
-    understanding: BusinessUnderstanding | None = None
-    if user_id:
-        try:
-            understanding = await understanding_db().get_business_understanding(user_id)
-        except Exception as e:
-            logger.warning(f"Failed to fetch business understanding: {e}")
-
+    understanding = await fetch_business_understanding(user_id)
     prompt = await _fetch_langfuse_prompt() or _CACHEABLE_SYSTEM_PROMPT
     return prompt, understanding
+
+
+async def fetch_business_understanding(
+    user_id: str | None,
+) -> BusinessUnderstanding | None:
+    """The user's business understanding; ``None`` without a user or when the
+    read fails, which leaves ``<user_context>`` out rather than the turn."""
+    if not user_id:
+        return None
+    try:
+        return await understanding_db().get_business_understanding(user_id)
+    except Exception as e:
+        logger.warning(f"Failed to fetch business understanding: {e}")
+        return None
 
 
 async def inject_user_context(
@@ -673,14 +685,12 @@ async def inject_user_context(
     skills_ctx: str = "",
     user_id: str | None = None,
     expert_id: str | None = None,
-    expert_ctx: str | None = None,
+    expert_blocks: list[ContextBlock] | None = None,
 ) -> str | None:
     """Prepend trusted context blocks to the first user message.
 
-    Builds the first-turn message in this order (all optional):
-    ``<available_skills>`` → expert blocks → ``<session_context>`` →
-    ``<budget_context>`` → ``<env_context>`` → ``<user_context>`` → sanitised
-    user text.
+    Builds the first-turn message from :func:`first_turn_context_blocks`
+    (all optional) followed by the sanitised user text.
 
     Updates the in-memory session_messages list and persists the prefixed
     content to the DB so resumed sessions and page reloads retain
@@ -735,9 +745,9 @@ async def inject_user_context(
             here — ``build_expert_identity_suffix`` puts ``<expert_identity>``
             in the system prompt instead, where it outranks message context.
             Lookup failures degrade silently to no block.
-        expert_ctx: That prefix when the caller already read it
+        expert_blocks: Those blocks when the caller already read them
             (``first_message_expert_context``, which the SDK engine starts
-            during setup); ``None`` reads it here.
+            during setup); ``None`` reads them here.
 
     Returns:
         ``str`` -- the sanitised (and optionally prefixed) message when
@@ -751,100 +761,120 @@ async def inject_user_context(
         ``None`` -- only when ``session_messages`` contains **no** user-role
         message at all.
     """
+    kickoff_turn = _is_expert_kickoff_turn(session_messages)
+    if expert_blocks is None:
+        expert_blocks = await first_message_expert_context(
+            user_id, expert_id, session_messages
+        )
+    blocks = await first_turn_context_blocks(
+        understanding,
+        kickoff_turn=kickoff_turn,
+        user_id=user_id,
+        expert_blocks=expert_blocks,
+        skills=_text_block(SKILLS_CONTEXT_TAG, skills_ctx),
+        session_ctx=session_ctx,
+        budget_ctx=budget_ctx,
+        env_ctx=env_ctx,
+    )
     # The SDK and baseline services call strip_user_context_tags (an alias for
     # sanitize_user_supplied_context) at their entry points on every turn, so
     # `message` is already clean when inject_user_context is reached on turn 1.
     # The call below is therefore technically redundant for those callers, but
     # it is kept so that this function remains safe to call directly (e.g. from
     # tests) without prior sanitization — and because the operation is
-    # idempotent (a second pass over already-clean text is a no-op).
-    sanitized_message = sanitize_user_supplied_context(message)
-    kickoff_turn = _is_expert_kickoff_turn(session_messages)
-
-    if understanding is None or kickoff_turn:
-        # No trusted context to inject — but we still need to persist the
-        # sanitised message so a later resume / page-reload replay doesn't
-        # feed the attacker tags back into the LLM.
-        final_message = sanitized_message
-    else:
-        raw_ctx = format_understanding_for_prompt(understanding)
-        # Append subscription tier so the agent has ambient awareness.
-        if user_id:
-            from .rate_limit import get_user_tier
-
-            tier = await get_user_tier(user_id)
-            tier_line = f"Plan: {tier.value}"
-            raw_ctx = f"{raw_ctx}\n{tier_line}" if raw_ctx else tier_line
-        if not raw_ctx:
-            # All BusinessUnderstanding fields are empty/None — injecting an
-            # empty <user_context>\n\n</user_context> block adds no value and
-            # wastes tokens. Fall back to the bare sanitized message instead.
-            final_message = sanitized_message
-        else:
-            # _sanitize_user_context_field is applied to the combined output of
-            # format_understanding_for_prompt rather than to each individual
-            # field. This is intentional: format_understanding_for_prompt
-            # produces a single structured string from trusted DB data, so the
-            # trust boundary is at the DB read, not at each field boundary.
-            # Sanitizing at the combined level is both correct and sufficient —
-            # it strips any residual tag-like sequences before the string is
-            # wrapped in the <user_context> block that the LLM sees.
-            user_ctx = _sanitize_user_context_field(raw_ctx)
-            final_message = format_user_context_prefix(user_ctx) + sanitized_message
-
-    # Prepend environment context AFTER sanitization so the server-injected
-    # block is never stripped by sanitize_user_supplied_context.
-    if env_ctx:
-        final_message = (
-            f"<{ENV_CONTEXT_TAG}>\n{env_ctx}\n</{ENV_CONTEXT_TAG}>\n\n" + final_message
-        )
-    # Prepend budget context as its own block so the per-turn USD hint does
-    # NOT nest inside ``<env_context>`` (whose system-prompt contract says
-    # it carries the working directory only).  Server-injected — sanitised
-    # against user spoofing in ``sanitize_user_supplied_context``.  The
-    # cacheable system prompt is intentionally NOT updated to describe this
-    # tag: doing so would invalidate the cross-user prompt cache for an
-    # informational hint with negligible spoof-impact.
-    if budget_ctx:
-        final_message = (
-            f"<{BUDGET_CONTEXT_TAG}>\n{budget_ctx}\n</{BUDGET_CONTEXT_TAG}>\n\n"
-            + final_message
-        )
-    # Prepend the per-session follow-up awareness block, above
-    # budget_context.  Like env/budget, this is server-injected so the
-    # sanitizer ran before this prepend; user-typed ``<session_context>``
-    # blocks were stripped above.
-    if session_ctx:
-        final_message = (
-            f"<{SESSION_CONTEXT_TAG}>\n{session_ctx}\n</{SESSION_CONTEXT_TAG}>\n\n"
-            + final_message
-        )
-    # Prepend the expert identity/workflows block (expert session) or team
-    # awareness block (plain session).  Server-injected after sanitisation
-    # like the other trusted blocks; degrades to "" on any lookup failure so
-    # the turn proceeds as plain Otto.  Per-session dynamic, so it sits
-    # below the cached <available_skills> prefix.
-    if expert_ctx is None:
-        expert_ctx = await first_message_expert_context(
-            user_id, expert_id, session_messages
-        )
-    if expert_ctx:
-        final_message = expert_ctx + final_message
-    # Prepend the per-user skill index as the OUTERMOST <available_skills>
-    # block.  The cache breakpoint regex matches at
-    # ``</available_skills>\n\n`` so ONLY the skill index sits on the
-    # cached side; session_context / budget_context / env_context /
-    # user_context / user text all land on the variable side (correct —
-    # they're per-turn dynamic).
-    if skills_ctx:
-        final_message = (
-            f"<{SKILLS_CONTEXT_TAG}>\n{skills_ctx}\n</{SKILLS_CONTEXT_TAG}>\n\n"
-            + final_message
-        )
-
+    # idempotent (a second pass over already-clean text is a no-op). The
+    # blocks go on AFTER it, so the trusted server-injected blocks are never
+    # stripped; with no blocks the message is still sanitised in place, so a
+    # later resume / page-reload replay doesn't feed attacker tags back into
+    # the LLM.
+    final_message = render_context_blocks(blocks) + sanitize_user_supplied_context(
+        message
+    )
     return await persist_current_user_message(
         session_id, session_messages, final_message, "inject_user_context"
     )
+
+
+async def first_turn_context_blocks(
+    understanding: BusinessUnderstanding | None,
+    *,
+    kickoff_turn: bool,
+    user_id: str | None,
+    expert_blocks: list[ContextBlock],
+    skills: ContextBlock | None = None,
+    session_ctx: str = "",
+    budget_ctx: str = "",
+    env_ctx: str = "",
+) -> list[ContextBlock]:
+    """The trusted server blocks that lead a session's first user message, in
+    message order: ``<available_skills>`` → expert blocks →
+    ``<session_context>`` → ``<budget_context>`` → ``<env_context>`` →
+    ``<user_context>``. An empty body leaves its block out.
+
+    The first turn writes them on its row (:func:`inject_user_context`). The
+    SDK engine hands them, rebuilt, to a conversation the CLI has compacted,
+    whose summary no longer carries that row (``sdk/after_compaction.py``).
+    A hire's kickoff turn gets no ``<user_context>``
+    (:func:`inject_user_context` says why).
+    """
+    user = None if kickoff_turn else await _user_context_block(understanding, user_id)
+    # Outermost first. The cache breakpoint regex matches at
+    # ``</available_skills>\n\n``, so ONLY the skill index sits on the cached
+    # side; everything after it is per-session or per-turn dynamic.
+    blocks = [
+        skills,
+        # The expert workflows (expert session) or team awareness (plain
+        # session) blocks: per-session dynamic, so below the cached index.
+        *expert_blocks,
+        # The per-session follow-up awareness block.
+        _text_block(SESSION_CONTEXT_TAG, session_ctx),
+        # Its own block so the per-turn USD hint does NOT nest inside
+        # ``<env_context>`` (whose system-prompt contract says it carries the
+        # working directory only). The cacheable system prompt is deliberately
+        # not updated to describe this tag: that would invalidate the
+        # cross-user prompt cache for an informational hint with negligible
+        # spoof impact.
+        _text_block(BUDGET_CONTEXT_TAG, budget_ctx),
+        _text_block(ENV_CONTEXT_TAG, env_ctx),
+        user,
+    ]
+    return [block for block in blocks if block is not None]
+
+
+async def _user_context_block(
+    understanding: BusinessUnderstanding | None, user_id: str | None
+) -> ContextBlock | None:
+    """``<user_context>``: the business understanding, with the user's plan."""
+    if understanding is None:
+        return None
+    raw_ctx = format_understanding_for_prompt(understanding)
+    # Append subscription tier so the agent has ambient awareness.
+    if user_id:
+        from .rate_limit import get_user_tier
+
+        tier = await get_user_tier(user_id)
+        tier_line = f"Plan: {tier.value}"
+        raw_ctx = f"{raw_ctx}\n{tier_line}" if raw_ctx else tier_line
+    if not raw_ctx:
+        # All BusinessUnderstanding fields are empty/None — an empty
+        # <user_context>\n\n</user_context> block adds no value and wastes
+        # tokens.
+        return None
+    # _sanitize_user_context_field is applied to the combined output of
+    # format_understanding_for_prompt rather than to each individual
+    # field. This is intentional: format_understanding_for_prompt
+    # produces a single structured string from trusted DB data, so the
+    # trust boundary is at the DB read, not at each field boundary.
+    # Sanitizing at the combined level is both correct and sufficient —
+    # it strips any residual tag-like sequences before the string is
+    # wrapped in the <user_context> block that the LLM sees.
+    return ContextBlock(
+        tag=USER_CONTEXT_TAG, head=_sanitize_user_context_field(raw_ctx)
+    )
+
+
+def _text_block(tag: str, body: str) -> ContextBlock | None:
+    return ContextBlock(tag=tag, head=body) if body else None
 
 
 async def persist_current_user_message(
@@ -891,8 +921,8 @@ async def first_message_expert_context(
     user_id: str | None,
     expert_id: str | None,
     session_messages: list[ChatMessage],
-) -> str:
-    """The ``<expert_workflows>`` / ``<team_context>`` prefix of a session's
+) -> list[ContextBlock]:
+    """The ``<expert_workflows>`` / ``<team_context>`` blocks of a session's
     first user message (``build_expert_context``); the hire's kickoff turn
     leaves the roster out."""
     return await build_expert_context(

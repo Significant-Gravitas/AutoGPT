@@ -1822,7 +1822,16 @@ class OrchestratorBlock(Block):
 
         sdk_error: Exception | None = None
         try:
-            sdk_env = await key_relay.start()
+            # As the copilot's ``build_sdk_env`` does: the CLI's experimental
+            # betas hide MCP tools behind its ToolSearch (the model then sees
+            # none of the graph's tools until it searches) and send the
+            # context-management beta OpenRouter refuses, and its nonessential
+            # traffic turns on built-ins such as DesignSync.
+            sdk_env = {
+                **await key_relay.start(),
+                "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            }
             # Build SDK options
             options = ClaudeAgentOptions(
                 system_prompt=input_data.sys_prompt or "",

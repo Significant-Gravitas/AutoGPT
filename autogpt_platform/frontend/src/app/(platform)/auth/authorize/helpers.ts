@@ -1,3 +1,5 @@
+import { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
+
 // The backend accepts https anywhere, http only on this computer, and an
 // app's own link scheme, so the scheme says where the user ends up, as does
 // https to the loopback interface.
@@ -17,6 +19,34 @@ export function destinationOf(redirectURI: string) {
   } catch {
     return { kind: "website", label: redirectURI };
   }
+}
+
+function returnsToThisComputer(redirectURI: string) {
+  try {
+    return (
+      destinationOf(redirectURI).kind === "computer" &&
+      LOOPBACK_HOST.test(new URL(redirectURI).hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+// The page that asks about "this computer" is true only of the instance's
+// own app for it, asking for that connection and nothing else, with the
+// browser sent back to the computer it is on. The backend says which app
+// that is; its name is whatever it was registered with.
+export function connectsThisComputer(
+  app: { local_pc?: boolean },
+  requestedScopes: string[],
+  redirectURI: string,
+) {
+  return (
+    app.local_pc === true &&
+    requestedScopes.length === 1 &&
+    requestedScopes[0] === APIKeyPermission.CONNECT_LOCAL_EXECUTOR &&
+    returnsToThisComputer(redirectURI)
+  );
 }
 
 // A limit, or a service that's down, is a moment's wait, not a missing app.

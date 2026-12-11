@@ -165,3 +165,22 @@ def test_empty_parameters_become_an_empty_object_schema():
         "properties": {},
         "required": [],
     }
+
+
+def test_text_parts_beside_files_lose_unpaired_surrogates():
+    from backend.util.llm.conversions import sanitize_messages_for_utf8
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image", "source": {"data": "aW1n"}},
+                {"type": "text", "text": "bad \ud83d here"},
+            ],
+        }
+    ]
+
+    sanitize_messages_for_utf8(messages)
+
+    messages[0]["content"][1]["text"].encode("utf-8")
+    assert messages[0]["content"][0] == {"type": "image", "source": {"data": "aW1n"}}
