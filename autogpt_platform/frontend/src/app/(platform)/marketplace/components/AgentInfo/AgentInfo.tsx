@@ -20,6 +20,8 @@ import Link from "next/link";
 import { InstallOnExpertButton } from "../InstallOnExpertButton/InstallOnExpertButton";
 import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
 import { useAgentInfo } from "./useAgentInfo";
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
 
 interface AgentInfoProps {
   user: User | null;
@@ -56,8 +58,14 @@ export const AgentInfo = ({
   creatorSlug,
   agentSlug,
 }: AgentInfoProps) => {
-  const { handleDownload, isDownloadingAgent, handleOpenLibraryAgent } =
-    useAgentInfo({ storeListingVersionId, libraryAgent });
+  const {
+    organizationsOn,
+    isAddingAgentToLibrary,
+    handleAddToLibrary,
+    handleOpenLibraryAgent,
+    handleDownload,
+    isDownloadingAgent,
+  } = useAgentInfo({ storeListingVersionId, libraryAgent });
 
   // Get store agent data for version history
   const params: GetV2GetSpecificAgentParams = { include_changelog: true };
@@ -174,19 +182,37 @@ export const AgentInfo = ({
 
           {/* Buttons */}
           <div className="mt-6 flex w-full items-center gap-2 lg:mt-8">
-            {user && libraryAgent && (
+            {user && (libraryAgent || !organizationsOn) && (
               <Button
                 variant="primary"
                 /* oxlint-disable design-system/no-restyle -- the purple add button; no Button variant is brand */
                 className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-glow hover:shadow-brand/40"
                 /* oxlint-enable design-system/no-restyle */
                 data-testid="agent-add-library-button"
-                onClick={handleOpenLibraryAgent}
+                disabled={isAddingAgentToLibrary}
+                loading={isAddingAgentToLibrary}
+                leftIcon={
+                  !isAddingAgentToLibrary && !libraryAgent ? (
+                    <Icon
+                      icon={PlusSignIcon}
+                      size={16}
+                      motion="transform"
+                      className="group-hover/add:scale-125 group-hover/add:rotate-90"
+                    />
+                  ) : undefined
+                }
+                onClick={
+                  libraryAgent ? handleOpenLibraryAgent : handleAddToLibrary
+                }
               >
-                See runs
+                {isAddingAgentToLibrary
+                  ? "Adding..."
+                  : libraryAgent
+                    ? "See runs"
+                    : "Add to library"}
               </Button>
             )}
-            {user && creatorSlug && agentSlug && (
+            {user && organizationsOn && creatorSlug && agentSlug && (
               <AddToLibraryButton
                 creatorSlug={creatorSlug}
                 agentSlug={agentSlug}
