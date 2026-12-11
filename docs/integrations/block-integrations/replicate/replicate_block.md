@@ -15,13 +15,13 @@ Blocks for running any AI model hosted on the Replicate platform.
 ## Replicate Model
 
 ### What it is
-Run Replicate models synchronously
+Run Replicate models synchronously. Files a model makes are saved to your Files and given in `files`, which lasts; a file link in `result` stops working after an hour.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
 This block runs any model hosted on Replicate using their API. Specify the model name in owner/model format, provide inputs as a dictionary, and optionally pin to a specific version.
 
-The block waits for completion and returns the model output along with status information.
+The block waits for completion and returns the model output along with status information. Files the model makes are also saved to your Files and returned as `files`, because Replicate deletes its own copies after an hour. A file that can't be saved is left out of `files`.
 
 A run of an official Replicate model is charged at that model's published price; a community model is charged by its run time. A run the block can't price that way is refused before it starts: an official model Replicate bills by a quantity the block can't measure (such as image megapixels), an input the model bills in a way the block can't count (such as an image sent to a language model), or a language model run without its output-token limit set. A pinned version must belong to the named model.
 <!-- END MANUAL -->
@@ -41,7 +41,8 @@ A run of an official Replicate model is charged at that model's published price;
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| result | The output from the Replicate model | str |
+| result | The output from the Replicate model. A file comes as a link that stops working after an hour; use `files` for the copy that lasts | str |
+| files | The files the model made (images, videos, audio), saved to your Files so they last. A file that couldn't be saved is left out; `result` still has its link. Not given for a model that only answers with text | List[str (file)] |
 | status | Status of the prediction | str |
 | model_name | Name of the model used | str |
 
