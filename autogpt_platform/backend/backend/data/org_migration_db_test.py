@@ -175,6 +175,15 @@ async def _person() -> Person:
 
 
 async def _pre_orgs_listing(seller: str, workflow_owner: str) -> PreOrgsListing:
+    await prisma.profile.create(
+        data={
+            "userId": seller,
+            "name": "Seller",
+            "username": f"seller-{uuid.uuid4().hex[:8]}",
+            "description": "",
+            "links": [],
+        }
+    )
     graph = await prisma.agentgraph.create(
         data={
             "id": str(uuid.uuid4()),
@@ -210,6 +219,7 @@ async def _pre_orgs_listing(seller: str, workflow_owner: str) -> PreOrgsListing:
 async def _forget(*people: Person) -> None:
     users = [person.user for person in people]
     await prisma.storelisting.delete_many(where={"owningUserId": {"in": users}})
+    await prisma.profile.delete_many(where={"userId": {"in": users}})
     await prisma.agentgraph.delete_many(where={"userId": {"in": users}})
     await prisma.user.delete_many(where={"id": {"in": users}})
     await prisma.organization.delete_many(
