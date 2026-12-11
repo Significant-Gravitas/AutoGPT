@@ -25,6 +25,7 @@ from backend.api.external.v2.mcp_server import (
     ExternalAPITokenVerifier,
     TenantedAccessToken,
 )
+from backend.api.features.library import db as library_db
 from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
@@ -350,6 +351,100 @@ async def test_an_mcp_token_carries_the_role_its_tools_are_held_to(world: World)
     )
     assert isinstance(member, TenantedAccessToken)
     assert (member.team_id, member.role_refusal) == (world.team, None)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_team_keys_folder_goes_only_into_its_teams_folders(
+    v2: httpx.AsyncClient, world: World
+):
+    """A folder made inside another takes the parent's team, so a key pinned to
+    a team makes one only inside that team's folders. To it, a folder of
+    another team, even one the user is on, or of the org's home, isn't found."""
+    key = {"X-API-Key": world.team_keys["member"]}
+    own = await _folder(world.member, world.org, world.team)
+    elsewhere = [
+        await _folder(world.member, world.org, await _team(world, world.member)),
+        await _folder(world.member, world.org, None),
+    ]
+
+    created = await v2.post(
+        "/library/folders", headers=key, json={"name": "Acme", "parent_id": own}
+    )
+    refused = [
+        await v2.post(
+            "/library/folders", headers=key, json={"name": "Acme", "parent_id": parent}
+        )
+        for parent in elsewhere
+    ]
+
+    assert created.status_code == 201, created.text
+    assert created.json()["team_id"] == world.team
+    for response in refused:
+        assert response.status_code == 404, response.text
+    assert await _folders(world.member) == 4
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_org_keys_folder_joins_its_parents_team_only_where_the_user_works(
+    v2: httpx.AsyncClient, world: World
+):
+    """A key acting in the org's home makes a folder inside one of a team the
+    user works in, and it joins that team; not inside one of a team they
+    aren't on, or whose billing is all they manage."""
+    member = {"X-API-Key": world.keys["member"]}
+    team_billing = {"X-API-Key": world.keys["team_billing"]}
+    in_team = await _folder(world.member, world.org, world.team)
+    not_on_team = await _folder(world.member, world.org, await _team(world))
+    billing_only = await _folder(world.team_billing, world.org, world.team)
+
+    created = await v2.post(
+        "/library/folders",
+        headers=member,
+        json={"name": "Acme", "parent_id": in_team},
+    )
+    not_a_member = await v2.post(
+        "/library/folders",
+        headers=member,
+        json={"name": "Acme", "parent_id": not_on_team},
+    )
+    billing = await v2.post(
+        "/library/folders",
+        headers=team_billing,
+        json={"name": "Acme", "parent_id": billing_only},
+    )
+
+    assert created.status_code == 201, created.text
+    assert created.json()["team_id"] == world.team
+    assert not_a_member.status_code == 403, not_a_member.text
+    assert "not an active member" in not_a_member.text
+    assert billing.status_code == 403, billing.text
+    assert BILLING_ONLY_TEAM_ROLE.format(team_id=world.team) in billing.text
+    assert await _folders(world.member) == 3
+    assert await _folders(world.team_billing) == 1
+
+
+async def _team(world: World, *members: str) -> str:
+    """Another team in the world's org, with *members* on it."""
+    team = await prisma.team.create(data={"name": "Ops", "orgId": world.org})
+    for user_id in members:
+        await prisma.teammember.create(
+            data={"teamId": team.id, "userId": user_id, "status": "ACTIVE"}
+        )
+    return team.id
+
+
+async def _folder(user_id: str, organization_id: str, team_id: str | None) -> str:
+    folder = await library_db.create_folder(
+        user_id,
+        f"Clients {uuid.uuid4().hex[:8]}",
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    return folder.id
+
+
+async def _folders(user_id: str) -> int:
+    return await prisma.libraryfolder.count(where={"userId": user_id})
 
 
 async def _workflows(user_id: str, organization_id: str, team_id: str | None = None):

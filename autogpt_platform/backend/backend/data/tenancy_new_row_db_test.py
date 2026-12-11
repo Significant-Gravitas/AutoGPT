@@ -416,11 +416,12 @@ async def test_a_library_entry_restored_without_an_org_keeps_its_org(user_id):
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_version_saved_without_an_org_stays_in_the_workflows_org(user_id):
     """An edit from a chat in the web app names no org: the new version stays
-    in the team org the workflow is in, which still sees it."""
+    in the team org the workflow is in, which still sees it, and so does its
+    library entry."""
     team_org_id = await _team_org(user_id)
     team_id = await _team(team_org_id, user_id)
     with _no_library_background_work():
-        graph, _ = await library_db.create_graph_in_library(
+        graph, entry = await library_db.create_graph_in_library(
             graph_db.Graph(name="Briefing", description="Summarises the week"),
             user_id,
             organization_id=team_org_id,
@@ -434,7 +435,13 @@ async def test_a_version_saved_without_an_org_stays_in_the_workflows_org(user_id
             user_id,
         )
 
+    row = await prisma.libraryagent.find_unique_or_raise(where={"id": entry.id})
     assert (edited.version, edited.organization_id, edited.team_id) == (
+        2,
+        team_org_id,
+        team_id,
+    )
+    assert (row.agentGraphVersion, row.organizationId, row.teamId) == (
         2,
         team_org_id,
         team_id,
@@ -442,16 +449,75 @@ async def test_a_version_saved_without_an_org_stays_in_the_workflows_org(user_id
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_webhook_set_up_again_without_an_org_is_reused(user_id, monkeypatch):
-    """A trigger of a workflow with no org sets its webhook up with none: the
-    webhook is found again in the personal org it was stored in, not
-    registered with the provider a second time."""
+@pytest.mark.parametrize("left", ["team", "org"])
+async def test_a_version_saved_after_leaving_the_team_takes_its_entry_along(
+    user_id, left
+):
+    """Saved without an org by someone who has left the workflow's team, or
+    its whole org, the new version goes to their personal org, and the
+    library entry with it, out of the old org's folder, so their library
+    there lists it."""
+    team_org_id = await _team_org(user_id)
+    team_id = await _team(team_org_id, user_id)
+    folder = await library_db.create_folder(
+        user_id, "Clients", organization_id=team_org_id, team_id=team_id
+    )
+    with _no_library_background_work():
+        graph, entry = await library_db.create_graph_in_library(
+            graph_db.Graph(name="Briefing", description="Summarises the week"),
+            user_id,
+            folder_id=folder.id,
+            organization_id=team_org_id,
+            team_id=team_id,
+        )
+        await prisma.teammember.update_many(
+            where={"teamId": team_id, "userId": user_id}, data={"status": "REMOVED"}
+        )
+        if left == "org":
+            await prisma.orgmember.update_many(
+                where={"orgId": team_org_id, "userId": user_id},
+                data={"status": "REMOVED"},
+            )
+
+        edited, moved = await library_db.update_graph_in_library(
+            graph_db.Graph(
+                id=graph.id, name="Briefing", description="Summarises the month"
+            ),
+            user_id,
+        )
+
+    personal_org_id, default_team_id = await _personal_tenancy(user_id)
+    row = await prisma.libraryagent.find_unique_or_raise(where={"id": entry.id})
+    listed = await library_db.list_library_agents(
+        user_id, organization_id=personal_org_id, include_root_only=True
+    )
+    assert (edited.organization_id, edited.team_id) == (
+        personal_org_id,
+        default_team_id,
+    )
+    assert (row.organizationId, row.teamId, row.folderId) == (
+        personal_org_id,
+        default_team_id,
+        None,
+    )
+    assert (moved.organization_id, moved.team_id, moved.folder_id) == (
+        personal_org_id,
+        default_team_id,
+        None,
+    )
+    assert [agent.id for agent in listed.agents] == [entry.id]
+
+
+@pytest.fixture
+def github_trigger(monkeypatch) -> tuple[APIKeyCredentials, dict]:
+    """GitHub credentials, and the config of a pull-request trigger on
+    owner/repo using them, with a platform URL for its webhook."""
     for config in (webhooks_base.app_config, webhooks_utils.app_config):
         monkeypatch.setattr(config, "platform_base_url", "https://platform.example")
     credentials = APIKeyCredentials(
         provider="github", api_key=SecretStr("not-a-key"), title="GitHub"
     )
-    trigger_config = {
+    return credentials, {
         "repo": "owner/repo",
         "events": {"opened": True},
         "credentials": {
@@ -461,6 +527,14 @@ async def test_a_webhook_set_up_again_without_an_org_is_reused(user_id, monkeypa
             "title": "GitHub",
         },
     }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_webhook_set_up_again_without_an_org_is_reused(user_id, github_trigger):
+    """A trigger of a workflow with no org sets its webhook up with none: the
+    webhook is found again in the personal org it was stored in, not
+    registered with the provider a second time."""
+    credentials, trigger_config = github_trigger
     register = AsyncMock(return_value=("provider-hook-1", {}))
 
     with patch.object(GithubWebhooksManager, "_register_webhook", register):
@@ -481,6 +555,56 @@ async def test_a_webhook_set_up_again_without_an_org_is_reused(user_id, monkeypa
     assert again.id == first.id
     register.assert_awaited_once()
     assert (again.organization_id, again.team_id) == await _personal_tenancy(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_untagged_webhook_is_found_beside_another_orgs(
+    user_id, github_trigger
+):
+    """A webhook stored before tagging, and not tagged yet, is found again when
+    its trigger is set up without an org, and moved to the personal org, even
+    beside the user's webhook for the same repo in another org: the provider
+    gets no second registration."""
+    credentials, trigger_config = github_trigger
+    await _github_webhook(user_id, credentials.id, await _team_org(user_id))
+    untagged = await _github_webhook(user_id, credentials.id, None)
+    await prisma.integrationwebhook.update_many(
+        where={"id": untagged.id}, data={"organizationId": None, "teamId": None}
+    )
+    register = AsyncMock(return_value=("provider-hook-2", {}))
+
+    with patch.object(GithubWebhooksManager, "_register_webhook", register):
+        found, _ = await webhooks_utils.setup_webhook_for_block(
+            user_id,
+            GithubPullRequestTriggerBlock(),
+            trigger_config,
+            credentials=credentials,
+        )
+
+    assert found is not None and found.id == untagged.id
+    register.assert_not_awaited()
+    assert (found.organization_id, found.team_id) == await _personal_tenancy(user_id)
+
+
+async def _github_webhook(
+    user_id: str, credentials_id: str, organization_id: str | None
+) -> Webhook:
+    """A webhook for the pull requests of owner/repo, as `github_trigger`'s
+    trigger registers it."""
+    return await create_webhook(
+        Webhook(
+            id=str(uuid.uuid4()),
+            user_id=user_id,
+            provider=ProviderName.GITHUB,
+            credentials_id=credentials_id,
+            webhook_type="repo",
+            resource="owner/repo",
+            events=["pull_request.opened"],
+            secret="not-a-secret",
+            provider_webhook_id="provider-hook-1",
+            organization_id=organization_id,
+        )
+    )
 
 
 async def _personal_tenancy(user_id: str) -> tuple[str, str]:

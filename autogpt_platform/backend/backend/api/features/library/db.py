@@ -21,7 +21,7 @@ from backend.api.features.library.exceptions import (
     FolderValidationError,
     LibraryAgentInAnotherOrganizationError,
 )
-from backend.api.features.orgs.db import resolve_member_tenancy
+from backend.api.features.orgs.db import is_active_member, resolve_member_tenancy
 from backend.api.features.store.store_listing_versions import (
     installable_store_version_where,
 )
@@ -39,6 +39,7 @@ from backend.data.includes import (
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.tenancy import (
     organization_filter,
+    resource_role_refusal,
     tenancy_for_new_row,
     writable_organization_ids,
 )
@@ -934,7 +935,8 @@ async def update_graph_in_library(
 
     ``organization_id``/``team_id`` tag the new version; without them it joins
     the org and team of the graph's newest version, if the user still belongs
-    there, and otherwise goes to the user's personal org.
+    there, and otherwise goes to the user's personal org. The library entry
+    moves with it, so the version's org lists it.
     A call acting in ``organization_id`` may only version a graph whose
     versions are all the user's, within the organizations it may change
     (``writable_organization_ids``), and moves only their library entries and
@@ -1003,6 +1005,9 @@ async def update_graph_in_library(
         created_graph.version,
         organization_ids=organization_ids,
     )
+    # Here, not in update_agent_version_in_library: that also moves an entry
+    # onto someone else's marketplace version, whose org it must never take.
+    library_agent = await _move_entry_to_version_tenancy(library_agent, created_graph)
 
     if created_graph.is_active:
         await graph_db.set_graph_active_version(
@@ -1019,7 +1024,9 @@ async def update_graph_in_library(
         # flow, which has no user-facing channel for skipped-preset warnings,
         # so the migration result is intentionally discarded here. Skipped
         # presets are surfaced on the interactive graph-activation endpoints
-        # (update_graph / set_graph_active_version) instead.
+        # (update_graph / set_graph_active_version) instead. A moved preset
+        # keeps its org and team, which its webhook shares; its runs go where
+        # the user may run (resolve_member_tenancy in add_graph_execution).
         if move_webhook_presets and created_graph.webhook_input_node:
             await migrate_webhook_presets_to_new_version(
                 user_id=user_id,
@@ -1028,6 +1035,46 @@ async def update_graph_in_library(
             )
 
     return created_graph, library_agent
+
+
+async def _move_entry_to_version_tenancy(
+    entry: library_model.LibraryAgent, version: graph_db.GraphModel
+) -> library_model.LibraryAgent:
+    """Give a library entry the org and team of the version it now runs.
+
+    Moving to another org also takes it out of a folder of the old one, whose
+    folder tree the new org doesn't show.
+    """
+    organization_id, team_id = version.organization_id, version.team_id
+    if not organization_id or (entry.organization_id, entry.team_id) == (
+        organization_id,
+        team_id,
+    ):
+        return entry
+    leaves_folder = False
+    if entry.folder_id and entry.organization_id != organization_id:
+        folder = await prisma.models.LibraryFolder.prisma().find_unique(
+            where={"id": entry.folder_id}
+        )
+        leaves_folder = folder is None or folder.organizationId not in (
+            None,
+            organization_id,
+        )
+    await prisma.models.LibraryAgent.prisma().update(
+        where={"id": entry.id},
+        data={
+            "organizationId": organization_id,
+            "teamId": team_id,
+            **({"folderId": None} if leaves_folder else {}),
+        },
+    )
+    return entry.model_copy(
+        update={
+            "organization_id": organization_id,
+            "team_id": team_id,
+            **({"folder_id": None, "folder_name": None} if leaves_folder else {}),
+        }
+    )
 
 
 async def fork_graph_in_library(
@@ -1731,7 +1778,10 @@ async def create_folder(
         color: Optional hex color code.
         organization_id, team_id: Tenancy to tag the folder with; without
             them the user's personal org and its default team. A folder in a
-            parent that has an org takes the parent's org and team instead.
+            parent that has an org takes the parent's org and team instead,
+            so a caller naming a team nests only in that team's folders, and
+            one naming an org but no team only in folders of the org's home
+            or of a team the user can act in. The web app names neither.
 
     Returns:
         The created LibraryFolder.
@@ -1739,7 +1789,10 @@ async def create_folder(
     Raises:
         FolderAlreadyExistsError: If a folder with this name already exists.
         NotFoundError: If the parent folder doesn't exist, or is in another
-            org than the one given.
+            org or team than the one given.
+        NotAuthorizedError: If an org is given without a team and the parent
+            is in a team where the user isn't an active member, or has a role
+            that doesn't cover the library.
     """
     _check_folder_write(
         library_model.FolderCreateRequest,
@@ -1756,9 +1809,16 @@ async def create_folder(
         parent = await get_folder(parent_id, user_id)
         if parent.organization_id:
             # Folder trees are read per org, so a folder in another org than
-            # its parent's would drop out of the parent's tree.
-            if organization_id and organization_id != parent.organization_id:
+            # its parent's would drop out of the parent's tree. The parent's
+            # team comes along, so it has to be one the caller can write to.
+            if (organization_id and organization_id != parent.organization_id) or (
+                team_id and team_id != parent.team_id
+            ):
                 raise NotFoundError(f"Folder #{parent_id} not found")
+            if organization_id and not team_id and parent.team_id:
+                await _assert_can_act_in_team(
+                    user_id, parent.organization_id, parent.team_id
+                )
             organization_id, team_id = parent.organization_id, parent.team_id
 
     organization_id, team_id = await tenancy_for_new_row(
@@ -1787,6 +1847,17 @@ async def create_folder(
         )
 
     return library_model.LibraryFolder.from_db(folder)
+
+
+async def _assert_can_act_in_team(
+    user_id: str, organization_id: str, team_id: str
+) -> None:
+    """Refuse unless the user is an active member of team *team_id* whose role
+    there covers the library: the check a request naming that team gets."""
+    if not await is_active_member(user_id, organization_id, team_id):
+        raise NotAuthorizedError(f"You are not an active member of team {team_id}")
+    if reason := await resource_role_refusal(user_id, organization_id, team_id):
+        raise NotAuthorizedError(reason)
 
 
 async def create_folder_with_unique_name(
