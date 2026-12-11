@@ -162,6 +162,23 @@ def get_block_definition(block_id: str) -> "AnyBlockSchema | None":
 _block_definitions: dict[str, "AnyBlockSchema"] = {}
 
 
+async def blocks_hidden_for(user_id: str) -> frozenset[str]:
+    """Ids of the blocks whose ``feature_flag`` is off for *user_id*."""
+    from backend.util.feature_flag import is_feature_enabled
+
+    flagged = {
+        block_id: flag
+        for block_id, block_cls in get_blocks().items()
+        if (flag := block_cls.feature_flag) is not None
+    }
+    off = {
+        flag
+        for flag in set(flagged.values())
+        if not await is_feature_enabled(flag, user_id, default=False)
+    }
+    return frozenset(block_id for block_id, flag in flagged.items() if flag in off)
+
+
 @cached(ttl_seconds=3600)
 def get_webhook_block_ids() -> Sequence[str]:
     return [

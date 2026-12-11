@@ -53,6 +53,7 @@ const SECTIONS = [
   "Tool: Create Agent",
   "Tool: Edit Agent",
   "Tool: Visual answers",
+  "Collections on a page",
   "Tool: View Agent Output",
   "Tool: Search Feature Requests",
   "Tool: Create Feature Request",

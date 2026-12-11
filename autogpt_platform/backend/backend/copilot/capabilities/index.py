@@ -153,6 +153,7 @@ class CapabilityIndex:
         limit: int = DEFAULT_LIMIT,
         fallback_limit: int = DEFAULT_FALLBACK_LIMIT,
         prefer_mcp: bool = False,
+        hidden_blocks: frozenset[str] = frozenset(),
     ) -> SearchResult:
         """Rank entries for *query*, listing relevant alternatives hidden by
         a ``kind`` filter under ``other_kinds``."""
@@ -165,6 +166,7 @@ class CapabilityIndex:
             limit=limit,
             fallback_limit=fallback_limit,
             prefer_mcp=prefer_mcp,
+            hidden_blocks=hidden_blocks,
         )
         if kind is not None and result.query:
             self._add_other_kinds(
@@ -174,6 +176,7 @@ class CapabilityIndex:
                 connections=connections,
                 permissions=permissions,
                 prefer_mcp=prefer_mcp,
+                hidden_blocks=hidden_blocks,
             )
         return result
 
@@ -188,12 +191,13 @@ class CapabilityIndex:
         limit: int,
         fallback_limit: int,
         prefer_mcp: bool = False,
+        hidden_blocks: frozenset[str] = frozenset(),
     ) -> SearchResult:
         query = " ".join((query or "").split())
         if not query:
             return SearchResult(query=query, hits=[])
 
-        allowed = self._allowed_indices(context, kind, permissions)
+        allowed = self._allowed_indices(context, kind, permissions, hidden_blocks)
         scores = self._scores(query, allowed)
         if not scores:
             return SearchResult(query=query, hits=[])
@@ -271,6 +275,7 @@ class CapabilityIndex:
         connections: ConnectionState | None,
         permissions: CopilotPermissions | None,
         prefer_mcp: bool,
+        hidden_blocks: frozenset[str],
     ) -> None:
         """Fill ``result.other_kinds`` from the same search without *kind*.
 
@@ -292,6 +297,7 @@ class CapabilityIndex:
             limit=len(self.entries),
             fallback_limit=0,
             prefer_mcp=prefer_mcp,
+            hidden_blocks=hidden_blocks,
         )
         hidden = sorted(
             (
@@ -312,6 +318,7 @@ class CapabilityIndex:
         context: CapabilityContext,
         kind: CapabilityKindName | None,
         permissions: CopilotPermissions | None,
+        hidden_blocks: frozenset[str] = frozenset(),
     ) -> set[int]:
         allowed_tools: frozenset[str] | None = None
         if permissions is not None:
@@ -324,6 +331,13 @@ class CapabilityIndex:
             if not entry.available_in(context):
                 continue
             if kind is not None and entry.kind != kind:
+                continue
+            # A catalog entry can carry no implementation, so only check when hiding.
+            if (
+                hidden_blocks
+                and entry.kind == "block"
+                and any(i.ref in hidden_blocks for i in entry.implementations)
+            ):
                 continue
             if permissions is not None:
                 if entry.kind == "block" and not permissions.is_block_allowed(

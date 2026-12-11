@@ -21,6 +21,9 @@ interface Props {
 
 export function RowSheet({ sheet, buttons, runs }: Props) {
   const opened = sheet.opened;
+  // The buttons name fields of the collection they came with; a linked row
+  // of another collection gets none.
+  const own = opened?.collectionID === opened?.origin;
   return (
     <Sheet
       open={opened !== null}
@@ -40,8 +43,8 @@ export function RowSheet({ sheet, buttons, runs }: Props) {
               key={`${opened.collectionID}:${opened.rowID}`}
               collectionID={opened.collectionID}
               rowID={opened.rowID}
-              buttons={buttons}
-              runs={runs}
+              buttons={own ? buttons : undefined}
+              runs={own ? runs : undefined}
               onOpenRow={sheet.open}
             />
           </div>

@@ -53,10 +53,13 @@ def test_a_new_source_value_over_a_persons_edit_is_held_as_pending() -> None:
     assert again.state.pending == {"amount": 3500}
 
 
-def test_accepting_a_pending_value_applies_it_and_ends_the_override() -> None:
+@pytest.mark.parametrize("names", [["amount"], ["amount", "amount"]])
+def test_accepting_a_pending_value_applies_it_and_ends_the_override(
+    names: list[str],
+) -> None:
     held = automated_write(_priya_corrected(), {"amount": 3500}).state
 
-    accepted = accept_pending(held, ["amount"]).state
+    accepted = accept_pending(held, names).state
 
     assert accepted.data["amount"] == 3500
     assert accepted.pending == {}

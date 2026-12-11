@@ -77,6 +77,7 @@ async def resolve(
     writer: Writer,
     row_id: str | None,
     create_missing: bool = False,
+    cause: RuleCause = NO_CAUSE,
 ) -> dict[str, Any]:
     """*values* with each link cell's keys and ids turned into row ids, refused
     when a row it names is not the owner's."""
@@ -86,7 +87,7 @@ async def resolve(
         if refs is None or field.target is None:
             continue
         ids = await _row_ids(
-            tx, locked.userId, field, _as_list(refs), writer, create_missing
+            tx, locked.userId, field, _as_list(refs), writer, create_missing, cause
         )
         if field.owns and row_id is not None:
             await _refuse_ownership_cycle(tx, field, row_id, ids)
@@ -170,7 +171,7 @@ async def delete_rows(
                 reading[collection_id],
                 sorted(stale),
                 writer=writer,
-                cause=RuleCause(run_id=cause.run_id, session_id=cause.session_id),
+                cause=cause,
             )
     return deleted
 
@@ -238,8 +239,13 @@ async def held_titles(
 async def hop_values(
     user_id: str, rows: list[CollectionRow], fields: FieldSet, paths: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """Per row, each ``link.field`` value read from the first row the link names."""
-    hops = [(path, *path.split(".", 1)) for path in paths if "." in path]
+    """Per row, each ``link.field`` value read from the first row the link names.
+    A path that is the whole name of one of the row's own fields is that field."""
+    hops = [
+        (path, *path.split(".", 1))
+        for path in paths
+        if "." in path and fields.find(path) is None
+    ]
     targets = {
         i
         for row in rows
@@ -300,6 +306,7 @@ async def _row_ids(
     refs: list[str],
     writer: Writer,
     create_missing: bool,
+    cause: RuleCause,
 ) -> list[str]:
     assert field.target is not None
     target = await _collection(tx, user_id, field.target)
@@ -324,7 +331,7 @@ async def _row_ids(
     for ref in refs:
         row_id = by_id.get(ref) or by_key.get(keys[ref] or "")
         if row_id is None and create_missing:
-            row_id = await _add_by_key(tx, target, keys[ref], writer)
+            row_id = await _add_by_key(tx, target, keys[ref], writer, cause)
         if row_id is None:
             raise CollectionError(
                 f"Field '{field.name}': '{target.name}' has no row with the key or id '{ref}'"
@@ -334,7 +341,7 @@ async def _row_ids(
 
 
 async def _add_by_key(
-    tx: Any, target: Collection, key: str | None, writer: Writer
+    tx: Any, target: Collection, key: str | None, writer: Writer, cause: RuleCause
 ) -> str:
     """A row holding only *key* in *target*; one row however many writers add it."""
     fields = FieldSet(stored_fields(target.fields))
@@ -350,7 +357,7 @@ async def _add_by_key(
         )
     data = json.dumps({key_field.name: coerce(key_field, key)})
     # ON CONFLICT, not a create: a unique violation would abort the transaction.
-    await execute_raw_with_schema(
+    inserted = await execute_raw_with_schema(
         'INSERT INTO {schema_prefix}"CollectionRow" '
         '("id", "collectionId", "userId", "key", "data", "sourceData", "writtenBy") '
         "VALUES ($1, $2, $3, $4, $5::jsonb, $5::jsonb, $6) "
@@ -367,6 +374,9 @@ async def _add_by_key(
         where={"collectionId": target.id, "key": key}
     )
     assert row is not None
+    if inserted:
+        # The write's own cause, so a rule's run creating a row keeps its loop guard.
+        await history.created(tx, row, target, cause)
     await computed.refresh_rows(
         tx, target.userId, target, [row.id], writer=writer, record=False
     )
@@ -377,11 +387,13 @@ async def _refuse_ownership_cycle(
     tx: Any, field: CollectionField, row_id: str, ids: list[str]
 ) -> None:
     """A row cannot belong to itself, or to a row that belongs to it."""
+    # UNION over the id alone stops at a row already reached, so the walk ends
+    # however deep the tree; a depth cap would miss an owner above it.
     found = await query_raw_with_schema(
-        "WITH RECURSIVE up(id, depth) AS ("
-        "SELECT unnest($1::text[]), 0 UNION "
-        'SELECT l."toRowId", up.depth + 1 FROM {schema_prefix}"CollectionRowLink" l '
-        f'JOIN up ON l."fromRowId" = up.id WHERE l."owns" AND up.depth < {MAX_DEPTH}'
+        "WITH RECURSIVE up(id) AS ("
+        "SELECT unnest($1::text[]) UNION "
+        'SELECT l."toRowId" FROM {schema_prefix}"CollectionRowLink" l '
+        'JOIN up ON l."fromRowId" = up.id WHERE l."owns"'
         ") SELECT 1 AS hit FROM up WHERE id = $2 LIMIT 1",
         ids,
         row_id,
@@ -396,12 +408,11 @@ async def _refuse_ownership_cycle(
 
 async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
     rows = await query_raw_with_schema(
-        "WITH RECURSIVE down(id, depth) AS ("
-        "SELECT unnest($1::text[]), 0 UNION "
-        'SELECT l."fromRowId", down.depth + 1 FROM {schema_prefix}"CollectionRowLink" l '
-        'JOIN down ON l."toRowId" = down.id '
-        f'WHERE l."owns" AND l."userId" = $2 AND down.depth < {MAX_DEPTH}'
-        ") SELECT DISTINCT id FROM down",
+        "WITH RECURSIVE down(id) AS ("
+        "SELECT unnest($1::text[]) UNION "
+        'SELECT l."fromRowId" FROM {schema_prefix}"CollectionRowLink" l '
+        'JOIN down ON l."toRowId" = down.id WHERE l."owns" AND l."userId" = $2'
+        ") SELECT id FROM down",
         list(ids),
         user_id,
         client=tx,
@@ -443,6 +454,15 @@ async def _clear_links_to(
     for link in pointing:
         if link.fromRowId not in doomed:
             gone.setdefault(link.fromRowId, set()).add(link.field)
+    if gone:
+        # Locked before they are read: this delete holds only its own collection,
+        # so an edit to a row in another could otherwise commit between the two.
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"CollectionRow" '
+            'WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE',
+            sorted(gone),
+            client=tx,
+        )
     owners = await collections_by_id(
         user_id, {link.fromCollectionId for link in pointing}, tx
     )

@@ -18,8 +18,10 @@ from backend.api.features.memory.models import MemoryFact
 from backend.copilot.tools.design_page import PageResponse
 from backend.data.execution import ExecutionStatus, GraphExecution, GraphExecutionMeta
 
+from . import service
+from .db import PageRecord
 from .design import ExpertStatusSection, PageDesign
-from .design_test import DRAFT, IDEAS, agent
+from .design_test import DRAFT, DRAFT_FORM, IDEAS, agent
 from .resolve import _EXPERT_KINDS, COULD_NOT_LOAD, GONE, resolve_page
 from .resolved import ResolvedPage
 from .sources import PageSources
@@ -57,11 +59,15 @@ def meta(
 
 
 def run(
-    run_id: str, outputs: dict[str, list[Any]], graph_id: str = "graph-ideas"
+    run_id: str,
+    outputs: dict[str, list[Any]],
+    graph_id: str = "graph-ideas",
+    *,
+    status: ExecutionStatus = ExecutionStatus.COMPLETED,
+    minutes_ago: int = 0,
 ) -> GraphExecution:
-    return GraphExecution.model_construct(
-        **dict(meta(run_id, graph_id)), outputs=outputs
-    )
+    started = meta(run_id, graph_id, status=status, minutes_ago=minutes_ago)
+    return GraphExecution.model_construct(**dict(started), outputs=outputs)
 
 
 KEYWORDS = [{"keyword": "remote work"}, {"keyword": "four-day week"}]
@@ -95,6 +101,28 @@ class Fakes:
             return [done] if done else []
         return runs
 
+    async def pending_reviews(
+        self,
+        user_id: str,
+        page: int,
+        page_size: int,
+        graph_id: str | None = None,
+        graph_exec_ids: list[str] | None = None,
+        chat_expert_id: str | None = None,
+    ) -> list[PendingHumanReviewModel]:
+        # Scoped before the page is cut, as the query is.
+        def in_scope(r: PendingHumanReviewModel) -> bool:
+            if graph_exec_ids is None and chat_expert_id is None:
+                return True
+            from_run = graph_exec_ids is not None and r.graph_exec_id in graph_exec_ids
+            from_chat = bool(r.session_id) and r.expert_id == chat_expert_id
+            return from_run or from_chat
+
+        scoped = [
+            r for r in self.reviews if graph_id in (None, r.graph_id) and in_scope(r)
+        ]
+        return scoped[:page_size]
+
     async def get_graph_execution(
         self, user_id: str, execution_id: str
     ) -> GraphExecution | None:
@@ -116,7 +144,7 @@ def fakes() -> Any:
         )
     )
     reviews = MagicMock(
-        get_pending_reviews_for_user=AsyncMock(side_effect=lambda *a: data.reviews)
+        get_pending_reviews_for_user=AsyncMock(side_effect=data.pending_reviews)
     )
     experts = MagicMock(
         list_expert_runs=AsyncMock(side_effect=lambda *a: data.expert_runs),
@@ -190,6 +218,78 @@ async def test_a_row_button_carries_each_rows_value_and_a_bound_field_starts_fro
     assert form.fields[0].default == "work"
 
 
+TYPED_SOURCE = agent(
+    "source", outputs={"rows": {"type": "array"}, "urgent": {}, "tags": {}, "note": {}}
+)
+TYPED_TARGET = agent(
+    "target",
+    {
+        "id": {"type": "integer"},
+        "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "urgent": {"type": "boolean"},
+        "tags": {"type": "array"},
+    },
+)
+LONG_NOTE = "x" * 600
+
+
+def row_table(column: str) -> dict[str, Any]:
+    return {
+        "type": "table",
+        "output": "rows",
+        "columns": [{"label": "Id", "key": "id"}, {"label": "Note", "key": "note"}],
+        "row_action": {
+            "label": "Open",
+            "workflow": "target",
+            "input": column,
+            "column": column,
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_row_button_and_a_bound_field_pass_values_as_their_input_takes_them(
+    fakes: Fakes,
+) -> None:
+    """Display text (1,234, a clipped note, "false") never reaches a run."""
+    fakes.latest["graph-source"] = run(
+        "s1",
+        {
+            "rows": [[{"id": 1234, "note": LONG_NOTE}, {"id": 5678, "note": "short"}]],
+            "urgent": [False],
+            "tags": [["a", "b"]],
+            "note": [{"k": 1}],
+        },
+        "graph-source",
+    )
+    bound = [
+        {"input": name, "from_output": {"workflow": "source", "output": name}}
+        for name in ("urgent", "tags", "note")
+    ]
+
+    result, form = (
+        await resolve(
+            {
+                "kind": "latest_result",
+                "workflow": "source",
+                "cards": [row_table("id"), row_table("note")],
+            },
+            {"kind": "run_form", "workflow": "target", "fields": bound},
+            sources=PageSources(
+                workflows={"source": TYPED_SOURCE, "target": TYPED_TARGET}
+            ),
+        )
+    ).sections
+
+    assert result.kind == "latest_result" and form.kind == "run_form"
+    assert [r.values for r in result.row_runs] == [[1234, 5678], [LONG_NOTE, "short"]]
+    assert [(f.input, f.default) for f in form.fields[:3]] == [
+        ("urgent", False),
+        ("tags", ["a", "b"]),
+        ("note", '{"k": 1}'),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_followed_run_replaces_the_latest_for_its_workflow_only(
     fakes: Fakes,
@@ -201,6 +301,33 @@ async def test_a_followed_run_replaces_the_latest_for_its_workflow_only(
 
     assert table.run_id == "new" and table.row_runs[0].values == ["remote work"]
     assert form.fields[0].default == "new"
+
+
+@pytest.mark.parametrize(
+    "case, status, minutes_ago, shown",
+    [
+        ("finished, then a scheduled run finished", ExecutionStatus.COMPLETED, 10, "s"),
+        ("still running", ExecutionStatus.RUNNING, 10, "mine"),
+        ("failed after the last finished run", ExecutionStatus.FAILED, 1, "mine"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_followed_run_shows_until_a_later_run_finishes(
+    fakes: Fakes, case: str, status: ExecutionStatus, minutes_ago: int, shown: str
+) -> None:
+    fakes.latest["graph-ideas"] = run(
+        "s", {"keywords": [KEYWORDS], "topic": ["s"]}, minutes_ago=5
+    )
+    mine = run(
+        "mine",
+        {"keywords": [KEYWORDS], "topic": ["mine"]},
+        status=status,
+        minutes_ago=minutes_ago,
+    )
+
+    table, form = (await resolve(ROW_TABLE, BOUND_FORM, followed=[mine])).sections
+
+    assert (table.run_id, form.fields[0].default) == (shown, shown), case
 
 
 @pytest.mark.asyncio
@@ -259,6 +386,24 @@ async def test_run_history_numbers_and_trend_read_the_recent_runs(fakes: Fakes) 
 
 
 @pytest.mark.asyncio
+async def test_numbers_at_the_run_cap_read_as_at_least(fakes: Fakes) -> None:
+    fakes.recent["graph-draft"] = [
+        meta(f"d{i}", "graph-draft", cost=10) for i in range(3)
+    ]
+
+    with patch(f"{_MODULE}._MAX_COUNTED_RUNS", 3):
+        (numbers,) = (
+            await resolve({"kind": "run_numbers", "workflow": "draft", "period": "30d"})
+        ).sections
+
+    assert [(i.label, i.value) for i in numbers.block.items] == [
+        ("Runs", "3+"),
+        ("Succeeded", "100%"),
+        ("Spent", "$0.30+"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_quick_runs_list_only_active_templates_without_a_trigger(
     fakes: Fakes,
 ) -> None:
@@ -281,11 +426,19 @@ async def test_quick_runs_list_only_active_templates_without_a_trigger(
     assert [t.name for t in quick.templates] == ["a", "b", "c", "d"]
 
 
-def review(exec_id: str, graph_id: str) -> PendingHumanReviewModel:
+def review(
+    exec_id: str | None,
+    graph_id: str | None,
+    *,
+    chat: str | None = None,
+    expert_id: str | None = None,
+) -> PendingHumanReviewModel:
     return PendingHumanReviewModel.model_construct(
-        node_exec_id=f"n-{exec_id}",
+        node_exec_id=f"n-{exec_id or chat}",
         graph_exec_id=exec_id,
         graph_id=graph_id,
+        session_id=chat,
+        expert_id=expert_id,
         payload={"amount": 2400},
     )
 
@@ -297,7 +450,10 @@ async def test_waiting_is_scoped_to_its_workflow_its_expert_or_nothing(
     fakes.reviews = [
         review("x1", "graph-ideas"),
         review("x2", "graph-other"),
-        review("x3", "graph-z"),
+        review("x3", "graph-z", expert_id="nadia"),
+        # Spend approvals asked in a chat: no run behind them.
+        review(None, None, chat="her-chat", expert_id="nadia"),
+        review(None, None, chat="his-chat", expert_id="omar"),
     ]
     fakes.paused_by_expert = [meta("x3", "graph-z", status=ExecutionStatus.REVIEW)]
 
@@ -309,14 +465,33 @@ async def test_waiting_is_scoped_to_its_workflow_its_expert_or_nothing(
         )
     ).sections
 
-    assert [r.graph_exec_id for r in by_workflow.reviews] == ["x1"]
-    assert [r.graph_exec_id for r in by_expert.reviews] == ["x3"]
-    assert [r.graph_exec_id for r in everything.reviews] == ["x1", "x2", "x3"]
+    assert [r.node_exec_id for r in by_workflow.reviews] == ["n-x1"]
+    assert [r.node_exec_id for r in by_expert.reviews] == ["n-x3", "n-her-chat"]
+    assert len(everything.reviews) == 5
     assert (by_workflow.scope_name, by_expert.scope_name, everything.scope_name) == (
         "Ideas",
         "Nadia",
         None,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_waiting_section_finds_its_approval_behind_50_newer_ones(
+    fakes: Fakes,
+) -> None:
+    newer = [review(f"o{i}", "graph-other") for i in range(50)]
+    fakes.reviews = [*newer, review("x1", "graph-ideas"), review("x2", "graph-z")]
+    fakes.paused_by_expert = [meta("x2", "graph-z", status=ExecutionStatus.REVIEW)]
+
+    by_workflow, by_expert = (
+        await resolve(
+            {"kind": "waiting", "workflow": "ideas"},
+            {"kind": "waiting", "expert": "nadia"},
+        )
+    ).sections
+
+    assert [r.graph_exec_id for r in by_workflow.reviews] == ["x1"]
+    assert [r.graph_exec_id for r in by_expert.reviews] == ["x2"]
 
 
 @pytest.mark.asyncio
@@ -498,3 +673,77 @@ async def test_the_tool_output_matches_the_frontend_fixture(fakes: Fakes) -> Non
         FIXTURE.write_text(json.dumps(output, indent=2) + "\n")
 
     assert output == json.loads(FIXTURE.read_text())
+
+
+@pytest.mark.asyncio
+async def test_the_latest_result_reaches_past_a_streak_of_dry_runs() -> None:
+    real = run("real", {"topic": ["work"]})
+    dry = [meta(f"dry-{i}").model_copy(update={"is_dry_run": True}) for i in range(12)]
+    completed = [*dry, real]
+
+    async def page_of(**kw: Any) -> list[GraphExecutionMeta]:
+        start = kw.get("offset") or 0
+        return completed[start : start + kw["limit"]]
+
+    execution = MagicMock(
+        get_graph_executions=AsyncMock(side_effect=page_of),
+        get_graph_execution=AsyncMock(return_value=real),
+    )
+    with patch(f"{_MODULE}.execution_db", return_value=execution):
+        (latest,) = (
+            await resolve({"kind": "latest_result", "workflow": "ideas", "cards": []})
+        ).sections
+
+    assert latest.kind == "latest_result" and latest.run_id == "real"
+
+
+@pytest.mark.parametrize(
+    "sections, removed, gone, kept_kind",
+    [
+        ([ROW_TABLE, DRAFT_FORM], 1, "draft", "latest_result"),
+        (
+            [{"kind": "latest_result", "workflow": "ideas", "cards": []}, BOUND_FORM],
+            0,
+            "ideas",
+            "run_form",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_removing_a_section_drops_the_bindings_that_read_it_not_their_section(
+    fakes: Fakes,
+    sections: list[dict[str, Any]],
+    removed: int,
+    gone: str,
+    kept_kind: str,
+) -> None:
+    fakes.latest["graph-ideas"] = run(
+        "ideas-1", {"keywords": [KEYWORDS], "topic": ["work"]}
+    )
+    record = PageRecord(
+        id="page-1",
+        title="Posts",
+        design={"title": "Posts", "sections": sections},
+        revision=1,
+        updated_at=NOW,
+    )
+    store = MagicMock(
+        get_page=AsyncMock(return_value=record),
+        save_page_design=AsyncMock(
+            side_effect=lambda _u, _p, _t, design, based_on: record.model_copy(
+                update={"design": design, "revision": based_on + 1}
+            )
+        ),
+    )
+
+    with (
+        patch.object(service, "pages_db", return_value=store),
+        patch.object(service, "load_sources", AsyncMock(return_value=SOURCES)),
+    ):
+        page = await service.remove_section("user-1", "page-1", removed)
+
+    (kept,) = page.sections
+    assert kept.kind == kept_kind
+    assert gone not in json.dumps(store.save_page_design.await_args.args[3])
+    if kept.kind == "latest_result":
+        assert kept.blocks and kept.row_runs == []

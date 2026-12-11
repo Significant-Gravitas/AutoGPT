@@ -5,6 +5,7 @@ import type { CollectionInfo } from "@/app/api/__generated__/models/collectionIn
 import { okData } from "@/app/api/helpers";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { formatDate } from "@/lib/utils/time";
 import NextLink from "next/link";
 
@@ -13,6 +14,15 @@ export function CollectionsList() {
   const collections = query.data?.collections ?? [];
 
   if (query.isLoading) return <Skeleton className="h-40 w-full rounded-2xl" />;
+  if (query.isError) {
+    return (
+      <ErrorCard
+        responseError={query.error}
+        context="your collections"
+        onRetry={() => query.refetch()}
+      />
+    );
+  }
   if (!collections.length) {
     return (
       <div className="flex flex-col items-start gap-3 rounded-2xl bg-surface p-6 smooth-shadow-ring-sm">

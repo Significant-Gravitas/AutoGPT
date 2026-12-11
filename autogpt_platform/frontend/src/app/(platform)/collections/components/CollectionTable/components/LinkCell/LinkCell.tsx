@@ -3,6 +3,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import {
   Popover,
   PopoverContent,
@@ -61,7 +62,9 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
                 placeholder="Search"
                 loading={cell.isSearching}
               />
-              {cell.options.length ? (
+              {cell.isError ? (
+                <ErrorCard context="the rows to link" onRetry={cell.retry} />
+              ) : cell.options.length ? (
                 <ul className="flex flex-col">
                   {cell.options.map((option) => (
                     <li key={option.id}>
@@ -90,7 +93,7 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
   );
 }
 
-function LinkChip({
+export function LinkChip({
   linked,
   target,
   onRemove,
