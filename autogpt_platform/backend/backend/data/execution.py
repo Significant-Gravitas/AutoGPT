@@ -112,7 +112,6 @@ class ExecutionContext(BaseModel):
 
     # Safety settings
     human_in_the_loop_safe_mode: bool = True
-    sensitive_action_safe_mode: bool = False
     dry_run: bool = False  # When True, blocks are LLM-simulated, no real execution
 
     # User settings
@@ -139,13 +138,6 @@ class ExecutionContext(BaseModel):
     # Expert attribution: carried at runtime so billing can meter per-expert
     # spend and the executor can post run results into the expert's thread.
     expert_id: Optional[str] = None
-
-    # The chat that started this run, whose approval gate answers its review
-    # pauses; None for any run no chat started.
-    approval_chat_id: Optional[str] = None
-    # The workflow's own sensitive_action_safe_mode, before a chat forced the
-    # pause on; None on a context that predates it.
-    graph_sensitive_action_safe_mode: Optional[bool] = None
 
 
 # -------------------------- Models -------------------------- #

@@ -22,7 +22,7 @@ from backend.copilot.gate.subject import (
     workflow_subject,
 )
 from backend.copilot.gate.workflow import awaiting_whom, card_chat_for_run
-from backend.copilot.model import ChatSession, pauses_irreversible_actions
+from backend.copilot.model import ChatSession
 from backend.copilot.permissions import denied_graph_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
 from backend.copilot.tool_display import emit_tool_display_name
@@ -379,9 +379,9 @@ class RunAgentTool(BaseTool):
         validation because the parameter set is complex with cross-field
         validators defined in the Pydantic model.
         """
-        approved = bool(kwargs.pop(GATE_APPROVED, False))
-        # Only a card approval lifts a run's forced pause; its steps' pauses go
-        # to the gate on their own.
+        # The gate's markers are not the model's to set; no step of the run
+        # pauses for them, so they are dropped here.
+        kwargs.pop(GATE_APPROVED, None)
         kwargs.pop(GATE_DECIDED, None)
         params = RunAgentInput(**kwargs)
         # Session-level dry_run forces all runs to be dry. In normal sessions
@@ -394,7 +394,7 @@ class RunAgentTool(BaseTool):
         # graph + inputs + credentials). Handle it before agent-identifier
         # resolution below.
         if params.preset_id:
-            return await self._handle_preset_run(user_id, session, params, approved)
+            return await self._handle_preset_run(user_id, session, params)
 
         resolved = _GATE_RESOLVED.get()
         _GATE_RESOLVED.set(None)
@@ -552,7 +552,6 @@ class RunAgentTool(BaseTool):
                     inputs=params.inputs,
                     wait_for_result=params.wait_for_result,
                     dry_run=params.dry_run,
-                    gate_approved=approved,
                 )
 
             # Step 4: persist the validated config as a reusable preset — only
@@ -928,7 +927,6 @@ class RunAgentTool(BaseTool):
         user_id: str | None,
         session: ChatSession,
         params: RunAgentInput,
-        approved: bool = False,
     ) -> ToolResponseBase:
         """Run a saved preset by id (mirrors POST /presets/{id}/execute)."""
         session_id = session.session_id
@@ -1024,7 +1022,6 @@ class RunAgentTool(BaseTool):
             wait_for_result=params.wait_for_result,
             dry_run=params.dry_run,
             preset_id=preset.id,
-            gate_approved=approved,
         )
 
     async def _maybe_save_preset(
@@ -1067,13 +1064,8 @@ class RunAgentTool(BaseTool):
         dry_run: bool,
         wait_for_result: int = 0,
         preset_id: str | None = None,
-        gate_approved: bool = False,
     ) -> ToolResponseBase:
-        """Execute an agent immediately, optionally waiting for completion.
-
-        ``gate_approved``: the user approved this run on a card, so it runs
-        under the graph's own safe-mode setting rather than pausing again.
-        """
+        """Execute an agent immediately, optionally waiting for completion."""
         session_id = session.session_id
         if refusal := _provider_refusal(graph, session_id):
             return refusal
@@ -1124,11 +1116,6 @@ class RunAgentTool(BaseTool):
                 expert_id=session.expert_id,
                 trigger=trigger,
                 trigger_ref=trigger_ref,
-                pause_irreversible_actions=(
-                    not dry_run
-                    and not gate_approved
-                    and await pauses_irreversible_actions(session.metadata)
-                ),
             )
         except GraphValidationError as e:
             return await self._handle_graph_validation_race(

@@ -288,7 +288,6 @@ class ExaDeleteWebsetWebhookBlock(WebsetsTeamApiMixin, Block):
             categories={BlockCategory.SEARCH},
             input_schema=ExaDeleteWebsetWebhookBlock.Input,
             output_schema=ExaDeleteWebsetWebhookBlock.Output,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
             test_input={
                 "credentials": TEST_CREDENTIALS_INPUT,

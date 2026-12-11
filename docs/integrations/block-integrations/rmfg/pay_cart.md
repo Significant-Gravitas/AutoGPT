@@ -7,7 +7,7 @@ layout:
 
 # Rmfg Pay Cart
 <!-- MANUAL: file_description -->
-Block that pays an RMFG cart through the API. This charges a real card and starts production, so the platform marks it as a sensitive action. When the run has sensitive-action safe mode on, a person approves it before it runs.
+Block that pays an RMFG cart through the API. This charges a real card and starts production.
 <!-- END MANUAL -->
 
 [RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)

@@ -90,9 +90,6 @@ _RULE_VERDICTS = {
     "ask": Verdict.ASK,
     "unreadable": Verdict.ASK,
 }
-# Decision 1 (OPEN-3592): the mode's table is final, so Unsupervised runs an
-# irreversible block without asking. False makes Unsupervised ask before one.
-UNSUPERVISED_RUNS_IRREVERSIBLE_BLOCKS = True
 
 
 class Decision(BaseModel):
@@ -360,14 +357,12 @@ async def rule_on(
     judge: Callable[[], Awaitable[Judgement]],
     over_ceiling: Callable[[], Awaitable[Ruling | None]] | None = None,
     *,
-    floor: bool = False,
     mode: AutopilotMode | None = None,
     read_rule: Callable[[], Awaitable[chat_rules.RuleHit | None]] | None = None,
 ) -> Ruling:
     """The user's rule on the subject in this chat, else the mode's verdict for
-    its effect, the supervisor deciding where either says judge. ``floor``
-    turns the mode's run into an ask; a rule still decides. ``mode`` stands in
-    for the chat's own. ``read_rule`` reads the rule in place of the store, so
+    its effect, the supervisor deciding where either says judge. ``mode``
+    stands in for the chat's own. ``read_rule`` reads the rule in place of the store, so
     several rulings can share one reading."""
     mode = mode or resolve_mode(session)
     # Only a subject that can be parked can carry a rule, so reads and
@@ -390,8 +385,6 @@ async def rule_on(
         rule = None
     # A judge rule covers irreversible subjects too: the user chose the supervisor.
     verdict = _RULE_VERDICTS[rule] if rule else verdict_for_effect(mode, effect)
-    if rule is None and verdict is Verdict.RUN and _mode_asks(mode, subject, floor):
-        verdict = Verdict.ASK
     by = "rule" if rule else "mode"
     if verdict is Verdict.RUN:
         return Ruling(run=True, by=by)
@@ -567,19 +560,6 @@ async def _shadow_finding(
         for mode, ruling in rulings.items()
     }
     return action_shadow.finding(effect, subject, verdicts, judgement)
-
-
-def _mode_asks(mode: AutopilotMode, subject: Subject | None, floor: bool) -> bool:
-    irreversible_block = (
-        subject is not None
-        and subject.irreversible
-        and subject.key.startswith("block:")
-    )
-    return floor or (
-        mode == "unsupervised"
-        and irreversible_block
-        and not UNSUPERVISED_RUNS_IRREVERSIBLE_BLOCKS
-    )
 
 
 async def _park(

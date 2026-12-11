@@ -44,7 +44,6 @@ def switched_off_run(mocker):
         f"{module}.get_or_create_library_agent",
         AsyncMock(return_value=library_agent),
     )
-    mocker.patch(f"{module}.pauses_irreversible_actions", AsyncMock(return_value=False))
     return mocker.patch(
         f"{module}.execution_utils.add_graph_execution",
         AsyncMock(

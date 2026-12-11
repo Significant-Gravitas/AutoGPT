@@ -182,7 +182,6 @@ def _real_library_agent(creator_name: str) -> library_model.LibraryAgent:
         credentials_input_schema=None,
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         new_output=False,
         can_access_graph=True,
         is_latest_version=True,

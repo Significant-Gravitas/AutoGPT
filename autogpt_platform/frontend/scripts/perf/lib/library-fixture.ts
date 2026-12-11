@@ -26,7 +26,6 @@ export function buildLibraryAgents(count = 20) {
     credentials_input_schema: null,
     has_external_trigger: false,
     has_human_in_the_loop: false,
-    has_sensitive_action: false,
     trigger_setup_info: null,
     new_output: false,
     execution_count: 12,
@@ -44,7 +43,6 @@ export function buildLibraryAgents(count = 20) {
     next_scheduled_run: null,
     settings: {
       human_in_the_loop_safe_mode: true,
-      sensitive_action_safe_mode: false,
       builder_chat_session_id: null,
     },
     marketplace_listing: null,

@@ -600,7 +600,6 @@ async def create_library_agent(
     graph: graph_db.GraphModel,
     user_id: str,
     hitl_safe_mode: bool = True,
-    sensitive_action_safe_mode: bool = False,
     create_library_agents_for_sub_graphs: bool = True,
     folder_id: str | None = None,
     is_hidden: bool = False,
@@ -614,8 +613,7 @@ async def create_library_agent(
         agent: The agent/Graph to add to the library.
         user_id: The user to whom the agent will be added.
         hitl_safe_mode: Whether HITL blocks require manual review (default True).
-        sensitive_action_safe_mode: Whether sensitive action blocks require review.
-            Both seed a new entry only; an existing entry keeps its settings.
+            It seeds a new entry only; an existing entry keeps its settings.
         create_library_agents_for_sub_graphs: If True, creates LibraryAgent records for sub-graphs as well.
 
     Returns:
@@ -687,7 +685,6 @@ async def create_library_agent(
                             settings=SafeJson(
                                 GraphSettings(
                                     human_in_the_loop_safe_mode=hitl_safe_mode,
-                                    sensitive_action_safe_mode=sensitive_action_safe_mode,
                                 ).model_dump()
                             ),
                             **(
@@ -907,7 +904,6 @@ async def create_graph_in_library(
     library_agents = await create_library_agent(
         graph=created_graph,
         user_id=user_id,
-        sensitive_action_safe_mode=True,
         create_library_agents_for_sub_graphs=False,
         folder_id=folder_id,
         is_hidden=is_hidden,
@@ -3129,7 +3125,6 @@ async def fork_library_agent(
             new_graph,
             user_id,
             hitl_safe_mode=original_agent.settings.human_in_the_loop_safe_mode,
-            sensitive_action_safe_mode=original_agent.settings.sensitive_action_safe_mode,
             organization_id=organization_id,
             team_id=team_id,
         )

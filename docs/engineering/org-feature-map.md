@@ -41,8 +41,8 @@ capabilities agents may use.
 | **Block enable/disable per org/team** | New `BlockPolicy` table (`orgId`, `teamId?`, `blockId`, `allowed`, optional reason). Enforcement at three choke points: `get_graph_blocks` (filter the palette), `validate_graph` (reject save/activation of graphs using denied blocks), and executor node resolution (defense-in-depth refusal at run time, since policies can change after a graph is saved). Admin UI under org settings; team policy overrides org policy only toward more-restrictive. |
 | **Provider/credential policy** | Same pattern keyed on provider name instead of block ID: restrict which integrations (HTTP request, code execution, specific SaaS providers) teams may attach credentials for. `IntegrationCredential` already carries an org relation to hang this on. |
 | **Model allowlist + per-team spending caps** | Policy keyed on LLM model family; enforced where block costs resolve (`block_usage_cost`) and in copilot model selection. Caps check `OrgCreditTransaction` aggregates per team before dispatch. |
-| **Sensitive-action approval routing** | `ExecutionContext.sensitive_action_safe_mode` and human-in-the-loop review already exist per-user; org version routes pending reviews to org/team admins instead of only the owner, using the existing review queue. |
-| **Safe-mode defaults per org** | Org `settings` JSON already exists on `Organization`; add admin-managed defaults that seed `human_in_the_loop_safe_mode` / `sensitive_action_safe_mode` for all member executions, member-overridable only if policy allows. |
+| **Review approval routing** | Human-in-the-loop review already exists per-user; org version routes pending reviews to org/team admins instead of only the owner, using the existing review queue. |
+| **Safe-mode defaults per org** | Org `settings` JSON already exists on `Organization`; add admin-managed defaults that seed `human_in_the_loop_safe_mode` for all member executions, member-overridable only if policy allows. |
 
 ## 2. Identity & access
 

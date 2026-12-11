@@ -45,33 +45,20 @@ beforeEach(() => {
 // What a workflow saved from the builder gets.
 const BUILDER_SETTINGS: GraphSettings = {
   human_in_the_loop_safe_mode: true,
-  sensitive_action_safe_mode: false,
-};
-const ALL_REVIEW_ON: GraphSettings = {
-  human_in_the_loop_safe_mode: true,
-  sensitive_action_safe_mode: true,
 };
 const ALL_REVIEW_OFF: GraphSettings = {
   human_in_the_loop_safe_mode: false,
-  sensitive_action_safe_mode: false,
 };
 
-const SENSITIVE_ACTION_PROMISE =
-  "AutoGPT includes safety checks so you'll always have the opportunity to review and approve sensitive actions before they happen.";
 const HUMAN_IN_THE_LOOP_PROMISE =
   "This workflow will pause at its human-in-the-loop blocks and wait for your review before continuing.";
 
 interface AgentArgs {
   hasHumanInTheLoop?: boolean;
-  hasSensitiveAction?: boolean;
   settings: GraphSettings | undefined;
 }
 
-function makeAgent({
-  hasHumanInTheLoop = false,
-  hasSensitiveAction = false,
-  settings,
-}: AgentArgs) {
+function makeAgent({ hasHumanInTheLoop = false, settings }: AgentArgs) {
   return getGetV2GetLibraryAgentResponseMock({
     id: "library-agent",
     graph_id: "graph-1",
@@ -82,7 +69,6 @@ function makeAgent({
     input_schema: { type: "object", properties: {} },
     credentials_input_schema: { type: "object", properties: {} },
     has_human_in_the_loop: hasHumanInTheLoop,
-    has_sensitive_action: hasSensitiveAction,
     settings,
   });
 }
@@ -127,10 +113,6 @@ describe("the safety popup before a workflow's first run", () => {
       agent: { hasHumanInTheLoop: true, settings: BUILDER_SETTINGS },
     },
     {
-      when: "sensitive action review is on",
-      agent: { hasSensitiveAction: true, settings: ALL_REVIEW_ON },
-    },
-    {
       when: "no settings are saved, as human-in-the-loop review defaults on",
       agent: { hasHumanInTheLoop: true, settings: undefined },
     },
@@ -156,20 +138,8 @@ describe("the safety popup before a workflow's first run", () => {
       agent: { hasHumanInTheLoop: true, settings: ALL_REVIEW_OFF },
     },
     {
-      when: "sensitive action review is off, as on a workflow saved from the builder",
-      agent: { hasSensitiveAction: true, settings: BUILDER_SETTINGS },
-    },
-    {
-      when: "no settings are saved, as sensitive action review defaults off",
-      agent: { hasSensitiveAction: true, settings: undefined },
-    },
-    {
-      when: "both kinds of review are off",
-      agent: {
-        hasHumanInTheLoop: true,
-        hasSensitiveAction: true,
-        settings: ALL_REVIEW_OFF,
-      },
+      when: "the workflow has no human-in-the-loop blocks, whatever else it sends",
+      agent: { hasHumanInTheLoop: false, settings: BUILDER_SETTINGS },
     },
   ])("starts the run without it when $when", async ({ agent }) => {
     const runs = trackRuns();
@@ -183,43 +153,17 @@ describe("the safety popup before a workflow's first run", () => {
     expect(querySafetyPopup()).toBeNull();
   });
 
-  test("promises sensitive action review when that review is on", async () => {
+  test("promises the human-in-the-loop pause", async () => {
     trackRuns();
     const user = userEvent.setup();
     render(
-      modal(
-        makeAgent({
-          hasHumanInTheLoop: true,
-          hasSensitiveAction: true,
-          settings: ALL_REVIEW_ON,
-        }),
-      ),
-    );
-
-    await startTask(user);
-
-    const popup = await screen.findByRole("dialog", { name: "Safety Checks" });
-    expect(within(popup).getByText(SENSITIVE_ACTION_PROMISE)).toBeDefined();
-  });
-
-  test("promises only the human-in-the-loop pause when sensitive actions run unreviewed", async () => {
-    trackRuns();
-    const user = userEvent.setup();
-    render(
-      modal(
-        makeAgent({
-          hasHumanInTheLoop: true,
-          hasSensitiveAction: true,
-          settings: BUILDER_SETTINGS,
-        }),
-      ),
+      modal(makeAgent({ hasHumanInTheLoop: true, settings: BUILDER_SETTINGS })),
     );
 
     await startTask(user);
 
     const popup = await screen.findByRole("dialog", { name: "Safety Checks" });
     expect(within(popup).getByText(HUMAN_IN_THE_LOOP_PROMISE)).toBeDefined();
-    expect(within(popup).queryByText(SENSITIVE_ACTION_PROMISE)).toBeNull();
   });
 
   test("reads the settings the workflow has when Start Task is pressed", async () => {
