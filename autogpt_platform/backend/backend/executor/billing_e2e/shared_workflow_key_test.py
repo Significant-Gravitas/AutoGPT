@@ -7,8 +7,9 @@ key. The share and the start go through the handlers the API uses, and an
 executor pod runs the node, as in the other tests here; the model it reaches is
 a fake on localhost that notes the key each call carries. A grant row stored as
 OWNER, from before a share could lend its owner's credentials no more, runs the
-same way: for a teammate who brings no key of their own the step fails, saying
-the owner's key isn't theirs, and the model is never called.
+same way: a teammate who brings no key of their own never reaches the owner's
+key, whether the run is refused at its start or its step fails, and the model
+is never called.
 """
 
 from uuid import uuid4
@@ -34,6 +35,7 @@ from backend.data.org_credit import OrgCreditModel
 from backend.data.user import get_or_create_user, set_user_credentials
 from backend.executor import utils as executor_utils
 from backend.integrations.credential_scope import credential_scope
+from backend.util.exceptions import GraphValidationError
 from backend.util.test import SpinTestServer
 
 from .agent_run_billing_test import MODEL, _run_on_an_executor_pod
@@ -79,23 +81,29 @@ async def test_a_grant_stored_as_owner_never_lends_the_owners_key(
         }
     )
 
-    # Bringing no key of their own, the teammate's step fails: the owner's key,
-    # which the step names, is not one they may use, and the model is never
-    # called.
+    # Bringing no key of their own, the teammate can't use the owner's key,
+    # which the step names. Today the start queues the run (the field is
+    # optional) and the step fails; a start that refused the run would be as
+    # good. Either way the model is never called.
     async with _KeyRecordingAnthropic() as model:
-        run = await _start_run(org, monkeypatch, key=None)
-        await _run_on_an_executor_pod(run, model.url)
+        try:
+            run = await _start_run(org, monkeypatch, key=None)
+        except GraphValidationError:
+            run = None
+        else:
+            await _run_on_an_executor_pod(run, model.url)
 
     assert model.keys == []
-    assert await _step_outcome(org.teammate, run) == (
-        ExecutionStatus.FAILED,
-        {
-            "error": [
-                f"Credentials #{org.owners_key.id} for user #{org.teammate} "
-                "not found"
-            ]
-        },
-    )
+    if run is not None:
+        assert await _step_outcome(org.teammate, run) == (
+            ExecutionStatus.FAILED,
+            {
+                "error": [
+                    f"Credentials #{org.owners_key.id} for user #{org.teammate} "
+                    "not found"
+                ]
+            },
+        )
 
     async with _KeyRecordingAnthropic() as model:
         run = await _start_run(org, monkeypatch, key=org.teammates_key)

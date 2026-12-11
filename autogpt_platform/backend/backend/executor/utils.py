@@ -2207,7 +2207,7 @@ async def _add_graph_execution(
             # schedule. As for a request, the user must belong to it. A run
             # is refused rather than moved to the user's own org, so a
             # requested shared write never lands somewhere else. Checked
-            # before the graph is validated and the credential owner resolved.
+            # before the graph is validated.
             await _refuse_unless_runner_belongs(user_id, organization_id, team_id)
         if not expert_id:
             await _require_run_entitlement(user_id, organization_id, bypass_paywall)

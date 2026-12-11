@@ -222,6 +222,25 @@ class TestGrantResponses:
 
 class TestListReceivedGrants:
     @pytest.mark.asyncio
+    async def test_a_grant_stored_as_owner_reads_as_consumer(self, mock_prisma):
+        """The team a grant stored as OWNER was shared with runs it on its own
+        connections, so the grant it receives says so."""
+        membership = MagicMock(teamId="team-1", isAdmin=False, isBillingManager=False)
+        mock_prisma.teammember.find_many = AsyncMock(return_value=[membership])
+        stored = _grant_row()
+        stored.credentialMode = "OWNER"
+        stored.createdAt = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        stored.AgentGraph = MagicMock(description=None)
+        stored.AgentGraph.name = "Shared workflow"
+        mock_prisma.agentgraphgrant.find_many = AsyncMock(return_value=[stored])
+
+        received = await grant_db.list_received_grants("org-1", "u1")
+
+        assert [(grant.graph_name, grant.credential_mode) for grant in received] == [
+            ("Shared workflow", "CONSUMER")
+        ]
+
+    @pytest.mark.asyncio
     async def test_no_team_memberships_short_circuits(self, mock_prisma):
         result = await grant_db.list_received_grants("org-1", "u1")
 
@@ -273,9 +292,7 @@ async def test_a_grant_cannot_hand_out_the_owners_credentials(mocker):
     mocker.patch.object(grant_db, "prisma", prisma)
     mocker.patch.object(grant_db, "agent_graph_attachment_mutation_barrier", _no_lock)
 
-    with pytest.raises(
-        ValueError, match=re.escape(grant_db.OWNER_CREDENTIALS_REFUSED)
-    ):
+    with pytest.raises(ValueError, match=re.escape(grant_db.OWNER_CREDENTIALS_REFUSED)):
         await grant_db.upsert_grant(
             "org-1",
             "g1",
