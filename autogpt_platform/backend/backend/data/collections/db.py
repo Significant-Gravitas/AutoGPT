@@ -89,7 +89,7 @@ from .query import (
     where_clause,
     where_conditions,
 )
-from .rule_model import NO_CAUSE, RuleCause
+from .rule_model import NO_CAUSE, TAKE_BACK, RuleCause
 from .schema import SchemaChange, apply_schema_change
 from .undo_model import (
     MAX_HISTORY_PAGE,
@@ -516,17 +516,23 @@ async def undo_run(user_id: str, run_id: str) -> UndoResult:
     """Every row the run wrote that nothing else changed since, taken back: an
     added row deleted, a deleted one restored, changed values put back."""
     async with transaction() as tx:
-        plans = await undo.run_plan(tx, user_id, run_id)
+        # Locked before the plan is read, so a write that lands meanwhile counts.
         locked = {
             cid: await _lock(tx, user_id, cid, create=False)
-            for cid in sorted({p.collection_id for p in plans})
+            for cid in sorted(await undo.run_collections(tx, user_id, run_id))
         }
+        plans = [
+            p
+            for p in await undo.run_plan(tx, user_id, run_id)
+            if p.collection_id in locked
+        ]
         result = UndoResult(skipped=sum(not p.undoable for p in plans))
         # A row that went with a deleted one comes back with it.
         plans = [p for p in plans if not (p.deleted and not p.top)]
+        ours = {p.row_id for p in plans if p.added and p.undoable}
         for plan in [p for p in plans if p.undoable]:
             result = await _undo_row(
-                tx, user_id, locked[plan.collection_id], plan, result
+                tx, user_id, locked[plan.collection_id], plan, result, ours
             )
     return result
 
@@ -1112,18 +1118,33 @@ async def _put_back(
         fields,
         key=key,
         kind="put_back",
+        cause=TAKE_BACK,
         formulas=formulas,
     )
-    await formulas.finish(OWNER)
+    await formulas.finish(OWNER, TAKE_BACK)
     return saved
 
 
 async def _undo_row(
-    tx: Any, user_id: str, locked: Collection, plan: undo.RowPlan, result: UndoResult
+    tx: Any,
+    user_id: str,
+    locked: Collection,
+    plan: undo.RowPlan,
+    result: UndoResult,
+    ours: set[str],
 ) -> UndoResult:
     if plan.added:
+        # Its delete takes the rows under it, so only while they are the run's too.
+        if await links.owned_by(tx, user_id, plan.row_id) - ours:
+            return result.model_copy(update={"skipped": result.skipped + 1})
         deleted = await links.delete_rows(
-            tx, user_id, locked.id, [plan.row_id], with_children=True, writer=OWNER
+            tx,
+            user_id,
+            locked.id,
+            [plan.row_id],
+            with_children=True,
+            writer=OWNER,
+            cause=TAKE_BACK,
         )
         return result.model_copy(update={"deleted": result.deleted + deleted})
     if plan.deleted:
@@ -1131,19 +1152,32 @@ async def _undo_row(
             back = await restore.restore(tx, user_id, locked, plan.row_id)
         except CollectionError:
             return result.model_copy(update={"skipped": result.skipped + 1})
+        # What the run changed before it deleted the row goes back too.
+        if plan.fields or plan.held:
+            await _undo_values(tx, locked, plan)
         return result.model_copy(update={"restored": result.restored + back.restored})
+    await _undo_values(tx, locked, plan)
+    return result.model_copy(update={"put_back": result.put_back + 1})
+
+
+async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> None:
     row = await _one(tx, locked, row_id=plan.row_id)
     fields = FieldSet(_fields(locked))
     data = _state(row).data
-    values = {
-        name: was for name, (was, now) in plan.fields.items() if data.get(name) == now
+    # The run's records name fields as they were called then.
+    before = {
+        name: was
+        for name, (was, now) in plan.fields.items()
+        if (field := fields.find(name)) and data.get(field.name) == now
     }
+    values = await undo.without_gone_links(
+        tx, locked.userId, fields, undo.fitting(fields, before)
+    )
     state = undo.undo_write(_state(row), values)
     for name, value in plan.held.items():
         if state.pending.get(name) == value:
             state.drop_held(name)
     await _put_back(tx, locked, row, state, fields)
-    return result.model_copy(update={"put_back": result.put_back + 1})
 
 
 def _current(locked: Collection, fields: FieldSet) -> Collection:

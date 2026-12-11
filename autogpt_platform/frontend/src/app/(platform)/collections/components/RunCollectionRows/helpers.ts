@@ -20,7 +20,7 @@ export function undoneToast(result: UndoResult) {
     description: [
       done.length ? `${capitalised(done.join(", "))}.` : "",
       skipped
-        ? `${rowsOf(skipped)} changed since the run, so ${skipped === 1 ? "it stays" : "they stay"} as ${skipped === 1 ? "it is" : "they are"}.`
+        ? `${rowsOf(skipped)} couldn't be undone, so ${skipped === 1 ? "it stays" : "they stay"} as ${skipped === 1 ? "it is" : "they are"}.`
         : "",
     ]
       .filter(Boolean)

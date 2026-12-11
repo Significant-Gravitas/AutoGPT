@@ -1759,6 +1759,9 @@ model CollectionRowChange {
   id String   @id @default(uuid())
   at DateTime @default(now())
 
+  // Write order: records of one moment share "at", and undo needs their order.
+  seq BigInt @default(autoincrement())
+
   // Not a relation to the row: a deleted row's history is kept with it, and its
   // "deleted" record outlives it. Null on a deletion recorded before that.
   rowId        String?

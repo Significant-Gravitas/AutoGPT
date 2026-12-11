@@ -176,12 +176,17 @@ async def delete_rows(
 
 
 async def refresh_readers_of(
-    tx: Any, user_id: str, ids: set[str], *, writer: Writer
+    tx: Any, user_id: str, ids: set[str], *, writer: Writer, cause: RuleCause
 ) -> None:
     """The formulas of the rows linked to or from *ids*, worked out again."""
     await _refresh(
-        tx, user_id, await _readers_of_doomed(tx, user_id, ids), writer, RuleCause()
+        tx, user_id, await _readers_of_doomed(tx, user_id, ids), writer, cause
     )
+
+
+async def owned_by(tx: Any, user_id: str, row_id: str) -> set[str]:
+    """The rows that belong to *row_id*, however deep, which its delete takes."""
+    return await _descendants(tx, user_id, {row_id}) - {row_id}
 
 
 async def linked_from(tx: Any, user_id: str, collection_id: str) -> list[str]:

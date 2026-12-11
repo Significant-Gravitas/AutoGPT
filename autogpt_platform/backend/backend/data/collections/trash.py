@@ -69,12 +69,12 @@ async def keep(
 async def page(
     user_id: str, collection_id: str, cursor: str | None, limit: int = TRASH_PAGE
 ) -> TrashPage:
-    """The rows a delete named, newest first, each with how many went with it."""
+    """The rows a delete named, newest first, each with how many went with it;
+    one past its 30 days is listed until the hourly purge, as it still counts."""
     where: dict[str, Any] = {
         "userId": user_id,
         "collectionId": collection_id,
         "top": True,
-        "deletedAt": {"gte": datetime.now(UTC) - timedelta(days=DELETED_RECORD_DAYS)},
     }
     total = await CollectionDeletedRow.prisma().count(where=where)
     if cursor:

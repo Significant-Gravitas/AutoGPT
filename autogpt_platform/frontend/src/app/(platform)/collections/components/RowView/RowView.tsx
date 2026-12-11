@@ -106,6 +106,7 @@ export function RowView({
         changes={detail.history ?? []}
         columns={view.columns}
         onPutBack={view.takeBack.putBackChange}
+        busy={view.takeBack.isBusy}
       />
     </article>
   );
