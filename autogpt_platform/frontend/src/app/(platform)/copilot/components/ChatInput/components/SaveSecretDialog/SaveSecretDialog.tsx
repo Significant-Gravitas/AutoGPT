@@ -6,6 +6,7 @@ import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { IntegrationLogo } from "@/components/molecules/IntegrationLogo/IntegrationLogo";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import type { SaveableSecret } from "@/lib/secret-detection";
 import type { FormEvent } from "react";
 
@@ -84,7 +85,13 @@ export function SaveSecretDialog({
               <Text variant="body" as="dt" tone="secondary">
                 {secret.noun === "key" ? "Key" : "Token"}
               </Text>
-              <Text variant="body" as="dd" mono tone="primary">
+              <Text
+                variant="body"
+                as="dd"
+                mono
+                tone="primary"
+                className={HIDDEN_FROM_REPLAY}
+              >
                 {maskSecret(secret.value)}
               </Text>
             </div>

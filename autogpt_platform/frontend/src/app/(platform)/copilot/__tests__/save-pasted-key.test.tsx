@@ -1,5 +1,6 @@
 import { getGetV1ListCredentialsMockHandler } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { server } from "@/mocks/mock-server";
 import {
   assistantTextChunks,
@@ -157,6 +158,11 @@ describe("a key pasted into the chat box", () => {
     expect(within(dialog).getByText("OpenAI")).toBeDefined();
     // Enough of the key to recognise it, not the key.
     expect(dialog.textContent).not.toContain(OPENAI_KEY);
+    expect(
+      within(dialog)
+        .getByText(/^sk-proj-…/)
+        .closest(`.${HIDDEN_FROM_REPLAY}`),
+    ).not.toBeNull();
     const name = within(dialog).getByLabelText("Name") as HTMLInputElement;
     expect(name.value).toMatch(NAME);
     await expectTypingKept(name, " work");
@@ -186,6 +192,7 @@ describe("a key pasted into the chat box", () => {
       ),
     );
     expect(composer().textContent).not.toContain(OPENAI_KEY);
+    expect(composer().classList).toContain(HIDDEN_FROM_REPLAY);
     expect(within(notice).queryByText(/looks like/i)).toBeNull();
     // Typing goes on after the name.
     // The caret sits right after the name, not at the end of the message.

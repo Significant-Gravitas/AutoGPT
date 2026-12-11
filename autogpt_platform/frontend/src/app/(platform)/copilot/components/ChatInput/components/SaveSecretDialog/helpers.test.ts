@@ -39,6 +39,13 @@ describe("SaveSecretDialog helpers", () => {
     });
   });
 
+  it("replaces a copy that other text runs straight into", () => {
+    expect(replaceSecret(`${KEY}\\n${KEY} _${KEY}.`, KEY, "[x]")).toEqual({
+      value: "[x]\\n[x] _[x].",
+      caret: "[x]".length,
+    });
+  });
+
   it("leaves text without the key alone", () => {
     expect(replaceSecret("no key here", KEY, "[x]")).toBeNull();
   });

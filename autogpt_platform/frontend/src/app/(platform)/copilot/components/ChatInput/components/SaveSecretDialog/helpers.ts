@@ -19,27 +19,34 @@ export function maskSecret(value: string) {
 }
 
 /** Puts `replacement` wherever the key `secret` appears in `text`, and says
- *  where the caret belongs: just after the first one. A longer key that only
- *  starts with `secret` is another key, and stays. */
+ *  where the caret belongs: just after the first one. Where it is only part of
+ *  a longer key, that is another key, and stays. */
 export function replaceSecret(
   text: string,
   secret: string,
   replacement: string,
 ): { value: string; caret: number } | null {
-  const starts = findSaveableSecrets(text)
-    .filter((found) => found.secret.value === secret)
-    .map((found) => found.index);
-  if (starts.length === 0) return null;
+  const others = findSaveableSecrets(text).filter(
+    (found) => found.secret.value !== secret,
+  );
   let value = "";
   let end = 0;
-  for (const start of starts) {
-    value += text.slice(end, start) + replacement;
-    end = start + secret.length;
+  let caret: number | null = null;
+  let start = text.indexOf(secret);
+  while (start >= 0) {
+    const after = start + secret.length;
+    const isPartOfAnother = others.some(
+      ({ index, secret: other }) =>
+        index <= start && after <= index + other.value.length,
+    );
+    if (!isPartOfAnother) {
+      value += text.slice(end, start) + replacement;
+      caret ??= value.length;
+      end = after;
+    }
+    start = text.indexOf(secret, after);
   }
-  return {
-    value: value + text.slice(end),
-    caret: starts[0] + replacement.length,
-  };
+  return caret === null ? null : { value: value + text.slice(end), caret };
 }
 
 /** Where the connection goes: always the account, and in an expert's chat
