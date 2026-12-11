@@ -4763,10 +4763,14 @@ def test_only_reviewed_blocks_override_the_input_check():
         ("CodeGenerationBlock", "validate_data"),
         ("MCPToolBlock", "get_mismatch_error"),
         ("PerplexityBlock", "validate_data"),
+        # Read a saved deprecated model as its replacement, on a copy.
+        ("ReplicateFluxAdvancedModelBlock", "validate_data"),
         # Read a saved retired model as its replacement, on a copy (#17103).
         ("StagehandActBlock", "validate_data"),
         ("StagehandExtractBlock", "validate_data"),
         ("StagehandObserveBlock", "validate_data"),
+        # As the Flux block.
+        ("VideoNarrationBlock", "validate_data"),
     }
 
 
