@@ -47,6 +47,9 @@ jest.mock("@/features/chat/components/ChatIdentity", () => ({ ChatIdentity: () =
 jest.mock("@/features/files/components/FilesPanel", () => ({ FilesPanel: () => null }));
 jest.mock("@/features/expertPanel/components/ExpertPanel", () => ({ ExpertPanel: () => null }));
 jest.mock("@/features/chat/components/MessageList", () => ({ MessageList: () => null }));
+jest.mock("@/features/chat/components/ApprovalQueue/ApprovalQueue", () => ({
+  ApprovalQueue: () => null,
+}));
 jest.mock("@/features/chat/components/ScrollToEndButton", () => ({ ScrollToEndButton: () => null }));
 jest.mock("@/features/chat/useChatThread", () => ({
   useChatThread: () => ({ messages: [] }),
