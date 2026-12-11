@@ -1,4 +1,56 @@
+import type { InvitationCreateResponse } from "@/app/api/__generated__/models/invitationCreateResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+
+export interface SentInvitation {
+  email: string;
+  link: string;
+  expiresAt: Date;
+  emailSent: boolean;
+  isResend: boolean;
+}
+
+// The link exactly as the email carries it. A server that doesn't know its
+// frontend's address sends no email and no link, so this app's own address
+// stands in.
+function invitationLink(response: InvitationCreateResponse) {
+  return (
+    response.join_url ??
+    `${window.location.origin}/org/invite/${response.token}`
+  );
+}
+
+export function sentInvitation(
+  response: InvitationCreateResponse,
+  isResend: boolean,
+): SentInvitation {
+  return {
+    email: response.email,
+    link: invitationLink(response),
+    expiresAt: new Date(response.expires_at),
+    emailSent: response.email_sent ?? false,
+    isResend,
+  };
+}
+
+// What happened, said plainly: the email may not have gone, and a resend
+// always retires the earlier link.
+export function sentToast({ email, emailSent, isResend }: SentInvitation) {
+  const earlier = isResend ? " The earlier link no longer works." : "";
+  if (emailSent) {
+    return {
+      title: isResend
+        ? `New invitation emailed to ${email}`
+        : `Invitation emailed to ${email}`,
+      description: `You can also copy its link below.${earlier}`,
+    };
+  }
+  return {
+    title: isResend
+      ? `New invitation link made for ${email}`
+      : `Invitation made for ${email}`,
+    description: `We couldn't email it, so copy its link below and send it yourself.${earlier}`,
+  };
+}
 
 // The backend answers 409 when the organization has no free seat (or no team
 // plan at all). Its message says which and what to do, so it is shown as is.

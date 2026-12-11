@@ -83,9 +83,31 @@ and converting a personal organization, drop the cached copy at once.
   invitation are checked, under the organization's membership lock. Without a
   plan that counts, the owner holds the only seat, so nobody can be invited.
 - Invitations are rate-limited per organization: 60 creates and resends an
-  hour, and 3 resends of one invitation an hour.
+  hour, and 3 resends of one invitation an hour. Each create and resend emails
+  the invitation's link, so the limits bound the emails too. Resending an
+  expired invitation takes a seat again, since expiring gave its seat back.
 - Only the owner makes someone an admin or billing manager, or takes that away,
   on a member or on an invitation. Admins still invite and remove plain members.
+
+### Joining
+
+- The invitation email links to `/org/invite/<token>` on `FRONTEND_BASE_URL`;
+  the inviter also sees that same link, with a copy button, after creating or
+  resending. The page works signed out: it sends the visitor through sign-up
+  or sign-in and back to itself, then shows the organization with Accept and
+  Decline. Accepting makes that organization the active one.
+- Only the account whose email the invitation was sent to may accept or
+  decline it, compared case-insensitively. Another account holding the link
+  sees where it went only partly, whatever became of the invitation.
+- An account that is signed in when it is invited can join at once: creating
+  or resending an invitation drops the cached access answers of the accounts
+  it reaches, and the join page and Accept ask the database again before a
+  cached "no" stands.
+- "My invitations" in organization settings accepts or declines by id
+  (`/api/invitations/by-id/{id}/accept|decline`), so a lost email isn't the
+  end of it. Without the link's token, the account must have proved its email
+  address is its own (a verified auth identity, or a Google sign-in); until it
+  has, its list (`GET /api/invitations/pending`) is empty.
 
 ### Turning it off
 
