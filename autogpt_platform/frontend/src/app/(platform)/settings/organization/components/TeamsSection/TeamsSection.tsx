@@ -47,7 +47,7 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
     handleDeleteConfirmed,
     isCreateOpen,
     setIsCreateOpen,
-    refetch,
+    refreshTeams,
   } = useTeamsSection({ orgId });
 
   const orgIsAdmin = Boolean(
@@ -170,7 +170,7 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
                     orgId={orgId}
                     team={team}
                     orgIsAdmin={orgIsAdmin}
-                    onChanged={refetch}
+                    onChanged={refreshTeams}
                   />
                 ) : null}
 
@@ -180,11 +180,12 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
                     team={team}
                     orgMembers={orgMembers}
                     currentUserId={currentMember?.user_id}
-                    onChanged={refetch}
+                    orgIsAdmin={orgIsAdmin}
+                    onChanged={refreshTeams}
                     onDone={() => setExpandedTeamId(null)}
                     onLeft={() => {
                       setExpandedTeamId(null);
-                      refetch();
+                      refreshTeams();
                     }}
                   />
                 ) : null}
@@ -198,7 +199,7 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
         orgId={orgId}
         open={isCreateOpen}
         onOpenChange={setIsCreateOpen}
-        onCreated={refetch}
+        onCreated={refreshTeams}
       />
 
       <Dialog

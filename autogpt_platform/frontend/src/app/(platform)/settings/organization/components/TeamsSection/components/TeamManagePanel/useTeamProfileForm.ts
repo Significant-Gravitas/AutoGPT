@@ -6,8 +6,8 @@ import { z } from "zod";
 
 import { usePatchV2UpdateWorkspace } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { TEAM_HEADER_NAME } from "@/services/org-team/headers";
 
 const teamProfileSchema = z.object({
   name: z
@@ -53,7 +53,7 @@ export function useTeamProfileForm({ orgId, team, onSaved }: Args) {
         });
       },
     },
-    request: { headers: { [TEAM_HEADER_NAME]: team.id } },
+    request: getTenantRequestInit(orgId, null),
   });
 
   async function handleSubmit(values: TeamProfileFormValues) {

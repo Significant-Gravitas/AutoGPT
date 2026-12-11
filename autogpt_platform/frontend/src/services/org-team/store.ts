@@ -10,7 +10,7 @@ export interface Org {
   memberCount: number;
 }
 
-interface Team {
+export interface Team {
   id: string;
   name: string;
   slug: string | null;

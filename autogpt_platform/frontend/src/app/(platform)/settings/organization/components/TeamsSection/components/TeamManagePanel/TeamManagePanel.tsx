@@ -10,6 +10,7 @@ import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 
+import { rosterUnavailableHint } from "../../helpers";
 import { TeamProfileForm } from "./TeamProfileForm";
 import { useTeamManagePanel } from "./useTeamManagePanel";
 
@@ -23,6 +24,7 @@ interface Props {
   team: TeamResponse;
   orgMembers: OrgMemberResponse[];
   currentUserId: string | undefined;
+  orgIsAdmin: boolean;
   onChanged: () => void;
   onDone: () => void;
   onLeft: () => void;
@@ -33,6 +35,7 @@ export function TeamManagePanel({
   team,
   orgMembers,
   currentUserId,
+  orgIsAdmin,
   onChanged,
   onDone,
   onLeft,
@@ -41,7 +44,9 @@ export function TeamManagePanel({
   const {
     members,
     isLoading,
-    isTeamAdmin,
+    isError,
+    isForbidden,
+    canManage,
     currentTeamMember,
     memberToRemove,
     setMemberToRemove,
@@ -59,6 +64,7 @@ export function TeamManagePanel({
     orgId,
     wsId: team.id,
     currentUserId,
+    orgIsAdmin,
     onChanged,
     onLeft,
   });
@@ -94,17 +100,21 @@ export function TeamManagePanel({
         </Button>
       </div>
 
-      {isTeamAdmin ? (
+      {canManage ? (
         <TeamProfileForm orgId={orgId} team={team} onSaved={onChanged} />
       ) : null}
 
       <div className="flex flex-col gap-2">
         <Text variant="large" weight="medium" as="h4">
-          Team members ({members.length})
+          {isError ? "Team members" : `Team members (${members.length})`}
         </Text>
         {isLoading ? (
           <Text variant="small" className="text-foreground-tertiary">
             Loading members…
+          </Text>
+        ) : isError ? (
+          <Text variant="small" tone="muted" data-testid="team-manage-hint">
+            {rosterUnavailableHint(team, isForbidden)}
           </Text>
         ) : (
           <ul className="flex flex-col divide-y divide-separator">
@@ -125,7 +135,7 @@ export function TeamManagePanel({
                       {member.email}
                     </span>
                   </div>
-                  {isTeamAdmin && !isSelf ? (
+                  {canManage && !isSelf ? (
                     <>
                       <Select
                         id={`team-role-${team.id}-${member.user_id}`}
@@ -156,7 +166,7 @@ export function TeamManagePanel({
         )}
       </div>
 
-      {isTeamAdmin && addOptions.length > 0 ? (
+      {canManage && !isLoading && !isError && addOptions.length > 0 ? (
         <div className="flex items-end gap-2">
           <Select
             id={`team-add-member-${team.id}`}

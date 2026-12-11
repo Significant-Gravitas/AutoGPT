@@ -1,3 +1,4 @@
+import { normalizeTeam } from "@/services/org-team/normalize";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { server } from "@/mocks/mock-server";
 import {
@@ -38,11 +39,16 @@ import OrganizationSettingsPage from "../page";
 
 const teamDeleteToggle = vi.hoisted(() => ({ showDelete: false }));
 
-vi.mock("../components/TeamsSection/helpers", () => ({
-  get SHOW_DELETE_TEAM() {
-    return teamDeleteToggle.showDelete;
-  },
-}));
+vi.mock("../components/TeamsSection/helpers", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../components/TeamsSection/helpers")>();
+  return {
+    ...actual,
+    get SHOW_DELETE_TEAM() {
+      return teamDeleteToggle.showDelete;
+    },
+  };
+});
 
 vi.mock("next/navigation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("next/navigation")>();
@@ -292,8 +298,9 @@ describe("TeamsSection", () => {
     });
   });
 
-  it("joins an open non-default team from its kebab menu", async () => {
+  it("joins an open team from its kebab menu and offers it on create screens at once", async () => {
     const joinSpy = vi.fn();
+    const rosterTeamHeaders: (string | null)[] = [];
     let joined = false;
     mockOrg({
       teams: [DEFAULT_TEAM, { ...OPEN_TEAM, is_member: false }, PRIVATE_TEAM],
@@ -306,15 +313,20 @@ describe("TeamsSection", () => {
           is_member: joined,
           member_count: joined ? 5 : 4,
         },
-        PRIVATE_TEAM,
+        { ...PRIVATE_TEAM, is_member: false },
       ]),
-      http.get("*/api/orgs/:orgId/workspaces/team-open/members", () =>
-        joined
-          ? HttpResponse.json([
-              teamMember({ user_id: OWNER_USER_ID, name: "Jane" }),
-              teamMember({ user_id: "user-bob", name: "Bob" }),
-            ])
-          : HttpResponse.json({ detail: "Forbidden" }, { status: 403 }),
+      // Everyone in the organization may read an open team's members.
+      http.get(
+        "*/api/orgs/:orgId/workspaces/team-open/members",
+        ({ request }) => {
+          rosterTeamHeaders.push(request.headers.get("X-Team-Id"));
+          return HttpResponse.json([
+            ...(joined
+              ? [teamMember({ user_id: OWNER_USER_ID, name: "Jane" })]
+              : []),
+            teamMember({ user_id: "user-bob", name: "Bob" }),
+          ]);
+        },
       ),
       getPostV2SelfJoinOpenWorkspaceMockHandler(() => {
         joinSpy();
@@ -326,9 +338,7 @@ describe("TeamsSection", () => {
 
     await showTeamsTab();
     const row = await expandTeamMembers("Marketing");
-    expect(
-      await within(row).findByText("Join this team to see its members."),
-    ).toBeDefined();
+    expect(await within(row).findByText("Bob")).toBeDefined();
     await openTeamMenu("Marketing");
     fireEvent.click(screen.getByRole("menuitem", { name: "Join" }));
 
@@ -340,7 +350,16 @@ describe("TeamsSection", () => {
         within(row).getAllByTestId("team-member-preview-row"),
       ).toHaveLength(2);
     });
-    expect(within(row).queryByTestId("team-members-hint")).toBeNull();
+    // The create screens' team pickers read the store.
+    await waitFor(() => {
+      expect(useOrgTeamStore.getState().teams.map((team) => team.id)).toEqual([
+        DEFAULT_TEAM.id,
+        OPEN_TEAM.id,
+      ]);
+    });
+    // Read in the organization's scope: a team header needs membership.
+    expect(rosterTeamHeaders.length).toBeGreaterThan(0);
+    expect(rosterTeamHeaders.every((header) => header === null)).toBe(true);
   });
 
   it("never offers a Join action on the auto-joined default team", async () => {
@@ -419,7 +438,14 @@ describe("TeamsSection", () => {
   });
 
   it("shows admin management affordances in the manage panel for a team admin", async () => {
-    mockOrg();
+    // A plain member of the organization who administers this team.
+    mockOrg({
+      members: [
+        { ...OWNER_MEMBER, user_id: "someone-else" },
+        { ...BOB_MEMBER, user_id: OWNER_USER_ID },
+        CARL_MEMBER,
+      ],
+    });
     server.use(
       getGetV2ListWorkspaceMembersMockHandler([
         teamMember({ user_id: OWNER_USER_ID, name: "Jane", is_admin: true }),
@@ -434,7 +460,7 @@ describe("TeamsSection", () => {
       await within(panel).findByRole("button", { name: "Save changes" }),
     ).toBeDefined();
     expect(
-      within(panel).getByRole("combobox", { name: "Add a member" }),
+      await within(panel).findByRole("combobox", { name: "Add a member" }),
     ).toBeDefined();
     expect(within(panel).getByTestId("team-leave-button")).toBeDefined();
   });
@@ -457,8 +483,13 @@ describe("TeamsSection", () => {
     });
   });
 
-  it("shows a read-only view with a Leave action for a non-admin member", async () => {
-    mockOrg();
+  it("shows a read-only view with a Leave action to a plain member", async () => {
+    mockOrg({
+      members: [
+        { ...OWNER_MEMBER, user_id: "someone-else" },
+        { ...BOB_MEMBER, user_id: OWNER_USER_ID },
+      ],
+    });
     server.use(
       getGetV2ListWorkspaceMembersMockHandler([
         teamMember({ user_id: OWNER_USER_ID, name: "Jane", is_admin: false }),
@@ -479,9 +510,65 @@ describe("TeamsSection", () => {
     ).toBeNull();
   });
 
-  it("renames a team and sends the X-Team-Id header for the target team", async () => {
+  it("gives an organization admin the manage controls in a team they don't administer", async () => {
+    mockOrg();
+    server.use(
+      getGetV2ListWorkspaceMembersMockHandler([
+        teamMember({ user_id: OWNER_USER_ID, name: "Jane", is_admin: false }),
+        teamMember({ user_id: "user-carl", name: "Carl", is_admin: true }),
+      ]),
+    );
+    render(<OrganizationSettingsPage />);
+
+    await showTeamsTab();
+    const panel = await openManagePanel("Marketing");
+
+    expect(
+      await within(panel).findByRole("combobox", { name: "Add a member" }),
+    ).toBeDefined();
+    expect(
+      within(panel).getByRole("button", { name: "Save changes" }),
+    ).toBeDefined();
+    const carlRow = within(panel)
+      .getByText("Carl")
+      .closest("li") as HTMLElement;
+    expect(
+      within(carlRow).getByRole("button", { name: "Remove" }),
+    ).toBeDefined();
+  });
+
+  it("shows an organization admin a private team's settings but not a member list they can't read", async () => {
+    mockOrg();
+    server.use(
+      http.get("*/api/orgs/:orgId/workspaces/team-private/members", () =>
+        HttpResponse.json(
+          { detail: "Join this workspace to view its members" },
+          { status: 403 },
+        ),
+      ),
+    );
+    render(<OrganizationSettingsPage />);
+
+    await showTeamsTab();
+    const panel = await openManagePanel("Skunkworks");
+
+    expect(
+      await within(panel).findByText(
+        "Private — ask a team admin to add you to see its members.",
+      ),
+    ).toBeDefined();
+    expect(
+      within(panel).getByRole("button", { name: "Save changes" }),
+    ).toBeDefined();
+    expect(
+      within(panel).queryByRole("combobox", { name: "Add a member" }),
+    ).toBeNull();
+  });
+
+  it("renames a team in the organization's scope, without a team header", async () => {
     const patchSpy = vi.fn();
-    let sentTeamHeader: string | null = null;
+    let sentTeamHeader: string | null | undefined;
+    let sentOrgHeader: string | null | undefined;
     mockOrg();
     server.use(
       getGetV2ListWorkspaceMembersMockHandler([
@@ -490,6 +577,7 @@ describe("TeamsSection", () => {
       getPatchV2UpdateWorkspaceMockHandler((info) => {
         patchSpy();
         sentTeamHeader = info.request.headers.get("X-Team-Id");
+        sentOrgHeader = info.request.headers.get("X-Org-Id");
         return { ...OPEN_TEAM, name: "Growth" };
       }),
     );
@@ -508,7 +596,8 @@ describe("TeamsSection", () => {
     await waitFor(() => {
       expect(patchSpy).toHaveBeenCalledTimes(1);
     });
-    expect(sentTeamHeader).toBe(OPEN_TEAM.id);
+    expect(sentTeamHeader).toBeNull();
+    expect(sentOrgHeader).toBe(TEAM_ORG.id);
   });
 
   it("adds an org member to the team from the manage panel", async () => {
@@ -702,14 +791,24 @@ describe("TeamsSection", () => {
 
   it("lets the caller leave a non-default team from the expanded roster", async () => {
     const leaveSpy = vi.fn();
+    let left = false;
     mockOrg();
+    useOrgTeamStore.setState({
+      teams: [DEFAULT_TEAM, OPEN_TEAM].map(normalizeTeam),
+    });
     server.use(
+      getGetV2ListWorkspacesMockHandler(() => [
+        DEFAULT_TEAM,
+        { ...OPEN_TEAM, is_member: !left },
+        { ...PRIVATE_TEAM, is_member: false },
+      ]),
       getGetV2ListWorkspaceMembersMockHandler([
         teamMember({ user_id: OWNER_USER_ID, name: "Jane" }),
         teamMember({ user_id: "user-carl", name: "Carl", is_admin: true }),
       ]),
       getPostV2LeaveWorkspaceMockHandler(() => {
         leaveSpy();
+        left = true;
       }),
     );
     render(<OrganizationSettingsPage />);
@@ -729,6 +828,12 @@ describe("TeamsSection", () => {
 
     await waitFor(() => {
       expect(leaveSpy).toHaveBeenCalledTimes(1);
+    });
+    // The create screens' team pickers stop offering the team at once.
+    await waitFor(() => {
+      expect(useOrgTeamStore.getState().teams.map((team) => team.id)).toEqual([
+        DEFAULT_TEAM.id,
+      ]);
     });
   });
 
@@ -752,9 +857,9 @@ describe("TeamsSection", () => {
     ).toBeNull();
   });
 
-  it("promotes a team member to admin from the roster kebab and sends the team header", async () => {
+  it("promotes a team member to admin from the roster kebab, in the organization's scope", async () => {
     let sentBody: Record<string, unknown> | undefined;
-    let sentTeamHeader: string | null = null;
+    let sentTeamHeader: string | null | undefined;
     mockOrg();
     server.use(
       getGetV2ListWorkspaceMembersMockHandler([
@@ -788,7 +893,7 @@ describe("TeamsSection", () => {
       expect(sentBody).toBeDefined();
     });
     expect(sentBody).toEqual({ is_admin: true });
-    expect(sentTeamHeader).toBe(OPEN_TEAM.id);
+    expect(sentTeamHeader).toBeNull();
   });
 
   it("removes a team member from the roster kebab after confirmation", async () => {

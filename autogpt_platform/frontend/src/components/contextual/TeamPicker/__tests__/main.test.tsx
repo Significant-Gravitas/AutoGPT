@@ -52,13 +52,20 @@ function seedTeams(teams: (typeof TEAM_A)[], { isPersonal = false } = {}) {
 
 // Harness wiring the picker to the real state hook, mirroring how create
 // surfaces consume it.
-function Harness({ surfaceKey }: { surfaceKey: string }) {
-  const { teamId, setTeamId, teamRequestInit } =
-    useCreateTeamSelection(surfaceKey);
+function Harness({
+  surfaceKey,
+  destinationOrgId,
+}: {
+  surfaceKey: string;
+  destinationOrgId?: string;
+}) {
+  const { teamId, setTeamId, hasTeams, teamRequestInit } =
+    useCreateTeamSelection(surfaceKey, destinationOrgId);
   const headers = new Headers(teamRequestInit.headers);
   return (
     <>
       <TeamPicker surfaceKey={surfaceKey} value={teamId} onChange={setTeamId} />
+      <div data-testid="has-teams">{String(hasTeams)}</div>
       <div data-testid="current">{teamId ?? "org-home"}</div>
       <div data-testid="org-header">{headers.get("X-Org-Id")}</div>
       <div data-testid="team-header">{headers.get("X-Team-Id")}</div>
@@ -187,9 +194,32 @@ describe("TeamPicker", () => {
     render(<Harness surfaceKey={CreateSurface.BuilderSave} />);
 
     await waitFor(() => expect(currentValue()).toBe("org-home"));
+    // An effect writes the forgotten choice, after the render shows it.
+    await waitFor(() =>
+      expect(
+        JSON.parse(window.localStorage.getItem("create-surface-teams") ?? "{}"),
+      ).toMatchObject({ [`org-1:${CreateSurface.BuilderSave}`]: "org-home" }),
+    );
+  });
+
+  it("offers no teams, and creates in that organization's home, when the work goes to another organization", () => {
+    remember({ [`org-2:${CreateSurface.BuilderDuplicate}`]: "team-c" });
+    seedTeams([TEAM_A, TEAM_B]);
+    render(
+      <Harness
+        surfaceKey={CreateSurface.BuilderDuplicate}
+        destinationOrgId="org-2"
+      />,
+    );
+
+    expect(screen.getByTestId("has-teams").textContent).toBe("false");
+    expect(currentValue()).toBe("org-home");
+    expect(screen.getByTestId("org-header").textContent).toBe("org-2");
+    expect(screen.getByTestId("team-header").textContent).toBe("");
+    // That organization's remembered team is kept for when it is active.
     expect(
       JSON.parse(window.localStorage.getItem("create-surface-teams") ?? "{}"),
-    ).toMatchObject({ [`org-1:${CreateSurface.BuilderSave}`]: "org-home" });
+    ).toMatchObject({ [`org-2:${CreateSurface.BuilderDuplicate}`]: "team-c" });
   });
 
   it("does not clamp before the store has loaded", () => {

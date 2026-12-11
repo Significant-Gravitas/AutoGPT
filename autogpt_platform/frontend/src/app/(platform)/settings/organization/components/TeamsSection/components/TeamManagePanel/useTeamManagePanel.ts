@@ -10,13 +10,15 @@ import {
   usePostV2LeaveWorkspace,
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { TEAM_HEADER_NAME } from "@/services/org-team/headers";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 interface Args {
   orgId: string;
   wsId: string;
   currentUserId: string | undefined;
+  orgIsAdmin: boolean;
   onChanged: () => void;
   onLeft: () => void;
 }
@@ -25,6 +27,7 @@ export function useTeamManagePanel({
   orgId,
   wsId,
   currentUserId,
+  orgIsAdmin,
   onChanged,
   onLeft,
 }: Args) {
@@ -32,12 +35,16 @@ export function useTeamManagePanel({
     useState<TeamMemberResponse | null>(null);
   const [isLeaveOpen, setIsLeaveOpen] = useState(false);
 
-  const request = { headers: { [TEAM_HEADER_NAME]: wsId } };
+  // Managing a team is an organization-level action: the routes read the team
+  // from the URL and authorize the caller there, so these requests carry the
+  // organization's home scope. A team header would require being in the team.
+  const request = getTenantRequestInit(orgId, null);
 
   const membersQuery = useGetV2ListWorkspaceMembers(orgId, wsId, {
     query: {
       enabled: Boolean(orgId && wsId),
       select: (res) => res.data as TeamMemberResponse[],
+      retry: false,
     },
     request,
   });
@@ -45,7 +52,11 @@ export function useTeamManagePanel({
   const members = membersQuery.data ?? [];
   const currentTeamMember =
     members.find((m) => m.user_id === currentUserId) ?? null;
-  const isTeamAdmin = Boolean(currentTeamMember?.is_admin);
+  // Organization owners and admins manage every team, as the routes allow.
+  const canManage = Boolean(currentTeamMember?.is_admin) || orgIsAdmin;
+  const error: unknown = membersQuery.error;
+  const status = error instanceof ApiError ? error.status : undefined;
+  const isForbidden = status === 403 || status === 404;
 
   const { mutateAsync: addMember, isPending: isAdding } =
     usePostV2AddMemberToWorkspace({
@@ -150,7 +161,9 @@ export function useTeamManagePanel({
   return {
     members,
     isLoading: membersQuery.isLoading,
-    isTeamAdmin,
+    isError: membersQuery.isError,
+    isForbidden,
+    canManage,
     currentTeamMember,
     memberToRemove,
     setMemberToRemove,

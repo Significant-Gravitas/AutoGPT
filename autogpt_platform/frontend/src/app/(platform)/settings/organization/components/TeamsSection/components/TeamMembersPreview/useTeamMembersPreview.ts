@@ -10,10 +10,10 @@ import {
 } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { TEAM_HEADER_NAME } from "@/services/org-team/headers";
 
 interface Args {
   orgId: string;
@@ -38,9 +38,11 @@ export function useTeamMembersPreview({
 
   // Same hook (and query key) the manage panel uses, so an already-fetched
   // roster is served from cache. Only mounted once the row is expanded, so the
-  // fetch is lazy. The private-team gate (403/404) lands on the team-routes
-  // chain; treat it as "you can't inspect this team" rather than a hard error.
-  const request = { headers: { [TEAM_HEADER_NAME]: wsId } };
+  // fetch is lazy. Like the panel's, these requests carry the organization's
+  // home scope and the routes authorize the team named in the URL. The
+  // private-team gate (403/404) reads as "you can't inspect this team" rather
+  // than a hard error.
+  const request = getTenantRequestInit(orgId, null);
   const membersQuery = useGetV2ListWorkspaceMembers(orgId, wsId, {
     query: {
       enabled: Boolean(orgId && wsId),

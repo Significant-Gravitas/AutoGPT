@@ -4,7 +4,8 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { normalizeOrg } from "@/services/org-team/normalize";
+import { syncMemberTeams } from "@/services/org-team/member-teams";
+import { normalizeOrg, normalizeTeam } from "@/services/org-team/normalize";
 import {
   selectIsSessionUnknown,
   useAuthStore,
@@ -28,17 +29,6 @@ interface TeamApiShape {
   join_policy: string;
   org_id: string;
   is_member: boolean;
-}
-
-function mapTeam(team: TeamApiShape) {
-  return {
-    id: team.id,
-    name: team.name,
-    slug: team.slug,
-    isDefault: team.is_default,
-    joinPolicy: team.join_policy,
-    orgId: team.org_id,
-  };
 }
 
 /**
@@ -241,23 +231,17 @@ export default function OrgTeamProvider({ children }: Props) {
           const data = await res.json();
           if (cancelled) return;
           const teams: TeamApiShape[] = data.data || data;
-          const memberTeams = teams.filter((team) => team.is_member);
           if (collaborationEnabled) {
-            setTeams(memberTeams.map(mapTeam));
-            const currentTeamID = useOrgTeamStore.getState().activeTeamID;
-            if (
-              currentTeamID &&
-              !memberTeams.some((team) => team.id === currentTeamID)
-            ) {
-              setActiveTeam(null);
-            }
+            syncMemberTeams(orgID, teams);
           } else {
-            const defaultTeam = memberTeams.find((team) => team.is_default);
+            const defaultTeam = teams.find(
+              (team) => team.is_member && team.is_default,
+            );
             if (!defaultTeam) {
               setWorkspaceError(true);
               return;
             }
-            setTeams([mapTeam(defaultTeam)]);
+            setTeams([normalizeTeam(defaultTeam)]);
             setActiveTeam(defaultTeam.id);
           }
         } else if (!cancelled) {

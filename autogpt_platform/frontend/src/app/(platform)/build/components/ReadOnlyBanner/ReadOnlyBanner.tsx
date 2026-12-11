@@ -1,6 +1,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { useState } from "react";
+import { useBuilderTenantScope } from "../../hooks/useBuilderTenantScope";
 import { useDuplicateGraph } from "../../hooks/useDuplicateGraph";
 import { Cancel01Icon, Copy01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -9,8 +10,10 @@ import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCr
 import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 export function ReadOnlyBanner() {
-  const { teamId, setTeamId, isReady } = useCreateTeamSelection(
+  const { organizationId } = useBuilderTenantScope();
+  const { teamId, setTeamId, hasTeams, isReady } = useCreateTeamSelection(
     CreateSurface.BuilderDuplicate,
+    organizationId,
   );
   const { duplicate, isDuplicating, canDuplicate, isCheckingLibrary } =
     useDuplicateGraph(teamId);
@@ -40,15 +43,17 @@ export function ReadOnlyBanner() {
       </div>
       {showDuplicate && (
         <div className="flex items-center gap-2">
-          <TeamPicker
-            surfaceKey={CreateSurface.BuilderDuplicate}
-            value={teamId}
-            onChange={setTeamId}
-            hideLabel
-            label="Duplicate into team"
-            className="!h-9 w-40"
-            wrapperClassName="!mb-0"
-          />
+          {hasTeams ? (
+            <TeamPicker
+              surfaceKey={CreateSurface.BuilderDuplicate}
+              value={teamId}
+              onChange={setTeamId}
+              hideLabel
+              label="Duplicate into team"
+              className="!h-9 w-40"
+              wrapperClassName="!mb-0"
+            />
+          ) : null}
           <Button
             variant="primary"
             size="small"
