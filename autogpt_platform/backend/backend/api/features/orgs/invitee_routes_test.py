@@ -124,8 +124,14 @@ class TestDetails:
         self, db, client, org_gate, change, status
     ):
         db.orginvitation.find_unique = AsyncMock(return_value=_invitation(**change))
+        # Only a pending invitation asks whether the org takes members, so an
+        # org closed since still tells the invitee what became of their link.
+        org_gate.return_value = False
 
-        assert client.get("/invitations/tok-1/details").json()["status"] == status
+        response = client.get("/invitations/tok-1/details")
+
+        assert (response.status_code, response.json()["status"]) == (200, status)
+        org_gate.assert_not_awaited()
 
     def test_a_member_is_told_they_already_belong(self, db, client, org_gate):
         db.orgmember.find_unique = AsyncMock(return_value=MagicMock(status="ACTIVE"))

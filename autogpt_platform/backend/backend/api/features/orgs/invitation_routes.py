@@ -673,7 +673,7 @@ async def decline_invitation(
 async def decline_loaded_invitation(invitation: OrgInvitation, user_id: str) -> None:
     """Turn *invitation* down for *user_id*, whose email must be its own."""
     token = invitation.token
-    # State checks — same as accept_invitation
+    # State checks — same as join_from_invitation
     if invitation.acceptedAt is not None:
         raise HTTPException(400, detail="Invitation already accepted")
     if invitation.revokedAt is not None:

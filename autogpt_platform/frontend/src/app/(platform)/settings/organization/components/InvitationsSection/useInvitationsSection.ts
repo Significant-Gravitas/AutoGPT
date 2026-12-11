@@ -132,6 +132,11 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
   const { mutateAsync: resendInvitation } = usePostV2ResendInvitation({
     mutation: {
       onError: (error) => {
+        const refusal = getSeatRefusal(error);
+        if (refusal) {
+          setSeatRefusal(refusal);
+          return;
+        }
         toast({
           title: "Failed to resend invitation",
           description:
@@ -164,6 +169,7 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
 
   async function handleResend(invitation: InvitationResponse) {
     setResendingId(invitation.id);
+    setSeatRefusal(null);
     try {
       const response = await resendInvitation({
         orgId,

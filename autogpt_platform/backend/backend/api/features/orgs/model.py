@@ -272,6 +272,9 @@ class InvitationAcceptResponse(BaseModel):
     message: str
 
 
+InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]
+
+
 class InvitationDetailsResponse(BaseModel):
     """An invitation as its link shows it to a signed-in account."""
 
@@ -290,7 +293,7 @@ class InvitationDetailsResponse(BaseModel):
         )
     )
     email_matches: bool
-    status: Literal["pending", "accepted", "revoked", "expired"]
+    status: InvitationStatus
     is_member: bool = Field(
         description="Whether the signed-in account is already a member of the org."
     )

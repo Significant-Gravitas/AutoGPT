@@ -2,7 +2,7 @@
 through its link, and accept or decline it by id from their own list, so a
 lost email isn't the end of it. Accepting itself is invitation_routes.py's."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from autogpt_libs.auth import get_user_id, requires_user
 from fastapi import APIRouter, HTTPException, Security
@@ -18,7 +18,11 @@ from .invitation_routes import (
     invitation_expired,
     join_from_invitation,
 )
-from .model import InvitationAcceptResponse, InvitationDetailsResponse
+from .model import (
+    InvitationAcceptResponse,
+    InvitationDetailsResponse,
+    InvitationStatus,
+)
 from .rollout import org_collaboration_enabled, require_org_collaboration
 
 router = APIRouter()
@@ -31,8 +35,6 @@ EMAIL_NOT_PROVEN = (
     "Verify your email address to answer invitations here, or open the link "
     "in the invitation email."
 )
-
-InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]
 
 
 @router.get(

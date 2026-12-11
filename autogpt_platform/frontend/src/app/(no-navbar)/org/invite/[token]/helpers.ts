@@ -1,7 +1,8 @@
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
-// An invitation's token is a UUID. Anything else never reaches the backend.
+// An invitation's token is a UUID. This looser shape keeps anything far off it
+// from ever reaching the backend.
 export const TOKEN_PATTERN = /^[A-Za-z0-9-]{16,64}$/;
 
 export type InviteView =
