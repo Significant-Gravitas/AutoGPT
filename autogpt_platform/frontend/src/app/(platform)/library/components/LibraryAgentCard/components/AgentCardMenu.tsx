@@ -50,9 +50,8 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
   const [isDuplicatingAgent, setIsDuplicatingAgent] = useState(false);
   const [isRemovingFromFolder, setIsRemovingFromFolder] = useState(false);
 
-  // Sharing targets a team, so it only makes sense once there's another team
-  // to share with. Ownership/admin rights are enforced by the backend
-  // (surfaced as a toast).
+  // Sharing targets a team, so it only shows in a team organization.
+  // Ownership/admin rights are enforced by the backend (surfaced as a toast).
   const hasTeams = useOrgTeamStore(canShareWithATeam);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 

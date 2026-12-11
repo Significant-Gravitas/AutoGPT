@@ -26,14 +26,16 @@ interface OrgTeamScope {
   teams: { orgId: string }[];
 }
 
-// A personal workspace has no one to share with, and a team organization
-// whose one team holds everyone has no other team.
+// Sharing targets a team of a team organization; a personal workspace has no
+// one to share with. The store lists the teams the person belongs to, and the
+// dialog offers every team they can see.
 export function canShareWithATeam(state: OrgTeamScope): boolean {
   const isTeamOrg = state.orgs.some(
     (org) => org.id === state.activeOrgID && !org.isPersonal,
   );
-  const teams = state.teams.filter((team) => team.orgId === state.activeOrgID);
-  return isTeamOrg && teams.length > 1;
+  return (
+    isTeamOrg && state.teams.some((team) => team.orgId === state.activeOrgID)
+  );
 }
 
 export function teamName(

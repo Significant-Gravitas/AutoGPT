@@ -93,7 +93,7 @@ describe.each([
     expect(screen.queryByTestId("share-agent-dialog")).toBeNull();
   });
 
-  it("offers sharing with a team in an organization with another team", async () => {
+  it("offers sharing with a team in a team organization", async () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
     render(<Menu agent={agent} />);
     openMenu();
@@ -105,7 +105,7 @@ describe.each([
 
   it.each([
     ["in a personal workspace", { isPersonal: true }],
-    ["when the organization has one team", { teams: [DEFAULT_TEAM] }],
+    ["before the organization's teams load", { teams: [] }],
   ])("offers no sharing %s", async (_case, scope) => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
     seed(scope);

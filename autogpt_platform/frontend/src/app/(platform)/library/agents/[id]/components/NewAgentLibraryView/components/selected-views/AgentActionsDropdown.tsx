@@ -79,8 +79,8 @@ export function AgentActionsDropdown({
   const [showDeleteRunDialog, setShowDeleteRunDialog] = useState(false);
   const [showShareDialog, setShowShareDialog] = useState(false);
 
-  // Share only makes sense once there's another team to share with; the
-  // backend enforces owner/admin rights and the dialog's toast shows a refusal.
+  // Share only makes sense in a team organization; the backend enforces
+  // owner/admin rights and the dialog's toast shows a refusal.
   const hasTeams = useOrgTeamStore(canShareWithATeam);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
