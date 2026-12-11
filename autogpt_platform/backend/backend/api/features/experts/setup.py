@@ -77,7 +77,12 @@ async def list_setup_items(
             )
         items.extend(
             await _workflow_items(
-                user_id, expert, workflow, credentials, reachable_by_expert[expert.id]
+                user_id,
+                organization_id,
+                expert,
+                workflow,
+                credentials,
+                reachable_by_expert[expert.id],
             )
         )
     return items
@@ -85,6 +90,7 @@ async def list_setup_items(
 
 async def _workflow_items(
     user_id: str,
+    organization_id: str,
     expert: prisma.models.Expert,
     workflow: prisma.models.ExpertWorkflow,
     credentials: list[Credentials],
@@ -110,11 +116,14 @@ async def _workflow_items(
     if library_agent is None:
         return [item(providers=[], resolution="workflow")]
     try:
+        # Read where the hire installed it: a library read outside the
+        # expert's organization doesn't find a marketplace workflow's graph.
         graph = await get_graph(
             library_agent.agentGraphId,
             library_agent.agentGraphVersion,
             user_id,
             include_subgraphs=True,
+            organization_id=organization_id,
         )
     except Exception:
         logger.warning(

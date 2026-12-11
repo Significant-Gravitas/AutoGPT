@@ -142,10 +142,9 @@ class PlatformLinkingManager(AppService):
     ) -> bool:
         db = platform_linking_db()
         if platform_server_id is not None:
-            owner = await db.find_server_link_owner_for_sender(
+            owner = await db.find_server_link_owner(
                 platform.value,
                 platform_server_id,
-                platform_user_id,
             )
         else:
             owner = await db.find_user_link_owner(

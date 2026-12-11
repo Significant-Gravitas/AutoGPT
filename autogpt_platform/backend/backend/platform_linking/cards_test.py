@@ -17,8 +17,9 @@ def _card() -> PostedCard:
 
 
 def test_only_the_linking_owner_may_answer_by_default():
-    """Only the linking owner can chat with the bot in a server, so only they
-    answer the cards their chats raise."""
+    """Anyone in a linked server can chat with the bot, as the account that
+    linked it, but only the linking owner answers the cards those chats
+    raise."""
     assert may_answer(_card(), "owner", "server-1")
     assert not may_answer(_card(), "member", "server-1")
 

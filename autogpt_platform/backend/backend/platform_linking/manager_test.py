@@ -129,6 +129,25 @@ class TestManagerWiring:
         db_mock.list_user_links.assert_awaited_with("u1")
 
     @pytest.mark.asyncio
+    async def test_a_linked_server_stays_live_for_anyone_in_it(self):
+        """Each streamed chunk checks the server's link, not who sent the
+        message, so a teammate's turn keeps running as the linking account."""
+        manager = PlatformLinkingManager()
+        db_mock = MagicMock()
+        db_mock.find_server_link_owner = AsyncMock(return_value="linking-account")
+        with patch(
+            "backend.platform_linking.manager.platform_linking_db",
+            return_value=db_mock,
+        ):
+            assert await manager.is_platform_link_owner(
+                Platform.DISCORD, "server-1", "a-teammate", "linking-account"
+            )
+            assert not await manager.is_platform_link_owner(
+                Platform.DISCORD, "server-1", "a-teammate", "another-account"
+            )
+        db_mock.find_server_link_owner.assert_awaited_with("DISCORD", "server-1")
+
+    @pytest.mark.asyncio
     async def test_create_server_link_token_delegates(self):
         manager = PlatformLinkingManager()
         req = CreateLinkTokenRequest(
