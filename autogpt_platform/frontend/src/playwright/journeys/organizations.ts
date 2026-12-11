@@ -86,6 +86,21 @@ export async function setTeamPlan(admin: Page, org: Org, seats: number) {
   expect(plan?.in_effect, `${org.name}'s plan should be in effect`).toBe(true);
 }
 
+/** Whether the backend has organizations on for the signed-in user, as its
+ * flags answer says: through an admin's grant, or for every account on the
+ * stack. The browser of a Playwright build doesn't read that answer. */
+export async function orgsOnForAccount(page: Page) {
+  const response = await page.request.get("/api/proxy/api/feature-flags");
+  expect(
+    response.ok(),
+    `reading the account's flags: ${response.status()}`,
+  ).toBe(true);
+  const { flags } = (await response.json()) as {
+    flags: Record<string, unknown>;
+  };
+  return flags.SHOW_ORG_SETTINGS === true;
+}
+
 /** What the API says to the signed-in user asking it to create a team
  * organization: refused while organizations are off for them. */
 export async function askToCreateOrg(page: Page, stamp: string) {

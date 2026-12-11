@@ -674,7 +674,9 @@ customer, plus a `SHOW_ORG_SETTINGS` flag override for their browsers
 organization the journey makes (`setTeamPlan`), as for a customer who bought
 one: without it, saving a workflow there is refused (402) and nobody can be
 invited. Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` it can't make the admin,
-so those tests skip; the test that checks organizations stay off still runs.
+so those tests skip; the test that checks organizations stay off still runs,
+unless the backend already has them on for the account (an existing
+`PLAYWRIGHT_JOURNEY_EMAIL` account's grant), when it skips too.
 
 Differences from hosted that are still open:
 

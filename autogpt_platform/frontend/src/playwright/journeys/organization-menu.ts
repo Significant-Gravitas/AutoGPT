@@ -92,13 +92,17 @@ export async function expectMarkedActive(
 
 /** Switches to `org` in the open list, as a person does. The app closes the
  * list, drops what it held for the organization it leaves and opens Home in
- * the new one (useOrganizationNavigation); the menus are then closed. */
+ * the new one (useOrganizationNavigation). Home opens on any switch, so the
+ * list is opened again there to see `org` marked as the active one; the menus
+ * are then closed. */
 export async function switchOrganization(page: Page, menu: Locator, org: Org) {
   await orgRow(menu, org).click();
   await expect(
     page,
     `switching to ${org.name} should open Home in it`,
   ).toHaveURL(/\/home(\?|$)/);
+  await closeMenus(page);
+  await expectMarkedActive(await openOrgMenu(page), [org], org);
   await closeMenus(page);
 }
 

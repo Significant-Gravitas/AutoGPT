@@ -52,6 +52,7 @@ import {
   grantOrgAccess,
   inOrg,
   listOrgs,
+  orgsOnForAccount,
   personalOrg,
   removeMember,
   revokeOrgAccess,
@@ -199,10 +200,9 @@ const test = journeyTest.extend<{
       },
       async (person) => {
         // Granted, not left to the invitation. An invitation passes access
-        // on, but each account's answer is cached for up to a minute
-        // (ACCESS_CACHE_SECONDS) and inviting doesn't drop it, so a member
-        // whose app asked in the minute before the invitation (every page
-        // does) would be refused on accepting. A grant drops it at once.
+        // on, but only while they are in the organization, and their
+        // browser's flag is the journey's (on) throughout: once removed,
+        // their backend would turn organizations off under it.
         await orgAccess.grant(person.user);
         await provide(person);
       },
@@ -515,6 +515,10 @@ test.describe("organizations journey: making one while organizations are off", (
     page,
     journeyUser: _user,
   }) => {
+    test.skip(
+      await orgsOnForAccount(page),
+      "organizations are already on for this account (an existing account's grant, or a stack that turns them on for everyone), so the API rightly lets it make one",
+    );
     const before = await listOrgs(page);
     await openLibrary(page);
     const menu = await openAccountMenu(page);
