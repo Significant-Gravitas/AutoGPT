@@ -23,6 +23,7 @@ interface Args {
   waiting: number;
   filter: Condition[];
   sort: Sort | null;
+  onSort?(sort: Sort): void;
   hops: string[];
 }
 
@@ -34,6 +35,7 @@ export function useCollectionTable({
   nextCursor,
   waiting,
   filter,
+  onSort,
   sort,
   hops,
 }: Args) {
@@ -44,7 +46,6 @@ export function useCollectionTable({
   const [waitingOnly, setWaitingOnly] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const writes = useRowWrites(collectionID);
-  const selection = useRowSelection(collectionID, writes.refresh);
   const chipField = chipColumn(columns);
   const activeSort = picked === undefined ? sort : picked;
   const narrowed = Boolean(search.trim()) || chips.length > 0 || waitingOnly;
@@ -66,6 +67,7 @@ export function useCollectionTable({
       hops: hops.length ? hops : undefined,
     },
   });
+  const selection = useRowSelection(collectionID, writes.refresh, pages.rows);
 
   async function choose(row: TableRow, column: TableColumn, use: boolean) {
     const held = heldOf(column, row);
@@ -101,7 +103,11 @@ export function useCollectionTable({
     },
     chipField,
     sort: activeSort,
-    sortBy: (field: string) => setPicked(nextSort(activeSort, field)),
+    sortBy(field: string) {
+      const next = nextSort(activeSort, field);
+      if (onSort) onSort(next);
+      else setPicked(next);
+    },
     waitingOnly,
     toggleWaiting() {
       setWaitingOnly((on) => !on);

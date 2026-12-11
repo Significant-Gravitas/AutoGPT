@@ -150,7 +150,9 @@ def _checked_sort(item: Any, fields: FieldSet) -> Sort | None:
 def _described(item: Any) -> str:
     if not isinstance(item, dict):
         return "a condition"
-    return " ".join(str(item.get(k)) for k in ("field", "op", "value") if item.get(k))
+    # A 0 or a False is the condition's value, so only a missing part is skipped.
+    parts = (item.get(k) for k in ("field", "op", "value"))
+    return " ".join(str(part) for part in parts if part is not None)
 
 
 def _prompt(info: CollectionInfo, text: str, today: date) -> str:

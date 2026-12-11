@@ -1,5 +1,9 @@
 "use client";
 
+import {
+  nextRovingValue,
+  rovingTabIndex,
+} from "@/app/(platform)/copilot/components/ChatInput/components/ConnectionPicker/radioKeys";
 import { useAddCollectionViewToPage } from "@/app/api/__generated__/endpoints/collections/collections";
 import { useListPages } from "@/app/api/__generated__/endpoints/pages/pages";
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
@@ -9,7 +13,8 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { useState } from "react";
+import { isComposingEvent } from "@/lib/keyboard";
+import { type KeyboardEvent, useState } from "react";
 
 interface Props {
   open: boolean;
@@ -27,6 +32,23 @@ export function AddToPageDialog({ open, collectionID, spec, onClose }: Props) {
   const [target, setTarget] = useState(NEW_PAGE);
   const [added, setAdded] = useState<ResolvedPage | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const choices = [
+    { id: NEW_PAGE, title: "A new page" },
+    ...(pages.data?.pages ?? []),
+  ];
+  const options = choices.map((page) => ({ value: page.id }));
+
+  function moveChoice(event: KeyboardEvent<HTMLDivElement>) {
+    // `event.key` goes straight into the roving helper, so composition is guarded here.
+    if (isComposingEvent(event)) return;
+    const to = nextRovingValue(options, target, event.key);
+    if (to === null) return;
+    event.preventDefault();
+    setTarget(to);
+    event.currentTarget
+      .querySelector<HTMLElement>(`[data-page="${to}"]`)
+      ?.focus();
+  }
 
   async function submit() {
     setFailed(null);
@@ -75,15 +97,15 @@ export function AddToPageDialog({ open, collectionID, spec, onClose }: Props) {
               role="radiogroup"
               aria-label="Page"
               className="flex flex-col gap-1"
+              onKeyDown={moveChoice}
             >
-              {[
-                { id: NEW_PAGE, title: "A new page" },
-                ...(pages.data?.pages ?? []),
-              ].map((page) => (
+              {choices.map((page) => (
                 <Button
                   key={page.id}
                   role="radio"
                   aria-checked={target === page.id}
+                  data-page={page.id}
+                  tabIndex={rovingTabIndex(options, { value: page.id }, target)}
                   size="row"
                   shape="soft"
                   variant={target === page.id ? "secondary" : "ghost"}

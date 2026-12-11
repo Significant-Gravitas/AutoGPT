@@ -19,6 +19,7 @@ import { ViewTabs } from "../components/ViewTabs/ViewTabs";
 import { ImportCSV } from "../components/ImportCSV/ImportCSV";
 import { RecomputingNote } from "../components/RecomputingNote";
 import { columnsOf } from "../components/RowView/helpers";
+import { chipColumn } from "../components/CollectionTable/helpers";
 import { DeletedRowsPanel } from "./components/DeletedRowsPanel/DeletedRowsPanel";
 import { FieldsPanel } from "./components/FieldsPanel/FieldsPanel";
 import { HistoryPanel } from "./components/HistoryPanel/HistoryPanel";
@@ -153,6 +154,7 @@ function CollectionRows({
 }) {
   const columns = columnsOf(collection.fields);
   const hidden = query.spec.hidden ?? [];
+  const shown = columns.filter((c) => !hidden.includes(c.field));
   const kind = query.spec.kind ?? "table";
   return (
     <section aria-label="Rows" className="flex flex-col gap-3">
@@ -184,15 +186,17 @@ function CollectionRows({
         />
       ) : (
         <CollectionTable
-          key={query.key}
+          // The chips belong to one field, so hiding that field starts them over.
+          key={`${query.key}${chipColumn(shown)?.field ?? ""}`}
           collectionID={collection.id}
-          columns={columns.filter((c) => !hidden.includes(c.field))}
+          columns={shown}
           rows={view.rows}
           total={view.total}
           nextCursor={view.nextCursor}
           waiting={view.waiting}
           filter={query.spec.conditions ?? []}
           sort={query.spec.sort ?? null}
+          onSort={(sort) => query.update({ sort })}
           readOnly={false}
           selectable
           keyField={collection.key_field}

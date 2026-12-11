@@ -99,10 +99,11 @@ export function ViewKind({ columns, spec, onChange }: Props) {
             wrapperClassName="!mb-0"
             value={chartValue(spec)}
             onValueChange={(choice) => {
-              const [value, value_field] = choice.split(":");
+              // Only the first colon divides: a field name can hold one too.
+              const at = choice.indexOf(":");
               onChange({
-                value: value as ViewSpecValue,
-                value_field: value_field ?? null,
+                value: (at < 0 ? choice : choice.slice(0, at)) as ViewSpecValue,
+                value_field: at < 0 ? null : choice.slice(at + 1),
               });
             }}
             options={[

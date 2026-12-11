@@ -32,7 +32,8 @@ export function useCollectionQuery(collectionID: string) {
     spec,
     view: saved,
     changed: !sameSpec(spec, saved ? specOf(saved) : ALL_ROWS),
-    key: JSON.stringify(spec),
+    // Another view or other filters start the table over; a sort or a hidden field doesn't.
+    key: JSON.stringify([spec.name, spec.conditions ?? []]),
     update: (change: Partial<ViewSpec>) =>
       setSpec((current) => ({ ...current, ...change })),
     open,

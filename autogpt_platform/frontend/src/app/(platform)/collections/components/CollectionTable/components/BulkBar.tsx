@@ -92,13 +92,18 @@ function SetField({ columns, selection }: Props) {
   const [value, setValue] = useState("");
   const column = settable.find((c) => c.field === field);
   if (!column) return null;
+  // A picker starts on no choice, which must not reach every row as an untick or a clear.
+  const picks = column.type === "checkbox" || Boolean(column.options?.length);
 
   async function apply() {
     if (!column) return;
+    // A picked option is one value even with a comma in it; only typed text splits.
     const typed =
       column.type === "checkbox"
         ? value === "true"
-        : parseInput(column.type, value);
+        : picks && column.type === "multi_select"
+          ? [value]
+          : parseInput(column.type, value);
     if (await selection.setField(column.field, typed)) setOpen(false);
   }
 
@@ -129,7 +134,7 @@ function SetField({ columns, selection }: Props) {
             }}
             options={settable.map((c) => ({ value: c.field, label: c.field }))}
           />
-          {column.type === "checkbox" || column.options?.length ? (
+          {picks ? (
             <Select
               id="bulk-value"
               label="Value"
@@ -159,7 +164,12 @@ function SetField({ columns, selection }: Props) {
               onChange={(e) => setValue(e.target.value)}
             />
           )}
-          <Button size="small" loading={selection.isBusy} onClick={apply}>
+          <Button
+            size="small"
+            loading={selection.isBusy}
+            disabled={picks && !value}
+            onClick={apply}
+          >
             Set on {rowsText(selection.selected.length)}
           </Button>
         </div>

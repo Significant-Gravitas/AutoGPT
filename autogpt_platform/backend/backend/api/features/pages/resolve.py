@@ -1035,12 +1035,6 @@ def _first(*values: Any) -> Any:
     return next((v for v in values if v is not None and v != ""), None)
 
 
-def _done(value: Any) -> "asyncio.Future[Any]":
-    future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-    future.set_result(value)
-    return future
-
-
 def _later(run: GraphExecutionMeta, than: GraphExecutionMeta) -> bool:
     never = datetime.min.replace(tzinfo=UTC)
     return (run.started_at or never) > (than.started_at or never)
