@@ -305,6 +305,69 @@ test("an edit begun before the row changed is sent on the version it began on", 
   });
 });
 
+test("an edit refused because the row changed keeps its text, and saving again replaces the row", async () => {
+  const writes: { method: string; url: string; body: unknown }[] = [];
+  serve(writes);
+  // The row is at version 4 on the server: an edit on any other is refused.
+  server.use(
+    http.patch(`${BASE}/rows/:rowID`, async ({ request }) => {
+      const body = (await request.json()) as { based_on?: number };
+      writes.push({ method: request.method, url: request.url, body });
+      return body.based_on === 4
+        ? HttpResponse.json(QUOTE)
+        : HttpResponse.json(
+            { detail: "This row changed since you opened it" },
+            { status: 409 },
+          );
+    }),
+  );
+  function table(revision: number) {
+    return (
+      <CollectionTable
+        collectionID="col-1"
+        columns={[
+          { field: "label", type: "text" },
+          { field: "what", type: "text" },
+        ]}
+        rows={[row("r6", { label: "Oko", what: "Call" }, { revision })]}
+        total={1}
+        readOnly={false}
+      />
+    );
+  }
+  const { rerender } = render(table(3));
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit what of Oko" }),
+  );
+  rerender(table(4));
+  await userEvent.clear(screen.getByLabelText("what of Oko"));
+  await userEvent.type(
+    screen.getByLabelText("what of Oko"),
+    "Call back{Enter}",
+  );
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "This row changed since you opened it",
+        description: "Save again to replace it with yours.",
+      }),
+    ),
+  );
+  const box = screen.getByLabelText("what of Oko") as HTMLInputElement;
+  expect(box.value).toBe("Call back");
+  await userEvent.type(box, "{Enter}");
+
+  await waitFor(() =>
+    expect(
+      writes.map((w) => (w.body as { based_on: number }).based_on),
+    ).toEqual([3, 4]),
+  );
+  await waitFor(() =>
+    expect(screen.queryByLabelText("what of Oko")).toBeNull(),
+  );
+});
+
 test("a select cell can be emptied once it holds an option", async () => {
   const writes: { method: string; url: string; body: unknown }[] = [];
   serve(writes);

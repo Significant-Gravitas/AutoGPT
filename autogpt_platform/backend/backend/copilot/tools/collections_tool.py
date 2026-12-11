@@ -554,13 +554,26 @@ def _rows_response(
 
 
 def _detail_outside(detail: RowDetail) -> list[Any]:
-    """The row as a read declares it, the notes others wrote, and its whole
-    history: an owner's accept records a workflow's value under the owner."""
+    """The row as a read declares it, the notes others wrote, and its history
+    but for fields only the owner ever wrote: an owner's accept records a
+    workflow's value under the owner, so the record's writer can't tell."""
+    typed = set(detail.row.typed_fields)
+    owner_text = {str(v) for f, v in detail.row.values.items() if f in typed}
+    for change in detail.history:
+        for name, c in change.changes.items():
+            if name in typed:
+                owner_text |= {str(v) for v in (c.old, c.new) if v is not None}
     parts: list[Any] = [*_outside([detail.row], [])]
     parts += [note.body for note in detail.notes if note.author != OWNER]
     for change in detail.history:
-        parts.append(change.row_title)
-        parts += [v for c in change.changes.values() for v in (c.old, c.new)]
+        if change.row_title not in owner_text:
+            parts.append(change.row_title)
+        parts += [
+            v
+            for name, c in change.changes.items()
+            if name not in typed
+            for v in (c.old, c.new)
+        ]
     return parts
 
 
