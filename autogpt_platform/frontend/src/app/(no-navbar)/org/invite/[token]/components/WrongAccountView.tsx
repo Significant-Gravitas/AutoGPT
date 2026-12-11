@@ -3,6 +3,8 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { AuthCard } from "@/components/auth/AuthCard";
 
+import { wrongAccountAdvice } from "../copy";
+
 interface Props {
   details: InvitationDetailsResponse;
   userEmail: string | null;
@@ -23,8 +25,7 @@ export function WrongAccountView({
           {userEmail ? `, and you're signed in as ${userEmail}` : ""}.
         </Text>
         <Text variant="small" tone="muted" className="text-center">
-          Sign in with the address the invitation was sent to, or create an
-          account with it, to accept.
+          {wrongAccountAdvice(details)}
         </Text>
         <Button className="w-full" onClick={onSwitchAccount}>
           Sign in with another account

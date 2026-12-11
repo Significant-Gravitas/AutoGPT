@@ -9,10 +9,14 @@ export interface SentInvitation {
   isResend: boolean;
 }
 
-// The page an invitation's link opens, on this app's own address: the same
-// page the emailed link opens.
-function invitationLink(token: string) {
-  return `${window.location.origin}/org/invite/${token}`;
+// The link exactly as the email carries it. A server that doesn't know its
+// frontend's address sends no email and no link, so this app's own address
+// stands in.
+function invitationLink(response: InvitationCreateResponse) {
+  return (
+    response.join_url ??
+    `${window.location.origin}/org/invite/${response.token}`
+  );
 }
 
 export function sentInvitation(
@@ -21,7 +25,7 @@ export function sentInvitation(
 ): SentInvitation {
   return {
     email: response.email,
-    link: invitationLink(response.token),
+    link: invitationLink(response),
     expiresAt: new Date(response.expires_at),
     emailSent: response.email_sent ?? false,
     isResend,

@@ -8,12 +8,12 @@ import {
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { invitationRefusal } from "@/services/org-team/invitation-refusal";
 import { useEnterJoinedOrganization } from "@/services/org-team/useEnterJoinedOrganization";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 
 import {
-  errorDetail,
   getLoginRedirect,
   getSignupRedirect,
   resolveView,
@@ -47,7 +47,7 @@ export function useOrgInvitePage() {
     try {
       await accept.mutateAsync({ token });
     } catch (error) {
-      setRefusal(errorDetail(error));
+      setRefusal(invitationRefusal(error));
       return;
     }
     toast({ title: `You joined ${details.org_name}`, variant: "success" });
@@ -60,7 +60,7 @@ export function useOrgInvitePage() {
     try {
       await decline.mutateAsync({ token });
     } catch (error) {
-      setRefusal(errorDetail(error));
+      setRefusal(invitationRefusal(error));
       return;
     }
     setHasDeclined(true);

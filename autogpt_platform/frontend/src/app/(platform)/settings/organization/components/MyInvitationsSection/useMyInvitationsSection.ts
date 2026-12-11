@@ -9,7 +9,7 @@ import {
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { invitationRefusal } from "@/services/org-team/invitation-refusal";
 import { useEnterJoinedOrganization } from "@/services/org-team/useEnterJoinedOrganization";
 
 export function useMyInvitationsSection() {
@@ -36,7 +36,7 @@ export function useMyInvitationsSection() {
     } catch (error) {
       setRefusals((current) => ({
         ...current,
-        [invitation.id]: refusalMessage(error),
+        [invitation.id]: invitationRefusal(error),
       }));
       return false;
     } finally {
@@ -66,11 +66,6 @@ export function useMyInvitationsSection() {
     handleAccept,
     handleDecline,
   };
-}
-
-function refusalMessage(error: unknown) {
-  if (error instanceof ApiError && error.message) return error.message;
-  return "Something went wrong. Please try again.";
 }
 
 function withoutKey(record: Record<string, string>, key: string) {

@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/invitationDetailsResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -107,6 +107,16 @@ function answerDetails(
 function detailsWith(changes: Partial<InvitationDetailsResponse>) {
   return () => HttpResponse.json({ ...DETAILS, ...changes });
 }
+
+const originalLocation = Object.getOwnPropertyDescriptor(window, "location");
+
+afterEach(() => {
+  if (originalLocation) {
+    Object.defineProperty(window, "location", originalLocation);
+  } else {
+    Reflect.deleteProperty(window, "location");
+  }
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -277,6 +287,45 @@ describe("OrgInvitePage", () => {
     );
     expect(mockLogOut).toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "expired",
+      "It has also expired, so ask Jane Doe to send a new one to that address.",
+    ],
+    [
+      "revoked",
+      "It has also been withdrawn or declined, so it can no longer be accepted.",
+    ],
+    [
+      "accepted",
+      "It has already been accepted. If that was you, sign in with that address to open the organization.",
+    ],
+  ] as const)(
+    "tells another account an invitation that is %s went elsewhere, and lets it switch",
+    async (status, advice) => {
+      signIn("bob@other.test");
+      answerDetails(
+        detailsWith({
+          status,
+          email: "s•••@example.com",
+          email_matches: false,
+        }),
+      );
+
+      render(<OrgInvitePage />);
+
+      expect(
+        await screen.findByRole("heading", {
+          name: "This invitation is for another account",
+        }),
+      ).toBeDefined();
+      expect(screen.getByText(advice)).toBeDefined();
+      expect(
+        screen.getByRole("button", { name: "Sign in with another account" }),
+      ).toBeDefined();
+    },
+  );
 
   it("offers a member their organization instead of an invitation to it", async () => {
     answerDetails(detailsWith({ status: "accepted", is_member: true }));

@@ -70,6 +70,21 @@ export function noticeFor(
   }
 }
 
+/** What an account the invitation wasn't sent to can do about it. */
+export function wrongAccountAdvice(details: InvitationDetailsResponse) {
+  const sender = details.invited_by ?? "the person who invited you";
+  switch (details.status) {
+    case "expired":
+      return `It has also expired, so ask ${sender} to send a new one to that address.`;
+    case "revoked":
+      return "It has also been withdrawn or declined, so it can no longer be accepted.";
+    case "accepted":
+      return "It has already been accepted. If that was you, sign in with that address to open the organization.";
+    default:
+      return "Sign in with the address the invitation was sent to, or create an account with it, to accept.";
+  }
+}
+
 function formatDay(date: Date | string | undefined) {
   if (!date) return "its last day";
   return new Date(date).toLocaleDateString(undefined, {

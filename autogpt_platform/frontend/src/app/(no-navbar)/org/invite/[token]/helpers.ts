@@ -43,10 +43,10 @@ export function resolveView({
   if (detailsError) return viewForError(detailsError);
   if (!details) return "loading";
   if (details.is_member) return "member";
+  if (!details.email_matches) return "wrong-account";
   if (details.status === "expired") return "expired";
   if (details.status === "revoked") return "revoked";
   if (details.status === "accepted") return "used";
-  if (!details.email_matches) return "wrong-account";
   return "ready";
 }
 
@@ -79,9 +79,4 @@ export function roleDescription(details: {
   if (details.is_admin) return "an admin";
   if (details.is_billing_manager) return "a billing manager";
   return "a member";
-}
-
-export function errorDetail(error: unknown) {
-  if (error instanceof ApiError && error.message) return error.message;
-  return "Something went wrong. Please try again.";
 }

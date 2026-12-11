@@ -43,6 +43,10 @@ const PENDING: InvitationResponse = {
   team_ids: [],
 };
 
+// The server builds the link on the frontend address it emails, which can
+// differ from the page's own (a preview, a proxy).
+const EMAILED_FRONTEND = "https://platform.example.com";
+
 function created(changes: Partial<InvitationCreateResponse> = {}) {
   return {
     ...PENDING,
@@ -50,6 +54,7 @@ function created(changes: Partial<InvitationCreateResponse> = {}) {
     email: "new@acme.test",
     token: "tok-new",
     email_sent: true,
+    join_url: linkFor("tok-new"),
     ...changes,
   };
 }
@@ -67,7 +72,7 @@ function installClipboard(writeText: ReturnType<typeof vi.fn>) {
 }
 
 function linkFor(token: string) {
-  return `${window.location.origin}/org/invite/${token}`;
+  return `${EMAILED_FRONTEND}/org/invite/${token}`;
 }
 
 async function invite(email = "new@acme.test") {
@@ -133,6 +138,20 @@ describe("InvitationsSection: the invitation's link", () => {
     );
   });
 
+  it("offers a link on this page's address when the server has no frontend address", async () => {
+    server.use(
+      getPostV2CreateInvitationMockHandler(() =>
+        created({ email_sent: false, join_url: null }),
+      ),
+    );
+
+    const notice = await invite();
+
+    expect(
+      within(notice).getByText(`${window.location.origin}/org/invite/tok-new`),
+    ).toBeDefined();
+  });
+
   it("says the email didn't go when it didn't, and asks for the link to be sent by hand", async () => {
     server.use(
       getPostV2CreateInvitationMockHandler(() =>
@@ -163,6 +182,7 @@ describe("InvitationsSection: the invitation's link", () => {
         ...PENDING,
         token: "tok-rotated",
         email_sent: true,
+        join_url: linkFor("tok-rotated"),
       })),
     );
     render(<InvitationsSection orgId="org-1" isAdmin />);

@@ -1,6 +1,7 @@
 "use client";
 
 import { CookieSettingsLink } from "@/components/molecules/CookieSettingsLink/CookieSettingsLink";
+import { invitationRefusal } from "@/services/org-team/invitation-refusal";
 
 import { LoadingView } from "./components/LoadingView";
 import { MemberView } from "./components/MemberView";
@@ -9,7 +10,6 @@ import { ReadyView } from "./components/ReadyView";
 import { SignedOutView } from "./components/SignedOutView";
 import { WrongAccountView } from "./components/WrongAccountView";
 import { noticeFor } from "./copy";
-import { errorDetail } from "./helpers";
 import { useOrgInvitePage } from "./useOrgInvitePage";
 
 export default function OrgInvitePage() {
@@ -76,7 +76,7 @@ function InviteView({ page }: Props) {
   const notice = noticeFor(
     view,
     details,
-    view === "closed" ? errorDetail(page.detailsError) : null,
+    view === "closed" ? invitationRefusal(page.detailsError) : null,
   );
   return <NoticeView {...notice} isSignedIn={Boolean(page.userEmail)} />;
 }
