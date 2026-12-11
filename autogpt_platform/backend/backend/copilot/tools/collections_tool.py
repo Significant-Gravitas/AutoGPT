@@ -421,15 +421,17 @@ def _rows_response(
     ).from_outside(*_outside(rows, sent or []), *_options(collection))
 
 
-def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[dict[str, Any]]:
+def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[Any]:
     """What of *rows* is outside content: every value but those the owner typed
-    in the app, and those this call sent, which Otto already holds."""
-    parts: list[dict[str, Any]] = []
+    in the app, and those this call sent, which Otto already holds; and the
+    title of every row they link to, which is that row's value."""
+    parts: list[Any] = []
     for i, row in enumerate(rows):
         own = _by_name(sent[i]) if i < len(sent) else {}
         values = {k: v for k, v in row.outside_values().items() if not _sent(own, k, v)}
         pending = {k: v for k, v in row.pending.items() if not _sent(own, k, v)}
-        parts += [part for part in (values, pending) if part]
+        titles = [ref.title for refs in row.links.values() for ref in refs]
+        parts += [part for part in (values, pending, titles) if part]
     return parts
 
 
