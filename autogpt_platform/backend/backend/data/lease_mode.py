@@ -20,9 +20,12 @@ rollout, without any work failing:
 - a database manager decides for every other lease by its own setting.
 """
 
+import logging
 from uuid import uuid4
 
 from backend.util.settings import LiveLeaseMode, Settings
+
+logger = logging.getLogger(__name__)
 
 UNHELD_PREFIX = "unheld:"
 
@@ -31,6 +34,19 @@ settings = Settings()
 
 def live_lease_mode() -> LiveLeaseMode:
     return settings.config.live_leases
+
+
+def log_live_lease_mode(service_name: str) -> None:
+    """Says, as a service starts, which leases it holds or asks for, and
+    whether ``LIVE_LEASES`` was set for it. Every service says it, so a
+    rollout can find one the setting missed: left on the default, a service
+    names its leases unheld, and a database manager grants every lease
+    unheld, whatever the others are set to."""
+    mode = live_lease_mode().value
+    if "live_leases" in settings.config.model_fields_set:
+        logger.info(f"[{service_name}] Live leases: {mode} (LIVE_LEASES)")
+    else:
+        logger.info(f"[{service_name}] Live leases: {mode}; LIVE_LEASES is not set")
 
 
 def leases_off() -> bool:

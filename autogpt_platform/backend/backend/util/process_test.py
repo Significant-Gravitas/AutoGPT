@@ -205,6 +205,23 @@ def test_local_starts_no_flags(mocker):
     assert order == NO_FLAGS
 
 
+def test_a_service_says_its_live_lease_mode_as_it_starts(mocker, caplog):
+    """Every service, so a rollout can find one the setting missed
+    (`backend.data.lease_mode.log_live_lease_mode`)."""
+    instance = _NoopProcess()
+    _record_lifecycle(mocker, instance)
+    mocker.patch.object(process_module.config, "app_env", AppEnvironment.LOCAL)
+
+    with caplog.at_level(logging.INFO):
+        instance.execute_run_command(silent=False)
+
+    assert [
+        message
+        for message in caplog.messages
+        if message.startswith("[_NoopProcess] Live leases: ")
+    ]
+
+
 @pytest.fixture
 def unfrozen_heap():
     gc.unfreeze()

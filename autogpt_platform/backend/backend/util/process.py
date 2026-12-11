@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from multiprocessing import Process, get_all_start_methods, set_start_method
 from typing import ClassVar, Optional
 
+from backend.data.lease_mode import log_live_lease_mode
 from backend.util.feature_flag import initialize_feature_flags, shutdown_feature_flags
 from backend.util.logging import configure_logging
 from backend.util.metrics import sentry_init
@@ -91,6 +92,7 @@ class AppProcess(ABC):
 
             set_service_name(self.service_name)
             logger.info(f"[{self.service_name}] Starting...")
+            log_live_lease_mode(self.service_name)
             self.before_threads()
             if start_flags:
                 initialize_feature_flags()

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from backend.data import lease_holder, lease_policy
+from backend.data import lease_holder, lease_mode, lease_policy
 from backend.data.lease_holder import (
     LeaseHolder,
     holder_of,
@@ -18,7 +18,12 @@ from backend.data.lease_holder import (
     refuse_unroutable_leases,
     require_held_here,
 )
-from backend.data.lease_mode import is_unheld, new_unheld_lease_id, unheld_lease_id
+from backend.data.lease_mode import (
+    is_unheld,
+    log_live_lease_mode,
+    new_unheld_lease_id,
+    unheld_lease_id,
+)
 from backend.data.lease_policy import (
     PERSONAL_ORG,
     TEAM_ORG,
@@ -62,6 +67,31 @@ def test_a_value_it_doesnt_know_holds_no_lease(monkeypatch, caplog) -> None:
     # An error, not a warning: whoever set it meant leases to be held.
     assert record.levelno == logging.ERROR
     assert "Unknown LIVE_LEASES 'sometimes'" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("value", "said"),
+    [
+        ("team_orgs", "[DatabaseManager] Live leases: team_orgs (LIVE_LEASES)"),
+        ("off", "[DatabaseManager] Live leases: off (LIVE_LEASES)"),
+        (None, "[DatabaseManager] Live leases: off; LIVE_LEASES is not set"),
+    ],
+)
+def test_a_service_says_which_leases_it_holds_and_whether_it_was_told(
+    monkeypatch, caplog, value: str | None, said: str
+) -> None:
+    """A rollout reads it off each service's start: one the setting missed
+    says so, rather than looking like one set to off."""
+    if value is None:
+        monkeypatch.delenv("LIVE_LEASES", raising=False)
+    else:
+        monkeypatch.setenv("LIVE_LEASES", value)
+    monkeypatch.setattr(lease_mode.settings, "config", Config(_env_file=None))
+
+    with caplog.at_level(logging.INFO, logger=lease_mode.__name__):
+        log_live_lease_mode("DatabaseManager")
+
+    assert said in caplog.messages
 
 
 def test_an_unheld_lease_names_no_holder_so_any_replica_answers_it() -> None:

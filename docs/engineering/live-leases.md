@@ -62,6 +62,12 @@ Nothing ever turns an org back, so a "team" entry is never withdrawn. A conversi
 
 A taker doesn't tell `team_orgs` from `all`: it asks, and the database manager decides. So services can be switched in any order. The one thing that must come first is `DATABASEMANAGER_LEASE_HOST` on the database manager, before it is set to `team_orgs` or `all`.
 
+**Turning leases on.** Nothing fails when a service misses the setting: it just takes no part in holding leases. So every service logs its value as it starts (`lease_mode.log_live_lease_mode`): `[ExecutionManager] Live leases: team_orgs (LIVE_LEASES)`, or `[ExecutionManager] Live leases: off; LIVE_LEASES is not set` where nothing set it. To turn leases on:
+
+1. Set `DATABASEMANAGER_LEASE_HOST` on the database manager (the infra chart sets it from the pod's IP).
+2. Set `LIVE_LEASES` on every service, not only on the database manager.
+3. Check that each service's start-up line names the value you set, and that none says `LIVE_LEASES is not set`.
+
 ## Names, renewal and release
 
 A caller names its lease (`lease_id`) and gives it an idle window (`backend/data/live_leases.py`):
@@ -95,6 +101,6 @@ An id that names no holder comes from a caller in the same process as its leases
 | A replica is stopped in a rollout | The same, for the leases it held: their work fails and its caller retries. Draining a replica before it stops is still to come. |
 | A call reaches the wrong replica | `WrongLeaseHolder`; the work fails closed, and the client re-pins on its next acquire. |
 | No address in Kubernetes | Every lease the database manager would hold is refused with `LeaseRoutingUnavailable` (none under `off`), and it logs why at start. |
-| Services disagree about `LIVE_LEASES` | Fewer leases are held for a while; nothing fails (see the table under "The switch"). |
+| Services disagree about `LIVE_LEASES` | Fewer leases are held for a while; nothing fails (see the table under "The switch"). Each service's start-up log says its value. |
 
 Under `off`, a database manager's log shows acquires, each one an access check, and no renewals or releases: an acquire count with no matching releases is not a leak there.
