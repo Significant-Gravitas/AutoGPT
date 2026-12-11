@@ -51,7 +51,7 @@ async def get_rollout_request_context(
         request.headers.get(header, "").strip() for header in ("X-Org-Id", "X-Team-Id")
     ):
         await require_personal_scope_without_collaboration(
-            ctx.user_id, ctx.org_id, ctx.team_id
+            ctx.user_id, ctx.org_id, ctx.team_id, context=ctx
         )
     return ctx
 
@@ -62,25 +62,69 @@ async def require_personal_scope_without_collaboration(
     team_id: str | None,
     *,
     default_team: DefaultTeamLookup | None = None,
+    context: RequestContext | None = None,
 ) -> None:
-    """``default_team`` replaces the direct database read, for a process
-    without Prisma (the websocket server reads through the DatabaseManager)."""
+    """Without organizations, a scope must be the caller's own personal org,
+    and its default team when it names one.
+
+    *context*, the request's resolved context for this scope, answers that
+    from the membership it read. Without one, or one built without those facts,
+    the personal org and its default team are looked up: ``default_team``
+    replaces that read for a process without Prisma (the websocket server
+    reads through the DatabaseManager)."""
     if await org_collaboration_enabled(user_id):
         return
-    personal_org_id, default_team_id = await (default_team or get_user_default_team)(
-        user_id
-    )
-    # Legacy personal requests may omit a team. Never replace an explicitly
-    # selected shared scope with personal tenancy: reject it instead.
-    if (
-        personal_org_id is not None
-        and organization_id == personal_org_id
-        and (team_id is None or team_id == default_team_id)
-    ):
+    known = _personal_scope_from_context(user_id, organization_id, team_id, context)
+    if known is None:
+        known = await _personal_scope_from_lookup(
+            user_id, organization_id, team_id, default_team or get_user_default_team
+        )
+    if known:
         return
     raise HTTPException(
         status_code=403,
         detail="Organization collaboration is not enabled for this account",
+    )
+
+
+def _personal_scope_from_context(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    context: RequestContext | None,
+) -> bool | None:
+    """Whether the scope is the caller's own personal org and, if it names a
+    team, its default team, as *context* read it; None when *context* isn't
+    for this scope or didn't read those facts."""
+    if (
+        context is None
+        or context.org_is_personal is None
+        or context.team_is_default is None
+        or (context.user_id, context.org_id, context.team_id)
+        != (user_id, organization_id, team_id)
+    ):
+        return None
+    # One live personal org per account, whose only owner is that account.
+    return (
+        context.org_is_personal
+        and context.is_org_owner
+        and (team_id is None or context.team_is_default)
+    )
+
+
+async def _personal_scope_from_lookup(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    lookup: DefaultTeamLookup,
+) -> bool:
+    personal_org_id, default_team_id = await lookup(user_id)
+    # Legacy personal requests may omit a team. Never replace an explicitly
+    # selected shared scope with personal tenancy: reject it instead.
+    return (
+        personal_org_id is not None
+        and organization_id == personal_org_id
+        and (team_id is None or team_id == default_team_id)
     )
 
 

@@ -470,6 +470,12 @@ async def get_request_context(
          land in a broader tenancy than the caller selected. Without it, a
          personal org acts in its default team, where its rows live.
       5. Populate all role flags and return a RequestContext.
+
+    Steps 3 and 4 come from one read: the membership, with its org, and that
+    org's team the request names (else its default team) with the caller's
+    membership in it. The context carries what it read about the org and the
+    team (``org_is_personal``, ``team_is_default``), so the checks after it
+    don't read them again.
     """
     from backend.data.db import prisma  # deferred -- only needed at runtime
 
@@ -481,6 +487,8 @@ async def get_request_context(
 
     # --- 2. org_id ------------------------------------------------------------
     org_id = request.headers.get(ORG_HEADER_NAME, "").strip() or None
+    team_id: str | None = request.headers.get(TEAM_HEADER_NAME, "").strip() or None
+    include = _membership_include(user_id, team_id)
     org_member = None
 
     if org_id is None:
@@ -494,7 +502,7 @@ async def get_request_context(
                 "isOwner": True,
                 "Org": {"isPersonal": True, "deletedAt": None},
             },
-            include={"Org": True},
+            include=include,
             order={"createdAt": "asc"},
         )
         if personal_org is not None:
@@ -543,7 +551,7 @@ async def get_request_context(
             where={
                 "orgId_userId": {"orgId": org_id, "userId": user_id},
             },
-            include={"Org": True},
+            include=include,
         )
     if org_member is None or org_member.status != "ACTIVE":
         raise fastapi.HTTPException(
@@ -565,58 +573,74 @@ async def get_request_context(
     seat_status = "ACTIVE"  # validated above; seat assignment checked separately
 
     # --- 4. team_id (optional) -------------------------------------------
-    team_id: str | None = request.headers.get(TEAM_HEADER_NAME, "").strip() or None
-    is_team_admin = False
-    is_team_billing_manager = False
-
-    if team_id is not None:
-        # Validate workspace belongs to org AND user has a membership row
-        ws_member = await prisma.teammember.find_unique(
-            where={
-                "teamId_userId": {
-                    "teamId": team_id,
-                    "userId": user_id,
-                },
-            },
-            include={"Team": True},
+    org_is_personal = bool(org_member.Org is not None and org_member.Org.isPersonal)
+    team, team_member = _context_team(org_member.Org, team_id, org_is_personal)
+    if team_id is not None and team_member is None:
+        # The named team isn't a live team of this org with the caller an
+        # active member of it.
+        logger.warning(
+            f"Workspace {team_id} not valid in org {org_id} for the "
+            "requesting user (user:<redacted>); rejecting explicit team scope"
         )
-        if (
-            ws_member is None
-            or ws_member.status != "ACTIVE"
-            or ws_member.Team is None
-            or ws_member.Team.orgId != org_id
-            or ws_member.Team.archivedAt is not None
-        ):
-            logger.warning(
-                f"Workspace {team_id} not valid in org {org_id} for the "
-                "requesting user (user:<redacted>); rejecting explicit team scope"
-            )
-            raise fastapi.HTTPException(
-                status_code=403,
-                detail="User is not an active member of this workspace",
-            )
-        else:
-            is_team_admin = ws_member.isAdmin
-            is_team_billing_manager = ws_member.isBillingManager
-    elif org_member.Org is not None and org_member.Org.isPersonal:
-        default_member = await default_team_membership(user_id, org_id)
-        if default_member is not None:
-            team_id = default_member.teamId
-            is_team_admin = default_member.isAdmin
-            is_team_billing_manager = default_member.isBillingManager
+        raise fastapi.HTTPException(
+            status_code=403,
+            detail="User is not an active member of this workspace",
+        )
 
     # --- 5. build context -----------------------------------------------------
     return RequestContext(
         user_id=user_id,
         org_id=org_id,
-        team_id=team_id,
+        team_id=team.id if team is not None else None,
         is_org_owner=is_org_owner,
         is_org_admin=is_org_admin,
         is_org_billing_manager=is_org_billing_manager,
-        is_team_admin=is_team_admin,
-        is_team_billing_manager=is_team_billing_manager,
+        is_team_admin=team_member is not None and team_member.isAdmin,
+        is_team_billing_manager=(
+            team_member is not None and team_member.isBillingManager
+        ),
         seat_status=seat_status,
+        org_is_personal=org_is_personal,
+        team_is_default=bool(team is not None and team.isDefault),
     )
+
+
+def _membership_include(user_id: str, team_id: str | None) -> dict:
+    """What `get_request_context` reads with the caller's membership, in the
+    same round trip: its org, and that org's live team the request names, else
+    its live default teams, each with the caller's active membership in it."""
+    teams = (
+        {"id": team_id, "archivedAt": None}
+        if team_id is not None
+        else {"isDefault": True, "archivedAt": None}
+    )
+    return {
+        "Org": {
+            "include": {
+                "Teams": {
+                    "where": teams,
+                    "include": {
+                        "Members": {"where": {"userId": user_id, "status": "ACTIVE"}}
+                    },
+                    "order_by": {"createdAt": "asc"},
+                }
+            }
+        }
+    }
+
+
+def _context_team(org, team_id: str | None, org_is_personal: bool):
+    """The team a request acts in and the caller's membership in it, from what
+    `_membership_include` read: the team it names when the caller is an
+    active member of it; without one, in a personal org, the default team the
+    caller is an active member of, where its rows live; else none."""
+    teams = (org.Teams or []) if org is not None else []
+    if team_id is None and not org_is_personal:
+        return None, None
+    for team in teams:
+        if team.Members:
+            return team, team.Members[0]
+    return None, None
 
 
 async def default_team_membership(user_id: str, org_id: str):

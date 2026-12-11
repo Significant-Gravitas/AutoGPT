@@ -729,13 +729,15 @@ def _org_member(
     billing: bool = False,
     personal: bool = False,
 ) -> Mock:
-    """A prisma ``OrgMember`` row as ``get_request_context`` expects it."""
+    """A prisma ``OrgMember`` row as ``get_request_context`` reads it, with its
+    org and the org's teams read along with it: none, unless a test adds
+    them."""
     row = Mock()
     row.status = "ACTIVE"
     row.isOwner = owner
     row.isAdmin = admin
     row.isBillingManager = billing
-    row.Org = Mock(deletedAt=None, isPersonal=personal)
+    row.Org = Mock(deletedAt=None, isPersonal=personal, Teams=[])
     return row
 
 
@@ -761,11 +763,16 @@ def test_personal_org_owner_passes_real_context_resolution(
     """
     personal_membership = _org_member(owner=True, personal=True)
     personal_membership.orgId = "personal-1"
+    # A personal org's request acts in its default team, read with the
+    # membership.
+    personal_membership.Org.Teams = [
+        Mock(
+            id="default-1",
+            isDefault=True,
+            Members=[Mock(isAdmin=True, isBillingManager=False)],
+        )
+    ]
     mock_prisma.orgmember.find_first = AsyncMock(return_value=personal_membership)
-    # A personal org's request acts in its default team.
-    mock_prisma.teammember.find_first = AsyncMock(
-        return_value=Mock(teamId="default-1", isAdmin=True, isBillingManager=False)
-    )
 
     resp = client.get("/api/credits")
 
@@ -776,7 +783,6 @@ def test_personal_org_owner_passes_real_context_resolution(
     # model was resolved against.
     mock_prisma.orgmember.find_first.assert_awaited_once()
     mock_prisma.orgmember.find_unique.assert_not_awaited()
-    mock_prisma.teammember.find_first.assert_awaited_once()
     assert credit_stubs.get_credit_model.await_args.args[1] == "personal-1"
 
 

@@ -1,7 +1,9 @@
 """A personal organization's request acts in its default team.
 
 Its rows live there (the database moves any written at org-home), so a request
-that names no team must read and write there too.
+that names no team must read and write there too. The membership, its org and
+the team are one read, and the context keeps what it read about the org and
+the team.
 """
 
 import sys
@@ -28,13 +30,12 @@ def _request(headers: dict | None = None) -> Mock:
 
 @pytest.fixture
 def prisma(mocker: MockerFixture) -> Mock:
-    """The deferred ``backend.data.db`` import, with an active org member."""
+    """The deferred ``backend.data.db`` import. No test reads a team
+    membership on its own: it comes with the org membership."""
     db_mod = types.ModuleType("backend.data.db")
     mocker.patch.object(db_mod, "prisma", Mock(), create=True)
-    db_mod.prisma.orgmember.find_first = AsyncMock(return_value=Mock(orgId="org-1"))
-    db_mod.prisma.teammember.find_first = AsyncMock(
-        return_value=Mock(teamId="team-default", isAdmin=True, isBillingManager=False)
-    )
+    db_mod.prisma.teammember.find_first = AsyncMock()
+    db_mod.prisma.teammember.find_unique = AsyncMock()
     mocker.patch.dict(
         sys.modules,
         {
@@ -46,9 +47,17 @@ def prisma(mocker: MockerFixture) -> Mock:
     return db_mod.prisma
 
 
-def _org_member(prisma: Mock, *, personal: bool) -> None:
-    """The caller's active membership: the personal-org lookup returns it with
-    its org, and a request that names its org reads the same row."""
+def _team(team_id: str, *, default: bool, member: bool = True) -> Mock:
+    """A team as the read returns it: the caller's active membership in it,
+    or none."""
+    members = [Mock(isAdmin=True, isBillingManager=False)] if member else []
+    return Mock(id=team_id, isDefault=default, Members=members)
+
+
+def _org_member(prisma: Mock, *, personal: bool, teams: list[Mock]) -> None:
+    """The caller's active membership with its org and the teams read with it:
+    the personal-org lookup returns it, and a request that names its org reads
+    the same row."""
     member = Mock(
         orgId="org-1",
         status="ACTIVE",
@@ -56,53 +65,65 @@ def _org_member(prisma: Mock, *, personal: bool) -> None:
         isAdmin=True,
         isBillingManager=False,
     )
-    member.Org = Mock(deletedAt=None, isPersonal=personal)
+    member.Org = Mock(deletedAt=None, isPersonal=personal, Teams=teams)
     prisma.orgmember.find_first = AsyncMock(return_value=member)
     prisma.orgmember.find_unique = AsyncMock(return_value=member)
+
+
+def _teams_read(read: AsyncMock) -> dict:
+    assert read.await_args is not None
+    return read.await_args.kwargs["include"]["Org"]["include"]["Teams"]
 
 
 @pytest.mark.asyncio
 async def test_a_personal_request_without_a_team_acts_in_the_default_team(
     prisma: Mock,
 ):
-    _org_member(prisma, personal=True)
+    _org_member(prisma, personal=True, teams=[_team("team-default", default=True)])
 
     ctx = await get_request_context(_request(), PAYLOAD)
 
     assert (ctx.org_id, ctx.team_id) == ("org-1", "team-default")
     assert ctx.is_team_admin and not ctx.is_team_billing_manager
-    prisma.teammember.find_first.assert_awaited_once_with(
-        where={
-            "userId": USER,
-            "status": "ACTIVE",
-            "Team": {"orgId": "org-1", "isDefault": True, "archivedAt": None},
-        },
-        order={"createdAt": "asc"},
-    )
+    assert ctx.org_is_personal is True
+    assert ctx.team_is_default is True
+    assert _teams_read(prisma.orgmember.find_first) == {
+        "where": {"isDefault": True, "archivedAt": None},
+        "include": {"Members": {"where": {"userId": USER, "status": "ACTIVE"}}},
+        "order_by": {"createdAt": "asc"},
+    }
+    prisma.teammember.find_first.assert_not_awaited()
+    prisma.teammember.find_unique.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_an_explicit_personal_org_header_gets_the_default_team_too(
     prisma: Mock,
 ):
-    _org_member(prisma, personal=True)
+    _org_member(prisma, personal=True, teams=[_team("team-default", default=True)])
 
     ctx = await get_request_context(_request({"X-Org-Id": "org-1"}), PAYLOAD)
 
     assert ctx.team_id == "team-default"
+    prisma.orgmember.find_first.assert_not_awaited()
+    assert _teams_read(prisma.orgmember.find_unique)["where"] == {
+        "isDefault": True,
+        "archivedAt": None,
+    }
 
 
 @pytest.mark.asyncio
 async def test_a_team_organization_request_without_a_team_stays_at_org_home(
     prisma: Mock,
 ):
-    _org_member(prisma, personal=False)
+    _org_member(prisma, personal=False, teams=[_team("team-default", default=True)])
 
     ctx = await get_request_context(_request({"X-Org-Id": "org-1"}), PAYLOAD)
 
     assert ctx.team_id is None
     assert not ctx.is_team_admin
-    prisma.teammember.find_first.assert_not_awaited()
+    assert ctx.org_is_personal is False
+    assert ctx.team_is_default is False
 
 
 @pytest.mark.asyncio
@@ -110,8 +131,11 @@ async def test_without_a_live_default_membership_the_request_stays_at_org_home(
     prisma: Mock,
 ):
     """The database refuses writes there, so nothing is widened silently."""
-    _org_member(prisma, personal=True)
-    prisma.teammember.find_first = AsyncMock(return_value=None)
+    _org_member(
+        prisma,
+        personal=True,
+        teams=[_team("team-default", default=True, member=False)],
+    )
 
     ctx = await get_request_context(_request(), PAYLOAD)
 
@@ -120,11 +144,34 @@ async def test_without_a_live_default_membership_the_request_stays_at_org_home(
 
 
 @pytest.mark.asyncio
-async def test_an_explicit_team_is_still_validated_rather_than_replaced(
-    prisma: Mock,
+@pytest.mark.parametrize("default", [True, False])
+async def test_an_explicit_team_is_read_with_the_membership(
+    prisma: Mock, default: bool
 ):
-    _org_member(prisma, personal=True)
-    prisma.teammember.find_unique = AsyncMock(return_value=None)
+    _org_member(prisma, personal=True, teams=[_team("team-named", default=default)])
+
+    ctx = await get_request_context(_request({"X-Team-Id": "team-named"}), PAYLOAD)
+
+    assert ctx.team_id == "team-named"
+    assert ctx.is_team_admin
+    assert ctx.team_is_default is default
+    assert _teams_read(prisma.orgmember.find_first)["where"] == {
+        "id": "team-named",
+        "archivedAt": None,
+    }
+    prisma.teammember.find_unique.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "teams",
+    [[], [_team("team-other", default=False, member=False)]],
+    ids=["not a live team of the org", "not an active member of it"],
+)
+async def test_an_explicit_team_is_still_validated_rather_than_replaced(
+    prisma: Mock, teams: list[Mock]
+):
+    _org_member(prisma, personal=True, teams=teams)
 
     with pytest.raises(HTTPException) as refused:
         await get_request_context(_request({"X-Team-Id": "team-other"}), PAYLOAD)

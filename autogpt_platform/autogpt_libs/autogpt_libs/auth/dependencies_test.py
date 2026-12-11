@@ -698,7 +698,11 @@ class TestRequestContextProvisioning:
             isAdmin=False,
             isBillingManager=False,
         )
-        member.Org = Mock(deletedAt="2026-10-01T00:00:00Z" if org_deleted else None)
+        member.Org = Mock(
+            deletedAt="2026-10-01T00:00:00Z" if org_deleted else None,
+            isPersonal=True,
+            Teams=[],
+        )
         return member
 
     @pytest.fixture
@@ -712,14 +716,13 @@ class TestRequestContextProvisioning:
         org_member = Mock(
             status="ACTIVE", isOwner=True, isAdmin=False, isBillingManager=False
         )
-        org_member.Org = Mock(deletedAt=None)
+        org_member.Org = Mock(deletedAt=None, isPersonal=True, Teams=[])
 
         db_mod = types.ModuleType("backend.data.db")
         mocker.patch.object(db_mod, "prisma", Mock(), create=True)
         # No personal org -> the self-heal branch.
         db_mod.prisma.orgmember.find_first = AsyncMock(return_value=None)
         db_mod.prisma.orgmember.find_unique = AsyncMock(return_value=org_member)
-        db_mod.prisma.teammember.find_first = AsyncMock(return_value=None)
 
         async def _default_team(_user_id):
             calls.append("get_user_default_team")
@@ -790,7 +793,8 @@ class TestRequestContextProvisioning:
     @pytest.mark.asyncio
     async def test_the_personal_org_membership_is_read_once(self, wiring):
         """The lookup that finds the personal org returns the user's membership
-        of it, so validating that membership must not read the row again."""
+        of it, with the org and its default team, so validating that membership
+        must not read the row again."""
         import sys
 
         from autogpt_libs.auth.dependencies import get_request_context
@@ -808,7 +812,11 @@ class TestRequestContextProvisioning:
         assert ctx.org_id == "org-personal"
         assert ctx.is_org_owner is True
         assert prisma.orgmember.find_first.await_args is not None
-        assert prisma.orgmember.find_first.await_args.kwargs["include"] == {"Org": True}
+        include = prisma.orgmember.find_first.await_args.kwargs["include"]
+        assert include["Org"]["include"]["Teams"]["where"] == {
+            "isDefault": True,
+            "archivedAt": None,
+        }
         prisma.orgmember.find_unique.assert_not_awaited()
 
     @pytest.mark.asyncio
