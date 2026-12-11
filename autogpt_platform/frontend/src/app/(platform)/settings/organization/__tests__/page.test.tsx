@@ -93,7 +93,7 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
 });
 
 async function goToTab(
-  name: "General" | "Members" | "Invitations" | "Billing",
+  name: "General" | "Members" | "Invitations" | "Teams" | "Billing",
 ) {
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
@@ -137,9 +137,13 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.getByTestId("org-danger-zone")).toBeDefined();
 
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs).toEqual(["General", "Members", "Invitations", "Billing"]);
-    // Team switching is off, so the Teams tab stays hidden.
-    expect(screen.queryByRole("tab", { name: "Teams" })).toBeNull();
+    expect(tabs).toEqual([
+      "General",
+      "Members",
+      "Invitations",
+      "Teams",
+      "Billing",
+    ]);
   });
 
   it("keeps the members roster on the Members tab, separate from invitations", async () => {
@@ -168,6 +172,8 @@ describe("OrganizationSettingsPage", () => {
 
     expect(screen.queryByRole("tab", { name: "Invitations" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Billing" })).toBeNull();
+    // Every member sees the organization's teams.
+    expect(screen.getByRole("tab", { name: "Teams" })).toBeDefined();
 
     await goToTab("Members");
     await screen.findByTestId("org-members-section");
@@ -808,14 +814,14 @@ describe("OrganizationSettingsPage", () => {
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
 
-  it("falls back to General for a ?tab=teams link while teams are hidden", async () => {
+  it("opens the Teams tab a ?tab=teams link names", async () => {
     mockOrg();
     mockSearchParams.current = new URLSearchParams({ tab: "teams" });
     render(<OrganizationSettingsPage />);
 
-    const generalTab = await screen.findByRole("tab", { name: "General" });
-    expect(generalTab.getAttribute("data-state")).toBe("active");
-    expect(screen.queryByTestId("org-teams-section")).toBeNull();
+    const teamsTab = await screen.findByRole("tab", { name: "Teams" });
+    expect(teamsTab.getAttribute("data-state")).toBe("active");
+    expect(await screen.findByTestId("org-teams-section")).toBeDefined();
   });
 
   it("ignores an unknown ?tab= value and falls back to the General default", async () => {

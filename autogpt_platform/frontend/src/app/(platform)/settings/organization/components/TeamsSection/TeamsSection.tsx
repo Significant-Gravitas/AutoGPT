@@ -20,6 +20,7 @@ import {
 
 import { cn } from "@/lib/utils";
 
+import { SHOW_DELETE_TEAM } from "./helpers";
 import { CreateTeamDialog } from "./components/CreateTeamDialog/CreateTeamDialog";
 import { TeamManagePanel } from "./components/TeamManagePanel/TeamManagePanel";
 import { TeamMembersPreview } from "./components/TeamMembersPreview/TeamMembersPreview";
@@ -49,15 +50,11 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
     refetch,
   } = useTeamsSection({ orgId });
 
-  const canCreate = Boolean(
-    currentMember?.is_owner ||
-      currentMember?.is_admin ||
-      currentMember?.is_billing_manager,
-  );
   const orgIsAdmin = Boolean(
     currentMember?.is_owner || currentMember?.is_admin,
   );
-  const canDelete = orgIsAdmin;
+  const canCreate = orgIsAdmin;
+  const canDelete = SHOW_DELETE_TEAM && orgIsAdmin;
 
   return (
     <section className="flex flex-col gap-4" data-testid="org-teams-section">

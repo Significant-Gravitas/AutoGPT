@@ -34,22 +34,33 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import type { TeamMemberResponse } from "@/app/api/__generated__/models/teamMemberResponse";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 
-import { TeamsSection } from "../components/TeamsSection/TeamsSection";
-import { useOrganizationSettingsPage } from "../useOrganizationSettingsPage";
+import OrganizationSettingsPage from "../page";
 
-// Team switching is off, so the settings page keeps its Teams tab hidden.
-// TeamsSection still ships, so drive it with the page's own data hook.
-function TeamsSectionHarness() {
-  const { org, members, currentMember } = useOrganizationSettingsPage();
-  if (!org) return null;
-  return (
-    <TeamsSection
-      orgId={org.id}
-      orgMembers={members}
-      currentMember={currentMember}
-    />
-  );
-}
+const teamDeleteToggle = vi.hoisted(() => ({ showDelete: false }));
+
+vi.mock("../components/TeamsSection/helpers", () => ({
+  get SHOW_DELETE_TEAM() {
+    return teamDeleteToggle.showDelete;
+  },
+}));
+
+vi.mock("next/navigation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("next/navigation")>();
+  return {
+    ...actual,
+    useSearchParams: () => new URLSearchParams(),
+    useRouter: () => ({
+      push: vi.fn(),
+      replace: vi.fn(),
+      prefetch: vi.fn(),
+      back: vi.fn(),
+      forward: vi.fn(),
+      refresh: vi.fn(),
+    }),
+    usePathname: () => "/settings/organization",
+    useParams: () => ({}),
+  };
+});
 
 const OWNER_USER_ID = "user-owner";
 
@@ -186,6 +197,8 @@ function mockOrg({
 }
 
 async function showTeamsTab() {
+  const tab = await screen.findByRole("tab", { name: "Teams" });
+  if (tab.getAttribute("data-state") !== "active") await userEvent.click(tab);
   return screen.findByTestId("org-teams-section");
 }
 
@@ -228,12 +241,13 @@ describe("TeamsSection", () => {
   beforeEach(() => {
     window.localStorage.clear();
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    teamDeleteToggle.showDelete = false;
     seedActiveOrg();
   });
 
   it("labels each team with a single neutral Default or Private badge", async () => {
     mockOrg();
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     const section = await showTeamsTab();
     await within(section).findByText("Marketing");
@@ -259,7 +273,7 @@ describe("TeamsSection", () => {
         return { ...OPEN_TEAM, id: "team-new", name: "Engineering" };
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     await userEvent.click(screen.getByTestId("create-team-button"));
@@ -308,7 +322,7 @@ describe("TeamsSection", () => {
         return OPEN_TEAM;
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const row = await expandTeamMembers("Marketing");
@@ -331,7 +345,7 @@ describe("TeamsSection", () => {
 
   it("never offers a Join action on the auto-joined default team", async () => {
     mockOrg();
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     await openTeamMenu("General");
@@ -340,7 +354,17 @@ describe("TeamsSection", () => {
     expect(screen.queryByRole("menuitem", { name: "Join" })).toBeNull();
   });
 
+  it("offers no way to delete a team while deleting stays hidden", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+
+    await showTeamsTab();
+    await openTeamMenu("Skunkworks");
+    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+  });
+
   it("deletes a non-default team after confirmation", async () => {
+    teamDeleteToggle.showDelete = true;
     const deleteSpy = vi.fn();
     mockOrg();
     server.use(
@@ -348,7 +372,7 @@ describe("TeamsSection", () => {
         deleteSpy();
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     await openTeamMenu("Skunkworks");
@@ -364,14 +388,28 @@ describe("TeamsSection", () => {
     });
   });
 
+  it("lets an org billing manager see teams but not create one", async () => {
+    mockOrg({
+      members: [
+        { ...OWNER_MEMBER, user_id: "someone-else" },
+        { ...BOB_MEMBER, user_id: OWNER_USER_ID, is_billing_manager: true },
+      ],
+    });
+    render(<OrganizationSettingsPage />);
+
+    expect(await teamRow("Marketing")).toBeDefined();
+    expect(screen.queryByTestId("create-team-button")).toBeNull();
+  });
+
   it("hides create and delete controls from a plain org member", async () => {
+    teamDeleteToggle.showDelete = true;
     mockOrg({
       members: [
         { ...OWNER_MEMBER, user_id: "someone-else" },
         { ...BOB_MEMBER, user_id: OWNER_USER_ID },
       ],
     });
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     expect(screen.queryByTestId("create-team-button")).toBeNull();
@@ -387,7 +425,7 @@ describe("TeamsSection", () => {
         teamMember({ user_id: OWNER_USER_ID, name: "Jane", is_admin: true }),
       ]),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const panel = await openManagePanel("Marketing");
@@ -408,7 +446,7 @@ describe("TeamsSection", () => {
         teamMember({ user_id: OWNER_USER_ID, name: "Jane", is_admin: true }),
       ]),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const panel = await openManagePanel("Marketing");
@@ -427,7 +465,7 @@ describe("TeamsSection", () => {
         teamMember({ user_id: "user-carl", name: "Carl", is_admin: true }),
       ]),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const panel = await openManagePanel("Marketing");
@@ -455,7 +493,7 @@ describe("TeamsSection", () => {
         return { ...OPEN_TEAM, name: "Growth" };
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const panel = await openManagePanel("Marketing");
@@ -485,7 +523,7 @@ describe("TeamsSection", () => {
         return teamMember({ user_id: "user-bob", name: "Bob" });
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const panel = await openManagePanel("Marketing");
@@ -514,7 +552,7 @@ describe("TeamsSection", () => {
         removeSpy();
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const panel = await openManagePanel("Marketing");
@@ -547,7 +585,7 @@ describe("TeamsSection", () => {
         leaveSpy();
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const panel = await openManagePanel("Marketing");
@@ -577,7 +615,7 @@ describe("TeamsSection", () => {
         }),
       ]),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     const section = await showTeamsTab();
     await within(section).findByText("Marketing");
@@ -606,7 +644,7 @@ describe("TeamsSection", () => {
         }),
       ]),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const row = await expandTeamMembers("Marketing");
@@ -625,7 +663,7 @@ describe("TeamsSection", () => {
         teamMember({ user_id: "user-carl", name: "Carl", is_admin: false }),
       ]),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const row = await expandTeamMembers("Marketing");
@@ -648,7 +686,7 @@ describe("TeamsSection", () => {
         HttpResponse.json({ detail: "Forbidden" }, { status: 403 }),
       ),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const row = await expandTeamMembers("Skunkworks");
@@ -674,7 +712,7 @@ describe("TeamsSection", () => {
         leaveSpy();
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const row = await expandTeamMembers("Marketing");
@@ -701,7 +739,7 @@ describe("TeamsSection", () => {
         teamMember({ user_id: OWNER_USER_ID, name: "Jane" }),
       ]),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const row = await expandTeamMembers("General");
@@ -729,7 +767,7 @@ describe("TeamsSection", () => {
         return teamMember({ user_id: "user-bob", name: "Bob", is_admin: true });
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const row = await expandTeamMembers("Marketing");
@@ -765,7 +803,7 @@ describe("TeamsSection", () => {
         removeSpy();
       }),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const row = await expandTeamMembers("Marketing");
@@ -807,7 +845,7 @@ describe("TeamsSection", () => {
         teamMember({ user_id: "user-carl", name: "Carl", is_admin: false }),
       ]),
     );
-    render(<TeamsSectionHarness />);
+    render(<OrganizationSettingsPage />);
 
     await showTeamsTab();
     const row = await expandTeamMembers("Marketing");

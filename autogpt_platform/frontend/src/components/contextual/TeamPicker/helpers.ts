@@ -8,6 +8,19 @@ import { Key, storage } from "@/services/storage/local-storage";
 // atom only handles string values, so null teamId maps to this sentinel.
 export const ORG_HOME_OPTION_VALUE = "__org_home__";
 
+interface ActiveOrgScope {
+  activeOrgID: string | null;
+  orgs: { id: string; isPersonal: boolean }[];
+}
+
+// Teams are a team organization's: a personal organization keeps everything
+// in its one default team.
+export function isTeamOrgActive(state: ActiveOrgScope): boolean {
+  return state.orgs.some(
+    (org) => org.id === state.activeOrgID && !org.isPersonal,
+  );
+}
+
 // Stable per-surface keys for last-used-team storage. One key per distinct
 // create surface so each remembers its own default.
 export const CreateSurface = {

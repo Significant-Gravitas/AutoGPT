@@ -1,6 +1,11 @@
 // The "General" tab keeps the internal `profile` id so existing ?tab=profile
 // deep links stay valid; only the visible label changed.
-export type OrgSettingsTab = "profile" | "members" | "invitations" | "billing";
+export type OrgSettingsTab =
+  | "profile"
+  | "members"
+  | "invitations"
+  | "teams"
+  | "billing";
 
 interface TabAccess {
   isAdmin: boolean;
@@ -13,6 +18,7 @@ export function getAllowedTabs({
 }: TabAccess): OrgSettingsTab[] {
   const tabs: OrgSettingsTab[] = ["profile", "members"];
   if (isAdmin) tabs.push("invitations");
+  tabs.push("teams");
   if (canManageBilling) tabs.push("billing");
   return tabs;
 }
