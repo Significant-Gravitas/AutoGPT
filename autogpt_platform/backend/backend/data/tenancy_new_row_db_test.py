@@ -414,8 +414,8 @@ async def test_a_copy_into_a_team_needs_the_teams_org():
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_library_entry_restored_without_an_org_keeps_its_org(user_id):
-    """Re-adding a workflow from a caller that names no org, such as a key from
-    before organizations, restores its entry where it was, team and all."""
+    """Re-adding a workflow from a caller that names no org, such as a chat in
+    the web app, restores its entry where it was, team and all."""
     team_org_id = await _team_org(user_id)
     team_id = await _team(team_org_id, user_id)
     graph = await _graph(user_id, team_org_id)
