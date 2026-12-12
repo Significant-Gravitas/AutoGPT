@@ -1,4 +1,5 @@
 import type { FileUIPart } from "ai";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import {
   globalRegistry,
   OutputItem,
@@ -124,7 +125,11 @@ export function MessageAttachments({
                   : "text-foreground-tertiary"
               }`}
             >
-              <span className="truncate">{file.filename || "file"}</span>
+              <OverflowText
+                value={file.filename || "file"}
+                inherit
+                overflow="middle"
+              />
               {file.url && (
                 <a
                   href={file.url}
@@ -150,15 +155,14 @@ export function MessageAttachments({
                   className="h-5 w-5 shrink-0"
                 />
                 <div className="min-w-0">
-                  <Text
+                  <OverflowText
+                    value={file.filename || "file"}
                     variant="body"
                     weight="medium"
                     leading="5"
                     tone="emphasis"
-                    className="truncate"
-                  >
-                    {file.filename || "file"}
-                  </Text>
+                    overflow="middle"
+                  />
                   <Text
                     variant="small"
                     mono
