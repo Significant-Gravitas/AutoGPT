@@ -467,6 +467,21 @@
     }
   },
   {
+    "name": "mcp_clickup",
+    "display_name": "ClickUp",
+    "description": "Search and manage ClickUp tasks, lists, folders, docs, comments, chat messages, reminders and time tracking.",
+    "mcp_server": {
+      "server_url": "https://mcp.clickup.com/mcp",
+      "documentation_url": "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+      "setup_instructions": "Sign in with your ClickUp account and choose the Workspace to connect. Your existing ClickUp permissions apply. ClickUp limits MCP calls per day by plan unless the Workspace has the Everything AI add-on.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "clickup"
+    }
+  },
+  {
     "name": "mcp_cloudflare",
     "display_name": "Cloudflare",
     "description": "Manage Workers, DNS, R2, D1, KV and other Cloudflare resources through the Cloudflare API, and search Cloudflare's developer docs.",
