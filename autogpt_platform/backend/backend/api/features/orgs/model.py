@@ -130,6 +130,15 @@ class DefaultOrgResponse(OrgResponse):
             "organization doesn't count."
         )
     )
+    covering_org_id: str | None = Field(
+        default=None,
+        description=(
+            "The team organization whose plan covers the caller, the one they "
+            "joined most recently if several do; null if none, or with "
+            "organizations off. A device with no workspace saved opens it "
+            "rather than the personal one."
+        ),
+    )
 
 
 class OrgMemberResponse(BaseModel):

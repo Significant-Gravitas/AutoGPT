@@ -16180,7 +16180,7 @@
       "get": {
         "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
         "summary": "Get Brain Dump Plan",
-        "description": "The onboarding plan step: what Otto heard, the team, the ranked tasks.\n\n``ready=false`` means the background jobs are still running; keep\npolling. Every other state resolves, a skipped or failed dump to the\nrole plan, which is stored on this first read.",
+        "description": "The onboarding plan step: what Otto heard, the team, the ranked tasks.\n\n``ready=false`` means the background jobs are still running; keep\npolling. Every other state resolves, a skipped or failed dump to the\nrole plan, which is stored on this first read. Each task's expert is\nread from the request's organization, where the hire puts them.",
         "operationId": "get_brain_dump_plan",
         "responses": {
           "200": {
@@ -16202,7 +16202,7 @@
       "post": {
         "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
         "summary": "Hire Brain Dump Plan",
-        "description": "Hire the plan's team, after the trial is confirmed.\n\nBehind the paywall, so a user who left Stripe without paying hires\nnobody, whatever the client does; with no paywall it is open.\n\nIdempotent: anyone already on the team is reported, not hired again.\nA hire that fails is reported in ``failed`` rather than failing the\nrequest, and the active expert limit stops the hiring where it is hit.",
+        "description": "Hire the plan's team, after the trial is confirmed.\n\nBehind the paywall, so a user who left Stripe without paying hires\nnobody, whatever the client does; with no paywall it is open. The team\njoins the organization the request works in, whose plan the paywall\nchecked, as any other hire does.\n\nIdempotent: anyone already on the team is reported, not hired again.\nA hire that fails is reported in ``failed`` rather than failing the\nrequest, and the active expert limit stops the hiring where it is hit.",
         "operationId": "hire_brain_dump_plan",
         "responses": {
           "200": {
@@ -16334,7 +16334,7 @@
       "get": {
         "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
         "summary": "Get Brain Dump Suggested Tasks",
-        "description": "The greeting's suggested first tasks, each with its own state.\n\nUnlike ``/intro``, this keeps answering after the first message: the\nlist stays on Home, a sent row marked in progress, until every row is\ndismissed. Each task names its owner's hired expert, if any.",
+        "description": "The greeting's suggested first tasks, each with its own state.\n\nUnlike ``/intro``, this keeps answering after the first message: the\nlist stays on Home, a sent row marked in progress, until every row is\ndismissed. Each task names its owner's hired expert in the request's\norganization, if any.",
         "operationId": "get_brain_dump_suggested_tasks",
         "responses": {
           "200": {
@@ -16592,7 +16592,7 @@
       "get": {
         "tags": ["v2", "orgs", "orgs"],
         "summary": "Get personal organization context",
-        "description": "The caller's personal organization with its default team\n(``default_team``), and whether the caller may create or convert\norganizations (``can_create_organization``).",
+        "description": "The caller's personal organization with its default team\n(``default_team``), whether the caller may create or convert\norganizations (``can_create_organization``), and the organization whose\nplan covers them (``covering_org_id``), where a device with no workspace\nsaved opens instead.",
         "operationId": "getV2Get personal organization context",
         "responses": {
           "200": {
@@ -28762,6 +28762,11 @@
             "type": "boolean",
             "title": "Can Create Organization",
             "description": "Whether this account may create a team organization or convert its personal one. Access inherited from someone else's team organization doesn't count."
+          },
+          "covering_org_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Covering Org Id",
+            "description": "The team organization whose plan covers the caller, the one they joined most recently if several do; null if none, or with organizations off. A device with no workspace saved opens it rather than the personal one."
           }
         },
         "type": "object",

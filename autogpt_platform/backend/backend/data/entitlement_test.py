@@ -282,3 +282,19 @@ async def test_one_team_org_whose_plan_covers_them_is_enough(world, memberships)
 @pytest.mark.asyncio
 async def test_someone_in_no_organization_is_not_covered(world, memberships):
     assert not await entitlement.is_covered_by_org_plan("u")
+    assert await entitlement.covering_org_id("u") is None
+
+
+@pytest.mark.asyncio
+async def test_the_covering_org_is_the_first_that_covers_them_in_the_order_joined(
+    world, memberships
+):
+    """The membership read lists the one joined most recently first; of the
+    organizations that cover them, that one is where they work now."""
+    _belong(memberships, "left-org", _team(_plan()), active=False)
+    _belong(memberships, "unpaid-org", _team(None))
+    _belong(memberships, "newer-org", _team(_plan()))
+    _belong(memberships, "older-org", _team(_plan()))
+    _belong(memberships, "personal-org", PERSONAL)
+
+    assert await entitlement.covering_org_id("u") == "newer-org"

@@ -15,9 +15,16 @@ import type { ExpectedResponse } from "./guard";
 import {
   acceptTheInvitation,
   signUpFromTheInvitation,
+  signUpThroughTheApp,
   walkThroughOnboarding,
 } from "./invitee-onboarding";
-import { authHeaders, newJourneyUser, type JourneyUser } from "./journey-user";
+import {
+  authHeaders,
+  newJourneyUser,
+  provisionNewJourneyUser,
+  signIn,
+  type JourneyUser,
+} from "./journey-user";
 import {
   createWorkflows,
   echoGraph,
@@ -67,6 +74,7 @@ import {
   setTeamPlan,
   trackOrgRequests,
   type Org,
+  type OrgAPI,
 } from "./organizations";
 
 // A person in two organizations: the personal one every user has, and a team
@@ -541,7 +549,7 @@ test.describe("organizations journey: a new employee's onboarding", () => {
   test.describe.configure({ timeout: NEW_EMPLOYEE_TIMEOUT_MS });
   test.use({ flagOverrides: ORGANIZATIONS_ON });
 
-  test("someone new invited to a company on a team plan signs up from the invitation, accepts it, and goes through onboarding to Home in the company's organization without ever being asked to pay", async ({
+  test("someone new invited to a company on a team plan signs up from the invitation, accepts it, and goes through onboarding to Home in the company's organization without ever being asked to pay, and the team onboarding hires them joins the company's organization", async ({
     page,
     browser,
     baseURL,
@@ -571,6 +579,7 @@ test.describe("organizations journey: a new employee's onboarding", () => {
         await signUpFromTheInvitation(theirs, token, employee);
         await acceptTheInvitation(theirs, team);
         const homeScopes = recordHomeScopes(theirs);
+        const hires = recordPlanHires(theirs);
 
         const shown = await walkThroughOnboarding(theirs);
 
@@ -586,6 +595,31 @@ test.describe("organizations journey: a new employee's onboarding", () => {
           })
           .toContain(team.id);
 
+        // Onboarding hired their team in the company's organization, under
+        // its plan: the hire was let through, and the experts are the
+        // company's, not their personal organization's.
+        expect(
+          await lastPlanHire(hires),
+          "the company's plan should let onboarding's hire through",
+        ).toBe(200);
+        const personal = await personalOrg(theirs);
+        expect(
+          (await expertNames(await inOrg(theirs, team))).length,
+          "the team onboarding hired should be in the company's organization",
+        ).toBeGreaterThan(0);
+        expect(
+          await expertNames(await inOrg(theirs, personal)),
+          "none of it should land in their personal organization",
+        ).toEqual([]);
+        await expect(
+          theirs.getByText(/^Couldn't hire/),
+          "Home should say nothing about a failed hire",
+        ).toHaveCount(0);
+        await expect(
+          theirs.getByRole("dialog", { name: "Choose your plan" }),
+          "Home should show no paywall",
+        ).toHaveCount(0);
+
         // The company's plan covers them in its organization only: they have
         // no plan of their own, and their personal organization still asks
         // for one.
@@ -596,7 +630,6 @@ test.describe("organizations journey: a new employee's onboarding", () => {
           tier: "NO_TIER",
           covered_by_org_plan: true,
         });
-        const personal = await personalOrg(theirs);
         const saved = await (
           await inOrg(theirs, personal)
         ).post("/graphs", {
@@ -613,6 +646,102 @@ test.describe("organizations journey: a new employee's onboarding", () => {
           [...homeScopes],
           "Home's requests should all be in the company's organization",
         ).toEqual([team.id]);
+      },
+    );
+  });
+
+  test("a member a company's plan covers opens in the company's organization on a browser with nothing saved, not in their personal one", async ({
+    page,
+    browser,
+    baseURL,
+    flagOverrides,
+    expectedResponses,
+    journeyUser: _owner,
+    teamOrgs,
+  }) => {
+    const team = await teamOrgs.create(uniqueStamp());
+    const owner = await inOrg(page, team);
+    const asTheMember = {
+      baseURL,
+      flagOverrides,
+      expectedResponses: [...expectedResponses, PLAIN_MEMBERS_WALLET],
+    };
+    let member: JourneyUser | undefined;
+    // They join at work, with no plan of their own...
+    await inAnotherBrowser(
+      browser,
+      { ...asTheMember, who: "the member" },
+      async (theirs) => {
+        member = await provisionNewJourneyUser(theirs, { grantTier: false });
+        await addMember(owner, { page: theirs, user: member });
+      },
+    );
+    if (!member) throw new Error("the member's sign-up returned nobody");
+    const joined = member;
+
+    // ...then open the app on another browser, which has nothing saved.
+    await inAnotherBrowser(
+      browser,
+      { ...asTheMember, who: "the member, on another browser" },
+      async (fresh) => {
+        await signIn(fresh, joined);
+        const homeScopes = recordHomeScopes(fresh);
+        await fresh.goto("/home");
+
+        const theirs = await personalOrg(fresh);
+        const menu = await openOrgMenu(fresh);
+        await expectMarkedActive(menu, [theirs, team], team);
+        await closeMenus(fresh);
+        await expect(
+          fresh.getByRole("dialog", { name: "Choose your plan" }),
+          "the first page should show no paywall",
+        ).toHaveCount(0);
+        expect(
+          [...homeScopes],
+          "Home's requests should all be in the company's organization",
+        ).toEqual([team.id]);
+      },
+    );
+  });
+
+  test("someone no company's plan covers still onboards in their personal organization, and is asked for a plan of their own", async ({
+    page,
+    browser,
+    baseURL,
+    flagOverrides,
+    expectedResponses,
+  }) => {
+    test.skip(
+      !(await paymentsOn(page)),
+      "the stack takes no payments, so onboarding asks nobody to pay",
+    );
+    const someone = newJourneyUser();
+
+    await inAnotherBrowser(
+      browser,
+      {
+        baseURL,
+        flagOverrides,
+        who: "someone new",
+        expectedResponses,
+        extraHTTPHeaders: authHeaders(),
+      },
+      async (theirs) => {
+        await signUpThroughTheApp(theirs, someone);
+        const scopes = recordScopes(theirs);
+
+        const shown = await walkThroughOnboarding(theirs);
+
+        expect(
+          shown,
+          "onboarding should ask someone no company covers for a plan",
+        ).toContain("plan");
+        await expect(theirs.getByTestId("plan-panel")).toBeVisible();
+        const personal = await personalOrg(theirs);
+        expect(
+          [...scopes],
+          "onboarding should run in their personal organization",
+        ).toEqual([personal.id]);
       },
     );
   });
@@ -689,14 +818,56 @@ async function paymentsOn(page: Page) {
 
 /** The organizations the page's API requests name while it shows Home. */
 function recordHomeScopes(page: Page) {
+  return recordScopes(page, () =>
+    new URL(page.url()).pathname.startsWith("/home"),
+  );
+}
+
+/** The organizations the page's API requests name, while `isOn` holds. */
+function recordScopes(page: Page, isOn: () => boolean = () => true) {
   const scopes = new Set<string>();
   page.on("request", (request) => {
-    if (!new URL(page.url()).pathname.startsWith("/home")) return;
+    if (!isOn()) return;
     if (!request.url().includes("/api/proxy/api/")) return;
     const org = request.headers()["x-org-id"];
     if (org) scopes.add(org);
   });
   return scopes;
+}
+
+/** The statuses onboarding's hire of its plan's team is answered with. */
+function recordPlanHires(page: Page) {
+  const statuses: number[] = [];
+  page.on("response", (response) => {
+    if (response.request().method() !== "POST") return;
+    if (!response.url().includes("/onboarding/brain-dump/plan/hire")) return;
+    statuses.push(response.status());
+  });
+  return statuses;
+}
+
+/** The hire's last answer: it asks again only when it got none. It may land
+ * after Home opens, since the preparing screen stops waiting for it. */
+async function lastPlanHire(statuses: number[]) {
+  await expect
+    .poll(() => statuses.length, {
+      message: "onboarding should hire its plan's team",
+      timeout: 30_000,
+    })
+    .toBeGreaterThan(0);
+  return statuses[statuses.length - 1];
+}
+
+/** The person's experts in `api`'s organization, by name. */
+async function expertNames(api: OrgAPI) {
+  const response = await api.get("/experts");
+  expect(
+    response.ok(),
+    `listing experts in ${api.org.name}: ${response.status()}`,
+  ).toBe(true);
+  return ((await response.json()) as { name: string }[])
+    .map((expert) => expert.name)
+    .sort();
 }
 
 /** A team organization the journey user owns, holding a workflow every

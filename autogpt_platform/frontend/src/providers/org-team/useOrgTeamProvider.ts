@@ -16,6 +16,7 @@ import { useMemberTeams } from "./useMemberTeams";
 import { useResetOnScopeSwitch } from "./useResetOnScopeSwitch";
 import {
   chooseOrg,
+  coveringOrgToOpen,
   fetchOrgList,
   fetchPersonalWorkspace,
   forgetSavedScope,
@@ -42,7 +43,8 @@ interface PersonalScope {
  * Without organizations, the server's personal organization and its default
  * team, from its one answer and in one update; the saved choice is deleted
  * unread. With them, the saved organization if the server's list holds it,
- * else the personal one.
+ * else the one whose plan covers them (a company's member works there), else
+ * the personal one.
  */
 export function useOrgTeamProvider() {
   const { isLoggedIn, user, isUserLoading } = useAuth();
@@ -62,8 +64,9 @@ export function useOrgTeamProvider() {
   const personalScope = useRef<PersonalScope | null>(null);
   // One lookup of the personal workspace per user and retry, asked for as
   // soon as the user is known so it runs beside the flag request, not after.
-  // With organizations on its answer goes unused: one spare request per cold
-  // load, on purpose, so organizations off never waits for the flag first.
+  // With organizations on, only a device with nothing saved reads it, for the
+  // organization whose plan covers them; organizations off never waits for
+  // the flag first.
   const personalLookup = useRef<{
     key: string;
     answer: Promise<Lookup<PersonalWorkspace>>;
@@ -133,8 +136,14 @@ export function useOrgTeamProvider() {
         return;
       }
       store.setOrgs(list.value);
-      const current = store.activeOrgID;
-      const target = chooseOrg(list.value, current, readSavedOrg());
+      const covering = await coveringOrgToOpen(
+        list.value,
+        store.activeOrgID,
+        () => lookUpPersonalWorkspace(lookupKey),
+      );
+      if (cancelled) return;
+      const current = useOrgTeamStore.getState().activeOrgID;
+      const target = chooseOrg(list.value, current, readSavedOrg(), covering);
       if (target === current) return;
       store.setActiveOrg(target);
       // What loaded before any workspace opened is the personal workspace's.
