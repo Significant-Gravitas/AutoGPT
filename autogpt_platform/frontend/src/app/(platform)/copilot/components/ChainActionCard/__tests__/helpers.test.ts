@@ -50,6 +50,30 @@ describe("formatInputsTitle", () => {
 });
 
 describe("toConnectorRows", () => {
+  it("keeps a selected Discord bot token out of a later OAuth request", () => {
+    const bot = { id: "bot", provider: "discord", type: "api_key" as const };
+    function discordRequest(types: string[]): ConnectorRequest {
+      return connectorRequest({
+        id: types.join("-"),
+        fields: [
+          [
+            "credentials",
+            { credentials_provider: ["discord"], credentials_types: types },
+          ],
+        ],
+      });
+    }
+    const first = discordRequest(["api_key"]);
+    first.selected = { credentials: bot };
+    const later = discordRequest(["oauth2"]);
+    const rows = toConnectorRows([first, later], []);
+
+    rows[0].fillMissing?.();
+    expect(later.onChange).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(2);
+    expect(rows[1].selected).toBeUndefined();
+  });
+
   it("keeps HTTP credentials for different hosts in separate named rows", () => {
     function httpRequest(id: string, url: string) {
       return connectorRequest({
