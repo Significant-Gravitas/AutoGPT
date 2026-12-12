@@ -1561,3 +1561,31 @@ test("a task from such a template, for a user with two Exa keys, waits for their
     OTHER_EXA_KEY.id,
   );
 });
+
+test("the provider choice survives closing System credentials", async () => {
+  mockLLMWorkflow({
+    stepCredentials: savedOnStep(OPENAI_PLATFORM_KEY),
+    savedCredentials: [OPENAI_PLATFORM_KEY],
+  });
+  renderAgentPage();
+  await openRunForm();
+  await userEvent.click(
+    await screen.findByRole("button", { name: SYSTEM_SECTION }),
+  );
+  await userEvent.click(
+    await screen.findByRole("combobox", { name: "Provider" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Anthropic" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: SYSTEM_SECTION }));
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: SYSTEM_SECTION })).toBeNull(),
+  );
+  expect(
+    (await screen.findByRole("combobox", { name: "Provider" })).textContent,
+  ).toContain("Anthropic");
+  expect(
+    screen.getByRole("button", { name: "Start Task" }).hasAttribute("disabled"),
+  ).toBe(true);
+});

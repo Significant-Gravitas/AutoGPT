@@ -6,9 +6,14 @@ import { ProviderKeyNotice } from "./ProviderKeyNotice";
 
 type Props = ComponentProps<typeof CredentialsInput> & {
   initialProvider?: string;
+  onProviderChange?: (provider: string) => void;
 };
 
-export function RunCredentialField({ initialProvider, ...props }: Props) {
+export function RunCredentialField({
+  initialProvider,
+  onProviderChange,
+  ...props
+}: Props) {
   const id = useId();
   const [choice, setChoice] = useState<string>();
   const providers = props.schema.credentials_provider;
@@ -32,7 +37,8 @@ export function RunCredentialField({ initialProvider, ...props }: Props) {
         value={provider ?? ""}
         onValueChange={(next) => {
           if (next === provider) return;
-          setChoice(next);
+          if (onProviderChange) onProviderChange(next);
+          else setChoice(next);
           if (selected) props.onSelectCredentials(undefined);
         }}
       />

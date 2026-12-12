@@ -53,12 +53,14 @@ export function SelectedTemplateView({
     setCredentialValue,
     handleSaveChanges,
     handleStartTask,
+    canStart,
     isSaving,
     isStarting,
   } = useSelectedTemplateView({
     templateId,
     graphId: agent.graph_id,
     inputSchema: agent.input_schema,
+    credentialsSchema: agent.credentials_input_schema,
     triggerConfigSchema: agent.trigger_setup_info?.config_schema,
     onRunCreated,
   });
@@ -191,7 +193,7 @@ export function SelectedTemplateView({
                           : inputSubSchema.default
                       }
                       onSelectCredentials={(value) =>
-                        setCredentialValue(key, value!)
+                        setCredentialValue(key, value)
                       }
                       siblingInputs={{ ...inputs, ...triggerConfig }}
                     />
@@ -210,6 +212,7 @@ export function SelectedTemplateView({
             onDeleted={onClearSelectedRun}
             onSaveChanges={handleSaveChanges}
             onStartTask={handleStartTask}
+            canStart={canStart}
             isSaving={isSaving}
             isStarting={isStarting}
             onSwitchToRunsTab={onSwitchToRunsTab}
