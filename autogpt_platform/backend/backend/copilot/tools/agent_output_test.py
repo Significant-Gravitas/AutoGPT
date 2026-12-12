@@ -5,7 +5,11 @@ run) or produce no outputs; the response message must surface that instead
 of reading as success.
 """
 
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from backend.data.execution import (
     ExecutionStatus,
@@ -14,7 +18,8 @@ from backend.data.execution import (
     GraphExecutionWithNodes,
 )
 
-from .agent_output import AgentOutputTool
+from .agent_output import AgentOutputTool, _finished_runs, check_back_seconds
+from .models import AgentOutputResponse
 
 _MODULE = "backend.copilot.tools.agent_output"
 
@@ -74,6 +79,148 @@ def test_completed_with_failed_node_warns():
     assert "FAILED despite the COMPLETED" in response.message
     assert response.execution.nodes_failed is not None
     assert "show_execution_details" not in response.message
+
+
+_NOW = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+
+
+def _past_run(status: ExecutionStatus, seconds: float) -> SimpleNamespace:
+    started = _NOW - timedelta(hours=1)
+    return SimpleNamespace(
+        status=status,
+        started_at=started,
+        ended_at=started + timedelta(seconds=seconds),
+    )
+
+
+@pytest.mark.parametrize(
+    ("recent", "elapsed", "expected"),
+    [
+        # Nothing finished to go by.
+        ([], 0, 10),
+        ([_past_run(ExecutionStatus.FAILED, 30)], 0, 10),
+        # The median finished run, less what this one has had.
+        (
+            [
+                _past_run(ExecutionStatus.COMPLETED, 20),
+                _past_run(ExecutionStatus.COMPLETED, 30),
+                _past_run(ExecutionStatus.COMPLETED, 400),
+            ],
+            5,
+            25,
+        ),
+        # Never sooner than 5 s, nor later than a minute.
+        ([_past_run(ExecutionStatus.COMPLETED, 30)], 40, 5),
+        ([_past_run(ExecutionStatus.COMPLETED, 900)], 0, 60),
+    ],
+)
+def test_a_running_run_says_when_to_check_back(recent, elapsed, expected):
+    running = SimpleNamespace(started_at=_NOW - timedelta(seconds=elapsed))
+
+    assert check_back_seconds(running, recent, now=_NOW) == expected
+
+
+@pytest.mark.parametrize("external_caller", [True, False])
+def test_a_running_result_tells_an_mcp_client_when_to_look_again(
+    external_caller: bool,
+):
+    """An MCP client can't wait inside the call (it has no wait_if_running),
+    so it gets a time to come back instead of an argument it doesn't have."""
+    execution = _execution(with_nodes=False, outputs={}, node_executions=[])
+    execution.status = ExecutionStatus.RUNNING
+
+    response = AgentOutputTool()._build_response(
+        _agent(), execution, [], "sess-1", external_caller=external_caller
+    )
+
+    assert response.check_after_seconds == 10
+    if external_caller:
+        assert (
+            "Call this tool again with execution_id 'exec-1' in about 10 seconds"
+            in response.message
+        )
+        assert "wait_if_running" not in response.message
+    else:
+        assert "wait_if_running" in response.message
+
+
+def _in_org(run: SimpleNamespace, organization_id: str) -> SimpleNamespace:
+    run.organization_id = organization_id
+    return run
+
+
+@pytest.mark.parametrize(
+    ("status", "held", "fetches"),
+    [
+        (ExecutionStatus.RUNNING, [], True),
+        (ExecutionStatus.QUEUED, [_past_run(ExecutionStatus.FAILED, 30)], True),
+        (ExecutionStatus.RUNNING, [_past_run(ExecutionStatus.COMPLETED, 30)], False),
+        (ExecutionStatus.COMPLETED, [], False),
+    ],
+)
+async def test_past_runs_are_fetched_only_for_a_running_run_without_any(
+    status: ExecutionStatus, held: list, fetches: bool
+):
+    """Only a run still going needs a check-back time, and runs that came with
+    it are enough to time it by. Another organization's runs don't count."""
+    execution = SimpleNamespace(status=status, graph_id="graph-1")
+    ours = _in_org(_past_run(ExecutionStatus.COMPLETED, 40), "org-1")
+    theirs = _in_org(_past_run(ExecutionStatus.COMPLETED, 900), "org-2")
+    executions = MagicMock(get_graph_executions=AsyncMock(return_value=[ours, theirs]))
+
+    with patch(f"{_MODULE}.execution_db", return_value=executions):
+        runs = await _finished_runs(execution, held, "user-1", None, "org-1")
+
+    assert runs == ([ours] if fetches else [])
+    assert executions.get_graph_executions.await_count == int(fetches)
+
+
+async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs():
+    """A run read by its id comes without the workflow's other runs, so the
+    check-back time comes from runs fetched for it, not the default."""
+    running = _execution(with_nodes=False, outputs={}, node_executions=[])
+    running.status = ExecutionStatus.RUNNING
+    running.graph_id = "graph-1"
+    running.started_at = datetime.now(timezone.utc)
+    running.expert_id = None
+    running.organization_id = "org-1"
+    executions = MagicMock(
+        get_graph_execution=AsyncMock(return_value=running),
+        get_graph_executions=AsyncMock(
+            return_value=[_in_org(_past_run(ExecutionStatus.COMPLETED, 900), "org-1")]
+        ),
+    )
+    agent = _agent()
+    agent.organization_id = "org-1"
+    library = _library(get_library_agent_by_graph_id=AsyncMock(return_value=agent))
+    session = MagicMock(
+        session_id="sess-1",
+        external_caller=True,
+        organization_id="org-1",
+        expert_id=None,
+    )
+
+    with (
+        patch(f"{_MODULE}.execution_db", return_value=executions),
+        patch(f"{_MODULE}.library_db", return_value=library),
+    ):
+        response = await AgentOutputTool()._execute(
+            "user-1", session, execution_id="exec-1"
+        )
+
+    assert isinstance(response, AgentOutputResponse)
+    assert response.check_after_seconds == 60
+    assert "in about 60 seconds" in response.message
+
+
+def test_a_finished_result_carries_no_check_back():
+    execution = _execution(with_nodes=False, outputs={"r": ["ok"]}, node_executions=[])
+
+    response = AgentOutputTool()._build_response(
+        _agent(), execution, [], "sess-1", external_caller=True
+    )
+
+    assert response.check_after_seconds is None
 
 
 def test_failed_run_exposes_bounded_error_as_untrusted_detail():

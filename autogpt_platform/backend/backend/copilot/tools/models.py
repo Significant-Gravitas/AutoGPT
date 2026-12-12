@@ -634,6 +634,8 @@ class AgentOutputResponse(ToolResponseBase):
     execution: ExecutionOutputInfo | None = None
     available_executions: list[dict[str, Any]] | None = None
     total_executions: int = 0
+    # For a run still going: about when looking again is worth it.
+    check_after_seconds: int | None = None
 
 
 # Business understanding models

@@ -22602,6 +22602,10 @@
             "type": "integer",
             "title": "Total Executions",
             "default": 0
+          },
+          "check_after_seconds": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Check After Seconds"
           }
         },
         "type": "object",
