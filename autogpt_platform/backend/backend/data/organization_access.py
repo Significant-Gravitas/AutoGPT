@@ -134,28 +134,36 @@ async def owned_organizations(user_id: str) -> list[dict[str, Any]]:
     return await query_raw_with_schema(_OWNED_STATUS, user_id)
 
 
-async def lock_account_orgs(tx: Prisma, user_id: str) -> None:
-    """The transaction's first call: holds *user_id*'s organizations still until
-    it ends. Creating, converting or joining one takes the same lock first
-    (``check_membership_count``), so the account switch and a new organization
-    can't miss each other. Under READ COMMITTED, the statements after it see
-    what the change before it committed."""
+async def lock_account_orgs(tx: Prisma, *user_ids: str) -> None:
+    """The transaction's first call: holds the organizations of *user_ids*
+    still until it ends, locking the accounts in id order. Creating,
+    converting or joining an organization takes the same lock first
+    (``check_membership_count``), and so do the account switch and a transfer
+    of ownership, so none of them can miss another's change. Under READ
+    COMMITTED, the statements after it see what the change before it
+    committed."""
     await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-    await tx.execute_raw(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        f"org-memberships:{user_id}",
-    )
+    for user_id in sorted(set(user_ids)):
+        await tx.execute_raw(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"org-memberships:{user_id}",
+        )
 
 
 async def forget_members_best_effort(org_ids: list[str]) -> bool:
     """Forget the cached answers of the active members of *org_ids* after they
-    were switched, so they take effect at once. Their invitees catch up within
-    ``ACCESS_CACHE_SECONDS``."""
+    were switched, so the change reaches them at once. False when the members
+    couldn't be read or forgotten: the switch stands, and their answers catch
+    up within ``ACCESS_CACHE_SECONDS``, as their invitees' always do."""
     if not org_ids:
         return True
-    members = await OrgMember.prisma().find_many(
-        where={"orgId": {"in": org_ids}, "status": "ACTIVE"}
-    )
+    try:
+        members = await OrgMember.prisma().find_many(
+            where={"orgId": {"in": org_ids}, "status": "ACTIVE"}
+        )
+    except Exception as e:
+        logger.warning(f"Members' org access cache not refreshed: {type(e).__name__}")
+        return False
     return await org_access.forget_org_access_best_effort(
         *(member.userId for member in members)
     )

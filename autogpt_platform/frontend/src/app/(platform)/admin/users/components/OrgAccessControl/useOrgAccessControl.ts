@@ -10,6 +10,8 @@ import {
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
+import { refreshTeamOrgs } from "../../../organizations/components/TeamPlans/helpers";
+import { describeOwnedTurnedOn } from "../../../organizations/helpers";
 import { getErrorMessage } from "../../helpers";
 
 export function useOrgAccessControl(userId: string) {
@@ -28,38 +30,55 @@ export function useOrgAccessControl(userId: string) {
     void queryClient.invalidateQueries({
       queryKey: getGetAdminListOrganizationAccessQueryKey().slice(0, 1),
     });
+    refreshTeamOrgs(queryClient);
   }
 
-  async function run(action: () => Promise<unknown>, failure: string) {
+  async function run<T>(action: () => Promise<T>, failure: string) {
     try {
-      await action();
+      return { ok: true as const, result: await action() };
     } catch (error) {
       toast({
         title: failure,
         description: getErrorMessage(error),
         variant: "destructive",
       });
-      return false;
+      return { ok: false as const };
     } finally {
       refresh();
     }
+  }
+
+  async function enable() {
+    const outcome = await run(
+      () => enableMutation.mutateAsync({ userId, data: { note: null } }),
+      "Couldn't turn organizations on",
+    );
+    if (!outcome.ok) return false;
+    const status = okData(outcome.result);
+    if (status) {
+      toast({
+        title: `Organizations are on for ${status.email}`,
+        description: describeOwnedTurnedOn(status.owned_organizations),
+        variant: "success",
+      });
+    }
     return true;
+  }
+
+  async function disable() {
+    const outcome = await run(
+      () => disableMutation.mutateAsync({ userId }),
+      "Couldn't turn organizations off",
+    );
+    return outcome.ok;
   }
 
   return {
     status: statusQuery.data,
     isLoading: statusQuery.isLoading,
     retry: () => void statusQuery.refetch(),
-    enable: () =>
-      run(
-        () => enableMutation.mutateAsync({ userId, data: { note: null } }),
-        "Couldn't turn organizations on",
-      ),
-    disable: () =>
-      run(
-        () => disableMutation.mutateAsync({ userId }),
-        "Couldn't turn organizations off",
-      ),
+    enable,
+    disable,
     isSaving: enableMutation.isPending || disableMutation.isPending,
   };
 }

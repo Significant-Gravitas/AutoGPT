@@ -1162,6 +1162,9 @@ async def transfer_ownership(
         raise ValueError("Cannot transfer ownership to the same user")
 
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
+        # An admin turning either owner's account on or off waits for the
+        # transfer, so it reaches the organization where the transfer leaves it.
+        await lock_account_orgs(tx, current_owner_id, new_owner_id)
         await _lock_authorized_org_action(
             tx,
             org_id,
@@ -1194,11 +1197,12 @@ async def transfer_ownership(
 
         # Two statements, the old owner's first: the one-owner index is checked
         # row by row, so a single UPDATE that swaps both rows fails whenever the
-        # database happens to reach the new owner's row first.
+        # database happens to reach the new owner's row first. The old owner
+        # stays in the organization as an admin.
         await execute_raw_with_schema(
             """
             UPDATE {schema_prefix}"OrgMember"
-            SET "isOwner" = false, "updatedAt" = NOW()
+            SET "isOwner" = false, "isAdmin" = true, "updatedAt" = NOW()
             WHERE "orgId" = $1 AND "isOwner" = true AND "userId" <> $2
             """,
             org_id,

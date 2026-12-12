@@ -126,12 +126,18 @@ async def forget_org_access_best_effort(*user_ids: str) -> bool:
     they can now accept. False when the shared cache couldn't be reached: the
     answers then catch up within ``ACCESS_CACHE_SECONDS``."""
     try:
-        for user_id in dict.fromkeys(user_ids):
-            await asyncio.to_thread(forget_org_access, user_id)
+        await asyncio.to_thread(_forget_each, list(dict.fromkeys(user_ids)))
     except Exception as e:
         logger.warning(f"Org access cache not refreshed: {type(e).__name__}")
         return False
     return True
+
+
+def _forget_each(user_ids: list[str]) -> None:
+    """:func:`forget_org_access` for every account in one worker thread, so an
+    organization's members cost one hop off the event loop, not one each."""
+    for user_id in user_ids:
+        forget_org_access(user_id)
 
 
 async def has_org_access_now(user_id: str) -> bool:
@@ -194,8 +200,9 @@ async def grant_org_access(
     user_id: str, admin_user_id: str, note: str | None
 ) -> OrgAccessStatus:
     """Give *user_id* organizations and switch on the team organizations it
-    owns now. An account that already has a grant keeps the original one and
-    its note."""
+    owns now, including any an admin switched off one by one. An account that
+    already has a grant keeps the original one and its note, and the
+    organizations record that note too."""
     if await User.prisma().find_unique(where={"id": user_id}) is None:
         raise NotFoundError(f"User #{user_id} not found")
     clean_note = (note or "").strip() or None
@@ -213,8 +220,9 @@ async def grant_org_access(
                 }
             )
             await _audit(tx, admin_user_id, user_id, "grant", clean_note)
+        kept_note = clean_note if existing is None else existing.note
         switched = await organization_access.set_owned_orgs(
-            tx, user_id, admin_user_id, True, clean_note
+            tx, user_id, admin_user_id, True, kept_note
         )
     forget_org_access(user_id)
     await organization_access.forget_members_best_effort(switched)

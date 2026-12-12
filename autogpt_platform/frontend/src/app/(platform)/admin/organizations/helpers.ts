@@ -1,3 +1,5 @@
+import type { OwnedOrganizationAccess } from "@/app/api/__generated__/models/ownedOrganizationAccess";
+
 export const PAGE_SIZE = 25;
 
 export const ACCOUNT_QUERY_PARAM = "account";
@@ -20,4 +22,14 @@ export function getErrorMessage(error: unknown) {
 
 export function pageCount(total: number, pageSize: number) {
   return Math.max(1, Math.ceil(total / pageSize));
+}
+
+export function describeOwnedTurnedOn(owned: OwnedOrganizationAccess[]) {
+  const names = owned.filter((org) => org.enabled).map((org) => org.org_name);
+  if (names.length === 0) return undefined;
+  const which =
+    names.length === 1
+      ? "The team organization they own is"
+      : "The team organizations they own are";
+  return `${which} on too: ${names.join(", ")}.`;
 }

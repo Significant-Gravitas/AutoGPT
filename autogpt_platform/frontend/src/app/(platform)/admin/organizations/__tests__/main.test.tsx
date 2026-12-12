@@ -116,6 +116,37 @@ describe("Organization access", () => {
     );
   });
 
+  it("names the team organizations turning an account on switches on too", async () => {
+    server.use(
+      http.get("*/api/admin/org-access", () => HttpResponse.json(page([]))),
+      http.post("*/api/admin/org-access/by-email", () =>
+        HttpResponse.json(
+          accessStatus(true, [
+            { org_name: "Acme", enabled: true },
+            { org_name: "Beta", enabled: true },
+          ]),
+        ),
+      ),
+    );
+
+    render(<OrgAccessView />);
+    fireEvent.change(await screen.findByLabelText("Account email"), {
+      target: { value: "maya@acme.test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Organizations are on for maya@acme.test",
+          description:
+            "The team organizations they own are on too: Acme, Beta.",
+          variant: "success",
+        }),
+      ),
+    );
+  });
+
   it("shows why an email could not be turned on", async () => {
     server.use(
       http.get("*/api/admin/org-access", () => HttpResponse.json(page([]))),

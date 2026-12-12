@@ -908,6 +908,7 @@ class TestOrgDbTransferOwnership:
         tx_context.__aenter__ = AsyncMock(return_value=self.prisma)
         tx_context.__aexit__ = AsyncMock(return_value=False)
         self.prisma.tx.return_value = tx_context
+        self.prisma.execute_raw = AsyncMock()
         self.execute_raw = mocker.patch(
             "backend.api.features.orgs.db.execute_raw_with_schema",
             new_callable=AsyncMock,
@@ -923,12 +924,20 @@ class TestOrgDbTransferOwnership:
 
         await transfer_ownership(ORG_ID, USER_ID, OTHER_USER_ID)
 
-        # The first statement locks the org. In the same transaction the held
-        # ownership is then released and the new owner promoted, in that
-        # order, so the one-owner index never holds two owners.
+        # The transaction first takes both owners' account locks, in id order.
+        locks = [call.args[1:] for call in self.prisma.execute_raw.await_args_list]
+        assert locks == [
+            (),
+            *sorted(
+                [(f"org-memberships:{USER_ID}",), (f"org-memberships:{OTHER_USER_ID}",)]
+            ),
+        ]
+        # Then it locks the org. In the same transaction the held ownership is
+        # released, the old owner staying an admin, and the new owner promoted,
+        # in that order, so the one-owner index never holds two owners.
         assert self.execute_raw.await_count == 3
         release, promote = self.execute_raw.await_args_list[1:]
-        assert '"isOwner" = false' in release.args[0]
+        assert '"isOwner" = false, "isAdmin" = true' in release.args[0]
         assert '"isOwner" = true' in release.args[0]
         assert release.args[1:] == (ORG_ID, OTHER_USER_ID)
         assert '"isOwner" = true, "isAdmin" = true' in promote.args[0]

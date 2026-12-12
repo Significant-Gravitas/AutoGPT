@@ -11,6 +11,7 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from prisma import Prisma
@@ -29,6 +30,7 @@ from backend.api.features.orgs.db import (
     transfer_ownership,
 )
 from backend.data import org_access, organization_access
+from backend.data.db import query_raw_with_schema
 from backend.data.org_migration import ensure_personal_org
 from backend.data.user import get_or_create_user
 from backend.util.exceptions import NotFoundError
@@ -80,10 +82,35 @@ async def _access(user_id: str) -> bool:
 
 
 async def _org_audit(org_id: str) -> list[tuple[str, str, str | None]]:
+    """The organization switch's audit rows, in the order they were written."""
     rows = await AuditLog.prisma().find_many(
-        where={"entityType": organization_access.AUDIT_ENTITY, "entityId": org_id}
+        where={"entityType": organization_access.AUDIT_ENTITY, "entityId": org_id},
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
-    return sorted((row.action, row.actorUserId, row.organizationId) for row in rows)
+    return [(row.action, row.actorUserId, row.organizationId) for row in rows]
+
+
+async def _waits_on_a_lock(task: asyncio.Task, timeout: float = 30) -> bool:
+    """True once a transaction in this database waits on an advisory lock (the
+    account lock) while *task* runs; False if *task* finishes without one."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if task.done():
+            return False
+        rows = await query_raw_with_schema(
+            """
+            SELECT count(*)::int AS waiting
+            FROM pg_locks l
+            JOIN pg_database d ON d.oid = l.database
+            WHERE l.locktype = 'advisory' AND NOT l.granted
+              AND d.datname = current_database()
+            """
+        )
+        if rows[0]["waiting"]:
+            return True
+        await asyncio.sleep(0.05)
+    raise AssertionError("it neither waited on the account lock nor finished")
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -276,9 +303,9 @@ async def test_granting_again_switches_the_owned_organizations_back_on(
     owner_id, _ = await _user("owner")
     member_id, _ = await _user("member")
     admin_id, _ = await _user("admin")
-    await org_access.grant_org_access(owner_id, admin_id, "First")
     org_id = await _team_org(owner_id)
     await _member(org_id, member_id)
+    await org_access.grant_org_access(owner_id, admin_id, "First")
     await organization_access.set_organization_access(org_id, admin_id, False, None)
     assert not await _access(member_id)
 
@@ -288,6 +315,15 @@ async def test_granting_again_switches_the_owned_organizations_back_on(
     assert status.grant is not None and status.grant.note == "First"
     assert [(o.org_id, o.enabled) for o in status.owned_organizations] == [
         (org_id, True)
+    ]
+    # The organization records the grant as it was kept, note included...
+    org_status = await organization_access.get_organization_access_status(org_id)
+    assert org_status.access is not None and org_status.access.note == "First"
+    # ...and the admin's every switch of it is on record.
+    assert await _org_audit(org_id) == [
+        ("organization_access.grant", admin_id, org_id),
+        ("organization_access.revoke", admin_id, org_id),
+        ("organization_access.grant", admin_id, org_id),
     ]
 
 
@@ -349,19 +385,107 @@ async def test_a_revoke_while_the_owner_creates_an_organization_reaches_it(
     async def mark_then_wait(tx: Prisma, org_id: str, user_id: str) -> bool:
         switched = await organization_access.enable_for_owner_grant(tx, org_id, user_id)
         marked.set()
-        await asyncio.wait_for(finish.wait(), timeout=30)
+        async with asyncio.timeout(30):
+            await finish.wait()
         return switched
 
     monkeypatch.setattr(orgs_db, "enable_for_owner_grant", mark_then_wait)
     create = asyncio.create_task(_team_org(owner_id))
-    await asyncio.wait_for(marked.wait(), timeout=30)
-    # The new organization is marked on but not committed. A revoke now must
-    # wait for it, then find it and switch it off.
+    async with asyncio.timeout(30):
+        await marked.wait()
+    # The new organization is marked on but not committed when the revoke
+    # starts. The revoke waits on the create's account lock; without that lock
+    # it would finish first and miss the organization, which then stays on.
     revoke = asyncio.create_task(org_access.revoke_org_access(owner_id, admin_id))
-    await asyncio.sleep(1)
+    await _waits_on_a_lock(revoke)
     finish.set()
-    org_id = await create
-    await asyncio.wait_for(revoke, timeout=30)
+    async with asyncio.timeout(30):
+        org_id = await create
+        await revoke
 
     status = await organization_access.get_organization_access_status(org_id)
     assert not status.enabled
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_turning_the_new_owner_off_during_the_transfer_reaches_the_organization(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    buyer_id, _ = await _user("buyer")
+    new_owner_id, _ = await _user("new-owner")
+    admin_id, _ = await _user("admin")
+    await org_access.grant_org_access(buyer_id, admin_id, None)
+    org_id = await _team_org(buyer_id)
+    await _member(org_id, new_owner_id)
+    promoted = asyncio.Event()
+    finish = asyncio.Event()
+    execute = orgs_db.execute_raw_with_schema
+
+    async def execute_then_wait(query: str, *args: object, **kwargs: object) -> int:
+        result = await execute(query, *args, **kwargs)
+        if 'SET "isOwner" = true' in query:
+            promoted.set()
+            async with asyncio.timeout(30):
+                await finish.wait()
+        return result
+
+    monkeypatch.setattr(orgs_db, "execute_raw_with_schema", execute_then_wait)
+    transfer = asyncio.create_task(transfer_ownership(org_id, buyer_id, new_owner_id))
+    async with asyncio.timeout(30):
+        await promoted.wait()
+    # The new owner is in place but not committed when the admin turns their
+    # account off. The revoke waits on the transfer's account locks; without
+    # them it would find no organization the new owner owns yet.
+    revoke = asyncio.create_task(org_access.revoke_org_access(new_owner_id, admin_id))
+    await _waits_on_a_lock(revoke)
+    finish.set()
+    async with asyncio.timeout(30):
+        await transfer
+        await revoke
+
+    status = await organization_access.get_organization_access_status(org_id)
+    assert not status.enabled
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_old_owner_stays_in_the_organization_as_an_admin(
+    server: SpinTestServer,
+):
+    owner_id, _ = await _user("owner")
+    new_owner_id, _ = await _user("new-owner")
+    org_id = await _team_org(owner_id)
+    await _member(org_id, new_owner_id)
+    # Even an owner whose admin flag was cleared stays an admin after handing over.
+    await OrgMember.prisma().update_many(
+        where={"orgId": org_id, "userId": owner_id}, data={"isAdmin": False}
+    )
+
+    await transfer_ownership(org_id, owner_id, new_owner_id)
+
+    old = await OrgMember.prisma().find_unique(
+        where={"orgId_userId": {"orgId": org_id, "userId": owner_id}}
+    )
+    assert old is not None
+    assert (old.isOwner, old.isAdmin, old.status) == (False, True, "ACTIVE")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_switch_stands_when_its_members_can_t_be_read(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    owner_id, _ = await _user("owner")
+    admin_id, _ = await _user("admin")
+    org_id = await _team_org(owner_id)
+    unreadable = MagicMock()
+    unreadable.prisma.return_value.find_many = AsyncMock(
+        side_effect=RuntimeError("database went away")
+    )
+    monkeypatch.setattr(organization_access, "OrgMember", unreadable)
+
+    status = await organization_access.set_organization_access(
+        org_id, admin_id, True, None
+    )
+
+    # The switch was saved and says so; the members' answers catch up later.
+    assert status.enabled
+    assert not await organization_access.forget_members_best_effort([org_id])

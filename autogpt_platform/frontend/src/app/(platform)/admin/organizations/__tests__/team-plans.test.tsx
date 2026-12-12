@@ -470,6 +470,71 @@ describe("Team plans", () => {
     expect(removed).toBe(0);
   });
 
+  it("refreshes the team organizations after an account is turned off", async () => {
+    let accountOn = true;
+    const grant = {
+      user_id: "user-1",
+      email: EMAIL,
+      name: "Maya Chen",
+      granted_at: "2026-11-02T10:00:00Z",
+      granted_by_user_id: "admin-1",
+      granted_by_email: "admin@agpt.co",
+      note: null,
+    };
+    mockLookup(() => [org(PLAN, 12_500, accountOn)]);
+    server.use(
+      http.get("*/api/admin/org-access", () =>
+        HttpResponse.json({
+          grants: accountOn ? [grant] : [],
+          total: accountOn ? 1 : 0,
+          page: 1,
+          page_size: 25,
+        }),
+      ),
+      http.get("*/api/admin/org-access/users/:userId", () =>
+        HttpResponse.json({
+          user_id: grant.user_id,
+          email: EMAIL,
+          grant: accountOn ? grant : null,
+          inherited_from: [],
+          owned_organizations: [
+            { org_id: "org-acme", org_name: "Acme", enabled: accountOn },
+          ],
+          has_access: accountOn,
+        }),
+      ),
+      http.delete("*/api/admin/org-access/users/:userId", () => {
+        accountOn = false;
+        return HttpResponse.json({
+          user_id: grant.user_id,
+          email: EMAIL,
+          grant: null,
+          inherited_from: [],
+          owned_organizations: [
+            { org_id: "org-acme", org_name: "Acme", enabled: false },
+          ],
+          has_access: false,
+        });
+      }),
+    );
+    renderPage();
+
+    const card = await screen.findByTestId("team-org");
+    expect(fact(card, "Organizations")).toBe("On");
+    const row = await screen.findByTestId("org-access-row");
+    fireEvent.click(within(row).getByRole("button", { name: "Turn off" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: `Turn organizations off for ${EMAIL}?`,
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+
+    // The account's own organization went off with it, and its card says so
+    // without a reload.
+    await waitFor(() =>
+      expect(fact(screen.getByTestId("team-org"), "Organizations")).toBe("Off"),
+    );
+  });
+
   it("turns a team organization on for its members at once", async () => {
     const enabled: unknown[] = [];
     mockLookup(() => [org(PLAN, 12_500, enabled.length > 0)]);
