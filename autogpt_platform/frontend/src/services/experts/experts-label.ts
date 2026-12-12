@@ -6,6 +6,7 @@ import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 const TEAM_LABELS = {
   name: "Team",
   schedulesTitle: "Team schedules",
+  schedulesRunBy: "your team",
   tourBody:
     "Otto can add experts to your team to own a task from start to finish. Team shows who's on what.",
   firstExpertTip:
@@ -20,6 +21,7 @@ const TEAM_LABELS = {
 const EXPERTS_LABELS: ExpertsLabels = {
   name: "Experts",
   schedulesTitle: "Expert schedules",
+  schedulesRunBy: "an expert",
   tourBody:
     "Otto can bring in experts to own a task from start to finish. The Experts page shows who's on what.",
   firstExpertTip:

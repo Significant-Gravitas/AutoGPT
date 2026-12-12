@@ -108,7 +108,7 @@ export default function AutopilotPage() {
         <TabsLineContent value="schedules">
           <ExpertSchedulesSection
             title={expertsLabels.schedulesTitle}
-            expertName="your team"
+            expertName={expertsLabels.schedulesRunBy}
             schedules={schedules}
             lastRun={null}
           />

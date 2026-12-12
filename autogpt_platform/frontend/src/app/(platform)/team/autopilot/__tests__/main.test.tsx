@@ -372,6 +372,29 @@ describe("AutopilotPage", () => {
     expect(screen.getByText(/No schedules yet/)).toBeDefined();
   });
 
+  test.each([
+    ["off", false, "your team"],
+    ["on", true, "an expert"],
+  ])(
+    "says who runs a schedule, with organizations %s, before there is one",
+    async (_state, organizations, runBy) => {
+      server.use(
+        getGetV1ListExecutionSchedulesForAUserMockHandler([]),
+        serveOrganizations(organizations),
+      );
+      render(<AutopilotPage />);
+      await screen.findByRole("heading", { name: "Otto" });
+
+      await openTab("Schedules");
+
+      expect(
+        await screen.findByText(
+          `Put a workflow on a schedule and ${runBy} runs it for you, on time, every time.`,
+        ),
+      ).toBeDefined();
+    },
+  );
+
   test("offers a retry when the team fails to load", async () => {
     const user = userEvent.setup();
     let failures = 0;
