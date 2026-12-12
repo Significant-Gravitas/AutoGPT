@@ -17,10 +17,15 @@ const TYPE_LABELS: Record<FieldType, string> = {
   url: "Web address",
   email: "Email",
   link: "Link to rows",
+  file: "Files",
 };
 
-// A link field keeps its type: what it links to was fixed when it was made.
-const RETYPABLE = Object.values(FieldType).filter((type) => type !== "link");
+// A link field keeps its type, since what it links to was fixed when it was
+// made, and a file field holds references no other type could.
+const FIXED: FieldType[] = ["link", "file"];
+const RETYPABLE = Object.values(FieldType).filter(
+  (type) => !FIXED.includes(type),
+);
 
 interface Props {
   collectionID: string;
@@ -52,9 +57,9 @@ export function FieldsPanel({ collectionID, fields }: Props) {
               >
                 {TYPE_LABELS[field.type]} = {field.formula}
               </Text>
-            ) : field.type === "link" ? (
+            ) : FIXED.includes(field.type) ? (
               <Text variant="small" tone="secondary" className="w-36 shrink-0">
-                {TYPE_LABELS.link}
+                {TYPE_LABELS[field.type]}
               </Text>
             ) : (
               <Select

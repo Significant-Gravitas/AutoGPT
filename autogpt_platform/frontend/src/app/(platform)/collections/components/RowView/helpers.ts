@@ -112,7 +112,7 @@ function shown(column: TableColumn | undefined, value: unknown) {
   // History keeps a value as written: "no", from before the field was a
   // checkbox, and a whole address, where a table cell shows only its host.
   const text =
-    column?.type === "link"
+    column?.type === "link" || column?.type === "file"
       ? asList(value).map(String).join(", ")
       : column &&
           column.type !== "url" &&

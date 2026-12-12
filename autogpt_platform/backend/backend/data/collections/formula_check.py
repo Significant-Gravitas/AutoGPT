@@ -360,6 +360,8 @@ def _value_type(field: CollectionField) -> FieldType:
         raise CollectionError(
             f"'{field.name}' holds several options, which a formula can't read"
         )
+    if field.type is FieldType.FILE:
+        raise CollectionError(f"'{field.name}' holds files, which a formula can't read")
     return _VALUE_TYPES[field.type]
 
 

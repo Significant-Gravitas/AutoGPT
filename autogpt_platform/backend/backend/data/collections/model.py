@@ -22,6 +22,7 @@ MAX_QUERY_LIMIT = 200
 MAX_HOPS = 12
 MAX_LINK_FIELDS = 5
 MAX_FORMULA_CHARS = 300
+MAX_FILES_PER_CELL = 5
 MAX_FORMULAS = 10
 # Targets in one cell of a link field that takes many.
 MAX_LINK_TARGETS = 20
@@ -47,6 +48,8 @@ class FieldType(str, Enum):
     URL = "url"
     EMAIL = "email"
     LINK = "link"
+    # Files in the owner's workspace, held by reference.
+    FILE = "file"
 
 
 class CollectionField(BaseModel):
@@ -65,6 +68,17 @@ class CollectionField(BaseModel):
     formula: str | None = None
     # The collections a formula reads through a link or a roll-up.
     reads: list[str] = Field(default_factory=list)
+
+
+class FileRef(BaseModel):
+    """One file in a file cell: a reference to the owner's workspace file."""
+
+    file_id: str
+    name: str
+    mime: str
+    size: int
+    # Set on read when the file has since been deleted from the owner's files.
+    removed: bool = False
 
 
 class FieldSpec(BaseModel):
@@ -202,7 +216,7 @@ class FieldChange(BaseModel):
     old: Any = None
     new: Any = None
     # The values as the row stores them, where old and new show them otherwise
-    # (a link's titles for its row ids).
+    # (a link's titles for its row ids, a file's names for its references).
     stored: StoredChange | None = None
 
 

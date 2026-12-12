@@ -150,9 +150,10 @@ def _event_value(spec: RuleSpec, field: CollectionField | None) -> RuleValue | N
             raise CollectionError("Only a rule on a field changed to a value has one")
         return None
     assert field is not None
-    if field.type is FieldType.LINK:
+    if field.type in (FieldType.LINK, FieldType.FILE):
+        held = "links to rows" if field.type is FieldType.LINK else "holds files"
         raise CollectionError(
-            f"'{field.name}' links to rows; use a rule on the field changing instead"
+            f"'{field.name}' {held}; use a rule on the field changing instead"
         )
     if spec.value is None:
         raise CollectionError(f"Say which value of '{field.name}' runs the rule")

@@ -15,7 +15,7 @@ from prisma.models import AgentGraph, Collection, CollectionRow
 from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
-from . import computed, history, links, notes, rules, titles
+from . import computed, files, history, links, notes, rules, titles
 from .fields import (
     FieldSet,
     check_field_name,
@@ -171,6 +171,13 @@ async def write_rows(
                 count = await CollectionRow.prisma(tx).count(
                     where={"collectionId": locked.id}
                 )
+            values = await files.resolve(
+                tx,
+                user_id,
+                fields,
+                values,
+                _as_dict(existing.data) if existing else None,
+            )
             if existing is not None:
                 if not match_on_key:
                     raise CollectionError(
@@ -249,6 +256,7 @@ async def update_row(
             row_id=row.id,
             cause=cause,
         )
+        coerced = await files.resolve(tx, user_id, fields, coerced, _as_dict(row.data))
         merged = automated_write(_state(row), coerced, _by(writer, cause))
         key_field = _key_field(fields, locked.keyField)
         saved = row
@@ -521,6 +529,7 @@ async def add_row(
             writer=OWNER,
             row_id=None,
         )
+        coerced = await files.resolve(tx, user_id, fields, coerced)
         key_field = _key_field(fields, locked.keyField)
         key = key_text(coerced.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, None)
@@ -571,6 +580,7 @@ async def edit_row(
             writer=OWNER,
             row_id=row.id,
         )
+        typed = await files.resolve(tx, user_id, fields, typed, _as_dict(row.data))
         merged = person_edit(_state(row), typed)
         key_field = _key_field(fields, locked.keyField)
         key = key_text(merged.state.data.get(key_field)) if key_field else None
@@ -1011,6 +1021,7 @@ async def _with_links(
         )
         for row in rows
     ]
+    await files.mark_removed(user_id, records, FieldSet(fields))
     for record in records:
         for name, linked in held.get(record.id, {}).items():
             if name in record.pending_from:
