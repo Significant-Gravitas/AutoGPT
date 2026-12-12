@@ -5,7 +5,7 @@ no route serves them."""
 
 import re
 
-from starlette.routing import Match, Route
+from starlette.routing import Match
 
 from backend.api.rest_api import app
 
@@ -22,11 +22,10 @@ UNSHIPPED_PATH = re.compile(r"^/api/(transfers(/|$)|orgs/\{[^}]+\}/convert$)")
 
 def test_transfers_and_convert_have_no_route() -> None:
     served = [
-        f"{method} {path} -> {route.path}"
+        f"{method} {path} -> {route!r}"
         for method, path in UNSHIPPED_REQUESTS
         for route in app.routes
-        if isinstance(route, Route)
-        and route.matches({"type": "http", "method": method, "path": path})[0]
+        if route.matches({"type": "http", "method": method, "path": path})[0]
         is not Match.NONE
     ]
     in_schema = [path for path in app.openapi()["paths"] if UNSHIPPED_PATH.match(path)]
