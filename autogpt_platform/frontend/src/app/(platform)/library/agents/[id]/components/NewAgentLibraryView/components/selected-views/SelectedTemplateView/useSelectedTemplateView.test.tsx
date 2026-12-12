@@ -4,12 +4,25 @@ import {
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
 import { server } from "@/mocks/mock-server";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/components/RunCredentialField";
+import userEvent from "@testing-library/user-event";
+import {
+  act,
+  render as renderField,
+  screen,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { useSelectedTemplateView } from "./useSelectedTemplateView";
+
+// Keep the provider selector real. The nested key picker needs no accounts.
+vi.mock("@/components/contextual/CredentialsInput/CredentialsInput", () => ({
+  CredentialsInput: () => null,
+}));
 
 const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
 
@@ -334,7 +347,9 @@ test("leaves a missing single-provider key to the existing server validation", a
   expect(result.current.canStart).toBe(true);
 });
 
-test("a saved step key allows an untouched template to run but never fills an explicit clear", async () => {
+function setupStepTemplate() {
+  const executions: unknown[] = [];
+  const saves: unknown[] = [];
   const key = {
     id: "step",
     type: "api_key",
@@ -371,32 +386,139 @@ test("a saved step key allows an untouched template to run but never fills an ex
     http.get("*/api/graphs/graph-1", () =>
       HttpResponse.json({
         version: 1,
-        nodes: [{ input_default: { model_credentials: key } }],
+        nodes: [
+          { input_default: { model_credentials: key } },
+          { input_default: {} },
+        ],
       }),
     ),
+    http.post(`${PRESET_PATH}/execute`, async ({ request }) => {
+      executions.push(await request.json());
+      return HttpResponse.json({ id: "exec", status: "QUEUED" });
+    }),
+    http.patch(PRESET_PATH, async ({ request }) => {
+      saves.push(await request.json());
+      return HttpResponse.json({
+        id: "preset-1",
+        graph_id: "graph-1",
+        graph_version: 1,
+        inputs: { note: "hello" },
+        credentials: {},
+        name: "With step",
+      });
+    }),
   );
-  const { result } = renderHook(
-    () =>
-      useSelectedTemplateView({
-        templateId: "preset-1",
-        graphId: "graph-1",
-        agent,
-      }),
-    {
-      wrapper: ({ children }) =>
-        wrapper({
-          children: (
-            <CredentialsProvidersContext.Provider value={providers}>
-              {children}
-            </CredentialsProvidersContext.Provider>
-          ),
+  const render = () =>
+    renderHook(
+      () =>
+        useSelectedTemplateView({
+          templateId: "preset-1",
+          graphId: "graph-1",
+          agent,
         }),
-    },
-  );
+      {
+        wrapper: ({ children }) =>
+          wrapper({
+            children: (
+              <CredentialsProvidersContext.Provider value={providers}>
+                {children}
+              </CredentialsProvidersContext.Provider>
+            ),
+          }),
+      },
+    );
+  return { render, executions, saves, key };
+}
+
+test("a step key covers the run but stays out of preset saves", async () => {
+  const { render, executions, saves, key } = setupStepTemplate();
+  const { result } = render();
   await waitFor(() => expect(result.current.name).toBe("With step"));
   await waitFor(() => expect(result.current.canStart).toBe(true));
   expect(result.current.credentials.llm).toEqual(key);
+  act(() => result.current.handleStartTask());
+  await waitFor(() =>
+    expect(executions).toEqual([{ credential_inputs: { llm: key } }]),
+  );
+  act(() => result.current.setInputValue("note", "hello"));
+  act(() => result.current.handleSaveChanges());
+  await waitFor(() =>
+    expect(saves).toEqual([expect.objectContaining({ credentials: {} })]),
+  );
+  await waitFor(() => expect(result.current.isSaving).toBe(false));
   act(() => result.current.setCredentialValue("llm", undefined));
+  expect(result.current.credentials.llm).toBeUndefined();
+  expect(result.current.canStart).toBe(false);
+});
+
+test("a failed step lookup can be retried and an empty response is not an error", async () => {
+  const { render } = setupStepTemplate();
+  server.use(
+    http.get(
+      "*/api/graphs/graph-1",
+      () => new HttpResponse(null, { status: 404 }),
+    ),
+  );
+  const { result } = render();
+  await waitFor(() =>
+    expect(result.current.hasNodeCredentialsError).toBe(true),
+  );
+  server.use(
+    http.get("*/api/graphs/graph-1", () =>
+      HttpResponse.json({ version: 1, nodes: [] }),
+    ),
+  );
+  act(() => result.current.retryNodeCredentials());
+  await waitFor(() =>
+    expect(result.current.hasNodeCredentialsError).toBe(false),
+  );
+  expect(result.current.canStart).toBe(false);
+});
+
+test("a provider edit while a step key loads keeps the field empty", async () => {
+  const { render, key } = setupStepTemplate();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("*/api/graphs/graph-1", async () => {
+      await pending;
+      return HttpResponse.json({
+        version: 1,
+        nodes: [{ input_default: { model_credentials: key } }],
+      });
+    }),
+  );
+  const { result } = render();
+  try {
+    await waitFor(() =>
+      expect(result.current.isLoadingNodeCredentials).toBe(true),
+    );
+    renderField(
+      <RunCredentialField
+        schema={{
+          type: "object",
+          properties: {},
+          credentials_provider: ["openai", "anthropic"],
+          credentials_types: ["api_key"],
+        }}
+        onSelectCredentials={(value) =>
+          result.current.setCredentialValue("llm", value)
+        }
+      />,
+    );
+    await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+    await userEvent.click(
+      await screen.findByRole("option", { name: /openai/i }),
+    );
+    expect(Object.hasOwn(result.current.credentials, "llm")).toBe(true);
+  } finally {
+    release();
+  }
+  await waitFor(() =>
+    expect(result.current.isLoadingNodeCredentials).toBe(false),
+  );
   expect(result.current.credentials.llm).toBeUndefined();
   expect(result.current.canStart).toBe(false);
 });

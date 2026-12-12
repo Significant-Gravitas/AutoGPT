@@ -105,8 +105,7 @@ export function useSelectedTemplateView({
     return (fields?.[key]?.credentials_provider?.length ?? 0) > 1;
   }
 
-  // A run can rely on a key saved on its steps. Display it without
-  // writing it into the preset or replacing a deliberate clear.
+  // Use the same key for display and execution, never for preset saves.
   const providers = useContext(CredentialsProvidersContext);
   const missing = required.filter(
     (key) =>
@@ -114,17 +113,24 @@ export function useSelectedTemplateView({
       !Object.hasOwn(credentialDraft, key) &&
       !fields?.[key]?.default,
   );
-  const { nodeCredentials } = useSavedNodeCredentials(
+  const {
+    nodeCredentials,
+    hasNodeCredentialsError,
+    retryNodeCredentials,
+    isRetryingNodeCredentials,
+    isLoadingNodeCredentials,
+  } = useSavedNodeCredentials(
     version.versionAgent,
     !!query.data && missing.length > 0,
   );
-  const displayedCredentials = { ...credentialDraft };
+  const runCredentials = { ...credentials };
   for (const key of missing) {
     const field = fields?.[key];
     const saved =
       field && findNodeCredential(field, nodeCredentials, providers);
-    if (saved) displayedCredentials[key] = toCredentialsInput(saved);
+    if (saved) runCredentials[key] = toCredentialsInput(saved);
   }
+  const displayedCredentials = { ...runCredentials, ...credentialDraft };
 
   // Execution merges overrides into the stored preset. Omitting a cleared
   // optional key would silently reuse it until the clear is saved.
@@ -290,7 +296,7 @@ export function useSelectedTemplateView({
       JSON.stringify(storedInputs) !== JSON.stringify(query.data.inputs || {});
 
     const credentialsChanged =
-      JSON.stringify(credentials) !==
+      JSON.stringify(runCredentials) !==
       JSON.stringify(query.data.credentials || {});
 
     // Use changed unpersisted inputs if applicable
@@ -298,7 +304,7 @@ export function useSelectedTemplateView({
       presetId: templateId,
       data: {
         inputs: inputsChanged ? storedInputs : undefined,
-        credential_inputs: credentialsChanged ? credentials : undefined,
+        credential_inputs: credentialsChanged ? runCredentials : undefined,
       },
     });
   }
@@ -337,6 +343,11 @@ export function useSelectedTemplateView({
     template: query.data,
     versionAgent: version.versionAgent,
     needsCredentialSave,
+    hasNodeCredentialsError,
+    retryNodeCredentials,
+    isRetryingNodeCredentials,
+    isLoadingNodeCredentials,
+    retryVersion: version.hasError ? version.retry : undefined,
     isLoading: query.isLoading || version.isLoading,
     error:
       query.error ||

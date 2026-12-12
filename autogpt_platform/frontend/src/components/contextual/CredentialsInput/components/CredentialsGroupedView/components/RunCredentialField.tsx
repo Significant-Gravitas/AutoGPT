@@ -37,9 +37,15 @@ export function RunCredentialField({
         value={provider ?? ""}
         onValueChange={(next) => {
           if (next === provider) return;
-          if (onProviderChange) onProviderChange(next);
-          else setChoice(next);
-          if (selected) props.onSelectCredentials(undefined);
+          if (onProviderChange) {
+            onProviderChange(next);
+            if (!selected) return;
+          } else {
+            // An empty template field may still be waiting for a saved
+            // step key. Record the edit so that key cannot replace it.
+            setChoice(next);
+          }
+          props.onSelectCredentials(undefined);
         }}
       />
       {provider ? (

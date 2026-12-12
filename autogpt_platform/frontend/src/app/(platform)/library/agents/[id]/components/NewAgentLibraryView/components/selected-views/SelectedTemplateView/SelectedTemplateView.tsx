@@ -57,6 +57,10 @@ export function SelectedTemplateView({
     canStart,
     versionAgent,
     needsCredentialSave,
+    hasNodeCredentialsError,
+    retryNodeCredentials,
+    isRetryingNodeCredentials,
+    retryVersion,
     isSaving,
     isStarting,
   } = useSelectedTemplateView({
@@ -100,6 +104,7 @@ export function SelectedTemplateView({
             : undefined
         }
         context="template"
+        onRetry={retryVersion}
       />
     );
   }
@@ -185,6 +190,20 @@ export function SelectedTemplateView({
 
             {credentialFields.length > 0 && (
               <RunDetailCard title="Task Credentials">
+                {hasNodeCredentialsError && (
+                  <ErrorCard
+                    context="saved step credentials"
+                    responseError={{
+                      message:
+                        "Could not load the keys saved on this workflow’s steps. Pick a key or try again.",
+                    }}
+                    onRetry={
+                      isRetryingNodeCredentials
+                        ? undefined
+                        : retryNodeCredentials
+                    }
+                  />
+                )}
                 {needsCredentialSave && (
                   <Text variant="body-sm" role="status">
                     Save changes to remove the stored key or choose a
