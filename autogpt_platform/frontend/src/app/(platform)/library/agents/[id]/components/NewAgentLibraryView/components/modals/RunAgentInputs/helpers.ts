@@ -92,7 +92,38 @@ export function readFormValues(
   values: Record<string, unknown>,
   mergedOver: Record<string, unknown> = {},
 ): Record<string, unknown> {
-  return withNumbersRead(schema, withCalendarDates(schema, values), mergedOver);
+  return withNumbersRead(
+    schema,
+    withDatesRead(schema, withCalendarDates(schema, values), mergedOver),
+    mergedOver,
+  );
+}
+
+/**
+ * A Date field keeps its text as typed so an emptied one stays "" over a
+ * default; only here is an emptied Date resolved to its schema default, null
+ * (when the schema takes null or `mergedOver` holds it), or omitted.
+ */
+function withDatesRead(
+  schema: ObjectSchema | null | undefined,
+  values: Record<string, unknown>,
+  mergedOver: Record<string, unknown>,
+): Record<string, unknown> {
+  const fields = schema?.properties ?? {};
+  return Object.fromEntries(
+    Object.entries(values).flatMap(([key, value]): [string, unknown][] => {
+      if (typeof value !== "string" || !isFieldOf(DataType.DATE, fields, key))
+        return [[key, value]];
+      const day = toCalendarDate(value);
+      if (day) return [[key, day]];
+      const fallback = toCalendarDate(defaultOf(fields[key]));
+      if (fallback) return [[key, fallback]];
+      if (takesNull(fields[key]) || Object.hasOwn(mergedOver, key)) {
+        return [[key, null]];
+      }
+      return [];
+    }),
+  );
 }
 
 /**
@@ -173,6 +204,26 @@ export function emptyRequiredNumbers(
       typeof value === "string" &&
       isFieldOf(DataType.NUMBER, fields, key) &&
       parseNumberInput(value) === undefined
+    );
+  });
+}
+
+/** The required date fields whose text reads as no calendar date. */
+export function emptyRequiredDates(
+  schema: ObjectSchema | null | undefined,
+  values: Record<string, unknown>,
+): string[] {
+  const fields = schema?.properties ?? {};
+  const required: unknown[] = Array.isArray(schema?.required)
+    ? schema.required
+    : [];
+  return required.filter((key): key is string => {
+    if (typeof key !== "string") return false;
+    const value = values[key];
+    return (
+      typeof value === "string" &&
+      isFieldOf(DataType.DATE, fields, key) &&
+      !toCalendarDate(value)
     );
   });
 }
