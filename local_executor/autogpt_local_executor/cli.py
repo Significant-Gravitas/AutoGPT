@@ -30,12 +30,17 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
+from . import as_root
+
 if TYPE_CHECKING:
     from . import local_state
     from .config import ShimConfig
 
 
 def main() -> None:
+    # Before anything reads where the account's folders are: a run as root
+    # goes by root's own, whatever home folder sudo handed it.
+    as_root.go_by_roots_own(os.environ)
     parser = _build_parser()
     args = parser.parse_args()
     _configure_logging(args.log_level)

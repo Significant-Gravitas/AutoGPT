@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from autogpt_local_executor import doctor, handlers, install
+from autogpt_local_executor import as_root, doctor, handlers, install
 from autogpt_local_executor.computer_use import concealed
 from autogpt_local_executor.config import ShimConfig, environment_variable
 
@@ -114,6 +114,24 @@ def _away_from_the_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail(f"a test opened a real browser: {address}")
 
     monkeypatch.setattr("webbrowser.open", opened)
+
+
+@pytest.fixture(autouse=True)
+def _as_an_ordinary_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run as root, `connect` says a warning first, and every command
+    goes by root's own home where the one it was handed is another
+    account's. No test is to do either, or neither, because of who runs
+    the tests: every test runs the program as an ordinary account, and one
+    about root stands in for root itself.
+
+    Such a test says whose each folder is as well. Until it does, every
+    folder is root's own and root's real home is never asked for, so that
+    standing in for root sends nothing to the real `/root`."""
+    monkeypatch.setattr(as_root, "effective_user", lambda: 1000)
+    monkeypatch.setattr(as_root, "_owner_of", lambda folder: 0)
+    monkeypatch.setattr(as_root, "_roots_own_home", lambda: None)
+    # And a Mac's keychain is there, whatever this computer's own would say.
+    monkeypatch.setattr(as_root, "_default_keychain_status", lambda: 0)
 
 
 # ── The account's own home, of whoever runs the tests ────────────────────────
