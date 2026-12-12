@@ -1,0 +1,143 @@
+import { expect, type Locator, type Page } from "@playwright/test";
+import type { JourneyUser } from "./journey-user";
+import type { Org } from "./organizations";
+
+// Someone new joining a company's organization from its emailed invitation:
+// signing up from the link, accepting in the app, then onboarding, all
+// through the app as they would.
+
+/** Opens the invitation signed out, creates the account it was sent to from
+ * there, and comes back to the invitation, as its email leads someone new. */
+export async function signUpFromTheInvitation(
+  page: Page,
+  token: string,
+  user: JourneyUser,
+) {
+  await page.goto(`/org/invite/${token}`);
+  await page.getByRole("link", { name: "Create an account" }).click();
+  await expect(page).toHaveURL(/\/signup\?next=/);
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password", { exact: true }).fill(user.password);
+  await page.getByRole("button", { name: "Sign up" }).click();
+  await expect(page).toHaveURL(new RegExp(`/org/invite/${token}$`), {
+    timeout: 30_000,
+  });
+}
+
+/** Accepts the invitation on its page, which opens the organization. */
+export async function acceptTheInvitation(page: Page, org: Org) {
+  await expect(
+    page.getByRole("heading", { name: `Join ${org.name}` }),
+  ).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Accept invitation" }).click();
+  await expect(page.getByText(`You joined ${org.name}`).first()).toBeVisible();
+}
+
+interface Step {
+  name: string;
+  shown: Locator;
+  /** How a person moves on from it; none for the plan step, where they are
+   * asked to pay. */
+  pass?: () => Promise<void>;
+}
+
+/**
+ * Goes through onboarding the way someone new does, whatever order its steps
+ * come in, until it opens Home. Answers the steps it showed, in order. The
+ * plan step ends the walk: past it is only paying.
+ */
+export async function walkThroughOnboarding(page: Page) {
+  await expect(page).toHaveURL(/\/onboarding/, { timeout: 30_000 });
+  const steps = onboardingSteps(page);
+  const shown: string[] = [];
+  for (;;) {
+    const step = await nextStep(page, steps);
+    if (!step) return shown;
+    shown.push(step.name);
+    if (!step.pass) return shown;
+    await step.pass();
+    await expect(step.shown).toBeHidden({ timeout: 15_000 });
+  }
+}
+
+function onboardingSteps(page: Page): Step[] {
+  function heading(name: string | RegExp) {
+    return page.getByRole("heading", { name });
+  }
+  // Bounded: the journeys set no action timeout.
+  function press(name: string) {
+    return () =>
+      page
+        .getByRole("button", { name, exact: true })
+        .first()
+        .click({ timeout: 15_000 });
+  }
+  return [
+    {
+      name: "team",
+      shown: heading("Your new team, ready on day one"),
+      pass: press("Meet Otto"),
+    },
+    {
+      name: "autopilot",
+      shown: heading("Meet Otto, your Head of AI."),
+      pass: press("Next"),
+    },
+    {
+      name: "role",
+      shown: heading("What best describes you?"),
+      pass: async () => {
+        await page
+          .getByRole("button", { name: "Engineering", exact: true })
+          .click({ timeout: 15_000 });
+        await press("Next")();
+      },
+    },
+    {
+      name: "brain dump",
+      shown: heading(/What's eating your time\?/),
+      pass: press("Skip for now"),
+    },
+    // A LOCAL build's (CI's) step for connecting an AI subscription of one's
+    // own; a hosted build has none.
+    {
+      name: "connect",
+      shown: heading("Already paying for an AI subscription?"),
+      pass: press("Next"),
+    },
+    {
+      name: "connect tools",
+      shown: heading("Connect your tools"),
+      pass: press("Skip for now"),
+    },
+    { name: "plan", shown: page.getByTestId("plan-panel") },
+  ];
+}
+
+// The step on screen, or null once onboarding has opened another page.
+// Between steps, and while the workspace is prepared, nothing matches.
+async function nextStep(page: Page, steps: Step[]) {
+  let current: Step | null = null;
+  await expect
+    .poll(
+      async () => {
+        if (!new URL(page.url()).pathname.startsWith("/onboarding")) {
+          current = null;
+          return "left";
+        }
+        for (const step of steps) {
+          if (await step.shown.isVisible()) {
+            current = step;
+            return step.name;
+          }
+        }
+        return "waiting";
+      },
+      {
+        message: "onboarding should show a step, or open Home",
+        timeout: 60_000,
+      },
+    )
+    .not.toBe("waiting");
+  return current as Step | null;
+}
