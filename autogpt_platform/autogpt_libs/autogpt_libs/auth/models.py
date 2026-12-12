@@ -38,6 +38,7 @@ class RequestContext:
     is_team_billing_manager: bool
     seat_status: str  # ACTIVE, INACTIVE, PENDING, NONE
     # Read with the membership by get_request_context; None in a context built
-    # without them, whose reader has to look them up.
+    # without them, whose reader has to look them up. team_is_default is False
+    # in a context get_request_context resolved with no team.
     org_is_personal: bool | None = None
-    team_is_default: bool | None = None  # False when team_id is None
+    team_is_default: bool | None = None
