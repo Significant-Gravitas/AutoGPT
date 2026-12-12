@@ -7,6 +7,7 @@ import {
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import * as Sentry from "@sentry/nextjs";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -47,6 +48,10 @@ export function usePlanHire({ enabled }: { enabled: boolean }) {
   const sent = useRef(false);
   const plan = usePlanToHire({ enabled, since: mountedAt });
   const names = plan.team.map((expert) => expert.name);
+  // The team joins the organization the hire names, so it waits for the
+  // workspace to open: on a device with nothing saved, a company's member's
+  // opens a moment after the page does.
+  const isWorkspaceOpen = useOrgTeamStore((s) => s.isLoaded);
 
   const hire = useStableCallback(async () => {
     try {
@@ -81,19 +86,25 @@ export function usePlanHire({ enabled }: { enabled: boolean }) {
   // does the hire if that call was lost, and its answer is what refreshes Home
   // and says who did not join.
   useEffect(() => {
-    if (!enabled || resumedFor === null) return;
+    if (!enabled || !isWorkspaceOpen || resumedFor === null) return;
     const timer = setTimeout(() => void hire(), resumedFor);
     return () => clearTimeout(timer);
-  }, [enabled, resumedFor, hire]);
+  }, [enabled, isWorkspaceOpen, resumedFor, hire]);
 
   useEffect(() => {
-    if (!enabled || resumedFor !== null || !plan.isKnown || sent.current) {
+    if (
+      !enabled ||
+      !isWorkspaceOpen ||
+      resumedFor !== null ||
+      !plan.isKnown ||
+      sent.current
+    ) {
       return;
     }
     sent.current = true;
     setSentAt(Date.now());
     void hire();
-  }, [enabled, resumedFor, plan.isKnown, hire]);
+  }, [enabled, isWorkspaceOpen, resumedFor, plan.isKnown, hire]);
 
   // How long after mounting the bar holds for the hire. Leaving this screen
   // before the hire goes out means it never does, and the wait for the plan

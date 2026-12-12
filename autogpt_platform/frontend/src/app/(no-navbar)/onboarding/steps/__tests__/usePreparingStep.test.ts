@@ -14,6 +14,7 @@ import { server } from "@/mocks/mock-server";
 import { http, HttpResponse } from "msw";
 import posthog from "posthog-js";
 import { setIntroPath } from "@/services/onboarding/brain-dump-handoff";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -442,6 +443,37 @@ describe("usePreparingStep — hiring the plan's team", () => {
     expect(result.current.progress).toBeLessThanOrEqual(95);
 
     await act(async () => answerHeldHires());
+    await advance(200);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the workspace to open, holding the bar, then hires in the organization it opened", async () => {
+    const hiredIn: (string | null)[] = [];
+    server.use(
+      http.post(HIRE_URL, ({ request }) => {
+        hiredIn.push(request.headers.get("X-Org-Id"));
+        return HttpResponse.json({
+          hired: [],
+          failed: [],
+        } satisfies PlanHireResponse);
+      }),
+    );
+    // A device with nothing saved: the page is up before the workspace, which
+    // for a company's member is the company's organization.
+    useOrgTeamStore.setState({ activeOrgID: null, isLoaded: false });
+    const onComplete = vi.fn();
+    renderPreparing({ onComplete, canHire: true });
+
+    await advance(START_DELAY_MS);
+    await advance(GENERIC_TOTAL_MS + 2_000);
+    expect(hiredIn).toEqual([]);
+    expect(onComplete).not.toHaveBeenCalled();
+
+    act(() =>
+      useOrgTeamStore.setState({ activeOrgID: "company-org", isLoaded: true }),
+    );
+    await advance(200);
+    expect(hiredIn).toEqual(["company-org"]);
     await advance(200);
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
