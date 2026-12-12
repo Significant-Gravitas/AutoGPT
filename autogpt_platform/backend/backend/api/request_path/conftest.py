@@ -8,6 +8,7 @@ scheduler is an RPC, not a database round trip. These tests need no service,
 so they connect Prisma themselves, as ``workflow_org_scope_db_test.py`` does.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
@@ -30,6 +31,35 @@ from backend.data.org_migration import create_personal_org
 from backend.util.settings import LiveLeaseMode
 
 USER_HEADER = "X-Test-User"
+# A bound far above anything a test here waits for, so a wrong answer fails
+# rather than hangs; nothing is asserted against it.
+LOCK_WAIT = 30
+
+
+async def waiting_on(keys: list[str]) -> str:
+    """The one of *keys* a session is waiting to lock, once one is: an
+    advisory lock asked for and not yet granted, read from `pg_locks`."""
+    values = ", ".join(f"(${n}::text)" for n in range(1, len(keys) + 1))
+    async with asyncio.timeout(LOCK_WAIT):
+        while True:
+            rows = await prisma.query_raw(
+                f"""
+                SELECT k.key
+                FROM (VALUES {values}) AS k(key)
+                JOIN pg_locks l
+                  ON l.locktype = 'advisory'
+                 AND NOT l.granted
+                 AND l.objsubid = 1
+                 AND l.classid::bigint
+                     = (hashtextextended(k.key, 0) >> 32) & 4294967295
+                 AND l.objid::bigint = hashtextextended(k.key, 0) & 4294967295
+                """,
+                *keys,
+            )
+            if rows:
+                assert len(rows) == 1, rows
+                return rows[0]["key"]
+            await asyncio.sleep(0.05)
 
 
 class Account(BaseModel):

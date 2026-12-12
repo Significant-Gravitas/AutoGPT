@@ -108,12 +108,10 @@ def _personal_scope_from_context(
     ):
         return None
     # One live personal org per account, whose only owner is that account; if
-    # a sign-up race briefly makes two, either one is the account's own.
-    return (
-        context.org_is_personal
-        and context.is_org_owner
-        and (team_id is None or context.team_is_default)
-    )
+    # a sign-up race briefly makes two, either one is the account's own. The
+    # same predicate decides which requests go without live-tenancy locks
+    # (`backend.data.lease_policy.request_needs_locks`).
+    return context.in_own_personal_scope()
 
 
 async def _personal_scope_from_lookup(
