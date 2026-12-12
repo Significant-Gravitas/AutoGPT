@@ -42,8 +42,11 @@ On a team's or organization's row, `backend/data/ownership.py` decides
 | view, save a version, activate | `VIEW_RESOURCES` / `CREATE_RESOURCES` | `VIEW_AGENTS` / `CREATE_AGENTS` |
 | run | `EXECUTE_RESOURCES` | `EXECUTE_AGENTS` |
 | delete, take out of the library | `DELETE_RESOURCES` (owner, admins) | `DELETE_AGENTS` (team admins) |
+| share with another team, see or stop its shares | `DELETE_RESOURCES` (owner, admins) | `DELETE_AGENTS` (team admins) |
 
 On a team's row, the org's owner and admins may act without joining the team.
+A person's workflow is shared by that person, or by the org's owner and admins
+(`backend/api/features/orgs/grant_db.py`).
 Billing-only roles get nothing. Archived teams and deleted orgs grant nothing.
 Someone outside the org or team gets "not found", as their reads do.
 

@@ -47,21 +47,25 @@ export function canShareWithATeam(state: OrgTeamScope): boolean {
   );
 }
 
-// A workflow's personal owner can share it, and so can an organization owner
-// or admin. One that belongs to a team or the organization has no personal
-// owner, so the dialog says who can share it before anyone tries.
+// An organization owner or admin can share any workflow; a team's admins can
+// share the team's, and a person their own.
+export function whoMayShare(ownerType: string | null | undefined): string {
+  if (ownerType === OwnerType.TEAM)
+    return "Only an admin of the team this workflow belongs to, or an organization owner or admin, can share it.";
+  if (ownerType === OwnerType.ORG)
+    return "Only an organization owner or admin can share a workflow that belongs to the organization.";
+  return "Only this workflow's owner, or an organization owner or admin, can share it.";
+}
+
+// A workflow that belongs to a team or the organization has no personal owner,
+// so the dialog says who can share it before anyone tries.
 export function sharingRestriction(
   ownerType: string | null | undefined,
 ): string | null {
   return ownerType === OwnerType.TEAM || ownerType === OwnerType.ORG
-    ? "Only an organization owner or admin can share a workflow that belongs to a team or the organization."
+    ? whoMayShare(ownerType)
     : null;
 }
-
-// Shown instead of the sharing controls when the server says this person
-// may not share the workflow.
-export const SHARING_NOT_ALLOWED =
-  "Only this workflow's owner, or an organization owner or admin, can share it.";
 
 export function teamName(
   teams: { id: string; name: string }[],
