@@ -8,8 +8,8 @@
 -- transaction, so the scan of existing rows holds no lock that blocks writes.
 -- teamId stays nullable: NULL is an org-home row, and deleting a team sets it.
 
--- The checks take an ACCESS EXCLUSIVE lock: fail rather than queue every query
--- on a table behind a long transaction. Mark it rolled back and deploy again.
+-- Fail rather than queue every query on a table behind a long transaction.
+-- Mark it rolled back and deploy again. The checks below wait less.
 SET LOCAL lock_timeout = '10s';
 
 -- Tag rows the startup bootstrap has not reached with the owner's personal org
@@ -125,35 +125,44 @@ DO $$
 DECLARE
     shared text;
 BEGIN
-    SELECT string_agg(format('%L in organization %s', slug, "owningOrgId"), ', ' ORDER BY "owningOrgId", slug)
+    SELECT string_agg(
+        format('%L in %L (%s)', c.slug, o."name", c."owningOrgId"),
+        ', ' ORDER BY c."owningOrgId", c.slug
+    )
     INTO shared
     FROM (
         SELECT "owningOrgId", slug FROM "StoreListing"
         GROUP BY "owningOrgId", slug
         HAVING count(*) > 1
-    ) AS clashes;
+    ) AS c
+    LEFT JOIN "Organization" o ON o."id" = c."owningOrgId";
     IF shared IS NOT NULL THEN
         RAISE EXCEPTION 'Listings share a slug within an organization (%). Give all but one listing of each a new slug, mark this migration rolled back (prisma migrate resolve --rolled-back 20261211120100_org_tenancy_required), then deploy again.', shared;
     END IF;
 END $$;
 
--- AddCheckConstraint
--- NOT VALID: checked for new rows from here on, existing rows in 20261211120200.
-ALTER TABLE "AgentGraph" ADD CONSTRAINT "AgentGraph_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "AgentGraphExecution" ADD CONSTRAINT "AgentGraphExecution_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "ChatSession" ADD CONSTRAINT "ChatSession_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "AgentPreset" ADD CONSTRAINT "AgentPreset_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "LibraryAgent" ADD CONSTRAINT "LibraryAgent_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "LibraryFolder" ADD CONSTRAINT "LibraryFolder_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "IntegrationWebhook" ADD CONSTRAINT "IntegrationWebhook_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "APIKey" ADD CONSTRAINT "APIKey_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "UserNotificationBatch" ADD CONSTRAINT "UserNotificationBatch_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "BuilderSearchHistory" ADD CONSTRAINT "BuilderSearchHistory_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "PendingHumanReview" ADD CONSTRAINT "PendingHumanReview_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "StoreListingVersion" ADD CONSTRAINT "StoreListingVersion_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
-ALTER TABLE "StoreListing" ADD CONSTRAINT "StoreListing_owningOrgId_not_null" CHECK ("owningOrgId" IS NOT NULL) NOT VALID;
-
 -- CreateIndex
 -- A listing's slug is unique within its organization. The per-user key stays:
 -- the marketplace still finds a listing by its creator's username and slug.
+-- Built before the checks below lock the busy tables, so they don't wait on it.
 CREATE UNIQUE INDEX "StoreListing_owningOrgId_slug_key" ON "StoreListing"("owningOrgId", "slug");
+
+-- AddCheckConstraint
+-- NOT VALID: checked for new rows from here on, existing rows in 20261211120200.
+-- Each check holds its table's ACCESS EXCLUSIVE lock until the commit, so a
+-- table locked early stays blocked while the later locks are waited for: each
+-- wait is short, and the busiest tables come last, locked for the least time.
+SET LOCAL lock_timeout = '2s';
+ALTER TABLE "UserNotificationBatch" ADD CONSTRAINT "UserNotificationBatch_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "BuilderSearchHistory" ADD CONSTRAINT "BuilderSearchHistory_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "LibraryFolder" ADD CONSTRAINT "LibraryFolder_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "IntegrationWebhook" ADD CONSTRAINT "IntegrationWebhook_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "AgentPreset" ADD CONSTRAINT "AgentPreset_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "StoreListingVersion" ADD CONSTRAINT "StoreListingVersion_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "StoreListing" ADD CONSTRAINT "StoreListing_owningOrgId_not_null" CHECK ("owningOrgId" IS NOT NULL) NOT VALID;
+ALTER TABLE "APIKey" ADD CONSTRAINT "APIKey_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "LibraryAgent" ADD CONSTRAINT "LibraryAgent_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "AgentGraph" ADD CONSTRAINT "AgentGraph_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "PendingHumanReview" ADD CONSTRAINT "PendingHumanReview_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "ChatSession" ADD CONSTRAINT "ChatSession_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
+ALTER TABLE "AgentGraphExecution" ADD CONSTRAINT "AgentGraphExecution_organizationId_not_null" CHECK ("organizationId" IS NOT NULL) NOT VALID;
