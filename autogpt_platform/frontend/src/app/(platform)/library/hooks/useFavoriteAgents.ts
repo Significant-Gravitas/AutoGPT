@@ -8,14 +8,13 @@ import {
   unpaginate,
 } from "@/app/api/helpers";
 import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
-import { useRecheckWhileSchedulesUnknown } from "@/services/schedules/useRecheckWhileSchedulesUnknown";
+import { useSchedulerProbe } from "@/services/schedules/useSchedulerProbe";
 
 interface Props {
   searchTerm: string;
 }
 
 export function useFavoriteAgents({ searchTerm }: Props) {
-  const recheckWhileSchedulesUnknown = useRecheckWhileSchedulesUnknown();
   const {
     data: agentsQueryData,
     fetchNextPage,
@@ -24,6 +23,7 @@ export function useFavoriteAgents({ searchTerm }: Props) {
     isFetchingNextPage,
     isLoading,
     isPlaceholderData,
+    refetch,
   } = useGetV2ListFavoriteLibraryAgentsInfinite(
     {
       page: 1,
@@ -34,12 +34,6 @@ export function useFavoriteAgents({ searchTerm }: Props) {
       query: {
         getNextPageParam: getPaginationNextPageNumber,
         placeholderData: keepPreviousData,
-        refetchInterval: (query) =>
-          recheckWhileSchedulesUnknown(
-            hasUnknownSchedules(
-              query.state.data ? unpaginate(query.state.data, "agents") : [],
-            ),
-          ),
       },
     },
   );
@@ -49,6 +43,9 @@ export function useFavoriteAgents({ searchTerm }: Props) {
       ? unpaginate(agentsQueryData, "agents")
       : [];
   const agentLoading = isLoading || isPlaceholderData;
+
+  // The Favorites list re-reads through the probe in useSchedulerProbe.
+  useSchedulerProbe(hasUnknownSchedules(allAgents), refetch);
 
   const agentCount = getPaginatedTotalCount(agentsQueryData);
 
