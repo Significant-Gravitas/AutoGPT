@@ -2150,6 +2150,10 @@ class TestProxyCredentialIsRevoked:
 # ---------------------------------------------------------------------------
 
 
+async def _create_direct(sandbox_cls, owner, *, egress, **kwargs):
+    return await sandbox_cls.create(**kwargs)
+
+
 class TestCreationEnvBehindTheSwapProxy:
     """A new box behind the proxy starts with placeholders in its own env, for
     what does not run through a command, and those credentials are granted to
@@ -2163,8 +2167,15 @@ class TestCreationEnvBehindTheSwapProxy:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
             patch(
-                "backend.copilot.tools.e2b_sandbox.proxy_address", return_value=proxy
+                "backend.copilot.tools.e2b_sandbox.egress_address",
+                AsyncMock(return_value=proxy),
             ),
+            # The pin itself is e2b_network's (its own tests); here, what the
+            # create is asked for, and the address it is told to pin to.
+            patch(
+                "backend.copilot.tools.e2b_sandbox.create_sandbox",
+                AsyncMock(side_effect=_create_direct),
+            ) as create,
             patch(
                 "backend.copilot.tools.e2b_sandbox.placeholder_grants",
                 AsyncMock(return_value={"github": "cred-default"}),
@@ -2185,10 +2196,13 @@ class TestCreationEnvBehindTheSwapProxy:
             )
         _, kwargs = mock_cls.create.call_args
         self.lookup, self.grant = lookup, grant
+        self.egress = create.await_args.kwargs["egress"]
         return kwargs
 
     def test_behind_the_proxy_the_box_starts_with_granted_placeholders(self):
         kwargs = self._create(proxy="proxy:1080", user_id="user-a")
+        # Pinned to exactly the address its placeholders assume.
+        assert self.egress == "proxy:1080"
         assert kwargs["envs"]["GH_TOKEN"] == "hsurr:github:cred-default"
         assert kwargs["envs"]["GITHUB_TOKEN"] == "hsurr:github:cred-default"
         # A chat's own box starts with the chat's pick, under the turn's ceiling.
@@ -2216,10 +2230,6 @@ class TestCreationEnvBehindTheSwapProxy:
         owner = EgressOwner(kind="session", id="sess-1", user_id="user-a")
         with (
             patch(
-                "backend.copilot.tools.e2b_sandbox.proxy_address",
-                return_value="proxy:1080",
-            ),
-            patch(
                 "backend.copilot.tools.e2b_sandbox.selected_credentials",
                 AsyncMock(return_value={"github": "cred-b"}),
             ),
@@ -2228,7 +2238,7 @@ class TestCreationEnvBehindTheSwapProxy:
                 AsyncMock(return_value={}),
             ) as lookup,
         ):
-            asyncio.run(_placeholder_grants(owner, session_id))
+            asyncio.run(_placeholder_grants(owner, "proxy:1080", session_id))
         lookup.assert_awaited_once_with(
             "user-a", providers=None, selected=selected, allowed_ids=None
         )
@@ -2236,6 +2246,7 @@ class TestCreationEnvBehindTheSwapProxy:
     def test_without_the_proxy_the_create_call_is_unchanged(self):
         kwargs = self._create(proxy=None, user_id="user-a")
         assert "envs" not in kwargs
+        assert self.egress is None
         self.lookup.assert_not_awaited()
         self.grant.assert_not_awaited()
 
@@ -2261,17 +2272,13 @@ class TestAnExpertsBoxStartsWithItsGrantsOnly:
 
         owner = EgressOwner(kind="expert", id="expert-1", user_id="user-a")
         with (
-            patch(
-                "backend.copilot.tools.e2b_sandbox.proxy_address",
-                return_value="proxy:1080",
-            ),
             patch("backend.copilot.integration_creds.experts_db", return_value=db),
             patch(
                 "backend.copilot.tools.e2b_sandbox.placeholder_grants",
                 AsyncMock(return_value={"github": "cred-granted"}),
             ) as lookup,
         ):
-            return await _placeholder_grants(owner), lookup
+            return await _placeholder_grants(owner, "proxy:1080"), lookup
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_the_lookup_is_narrowed_to_the_experts_grants(self):
@@ -2309,7 +2316,8 @@ class TestGrantsAreRenewedOnReconnect:
                 AsyncMock(return_value=MagicMock()),
             ),
             patch(
-                "backend.copilot.tools.e2b_sandbox.proxy_address", return_value=proxy
+                "backend.copilot.tools.e2b_sandbox.box_pinned",
+                AsyncMock(return_value=proxy is not None),
             ),
             patch(
                 "backend.copilot.tools.e2b_sandbox.renew_box_grants", AsyncMock()
