@@ -88,6 +88,7 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     # Copilot-UI or chat-session-only behaviour
     "TodoWrite": "drives the copilot task checklist UI",
     "add_understanding": "copilot's own memory of the user",
+    "read_understanding": "copilot's own memory of the user",
     "ask_question": "needs an interactive chat turn to answer",
     "end_interview": "closes the onboarding interview a chat session holds",
     "decompose_goal": "renders a plan card in the copilot UI",
