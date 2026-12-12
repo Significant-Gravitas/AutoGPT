@@ -1502,14 +1502,14 @@ pgp = ["gpg"]
 
 [[package]]
 name = "e2b"
-version = "2.64.0"
+version = "2.67.1"
 description = "E2B SDK that give agents cloud environments"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "e2b-2.64.0-py3-none-any.whl", hash = "sha256:a5fff266802661796539574878d82dbb8a17823be3013a6aeff1460b4cff1682"},
-    {file = "e2b-2.64.0.tar.gz", hash = "sha256:dbf6d9f673a0869dc34b1c73307dad1f7eedbd28101b4a25a8efd02f94b0b073"},
+    {file = "e2b-2.67.1-py3-none-any.whl", hash = "sha256:e4cc001708f9ae3d7fab2ae6fd353dd6921442416763d2e0858c5c4e6de3091f"},
+    {file = "e2b-2.67.1.tar.gz", hash = "sha256:37b69b2c5c4b60cf3689e8dab0c91757b6430b47ebec13d3d57a4a63573f5946"},
 ]
 
 [package.dependencies]
@@ -1520,7 +1520,7 @@ h2 = ">=4.4.1,<5"
 httpx = ">=0.27.0,<1.0.0"
 packaging = ">=24.1"
 protobuf-py = ">=0.6.0,<0.7"
-pyqwest = ">=0.12.0,<0.13"
+pyqwest = ">=0.15.0,<0.16"
 python-dateutil = ">=2.8.2"
 rich = ">=14.0.0"
 typing-extensions = ">=4.10.0"
@@ -6213,65 +6213,63 @@ files = [
 
 [[package]]
 name = "pyqwest"
-version = "0.12.0"
+version = "0.15.0"
 description = "A modern, high-performance HTTP client for Python and Rust."
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "pyqwest-0.12.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:03e8b74a4f6ad32759f0cee9c79d7bae37d3e8e346a17fe6795de992995b23fd"},
-    {file = "pyqwest-0.12.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:c1af3aad4eef813efc43f40a6e4e2791643d42f9218b6f1e9f9bdaa2a19bdc7d"},
-    {file = "pyqwest-0.12.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:dd55f27e4d526babb30c0d0e19c5517d7d6ecb59ab4219a30a5115fac1288698"},
-    {file = "pyqwest-0.12.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:699662fca52a1595a1ed9c169816b7654c0b28308b9284091e96bbc79b8e408f"},
-    {file = "pyqwest-0.12.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:1a8815ab7b61dc932379d42424e422a66df9634499095942e3b91bfd8f5e1dfd"},
-    {file = "pyqwest-0.12.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:0d4828c8dfbfee936c951cc467f0197891a752eb0d22d7469f1adb02152c400a"},
-    {file = "pyqwest-0.12.0-cp311-abi3-win_amd64.whl", hash = "sha256:3958c9ea1316e9b71290006f044e9c020daec5b5b652629bae9d2b26b6d5294d"},
-    {file = "pyqwest-0.12.0-cp311-abi3-win_arm64.whl", hash = "sha256:ab6f54ea17a34628f631ca7b1e010f0dd5891f75fd9b743afcbdf1d29740120d"},
-    {file = "pyqwest-0.12.0-cp313-cp313-macosx_10_12_x86_64.whl", hash = "sha256:ba88e09d0cb6166b72a4a120a10df863f10c77dac8f53538a7ac266798e14167"},
-    {file = "pyqwest-0.12.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:f2843c2f257db63580096f9bd4e83225a7c660a946693ec87777f906f5cdd21d"},
-    {file = "pyqwest-0.12.0-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:6319e35a3f867a1a57071cfe63364b9f35b38d4ae3a6231fcab5d3a82e9d5705"},
-    {file = "pyqwest-0.12.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:ba001c5f06a92426635d86c2ccb8a4c732f2bb1424361c68161f8726b5141520"},
-    {file = "pyqwest-0.12.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:39a7e94b109bc10b05a6151308bac6ead404a900768861216467544337a971d6"},
-    {file = "pyqwest-0.12.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:b8527b9795d7e72efaf0f2fcba6b293f85e1720201e44f94889ca33d263079e9"},
-    {file = "pyqwest-0.12.0-cp314-cp314-macosx_10_12_x86_64.whl", hash = "sha256:d9f952e66e848612f5222794112f203a51070f93ca7129c4df5d6c7ef8f4762c"},
-    {file = "pyqwest-0.12.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:4371bd32687cac6cd31ae61a424b3c072450fb9e1d82ad568c234bc9935e2db8"},
-    {file = "pyqwest-0.12.0-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:469ac955bccf7080c6ed92afdd023c633d6d704b4be0653b82741fda3a60c85b"},
-    {file = "pyqwest-0.12.0-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:05af8d0c6eb67661d6896824183b714a908321b3d10644594268b51d21a9cb1c"},
-    {file = "pyqwest-0.12.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:5f1f6599c0f826fd7e6717a3c6709d9fc25e1debc9e70bbb4b613c25377937c8"},
-    {file = "pyqwest-0.12.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:d4de6b62293d57153db308897988afdfd22e481c4399279c6332c9efbc183330"},
-    {file = "pyqwest-0.12.0-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:34399a6b4c2d03ece732d41ed051710ea35c70f7daed9590ce9916db6cde92e6"},
-    {file = "pyqwest-0.12.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:1335062111f4da599d58223eeeb051f839a2c588274258facf6091aca92201a3"},
-    {file = "pyqwest-0.12.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:218f7a00d01678c7f5f02a0248d3b601d87d9f882179305f0c8f0545eb88d733"},
-    {file = "pyqwest-0.12.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:27843d48330e2a163cf875e05294d9e4ea0e0e91bdbea956e3af630b678bd7d8"},
-    {file = "pyqwest-0.12.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:4cdb0f156e754caead9b8cf88fc2f2806ed81282960c9a39f8a07847110745fe"},
-    {file = "pyqwest-0.12.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:3208f670e601ddfbf6ff689c7717236dfeaf175fa934319d30a6c57df0e1c14c"},
-    {file = "pyqwest-0.12.0-cp315-abi3.abi3t-macosx_10_12_x86_64.whl", hash = "sha256:f7476abcdac195e33165e38e4e76c9c6e90785e14033b766912f24ff8f829198"},
-    {file = "pyqwest-0.12.0-cp315-abi3.abi3t-macosx_11_0_arm64.whl", hash = "sha256:faf377620445e9988b2e290fb805dd3a04ffa62e0f6d1da11e269cecc1d5a837"},
-    {file = "pyqwest-0.12.0-cp315-abi3.abi3t-manylinux_2_28_aarch64.whl", hash = "sha256:90fee9cd448324fbdc4ed2dff787749f19ac17315aa9e18d88ced0b843fc8dac"},
-    {file = "pyqwest-0.12.0-cp315-abi3.abi3t-manylinux_2_28_x86_64.whl", hash = "sha256:ae7b73b47e3fb2462a5292417d49e7780ce2dc9857e8bce7276ea2f090a90768"},
-    {file = "pyqwest-0.12.0-cp315-abi3.abi3t-musllinux_1_2_aarch64.whl", hash = "sha256:5f83e15b7bebc761e7b6a0f1cbac334d058e698fb49ba1328306660b00c3c92d"},
-    {file = "pyqwest-0.12.0-cp315-abi3.abi3t-musllinux_1_2_x86_64.whl", hash = "sha256:8057eddcae424eadbf15c9ab67f4aebdc2ce5f2cf1d8d4f6c34ca9d9ab62fef5"},
-    {file = "pyqwest-0.12.0-cp315-abi3.abi3t-win_amd64.whl", hash = "sha256:6c71f9f32cd344ac4f136010ea6a307201547123bce6ba61272421c93fb4fc6d"},
-    {file = "pyqwest-0.12.0-cp315-abi3.abi3t-win_arm64.whl", hash = "sha256:9ca7d29a469326604f7c048bc19d4592970fbc7ac494bc253ef0779a57e1a9aa"},
-    {file = "pyqwest-0.12.0-cp315-cp315-macosx_10_12_x86_64.whl", hash = "sha256:dca14e8c4aa3d79601c91e408e33df0bf463c8166539b394715637f49f90362a"},
-    {file = "pyqwest-0.12.0-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:729a81368abcbe6be708a96da1ec8802969082ffaab35d1e08a520e3c0453a49"},
-    {file = "pyqwest-0.12.0-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:645072f8e9138556e27f6c9384dd1fe0bdef3f1be50534d2c1d9ffeea9a53de9"},
-    {file = "pyqwest-0.12.0-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:d302f7bf0c072397aafe2cbe6a398743e5c37add3500048bbe0b26bba823075f"},
-    {file = "pyqwest-0.12.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:ead61088e5226349624965025d297ed893dd947e05ccf315006322c824ef9a4e"},
-    {file = "pyqwest-0.12.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:db85298d530bcd50234c48dfd18facbe75a3c8f0f16e04ace389617d48a3093f"},
-    {file = "pyqwest-0.12.0-cp315-cp315t-macosx_10_12_x86_64.whl", hash = "sha256:f87b16a83d8e0bc5b639163819c53a9e975ea2fbeec133ecbd2ffce0796dab27"},
-    {file = "pyqwest-0.12.0-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:fa846050a669d0eacc2c2aa425eda403b3e443a374ff84c5c16c9f82624a2a9d"},
-    {file = "pyqwest-0.12.0-cp315-cp315t-manylinux_2_28_aarch64.whl", hash = "sha256:5f08aeda136ffcb454c11b1e7bb98a85853ea779424cc30e98a9e5e762b84fea"},
-    {file = "pyqwest-0.12.0-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:0b770869bae9e15c13e8823ed71155d2a9e7fa3f4cba3da65d2b4b668e5b3a1e"},
-    {file = "pyqwest-0.12.0-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:a25bdfbdc859d937de818db60d839f523c9d4792c2b85a23667861cc0791246e"},
-    {file = "pyqwest-0.12.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:ac6a7de3327ee56e736108ab72a21efc5dfddd41ce4c19e4469c1e8448a6696e"},
-    {file = "pyqwest-0.12.0-pp311-pypy311_pp73-macosx_10_12_x86_64.whl", hash = "sha256:d8e757161f3c812c27b885a0a6334aa12b98a113a0f1164725175420bdc451f5"},
-    {file = "pyqwest-0.12.0-pp311-pypy311_pp73-macosx_11_0_arm64.whl", hash = "sha256:4579b040fb22226473741c5c901fae86655a695451eb4bfc399b758ca8370420"},
-    {file = "pyqwest-0.12.0-pp311-pypy311_pp73-manylinux_2_28_aarch64.whl", hash = "sha256:cc9fa48ba09dd96568c1c46eaffda61809d66ef4013957b2a70152a802b19e34"},
-    {file = "pyqwest-0.12.0-pp311-pypy311_pp73-manylinux_2_28_x86_64.whl", hash = "sha256:38811c3d6a7cfacf9b013c6fe0d948f668d247896edc9545df7ca0b02de64360"},
-    {file = "pyqwest-0.12.0-pp311-pypy311_pp73-musllinux_1_2_aarch64.whl", hash = "sha256:e5d634ef3a5c569a3762c3393c297f9d5be618a7506c021238a263da80b1d9d0"},
-    {file = "pyqwest-0.12.0-pp311-pypy311_pp73-musllinux_1_2_x86_64.whl", hash = "sha256:dcef82a96cdfb1946b0b0705e41019eb077e498dc3ce5ade52a962d338f51ca6"},
-    {file = "pyqwest-0.12.0.tar.gz", hash = "sha256:83ff498bd53bee92a2d2bf14476679307a99c78421c02cae08ec113bed2fbd7d"},
+    {file = "pyqwest-0.15.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:322b6c6717a8345c56ceb3f6a62e005c31a2e6b5de92e528a30cbb7814c56fb3"},
+    {file = "pyqwest-0.15.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:6121a22dbf1258e5700222d02453058bcedc1925f5250bf9842ce69b8c587e78"},
+    {file = "pyqwest-0.15.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:6830939091a32a6570a2a4e58d0280eac497f9802112275e5c81a0f08f5d1959"},
+    {file = "pyqwest-0.15.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:0c93dccf325007c4769d31073b99dc6a19efa0378f2d76979a228872e4cb7a03"},
+    {file = "pyqwest-0.15.0-cp311-abi3-manylinux_2_31_riscv64.whl", hash = "sha256:322af1965f175d003363d7c15c5f3c4c6b4015255d078a1004110fe163962dec"},
+    {file = "pyqwest-0.15.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:6f59fbbefea80dcd3793e7611888a1074ab5801ff6ffad47733c692440d522d5"},
+    {file = "pyqwest-0.15.0-cp311-abi3-musllinux_1_2_riscv64.whl", hash = "sha256:05c4863a9c7ba1a2acc3121dacef1de55e1bdde8ef95d7122e864a975bdb826e"},
+    {file = "pyqwest-0.15.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:b6e5e8f1fa7ec87c3ca57e6fbe3d43cb1fc66461e428a1322704a5da11f7a8ef"},
+    {file = "pyqwest-0.15.0-cp311-abi3-win_amd64.whl", hash = "sha256:4aa0802b940513d9ef7475568daf8f8bbf0c4ab15fd66e9ae74fb6b591873019"},
+    {file = "pyqwest-0.15.0-cp311-abi3-win_arm64.whl", hash = "sha256:960f4d2f1a161af5b4ccfeed3c056842bfacb95ba69ede853f0ea1293ade37ff"},
+    {file = "pyqwest-0.15.0-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:b5a0eb610d7c56ba2e963b6dec3bc90ca83ca9905987f3864d9a17e08e8cea28"},
+    {file = "pyqwest-0.15.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:b1c803ec08b2d82890762c90ed03d5d0eae86fbd0613fe145868cc187bfb854f"},
+    {file = "pyqwest-0.15.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:f643acbbccddc18443ecab72cb94eb1e59a471bc24a98a2491690dab9825a4c4"},
+    {file = "pyqwest-0.15.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:ae6450d0017b0bfc198d6fa45fb49fb8e59ad69201cbe4ce239372e69aec9487"},
+    {file = "pyqwest-0.15.0-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:b31e1380f607e6958029ec99161cc0dc0c7defdb12ba5e827ba431a33556d633"},
+    {file = "pyqwest-0.15.0-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:bf3f6f74918d7ee3435785251e23be1f409030315ad74d535930a2608b9101cf"},
+    {file = "pyqwest-0.15.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:8ed040c304f6af4e4cd6bd5938cabfe899861d2e8050577e3a2d8330bd5f82e3"},
+    {file = "pyqwest-0.15.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:1f94300239a824e884afb6d4d1147cdeb204b45713be7eac3a134b8e11261c47"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:c8c0cd6fbce6f944263dc8ce7eb1eeda1309575af8f8ec466ce27c17ec014461"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:96b13605340482b390d83ddd3a7848fee32ecc550a5de96bfe46eb59d0bc2770"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:41bea455b09cba046fff8a2f3e7ca583f0b70ce6f5e3ce2a3e04d28d073bdd85"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:8f67f28878e75ccafa0baade2c5b46ea0daee5f8dcf7261a501ec882dda25ef8"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-manylinux_2_31_riscv64.whl", hash = "sha256:81e5763559448710d86f19be7502fe37997a5df661d738f975c427abb1ecdd7a"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:ffa3c31aedd9f883706cdfef7da4e458886fff20e5ededcfa6893a6f1675a606"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-musllinux_1_2_riscv64.whl", hash = "sha256:13f315568652695bbc3aa8aef7c57a76d060fbb4b5d11a33f6af3e61ae9f266a"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:5713852a199b04d882b6c6cf4ce99c004f1609c7ee7062680fb5d19b2b6beb41"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-win_amd64.whl", hash = "sha256:ffa73a4529321e7fb6c7a5ff3793d2eef2a829ae0b25bc9fecb6c1e5a1675703"},
+    {file = "pyqwest-0.15.0-cp314-cp314t-win_arm64.whl", hash = "sha256:20d8dc2037724c0e249d9d922c07ccdaa730fed0b39c4e1f717f78efb169ce26"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-macosx_10_12_x86_64.whl", hash = "sha256:cc7ef0af70fb91410c471729aeeb401e2b61cc505359c9e138218e5988010bcf"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-macosx_11_0_arm64.whl", hash = "sha256:c38cec99e4b8cb869ee4e6836c0eaf8003b11d555f8dca228bb19529a56e0905"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-manylinux_2_28_aarch64.whl", hash = "sha256:d70123b1cc4c0c56b63d0e0ad2198e6999b018649e702920eca7f70dbc3381ce"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-manylinux_2_28_x86_64.whl", hash = "sha256:2cd1d1a43d6b98fbeac787566cc6b6fa528fc1b7d4bcd4079b0e32d8a72b4569"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-manylinux_2_31_riscv64.whl", hash = "sha256:0f4c65c42cb35326f811607b8bab04823524e6851f69d118120d82361381aef8"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-musllinux_1_2_aarch64.whl", hash = "sha256:40685caeb09306f406fd9645e17e411b9d80a77f44f83379635e10de56ea95e0"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-musllinux_1_2_riscv64.whl", hash = "sha256:7577c8010987f1038f24fcfba862929099b61b36b31e0d9c32d53a881da3fc5a"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-musllinux_1_2_x86_64.whl", hash = "sha256:20881d19f21e4559a9e431306546dc6ec6db2a14845aaed9cfaea7aff4236156"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-win_amd64.whl", hash = "sha256:23719f5f3c7f215ea425fb2fde104aa2f44b80d4f4ceb956a9c5a478f2637274"},
+    {file = "pyqwest-0.15.0-cp315-abi3.abi3t-win_arm64.whl", hash = "sha256:98b1bef90f24ab71ca421612daf45a55ee099ce371cc204a855defafd3bf66d8"},
+    {file = "pyqwest-0.15.0-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:b135e47739d660846f72b0286dbc66a20046f9cdc03248b7042fca0994b69dcc"},
+    {file = "pyqwest-0.15.0-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:1244a39178a1e4f910cba26683a8b704ddad6cc501339c47e871b06e778995fc"},
+    {file = "pyqwest-0.15.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:66f96489ba5629d3985acb4a8fee1cf4f1a60a26737883fe30716542ef9b7ea5"},
+    {file = "pyqwest-0.15.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:4b641ac836df29e7b77b6083dd294ef3d66a60b576fdef90a7b2e14f10bf3da5"},
+    {file = "pyqwest-0.15.0-cp315-cp315t-manylinux_2_28_aarch64.whl", hash = "sha256:de08091fb62d706eeb4406ad8c7996282b1656821516cd54959ef97babae61d3"},
+    {file = "pyqwest-0.15.0-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:907bf29b2fc667036f6ca6000bb765b43997bfaa98ca6beb4d35156d507006b8"},
+    {file = "pyqwest-0.15.0-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:a900c95945d14d18467e9ceca1b8ec446e0f874873d810b132d51d5d34532029"},
+    {file = "pyqwest-0.15.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:2e22db7883fe0bf2b6934f4e1b9744696bb0daa5c1b1243c17873b37f1877259"},
+    {file = "pyqwest-0.15.0-pp311-pypy311_pp73-manylinux_2_28_aarch64.whl", hash = "sha256:1342b33156565c987c91cc487f4fce18754701efd78881d9d184e08700c8656d"},
+    {file = "pyqwest-0.15.0-pp311-pypy311_pp73-manylinux_2_28_x86_64.whl", hash = "sha256:2183689a99247591f22eafafeb422ff4e87900f3304455edc52122461f91ff0c"},
+    {file = "pyqwest-0.15.0-pp311-pypy311_pp73-musllinux_1_2_aarch64.whl", hash = "sha256:db2cf70c85b7f7852eec1572ce69744b2b8c4adcaeea2882553516827c589eec"},
+    {file = "pyqwest-0.15.0-pp311-pypy311_pp73-musllinux_1_2_x86_64.whl", hash = "sha256:25182d866d0153037616a692ff67bf23d9b60347651bae00da4c104eac0bddc0"},
+    {file = "pyqwest-0.15.0.tar.gz", hash = "sha256:fccdf31eafa23752a9cc388d8693cf48e9ca8c7b75a856099cb872c42cd5a74d"},
 ]
 
 [package.dependencies]
