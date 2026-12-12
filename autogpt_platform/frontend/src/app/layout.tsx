@@ -9,7 +9,6 @@ import { ErrorBoundary } from "@/components/molecules/ErrorBoundary/ErrorBoundar
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { SetupAnalytics } from "@/services/analytics";
 import { buildConsentDefaultsScript } from "@/services/analytics/consent-mode";
-import { VercelSpeedInsights } from "@/services/analytics/VercelSpeedInsights";
 import { ConsentWithdrawalReload } from "@/services/consent/ConsentWithdrawalReload";
 import { TrackerCookieCleanup } from "@/services/consent/TrackerCookieCleanup";
 import {
@@ -124,7 +123,6 @@ export default async function RootLayout({
             />
             <div className="flex min-h-screen flex-col items-stretch justify-items-stretch supports-[min-height:100dvh]:min-h-dvh">
               {children}
-              <VercelSpeedInsights />
 
               {/* React Query DevTools is only available in development */}
               {process.env.NEXT_PUBLIC_REACT_QUERY_DEVTOOL && (
