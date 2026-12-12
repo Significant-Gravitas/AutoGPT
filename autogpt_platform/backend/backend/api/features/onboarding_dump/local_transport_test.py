@@ -101,7 +101,7 @@ async def test_the_greeting_is_written_by_the_local_model(
     local_model: LocalModelServer, mocker: MockerFixture
 ):
     mocker.patch.object(intro, "known_providers", return_value=PROVIDERS)
-    mocker.patch.object(intro, "_fetch_langfuse_prompt", AsyncMock(return_value=None))
+    mocker.patch.object(intro, "_fetch_managed_prompt", AsyncMock(return_value=None))
     local_model.replies[LOCAL_MODEL] = json.dumps(GREETING)
 
     greeting, prompts = await intro.generate_intro(TRANSCRIPT)
@@ -138,7 +138,7 @@ async def test_the_greeting_s_backup_races_only_a_different_model(
     # as None here however slowly the runner sends it.
     race = mocker.spy(intro, "race")
     mocker.patch.object(intro, "known_providers", return_value=PROVIDERS)
-    mocker.patch.object(intro, "_fetch_langfuse_prompt", AsyncMock(return_value=None))
+    mocker.patch.object(intro, "_fetch_managed_prompt", AsyncMock(return_value=None))
     if greeting_models:
         mocker.patch.object(intro, "_MODEL", greeting_models[0])
         mocker.patch.object(intro, "_BACKUP_MODEL", greeting_models[1])
