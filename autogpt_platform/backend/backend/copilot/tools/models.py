@@ -1,5 +1,6 @@
 """Pydantic models for tool responses."""
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -24,6 +25,9 @@ from backend.data.feedback_prompts import FeedbackPromptKind
 from backend.data.graph import BaseGraph, GraphTriggerInfo
 from backend.data.model import CredentialsMetaInput
 from backend.integrations.providers import ProviderName
+from backend.util.settings import Config
+
+_config = Config()
 
 
 class ResponseType(str, Enum):
@@ -174,21 +178,64 @@ class ResponseType(str, Enum):
 
 
 # Set while a tool runs for an External API client, such as an MCP client.
-# Its session is made for that one call, so its id means nothing to the client.
+# Its session is made for that one call, so its id means nothing to the client,
+# and a path in the app opens only inside the app, so it gets full links.
 # Read when a response is serialized: only what `BaseTool.execute` serializes
-# while the tool runs leaves the id out, and there `model_dump()` drops it as
-# `model_dump_json()` does. A response serialized afterwards keeps it.
+# while the tool runs is changed for the client, and there `model_dump()` does
+# what `model_dump_json()` does. A response serialized afterwards is unchanged.
 _external_caller: ContextVar[bool] = ContextVar("tool_external_caller", default=False)
+
+# Response fields that hold a path in the app.
+_APP_LINK_FIELDS = ("library_agent_link", "agent_page_link", "billing_url")
+# The app's pages a tool's text names, as path patterns.
+_APP_PAGES = (
+    r"library/agents/[\w{}-]+",
+    r"library",
+    r"build\?flowID=[\w-]+",
+    r"settings(?:/[\w-]+)?",
+    r"marketplace/agent/[\w{}-]+(?:/[\w{}-]+)?",
+)
+# One of those pages in a tool's text, not inside a full link or a file path.
+_APP_PAGE = re.compile(rf"(?<![\w/.:~])/(?:{'|'.join(_APP_PAGES)})(?![\w/-]|\.\w)")
+# The app's Files page, where a signed-in user finds a workspace file. An
+# external client gets it in place of a `workspace://` reference only the chat
+# resolves; a signed download link would leave a working secret in its chat.
+FILES_PAGE = "/artifacts"
 
 
 @contextmanager
 def answering_external_caller(external: bool) -> Iterator[None]:
-    """While open, a response leaves out its session_id if `external`."""
+    """While open, a response leaves out its session_id and links to the app in
+    full if `external`."""
     token = _external_caller.set(external)
     try:
         yield
     finally:
         _external_caller.reset(token)
+
+
+def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
+    """A serialized response as an External API client gets it: without the
+    session id, and with full links where the chat gets paths in the app."""
+    data.pop("session_id", None)
+    app = (_config.frontend_base_url or _config.platform_base_url).rstrip("/")
+    if not app:
+        return data
+    for field in _APP_LINK_FIELDS:
+        if (link := data.get(field)) and link.startswith("/"):
+            data[field] = app + link
+    download_url = data.get("download_url")
+    if download_url and download_url.startswith("workspace://"):
+        data["download_url"] = app + FILES_PAGE
+    if message := data.get("message"):
+        data["message"] = _pages_in_full(message, app)
+    if suggestions := data.get("suggestions"):
+        data["suggestions"] = [_pages_in_full(text, app) for text in suggestions]
+    return data
+
+
+def _pages_in_full(text: str, app: str) -> str:
+    return _APP_PAGE.sub(lambda page: app + page.group(0), text)
 
 
 # Base response model
@@ -204,9 +251,7 @@ class ToolResponseBase(ImageCarrier):
     @model_serializer(mode="wrap")
     def _for_the_caller(self, handler: SerializerFunctionWrapHandler):
         data = handler(self)
-        if _external_caller.get():
-            data.pop("session_id", None)
-        return data
+        return _for_an_external_caller(data) if _external_caller.get() else data
 
     # None until the producer declares it, and the content judge then reads the
     # whole response.

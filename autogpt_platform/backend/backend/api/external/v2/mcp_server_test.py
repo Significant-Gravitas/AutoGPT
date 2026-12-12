@@ -42,8 +42,13 @@ from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import RateLimitUnavailable
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.copilot.tools import models as tool_models
 from backend.copilot.tools.base import CARD_HINTS
-from backend.copilot.tools.models import ErrorResponse, FolderDeletedResponse
+from backend.copilot.tools.models import (
+    AgentOutputResponse,
+    ErrorResponse,
+    FolderDeletedResponse,
+)
 from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
 from backend.util.exceptions import GraphValidationError
 from backend.util.workspace_test import _make_workspace_file
@@ -648,6 +653,37 @@ async def test_a_result_leaves_out_the_session_made_for_the_call(
     reply = json.loads(result.content[0].text)
     assert reply["type"] == ("error" if fails else "folder_deleted"), reply
     assert "session_id" not in reply
+
+
+async def test_a_client_gets_full_links_to_the_app(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """A path in the app opens only inside the app, so a client gets the full
+    link, in the reply's fields and in its text."""
+    mocker.patch.object(tool_models._config, "frontend_base_url", "https://app.example")
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("view_agent_output")),
+    )
+    mocker.patch.object(
+        type(TOOL_REGISTRY["view_agent_output"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=AgentOutputResponse(
+            message="No runs yet. Open it at /library/agents/la-1.",
+            agent_name="Digest",
+            agent_id="g-1",
+            library_agent_link="/library/agents/la-1",
+        ),
+    )
+
+    result = await _call("view_agent_output", {})
+
+    reply = json.loads(result.content[0].text)
+    assert (reply["library_agent_link"], reply["message"]) == (
+        "https://app.example/library/agents/la-1",
+        "No runs yet. Open it at https://app.example/library/agents/la-1.",
+    )
 
 
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(

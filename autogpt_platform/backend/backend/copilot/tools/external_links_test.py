@@ -1,0 +1,219 @@
+"""An External API client, such as an MCP client, has no app around it to open
+a path in the app, so it gets a full link where the chat gets the path, and the
+Files page for a workspace file, never a signed download link."""
+
+import json
+
+import pytest
+import pytest_mock
+
+from backend.copilot.tools import models
+from backend.copilot.tools.models import (
+    FILES_PAGE,
+    AgentSavedResponse,
+    ErrorResponse,
+    ExecutionStartedResponse,
+    NoResultsResponse,
+    PlatformInfoResponse,
+    ToolResponseBase,
+    answering_external_caller,
+)
+from backend.copilot.tools.workspace_files import WorkspaceWriteResponse
+
+APP = "https://app.example"
+
+
+@pytest.fixture(autouse=True)
+def app_url(mocker: pytest_mock.MockerFixture) -> None:
+    mocker.patch.object(models._config, "frontend_base_url", APP)
+    mocker.patch.object(models._config, "platform_base_url", "https://api.example")
+
+
+def _as_sent(response: ToolResponseBase, external: bool) -> dict:
+    """The response as `BaseTool.execute` sends it to the caller."""
+    with answering_external_caller(external):
+        return json.loads(response.model_dump_json(exclude_none=True))
+
+
+def _written_file() -> WorkspaceWriteResponse:
+    return WorkspaceWriteResponse(
+        message="Wrote q3.csv to workspace (12 bytes)",
+        file_id="f-1",
+        name="q3.csv",
+        path="/reports/q3.csv",
+        mime_type="text/csv",
+        size_bytes=12,
+        download_url="workspace://f-1#text/csv",
+    )
+
+
+@pytest.mark.parametrize("external", [True, False], ids=["external", "chat"])
+@pytest.mark.parametrize(
+    "response, paths",
+    [
+        pytest.param(
+            ExecutionStartedResponse(
+                message="Started the run.",
+                execution_id="ex-1",
+                graph_id="g-1",
+                graph_name="Digest",
+                library_agent_link="/library/agents/la-1",
+            ),
+            {"library_agent_link": "/library/agents/la-1"},
+            id="a run",
+        ),
+        pytest.param(
+            AgentSavedResponse(
+                message="Saved.",
+                agent_id="g-1",
+                agent_name="Digest",
+                library_agent_id="la-1",
+                library_agent_link="/library/agents/la-1",
+                agent_page_link="/build?flowID=g-1",
+            ),
+            {
+                "library_agent_link": "/library/agents/la-1",
+                "agent_page_link": "/build?flowID=g-1",
+            },
+            id="a saved workflow",
+        ),
+        pytest.param(
+            PlatformInfoResponse(message="Plans.", topic="pricing"),
+            {"billing_url": "/settings/billing"},
+            id="the billing page",
+        ),
+    ],
+)
+def test_a_link_to_the_app_is_full_only_for_an_external_caller(
+    response: ToolResponseBase, paths: dict[str, str], external: bool
+):
+    sent = _as_sent(response, external)
+
+    assert {field: sent[field] for field in paths} == {
+        field: APP + path if external else path for field, path in paths.items()
+    }
+
+
+@pytest.mark.parametrize(
+    "text, sent_text",
+    [
+        (
+            "Started the run. View at /library/agents/la-1.",
+            f"Started the run. View at {APP}/library/agents/la-1.",
+        ),
+        (
+            "Link a workflow at: /library/agents/{agent_id}. Use run_agent.",
+            f"Link a workflow at: {APP}/library/agents/{{agent_id}}. Use run_agent.",
+        ),
+        (
+            "Link one at: /marketplace/agent/agent_id",
+            f"Link one at: {APP}/marketplace/agent/agent_id",
+        ),
+        ("Edit it at /build?flowID=g-1 now", f"Edit it at {APP}/build?flowID=g-1 now"),
+        (
+            "Add credits at /settings/billing.",
+            f"Add credits at {APP}/settings/billing.",
+        ),
+        ("[Open it](/library/agents/la-1)", f"[Open it]({APP}/library/agents/la-1)"),
+    ],
+)
+def test_an_external_caller_reads_a_page_in_the_text_as_a_full_link(
+    text: str, sent_text: str
+):
+    assert _as_sent(ErrorResponse(message=text), external=True)["message"] == sent_text
+    assert _as_sent(ErrorResponse(message=text), external=False)["message"] == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "File not found at path: /library/notes.md",
+        "Viewed chart.png. Also saved to /build/out.png.",
+        "Saved to /home/user/library/agents/notes.md",
+        "Read /settings.json first.",
+        f"Already a full link: {APP}/library/agents/la-1",
+        "A full link elsewhere: https://example.com/library/agents/la-1",
+    ],
+)
+def test_text_that_names_no_page_in_the_app_reaches_an_external_caller_as_is(
+    text: str,
+):
+    """A file path or a full link is not a page in the app."""
+    assert _as_sent(ErrorResponse(message=text), external=True)["message"] == text
+
+
+def test_an_external_caller_reads_a_suggestion_with_a_full_link():
+    response = NoResultsResponse(
+        message="No workflows found.",
+        suggestions=["Try different keywords", "Check your library at /library"],
+    )
+
+    assert _as_sent(response, external=True)["suggestions"] == [
+        "Try different keywords",
+        f"Check your library at {APP}/library",
+    ]
+
+
+def test_an_external_caller_finds_a_workspace_file_on_the_files_page():
+    """A `workspace://` reference opens only in the chat, and a signed download
+    link would leave a working secret in the client's chat log."""
+    assert _as_sent(_written_file(), external=True)["download_url"] == (
+        f"{APP}{FILES_PAGE}"
+    )
+    assert _as_sent(_written_file(), external=False)["download_url"] == (
+        "workspace://f-1#text/csv"
+    )
+
+
+def test_a_python_dump_for_an_external_caller_has_the_full_links():
+    """`model_dump()` and `model_dump_json()` give the caller the same thing."""
+    response = ExecutionStartedResponse(
+        message="View at /library/agents/la-1.",
+        execution_id="ex-1",
+        graph_id="g-1",
+        graph_name="Digest",
+        library_agent_link="/library/agents/la-1",
+    )
+
+    with answering_external_caller(True):
+        dumped = response.model_dump()
+
+    assert dumped["library_agent_link"] == f"{APP}/library/agents/la-1"
+    assert dumped["message"] == f"View at {APP}/library/agents/la-1."
+
+
+def test_the_platform_url_stands_in_for_an_unset_frontend_url(
+    mocker: pytest_mock.MockerFixture,
+):
+    mocker.patch.object(models._config, "frontend_base_url", "")
+
+    sent = _as_sent(PlatformInfoResponse(message="Plans.", topic="pricing"), True)
+
+    assert sent["billing_url"] == "https://api.example/settings/billing"
+
+
+def test_with_no_url_for_the_app_an_external_caller_gets_the_paths(
+    mocker: pytest_mock.MockerFixture,
+):
+    """A server that doesn't know where it's hosted has no full link to give."""
+    mocker.patch.object(models._config, "frontend_base_url", "")
+    mocker.patch.object(models._config, "platform_base_url", "")
+    response = ExecutionStartedResponse(
+        message="View at /library/agents/la-1.",
+        execution_id="ex-1",
+        graph_id="g-1",
+        graph_name="Digest",
+        library_agent_link="/library/agents/la-1",
+        session_id="s-1",
+    )
+
+    sent = _as_sent(response, external=True)
+
+    assert (sent["library_agent_link"], sent["message"]) == (
+        "/library/agents/la-1",
+        "View at /library/agents/la-1.",
+    )
+    assert "session_id" not in sent
+    assert _as_sent(_written_file(), external=True)["download_url"] == (
+        "workspace://f-1#text/csv"
+    )

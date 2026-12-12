@@ -251,6 +251,8 @@ Each tool is listed with a title and four hints about what it does, which client
 
 An assistant learns each tool's arguments from the server, so you only need this section to call the tools from your own code. A tool returns one JSON object, sent as text in the first content part of its result. The object's `type` says what kind of answer it is and its `message` describes it in words.
 
+A link to AutoGPT in a result, such as `library_agent_link` or a page the `message` names, is a full link to the platform that opens once you sign in. A workspace file's `download_url` is the Files page, where you find and download the file after signing in, rather than a download link that would work for anyone who has it.
+
 Running an agent takes three calls:
 
 | Tool | Arguments | What it returns |
