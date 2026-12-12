@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../src/env";
+import { applyTier } from "../src/apply";
 import { handleRequest } from "../src/index";
-import { parseExtraState, saveLink, type LinkRow } from "../src/store";
+import { getExtraRoles, getTiers, parseExtraState, recordGivenExtra, saveLink, type LinkRow } from "../src/store";
 import { runCron } from "../src/sync";
 import {
   allLinks,
@@ -153,6 +154,60 @@ describe("extra roles beside the tiers", () => {
     expect(world.discord.roles("dA")).toEqual([]);
     expect(world.discord.roles("dB")).toEqual(["role-contributor", "role-merged-5"]);
     expect((await allLinks()).map((row) => row.discord_id)).toEqual(["dB"]);
+  });
+
+  it("gives the old account back what a refused move already took off, and makes its link due", async () => {
+    world.github.users.set(320, { login: "mover", opened: 8, merged: 7 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    world.discord.members.set("dB", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 320 });
+    expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
+
+    // The move takes the tier role off, then Discord won't take Contributor off.
+    world.discord.refusedRoles.add(ROLE);
+    const refused = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dB", githubUserId: 320 });
+
+    expect(refused.response.status).toBe(500);
+    expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await link("dA")).toMatchObject({ github_id: 320, apply_due_at: world.clock.now });
+    expect(world.discord.roles("dB")).toEqual([]);
+  });
+
+  it("has the next run give back what a refused move couldn't return, Contributor as the bot's", async () => {
+    world.github.users.set(321, { login: "mover", opened: 8, merged: 7 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    world.discord.members.set("dB", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 321 });
+    // Contributor comes off first; then Discord refuses the tier role, and
+    // won't let Contributor be given back.
+    const member = world.discord.members.get("dA");
+    if (member) member.roles = [ROLE, "role-merged-5"];
+    world.discord.refusedRoles.add("role-merged-5");
+    world.discord.refusedAdds.add(ROLE);
+
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dB", githubUserId: 321 });
+    expect(world.discord.roles("dA")).toEqual(["role-merged-5"]);
+
+    world.discord.refusedRoles.clear();
+    world.discord.refusedAdds.clear();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await entries("dA")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
+  });
+
+  it("forgets a removal by a person the cron hasn't seen yet when the account links another GitHub account", async () => {
+    world.github.users.set(322, { login: "first", opened: 8, merged: 7 });
+    world.github.users.set(323, { login: "second", opened: 8, merged: 7 });
+    world.discord.members.set("d1", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d1", githubUserId: 322 });
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+
+    removeByHand("d1", ROLE);
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d1", githubUserId: 323 });
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await entries("d1")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
   });
 
   it("31. a Discord account that links a GitHub account with no merged PRs loses only a bot-given Contributor", async () => {
@@ -357,6 +412,43 @@ describe("extra roles beside the tiers", () => {
     expect(await entries("dA")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
   });
 
+  it("keeps a grant recorded between the relink's read of the roles and its save", async () => {
+    world.github.users.set(326, { login: "first", opened: 8, merged: 7 });
+    world.github.users.set(327, { login: "second", opened: 2, merged: 1 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    await linked("dA", 326, 7, ["role-merged-5"], { apply_due_at: null, applied_role_id: "role-merged-5" });
+    const grantedAt = world.clock.now;
+    // A cron apply for the old link gives Contributor and records it just after
+    // the relink has read the member's roles.
+    world.discord.afterMemberRead = async (userId) => {
+      world.discord.members.get(userId)?.roles.push(ROLE);
+      await recordGivenExtra(world.env, userId, { role_id: ROLE, by: "bot", at: grantedAt, off: false });
+    };
+
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 327 });
+
+    // The new account doesn't earn Contributor, and the bot gave this copy, so it comes off.
+    expect(world.discord.roles("dA")).toEqual(["role-merged"]);
+    expect(await entries("dA")).toEqual([]);
+  });
+
+  it("still forgets a removal by a person on a relink when the member's roles can't be read", async () => {
+    world.github.users.set(324, { login: "first", opened: 8, merged: 7 });
+    world.github.users.set(325, { login: "second", opened: 9, merged: 8 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 324 });
+    removeByHand("dA", ROLE);
+    world.clock.advance(HOUR);
+    await makeDue();
+    await runCron(world.env, world.deps);
+    expect(await entries("dA")).toEqual([expect.objectContaining({ off: true })]);
+
+    world.discord.memberReadFailure = 503;
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 325 });
+
+    expect(await entries("dA")).toEqual([]);
+  });
+
   it("keeps who gave an extra role when a later one fails part way, and takes both off on unlink", async () => {
     await env.DB.prepare(
       "INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES ('role-veteran', 'Veteran', 1, 20)",
@@ -422,6 +514,48 @@ describe("extra roles beside the tiers", () => {
 
     expect(world.discord.roles("dA")).toEqual([]);
     expect(await entries("dA")).toEqual([]);
+  });
+
+  it("doesn't overwrite a grant another apply recorded after this one read the link, and makes the link due", async () => {
+    const granted = { role_id: ROLE, by: "bot", at: world.clock.now - HOUR, off: false };
+    await linked("d1", 330, 7, [ROLE, "role-merged-5"], {
+      applied_role_id: "role-merged-5",
+      extra_state: JSON.stringify([granted]),
+    });
+    const stored = await link("d1");
+    if (!stored) throw new Error("no link");
+    // This apply read the link before the other recorded its grant.
+    const stale: LinkRow = { ...stored, extra_state: "[]" };
+
+    await applyTier(world.env, world.deps, stale, await getTiers(world.env), await getExtraRoles(world.env));
+
+    expect(await entries("d1")).toEqual([granted]);
+    expect((await link("d1"))?.apply_due_at).toBe(world.clock.now);
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+  });
+
+  it("refuses its final save when another apply's grant landed before this one's own grant was recorded", async () => {
+    await env.DB.prepare(
+      "INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES ('role-second', 'Second', 1, 5)",
+    ).run();
+    const other = { role_id: "role-second", by: "bot", at: world.clock.now - HOUR, off: false };
+    await linked("d1", 331, 7, ["role-second", "role-merged-5"], {
+      applied_role_id: "role-merged-5",
+      extra_state: JSON.stringify([other]),
+    });
+    const stored = await link("d1");
+    if (!stored) throw new Error("no link");
+    // This apply read the link before the other apply recorded its grant.
+    const stale: LinkRow = { ...stored, extra_state: "[]" };
+
+    await applyTier(world.env, world.deps, stale, await getTiers(world.env), await getExtraRoles(world.env));
+
+    const now = world.clock.now;
+    expect((await entries("d1")).sort((a, b) => a.role_id.localeCompare(b.role_id))).toEqual([
+      { role_id: ROLE, by: "bot", at: now, off: false },
+      other,
+    ]);
+    expect((await link("d1"))?.apply_due_at).toBe(now);
   });
 
   it("38. gives a second extra role added as a row, with no code change", async () => {

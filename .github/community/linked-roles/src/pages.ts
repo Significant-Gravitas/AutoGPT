@@ -7,25 +7,49 @@ export const PRIVACY_LINE =
   "We store your Discord and GitHub account ids and your PR counts to keep your role current.";
 const SOURCE_URL = "https://github.com/Significant-Gravitas/AutoGPT/tree/dev/.github/community/linked-roles";
 const BADGE_STEPS =
-  "To add the GitHub Linked badge, open the server, click the server name at the top left, choose Linked Roles, pick GitHub Linked and press Finish.";
+  "Open the server, click the server name at the top left, choose Linked Roles, pick GitHub Linked and press Finish.";
 
+// The fonts and the logo are files in public/, served from this origin.
 const STYLE = `
-:root { color-scheme: light dark; --text: #1f2328; --muted: #59636e; --bg: #ffffff; --accent: #5865f2; }
-@media (prefers-color-scheme: dark) { :root { --text: #e6edf3; --muted: #9198a1; --bg: #0d1117; --accent: #8b95ff; } }
-body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 36rem; margin: 0 auto; padding: 3rem 1rem; }
-h1 { font-size: 1.5rem; line-height: 1.3; margin: 0 0 1rem; }
-a { color: var(--accent); }
-.button { display: inline-block; padding: 0.6rem 1rem; border-radius: 6px; background: #5865f2; color: #ffffff; text-decoration: none; font-weight: 600; }
-.small { margin-top: 2.5rem; color: var(--muted); font-size: 0.85rem; }
+@font-face { font-family: Geist; src: url(/fonts/geist-latin-400-normal.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: Geist; src: url(/fonts/geist-latin-600-normal.woff2) format("woff2"); font-weight: 600; font-display: swap; }
+@font-face { font-family: Poppins; src: url(/fonts/poppins-latin-600-normal.woff2) format("woff2"); font-weight: 600; font-display: swap; }
+:root { color-scheme: dark; --text: #dbdee1; --strong: #f2f3f5; --muted: #a3a6ae; --link: #c9b3ff; --purple: #7733f5; }
+html { background: #0a0a0e; }
+body { margin: 0; color: var(--text); font: 16px/1.55 Geist, system-ui, -apple-system, "Segoe UI", sans-serif; background: radial-gradient(120% 34rem at 50% 0, rgba(119, 51, 245, 0.42), rgba(119, 51, 245, 0) 62%) no-repeat, #0a0a0e; }
+.wrap { max-width: 36rem; margin: 0 auto; padding: 1.4rem 1.1rem 2.5rem; }
+.top { display: flex; align-items: center; gap: 0.65rem; }
+.top img { width: 36px; height: 36px; border-radius: 50%; background: #ffffff; }
+.top b { display: block; color: var(--strong); font-weight: 600; line-height: 1.25; }
+.top span { color: #949ba4; font-size: 0.82rem; }
+main { margin-top: 1rem; padding: 1.25rem 1.15rem; border-radius: 14px; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.08); }
+h1 { font: 600 1.7rem/1.2 Poppins, Geist, system-ui, sans-serif; letter-spacing: -0.01em; color: #ffffff; margin: 0 0 0.9rem; }
+h2 { font: 600 1rem/1.3 Geist, system-ui, sans-serif; color: var(--strong); margin: 1.4rem 0 0.6rem; }
+p { margin: 0 0 0.85rem; }
+strong { color: var(--strong); font-weight: 600; }
+a { color: var(--link); }
+ul { margin: 0 0 0.85rem; padding-left: 1.25rem; }
 li { margin: 0.25rem 0; }
+.button { display: block; margin-top: 1rem; padding: 0.7rem 1rem; border-radius: 6px; background: var(--purple); color: #ffffff; text-align: center; text-decoration: none; font-weight: 600; }
+.guide { margin-top: 0.4rem; }
+.mock { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; font-size: 0.8rem; }
+.menu, .sheet { padding: 0.5rem; border-radius: 8px; background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.06); }
+.srv { display: flex; justify-content: space-between; padding: 0.25rem 0.4rem 0.5rem; margin-bottom: 0.35rem; border-bottom: 1px solid #2b2d31; color: var(--strong); font-weight: 600; }
+.item { padding: 0.3rem 0.4rem; border-radius: 4px; color: #b5bac1; }
+.item.on { background: var(--purple); color: #ffffff; }
+.sheet .t { padding: 0.25rem 0.25rem 0.5rem; color: var(--strong); font-weight: 600; }
+.opt { display: flex; align-items: center; gap: 0.4rem; padding: 0.45rem 0.5rem; border-radius: 6px; background: rgba(255, 255, 255, 0.06); color: var(--strong); }
+.opt i { width: 0.6rem; height: 0.6rem; border-radius: 50%; border: 2px solid #a476f8; }
+.finish { margin-top: 0.6rem; padding: 0.35rem; border-radius: 4px; background: var(--purple); color: #ffffff; text-align: center; font-weight: 600; }
+.caption { margin: 0.6rem 0 0; color: var(--muted); font-size: 0.9rem; }
+.small { margin: 1rem 0.2rem 0; color: #8e929b; font-size: 0.82rem; line-height: 1.5; }
 `;
 
 const HTML_HEADERS: Record<string, string> = {
   "Content-Type": "text/html; charset=utf-8",
   "Cache-Control": "no-store",
   "Content-Security-Policy":
-    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   // The callback URLs carry OAuth codes; nothing should leak them onward.
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
@@ -52,14 +76,18 @@ function page(env: Env, title: string, body: string, status = 200, cookie?: stri
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · AutoGPT Discord</title>
+<link rel="icon" href="/logo.png">
 <style>${STYLE}</style>
 </head>
 <body>
+<div class="wrap">
+<header class="top"><img src="/logo.png" alt="" width="36" height="36"><div><b>AutoGPT Roles</b><span>${escapeHtml(host(env))}</span></div></header>
 <main>
 <h1>${escapeHtml(title)}</h1>
 ${body}
-<p class="small">${PRIVACY_LINE} Privacy and unlinking: <a href="/privacy">${escapeHtml(host(env))}/privacy</a></p>
 </main>
+<p class="small">${PRIVACY_LINE} Privacy and unlinking: <a href="/privacy">${escapeHtml(host(env))}/privacy</a></p>
+</div>
 </body>
 </html>`;
   const headers = new Headers(HTML_HEADERS);
@@ -120,20 +148,39 @@ function linkedLine(env: Env, view: LinkedView): string[] {
       ? [`You're linked as ${who}. Go back to Discord and press Finish to get the GitHub Linked badge.`]
       : [`You're linked as ${who}. ${retry}`];
   }
-  const badge = view.badgeWritten ? BADGE_STEPS : retry;
+  // With the badge saved, the steps to add it come last, as the guide.
+  const tail = view.badgeWritten ? "" : ` ${retry}`;
+  const after = view.badgeWritten ? [] : [retry];
   switch (view.join) {
     case "joined":
-      return [`You're linked as ${who} and you've joined the AutoGPT Discord. ${badge}`];
+      return [`You're linked as ${who} and you've joined the AutoGPT Discord.${tail}`];
     case "already_member":
-      return [`You're linked as ${who}. ${badge}`];
+      return [`You're linked as ${who}.${tail}`];
     case "guild_limit":
       return [
         `You're linked as ${who}, but you've reached Discord's limit on how many servers you can join, so we couldn't add you to the AutoGPT server. Leave one, then join with ${inviteLink(env)}.`,
-        badge,
+        ...after,
       ];
     default:
-      return [`You're linked as ${who}, but we couldn't add you to the AutoGPT server. Join with ${inviteLink(env)}.`, badge];
+      return [`You're linked as ${who}, but we couldn't add you to the AutoGPT server. Join with ${inviteLink(env)}.`, ...after];
   }
+}
+
+// Discord's server menu and Linked Roles sheet, drawn in HTML; the caption says the same in words.
+function badgeGuide(env: Env, join: JoinOutcome): string {
+  const button =
+    join === "joined" || join === "already_member"
+      ? `<a class="button" href="https://discord.com/channels/${escapeHtml(env.DISCORD_GUILD_ID)}">Open the AutoGPT server</a>`
+      : `<a class="button" href="${escapeHtml(env.INVITE_URL)}">Join the AutoGPT server</a>`;
+  return `<section class="guide">
+<h2>Add the GitHub Linked badge</h2>
+<div class="mock" aria-hidden="true">
+<div class="menu"><div class="srv"><span>AutoGPT</span><span>&#8964;</span></div><div class="item">Server Boost</div><div class="item">Invite People</div><div class="item on">Linked Roles</div><div class="item">Notification Settings</div></div>
+<div class="sheet"><div class="t">Linked Roles</div><div class="opt"><i></i>GitHub Linked</div><div class="finish">Finish</div></div>
+</div>
+<p class="caption">${BADGE_STEPS}</p>
+${button}
+</section>`;
 }
 
 function tierLine(env: Env, view: LinkedView): string {
@@ -167,10 +214,11 @@ export function linkedPage(env: Env, view: LinkedView, cookie: string): Response
   const extras = view.extrasGiven.map(
     (name) => `Your <strong>${escapeHtml(name)}</strong> role is on your account. It stays as you move up.`,
   );
+  const guide = view.entry !== "linked_role" && view.badgeWritten ? `\n${badgeGuide(env, view.join)}` : "";
   return page(
     env,
     "You're linked",
-    paragraphs(...linkedLine(env, view), ...counts, ...extras, tierLine(env, view)),
+    paragraphs(...linkedLine(env, view), ...counts, ...extras, tierLine(env, view)) + guide,
     200,
     cookie,
   );

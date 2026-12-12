@@ -228,6 +228,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/copilot/executors",
     "GET /api/copilot/sessions/{session_id}/executor",
     "GET /api/desktop-preview",
+    "GET /api/desktop-preview/stream",
     "GET /api/executions",
     "GET /api/executions/cost-summary",
     "GET /api/experts",

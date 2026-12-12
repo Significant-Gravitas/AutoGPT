@@ -127,6 +127,7 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
     applied_role_id: null,
     extra_state: "[]",
     dirty_since: null,
+    dirty_merge: 0,
     apply_due_at: null,
     linked_at: now,
     synced_at: now,
@@ -134,8 +135,8 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
   };
   await testEnv.DB.prepare(
     `INSERT INTO links (discord_id, github_id, github_login, opened_prs, merged_prs, applied_role_id,
-                        extra_state, dirty_since, apply_due_at, linked_at, synced_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        extra_state, dirty_since, dirty_merge, apply_due_at, linked_at, synced_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       full.discord_id,
@@ -146,6 +147,7 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
       full.applied_role_id,
       full.extra_state,
       full.dirty_since,
+      full.dirty_merge,
       full.apply_due_at,
       full.linked_at,
       full.synced_at,
@@ -233,6 +235,13 @@ export class FakeDiscord {
   roleChangeFailure: { status: number; code: number } | null = null;
   // Roles Discord refuses to add or remove, as it does for a role ranked above the bot.
   refusedRoles = new Set<string>();
+  // Roles Discord refuses to add, while it still lets the bot remove them.
+  refusedAdds = new Set<string>();
+  // An HTTP status for Discord to answer every member read with.
+  memberReadFailure: number | null = null;
+  // Runs once, after the next member read has been answered, to stand in for
+  // something that happens between that read and the Worker's next step.
+  afterMemberRead: ((userId: string) => Promise<void>) | null = null;
   refuseBadgeRemoval = false;
   // An HTTP status for Discord to answer every role-connection write with.
   connectionFailure: number | null = null;
@@ -286,17 +295,22 @@ export class FakeDiscord {
       return json({ id: grant.userId, username: `discord-${grant.userId}` });
     });
 
-    net.on("GET", new RegExp(`^${api}/guilds/${GUILD_ID}/members/([^/]+)$`), (request, url) => {
+    net.on("GET", new RegExp(`^${api}/guilds/${GUILD_ID}/members/([^/]+)$`), async (request, url) => {
       if (!isBot(request)) return json({ code: 0 }, 401);
+      if (this.memberReadFailure !== null) return json({ code: 0 }, this.memberReadFailure);
       const userId = url.pathname.split("/").pop() ?? "";
       const member = this.members.get(userId);
       if (!member) return json({ message: "Unknown Member", code: 10007 }, 404);
-      return json({
+      const response = json({
         user: { id: userId },
-        roles: member.roles,
+        roles: [...member.roles],
         pending: member.pending,
         joined_at: new Date(member.joinedAt ?? LONG_AGO).toISOString(),
       });
+      const hook = this.afterMemberRead;
+      this.afterMemberRead = null;
+      if (hook) await hook(userId);
+      return response;
     });
 
     net.on("PUT", new RegExp(`^${api}/guilds/${GUILD_ID}/members/([^/]+)$`), (request, url, body) => {
@@ -343,6 +357,7 @@ export class FakeDiscord {
     const userId = parts.pop() ?? "";
     if (this.roleChangeFailure) return json({ code: this.roleChangeFailure.code }, this.roleChangeFailure.status);
     if (this.refusedRoles.has(roleId)) return json({ message: "Missing Permissions", code: 50013 }, 403);
+    if (change === "add" && this.refusedAdds.has(roleId)) return json({ message: "Missing Permissions", code: 50013 }, 403);
     if (change === "remove" && roleId === BADGE_ROLE && this.refuseBadgeRemoval) {
       return json({ message: "Invalid Role", code: 50028 }, 400);
     }
@@ -365,6 +380,9 @@ export class FakeGitHub {
   installationTokens: string[] = [];
   revokedUserTokens = new Set<string>();
   searchFailure: number | null = null;
+  // Runs once, after the next search has been answered, to stand in for
+  // something that happens while the Worker is counting.
+  afterSearch: (() => Promise<void>) | null = null;
   private codes = new Map<string, { userId: number; challenge: string }>();
   private userTokens = new Map<string, number>();
   private serial = 0;
@@ -427,7 +445,7 @@ export class FakeGitHub {
       return user ? json({ id, login: user.login }) : json({ message: "Not Found" }, 404);
     });
 
-    net.on("GET", /^https:\/\/api\.github\.com\/search\/issues\?/, (request, url) => {
+    net.on("GET", /^https:\/\/api\.github\.com\/search\/issues\?/, async (request, url) => {
       if (!this.validInstallationToken(request)) return json({ message: "Bad credentials" }, 401);
       if (this.searchFailure !== null) return json({ message: "rate limited" }, this.searchFailure);
       const query = url.searchParams.get("q") ?? "";
@@ -439,7 +457,11 @@ export class FakeGitHub {
       const login = /author:(\S+)/.exec(query)?.[1] ?? "";
       const user = [...this.users.values()].find((candidate) => candidate.login === login);
       const count = user ? (query.includes("is:merged") ? user.merged : user.opened) : 0;
-      return json({ total_count: count, incomplete_results: false, items: [] });
+      const response = json({ total_count: count, incomplete_results: false, items: [] });
+      const hook = this.afterSearch;
+      this.afterSearch = null;
+      if (hook) await hook();
+      return response;
     });
 
     net.on("POST", new RegExp(`^https://api\\.github\\.com/app/installations/${INSTALLATION_ID}/access_tokens$`), async (request) => {

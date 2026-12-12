@@ -1,3 +1,4 @@
 {
-  "copilot-stream-runtime": true
+  "copilot-stream-runtime": true,
+  "SHOW_ORG_SETTINGS": false
 }

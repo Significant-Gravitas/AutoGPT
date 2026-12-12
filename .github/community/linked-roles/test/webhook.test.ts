@@ -62,6 +62,20 @@ describe("the GitHub webhook", () => {
     expect(world.net.calls).toEqual([]);
   });
 
+  it("notes that a merge set the mark, and an opened PR alone didn't", async () => {
+    await insertLink({ discord_id: "dOpen", github_id: 15 }, world.clock.now);
+    await insertLink({ discord_id: "dMerge", github_id: 16 }, world.clock.now);
+
+    await deliver(pullRequestEvent("opened", 15));
+    await deliver(pullRequestEvent("opened", 16));
+    await deliver(pullRequestEvent("closed", 16, true));
+    await deliver(pullRequestEvent("opened", 16));
+
+    const rows = await allLinks();
+    expect(rows.find((row) => row.discord_id === "dOpen")?.dirty_merge).toBe(0);
+    expect(rows.find((row) => row.discord_id === "dMerge")?.dirty_merge).toBe(1);
+  });
+
   it("marks a linked author when they open a PR, and keeps the first mark's time", async () => {
     const first = world.clock.now;
     await insertLink({ discord_id: "d1", github_id: 13 }, first);

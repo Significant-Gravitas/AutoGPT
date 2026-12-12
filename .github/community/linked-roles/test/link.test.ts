@@ -150,7 +150,7 @@ describe("linking", () => {
 
   it.each([
     ["joined", false, "you've joined the AutoGPT Discord"],
-    ["already_member", true, "You're linked as <strong>joiner</strong>. To add the GitHub Linked badge"],
+    ["already_member", true, "You're linked as <strong>joiner</strong>.</p>"],
   ])("records %s from the join and still writes the badge and the role", async (outcome, member, text) => {
     world.github.users.set(103, { login: "joiner", opened: 3, merged: 1 });
     if (member) world.discord.members.set("d4", { roles: [], pending: false });

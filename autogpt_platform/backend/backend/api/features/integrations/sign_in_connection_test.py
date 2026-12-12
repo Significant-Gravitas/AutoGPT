@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import fastapi.testclient
@@ -19,7 +19,8 @@ from backend.integrations.oauth import google as google_oauth
 from backend.integrations.oauth import microsoft_tokens
 from backend.integrations.oauth.google import GoogleOAuthHandler
 from backend.integrations.oauth.sign_in import SignInConnectionError
-from backend.util import encryption, posthog_client
+from backend.util import encryption
+from backend.util.posthog_test_helpers import sent_distinct_ids, sent_properties
 
 app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
 # Mirror the prefix rest_api.py mounts it under.
@@ -142,21 +143,6 @@ def google(monkeypatch):
     return MagicMock(answer=answer, posts=posts)
 
 
-@pytest.fixture
-def capture(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    posthog = Mock()
-    monkeypatch.setattr(posthog_client, "get_posthog_client", lambda: posthog)
-    return posthog.capture
-
-
-def _connections(capture: Mock) -> list[tuple[str, dict]]:
-    return [
-        (c.kwargs["distinct_id"], c.kwargs["properties"])
-        for c in capture.call_args_list
-        if c.kwargs["event"] == "integration_connected"
-    ]
-
-
 def test_only_the_frontends_sign_in_token_is_accepted():
     res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
 
@@ -181,12 +167,12 @@ def test_a_google_sign_in_starts_the_accounts_connection(store, google):
     assert google.posts[0]["data"] == {"access_token": "ya29.sign-in-access"}
 
 
-def test_a_sign_in_reports_the_connection_it_starts(store, google, capture):
+def test_a_sign_in_reports_the_connection_it_starts(store, google, posthog_capture):
     res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
 
     assert res.json() == {"result": "created"}
-    ((user_id, connected),) = _connections(capture)
-    assert user_id == "user-1"
+    assert sent_distinct_ids(posthog_capture, "integration_connected") == ["user-1"]
+    (connected,) = sent_properties(posthog_capture, "integration_connected")
     assert connected["provider"] == "google"
     assert connected["credential_type"] == "oauth2"
     assert connected["method"] == "sign_in"
@@ -201,14 +187,14 @@ def test_a_sign_in_reports_the_connection_it_starts(store, google, capture):
     ],
 )
 def test_a_returning_sign_in_reports_no_new_connection(
-    store, google, capture, saved_scopes, result
+    store, google, posthog_capture, saved_scopes, result
 ):
     store.saved.append(_google_connection("pat@gmail.com", saved_scopes))
 
     res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
 
     assert res.json() == {"result": result}
-    assert _connections(capture) == []
+    assert sent_properties(posthog_capture, "integration_connected") == []
 
 
 def test_a_token_from_another_google_client_is_refused(store, google):
@@ -338,7 +324,9 @@ def test_another_google_account_gets_its_own_connection(store, google):
     store.upgrade.assert_not_called()
 
 
-def test_without_a_refresh_token_a_sign_in_starts_no_connection(store, google):
+def test_without_a_refresh_token_a_sign_in_starts_no_connection(
+    store, google, posthog_capture
+):
     # Google issues one only on a consent screen; an access token alone would
     # stop working within the hour.
     body = {**GOOGLE_BODY, "refresh_token": None}
@@ -347,6 +335,7 @@ def test_without_a_refresh_token_a_sign_in_starts_no_connection(store, google):
 
     assert res.json() == {"result": "skipped"}
     store.create.assert_not_called()
+    assert sent_properties(posthog_capture, "integration_connected") == []
 
 
 def test_a_google_token_naming_no_account_starts_no_connection(store, google):

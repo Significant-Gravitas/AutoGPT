@@ -32,9 +32,9 @@ export async function handleWebhook(request: Request, env: Env, deps: Deps): Pro
   if (payload.repository?.full_name?.toLowerCase() !== env.GITHUB_REPO.toLowerCase()) {
     return new Response(null, { status: 204 });
   }
-  const countsChanged =
-    payload.action === "opened" || (payload.action === "closed" && payload.pull_request?.merged === true);
+  const merged = payload.action === "closed" && payload.pull_request?.merged === true;
+  const countsChanged = payload.action === "opened" || merged;
   const authorId = payload.pull_request?.user?.id;
-  if (countsChanged && typeof authorId === "number") await markDirty(env, authorId, deps.now());
+  if (countsChanged && typeof authorId === "number") await markDirty(env, authorId, deps.now(), merged);
   return new Response(null, { status: 204 });
 }

@@ -3,6 +3,9 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "autogpt-linked-roles",
   "main": "src/index.ts",
+  // The pages' fonts and logo. A request that matches a file here is served
+  // without running the Worker; everything else reaches it.
+  "assets": { "directory": "./public" },
   "compatibility_date": "2026-11-20",
   "workers_dev": false,
   "routes": [{ "pattern": "roles.agpt.co", "custom_domain": true }],
@@ -23,7 +26,7 @@
     "DISCORD_APPLICATION_ID": "1578454640926789683",
     "DISCORD_GUILD_ID": "1092243196446249134",
     // The GitHub Linked role, which the bot only ever tries to remove, on a move.
-    "BADGE_ROLE_ID": "",
+    "BADGE_ROLE_ID": "1580227680052314193",
     "GITHUB_APP_CLIENT_ID": "Iv23lioMHFo3HRKbUNMO",
     "GITHUB_APP_INSTALLATION_ID": "190885735",
     "GITHUB_REPO": "Significant-Gravitas/AutoGPT",
