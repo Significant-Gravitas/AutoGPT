@@ -12,11 +12,13 @@ cascade in ``recall_forget_cascade_test.py``; the live runs are
 and ``recall_integration_test.py``.
 """
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from . import (
+    forget_marker,
     recall_cascade,
     recall_cascade_queries,
     recall_erase,
@@ -193,6 +195,39 @@ class TestWriteLock:
             2 + len(SOFT) + len(NOTHING_DERIVED)
         ), "reconcile, cascade and the read of writes in flight too"
         assert LOCK not in lock_redis.values, "released afterwards"
+
+    @pytest.mark.asyncio
+    async def test_notes_the_forget_for_the_chats_that_keep_recall_blocks(
+        self,
+    ) -> None:
+        now = datetime.now(UTC)
+        before = await forget_marker.keep_blocks_sent_after(SCOPE.owner_user_id)
+        assert before is not None and before < now
+
+        await forget(scripted(*SOFT, *NOTHING_DERIVED), ["u1"])
+
+        after = await forget_marker.keep_blocks_sent_after(SCOPE.owner_user_id)
+        assert after is not None and after > now
+
+    @pytest.mark.asyncio
+    async def test_a_forget_that_cannot_be_noted_is_refused_and_writes_nothing(
+        self,
+    ) -> None:
+        open_driver = MagicMock()
+        down = AsyncMock(side_effect=ConnectionError("redis down"))
+
+        with (
+            patch.object(forget_marker, "get_redis_async", down),
+            patch.object(recall_forget, "open_driver", open_driver),
+        ):
+            result = await recall_forget.retract(SCOPE, ["u1", "u2"])
+
+        assert result.deleted == []
+        assert [(f.uuid, f.code) for f in result.failures] == [
+            ("u1", MemoryForgetFailureCode.BUSY),
+            ("u2", MemoryForgetFailureCode.BUSY),
+        ]
+        open_driver.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_lock_held_for_the_whole_wait_fails_as_busy_and_writes_nothing(

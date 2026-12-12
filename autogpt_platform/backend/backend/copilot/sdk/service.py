@@ -62,15 +62,12 @@ from backend.copilot.budget_signal import build_turn_budget_block
 from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.continuation import as_model_prompt
 from backend.copilot.expert_check import forget_expert_checks
-from backend.copilot.cli_session_entry import rewrite_user_entry
+from backend.copilot.cli_session_entry import user_entry_texts
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.graphiti.context import fetch_warm_context
-from backend.copilot.graphiti.context_marker import (
-    INJECTED_MEMORY_NONCE,
-    append_injected_memory_block,
-    strip_injected_memory_text,
-)
+from backend.copilot.graphiti.context_marker import append_injected_memory_block
 from backend.copilot.host_fs import cli_tmpdir, save_new_file
+from backend.copilot.session_hints import without_send_hints_in_line
 from backend.copilot.markers import append_error_marker
 from backend.copilot.pending_message_recovery import (
     recover_pending_on_failure,
@@ -1226,74 +1223,6 @@ def _strip_synthetic_reprompt_from_cli_jsonl(content: bytes) -> bytes:
             )
         kept.append(line)
     return b"".join(kept)
-
-
-def _strip_ephemeral_memory_from_cli_jsonl(content: bytes) -> bytes:
-    """Scrub the server-injected warm-context blocks from the JSONL.
-
-    The CLI persists every ``client.query(...)`` call, including the
-    ``<temporal_context>`` block every turn's query carries (the first turn's
-    fetch or a follow-up refresh, SECRT-2378). Left in the uploaded JSONL
-    these accumulate across turns and replay on ``--resume``, a fact the user
-    forgot later included. The block is read for a single send, so strip it
-    here; the next turn injects a fresh one. Only blocks carrying this
-    process's provenance nonce are removed: a ``<temporal_context>`` tag the
-    user typed is left intact unless it carries that nonce, which a user would
-    have to get from the model, since it reads it in the prompt (see
-    ``graphiti/context_marker.py``).
-    """
-    if not content:
-        return content
-    # Only the marker-bearing line can need rewriting, and only the current
-    # turn's line carries it. Without this guard every user line of the whole
-    # transcript is json.loads()-ed and Pydantic-validated on every turn —
-    # O(transcript) per turn, i.e. quadratic over a long session.
-    #
-    # Probe on the bare NONCE, not the full marker: the marker embeds quotes
-    # (``data-agpt-injected="…"``) which JSON-encode to ``\"`` in the raw
-    # line, so a full-marker substring test never matches. The nonce is
-    # hex — unchanged by JSON escaping.
-    marker = INJECTED_MEMORY_NONCE.encode()
-    # Whole-buffer probe first: a turn that injected nothing (trivial message,
-    # memory off, nothing recalled) skips splitlines and the per-line loop
-    # entirely and returns the transcript untouched. When a block IS present
-    # the full pass is still needed — a retry can inject a second marked line.
-    if marker not in content:
-        return content
-    out: list[bytes] = []
-    survived = 0
-    for line in content.splitlines(keepends=True):
-        stripped = line.strip()
-        if not stripped or marker not in line:
-            out.append(line)
-            continue
-        # Past this point the line carries this process's nonce: a block we
-        # injected (or, the limit ``context_marker`` describes, one a
-        # user pasted with that nonce), expected to go. Both fall-throughs below
-        # keep it — safe (they never eat user text), but they reintroduce the
-        # accumulation this scrub exists to prevent, so the misses are counted
-        # and reported once below rather than passing silently.
-        try:
-            entry = json.loads(stripped)
-        except (json.JSONDecodeError, ValueError):
-            survived += 1
-            out.append(line)
-            continue
-        rewritten = rewrite_user_entry(entry, strip_injected_memory_text)
-        if rewritten is None:
-            survived += 1
-            out.append(line)
-            continue
-        suffix = b"\n" if line.endswith(b"\n") else b""
-        out.append(json.dumps(rewritten, ensure_ascii=False).encode() + suffix)
-    if survived:
-        logger.warning(
-            "%d injected memory block(s) survived the transcript scrub — "
-            "nonce-carrying lines that did not parse as CLI user entries. "
-            "They will replay as stale context on --resume.",
-            survived,
-        )
-    return b"".join(out)
 
 
 def _is_synthetic_reprompt_user_entry(entry: dict | None) -> bool:
@@ -2732,13 +2661,33 @@ def _scrub_resumed_memory_for_retry(
         return
     except OSError as exc:
         raise RuntimeError("Cannot read the session for retry") from exc
-    scrubbed = _strip_ephemeral_memory_from_cli_jsonl(content)
-    if b"matched_skills" in scrubbed:
-        scrubbed = strip_for_upload(scrubbed.decode("utf-8")).encode("utf-8")
+    scrubbed = _strip_hints_from_failed_send(content)
     if scrubbed != content and not _write_cli_session_to_disk(
         scrubbed, sdk_cwd, session_id, log_prefix
     ):
         raise RuntimeError("Cannot save the session for retry")
+
+
+def _strip_hints_from_failed_send(content: bytes) -> bytes:
+    """*content* with the memory block and skill hints removed from its last
+    query, the send that failed: the retry sends it again with fresh ones.
+
+    Earlier queries keep theirs byte for byte, because the next request must
+    begin with what the previous ones sent (SECRT-4108).
+    """
+    lines = content.splitlines(keepends=True)
+    for index in range(len(lines) - 1, -1, -1):
+        try:
+            entry = json.loads(lines[index])
+        except ValueError:
+            continue
+        if user_entry_texts(entry):
+            line = lines[index].decode("utf-8", "surrogateescape")
+            body = line.rstrip("\r\n")
+            line = without_send_hints_in_line(body) + line[len(body) :]
+            lines[index] = line.encode("utf-8", "surrogateescape")
+            break
+    return b"".join(lines)
 
 
 def _is_fallback_stderr(line: str) -> bool:
@@ -4792,7 +4741,7 @@ async def _restore_cli_session_for_turn(
 
     try:
         cli_restore = await download_transcript(
-            user_id, session_id, log_prefix=log_prefix
+            user_id, session_id, log_prefix=log_prefix, keep_cached_hints=True
         )
     except Exception as restore_err:
         logger.warning(
@@ -5244,10 +5193,9 @@ async def _append_warm_context(
     first turn's fetch read, so an expert chat never refreshes from the
     user's personal graph.
 
-    The block goes into the query only. Neither the stored user message nor
-    the transcript builder holds it, and ``_strip_ephemeral_memory_from_cli_jsonl``
-    removes it, by its mark, from the CLI session file before upload, so no
-    later turn replays it (``graphiti/context_marker.py``).
+    The block goes into the query only: neither the stored user message nor
+    the transcript builder holds it. The CLI session file keeps it as sent, so
+    the next request begins with this one and the prompt cache holds.
     """
     if not (graphiti_enabled and is_user_message and user_id):
         _discard_pending_refresh(pending)
@@ -7578,10 +7526,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     _cli_content = _strip_synthetic_reprompt_from_cli_jsonl(
                         _cli_content
                     )
-                    # Scrub server-injected memory blocks, the first turn's
-                    # included, so per-turn warm context (SECRT-2378) doesn't
-                    # accumulate + replay stale facts across --resume turns.
-                    _cli_content = _strip_ephemeral_memory_from_cli_jsonl(_cli_content)
+                    # Memory blocks and skill hints stay as sent: the next request must
+                    # begin with this one's or the prompt cache misses (SECRT-4108).
                     # Watermark = number of DB messages this transcript covers.
                     # len(session.messages) is accurate: the CLI session file
                     # was just written after the turn completed, so it covers

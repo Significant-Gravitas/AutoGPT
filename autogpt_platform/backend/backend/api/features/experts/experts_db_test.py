@@ -8223,7 +8223,11 @@ async def test_reset_puts_a_hire_back_to_how_it_arrived(
         "chats_archived": 1,
         "approvals_cleared": 0,
     }
-    assert reset_externals.erase.await_count == 2
+    # The second erase runs once the chats are archived, so it needs no note.
+    assert [c.kwargs for c in reset_externals.erase.await_args_list] == [
+        {},
+        {"chats_archived": True},
+    ]
     # One event per reset, with ids and counts only: no name, no chat text.
     reset_externals.track.assert_called_once_with(
         test_user.id,
