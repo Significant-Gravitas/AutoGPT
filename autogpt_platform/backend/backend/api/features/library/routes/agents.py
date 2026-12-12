@@ -7,7 +7,7 @@ from fastapi.responses import Response
 import backend.api.features.library._get_many as get_many
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step
-from backend.util.models import MAX_PAGE, MAX_PAGE_SIZE
+from backend.util.models import MAX_GRAPH_VERSION, MAX_PAGE, MAX_PAGE_SIZE
 
 from .. import db as library_db
 from .. import model as library_model
@@ -143,7 +143,7 @@ async def get_library_agent(
 @router.get("/by-graph/{graph_id}")
 async def get_library_agent_by_graph_id(
     graph_id: str,
-    version: Optional[int] = Query(default=None),
+    version: Optional[int] = Query(default=None, ge=1, le=MAX_GRAPH_VERSION),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> library_model.LibraryAgent:
     library_agent = await library_db.get_library_agent_by_graph_id(

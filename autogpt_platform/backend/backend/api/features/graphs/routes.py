@@ -31,6 +31,7 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import (
 )
 from backend.monitoring.instrumentation import record_graph_operation
 from backend.util.exceptions import GraphInUseError, GraphValidationError
+from backend.util.models import GraphVersion
 
 # Every route here is authenticated by the router and tagged "graphs" at the
 # mount; execute_graph adds Depends(enforce_payment_paywall) on top.
@@ -93,7 +94,7 @@ async def get_graph(
     graph_id: str,
     user_id: Annotated[str, Security(get_user_id)],
     ctx: GraphViewContext,
-    version: int | None = None,
+    version: GraphVersion | None = None,
     for_export: bool = False,
 ) -> graph_db.GraphModel:
     graph = await graph_db.get_graph(
@@ -423,7 +424,7 @@ async def execute_graph(
         dict[str, CredentialsMetaInput], Body(..., embed=True, default_factory=dict)
     ],
     source: Annotated[GraphExecutionSource | None, Body(embed=True)] = None,
-    graph_version: Optional[int] = None,
+    graph_version: Optional[GraphVersion] = None,
     preset_id: Optional[str] = None,
     dry_run: Annotated[bool, Body(embed=True)] = False,
 ) -> execution_db.GraphExecutionMeta:

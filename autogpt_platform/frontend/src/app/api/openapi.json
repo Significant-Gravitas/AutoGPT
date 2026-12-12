@@ -9996,7 +9996,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                { "type": "integer", "maximum": 2147483647, "minimum": 1 },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -10095,7 +10098,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                { "type": "integer", "maximum": 2147483647, "minimum": 1 },
+                { "type": "null" }
+              ],
               "title": "Graph Version"
             }
           },
@@ -10648,7 +10654,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                { "type": "integer", "maximum": 2147483647, "minimum": 1 },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -11946,7 +11955,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                { "type": "integer", "maximum": 2147483647, "minimum": 1 },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           }
@@ -38939,6 +38951,8 @@
         "properties": {
           "active_graph_version": {
             "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
             "title": "Active Graph Version"
           }
         },
