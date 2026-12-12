@@ -18,6 +18,7 @@ from prisma.models import (
     CollectionRuleFire,
     LibraryAgent,
 )
+from prisma.types import CollectionRuleFireWhereInput
 
 from backend.data.db import query_raw_with_schema, transaction
 
@@ -34,21 +35,31 @@ GIVE_UP_AFTER = timedelta(days=1)
 SWEEP_BATCH = 50
 # A fire claimed again; it is never claimed a third time.
 RETRY_PREFIX = "retry:"
+# A date rule's claim is keyed date:<row>:<day> (rule_dispatch._claim_dated).
+DATE_PREFIX = "date:"
 LOST_START = "Its start was lost, so it was started again"
 
 _Taken = tuple[RuleStart, CollectionRow, CollectionRule]
 
 
-async def restart_lost_rule_starts(now: datetime | None = None) -> list[RuleStart]:
+async def restart_lost_rule_starts(
+    now: datetime | None = None, dated: bool = False
+) -> list[RuleStart]:
     """The runs claimed over LOST_AFTER ago that never started, each claimed again
-    once to start; for one that did start, only its record is made."""
+    once to start; for one that did start, only its record is made. *dated* picks
+    date rules' runs, which only the date pass sweeps, over change rules'."""
     now = now or datetime.now(UTC)
+    kind: CollectionRuleFireWhereInput = (
+        {"changeId": {"startswith": DATE_PREFIX}}
+        if dated
+        else {"NOT": [{"changeId": {"startswith": DATE_PREFIX}}]}
+    )
     lost = await CollectionRuleFire.prisma().find_many(
         where={
             "status": "claimed",
             "runId": None,
             "at": {"lt": now - LOST_AFTER, "gte": now - GIVE_UP_AFTER},
-            "NOT": [{"changeId": {"startswith": RETRY_PREFIX}}],
+            "AND": [{"NOT": [{"changeId": {"startswith": RETRY_PREFIX}}]}, kind],
         },
         order=[{"at": "asc"}, {"id": "asc"}],
         take=SWEEP_BATCH,

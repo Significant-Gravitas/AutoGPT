@@ -89,9 +89,12 @@ interface Write {
   body: unknown;
 }
 
-function serve(writes: Write[]) {
+function serve(
+  writes: Write[],
+  rules: Array<Record<string, unknown>> = [WON, ADDED],
+) {
   // The list answers what the switches and deletes did, as the server's does.
-  let listed: Array<Record<string, unknown>> = [WON, ADDED];
+  let listed = rules;
   server.use(
     http.get(`${API}/deals`, () =>
       HttpResponse.json({
@@ -153,6 +156,29 @@ test("each rule says what runs it, how often it ran, and why it paused", async (
       .getByRole("switch", { name: "Rule Score new deals" })
       .getAttribute("aria-checked"),
   ).toBe("false");
+});
+
+test("a date rule says how far from the date it runs", async () => {
+  const dated = [-3, 0, 1].map((days) => ({
+    ...WON,
+    id: `rule-${days}`,
+    name: `Remind ${days}`,
+    event: "date_reached",
+    field: "close_date",
+    value: null,
+    days,
+  }));
+  serve([], dated);
+  render(<CollectionViewPage />);
+
+  const rules = within(await screen.findByRole("region", { name: "Rules" }));
+  expect(
+    await rules.findByText("3 days before close_date, run Send welcome pack"),
+  ).toBeDefined();
+  expect(rules.getByText("On close_date, run Send welcome pack")).toBeDefined();
+  expect(
+    rules.getByText("1 day after close_date, run Send welcome pack"),
+  ).toBeDefined();
 });
 
 test("rules that fail to load say so rather than that there are none", async () => {

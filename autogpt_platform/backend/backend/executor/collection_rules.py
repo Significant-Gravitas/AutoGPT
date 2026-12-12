@@ -44,12 +44,28 @@ async def start_rule_runs() -> int:
     return len(starts)
 
 
-async def _restart_lost_starts() -> None:
-    """Start the claimed runs a crash never started. The job runs one pass at a
-    time, so none of them is still starting in this process."""
+async def start_date_rule_runs() -> int:
+    """Start the runs date rules claimed in their owners' mornings."""
+    db = get_database_manager_async_client()
+    # Date runs a crash lost in an earlier pass; only this job, hourly, sweeps them.
+    await _restart_lost_starts(dated=True)
+    starts = await db.claim_date_rule_starts()
+    for start in starts:
+        # Every claim is committed and its day checked, so a run whose record fails
+        # must not leave the rest of the morning's runs unstarted.
+        try:
+            await _start(start)
+        except Exception:
+            logger.exception(f"Rule {start.rule_id}'s run couldn't be recorded")
+    return len(starts)
+
+
+async def _restart_lost_starts(dated: bool = False) -> None:
+    """Start the claimed runs a crash never started. Each job runs one pass at a
+    time, so none of its own claims is still starting in this process."""
     db = get_database_manager_async_client()
     try:
-        lost = await db.restart_lost_rule_starts()
+        lost = await db.restart_lost_rule_starts(dated=dated)
     except Exception:
         logger.exception("Couldn't look for rule runs whose start was lost")
         return

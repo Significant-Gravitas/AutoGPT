@@ -67,6 +67,24 @@ async def test_an_unknown_failure_tells_the_owner_nothing_of_the_backend(
     db.rule_start_failed.assert_awaited_once_with("fire-1", "The run couldn't start")
 
 
+async def test_a_date_rules_runs_start_like_any_rules(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = _db([], dated=[_start("fire-date")])
+    monkeypatch.setattr(
+        collection_rules, "get_database_manager_async_client", lambda: db
+    )
+    add = AsyncMock(return_value=SimpleNamespace(id="run-1"))
+    monkeypatch.setattr(collection_rules.execution_utils, "add_graph_execution", add)
+
+    assert await collection_rules.start_date_rule_runs() == 1
+
+    assert add.await_args.kwargs["trigger"] is ExecutionTrigger.COLLECTION
+    assert add.await_args.kwargs["trigger_ref"] == "fire-date"
+    db.rule_started.assert_awaited_once_with("fire-date", "run-1")
+    db.claim_rule_starts.assert_not_awaited()
+
+
 # A run claimed this pass, or one whose start an earlier pass lost.
 @pytest.mark.parametrize("found", ["claimed", "lost"])
 async def test_a_start_that_could_not_be_recorded_leaves_the_rest_starting(
@@ -125,11 +143,53 @@ async def test_a_failed_look_for_lost_starts_leaves_the_pass_starting_its_claims
     db.rule_started.assert_awaited_once_with("fire-1", "run-1")
 
 
+async def test_a_date_run_whose_record_fails_leaves_the_rest_started(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = _db([], dated=[_start("fire-1"), _start("fire-2")])
+    db.rule_started.side_effect = [ValueError("history refused the row"), None]
+    monkeypatch.setattr(
+        collection_rules, "get_database_manager_async_client", lambda: db
+    )
+    add = AsyncMock(
+        side_effect=[SimpleNamespace(id="run-1"), SimpleNamespace(id="run-2")]
+    )
+    monkeypatch.setattr(collection_rules.execution_utils, "add_graph_execution", add)
+
+    assert await collection_rules.start_date_rule_runs() == 2
+
+    assert [c.kwargs["trigger_ref"] for c in add.await_args_list] == [
+        "fire-1",
+        "fire-2",
+    ]
+    # The first run did start, so it is neither failed nor started again.
+    db.rule_start_failed.assert_not_awaited()
+
+
+async def test_a_date_run_whose_start_was_lost_starts_with_a_later_date_pass(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = _db([], lost=[_start("fire-date-retry")])
+    monkeypatch.setattr(
+        collection_rules, "get_database_manager_async_client", lambda: db
+    )
+    add = AsyncMock(return_value=SimpleNamespace(id="run-1"))
+    monkeypatch.setattr(collection_rules.execution_utils, "add_graph_execution", add)
+
+    assert await collection_rules.start_date_rule_runs() == 0
+
+    db.restart_lost_rule_starts.assert_awaited_once_with(dated=True)
+    db.rule_started.assert_awaited_once_with("fire-date-retry", "run-1")
+
+
 def _db(
-    starts: list[RuleStart], lost: list[RuleStart] | None = None
+    starts: list[RuleStart],
+    dated: list[RuleStart] | None = None,
+    lost: list[RuleStart] | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         claim_rule_starts=AsyncMock(return_value=starts),
+        claim_date_rule_starts=AsyncMock(return_value=dated or []),
         restart_lost_rule_starts=AsyncMock(return_value=lost or []),
         rule_started=AsyncMock(),
         rule_start_failed=AsyncMock(),
