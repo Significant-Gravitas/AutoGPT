@@ -48,18 +48,20 @@ class Budget(BaseModel):
 
 
 BUDGETS = [
-    # The only lock is the workflow's own, in a transaction of its own.
+    # The entry, checked, then read in full; no lock, not even the workflow's
+    # (`backend.data.tenancy.view_takes_workflow_locks`).
     Budget(
         path="/api/library/agents/{library_agent_id}",
         scoped=True,
-        round_trips=9,
-        transactions=1,
-        lock_statements=1,
+        round_trips=5,
+        transactions=0,
+        lock_statements=0,
     ),
+    # The caller's teams, without their org membership again.
     Budget(
         path="/api/library/agents",
         scoped=True,
-        round_trips=7,
+        round_trips=6,
         transactions=0,
         lock_statements=0,
     ),
@@ -70,12 +72,13 @@ BUDGETS = [
         transactions=0,
         lock_statements=0,
     ),
+    # The caller's teams and the graph, read once.
     Budget(
         path="/api/graphs/{graph_id}",
         scoped=True,
-        round_trips=10,
-        transactions=1,
-        lock_statements=1,
+        round_trips=3,
+        transactions=0,
+        lock_statements=0,
     ),
     Budget(
         path="/api/executions",
@@ -119,30 +122,42 @@ async def test_a_personal_read_makes_its_round_trips(
     assert counted.total == budget.round_trips, made
     assert counted.transactions == budget.transactions, made
     assert counted.lock_statements == budget.lock_statements, made
-    # A personal org's owner takes no live-tenancy locks: any lock is the
-    # workflow's own.
-    assert counted.lock_statements_on("tenancy") == 0, made
-    assert counted.lock_statements_on("agent-graph") == budget.lock_statements, made
+
+
+class TeamBudget(Budget):
+    workflow_lock_statements: int
 
 
 # A team org's member takes the live-tenancy locks, in one statement, and reads
-# the membership once under them.
+# the membership once under them. A view of a workflow takes its lock too.
 TEAM_BUDGETS = [
     # The scope's lock statement and the workflow's, in the request's
     # transaction; the handler's own barrier reuses the barrier's read.
-    Budget(
+    TeamBudget(
         path="/api/library/agents/{library_agent_id}",
         scoped=True,
-        round_trips=11,
+        round_trips=10,
         transactions=1,
         lock_statements=2,
+        workflow_lock_statements=1,
     ),
-    Budget(
+    TeamBudget(
         path="/api/library/agents",
         scoped=True,
         round_trips=11,
         transactions=1,
         lock_statements=1,
+        workflow_lock_statements=0,
+    ),
+    # The graph read, then read again under the workflow's lock with the same
+    # read of the caller's teams.
+    TeamBudget(
+        path="/api/graphs/{graph_id}",
+        scoped=True,
+        round_trips=12,
+        transactions=1,
+        lock_statements=2,
+        workflow_lock_statements=1,
     ),
 ]
 
@@ -153,7 +168,7 @@ async def test_a_team_org_members_read_makes_its_round_trips(
     accounts: Accounts,
     round_trips: CountRoundTrips,
     monkeypatch: pytest.MonkeyPatch,
-    budget: Budget,
+    budget: TeamBudget,
 ):
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     owner, me = await accounts.personal(), await accounts.personal()
@@ -175,6 +190,9 @@ async def test_a_team_org_members_read_makes_its_round_trips(
     assert counted.lock_statements == budget.lock_statements, made
     # The scope's locks: one statement.
     assert counted.lock_statements_on("tenancy") == 1, made
+    assert (
+        counted.lock_statements_on("agent-graph") == budget.workflow_lock_statements
+    ), made
 
 
 async def test_a_request_refused_a_slot_answers_503_and_the_next_one_is_served(

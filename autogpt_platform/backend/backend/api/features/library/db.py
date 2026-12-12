@@ -46,6 +46,7 @@ from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import (
     agent_graph_attachment_barrier,
+    agent_graph_view_barrier,
     get_user_team_ids,
     live_resource_access_barrier,
     organization_filter,
@@ -529,62 +530,50 @@ async def get_library_agent(
     ) as allowed:
         if not allowed:
             raise NotAuthorizedError("Resource scope is inactive")
-        async with agent_graph_attachment_barrier(candidate.agentGraphId):
-            current = await prisma.models.LibraryAgent.prisma().find_unique(
-                where={"id": id}
-            )
-            if (
-                current is None
-                or (current.userId, current.ownerType)
-                != (candidate.userId, candidate.ownerType)
-                or current.isDeleted
-                or current.organizationId != candidate.organizationId
-                or current.teamId != candidate.teamId
-                or current.agentGraphId != candidate.agentGraphId
-            ):
-                raise NotFoundError(f"Library agent #{id} not found")
-            return await _get_library_agent_locked(
-                id,
-                user_id,
-                organization_id=candidate.organizationId,
-                team_id_restriction=candidate.teamId,
-                owner_where=shared_entries.entry_owner_where(candidate),
-            )
+        async with agent_graph_view_barrier(
+            candidate.agentGraphId,
+            user_id,
+            candidate.organizationId,
+            candidate.teamId,
+        ):
+            return await _get_checked_library_agent(candidate, user_id)
 
 
-async def _get_library_agent_locked(
-    id: str,
-    user_id: str,
-    organization_id: str | None = None,
-    team_id_restriction: str | None = None,
-    owner_where: prisma.types.LibraryAgentWhereInput | None = None,
+async def _get_checked_library_agent(
+    candidate: prisma.models.LibraryAgent, user_id: str
 ) -> library_model.LibraryAgent:
     """
-    Get a specific agent from the user's library.
+    The library entry *candidate*, read in full, if it is still the entry
+    that was checked: the same owner, organization, team and workflow, and
+    not deleted.
 
     Args:
-        id: ID of the library agent to retrieve.
+        candidate: The entry as read before its checks.
         user_id: ID of the authenticated user.
 
     Returns:
         The requested LibraryAgent.
 
     Raises:
-        NotFoundError: If the specified agent or its graph relation does not exist.
+        NotFoundError: If the entry changed since, or its graph relation does
+            not exist.
         DatabaseError: If there's an error during retrieval.
     """
-    where: prisma.types.LibraryAgentWhereInput = {
-        "id": id,
-        **(owner_where or {"userId": user_id}),
-        "isDeleted": False,
-    }
-    where["organizationId"] = organization_id
-    where["teamId"] = team_id_restriction
+    id = candidate.id
+    organization_id, team_id = candidate.organizationId, candidate.teamId
     library_agent = await prisma.models.LibraryAgent.prisma().find_first(
-        where=where,
+        where={
+            "id": id,
+            **shared_entries.entry_owner_where(candidate),
+            "ownerType": candidate.ownerType,
+            "isDeleted": False,
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "agentGraphId": candidate.agentGraphId,
+        },
         include=library_agent_include(
             user_id,
-            execution_scope=(organization_id, team_id_restriction),
+            execution_scope=(organization_id, team_id),
         ),
     )
 

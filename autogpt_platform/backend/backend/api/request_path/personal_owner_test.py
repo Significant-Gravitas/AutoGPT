@@ -111,10 +111,11 @@ async def test_a_personal_owners_workflow_lock_waits_for_a_request_slot(
     accounts: Accounts,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A read that locks a workflow holds a transaction while its handler
+    """A write that locks a workflow holds a transaction while its handler
     queries on other pooled connections, so it takes a request slot, as the
     request's own transaction would: with every slot held it waits, and once
-    one comes free it is served."""
+    one comes free it is served. (The owner's library and graph views lock
+    none: `workflow_view_test.py`.)"""
     me = await accounts.personal()
     workflow = await accounts.workflow(me)
     slots = request_slots.loop_request_slots()
@@ -130,33 +131,37 @@ async def test_a_personal_owners_workflow_lock_waits_for_a_request_slot(
             yield
 
     monkeypatch.setattr(tenancy, "request_slot", noticed_slot)
-    reading: asyncio.Task | None = None
+    writing: asyncio.Task | None = None
     try:
         for _ in range(request_slots.LIVE_REQUEST_TRANSACTION_LIMIT):
             await slots.acquire()
             held += 1
-        reading = asyncio.create_task(
-            api.get(f"{LIBRARY}/{workflow.library_agent_id}", headers=me.headers())
+        writing = asyncio.create_task(
+            api.patch(
+                f"{LIBRARY}/{workflow.library_agent_id}",
+                headers=me.headers(),
+                json={"is_favorite": False},
+            )
         )
         async with asyncio.timeout(10):
             await asked.wait()
-        assert not reading.done()
+        assert not writing.done()
     finally:
         for _ in range(held):
             slots.release()
         held = 0
-        if reading is not None:
+        if writing is not None:
             # Served once a slot is free, whatever happened above.
             async with asyncio.timeout(10):
-                response = await reading
+                response = await writing
     assert response.status_code == 200, response.text
 
 
-async def test_more_workflow_reads_at_once_than_the_pool_has_connections_are_served(
+async def test_more_workflow_writes_at_once_than_the_pool_has_connections_are_served(
     api: httpx.AsyncClient,
     accounts: Accounts,
 ):
-    """Each read holds its workflow-lock transaction while its handler takes
+    """Each write holds its workflow-lock transaction while its handler takes
     another pooled connection. Taken without a slot, enough of them at once
     held every connection and waited on each other until the pool timed out;
     on slots, all of them are served."""
@@ -166,7 +171,10 @@ async def test_more_workflow_reads_at_once_than_the_pool_has_connections_are_ser
 
     async with asyncio.timeout(60):
         responses = await asyncio.gather(
-            *(api.get(path, headers=me.headers()) for _ in range(40))
+            *(
+                api.patch(path, headers=me.headers(), json={"is_favorite": n % 2 == 0})
+                for n in range(40)
+            )
         )
 
     assert [r.status_code for r in responses] == [200] * 40, [
