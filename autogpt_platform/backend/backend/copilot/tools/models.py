@@ -400,7 +400,12 @@ class SetupRequirementsResponse(ToolResponseBase):
 
 # Execution models
 class ExecutionStartedResponse(ToolResponseBase):
-    """Response for run/schedule actions."""
+    """Response for a run that started.
+
+    Chats saved before schedules got their own reply also hold this shape with
+    `status` "SCHEDULED" and the schedule's id in `execution_id`; readers of
+    saved messages still treat those as schedules.
+    """
 
     type: ResponseType = ResponseType.EXECUTION_STARTED
     execution_id: str
@@ -410,6 +415,28 @@ class ExecutionStartedResponse(ToolResponseBase):
     library_agent_link: str | None = None
     status: str = "QUEUED"
     # Set when the run was started with save_as_preset=true.
+    saved_preset_id: str | None = None
+
+
+class ScheduleCreatedResponse(ToolResponseBase):
+    """A schedule set up, or found already set up: a chat follow-up, or a
+    workflow's runs."""
+
+    type: ResponseType = ResponseType.SCHEDULE_CREATED
+    schedule_id: str
+    next_run_time: str
+    is_recurring: bool
+    # True when an identical schedule was already set and nothing was added.
+    already_scheduled: bool = False
+    # A workflow's schedule (run_agent) sets these; a follow-up leaves them out.
+    name: str | None = None
+    cron: str | None = None
+    timezone: str | None = None
+    graph_id: str | None = None
+    graph_name: str | None = None
+    library_agent_id: str | None = None
+    library_agent_link: str | None = None
+    # Set when the schedule was made with save_as_preset=true.
     saved_preset_id: str | None = None
 
 

@@ -78,11 +78,32 @@ describe("ScheduleCreatedCard", () => {
   it("announces the scheduled follow-up", () => {
     render(
       <ScheduleCreatedCard
-        output={{ next_run_time: "2026-08-21T10:00:00Z", is_recurring: true }}
+        title="Follow-up scheduled"
+        nextRunTime="2026-08-21T10:00:00Z"
+        recurring
       />,
     );
 
     expect(screen.getByText("Follow-up scheduled")).toBeDefined();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("names a workflow's schedule, what it runs and links to it", () => {
+    render(
+      <ScheduleCreatedCard
+        title="Morning digest"
+        detail="Runs Daily Digest"
+        nextRunTime="2026-08-21T10:00:00Z"
+        recurring
+        href="/library/agents/lib-1?activeTab=scheduled&activeItem=sched-1"
+      />,
+    );
+
+    expect(screen.getByText("Morning digest")).toBeDefined();
+    expect(screen.getByText(/^Runs Daily Digest · /)).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: "Open schedule" }).getAttribute("href"),
+    ).toBe("/library/agents/lib-1?activeTab=scheduled&activeItem=sched-1");
   });
 });
 

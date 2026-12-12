@@ -3,9 +3,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from backend.copilot.model import ChatSession
-from backend.copilot.tools.models import ExecutionStartedResponse
+from backend.copilot.tools.models import ResponseType, ScheduleCreatedResponse
 from backend.copilot.tools.run_agent import RunAgentTool
 from backend.executor.scheduler import GraphExecutionJobInfo
+from backend.util.timezone_utils import convert_utc_time_to_user_timezone
 
 _PATH = "backend.copilot.tools.run_agent"
 
@@ -89,7 +90,77 @@ async def test_scheduling_a_workflow_already_scheduled_adds_no_second_one():
             "0 12 * * *",
             "UTC",
         )
-    assert isinstance(result, ExecutionStartedResponse)
-    assert result.execution_id == "noon-check"
+    assert isinstance(result, ScheduleCreatedResponse)
+    assert result.schedule_id == "noon-check"
+    assert result.already_scheduled is True
+    assert result.name == "Trending check"
+    assert result.next_run_time == convert_utc_time_to_user_timezone(
+        "2026-09-09T17:00:00+00:00", "UTC"
+    )
     assert "no second schedule was added" in result.message
     scheduler.add_execution_schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_new_schedule_answers_with_the_schedule_not_a_run():
+    """Sent as a run, a client polled the schedule's id as one and got 'not
+    found'; the reply now names the schedule and when it runs next."""
+    session = ChatSession.new("owner", dry_run=False)
+    session.organization_id = "org"
+    session.team_id = "team"
+    created = GraphExecutionJobInfo(
+        schedule_id="job-1",
+        id="job-1",
+        user_id="owner",
+        graph_id="graph",
+        graph_version=5,
+        cron="0 9 * * 1-5",
+        input_data={},
+        name="Weekday digest",
+        next_run_time="2026-09-09T08:00:00+00:00",
+        timezone="Europe/London",
+    )
+    scheduler = MagicMock(
+        get_execution_schedules=AsyncMock(return_value=[]),
+        add_execution_schedule=AsyncMock(return_value=created),
+    )
+    library_agent = MagicMock(graph_id="graph", id="lib", graph_version=5)
+    library_agent.name = "Digest"
+    with (
+        patch(
+            f"{_PATH}.get_or_create_library_agent",
+            AsyncMock(return_value=library_agent),
+        ),
+        patch(f"{_PATH}.emit_tool_display_name"),
+        patch(f"{_PATH}.get_scheduler_client", return_value=scheduler),
+    ):
+        result = await RunAgentTool()._schedule_agent(
+            "owner",
+            session,
+            MagicMock(id="graph", version=5),
+            {},
+            {},
+            "Weekday digest",
+            "0 9 * * 1-5",
+            "Europe/London",
+        )
+
+    assert isinstance(result, ScheduleCreatedResponse)
+    assert result.model_dump(exclude_none=True) | {"message": ""} == {
+        "type": ResponseType.SCHEDULE_CREATED,
+        "message": "",
+        "session_id": session.session_id,
+        "schedule_id": "job-1",
+        "next_run_time": convert_utc_time_to_user_timezone(
+            "2026-09-09T08:00:00+00:00", "Europe/London"
+        ),
+        "is_recurring": True,
+        "already_scheduled": False,
+        "name": "Weekday digest",
+        "cron": "0 9 * * 1-5",
+        "timezone": "Europe/London",
+        "graph_id": "graph",
+        "graph_name": "Digest",
+        "library_agent_id": "lib",
+        "library_agent_link": "/library/agents/lib",
+    }

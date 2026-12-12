@@ -1112,10 +1112,10 @@ export default function StyleguidePage() {
                 />
               </SubSection>
 
-              <SubSection label="Output available (execution started — scheduled)">
+              <SubSection label="Output available (schedule created)">
                 <ChainDemo
                   part={{
-                    type: "tool-schedule_agent",
+                    type: "tool-run_agent",
                     toolCallId: uid(),
                     state: "output-available",
                     input: {
@@ -1124,13 +1124,16 @@ export default function StyleguidePage() {
                       cron: "0 8 * * *",
                     },
                     output: {
-                      type: ResponseType.execution_started,
-                      execution_id: "sched-abc-123",
+                      type: ResponseType.schedule_created,
+                      schedule_id: "sched-abc-123",
+                      name: "Morning Digest",
                       graph_name: "Daily Digest",
+                      next_run_time: "2026-08-21T08:00:00Z",
+                      is_recurring: true,
+                      cron: "0 8 * * *",
                       message:
-                        "Agent scheduled successfully. It will run daily at 8:00 AM.",
-                      status: "scheduled",
-                      library_agent_link: "/library/agents/lib-456",
+                        "Workflow 'Daily Digest' scheduled successfully as 'Morning Digest'.",
+                      library_agent_id: "lib-456",
                     },
                   }}
                 />

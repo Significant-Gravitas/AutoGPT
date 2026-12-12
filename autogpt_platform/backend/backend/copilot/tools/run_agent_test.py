@@ -1175,6 +1175,31 @@ def _fake_user_db(stored_timezone: str):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_schedule_answers_with_its_schedule_and_still_saves_a_preset(
+    setup_test_data,
+):
+    """A scheduling call answered as a run, so a client polled the schedule's
+    id as one; it now answers with the schedule. Saving a preset, which only
+    a started run or schedule does, still happens."""
+    response, fake_scheduler, _ = await _schedule_with_timezone(
+        setup_test_data, stored_timezone="UTC", save_as_preset=True
+    )
+
+    assert isinstance(response.output, str)
+    result_data = orjson.loads(response.output)
+    assert result_data["type"] == "schedule_created"
+    assert (
+        result_data["schedule_id"]
+        == fake_scheduler.add_execution_schedule.return_value.id
+    )
+    assert "execution_id" not in result_data
+    assert result_data["name"] == "My Schedule"
+    assert result_data["cron"] == "0 10 * * *"
+    assert result_data["timezone"] == "UTC"
+    assert result_data["saved_preset_id"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_run_agent_execution_credential_race_returns_setup_card(
     setup_test_data,
 ):

@@ -225,6 +225,48 @@ export function formatWhen(iso: string): string {
   return DATE_TIME_FORMATTER.format(date);
 }
 
+export interface RunSchedule {
+  scheduleID: string;
+  name: string;
+  workflowName: string | null;
+  nextRunTime: string | null;
+  href: string | null;
+}
+
+// The schedule a run_agent call set up, or null for a reply about a run.
+export function scheduleFromRunOutput(
+  output: Record<string, unknown>,
+  input: Record<string, unknown> | null,
+): RunSchedule | null {
+  const scheduleID = runScheduleID(output);
+  if (!scheduleID) return null;
+  const workflowName = str(output, "graph_name");
+  const libraryAgentID = str(output, "library_agent_id");
+  return {
+    scheduleID,
+    name:
+      str(output, "name") ??
+      (input ? str(input, "schedule_name") : null) ??
+      workflowName ??
+      "Schedule",
+    workflowName,
+    nextRunTime: str(output, "next_run_time"),
+    href: libraryAgentID
+      ? `/library/agents/${libraryAgentID}?activeTab=scheduled&activeItem=${scheduleID}`
+      : str(output, "library_agent_link"),
+  };
+}
+
+function runScheduleID(output: Record<string, unknown>): string | null {
+  if (output.type === "schedule_created") return str(output, "schedule_id");
+  // Chats saved before schedules got their own reply hold a run's reply with
+  // status SCHEDULED and the schedule's id in execution_id.
+  if (str(output, "status")?.toUpperCase() === "SCHEDULED") {
+    return str(output, "execution_id");
+  }
+  return null;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;

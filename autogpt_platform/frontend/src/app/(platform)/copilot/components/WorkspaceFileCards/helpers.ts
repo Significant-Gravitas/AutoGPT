@@ -134,6 +134,7 @@ export function getSessionActivity(messages: UIMessage[]): {
       if (isCreatedSchedule && scheduleId) {
         const cron =
           str(output, "cron") ?? (toolInput ? str(toolInput, "cron") : null);
+        const workflowName = str(output, "graph_name");
         schedules.set(scheduleId, {
           scheduleId,
           name:
@@ -141,13 +142,17 @@ export function getSessionActivity(messages: UIMessage[]): {
             (part.type === "tool-schedule_followup" ? "Follow-up" : "Schedule"),
           nextRunTime: str(output, "next_run_time"),
           isRecurring: !!cron || output.is_recurring === true,
-          // A follow-up's payload is the message it will send — the single
-          // most useful thing to show, and only the input has it.
-          detail:
-            str(output, "message") ??
-            (toolInput ? str(toolInput, "message", "prompt") : null),
+          // A workflow's schedule says what it runs. A follow-up's payload is
+          // the message it will send — the single most useful thing to show,
+          // and only the input has it.
+          detail: workflowName
+            ? `Runs ${workflowName}`
+            : (str(output, "message") ??
+              (toolInput ? str(toolInput, "message", "prompt") : null)),
           cron,
-          timezone: toolInput ? str(toolInput, "timezone") : null,
+          timezone:
+            str(output, "timezone") ??
+            (toolInput ? str(toolInput, "timezone") : null),
         });
       }
     }
