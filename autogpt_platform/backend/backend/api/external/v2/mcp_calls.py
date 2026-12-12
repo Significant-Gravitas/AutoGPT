@@ -116,7 +116,7 @@ async def check_tool_limits(
 
 def _tool_limiters(tool: BaseTool, args: dict[str, Any]) -> list[RateLimiter]:
     """The tool's own cap, plus the upload cap when an argument has it write a
-    workspace file, as `write_to` does: the write the upload route caps."""
+    workspace file, as `write_graph_to` does: the write the upload route caps."""
     limiters = [TOOL_LIMITERS[tool.name]] if tool.name in TOOL_LIMITERS else []
     if APIKeyPermission.WRITE_FILES in tool.external_permissions(args):
         limiters.append(file_upload_limiter)

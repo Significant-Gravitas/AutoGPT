@@ -148,6 +148,15 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "list_chat_platform_channels": "posts as the platform bot; no permission model yet",
     "create_feature_request": "writes to the platform's own Linear workspace, on "
     "the platform's key",
+    # A client has its own, or another exposed tool already does the job
+    "search_feature_requests": "lists the titles of feature requests other "
+    "users filed",
+    "web_search": "a client has its own; ours bills the platform's OpenRouter "
+    "account and the caller's usage allowance",
+    "web_fetch": "a client has its own; ours fetches any URL from platform "
+    "infrastructure",
+    "fix_agent_graph": "create_agent, edit_agent and customize_agent run the "
+    "same fixer before they save",
     # Security
     "bash_exec": "sandboxed shell on platform infrastructure",
     "start_desktop": "sandboxed desktop on platform infrastructure",
@@ -166,7 +175,6 @@ UNSCOPED_EXTERNAL_TOOLS: dict[str, str] = {
     "search_docs": "searches published documentation",
     "get_agent_building_guide": "returns static guidance text",
     "validate_agent_graph": "pure check over JSON the caller supplied",
-    "fix_agent_graph": "pure rewrite of JSON the caller supplied",
     "find_agent": "public marketplace listings, as v2's own /marketplace serves",
 }
 

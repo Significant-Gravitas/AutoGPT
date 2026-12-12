@@ -200,7 +200,7 @@ A client that registers itself has no secret and must use PKCE. It can send the 
 A client that does neither needs the client ID and secret of a [registered OAuth application](oauth-guide.md#prerequisites). Register the application with:
 
 * the redirect URI the client listens on. Claude Code uses `http://localhost:<port>/callback`, with the port you give it as `--callback-port`.
-* every permission the server's tools need: Read Credits, Read Files, Read Library, Read Run, Read Schedule, Run Agent, Use Tools, Write Files, Write Graph, Write Library and Write Schedule. A client asks for all of them, and the consent page refuses an application that isn't allowed one.
+* every permission the server's tools need: Read Credits, Read Files, Read Library, Read Run, Read Schedule, Run Agent, Write Files, Write Graph, Write Library and Write Schedule. A client asks for all of them, and the consent page refuses an application that isn't allowed one.
 
 To use one with Claude Code:
 
@@ -224,7 +224,6 @@ It asks for the client secret. Then run `/mcp` in Claude Code and pick the serve
 | `edit_agent` | Validate, fix and save a new version of an agent. Its webhook triggers move onto it only if the credential also has Run Agent. | Write Graph, Write Library |
 | `customize_agent` | Adapt a marketplace agent and save it to your library. | Write Graph, Write Library |
 | `validate_agent_graph` | Check graph JSON for errors without saving it. | none |
-| `fix_agent_graph` | Repair common graph JSON mistakes without saving. | none |
 | `list_folders`, `create_folder`, `update_folder`, `move_folder`, `delete_folder`, `move_agents_to_folder` | Organize your library. | Read Library or Write Library |
 | `list_schedules`, `delete_schedule` | See and remove scheduled runs. | Read Schedule, Write Schedule |
 | `list_presets`, `update_preset`, `delete_preset` | See, change, pause and remove saved run settings and webhook triggers. Turning one back on, or supplying new inputs without also pausing it, also requires the Run Agent permission. | Read Library or Write Library |
@@ -233,8 +232,6 @@ It asks for the client secret. Then run `/mcp` in Claude Code and pick the serve
 | `list_workspace_files`, `read_workspace_file`, `write_workspace_file`, `delete_workspace_file` | Work with files in your workspace. | Read Files or Write Files |
 | `get_platform_info` | Your plan, credits and account details. | Read Credits |
 | `search_docs`, `get_doc_page` | Search and read the AutoGPT documentation the instance has indexed. | none |
-| `web_search`, `web_fetch` | Search the web and read a public page. These spend platform resources. | Use Tools |
-| `search_feature_requests` | Find existing AutoGPT feature requests. | Use Tools |
 
 The tools a key can't use don't appear in its tool list at all. If an assistant says a tool is missing, add the permission to a new key and reconnect.
 
@@ -245,7 +242,7 @@ Each tool is listed with a title and four hints about what it does, which client
 * `idempotentHint`: repeating the same call changes nothing further.
 * `openWorldHint`: it reaches the public web or a service outside your AutoGPT account, such as a webhook trigger's service or whatever a run calls.
 
-`find_library_agent` and `fix_agent_graph` are listed as changing something, because `write_graph_to` and `write_to` save their result over a file in your workspace.
+`find_library_agent` is listed as changing something, because `write_graph_to` saves its result over a file in your workspace.
 
 ## Call the tools from code
 
@@ -341,15 +338,15 @@ It prints `COMPLETED {'greeting': ['Hello, Ada!']}`. Change the name and inputs 
 * `run_agent` checks an agent's inputs before it starts a run, which the REST API doesn't do. Calling it without `inputs` is a quick way to see what an agent needs.
 * A call is held to the same rules as the REST API:
   * An argument the tool doesn't list is refused, so a typo fails loudly instead of being ignored.
-  * Some arguments need a permission on top of the tool's own: scheduling with `run_agent` (`schedule_name` or `cron`) needs Write Schedule, running a marketplace agent by `username_agent_slug` needs Write Library, and reading or writing agent JSON through a workspace file (`agent_json_ref`, `write_to`, `write_graph_to`) needs Read Files or Write Files.
+  * Some arguments need a permission on top of the tool's own: scheduling with `run_agent` (`schedule_name` or `cron`) needs Write Schedule, running a marketplace agent by `username_agent_slug` needs Write Library, and reading or writing agent JSON through a workspace file (`agent_json_ref`, `write_graph_to`) needs Read Files or Write Files.
   * The key only reaches its own organization's agents, folders, runs and schedules, as in the REST API; an ID from another organization is not found.
-  * Runs, uploads and searches count against the same [rate limits](api-conventions.md#rate-limits) as their REST endpoints, and a file written through `write_to` or `write_graph_to` counts as an upload. `run_agent` refuses to start a run on a zero balance, and doesn't offer `dry_run` here. `web_search` needs an active plan and counts against your AutoPilot usage allowance.
+  * Runs, uploads and searches count against the same [rate limits](api-conventions.md#rate-limits) as their REST endpoints, and a file written through `write_graph_to` counts as an upload. `run_agent` refuses to start a run on a zero balance, and doesn't offer `dry_run` here.
 * Send the key once, in the `Authorization` header. A request that also sends `X-API-Key`, or two `Authorization` headers, is refused.
 * On a self-hosted instance, an administrator can see under **Admin › OAuth Apps** whether an MCP client can [sign in with OAuth](#sign-in-with-oauth). The **MCP sign-in** card there names what stops it, the address the instance tells clients its server is at, the registered apps that may ask for every permission the tools need, and whether clients may register themselves. With no such app, it offers to register one with those permissions already ticked.
 * A request to the server can be up to 10 MB, like any other API request, so `write_workspace_file` takes up to about 7 MB as `content_base64` (base64 adds a third). Upload a larger file with [`POST /files/upload`](running-agents.md), then use it by its ID.
 * A tool's result is at most 100,000 characters. A longer one is cut in the middle, and `… (omitted N chars)…` marks the cut. `read_workspace_file` with `offset` or `length` returns at most 60,000 bytes of text a call, and its `message` says which characters it read, so continue from the last one.
 * Runs started over MCP are ordinary runs: they show up in the app and in `GET /runs`, and they cost the same.
 * Where PostHog is configured, as on AutoGPT Cloud, the server records each `initialize`, tool list and tool call for your account: which tool, whether it worked, how long it took and which client called it. It never records a call's arguments, its result or an error message.
-* On a self-hosted instance, `search_docs` returns results only after the instance has indexed its documentation, and `web_search` needs OpenRouter credentials configured on the instance.
+* On a self-hosted instance, `search_docs` returns results only after the instance has indexed its documentation.
 * A self-hosted instance can also serve the server at a host of its own. Set `MCP_BASE_URL` for the backend to that host's origin, such as `https://mcp.example.com`, and send the host's traffic to the backend, keeping the request's own `Host` header, since that header is how the backend tells the host apart. The server then also answers at `https://mcp.example.com/mcp`, and that host serves nothing else.
 * Unless the instance lets clients register themselves, a client can only [sign in with OAuth](#sign-in-with-oauth) when you give it a registered application's client ID. Otherwise, configure the API key header.
