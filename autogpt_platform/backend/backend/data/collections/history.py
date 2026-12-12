@@ -2,12 +2,11 @@
 
 A write that changes no value records nothing, so an hourly upsert of the same
 rows leaves the history as it was. A row keeps its newest ``MAX_CHANGES_PER_ROW``
-records; deleting it removes them and leaves one "deleted" record on the
-collection for ``DELETED_RECORD_DAYS``. While the collection has a rule switched on, each
+records; deleting it adds a "deleted" record and keeps them all while the row is
+kept, ``DELETED_RECORD_DAYS``. While the collection has a rule switched on, each
 record is flagged for the rule dispatcher, unless it is too many runs deep.
 """
 
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from prisma.models import Collection, CollectionRow, CollectionRowChange
@@ -18,8 +17,8 @@ from backend.util.json import SafeJson
 from . import titles
 from .fields import stored_fields
 from .model import (
-    DELETED_RECORD_DAYS,
     MAX_CHANGES_PER_ROW,
+    OWNER,
     ChangeKind,
     CollectionField,
     FieldChange,
@@ -29,7 +28,7 @@ from .model import (
     StoredChange,
     Writer,
 )
-from .rule_model import MAX_RULE_DEPTH, RuleCause
+from .rule_model import MAX_RULE_DEPTH, TAKE_BACK, RuleCause
 from .writers import library_entries
 
 
@@ -47,12 +46,11 @@ async def saved(
     collection: Collection,
     cause: RuleCause,
     *,
-    accepted: bool = False,
-    kept: bool = False,
+    kind: ChangeKind = "changed",
 ) -> None:
     """The values a save changed, and any newer value it held back."""
     old, new = _data(before.data), _data(after.data)
-    if kept:
+    if kind == "kept":
         # The person's value as old and the declined one as new, as a hold reads.
         was, now = _data(before.pending), _data(after.pending)
         declined = {k: v for k, v in was.items() if k not in now}
@@ -65,9 +63,8 @@ async def saved(
         return
     changed = await _diff(tx, old, new, collection)
     if changed:
-        kind: ChangeKind = "accepted" if accepted else "changed"
         await _record(tx, after, collection, after.writtenBy, kind, changed, cause)
-    if accepted:
+    if kind != "changed":
         return
     was, held = _data(before.pending), _data(after.pending)
     newly = {k: v for k, v in held.items() if k not in was or was[k] != v}
@@ -95,8 +92,22 @@ async def links_cleared(
             writer,
             "link_cleared",
             changes,
-            RuleCause(run_id=cause.run_id, session_id=cause.session_id),
+            RuleCause(
+                run_id=cause.run_id, session_id=cause.session_id, quiet=cause.quiet
+            ),
         )
+
+
+async def restored(tx: Any, row: CollectionRow, collection: Collection) -> None:
+    await _record(tx, row, collection, OWNER, "restored", {}, TAKE_BACK)
+
+
+async def relinked(
+    tx: Any, before: CollectionRow, after: CollectionRow, collection: Collection
+) -> None:
+    changes = await _diff(tx, _data(before.data), _data(after.data), collection)
+    if changes:
+        await _record(tx, after, collection, OWNER, "relinked", changes, TAKE_BACK)
 
 
 async def rule_ran(
@@ -117,13 +128,13 @@ async def deleted(
     writer: Writer,
     cause: RuleCause,
 ) -> None:
-    """One record per deleted row, kept on its collection after the row is gone."""
+    """One record per deleted row, kept with the row while it is kept."""
     if not rows:
         return
     await CollectionRowChange.prisma(tx).create_many(
         data=[
             {
-                "rowId": None,
+                "rowId": row.id,
                 "collectionId": row.collectionId,
                 "userId": row.userId,
                 "writer": writer,
@@ -147,26 +158,17 @@ async def row_history(
         order=[{"at": "desc"}, {"id": "desc"}],
         take=limit,
     )
-    return await _with_runs(user_id, [_change(c) for c in found])
+    return await with_runs(user_id, [as_change(c) for c in found])
 
 
 async def activity(user_id: str, collection_id: str, limit: int) -> list[RowChange]:
     """The collection's newest changes, deleted rows included while they last."""
-    cutoff = datetime.now(UTC) - timedelta(days=DELETED_RECORD_DAYS)
-    await CollectionRowChange.prisma().delete_many(
-        where={
-            "userId": user_id,
-            "collectionId": collection_id,
-            "rowId": None,
-            "at": {"lt": cutoff},
-        }
-    )
     found = await CollectionRowChange.prisma().find_many(
         where={"userId": user_id, "collectionId": collection_id},
         order=[{"at": "desc"}, {"id": "desc"}],
         take=limit,
     )
-    return await _with_runs(user_id, [_change(c) for c in found])
+    return await with_runs(user_id, [as_change(c) for c in found])
 
 
 async def computed(
@@ -194,7 +196,9 @@ async def _record(
     *,
     ran: RuleRan | None = None,
 ) -> None:
-    watched = collection.activeRules > 0 and cause.depth < MAX_RULE_DEPTH
+    watched = (
+        collection.activeRules > 0 and cause.depth < MAX_RULE_DEPTH and not cause.quiet
+    )
     await CollectionRowChange.prisma(tx).create(
         data={
             "rowId": row.id,
@@ -273,7 +277,7 @@ def _ids(value: Any) -> list[str]:
     return [str(v) for v in value] if isinstance(value, list) else [str(value)]
 
 
-def _change(record: CollectionRowChange) -> RowChange:
+def as_change(record: CollectionRowChange) -> RowChange:
     return RowChange.model_validate(
         {
             "id": record.id,
@@ -290,7 +294,7 @@ def _change(record: CollectionRowChange) -> RowChange:
     )
 
 
-async def _with_runs(user_id: str, changes: list[RowChange]) -> list[RowChange]:
+async def with_runs(user_id: str, changes: list[RowChange]) -> list[RowChange]:
     """Each change a workflow's run made, with the library entry that opens the run."""
     entries = await library_entries(user_id, [c.run_id for c in changes if c.run_id])
     return [

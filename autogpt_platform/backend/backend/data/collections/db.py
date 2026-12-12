@@ -16,7 +16,21 @@ from prisma.models import AgentGraph, Collection, CollectionRow
 from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
-from . import computed, files, history, limits, links, notes, paging, rules, titles
+from . import (
+    computed,
+    files,
+    history,
+    history_list,
+    limits,
+    links,
+    notes,
+    paging,
+    restore,
+    rules,
+    titles,
+    trash,
+    undo,
+)
 from .fields import (
     FieldSet,
     check_field_name,
@@ -44,6 +58,7 @@ from .model import (
     OWNER,
     Aggregate,
     Bucket,
+    ChangeKind,
     CollectionError,
     CollectionField,
     CollectionInfo,
@@ -74,8 +89,17 @@ from .query import (
     where_clause,
     where_conditions,
 )
-from .rule_model import NO_CAUSE, RuleCause
+from .rule_model import NO_CAUSE, TAKE_BACK, RuleCause
 from .schema import SchemaChange, apply_schema_change
+from .undo_model import (
+    MAX_HISTORY_PAGE,
+    HistoryPage,
+    PutBackResult,
+    RestoreResult,
+    RunWrites,
+    TrashPage,
+    UndoResult,
+)
 from .writers import name_held
 
 TITLE_RESULTS = 10
@@ -142,7 +166,7 @@ async def write_rows(
                 f"'{locked.name}' has no key field to match on; give it one, or add "
                 "without matching"
             )
-        count = locked.rowCount
+        count, held = locked.rowCount, limits.held(locked)
         total = await limits.user_rows(tx, user_id)
         result = WriteResult(collection=_info(locked, count), rows=[])
         written: list[CollectionRow] = []
@@ -200,9 +224,10 @@ async def write_rows(
             if create_missing_links and fields.links():
                 # A row a missing link added above counts too, here or elsewhere.
                 now = await Collection.prisma(tx).find_unique(where={"id": locked.id})
-                count = now.rowCount if now else count
+                if now is not None:
+                    count, held = now.rowCount, limits.held(now)
                 total = await limits.user_rows(tx, user_id)
-            limits.refuse_when_full(locked.name, count, total)
+            limits.refuse_when_full(locked.name, held, total)
             created = await _insert(
                 tx,
                 locked,
@@ -215,6 +240,7 @@ async def write_rows(
                 formulas=formulas,
             )
             count += 1
+            held += 1
             total += 1
             result.added += 1
             written.append(created)
@@ -311,7 +337,9 @@ async def row_detail(
         row=record,
         related=await _related(user_id, row.id),
         notes=await notes.of_row(user_id, row.id, notes_shown),
-        history=await history.row_history(user_id, row.id, changes_shown),
+        history=await history_list.annotate(
+            user_id, found, await history.row_history(user_id, row.id, changes_shown)
+        ),
     )
 
 
@@ -368,7 +396,11 @@ async def collection_activity(
     found = await _find(user_id, collection)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
-    return await history.activity(user_id, found.id, min(limit, MAX_ACTIVITY))
+    return await history_list.annotate(
+        user_id,
+        found,
+        await history.activity(user_id, found.id, min(limit, MAX_ACTIVITY)),
+    )
 
 
 async def delete_rows(
@@ -408,6 +440,101 @@ async def delete_rows(
             writer=writer,
             cause=cause,
         )
+
+
+async def collection_history(
+    user_id: str,
+    collection_id: str,
+    *,
+    writer: str | None = None,
+    cursor: str | None = None,
+    limit: int = MAX_HISTORY_PAGE,
+) -> HistoryPage:
+    found = await _find(user_id, collection_id)
+    if found is None:
+        raise CollectionNotFoundError(f"No collection named '{collection_id}'")
+    return await history_list.page(
+        user_id, found, writer=writer, cursor=cursor, limit=limit
+    )
+
+
+async def deleted_rows(
+    user_id: str, collection_id: str, *, cursor: str | None = None
+) -> TrashPage:
+    found = await _find(user_id, collection_id)
+    if found is None:
+        raise CollectionNotFoundError(f"No collection named '{collection_id}'")
+    return await trash.page(user_id, found.id, cursor)
+
+
+async def restore_deleted(
+    user_id: str, collection_id: str, row_id: str
+) -> RestoreResult:
+    """The deleted row back, with the rows that went with it."""
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection_id, create=False)
+        return await restore.restore(tx, user_id, locked, row_id)
+
+
+async def forget_deleted(user_id: str, collection_id: str, row_id: str) -> bool:
+    """Deletes a deleted row for good, with the rows that went with it."""
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection_id, create=False)
+        try:
+            kept = await trash.batch(tx, user_id, row_id)
+        except CollectionError:
+            return False
+        if kept[0].collectionId != locked.id:
+            return False
+        await trash.forget(tx, user_id, [k.id for k in kept], keep_record=True)
+    return True
+
+
+async def put_back_change(
+    user_id: str, collection_id: str, change_id: str
+) -> PutBackResult:
+    """The values a change replaced, back as the owner's, in each cell that
+    still holds what it wrote."""
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection_id, create=False)
+        row, values, skipped = await undo.values_to_put_back(
+            tx, user_id, locked, change_id
+        )
+        fields = FieldSet(_fields(locked))
+        merged = person_edit(_state(row), values)
+        saved = await _put_back(tx, locked, row, merged.state, fields)
+    (record,) = await _with_links(user_id, [saved], fields.fields)
+    return PutBackResult(row=record, put_back=sorted(values), skipped=skipped)
+
+
+async def run_writes(user_id: str, run_id: str) -> RunWrites:
+    async with transaction() as tx:
+        return await undo.run_writes(tx, user_id, run_id)
+
+
+async def undo_run(user_id: str, run_id: str) -> UndoResult:
+    """Every row the run wrote that nothing else changed since, taken back: an
+    added row deleted, a deleted one restored, changed values put back."""
+    async with transaction() as tx:
+        # Locked before the plan is read, so a write that lands meanwhile counts.
+        locked = {
+            cid: await _lock(tx, user_id, cid, create=False)
+            for cid in sorted(await undo.run_collections(tx, user_id, run_id))
+        }
+        plans = [
+            p
+            for p in await undo.run_plan(tx, user_id, run_id)
+            if p.collection_id in locked
+        ]
+        result = UndoResult(skipped=sum(not p.undoable for p in plans))
+        # A row that went with a deleted one comes back with it.
+        plans = [p for p in plans if not (p.deleted and not p.top)]
+        ours = {p.row_id for p in plans if p.added and p.undoable}
+        for plan in [p for p in plans if p.undoable]:
+            result = await _undo_row(
+                tx, user_id, locked[plan.collection_id], plan, result, ours
+            )
+    return result
 
 
 async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
@@ -570,7 +697,7 @@ async def add_row(
         key = key_text(coerced.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, None)
         limits.refuse_when_full(
-            locked.name, locked.rowCount, await limits.user_rows(tx, user_id)
+            locked.name, limits.held(locked), await limits.user_rows(tx, user_id)
         )
         formulas = await computed.formulas(tx, user_id, locked, fields)
         created = await _insert(
@@ -660,7 +787,7 @@ async def accept_pending_values(
                 OWNER,
                 fields,
                 key=key,
-                accepted=True,
+                kind="accepted",
                 formulas=formulas,
             )
             await formulas.finish(OWNER)
@@ -692,7 +819,7 @@ async def keep_pending_values(
                 OWNER,
                 fields,
                 key=row.key,
-                kept=True,
+                kind="kept",
                 formulas=formulas,
             )
             await formulas.finish(OWNER)
@@ -949,10 +1076,9 @@ async def _save(
     fields: FieldSet,
     *,
     key: str | None,
-    accepted: bool = False,
+    kind: ChangeKind = "changed",
     cause: RuleCause = NO_CAUSE,
     formulas: computed.Formulas,
-    kept: bool = False,
 ) -> CollectionRow:
     state = state.model_copy(update={"data": await formulas.row(row.id, state.data)})
     check_row_size(state.data)
@@ -971,11 +1097,87 @@ async def _save(
     )
     assert saved is not None
     await links.sync(tx, saved, fields.fields)
-    await history.saved(
-        tx, row, saved, _current(locked, fields), cause, accepted=accepted, kept=kept
-    )
+    await history.saved(tx, row, saved, _current(locked, fields), cause, kind=kind)
     formulas.saved(row, saved)
     return saved
+
+
+async def _put_back(
+    tx: Any, locked: Collection, row: CollectionRow, state: RowState, fields: FieldSet
+) -> CollectionRow:
+    key_field = _key_field(fields, locked.keyField)
+    key = key_text(state.data.get(key_field)) if key_field else None
+    await _refuse_duplicate_key(tx, locked, key, row.id)
+    formulas = await computed.formulas(tx, locked.userId, locked, fields)
+    saved = await _save(
+        tx,
+        locked,
+        row,
+        state,
+        OWNER,
+        fields,
+        key=key,
+        kind="put_back",
+        cause=TAKE_BACK,
+        formulas=formulas,
+    )
+    await formulas.finish(OWNER, TAKE_BACK)
+    return saved
+
+
+async def _undo_row(
+    tx: Any,
+    user_id: str,
+    locked: Collection,
+    plan: undo.RowPlan,
+    result: UndoResult,
+    ours: set[str],
+) -> UndoResult:
+    if plan.added:
+        # Its delete takes the rows under it, so only while they are the run's too.
+        if await links.owned_by(tx, user_id, plan.row_id) - ours:
+            return result.model_copy(update={"skipped": result.skipped + 1})
+        deleted = await links.delete_rows(
+            tx,
+            user_id,
+            locked.id,
+            [plan.row_id],
+            with_children=True,
+            writer=OWNER,
+            cause=TAKE_BACK,
+        )
+        return result.model_copy(update={"deleted": result.deleted + deleted})
+    if plan.deleted:
+        try:
+            back = await restore.restore(tx, user_id, locked, plan.row_id)
+        except CollectionError:
+            return result.model_copy(update={"skipped": result.skipped + 1})
+        # What the run changed before it deleted the row goes back too.
+        if plan.fields or plan.held:
+            await _undo_values(tx, locked, plan)
+        return result.model_copy(update={"restored": result.restored + back.restored})
+    await _undo_values(tx, locked, plan)
+    return result.model_copy(update={"put_back": result.put_back + 1})
+
+
+async def _undo_values(tx: Any, locked: Collection, plan: undo.RowPlan) -> None:
+    row = await _one(tx, locked, row_id=plan.row_id)
+    fields = FieldSet(_fields(locked))
+    data = _state(row).data
+    # The run's records name fields as they were called then.
+    before = {
+        name: was
+        for name, (was, now) in plan.fields.items()
+        if (field := fields.find(name)) and data.get(field.name) == now
+    }
+    values = await undo.without_gone_links(
+        tx, locked.userId, fields, undo.fitting(fields, before)
+    )
+    state = undo.undo_write(_state(row), values)
+    for name, value in plan.held.items():
+        if state.pending.get(name) == value:
+            state.drop_held(name)
+    await _put_back(tx, locked, row, state, fields)
 
 
 def _current(locked: Collection, fields: FieldSet) -> Collection:
@@ -1163,6 +1365,7 @@ def _info(row: Collection, count: int) -> CollectionInfo:
         title_field=titles.title_field(row),
         revision=row.revision,
         row_count=count,
+        deleted_rows=row.trashCount,
         updated_at=row.updatedAt,
         recomputing=row.recomputing,
     )

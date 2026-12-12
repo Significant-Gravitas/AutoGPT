@@ -34,6 +34,7 @@ from .model import (
 )
 from .rule_model import RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
 from .rules import RULE_TRIGGER, SENT_FROM_KEY, TURN_RUN_KEY
+from .schema import SchemaChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -66,6 +67,37 @@ async def deals(user_id: str) -> str:
 @pytest.fixture
 async def workflow(user_id: str) -> RuleWorkflow:
     return await _workflow(user_id, "Send welcome pack")
+
+
+@pytest.fixture
+async def sized(user_id: str, deals: str, workflow: RuleWorkflow) -> str:
+    """Companies; each deal's size read from its company, a rule on that size,
+    and Annual plan at tidewell.com. Returns the Companies collection's id."""
+    companies = await db.create_collection(
+        user_id,
+        "Companies",
+        [FieldSpec(name="domain", type=TEXT), FieldSpec(name="employees", type=NUMBER)],
+        key_field="domain",
+    )
+    await db.change_schema(
+        user_id,
+        deals,
+        SchemaChange(
+            add_fields=[
+                FieldSpec(name="company", type=FieldType.LINK, target="Companies"),
+                FieldSpec(name="size", type=NUMBER, formula="company.employees"),
+            ]
+        ),
+    )
+    await db.write_rows(
+        user_id,
+        "Companies",
+        [{"domain": "tidewell.com", "employees": 40}],
+        writer=SYNC,
+    )
+    await _add(user_id, "Annual plan", company="tidewell.com")
+    await _rule(user_id, workflow, "Resize", "field_changed", field="size", inputs={})
+    return companies.id
 
 
 async def test_a_change_fires_a_rule_once_however_often_it_is_read(
@@ -238,7 +270,7 @@ async def test_every_change_a_run_makes_names_the_run(
     await db.delete_rows(user_id, "Deals", keys=["Annual plan"], writer=writer, run=run)
 
     (deleted,) = await CollectionRowChange.prisma().find_many(
-        where={"collectionId": deals}
+        where={"collectionId": deals, "kind": "deleted"}
     )
     assert [(c.kind, c.run_id, c.library_agent_id) for c in history] == [
         ("changed", run, workflow.library_agent_id),
@@ -565,6 +597,77 @@ async def test_another_users_collection_takes_no_rule_from_them(
     assert [r.name for r in await rule_store.list_rules(user_id, deals)] == ["Welcome"]
 
 
+async def test_an_edit_to_a_row_a_formula_reads_fires_the_formulas_rule(
+    user_id: str, sized: str
+):
+    tidewell = await _company(user_id)
+    await db.edit_row(
+        user_id, sized, tidewell.id, {"employees": 45}, based_on=tidewell.revision
+    )
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    assert await _rule_name(start) == "Resize"
+
+
+async def test_a_put_back_fires_no_rule_on_a_formula_that_reads_its_row(
+    user_id: str, sized: str
+):
+    await db.update_row(
+        user_id, "Companies", {"employees": 60}, writer=SYNC, key="tidewell.com"
+    )
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+    tidewell = await _company(user_id)
+    (change, *_) = await db.row_history(user_id, sized, tidewell.id)
+
+    await db.put_back_change(user_id, sized, change.id)
+
+    assert await _size(user_id, "Annual plan") == 40
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_a_restore_fires_no_rule_on_a_formula_that_reads_its_row(
+    user_id: str, sized: str
+):
+    tidewell = await _company(user_id)
+    await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+
+    await db.restore_deleted(user_id, sized, tidewell.id)
+
+    assert await _size(user_id, "Annual plan") == 40
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_an_undo_fires_no_rule_on_a_formula_that_reads_its_rows(
+    user_id: str, sized: str, workflow: RuleWorkflow
+):
+    run, _ = await _run(user_id, workflow)
+    await db.update_row(
+        user_id,
+        "Companies",
+        {"employees": 60},
+        writer=SYNC,
+        key="tidewell.com",
+        run=run,
+    )
+    await db.write_rows(
+        user_id,
+        "Companies",
+        [{"domain": "oko.studio", "employees": 5}],
+        writer=SYNC,
+        run=run,
+    )
+    await _add(user_id, "Pilot", company="oko.studio")
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
+
+    undone = await db.undo_run(user_id, run)
+
+    assert undone.deleted == 1
+    assert await _size(user_id, "Annual plan") == 40
+    assert await _size(user_id, "Pilot") is None
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
 async def _rule(
     user_id: str,
     workflow: RuleWorkflow,
@@ -667,6 +770,18 @@ async def _chat(
         }
     )
     return chat.id
+
+
+async def _company(user_id: str):
+    row = await db.get_row(user_id, "Companies", key="tidewell.com")
+    assert row is not None
+    return row
+
+
+async def _size(user_id: str, deal: str) -> object:
+    row = await db.get_row(user_id, "Deals", key=deal)
+    assert row is not None
+    return row.values.get("size")
 
 
 async def _rule_name(start: RuleStart) -> str:

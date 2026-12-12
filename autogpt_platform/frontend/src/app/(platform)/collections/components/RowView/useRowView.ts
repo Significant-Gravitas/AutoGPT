@@ -9,6 +9,7 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useState } from "react";
 import { useRowWrites } from "../CollectionTable/useRowWrites";
+import { useTakeBack } from "../TakeBack/useTakeBack";
 import { columnsOf } from "./helpers";
 
 interface Args {
@@ -31,6 +32,7 @@ export function useRowView({ collectionID, rowID, hops, onOpenRow }: Args) {
     { query: { retry: false, select: okData } },
   );
   const writes = useRowWrites(collectionID);
+  const takeBack = useTakeBack(collectionID);
   const add = useAddCollectionRow();
   // Busy until the new row opens: the POST alone settles before the refresh.
   const [isAdding, setIsAdding] = useState(false);
@@ -74,6 +76,7 @@ export function useRowView({ collectionID, rowID, hops, onOpenRow }: Args) {
       void detail.refetch();
     },
     writes,
+    takeBack,
     addRelated,
     isAdding,
   };
