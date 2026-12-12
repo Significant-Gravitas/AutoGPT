@@ -54,7 +54,7 @@ export async function walkThroughOnboarding(page: Page) {
   const steps = onboardingSteps(page);
   const shown: string[] = [];
   for (;;) {
-    const step = await nextStep(page, steps);
+    const step = await nextStep(page, steps, shown);
     if (!step) return shown;
     shown.push(step.name);
     if (!step.pass) return shown;
@@ -98,7 +98,7 @@ function onboardingSteps(page: Page): Step[] {
     },
     {
       name: "brain dump",
-      shown: heading(/What's eating your time\?/),
+      shown: heading(/^(Talk|Write) to me about your work$/),
       pass: press("Skip for now"),
     },
     // A LOCAL build's (CI's) step for connecting an AI subscription of one's
@@ -122,7 +122,7 @@ function onboardingSteps(page: Page): Step[] {
 // screen can wait 30 s for the plan, then 15 s for its hire.
 const STEP_WITHIN_MS = 120_000;
 
-async function nextStep(page: Page, steps: Step[]) {
+async function nextStep(page: Page, steps: Step[], shown: string[]) {
   let current: Step | null = null;
   await expect
     .poll(
@@ -140,7 +140,7 @@ async function nextStep(page: Page, steps: Step[]) {
         return "waiting";
       },
       {
-        message: "onboarding should show a step, or open Home",
+        message: `onboarding should show a step it has, or open Home (after: ${shown.join(", ") || "none"})`,
         timeout: STEP_WITHIN_MS,
       },
     )
