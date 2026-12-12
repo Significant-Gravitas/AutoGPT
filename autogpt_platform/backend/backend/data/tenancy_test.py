@@ -712,55 +712,89 @@ async def test_graph_attachment_lease_holds_sorted_scope_until_release(mocker):
     assert exited is True
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("access", ["view", "create", "execute"])
-async def test_billing_only_team_has_no_live_resource_access(mocker, access):
-    org_member = MagicMock(isOwner=False, isAdmin=False, isBillingManager=False)
-    team_member = MagicMock(isAdmin=False, isBillingManager=True)
-    # The team membership comes with the org membership, in one read.
-    org_member.Org.Teams = [MagicMock(Members=[team_member])]
-    mock_prisma = MagicMock()
-    mock_prisma.orgmember.find_first = AsyncMock(return_value=org_member)
-    mocker.patch.object(tenancy, "prisma", mock_prisma)
-
-    assert await has_live_resource_access("u1", "org-1", "team-1", access) is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("access", ["view", "create", "execute"])
-async def test_plain_team_member_has_live_resource_access(mocker, access):
-    org_member = MagicMock(isOwner=False, isAdmin=False, isBillingManager=False)
-    team_member = MagicMock(isAdmin=False, isBillingManager=False)
-    # The team membership comes with the org membership, in one read.
-    org_member.Org.Teams = [MagicMock(Members=[team_member])]
-    mock_prisma = MagicMock()
-    mock_prisma.orgmember.find_first = AsyncMock(return_value=org_member)
-    mocker.patch.object(tenancy, "prisma", mock_prisma)
-
-    assert await has_live_resource_access("u1", "org-1", "team-1", access) is True
+def _membership_row(*, org_billing=False, team_billing=False) -> dict:
+    """The one row the live membership read returns: an ordinary org member,
+    in the named team."""
+    return {
+        "isOwner": False,
+        "isAdmin": False,
+        "isBillingManager": org_billing,
+        "inTeam": True,
+        "teamIsAdmin": False,
+        "teamIsBillingManager": team_billing,
+    }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("access", ["view", "create", "execute"])
-async def test_org_billing_only_has_no_team_resource_access(mocker, access):
-    org_member = MagicMock(isOwner=False, isAdmin=False, isBillingManager=True)
-    team_member = MagicMock(isAdmin=False, isBillingManager=False)
-    # The team membership comes with the org membership, in one read.
-    org_member.Org.Teams = [MagicMock(Members=[team_member])]
+@pytest.mark.parametrize(
+    "row, allowed",
+    [
+        (_membership_row(), True),
+        (_membership_row(team_billing=True), False),
+        (_membership_row(org_billing=True), False),
+    ],
+    ids=["plain member", "billing-only team role", "billing-only org role"],
+)
+async def test_live_resource_access_follows_the_roles_read(
+    mocker, access, row, allowed
+):
     mock_prisma = MagicMock()
-    mock_prisma.orgmember.find_first = AsyncMock(return_value=org_member)
+    mock_prisma.query_raw = AsyncMock(return_value=[row])
     mocker.patch.object(tenancy, "prisma", mock_prisma)
 
-    assert await has_live_resource_access("u1", "org-1", "team-1", access) is False
+    assert await has_live_resource_access("u1", "org-1", "team-1", access) is allowed
+    assert mock_prisma.query_raw.await_args.args[1:] == ("u1", "org-1", "team-1")
+
+
+@pytest.mark.asyncio
+async def test_no_live_team_membership_is_no_access(mocker):
+    mock_prisma = MagicMock()
+    mock_prisma.query_raw = AsyncMock(
+        return_value=[{**_membership_row(), "inTeam": False}]
+    )
+    mocker.patch.object(tenancy, "prisma", mock_prisma)
+
+    assert await has_live_resource_access("u1", "org-1", "team-1", "view") is False
+
+
+_LOCK = "pg_advisory_xact_lock_shared(hashtextextended(${}, 0))"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "team_id, actor_scope_locked, keys",
+    [
+        (
+            "team-1",
+            False,
+            ["tenancy:org-user:org-1:u1", "tenancy:org:org-1", "tenancy:team:team-1"],
+        ),
+        (None, False, ["tenancy:org-user:org-1:u1", "tenancy:org:org-1"]),
+        ("team-1", True, ["tenancy:org:org-1", "tenancy:team:team-1"]),
+        (None, True, ["tenancy:org:org-1"]),
+    ],
+    ids=["team", "org home", "team, actor held", "org home, actor held"],
+)
+async def test_a_scope_is_locked_in_one_statement_in_writer_order(
+    team_id, actor_scope_locked, keys
+):
+    client = MagicMock()
+    client.execute_raw = AsyncMock()
+
+    await tenancy._lock_live_scope(
+        client, "u1", "org-1", team_id, actor_scope_locked=actor_scope_locked
+    )
+
+    columns = ", ".join(_LOCK.format(n) for n in range(1, len(keys) + 1))
+    client.execute_raw.assert_awaited_once_with(f"SELECT {columns}", *keys)
 
 
 @pytest.mark.asyncio
 async def test_graph_barrier_rechecks_graph_after_lock(mocker):
     tx = MagicMock()
     tx.execute_raw = AsyncMock()
-    tx.orgmember.find_first = AsyncMock(
-        return_value=MagicMock(isOwner=False, isAdmin=False, isBillingManager=False)
-    )
+    tx.query_raw = AsyncMock(return_value=[_membership_row()])
     tx.agentgraph.find_first = AsyncMock(return_value=None)
     tx_context = MagicMock()
     tx_context.__aenter__ = AsyncMock(return_value=tx)

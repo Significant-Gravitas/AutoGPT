@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Mapping
 
 import pytest
 
@@ -76,7 +77,7 @@ async def test_spawn_background_task_drops_inherited_live_tenancy_scopes():
     actor_token = tenancy._active_actor_scopes.set(frozenset({("user", "org")}))
     graph_token = tenancy._active_graph_scopes.set(frozenset({"graph"}))
     remote_token = db_accessors._active_live_resource_leases.set(("stale",))  # type: ignore[arg-type]
-    seen: tuple[object, frozenset, frozenset, tuple] | None = None
+    seen: tuple[Mapping, frozenset, frozenset, tuple] | None = None
 
     async def work() -> None:
         nonlocal seen

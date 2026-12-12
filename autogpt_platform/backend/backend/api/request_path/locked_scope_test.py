@@ -12,7 +12,7 @@ reads.
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -130,8 +130,12 @@ async def test_the_locks_are_taken_org_user_then_org_then_team(
     assert response.status_code == 200, response.text
 
 
+@pytest.mark.parametrize("membership", ["team", "org"])
 async def test_a_read_waits_for_a_removal_under_way_and_then_sees_it(
-    api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    membership: str,
 ):
     """The removal takes its locks and changes the membership, then waits to
     commit. The member's read, already past its request context, waits for
@@ -144,10 +148,16 @@ async def test_a_read_waits_for_a_removal_under_way_and_then_sees_it(
     async def remove() -> None:
         async with prisma.tx(timeout=HOLD) as tx:
             # Its trigger takes the exclusive side of the scope's locks.
-            await tx.teammember.update(
-                where={"teamId_userId": {"teamId": team_id, "userId": me.user_id}},
-                data={"status": OrgMemberStatus.SUSPENDED},
-            )
+            if membership == "team":
+                await tx.teammember.update(
+                    where={"teamId_userId": {"teamId": team_id, "userId": me.user_id}},
+                    data={"status": OrgMemberStatus.SUSPENDED},
+                )
+            else:
+                await tx.orgmember.update(
+                    where={"orgId_userId": {"orgId": org_id, "userId": me.user_id}},
+                    data={"status": OrgMemberStatus.SUSPENDED},
+                )
             removed.set()
             await commit.wait()
 
@@ -157,8 +167,8 @@ async def test_a_read_waits_for_a_removal_under_way_and_then_sees_it(
             await removed.wait()
         reading = asyncio.create_task(api.get(LIBRARY, headers=headers))
         try:
+            # Returns once the read is waiting for the removal's lock.
             await _waiting_on([f"tenancy:org-user:{org_id}:{me.user_id}"])
-            waited_for_the_removal = not reading.done()
         finally:
             commit.set()
             await removal
@@ -167,5 +177,37 @@ async def test_a_read_waits_for_a_removal_under_way_and_then_sees_it(
         commit.set()
         await removal
 
-    assert waited_for_the_removal
+    assert response.status_code == 403, response.text
+
+
+@pytest.mark.parametrize("change", ["team archived", "org deleted"])
+async def test_a_change_made_while_a_read_waits_is_what_it_reads(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+):
+    """The membership read after the locks is the one that decides: a team
+    archived, or an org deleted, while the read waits for them refuses it."""
+    me, org_id, team_id = await _team_member(accounts, monkeypatch)
+    headers = me.headers(org_id=org_id, team_id=team_id)
+    org_user = f"tenancy:org-user:{org_id}:{me.user_id}"
+    now = datetime.now(timezone.utc)
+
+    async with _held_exclusively(org_user) as commit:
+        reading = asyncio.create_task(api.get(LIBRARY, headers=headers))
+        try:
+            await _waiting_on([org_user])
+            if change == "team archived":
+                await prisma.team.update(
+                    where={"id": team_id}, data={"archivedAt": now}
+                )
+            else:
+                await prisma.organization.update(
+                    where={"id": org_id}, data={"deletedAt": now}
+                )
+        finally:
+            await commit()
+            response = await asyncio.wait_for(reading, WAIT)
+
     assert response.status_code == 403, response.text

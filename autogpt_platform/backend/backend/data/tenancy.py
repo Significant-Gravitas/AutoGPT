@@ -28,6 +28,7 @@ from collections.abc import Collection, Mapping
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar, copy_context
 from datetime import timedelta
+from types import MappingProxyType
 from typing import AsyncIterator, Literal, LiteralString
 
 from autogpt_libs.auth.models import RequestContext
@@ -233,11 +234,13 @@ ResourceAccess = Literal["view", "create", "execute", "delete"]
 
 # The scopes whose locks a barrier in this task holds, each with the context
 # that barrier read under them: no membership change can commit while they
-# are held, so a barrier inside it on the same scope reuses that read. Never
-# changed in place; each barrier sets a new mapping.
+# are held, so a barrier inside it on the same scope reuses that read. Each
+# barrier sets a new read-only mapping. Work that may outlive the barrier
+# must not inherit it: start it with `spawn_background_task` or in
+# `context_without_live_tenancy_scopes()`.
 _active_live_scopes: ContextVar[
     Mapping[tuple[str, str, str | None], RequestContext | None]
-] = ContextVar("active_live_tenancy_scopes", default={})
+] = ContextVar("active_live_tenancy_scopes", default=MappingProxyType({}))
 _active_actor_scopes: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
     "active_actor_tenancy_scopes", default=frozenset()
 )
@@ -262,7 +265,7 @@ def context_without_live_tenancy_scopes() -> Context:
     context = copy_context()
 
     def clear() -> None:
-        _active_live_scopes.set({})
+        _active_live_scopes.set(MappingProxyType({}))
         _active_actor_scopes.set(frozenset())
         _active_graph_scopes.set(frozenset())
         forget_request_scopes()
@@ -318,55 +321,48 @@ async def _get_live_context(
     team_id: str | None,
     client: Prisma | None = None,
 ) -> RequestContext | None:
-    """The caller's live roles in the org and, if one is named, its team: one
-    read of the active membership in an undeleted org, with that org's live
-    team *team_id* and the caller's active membership in it."""
+    """The caller's live roles in the org and, if one is named, its team: the
+    active membership in an undeleted org, with that org's live team
+    *team_id* and the caller's active membership in it, in one statement."""
     db = client or prisma
-    org_member = await db.orgmember.find_first(
-        where={
-            "userId": user_id,
-            "orgId": organization_id,
-            "status": "ACTIVE",
-            "Org": {"is": {"deletedAt": None}},
-        },
-        include=(
-            {
-                "Org": {
-                    "include": {
-                        "Teams": {
-                            "where": {"id": team_id, "archivedAt": None},
-                            "include": {
-                                "Members": {
-                                    "where": {"userId": user_id, "status": "ACTIVE"}
-                                }
-                            },
-                        }
-                    }
-                }
-            }
-            if team_id is not None
-            else None
-        ),
-    )
-    if org_member is None:
+    rows = await db.query_raw(_LIVE_MEMBERSHIP, user_id, organization_id, team_id)
+    if not rows:
         return None
-
-    teams = (org_member.Org.Teams or []) if org_member.Org is not None else []
-    team_member = next((m for team in teams for m in team.Members or []), None)
-    if team_id is not None and team_member is None:
+    row = rows[0]
+    if team_id is not None and not row["inTeam"]:
         return None
 
     return RequestContext(
         user_id=user_id,
         org_id=organization_id,
         team_id=team_id,
-        is_org_owner=org_member.isOwner,
-        is_org_admin=org_member.isAdmin,
-        is_org_billing_manager=org_member.isBillingManager,
-        is_team_admin=bool(team_member and team_member.isAdmin),
-        is_team_billing_manager=bool(team_member and team_member.isBillingManager),
+        is_org_owner=row["isOwner"],
+        is_org_admin=row["isAdmin"],
+        is_org_billing_manager=row["isBillingManager"],
+        is_team_admin=bool(row["inTeam"] and row["teamIsAdmin"]),
+        is_team_billing_manager=bool(row["inTeam"] and row["teamIsBillingManager"]),
         seat_status="ACTIVE",
     )
+
+
+# The membership `_get_live_context` reads: $1 user, $2 org, $3 the team or
+# NULL. One statement, so the database answers it in one go while a barrier
+# holds the scope's locks.
+_LIVE_MEMBERSHIP: LiteralString = """
+    SELECT om."isOwner", om."isAdmin", om."isBillingManager",
+           tm."id" IS NOT NULL AS "inTeam",
+           tm."isAdmin" AS "teamIsAdmin",
+           tm."isBillingManager" AS "teamIsBillingManager"
+    FROM "OrgMember" om
+    JOIN "Organization" o ON o."id" = om."orgId" AND o."deletedAt" IS NULL
+    LEFT JOIN "Team" t
+      ON t."id" = $3 AND t."orgId" = om."orgId" AND t."archivedAt" IS NULL
+    LEFT JOIN "TeamMember" tm
+      ON tm."teamId" = t."id"
+     AND tm."userId" = om."userId"
+     AND tm."status" = 'ACTIVE'
+    WHERE om."userId" = $1 AND om."orgId" = $2 AND om."status" = 'ACTIVE'
+"""
 
 
 async def _lock_live_scope(
@@ -396,6 +392,7 @@ async def _lock_live_scope(
         f"tenancy:org:{organization_id}",
         *([f"tenancy:team:{team_id}"] if team_id is not None else []),
     ]
+    assert len(keys) <= len(_SHARED_LOCKS), keys
     locks = ", ".join(_SHARED_LOCKS[: len(keys)])
     await client.execute_raw("SELECT " + locks, *keys)
 
@@ -547,7 +544,9 @@ async def _live_context_barrier(
             actor_scope_locked=actor_scope in active_actor_scopes,
         )
         ctx = await _get_live_context(user_id, organization_id, team_id, tx)
-        live_token = _active_live_scopes.set({**active_scopes, scope: ctx})
+        live_token = _active_live_scopes.set(
+            MappingProxyType({**active_scopes, scope: ctx})
+        )
         actor_token = None
         if actor_scope not in active_actor_scopes:
             actor_token = _active_actor_scopes.set(active_actor_scopes | {actor_scope})
@@ -1098,7 +1097,9 @@ async def live_agent_graph_access_barrier(
         tenancy_token = None
         graph_token = None
         if unlocked is None and scope not in active_scopes:
-            tenancy_token = _active_live_scopes.set({**active_scopes, scope: ctx})
+            tenancy_token = _active_live_scopes.set(
+                MappingProxyType({**active_scopes, scope: ctx})
+            )
         if graph_id not in active_graphs:
             graph_token = _active_graph_scopes.set(active_graphs | {graph_id})
         try:
