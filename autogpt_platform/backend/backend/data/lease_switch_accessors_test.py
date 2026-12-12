@@ -106,9 +106,8 @@ async def test_work_under_an_unheld_resource_lease_is_neither_checked_nor_watche
     monkeypatch,
 ) -> None:
     """Each run and each step goes straight to its action. That still runs in
-    a task of its own, as under a held lease, so it never shares a request
-    transaction its caller's task holds
-    (`backend.data.tenancy.live_request_transaction`)."""
+    a task of its own, as under a held lease, so it runs the same way whether
+    or not its lease is held."""
     lease_db = MagicMock(
         is_live_resource_lease_active=AsyncMock(side_effect=AssertionError("checked"))
     )

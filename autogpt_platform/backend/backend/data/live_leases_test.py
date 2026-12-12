@@ -5,6 +5,7 @@ import asyncio
 import gc
 import weakref
 from contextlib import asynccontextmanager
+from contextvars import Context, ContextVar, copy_context
 
 import pytest
 
@@ -30,6 +31,36 @@ async def test_a_lease_is_held_until_released_and_released_once():
     assert await leases.release(lease_id) is True
     assert not leases.is_active(lease_id)
     assert await leases.release(lease_id) is False
+    assert not live_leases.holders
+
+
+@pytest.mark.asyncio
+async def test_a_holder_starts_in_the_context_its_kind_of_lease_gives_it():
+    """A holder can outlive the call that took its lease, so a kind of lease
+    can start its holders without the caller's state; by default they start
+    in a copy of the caller's context."""
+    caller_state: ContextVar[str] = ContextVar("caller_state", default="none")
+    caller_state.set("the caller's")
+
+    def without_caller_state() -> Context:
+        context = copy_context()
+        context.run(caller_state.set, "none")
+        return context
+
+    seen: list[str] = []
+
+    @asynccontextmanager
+    async def body():
+        seen.append(caller_state.get())
+        yield "held"
+
+    for leases in (LiveLeases(task_context=without_caller_state), LiveLeases()):
+        lease_id, _ = await leases.acquire(
+            body, timeout=5, task_name="test", log_name="Test lease"
+        )
+        assert await leases.release(lease_id) is True
+
+    assert seen == ["none", "the caller's"]
     assert not live_leases.holders
 
 

@@ -20,7 +20,13 @@ from dotenv import load_dotenv
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
-from backend.data import lease_holder, lease_mode, redis_client, versioned_cache
+from backend.data import (
+    lease_holder,
+    lease_mode,
+    redis_client,
+    request_slots,
+    versioned_cache,
+)
 from backend.data.subscription_lookup_cache import ACTIVE_SUBSCRIPTIONS
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
 from backend.data.subscription_pending_cache import PENDING_CHANGES
@@ -58,6 +64,9 @@ os.environ["DATABASE_URL"] = _with_query_param(
 # expect (see every_lease_held); a test that starts a process of its own with
 # another setting passes it in that process's environment.
 os.environ["LIVE_LEASES"] = LiveLeaseMode.ALL.value
+# And refuse a task that asks for a request slot while its request holds one,
+# as this process does (see nested_request_slot_waits_fail).
+os.environ["FAIL_NESTED_REQUEST_SLOT_WAITS"] = "true"
 
 #  NOTE: You can run tests like with the --log-cli-level=INFO to see the logs
 # Set up logging
@@ -339,6 +348,14 @@ def every_lease_held(set_live_leases):
     """Tests run with ``all``, which holds every lease, as the lease suites
     expect. Tests of ``off`` and ``team_orgs`` set their own."""
     set_live_leases(LiveLeaseMode.ALL)
+
+
+@pytest.fixture(autouse=True)
+def nested_request_slot_waits_fail(monkeypatch: pytest.MonkeyPatch):
+    """A task that asks for a request slot while its request holds one fails
+    its test (`backend.data.request_slots.nested_slot_wait`), where
+    production only counts it."""
+    monkeypatch.setattr(request_slots, "FAIL_NESTED_SLOT_WAITS", True)
 
 
 @pytest.fixture

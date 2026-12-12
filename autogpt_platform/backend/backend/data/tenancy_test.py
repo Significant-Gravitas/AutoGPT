@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
+from prometheus_client import REGISTRY
 
 from backend.data import request_slots, tenancy
 from backend.data.tenancy import (
@@ -122,49 +123,176 @@ async def test_live_request_transaction_reuses_the_current_task_transaction(mock
     )
 
 
-@pytest.mark.asyncio
-async def test_live_request_transaction_does_not_leak_into_child_tasks(mocker):
-    transactions = [MagicMock(), MagicMock()]
+def _fake_transactions(mocker, ended: list[str] | None = None) -> MagicMock:
+    """A client whose every ``tx()`` is a new transaction; each one's end is
+    appended to *ended*."""
 
     @asynccontextmanager
     async def transaction(**_kwargs):
-        yield transactions.pop(0)
+        yield MagicMock()
+        if ended is not None:
+            ended.append("transaction ends")
 
     fake_prisma = MagicMock()
     fake_prisma.tx.side_effect = transaction
     mocker.patch.object(tenancy, "prisma", fake_prisma)
+    return fake_prisma
 
-    async with tenancy.live_request_transaction() as outer:
 
-        async def use_child_transaction():
-            async with tenancy.live_request_transaction() as inner:
-                return inner
+async def _transaction_in_a_task(**task_options) -> object:
+    async def use_transaction():
+        async with tenancy.live_request_transaction() as tx:
+            return tx
 
-        inner = await asyncio.create_task(use_child_transaction())
+    return await asyncio.create_task(use_transaction(), **task_options)
 
-    assert inner is not outer
+
+@pytest.mark.asyncio
+async def test_tasks_a_request_starts_share_its_transaction_on_its_one_slot(
+    mocker, monkeypatch
+):
+    """With one slot, the request's: children that asked for slots of their
+    own would wait for it while it waits for them. Bounded so a wait fails
+    rather than hangs."""
+    fake_prisma = _fake_transactions(mocker)
+    monkeypatch.setitem(
+        request_slots._slots, asyncio.get_running_loop(), asyncio.Semaphore(1)
+    )
+
+    async with asyncio.timeout(10):
+        async with tenancy.live_request_transaction() as outer:
+            children = await asyncio.gather(
+                _transaction_in_a_task(), _transaction_in_a_task()
+            )
+
+    assert children == [outer, outer]
+    fake_prisma.tx.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_tasks_sharing_the_requests_transaction_take_turns(mocker):
+    _fake_transactions(mocker)
+    events: list[str] = []
+
+    async def turn(name: str, tx) -> None:
+        async with tenancy._one_at_a_time(tx):
+            events.append(f"{name} starts")
+            # Hands the loop to the other task, which waits for its turn.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            events.append(f"{name} ends")
+
+    async with tenancy.live_request_transaction() as tx:
+        await asyncio.gather(turn("a", tx), turn("b", tx))
+
+    assert events == ["a starts", "a ends", "b starts", "b ends"]
+
+
+@pytest.mark.asyncio
+async def test_the_request_ends_its_transaction_only_between_turns(mocker):
+    """A turn under way when the request's barrier ends finishes first."""
+    order: list[str] = []
+    _fake_transactions(mocker, order)
+    in_turn, finish = asyncio.Event(), asyncio.Event()
+
+    async def turn(tx) -> None:
+        async with tenancy._one_at_a_time(tx):
+            in_turn.set()
+            await finish.wait()
+            order.append("turn ends")
+
+    turns: list[asyncio.Task] = []
+
+    async def request() -> None:
+        async with tenancy.live_request_transaction() as tx:
+            turns.append(asyncio.create_task(turn(tx)))
+            await in_turn.wait()
+
+    requesting = asyncio.create_task(request())
+    async with asyncio.timeout(10):
+        await in_turn.wait()
+        # The request reaches the end of its barrier and waits for the turn.
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert order == []
+        finish.set()
+        await requesting
+        await turns[0]
+
+    assert order == ["turn ends", "transaction ends"]
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_outlives_the_requests_transaction_opens_its_own(mocker):
+    """It can't share a transaction that has ended: a turn on it is refused,
+    and a barrier it enters opens a transaction of its own."""
+    fake_prisma = _fake_transactions(mocker)
+    later = asyncio.Event()
+    outcome: dict[str, object] = {}
+
+    async def outlive(tx) -> None:
+        await later.wait()
+        with pytest.raises(RuntimeError, match="outlives the request"):
+            async with tenancy._one_at_a_time(tx):
+                pass
+        async with tenancy.live_request_transaction() as own:
+            outcome["own"] = own
+
+    async with tenancy.live_request_transaction() as ended:
+        outliving = asyncio.create_task(outlive(ended))
+    later.set()
+    async with asyncio.timeout(10):
+        await outliving
+
+    assert outcome["own"] is not ended
     assert fake_prisma.tx.call_count == 2
 
 
 @pytest.mark.asyncio
-async def test_live_request_transaction_does_not_reuse_another_client():
-    first_transaction = MagicMock()
-    first_transaction.__aenter__ = AsyncMock(return_value=MagicMock())
-    first_transaction.__aexit__ = AsyncMock(return_value=False)
-    first_client = MagicMock()
-    first_client.tx.return_value = first_transaction
-    second_transaction = MagicMock()
-    second_transaction.__aenter__ = AsyncMock(return_value=MagicMock())
-    second_transaction.__aexit__ = AsyncMock(return_value=False)
-    second_client = MagicMock()
-    second_client.tx.return_value = second_transaction
+async def test_work_started_without_the_requests_tenancy_opens_its_own_transaction(
+    mocker,
+):
+    fake_prisma = _fake_transactions(mocker)
 
-    async with tenancy.live_request_transaction(first_client) as outer:
-        async with tenancy.live_request_transaction(second_client) as inner:
-            assert inner is not outer
+    async with tenancy.live_request_transaction() as outer:
+        own = await _transaction_in_a_task(
+            context=tenancy.context_without_live_tenancy_scopes()
+        )
 
-    first_client.tx.assert_called_once()
-    second_client.tx.assert_called_once()
+    assert own is not outer
+    assert fake_prisma.tx.call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [True, False])
+async def test_asking_for_a_slot_while_the_request_holds_one_is_counted(
+    monkeypatch, fail: bool
+):
+    """A transaction on another client can't be shared, so that one asks for
+    a second slot: counted, and refused where the switch is on, as in tests."""
+    monkeypatch.setattr(request_slots, "FAIL_NESTED_SLOT_WAITS", fail)
+    first, second = MagicMock(), MagicMock()
+    for client in (first, second):
+        transaction = MagicMock()
+        transaction.__aenter__ = AsyncMock(return_value=MagicMock())
+        transaction.__aexit__ = AsyncMock(return_value=False)
+        client.tx.return_value = transaction
+    before = (
+        REGISTRY.get_sample_value("autogpt_live_request_slot_nested_waits_total") or 0.0
+    )
+
+    async with tenancy.live_request_transaction(first):
+        if fail:
+            with pytest.raises(request_slots.NestedRequestSlotWait):
+                async with tenancy.live_request_transaction(second):
+                    pass
+        else:
+            async with tenancy.live_request_transaction(second):
+                pass
+
+    after = REGISTRY.get_sample_value("autogpt_live_request_slot_nested_waits_total")
+    assert after == before + 1
+    assert second.tx.call_count == int(not fail)
 
 
 def test_no_org_degrades_to_personal_ownership():
