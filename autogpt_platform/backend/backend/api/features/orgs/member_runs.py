@@ -4,19 +4,13 @@ import asyncio
 import logging
 
 from backend.data import execution as execution_db
-from backend.data.execution import ExecutionStatus, GraphExecutionMeta
+from backend.data.execution import (
+    UNFINISHED_GRAPH_EXECUTION_STATUSES,
+    GraphExecutionMeta,
+)
 from backend.executor.utils import stop_graph_execution
 
 logger = logging.getLogger(__name__)
-
-# A run in any of these hasn't finished: it's waiting in the queue or for
-# input, running, or paused for a review.
-UNFINISHED_STATUSES = [
-    ExecutionStatus.QUEUED,
-    ExecutionStatus.INCOMPLETE,
-    ExecutionStatus.RUNNING,
-    ExecutionStatus.REVIEW,
-]
 
 
 async def stop_member_runs(org_id: str, user_id: str) -> None:
@@ -49,7 +43,7 @@ async def _unfinished_runs(
         return await execution_db.get_graph_executions(
             user_id=user_id,
             organization_id=org_id,
-            statuses=UNFINISHED_STATUSES,
+            statuses=UNFINISHED_GRAPH_EXECUTION_STATUSES,
             deleted=deleted,
         )
     except Exception:
