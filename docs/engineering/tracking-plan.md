@@ -449,6 +449,7 @@ merges the website pageviews into the new user:
 | `dictation_rejected` | browser | live | — | The transcription API cannot read a recording from the chat composer's mic, and the composer offers Record again in place of Retry. |
 | `dictation_rerecorded` | browser | live | — | A new composer recording starts while that rejection is on screen. |
 | `visual_option_clicked` | browser | live | none | An option card in one of Otto's visual answers is clicked, which sends its title as the user's reply. |
+| `desktop_stream_ended` | browser | live | `seconds_live` (from the first check that found it live) | A live desktop on screen stops being served, found by the card's check every 10 s: the box paused (every turn end pauses it) or reached its running limit. A card that was already stopped when it loaded sends nothing. |
 | `experts_section_viewed` | browser | live | — | The marketplace experts shelf renders with results. |
 | `expert_profile_opened` | browser, mobile app | live | `template_id` | An expert profile page opens. In the mobile app, each time its expert page comes to the front. |
 | `hire_started` | browser, mobile app | live | `template_id`, `surface` (`expert_page`; `marketplace_list`, the + on a row of the mobile app's marketplace; `onboarding` was the hire step's, now gone) | A hire button is clicked. The onboarding plan's hires have no click: they are `plan_experts_hired` and `expert_hired` with `via: plan`. |
