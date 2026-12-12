@@ -102,6 +102,7 @@ export interface ConnectorRow {
    *  reports the FIRST target's value, so without this a second card asking
    *  for the same provider reads as answered while its field is still empty. */
   hasUnansweredTarget: boolean;
+  fillMissing?: () => void;
   /** Saved credentials a merged card reported refused. None is usable until
    *  the user signs in to it again from this row. */
   rejectedCredentialIds: string[];
@@ -161,6 +162,16 @@ export function toConnectorRows(
   return [...rows.entries()].map(([key, row]) => {
     const provider = row.schema.credentials_provider![0];
     const service = credentialService(row.schema);
+    const selected = row.selected;
+    const missing = row.targets.filter(
+      ({ request, key }) => !request.selected[key],
+    );
+    // A later card may already hold a different account. Leave that choice
+    // to the user rather than silently changing which account a tool uses.
+    const conflict = row.targets.some(({ request, key }) => {
+      const current = request.selected[key];
+      return current && current.id !== selected?.id;
+    });
     return {
       key,
       iconId: service?.icon,
@@ -173,9 +184,14 @@ export function toConnectorRows(
       schema: row.schema,
       selected: row.selected,
       expertGrant: row.expertGrant,
-      hasUnansweredTarget: row.targets.some(
-        ({ request, key }) => request.selected[key]?.id !== row.selected?.id,
-      ),
+      hasUnansweredTarget: conflict || (!!selected && missing.length > 0),
+      fillMissing:
+        selected && missing.length > 0 && !conflict
+          ? () =>
+              missing.forEach(({ request, key }) =>
+                request.onChange(key, selected),
+              )
+          : undefined,
       rejectedCredentialIds: [
         ...new Set(
           row.targets.flatMap(({ request }) =>
