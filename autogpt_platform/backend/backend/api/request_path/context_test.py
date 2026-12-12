@@ -62,11 +62,16 @@ async def test_a_named_team_the_caller_acts_in_is_served(
     api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
     """With organizations on, so the rollout check lets a team other than
-    the default one through."""
+    the default one through. What is read is that team's, not the default
+    team's."""
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     me = await accounts.personal()
     team_id = await accounts.team(me.org_id, me)
+    in_the_team = await accounts.workflow(me, team_id=team_id)
+    await accounts.workflow(me)
 
     response = await api.get("/api/library/agents", headers=me.headers(team_id=team_id))
 
     assert response.status_code == 200, response.text
+    listed = [agent["graph_id"] for agent in response.json()["agents"]]
+    assert listed == [in_the_team.graph_id]

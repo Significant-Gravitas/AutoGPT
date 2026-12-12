@@ -637,6 +637,8 @@ def _context_team(org, team_id: str | None, org_is_personal: bool):
     Each team read holds the caller's membership in it or none. Of several,
     the oldest membership decides, as in `default_team_membership`."""
     teams = (org.Teams or []) if org is not None else []
+    # Whether the org is personal is only known once it is read, so a team
+    # org's default teams are read too and dropped here: no extra round trip.
     if team_id is None and not org_is_personal:
         return None, None
     joined = [(team, team.Members[0]) for team in teams if team.Members]
@@ -651,9 +653,9 @@ async def default_team_membership(user_id: str, org_id: str):
     A personal organization keeps its work in that one team (the database
     moves rows written at its org-home there), so a request that names no team
     acts in it. Without a live membership the request stays at org-home.
-    `get_request_context` reads it with the org membership instead
-    (`_context_team`) and picks it the same way, oldest membership first; the
-    backend's hand-built test contexts read it here, so they match.
+    `get_request_context` picks it from what it reads with the org membership
+    (`_context_team`); the two must agree, oldest membership first. The
+    backend's hand-built test contexts read it here.
     """
     from backend.data.db import prisma  # deferred -- only needed at runtime
 
