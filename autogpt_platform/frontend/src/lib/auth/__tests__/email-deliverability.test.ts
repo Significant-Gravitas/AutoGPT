@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { Resolver } from "node:dns/promises";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   acceptsMail,
@@ -7,6 +8,7 @@ import {
   hasMailServer,
   isDisposableEmail,
   isDisposableEmailDomain,
+  sharedLookups,
 } from "../email-deliverability";
 
 function dnsError(code: string) {
@@ -37,6 +39,36 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe("sign-up mail checks", () => {
+  test("Playwright sign-ups need no external DNS and still reject listed inboxes", async () => {
+    vi.stubEnv("NEXT_PUBLIC_PW_TEST", "true");
+    const mx = vi
+      .spyOn(Resolver.prototype, "resolveMx")
+      .mockRejectedValue(dnsError("ENOTFOUND"));
+    const dns = sharedLookups();
+    const email = "new-user@signup.example";
+
+    expect(await isDisposableEmail(email, { dns })).toBe(false);
+    expect(await acceptsMail(email, { dns })).toBe(true);
+    expect(await isDisposableEmail("a@mailinator.com", { dns })).toBe(true);
+    expect(mx).not.toHaveBeenCalled();
+  });
+
+  test("regular sign-ups still check the domain and share one MX query", async () => {
+    vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
+    const mx = vi
+      .spyOn(Resolver.prototype, "resolveMx")
+      .mockRejectedValue(dnsError("ENOTFOUND"));
+    const dns = sharedLookups();
+    const email = "new-user@signup.example";
+
+    expect(await isDisposableEmail(email, { dns })).toBe(false);
+    expect(await acceptsMail(email, { dns })).toBe(false);
+    expect(mx).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("isDisposableEmailDomain", () => {
