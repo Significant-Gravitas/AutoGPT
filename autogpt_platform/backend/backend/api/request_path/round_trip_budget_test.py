@@ -29,6 +29,7 @@ from backend.api.utils.exceptions import REQUEST_SLOT_RETRY_AFTER_SECONDS
 from backend.blocks.basic import StoreValueBlock
 from backend.data import request_slots, tenancy
 from backend.data.round_trip_count import RoundTrips
+from backend.util.settings import LiveLeaseMode
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -47,40 +48,41 @@ class Budget(BaseModel):
 
 
 BUDGETS = [
+    # The only lock is the workflow's own, in a transaction of its own.
     Budget(
         path="/api/library/agents/{library_agent_id}",
         scoped=True,
-        round_trips=16,
+        round_trips=9,
         transactions=1,
-        lock_statements=4,
+        lock_statements=1,
     ),
     Budget(
         path="/api/library/agents",
         scoped=True,
-        round_trips=14,
-        transactions=1,
-        lock_statements=3,
+        round_trips=7,
+        transactions=0,
+        lock_statements=0,
     ),
     Budget(
         path="/api/library/agents/favorites",
         scoped=True,
-        round_trips=12,
-        transactions=1,
-        lock_statements=3,
+        round_trips=5,
+        transactions=0,
+        lock_statements=0,
     ),
     Budget(
         path="/api/graphs/{graph_id}",
         scoped=True,
-        round_trips=15,
+        round_trips=10,
         transactions=1,
-        lock_statements=4,
+        lock_statements=1,
     ),
     Budget(
         path="/api/executions",
         scoped=True,
-        round_trips=10,
-        transactions=1,
-        lock_statements=3,
+        round_trips=3,
+        transactions=0,
+        lock_statements=0,
     ),
     Budget(
         path="/api/orgs/default",
@@ -116,16 +118,23 @@ async def test_a_personal_read_makes_its_round_trips(
     assert counted.total == budget.round_trips, made
     assert counted.transactions == budget.transactions, made
     assert counted.lock_statements == budget.lock_statements, made
+    # A personal org's owner takes no live-tenancy locks: any lock is the
+    # workflow's own.
+    assert counted.lock_statements_on("tenancy") == 0, made
+    assert counted.lock_statements_on("agent-graph") == budget.lock_statements, made
 
 
 async def test_a_request_refused_a_slot_answers_503_and_the_next_one_is_served(
     api: httpx.AsyncClient,
     accounts: Accounts,
     monkeypatch: pytest.MonkeyPatch,
+    set_live_leases,
 ):
     """Every slot is held past the wait's bound: the request is refused with
     503 and ``Retry-After``, not queued for as long as the slots are held, and
-    once they are free the same request is served."""
+    once they are free the same request is served. Under ``all``, so the
+    personal account's request takes a slot."""
+    set_live_leases(LiveLeaseMode.ALL)
     me = await accounts.personal()
     monkeypatch.setattr(request_slots, "LIVE_REQUEST_SLOT_WAIT_SECONDS", 0.2)
     slots = request_slots.loop_request_slots()
@@ -152,11 +161,14 @@ async def test_a_block_that_has_run_waits_for_its_access_check_instead_of_a_503(
     accounts: Accounts,
     monkeypatch: pytest.MonkeyPatch,
     mocker: MockerFixture,
+    set_live_leases,
 ):
     """While the block runs, every slot is taken and stays taken past the
     wait's bound. The block has run and been charged by then, so the access
     check before its output is returned waits for a slot, and the caller gets
-    the output rather than a 503 asking them to run it again."""
+    the output rather than a 503 asking them to run it again. Under ``all``,
+    so the personal account's checks take a slot."""
+    set_live_leases(LiveLeaseMode.ALL)
     me = await accounts.personal()
     monkeypatch.setattr(request_slots, "LIVE_REQUEST_SLOT_WAIT_SECONDS", 0.05)
     # No run parent here; the block's own run is stubbed below.

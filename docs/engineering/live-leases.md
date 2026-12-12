@@ -68,6 +68,32 @@ A taker doesn't tell `team_orgs` from `all`: it asks, and the database manager d
 2. Set `LIVE_LEASES` on every service, not only on the database manager.
 3. Check that each service's start-up line names the value you set, and that none says `LIVE_LEASES is not set`.
 
+## Requests
+
+An HTTP request to the REST or External API takes no lease. Its live-tenancy barrier (`backend/data/tenancy.py`, through `backend/api/live_auth.py`'s dependencies and in handlers) checks the caller's role under the same shared locks, in a transaction of the request's own, and holds them while the request acts. So a membership change waits for requests already under way, as it waits for leases. Which requests take the locks is decided in one place, `request_needs_locks` (`backend/data/lease_policy.py`). External API requests have no verified context to answer from yet, so their barriers and their key and token checks (`backend/api/external/middleware.py`) always take their locks.
+
+| Caller | `off`, `team_orgs` | `all` |
+|---|---|---|
+| A personal org's owner, at its home or in its default team | no locks | locks |
+| A personal org's owner, in another workspace of it | locks | locks |
+| Anyone else in a personal org | locks | locks |
+| A team-org member | locks | locks |
+| A scope the request's context didn't verify, or no request | locks | locks |
+
+**Why a personal org's owner takes none at its home and in its default team.** The changes that take the exclusive side are member additions, removals and role changes, team changes, ownership transfers, deletion and conversion. None can end an owner's access to their own personal org or its default team: a personal org refuses invitations, transfer and deletion, its owner can't be removed, and its default team can't be archived or left. So nothing would wait on the owner's requests there, and the transaction, the locks, the second membership read and the request slot bought nothing. That is also the scope an account may act in with organizations off, and the rollout check and `request_needs_locks` answer from the same predicate (`RequestContext.in_own_personal_scope`).
+
+**Why another workspace of it takes the locks.** With organizations on, the owner can make more workspaces in their personal org, and those can be archived, or left. An archive deletes the workspace's memberships, keys and stored credentials. With the locks, an archive waits for the owner's requests under way there, and a request that arrives during one waits and is then refused; without them, a write under way could land in the workspace after the archive, such as a credential saved after the archive deleted the others.
+
+**The owner is still checked on every request.** The request context reads the membership with its org and team (`get_request_context`) and refuses one that isn't active, a deleted org, a team that isn't the caller's and a scope the rollout doesn't allow. The barriers answer from what that read verified: a record kept for that request only (`backend/data/request_scopes.py`, made fresh for each request by `RequestScopesMiddleware`). Nothing verified is kept between requests.
+
+**A workflow's own lock is still taken.** Where a route locks a workflow (`agent-graph:`), the owner's request takes that lock in a transaction that stands in for the request's own (`_request_or_direct_transaction`): on a request slot, and shared by the barriers nested in it, so the request holds one transaction at most however many workflows it locks. The same transaction stands in for any request that has none yet when it reaches a workflow's lock, such as a team-org route whose first barrier is that lock; scope barriers nested in it share it too. The slot matters: the transaction is held while the guarded reads run on other pooled connections, and without the limit, 16 such reads at once on a 12-connection pool held every connection and stalled the process until the pool timed out.
+
+**What it gives up.** If the owner's personal org is converted to a team org while one of their requests is running, that request finishes without the locks, a streaming response to its end. Their next request takes them.
+
+**Unlike leases, team orgs take the locks under `off` too.** The request path stays safe whatever the setting, so the first team orgs don't depend on `LIVE_LEASES` being `team_orgs` before they exist.
+
+**Request slots.** A request's locks are held in a transaction on the shared Prisma pool, so a process allows at most 2 such transactions at once (`backend/data/request_slots.py`). Only the check that admits a request, in the live auth dependencies and the External API's first check of a key or token, waits at most 10 s for one, then answers 503 with `Retry-After`. Every other wait has no bound: a check after a route has acted, a webhook's trigger and work outside a request would be refused after doing something no one would retry. `autogpt_live_request_slots_in_use` and `autogpt_live_request_slot_wait_seconds` (by `outcome`) show when the limit binds.
+
 ## Names, renewal and release
 
 A caller names its lease (`lease_id`) and gives it an idle window (`backend/data/live_leases.py`):

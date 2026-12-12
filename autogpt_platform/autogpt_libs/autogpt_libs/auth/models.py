@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 DEFAULT_USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
 DEFAULT_EMAIL = "default@example.com"
@@ -42,3 +42,28 @@ class RequestContext:
     # in a context get_request_context resolved with no team.
     org_is_personal: bool | None = None
     team_is_default: bool | None = None
+
+    def in_own_personal_scope(self) -> bool:
+        """Whether this is the caller's own personal org, at its home or in
+        its default team: where an account may act with organizations off,
+        and where no change can end the caller's access (the owner can't be
+        removed, the org can't be transferred or deleted, and the default team
+        can't be archived or left). A non-default workspace of that org can be
+        archived or left, so it isn't. False in a context built without those
+        facts."""
+        return bool(
+            self.org_is_personal
+            and self.is_org_owner
+            and (self.team_id is None or self.team_is_default)
+        )
+
+    def at_org_home(self) -> "RequestContext":
+        """The same org membership at the org's home: no team, so no team
+        roles."""
+        return replace(
+            self,
+            team_id=None,
+            is_team_admin=False,
+            is_team_billing_manager=False,
+            team_is_default=False,
+        )

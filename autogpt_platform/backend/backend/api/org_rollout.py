@@ -23,6 +23,7 @@ from fastapi import FastAPI, HTTPException, Request, Security
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.orgs.rollout import org_collaboration_enabled
+from backend.data.request_scopes import record_request_context
 
 _Endpoint = TypeVar("_Endpoint", bound=Callable[..., object])
 _cleanup_endpoints: set[Callable[..., object]] = set()
@@ -45,14 +46,16 @@ async def get_rollout_request_context(
     jwt_payload: dict = Security(get_unbanned_jwt_payload),
 ) -> RequestContext:
     ctx = await resolve_request_context(request, jwt_payload)
-    if request.scope.get("endpoint") in _cleanup_endpoints:
-        return ctx
-    if any(
+    if request.scope.get("endpoint") not in _cleanup_endpoints and any(
         request.headers.get(header, "").strip() for header in ("X-Org-Id", "X-Team-Id")
     ):
         await require_personal_scope_without_collaboration(
             ctx.user_id, ctx.org_id, ctx.team_id, context=ctx
         )
+    # Recorded once every check has passed: the live-tenancy barriers this
+    # request reaches answer from it when its scope needs no locks
+    # (`backend.data.request_scopes`).
+    record_request_context(ctx)
     return ctx
 
 
@@ -105,12 +108,10 @@ def _personal_scope_from_context(
     ):
         return None
     # One live personal org per account, whose only owner is that account; if
-    # a sign-up race briefly makes two, either one is the account's own.
-    return (
-        context.org_is_personal
-        and context.is_org_owner
-        and (team_id is None or context.team_is_default)
-    )
+    # a sign-up race briefly makes two, either one is the account's own. The
+    # same predicate decides which requests go without live-tenancy locks
+    # (`backend.data.lease_policy.request_needs_locks`).
+    return context.in_own_personal_scope()
 
 
 async def _personal_scope_from_lookup(

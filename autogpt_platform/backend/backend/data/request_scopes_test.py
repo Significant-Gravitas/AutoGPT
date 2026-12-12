@@ -1,0 +1,178 @@
+import asyncio
+from contextlib import asynccontextmanager, nullcontext
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from autogpt_libs.auth.models import RequestContext
+
+from backend.data import request_scopes, tenancy
+from backend.data.lease_policy import request_needs_locks
+from backend.util.settings import LiveLeaseMode
+
+
+def _context(
+    *,
+    personal: bool | None = True,
+    owner: bool = True,
+    team_id: str | None = "team-1",
+    default_team: bool = True,
+) -> RequestContext:
+    return RequestContext(
+        user_id="user-1",
+        org_id="org-1",
+        team_id=team_id,
+        is_org_owner=owner,
+        is_org_admin=owner,
+        is_org_billing_manager=False,
+        is_team_admin=team_id is not None,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+        org_is_personal=personal,
+        team_is_default=team_id is not None and default_team,
+    )
+
+
+@pytest.mark.parametrize(
+    "mode, personal, owner, needs_locks",
+    [
+        (LiveLeaseMode.OFF, True, True, False),
+        (LiveLeaseMode.TEAM_ORGS, True, True, False),
+        (LiveLeaseMode.ALL, True, True, True),
+        (LiveLeaseMode.OFF, True, False, True),
+        (LiveLeaseMode.OFF, False, True, True),
+        (LiveLeaseMode.TEAM_ORGS, False, True, True),
+        # A context that didn't read whether its org is personal.
+        (LiveLeaseMode.OFF, None, True, True),
+    ],
+)
+def test_only_a_personal_orgs_owner_goes_without_locks_and_not_under_all(
+    set_live_leases, mode, personal, owner, needs_locks
+):
+    set_live_leases(mode)
+
+    assert request_needs_locks(_context(personal=personal, owner=owner)) is needs_locks
+
+
+@pytest.mark.parametrize(
+    "team_id, default_team, needs_locks",
+    [(None, False, False), ("team-1", True, False), ("team-1", False, True)],
+    ids=["the org's home", "its default team", "a workspace that isn't the default"],
+)
+def test_a_personal_owner_goes_without_locks_only_at_home_and_in_the_default_team(
+    set_live_leases, team_id, default_team, needs_locks
+):
+    """A non-default workspace can be archived or left, so its owner's
+    requests there take the locks."""
+    set_live_leases(LiveLeaseMode.OFF)
+
+    context = _context(team_id=team_id, default_team=default_team)
+
+    assert request_needs_locks(context) is needs_locks
+
+
+def test_a_request_records_its_scope_and_its_orgs_home_until_it_ends():
+    ctx = _context()
+
+    with request_scopes.request_scope_record():
+        request_scopes.record_request_context(ctx)
+        assert request_scopes.verified_context("user-1", "org-1", "team-1") == ctx
+        home = request_scopes.verified_context("user-1", "org-1", None)
+        assert home is not None
+        assert (home.team_id, home.is_team_admin, home.team_is_default) == (
+            None,
+            False,
+            False,
+        )
+        assert (home.is_org_owner, home.org_is_personal) == (True, True)
+        assert request_scopes.verified_context("user-1", "org-1", "team-2") is None
+        assert request_scopes.verified_context("user-2", "org-1", "team-1") is None
+
+    assert request_scopes.verified_context("user-1", "org-1", "team-1") is None
+
+
+def test_nothing_is_recorded_outside_a_request():
+    request_scopes.record_request_context(_context())
+
+    assert request_scopes.verified_context("user-1", "org-1", "team-1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_task_the_request_started_finds_nothing_once_it_is_over():
+    """A task made with a plain ``create_task`` holds the request's record; it
+    is emptied when the request ends."""
+    request_over = asyncio.Event()
+
+    async def outlive_the_request() -> RequestContext | None:
+        await request_over.wait()
+        return request_scopes.verified_context("user-1", "org-1", "team-1")
+
+    with request_scopes.request_scope_record():
+        request_scopes.record_request_context(_context())
+        outliving = asyncio.create_task(outlive_the_request())
+    request_over.set()
+
+    assert await asyncio.wait_for(outliving, timeout=10) is None
+
+
+def test_work_started_to_outlive_the_request_has_no_record():
+    with request_scopes.request_scope_record():
+        request_scopes.record_request_context(_context())
+        found = tenancy.context_without_live_tenancy_scopes().run(
+            request_scopes.verified_context, "user-1", "org-1", "team-1"
+        )
+
+    assert found is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "barrier, takes_locks",
+    [({}, False), ({"request_limited": False}, True), ({"client": object()}, True)],
+    ids=["the request's own", "not limited to the request", "a lease's own client"],
+)
+async def test_only_the_requests_own_barrier_answers_from_the_record(
+    set_live_leases, mocker, barrier, takes_locks
+):
+    """A barrier a lease holds on its own client, or one not limited to the
+    request, takes the locks on a scope the request verified as needing none."""
+    set_live_leases(LiveLeaseMode.OFF)
+    locked = mocker.patch.object(tenancy, "_lock_live_scope", AsyncMock())
+    mocker.patch.object(
+        tenancy, "_get_live_context", AsyncMock(return_value=_context())
+    )
+
+    @asynccontextmanager
+    async def transaction(*_args, **_kwargs):
+        yield object()
+
+    mocker.patch.object(tenancy, "_live_context_transaction", transaction)
+
+    with request_scopes.request_scope_record():
+        request_scopes.record_request_context(_context())
+        async with tenancy._live_context_barrier(
+            "user-1", "org-1", "team-1", **barrier
+        ) as ctx:
+            assert ctx is not None
+
+    assert locked.await_count == (1 if takes_locks else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inside_a_request", [True, False])
+async def test_a_workflow_locks_transaction_is_shared_only_inside_a_request(
+    inside_a_request: bool,
+):
+    """Inside a request, a barrier nested in another reuses its transaction;
+    outside one (the executor, the database manager), each opens its own."""
+    client = MagicMock()
+
+    @asynccontextmanager
+    async def transaction(**_kwargs):
+        yield object()
+
+    client.tx = transaction
+
+    with request_scopes.request_scope_record() if inside_a_request else nullcontext():
+        async with tenancy._request_or_direct_transaction(client) as outer:
+            async with tenancy._request_or_direct_transaction(client) as inner:
+                assert (inner is outer) is inside_a_request

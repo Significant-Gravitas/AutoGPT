@@ -1,4 +1,5 @@
-"""Whether this process holds a lease it is asked for (`backend.data.lease_mode`).
+"""Whether this process holds a lease it is asked for (`backend.data.lease_mode`),
+and whether a request's barrier takes the locks (`request_needs_locks`).
 
 Under ``team_orgs`` a lease is held when a resource it covers is in a team
 org. Its caller names the org: a resource lease and a multi-scope lease name
@@ -18,6 +19,8 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+
+from autogpt_libs.auth.models import RequestContext
 
 from backend.data.db import prisma
 from backend.data.lease_mode import is_unheld, live_lease_mode
@@ -54,6 +57,27 @@ async def holds_lease(
         return True
     organizations = sorted({org for org in organization_ids if org})
     return any(await asyncio.gather(*(is_team_org(org) for org in organizations)))
+
+
+def request_needs_locks(verified: RequestContext) -> bool:
+    """Whether a request's live-tenancy barrier on a scope the request's own
+    context verified (*verified*, `backend.data.request_scopes`) takes the
+    locks (`backend.data.tenancy`).
+
+    A personal org's owner takes none at the org's home or in its default
+    team under ``off`` and ``team_orgs``: no change can end their access
+    there, so none waits on their requests. That is the scope an account may
+    act in with organizations off, and the rollout check answers from the same
+    predicate (`RequestContext.in_own_personal_scope`). A non-default
+    workspace of that org can be archived or left, so it takes the locks, as
+    everyone else does in every mode, and as a personal org's owner does under
+    ``all``. The membership was still read and checked for this request. A
+    scope the request didn't verify isn't asked about here: it always takes
+    the locks.
+    """
+    if live_lease_mode() is LiveLeaseMode.ALL:
+        return True
+    return not verified.in_own_personal_scope()
 
 
 def holds_platform_link_lease(lease_id: str | None) -> bool:

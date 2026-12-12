@@ -43,8 +43,13 @@ from prisma.models import OrgMember, TeamMember
 from backend.data import live_leases
 from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
 from backend.data.lease_mode import unheld_lease_id
-from backend.data.lease_policy import holds_lease
+from backend.data.lease_policy import holds_lease, request_needs_locks
 from backend.data.live_leases import LiveLeases
+from backend.data.request_scopes import (
+    forget_request_scopes,
+    in_request,
+    verified_context,
+)
 from backend.data.request_slots import request_slot
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
@@ -184,6 +189,17 @@ async def _request_or_direct_transaction(
     if active is not None and active[0] is task and active[1] is request_client:
         yield active[2]
         return
+    if in_request():
+        # The request has no transaction yet: a personal owner's, whose scopes
+        # needed no locks (`_unlocked_context`), or any request whose first
+        # barrier is this one. This one stands in for the request's own: on a
+        # request slot, since its handler still takes other pooled connections
+        # while it is held, and more held at once than the slots allow take
+        # every connection; and published, so every barrier nested in it,
+        # scope barriers included, shares it.
+        async with live_request_transaction(request_client) as tx:
+            yield tx
+        return
     async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
         yield tx
 
@@ -260,6 +276,7 @@ def context_without_live_tenancy_scopes() -> Context:
         _active_live_scopes.set(frozenset())
         _active_actor_scopes.set(frozenset())
         _active_graph_scopes.set(frozenset())
+        forget_request_scopes()
 
     context.run(clear)
     return context
@@ -464,6 +481,27 @@ async def lock_live_org_or_team_permission_scope(
     )
 
 
+def _unlocked_context(
+    user_id: str,
+    organization_id: str,
+    team_id: str | None,
+    *,
+    request_limited: bool = True,
+    client: Prisma | None = None,
+) -> RequestContext | None:
+    """The context this request verified for the scope when the scope needs
+    no locks (`backend.data.lease_policy.request_needs_locks`), else None.
+
+    Only a request's own barrier answers from it: not one a lease holds on its
+    own client, nor one that isn't limited to the request."""
+    if not request_limited or client is not None:
+        return None
+    verified = verified_context(user_id, organization_id, team_id)
+    if verified is None or request_needs_locks(verified):
+        return None
+    return verified
+
+
 @asynccontextmanager
 async def _live_context_barrier(
     user_id: str,
@@ -477,6 +515,10 @@ async def _live_context_barrier(
     actor_scope = (user_id, organization_id)
     active_scopes = _active_live_scopes.get()
     active_actor_scopes = _active_actor_scopes.get()
+    unlocked = _unlocked_context(*scope, request_limited=request_limited, client=client)
+    if unlocked is not None:
+        yield unlocked
+        return
     if scope in active_scopes:
         yield await _get_live_context(user_id, organization_id, team_id)
         return
@@ -858,6 +900,10 @@ async def live_actor_org_context_barrier(
     *,
     bounded_wait: bool = False,
 ) -> AsyncIterator[RequestContext | None]:
+    unlocked = _unlocked_context(user_id, organization_id, None)
+    if unlocked is not None:
+        yield unlocked
+        return
     async with _live_actor_context(
         user_id, organization_id, bounded_wait=bounded_wait
     ) as client:
@@ -1016,8 +1062,12 @@ async def live_agent_graph_access_barrier(
     scope = (user_id, organization_id, team_id)
     active_scopes = _active_live_scopes.get()
     active_graphs = _active_graph_scopes.get()
+    # The workflow's own lock is taken either way; only the scope's are skipped.
+    unlocked = _unlocked_context(*scope)
     async with _request_or_direct_transaction() as tx:
-        if scope in active_scopes:
+        if unlocked is not None:
+            ctx = unlocked
+        elif scope in active_scopes:
             ctx = await _get_live_context(user_id, organization_id, team_id, tx)
         else:
             await _lock_live_scope(tx, user_id, organization_id, team_id)
@@ -1034,7 +1084,7 @@ async def live_agent_graph_access_barrier(
         )
         tenancy_token = None
         graph_token = None
-        if scope not in active_scopes:
+        if unlocked is None and scope not in active_scopes:
             tenancy_token = _active_live_scopes.set(active_scopes | {scope})
         if graph_id not in active_graphs:
             graph_token = _active_graph_scopes.set(active_graphs | {graph_id})

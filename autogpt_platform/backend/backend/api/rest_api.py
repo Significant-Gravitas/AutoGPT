@@ -154,6 +154,7 @@ from .features.oauth_registration import register_client
 from .middleware.analytics import AnalyticsContextMiddleware
 from .middleware.body_limit import RequestBodyLimitMiddleware
 from .middleware.compression import BoundedGZipMiddleware
+from .middleware.request_scopes import RequestScopesMiddleware
 from .middleware.security import SecurityHeadersMiddleware
 from .utils.auth_before_body import check_token_before_body
 from .utils.cors import build_cors_params
@@ -388,6 +389,8 @@ app.add_middleware(SecurityHeadersMiddleware)
 # Marks the PostHog events of an admin acting as a user, and joins a request's
 # events to the browser's PostHog session.
 app.add_middleware(AnalyticsContextMiddleware)
+# Gives each request its own record of the scopes its context verified.
+app.add_middleware(RequestScopesMiddleware)
 
 # Add GZip compression middleware for large responses (like /api/blocks)
 app.add_middleware(BoundedGZipMiddleware)

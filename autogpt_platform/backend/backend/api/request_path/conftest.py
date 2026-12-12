@@ -8,6 +8,7 @@ scheduler is an RPC, not a database round trip. These tests need no service,
 so they connect Prisma themselves, as ``workflow_org_scope_db_test.py`` does.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
@@ -21,7 +22,7 @@ from autogpt_libs.auth.dependencies import get_unbanned_jwt_payload
 from pydantic import BaseModel
 
 from backend.api.features.library import _schedule_info
-from backend.api.features.orgs.db import create_org
+from backend.api.features.orgs.db import convert_personal_org, create_org
 from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.rest_api import app
 from backend.data import graph as graph_db
@@ -30,6 +31,35 @@ from backend.data.org_migration import create_personal_org
 from backend.util.settings import LiveLeaseMode
 
 USER_HEADER = "X-Test-User"
+# A bound far above anything a test here waits for, so a wrong answer fails
+# rather than hangs; nothing is asserted against it.
+LOCK_WAIT = 30
+
+
+async def waiting_on(keys: list[str]) -> str:
+    """The one of *keys* a session is waiting to lock, once one is: an
+    advisory lock asked for and not yet granted, read from `pg_locks`."""
+    values = ", ".join(f"(${n}::text)" for n in range(1, len(keys) + 1))
+    async with asyncio.timeout(LOCK_WAIT):
+        while True:
+            rows = await prisma.query_raw(
+                f"""
+                SELECT k.key
+                FROM (VALUES {values}) AS k(key)
+                JOIN pg_locks l
+                  ON l.locktype = 'advisory'
+                 AND NOT l.granted
+                 AND l.objsubid = 1
+                 AND l.classid::bigint
+                     = (hashtextextended(k.key, 0) >> 32) & 4294967295
+                 AND l.objid::bigint = hashtextextended(k.key, 0) & 4294967295
+                """,
+                *keys,
+            )
+            if rows:
+                assert len(rows) == 1, rows
+                return rows[0]["key"]
+            await asyncio.sleep(0.05)
 
 
 class Account(BaseModel):
@@ -100,6 +130,19 @@ class Accounts:
             data={"teamId": team.id, "userId": member.user_id, "status": "ACTIVE"}
         )
         return team.id
+
+    async def convert(self, owner: Account) -> None:
+        """Turn *owner*'s personal org into a team org, as the org settings
+        page does; the account gets a new personal org."""
+        await convert_personal_org(owner.org_id, owner.user_id)
+        replacement = await prisma.organization.find_first_or_raise(
+            where={
+                "bootstrapUserId": owner.user_id,
+                "isPersonal": True,
+                "deletedAt": None,
+            }
+        )
+        self._org_ids.append(replacement.id)
 
     async def join(self, member: Account, org_id: str, team_id: str) -> None:
         """Make *member* an active member of *org_id* and its team *team_id*."""
