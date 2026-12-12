@@ -64,7 +64,7 @@ from backend.copilot.llm_attribution import (
     set_turn_trace_id,
 )
 from backend.copilot.load_test import LoadTestEngine, load_test_engine
-from backend.copilot.model import maybe_append_user_message
+from backend.copilot.model import maybe_append_user_message, resolve_session_tenancy
 from backend.copilot.rate_limit import RateLimitUnavailable
 from backend.copilot.reply_timing import describe_chat
 from backend.copilot.response_model import (
@@ -902,6 +902,16 @@ class CoPilotProcessor:
             )
 
             session = await _normalize_private_expert_session_tenancy(session)
+            # The row still names the org, so the chat stays in its listings;
+            # only this turn's work and charge follow current membership.
+            turn_org_id, turn_team_id = await resolve_session_tenancy(session)
+            if (turn_org_id, turn_team_id) != (
+                session.organization_id,
+                session.team_id,
+            ):
+                session = session.model_copy(
+                    update={"organization_id": turn_org_id, "team_id": turn_team_id}
+                )
             # An onboarding interview runs before the plan step, on bounds of
             # its own (``onboarding_dump.interview``) instead of the
             # allowance. The bounds that hold whatever queued the turn are
@@ -937,8 +947,8 @@ class CoPilotProcessor:
                 try:
                     pause = await refusal_for(entry.user_id)
                     if pause is not None:
-                        # Billed to the tenancy the turn runs under (as
-                        # streamed below), decided when the turn starts.
+                        # An expert session bills its own pair; any other
+                        # bills the entry's, fixed when the turn was queued.
                         is_expert_session = session.expert_id is not None
                         credit_turn = await bill_to_credits(
                             user_id=entry.user_id,
