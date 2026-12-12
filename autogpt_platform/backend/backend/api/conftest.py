@@ -9,6 +9,7 @@ import asyncio
 import pickle
 import uuid
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from prisma.enums import SubscriptionTier
@@ -22,6 +23,7 @@ from backend.data.user import is_user_account_closed as _REAL_IS_USER_ACCOUNT_CL
 from backend.data.user import is_user_banned as _REAL_IS_USER_BANNED
 from backend.data.user import is_user_refused as _REAL_IS_USER_REFUSED
 from backend.executor import direct_block_execution, direct_block_run_parent
+from backend.util import posthog_client
 
 # Every module that imports the check by name.
 _PAYWALL_CHECK_SITES = (
@@ -97,6 +99,15 @@ def _fresh_limiters(
             window_seconds=limiter.window_seconds,
         )
         monkeypatch.setattr(module, name, fresh)
+
+
+@pytest.fixture
+def posthog_capture(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """A stub PostHog client's ``capture``, which records every event sent.
+    Read it with ``backend.util.posthog_test_helpers``."""
+    posthog = Mock()
+    monkeypatch.setattr(posthog_client, "get_posthog_client", lambda: posthog)
+    return posthog.capture
 
 
 @pytest.fixture
@@ -217,6 +228,56 @@ def _no_bans(mocker):
     ban_off = mocker.AsyncMock(return_value=False)
     for site in _BAN_CHECK_SITES + _REFUSAL_CHECK_SITES + _CLOSURE_CHECK_SITES:
         mocker.patch(site, new=ban_off)
+
+
+@pytest.fixture(autouse=True)
+def onboarding_interview_flag(mocker):
+    """The onboarding interview's flag reads on in every API test, as no flag
+    service runs here; the tests of the flag set it off themselves."""
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.interview.evaluate_feature_flag",
+        new=mocker.AsyncMock(return_value=(True, True)),
+    )
+
+
+@pytest.fixture(autouse=True)
+def onboarding_interview_arm(mocker):
+    """Nobody is enrolled in the onboarding interview experiment in an API
+    test, so the flag alone decides, as with no experiment configured; the
+    tests of the arm serve one themselves."""
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.interview.assign_experiment",
+        new=mocker.AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture(autouse=True)
+def interview_takes(mocker):
+    """The onboarding interview's takes are recorded on fakes in every API
+    test, so no test writes their rows; the tests of the takes read what was
+    written from here."""
+    from types import SimpleNamespace
+
+    from backend.data import onboarding_interview_takes as real
+
+    fake = SimpleNamespace(
+        open_take=mocker.AsyncMock(),
+        set_take_counts=mocker.AsyncMock(),
+        end_take=mocker.AsyncMock(),
+        confirm_take_profile=mocker.AsyncMock(),
+        take_end_reason=real.take_end_reason,
+    )
+    mocker.patch("backend.api.features.onboarding_dump.interview.takes", new=fake)
+    # Counting reads the interview back, which these tests' sessions are not.
+    fake.count_typed_take = mocker.patch(
+        "backend.api.features.onboarding_dump.interview._count_typed_take",
+        new=mocker.AsyncMock(),
+    )
+    mocker.patch(
+        "backend.api.features.onboarding_dump.routes.confirm_take_profile",
+        new=fake.confirm_take_profile,
+    )
+    return fake
 
 
 @pytest.fixture

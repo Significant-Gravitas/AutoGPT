@@ -23,9 +23,7 @@ WT = TypeVar("WT", bound=StrEnum)
 
 
 class BaseWebhooksManager(ABC, Generic[WT]):
-    # --8<-- [start:BaseWebhooksManager1]
     PROVIDER_NAME: ClassVar[ProviderName]
-    # --8<-- [end:BaseWebhooksManager1]
 
     WebhookType: WT
 
@@ -184,7 +182,6 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         to `webhook`, so ingress must load them before calling it."""
         return False
 
-    # --8<-- [start:BaseWebhooksManager6]
     @classmethod
     async def verify_signature(
         cls,
@@ -210,9 +207,6 @@ class BaseWebhooksManager(ABC, Generic[WT]):
                 read inside `validate_payload` is safe.
         """
 
-    # --8<-- [end:BaseWebhooksManager6]
-
-    # --8<-- [start:BaseWebhooksManager3]
     @classmethod
     @abstractmethod
     async def validate_payload(
@@ -233,9 +227,6 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             str: The event type associated with the payload
         """
 
-    # --8<-- [end:BaseWebhooksManager3]
-
-    # --8<-- [start:BaseWebhooksManager5]
     async def trigger_ping(
         self, webhook: integrations.Webhook, credentials: Credentials | None
     ) -> None:
@@ -245,10 +236,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         Raises:
             NotImplementedError: if the provider doesn't support pinging
         """
-        # --8<-- [end:BaseWebhooksManager5]
         raise NotImplementedError(f"{self.__class__.__name__} doesn't support pinging")
 
-    # --8<-- [start:BaseWebhooksManager2]
     @abstractmethod
     async def _register_webhook(
         self,
@@ -276,15 +265,10 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         """
         ...
 
-    # --8<-- [end:BaseWebhooksManager2]
-
-    # --8<-- [start:BaseWebhooksManager4]
     @abstractmethod
     async def _deregister_webhook(
         self, webhook: integrations.Webhook, credentials: Credentials
     ) -> None: ...
-
-    # --8<-- [end:BaseWebhooksManager4]
 
     async def _create_webhook(
         self,

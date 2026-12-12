@@ -221,6 +221,79 @@ export const OnboardingEvent = {
   ONBOARDING_STEP_VIEWED: "onboarding_step_viewed",
 } as const;
 
+// The onboarding interview (SECRT-3362), typed or on a call. `mode` is
+// `text` for the typed interview and `voice` for a call.
+export const InterviewEvent = {
+  // A call went live: `mode` (`voice`), the seconds from the microphone to
+  // the call's start answering (`mint_s`), the browser in its room (`room_s`)
+  // and the relay's `ready` (`ready_s`), and what the browser applied to the
+  // microphone (`echo_cancellation`, `noise_suppression`, `auto_gain_control`).
+  // A typed start answered with an interview that is open sends `mode`
+  // (`text`) alone, once per interview in a tab.
+  INTERVIEW_STARTED: "interview_started",
+  // A call ended: `mode`, the relay's `reason`, `elapsed_s` and Otto's
+  // `turns`, and how his speech fared in the call's room (`concealed_share`,
+  // `silent_concealed_share`, `packets_lost`, `jitter_ms_max`, `rtt_ms_max`).
+  // A call lost on the way is reported once its end is known. The typed
+  // interview open in the tab is reported once it is first seen over:
+  // `mode` (`text`), `reason` (`user_done` from "I'm done", else `closed`)
+  // and `turns` (how many times the person answered), once per interview.
+  INTERVIEW_ENDED: "interview_ended",
+  // A typed start failed: `mode` (`text`) and the `kind` its message is
+  // chosen by (`busy`, `unavailable`, `failed`). Never sent for a start
+  // refused because a call holds the interview: that call shows instead.
+  INTERVIEW_START_FAILED: "interview_start_failed",
+  // A finish gave up, typed or after a call: `mode` and the `kind` its
+  // message is chosen by (`busy`, `failed`).
+  INTERVIEW_FINISH_FAILED: "interview_finish_failed",
+  // The person picked how to do the interview: `mode` `voice` when Talk to
+  // Otto is pressed on the choice (before any microphone check or call
+  // start), `text` from Type instead on the choice or the microphone check.
+  // Typing that opens for any other reason sends nothing.
+  INTERVIEW_MODE_CHOSEN: "interview_mode_chosen",
+  // Skip on the interview step: `mode` (what was on the step), `from`
+  // (`choice`, `typed`, or a call's `ending`) and whether the person had
+  // `answered` Otto at least once. A call's ending also sends
+  // `ending_action` with `action: skip`.
+  INTERVIEW_SKIPPED: "interview_skipped",
+  // LiveKit got a call's audio back after `gap_s`.
+  VOICE_INTERVIEW_RECONNECTED: "voice_interview_reconnected",
+  // A call's control socket re-attached after `gap_s`.
+  VOICE_INTERVIEW_RESUMED: "voice_interview_resumed",
+  // The relay found Otto's voice coming back through the person's
+  // microphone (`by`): its probe of his first turn, or speech it overheard
+  // while he played that was his own words. The call stops listening while
+  // he is audible.
+  VOICE_INTERVIEW_ECHO: "voice_interview_echo",
+  VOICE_INTERVIEW_MIC_DENIED: "voice_interview_mic_denied",
+  // Every failure to open the microphone for a call, a rejoin, the
+  // microphone check or a retry after a refusal, a denial included, with the
+  // browser's `error_name` (NotAllowedError, NotFoundError, …).
+  VOICE_INTERVIEW_MIC_FAILED: "voice_interview_mic_failed",
+  // The microphone check before a call after one that heard nothing ended:
+  // `outcome` `heard` (the call starts), `unheard` (nothing in its window),
+  // `cancelled` (Cancel or Type instead) or `refused` (the browser refused
+  // the microphone).
+  VOICE_INTERVIEW_MIC_CHECK: "voice_interview_mic_check",
+  // A call that never went live: the browser could not join its room
+  // (`stage` `room`, `why` `timeout`, `refused` or `failed`), the relay ended
+  // it before `ready` (`relay`, `why` its end reason), the browser cannot
+  // make calls (`browser`, `why` `unsupported`, or `sdk` when the room's SDK
+  // did not load), the server refused the start (`server`, `why` `busy` for
+  // a limit, `spent` for a spent voice budget, `unavailable` or `failed`; or
+  // `off` when voice is off for the person and typing opens), or the call's
+  // control socket closed before `ready` after its retries (`socket`, `why`
+  // the close code, or `closed`).
+  VOICE_INTERVIEW_START_FAILED: "voice_interview_start_failed",
+  // An ending showed (`ending`), and what the person chose on it (`action`).
+  // A call's ending names its kind; the typed interview's is `team`, sent
+  // once per interview open in the tab.
+  ENDING_SHOWN: "ending_shown",
+  ENDING_ACTION: "ending_action",
+  // The person left the interview for their team: `mode`, `path`.
+  TEAM_SCREEN_REACHED: "team_screen_reached",
+} as const;
+
 export const MonetizationEvent = {
   PAYWALL_VIEWED: "paywall_viewed",
   PLAN_SELECTED: "plan_selected",
@@ -231,6 +304,21 @@ export const MonetizationEvent = {
 export const VisualAnswerEvent = {
   // An option card in one of Otto's visual answers was clicked.
   VISUAL_OPTION_CLICKED: "visual_option_clicked",
+} as const;
+
+export const ConnectToolsEvent = {
+  // The "Connect your tools" surface finished loading its provider list
+  // (`surface`: `onboarding_step` | `tour_dialog`, plus recommendation counts).
+  CONNECT_TOOLS_SHOWN: "connect_tools_shown",
+  // A user clicked a provider card or inbox chip to start connecting it.
+  CONNECT_TOOLS_PROVIDER_SELECTED: "connect_tools_provider_selected",
+  // A tool connection succeeded inside Connect Tools (`surface`, `provider_id`,
+  // `origin`, `auth_method`, `is_mcp`, `connected_count_in_session`).
+  CONNECT_TOOLS_CONNECTED: "connect_tools_connected",
+  // The user finished, skipped, or dismissed the Connect Tools surface.
+  CONNECT_TOOLS_COMPLETED: "connect_tools_completed",
+  // The user removed an inbox-detected tool chip during the interview.
+  DETECTED_TOOL_DISMISSED: "detected_tool_dismissed",
 } as const;
 
 export const PostHogEvent = {
@@ -246,10 +334,12 @@ export const PostHogEvent = {
   ...VoiceModeEvent,
   ...DictationEvent,
   ...VisualAnswerEvent,
+  ...ConnectToolsEvent,
   ...CredentialConnectionFailureEvent,
   ...TrialEvent,
   ...TourEvent,
   ...OnboardingEvent,
+  ...InterviewEvent,
   ...MonetizationEvent,
 } as const;
 

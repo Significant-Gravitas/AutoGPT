@@ -560,7 +560,6 @@ class EmptyOutputSchema(BlockSchemaOutput):
 EmptySchema = EmptyOutputSchema
 
 
-# --8<-- [start:BlockWebhookConfig]
 class BlockManualWebhookConfig(BaseModel):
     """
     Configuration model for webhook-triggered blocks on which
@@ -607,7 +606,6 @@ class BlockWebhookConfig(BlockManualWebhookConfig):
 
     Only for use in the corresponding `WebhooksManager`.
     """
-    # --8<-- [end:BlockWebhookConfig]
 
 
 # Default wall-clock cap on a single block-run invocation. Leaf compute blocks
