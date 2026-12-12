@@ -3293,7 +3293,7 @@ def _build_catalog() -> CatalogPayload:
                     "standard": "gpt-6-luna",
                     # gpt-6-astra and gpt-6.2-astra stay in the catalog
                     # (selectable, billed); only the advanced default points
-                    # at gpt-6.3-astra, which Codex now defaults to too.
+                    # at gpt-6.3-astra.
                     "advanced": "gpt-6.3-astra",
                 },
                 "thinking": {
