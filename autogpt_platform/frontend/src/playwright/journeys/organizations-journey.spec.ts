@@ -366,38 +366,39 @@ test.describe("organizations journey: members", () => {
 test.describe("organizations journey: links", () => {
   test.use({ expectedResponses: [REFUSED_WORKFLOW_OR_ENTRY] });
 
-  test(
-    "with the personal organization active, links to the team organization's workflow are refused cleanly, in the builder and on its Library page",
-    async ({ page, journeyUser: _user, teamOrgs }) => {
-      const stamp = uniqueStamp();
-      const team = await teamOrgs.create(stamp);
-      const teams = await createWorkflowIn(
-        await inOrg(page, team),
-        `Org journey ${stamp} Team`,
-      );
+  test("with the personal organization active, links to the team organization's workflow are refused cleanly, in the builder and on its Library page", async ({
+    page,
+    journeyUser: _user,
+    teamOrgs,
+  }) => {
+    const stamp = uniqueStamp();
+    const team = await teamOrgs.create(stamp);
+    const teams = await createWorkflowIn(
+      await inOrg(page, team),
+      `Org journey ${stamp} Team`,
+    );
 
-      await page.goto(`/build?flowID=${teams.graphID}`);
-      await expect(
-        page.getByText("Workflow not found", { exact: true }),
-        "the builder should say the workflow can't be found",
-      ).toBeVisible();
-      await expect(page).toHaveURL(/\/library(\?|$)/);
-      await waitForLibraryList(page);
-      await expect(page.getByText(teams.name)).toHaveCount(0);
+    await page.goto(`/build?flowID=${teams.graphID}`);
+    await expect(
+      page.getByText("Workflow not found", { exact: true }),
+      "the builder should say the workflow can't be found",
+    ).toBeVisible();
+    await expect(page).toHaveURL(/\/library(\?|$)/);
+    await waitForLibraryList(page);
+    await expect(page.getByText(teams.name)).toHaveCount(0);
 
-      const read = page.waitForResponse(isLibraryEntryRead(teams));
-      await page.goto(`/library/agents/${teams.libraryAgentID}`);
-      await read;
-      const shown = page.getByText(teams.name, { exact: true });
-      const refused = page.locator('[data-slot="error-card"]');
-      await expect(shown.or(refused).first()).toBeVisible();
-      await expect(
-        shown,
-        "the team organization's workflow page should be refused while the personal one is active",
-      ).toHaveCount(0, { timeout: 5_000 });
-      await expect(refused).toBeVisible();
-    },
-  );
+    const read = page.waitForResponse(isLibraryEntryRead(teams));
+    await page.goto(`/library/agents/${teams.libraryAgentID}`);
+    await read;
+    const shown = page.getByText(teams.name, { exact: true });
+    const refused = page.locator('[data-slot="error-card"]');
+    await expect(shown.or(refused).first()).toBeVisible();
+    await expect(
+      shown,
+      "the team organization's workflow page should be refused while the personal one is active",
+    ).toHaveCount(0, { timeout: 5_000 });
+    await expect(refused).toBeVisible();
+  });
 });
 
 test.describe("organizations journey: making one", () => {
