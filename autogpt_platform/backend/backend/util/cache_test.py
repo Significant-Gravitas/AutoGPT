@@ -1829,8 +1829,14 @@ class TestSharedCacheOnAnEventLoop:
         each caller would compute the value in turn. Each gets a copy of its
         own, as from Redis."""
 
+        class MissingValues:
+            async def get(self, key: str):
+                if key.startswith("cache-generation:"):
+                    return b"known"
+                raise RedisConnectionError("Redis value is unreachable")
+
         async def unreachable():
-            raise RedisConnectionError("Redis is unreachable")
+            return MissingValues()
 
         monkeypatch.setattr(cache_module, "_get_async_redis", unreachable)
         everyone_in = callers_in_flight(monkeypatch, 3)

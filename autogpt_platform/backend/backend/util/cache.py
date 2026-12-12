@@ -493,23 +493,23 @@ def cached(
             @wraps(target_func)
             async def async_wrapper(*args: P.args, **kwargs: P.kwargs):
                 key = _make_hashable_key(*_bind_arguments(signature, args, kwargs))
-                redis_key = ""
-                if shared_cache:
+                namespace = func_name
+                if versioned:
                     try:
-                        namespace = (
-                            _namespace(await _generation()) if versioned else func_name
-                        )
+                        namespace = _namespace(await _generation())
                     except Exception as exc:
-                        # Share the database lookup during an outage, without
-                        # joining a read started in a previous generation.
+                        # A different worker may clear the cache while Redis
+                        # reads fail here. Limit concurrency, but don't share
+                        # a result without knowing its generation.
                         logger.warning(
                             "Cannot read cache generation for %s: %r", func_name, exc
                         )
-                        redis_key = _make_redis_key(key, f"{func_name}:unreachable")
-                        result = _UNREACHABLE
-                    else:
-                        redis_key = _make_redis_key(key, namespace)
-                        result = await _aget_from_redis(redis_key)
+                        async with _in_flight().turns:
+                            return await target_func(*args, **kwargs)
+                redis_key = _make_redis_key(key, namespace) if shared_cache else ""
+
+                if shared_cache:
+                    result = await _aget_from_redis(redis_key)
                 else:
                     result = _get_from_memory(key)
                 if _is_hit(result):

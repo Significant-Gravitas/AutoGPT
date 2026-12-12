@@ -170,7 +170,17 @@ async def _search(query: str):
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_late_listing_read_cannot_restore_a_withdrawn_version():
+@pytest.mark.parametrize("generation_available", [True, False])
+async def test_a_late_listing_read_cannot_restore_a_withdrawn_version(
+    monkeypatch: pytest.MonkeyPatch, generation_available: bool
+):
+    if not generation_available:
+
+        async def offline():
+            raise ConnectionError("Async Redis unavailable")
+
+        monkeypatch.setattr(cache_util, "_get_async_redis", offline)
+
     name = uuid.uuid4().hex
     started, release = asyncio.Event(), asyncio.Event()
     live = 3
@@ -203,7 +213,8 @@ async def test_a_late_listing_read_cannot_restore_a_withdrawn_version():
         assert old.result() == 3
         assert await details(name, "agent") == 2
         assert await other_worker(name, "agent") == 2
-        assert await asyncio.to_thread(other_worker.cache_delete, name, "agent")
+        if generation_available:
+            assert await asyncio.to_thread(other_worker.cache_delete, name, "agent")
 
 
 def _agent_row() -> dict:
