@@ -237,6 +237,18 @@ def test_update_title_empty_rejected(
     assert response.status_code == 422
 
 
+def test_update_title_nul_rejected(
+    test_user_id: str,
+) -> None:
+    """Titles containing NUL must be rejected with 422, not misreported
+    as 404 when Postgres refuses the UPDATE."""
+    response = client.patch(
+        "/sessions/sess-1/title",
+        json={"title": "Mic\u0000unavailable"},
+    )
+    assert response.status_code == 422
+
+
 # ─── Update title: session not found or wrong user → 404 ──────────────
 
 

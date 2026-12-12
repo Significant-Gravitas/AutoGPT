@@ -766,6 +766,11 @@ class UpdateSessionTitleRequest(BaseModel):
     @field_validator("title")
     @classmethod
     def title_must_not_be_blank(cls, v: str) -> str:
+        # Postgres text columns cannot store NUL; letting it through makes
+        # the UPDATE fail and the route misreport the owner's own session
+        # as not found (404) instead of rejecting the invalid title (422).
+        if "\x00" in v:
+            raise ValueError("Title must not contain NUL characters")
         stripped = v.strip()
         if not stripped:
             raise ValueError("Title must not be blank")
