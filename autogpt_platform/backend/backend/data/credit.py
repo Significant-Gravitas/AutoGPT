@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 import stripe
+from prisma import Prisma
 from prisma.enums import (
     CreditRefundRequestStatus,
     CreditTransactionType,
@@ -14,7 +15,13 @@ from prisma.enums import (
     SubscriptionTier,
 )
 from prisma.errors import PrismaError, UniqueViolationError
-from prisma.models import CreditRefundRequest, CreditTransaction, User, UserBalance
+from prisma.models import (
+    CreditRefundRequest,
+    CreditTransaction,
+    UsageReset,
+    User,
+    UserBalance,
+)
 from prisma.types import (
     CreditRefundRequestCreateInput,
     CreditTransactionWhereInput,
@@ -69,6 +76,7 @@ from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
     UpgradePreviewUnavailable,
 )
+from backend.data.usage_clock import save_billing_clock
 from backend.data.user import get_user_by_id, get_user_email_by_id
 from backend.data.wallet_payment_state import invoice_paid_from_wallet
 from backend.notifications.queue import queue_notification_async
@@ -82,6 +90,7 @@ from backend.util.models import Pagination
 from backend.util.posthog_events import PostHogEvent
 from backend.util.retry import func_retry
 from backend.util.settings import Settings
+from backend.util.usage_mode import billing_clock_live
 
 if TYPE_CHECKING:
     from backend.blocks._base import Block, BlockCost
@@ -582,10 +591,14 @@ class UserCreditBase(ABC):
         fail_insufficient_credits: bool = True,
         floor_balance: int = 0,
         metadata: SafeJson = SafeJson({}),
+        client: Prisma | None = None,
     ) -> tuple[int, str]:
         """
         Add a new transaction for the user.
         This is the only method that should be used to add a new transaction.
+
+        ``client`` runs the balance statement inside the caller's database
+        transaction, so the charge commits or rolls back with what it pays for.
 
         ATOMIC OPERATION DESIGN DECISION:
         ================================
@@ -741,6 +754,7 @@ class UserCreditBase(ABC):
                 transaction_key,  # $9 - transaction key (nullable)
                 POSTGRES_INT_MIN,  # $10 - underflow protection
                 floor_balance,  # $11 - lowest balance a checked deduction may leave
+                client=client,
             )
         except Exception as e:
             # Convert raw SQL unique constraint violations to UniqueViolationError
@@ -1037,12 +1051,16 @@ class UserCredit(UserCreditBase):
             return
 
         if isinstance(request, stripe.Dispute) and request.status != "lost":
+            if request.payment_intent and await _paid_for_usage_reset(
+                request, reverse=True
+            ):
+                return
             logger.warning(
                 f"Skip processing dispute #{request.id} with status {request.status}"
             )
             return
 
-        transaction = await self._find_top_up(request)
+        transaction = await self._find_top_up(request, reverse_reset=True)
         if not transaction or await _top_up_of_an_erased_account(transaction, request):
             return
         # Stripe counts cents of the charge, which can differ from the credits granted.
@@ -1228,7 +1246,7 @@ class UserCredit(UserCreditBase):
             pass
 
     async def _find_top_up(
-        self, request: stripe.Refund | stripe.Dispute
+        self, request: stripe.Refund | stripe.Dispute, *, reverse_reset: bool = False
     ) -> CreditTransaction | None:
         transaction = await CreditTransaction.prisma().find_first(
             where={
@@ -1239,6 +1257,22 @@ class UserCredit(UserCreditBase):
         )
         if transaction:
             return transaction
+        # A paid usage reset is a card payment that buys no credits: refunding
+        # it (or losing a dispute over it) takes none back.
+        if request.payment_intent and await _paid_for_usage_reset(
+            request,
+            reverse=reverse_reset,
+        ):
+            # A dispute is a chargeback someone must answer in Stripe; only
+            # ERROR reaches Sentry.
+            say = (
+                logger.error if isinstance(request, stripe.Dispute) else logger.warning
+            )
+            say(
+                f"No credit adjustment for {request.id}: "
+                "its payment bought a usage reset"
+            )
+            return None
         # A Checkout top-up stays keyed by its session until fulfilled, so a miss
         # raises (Stripe retries) unless the payment cannot have bought credits.
         if not request.payment_intent or not await self._paid_invoice_without_credits(
@@ -1761,6 +1795,65 @@ class DisabledUserCredit(UserCreditBase):
 
     async def fulfill_checkout(self, *args, **kwargs):
         pass
+
+
+async def _paid_for_usage_reset(
+    request: stripe.Refund | stripe.Dispute, *, reverse: bool
+) -> bool:
+    """Handle reset reversals without adjusting the credit balance."""
+    table = UsageReset.prisma()
+    found = await table.find_first(
+        where={"stripePaymentIntentId": str(request.payment_intent)}
+    )
+    if found is None:
+        return False
+    if isinstance(request, stripe.Dispute):
+        if request.status in (
+            "needs_response",
+            "under_review",
+            "warning_needs_response",
+            "warning_under_review",
+        ):
+            await table.update_many(
+                where={"id": found.id, "cardDisputeStatus": None},
+                data={"cardDisputeStatus": "open"},
+            )
+            return True
+        if request.status in ("won", "warning_closed") or (
+            request.status == "lost"
+            and found.status in ("reversed", "reversed_cleared")
+        ):
+            await table.update_many(
+                where={"id": found.id},
+                data={"cardDisputeStatus": "closed"},
+            )
+            return True
+        if request.status != "lost":
+            return True
+    if not reverse or found.status in ("reversed", "reversed_cleared"):
+        return True
+    if isinstance(request, stripe.Refund):
+        if request.status != "succeeded" or request.amount <= 0:
+            return True
+        charge_id = request.get("charge")
+        if not isinstance(charge_id, str) or not charge_id:
+            raise RuntimeError("Stripe refund has no charge ID")
+        charge = await stripe_call(stripe.Charge.retrieve_async, charge_id)
+        # A succession of partial refunds can add up to a full reversal.
+        if charge.amount_refunded < charge.amount:
+            return True
+    await table.update_many(
+        where={
+            "id": found.id,
+            "status": {"in": ["pending", "granted", "refund_due"]},
+        },
+        data=(
+            {"status": "reversed", "cardDisputeStatus": "closed"}
+            if isinstance(request, stripe.Dispute)
+            else {"status": "reversed"}
+        ),
+    )
+    return True
 
 
 async def get_user_credit_model(user_id: str) -> UserCreditBase:
@@ -2484,7 +2577,10 @@ async def modify_stripe_subscription_for_tier(
     Upgrades (e.g. PRO→BUSINESS) apply immediately via ``stripe.Subscription.modify``
     with ``proration_behavior="always_invoice"``: Stripe credits unused time on
     the old plan and charges the pro-rated amount for the new plan in the same
-    billing cycle.
+    billing cycle. Once usage limits run on the billing clock
+    (``billing_clock_live``), the upgrade also sets ``billing_cycle_anchor="now"``:
+    Stripe charges the full new price less that credit and starts a new billing
+    period, and with it fresh usage windows.
 
     Downgrades (e.g. BUSINESS→PRO) are deferred to the end of the current billing
     period via a Stripe Subscription Schedule: the user keeps their current tier
@@ -2600,11 +2696,25 @@ async def modify_stripe_subscription_for_tier(
             )
         if sub.cancel_at_period_end:
             modify_kwargs["cancel_at_period_end"] = False
+        # Once usage limits run on the billing clock, an upgrade starts a
+        # fresh billing month: the full new price now, less a credit for the
+        # unused part of the old plan, and the usage windows restart with it.
+        # With the billing clock off, the upgrade keeps its current billing period.
+        # A reviewed upgrade is applied as it was reviewed.
+        resets_billing_date = (
+            upgrade_preview.preview.resets_billing_date
+            if upgrade_preview is not None
+            else await billing_clock_live()
+        )
+        if resets_billing_date:
+            modify_kwargs["billing_cycle_anchor"] = "now"
 
         # Retire definitive failures cached by Stripe. Connection errors and
         # 5xx may have charged, so they must retain the same idempotency key.
         try:
-            await stripe_call(stripe.Subscription.modify_async, sub_id, **modify_kwargs)
+            upgraded = await stripe_call(
+                stripe.Subscription.modify_async, sub_id, **modify_kwargs
+            )
         except stripe.CardError:
             if upgrade_preview is not None:
                 await discard_subscription_upgrade_preview(
@@ -2632,6 +2742,8 @@ async def modify_stripe_subscription_for_tier(
         # AttributeError etc. propagate so programming errors surface in Sentry
         # instead of being silently masked as benign DB-write-swallow events.
         db_flip_succeeded = False
+        # The new period is in Stripe's answer; the webhook copies it too.
+        await _copy_billing_clock(user_id, upgraded)
         try:
             await set_subscription_tier(user_id, tier)
             db_flip_succeeded = True
@@ -2662,6 +2774,7 @@ async def modify_stripe_subscription_for_tier(
                     "previous_subscription_tier": current_tier.value,
                     "subscription_tier": tier.value,
                     "billing_cycle": billing_cycle,
+                    "billing_date_reset": resets_billing_date,
                 },
             )
         return True
@@ -3363,6 +3476,10 @@ async def _sync_subscription_tier_from_stripe(stripe_subscription: dict) -> None
         stripe_subscription, trial_tier = trial_result
         status = stripe_subscription.get("status", "")
         if trial_tier is not None:
+            if status == "active":
+                # The trial has converted: it is a paid plan from here, on
+                # this subscription's billing period.
+                await _copy_billing_clock(user.id, stripe_subscription)
             invalidate_subscription_caches(user.id)
             return
     price_id = ""
@@ -3378,6 +3495,7 @@ async def _sync_subscription_tier_from_stripe(stripe_subscription: dict) -> None
         await end_revived_plan(new_sub_id)
         return
     if status in ("active", "trialing"):
+        await _copy_billing_clock(user.id, stripe_subscription)
         price_id = ""
         items = stripe_subscription.get("items", {}).get("data", [])
         if items:
@@ -3553,6 +3671,24 @@ async def _sync_subscription_tier_from_stripe(stripe_subscription: dict) -> None
                 "billing_cycle": billing_cycle,
             },
         )
+
+
+async def _copy_billing_clock(
+    user_id: str, subscription: stripe.Subscription | dict
+) -> None:
+    """Copy a live subscription's billing period, which usage limits reset on.
+
+    Before any check of its invoice: a renewal's invoice is an unpaid draft
+    for about an hour, and the new month's allowance starts with the period,
+    not with the charge. A plan whose renewal failed is ``past_due``, never
+    reaches here, and has no tier to use the clock with. A failure is logged
+    and left to the next event, the sweep or the limiter's own re-read: the
+    tier this sync is about to write matters more than the clock.
+    """
+    try:
+        await save_billing_clock(user_id, dict(subscription))
+    except Exception:
+        logger.exception(f"Could not copy the billing clock of user {user_id[:8]}")
 
 
 async def sync_subscription_schedule_from_stripe(stripe_schedule: dict) -> None:

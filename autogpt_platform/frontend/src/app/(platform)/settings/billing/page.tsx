@@ -31,6 +31,7 @@ import {
   type AbandonedPlan,
 } from "./components/CheckoutAbandonedPrompt/helpers";
 import { SubscriptionTab } from "./components/SubscriptionTab/SubscriptionTab";
+import { usePaidResetReturn } from "./components/SubscriptionTab/AutopilotUsageCard/usePaidResetReturn";
 import { billingTabURL, isBillingTab, type BillingTab } from "./helpers";
 import { useTopupCheckoutReturn } from "./useTopupCheckoutReturn";
 
@@ -72,6 +73,8 @@ function SettingsBillingPage() {
   const [isPlanCheckoutReturn] = useState(
     () => subscriptionStatus === "success",
   );
+
+  usePaidResetReturn();
 
   function handleTabChange(value: string) {
     if (!isBillingTab(value)) return;

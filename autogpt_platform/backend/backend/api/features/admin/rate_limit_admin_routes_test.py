@@ -287,6 +287,12 @@ def test_admin_endpoints_require_admin_role(mock_jwt_user) -> None:
     )
     assert response.status_code == 403
 
+    response = client.post(
+        "/admin/rate_limit/clear_card_reset_block",
+        json={"user_id": "test"},
+    )
+    assert response.status_code == 403
+
 
 # ---------------------------------------------------------------------------
 # Tier management endpoints

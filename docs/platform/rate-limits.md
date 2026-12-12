@@ -34,12 +34,25 @@ Every message you send to Otto or an Expert uses part of your chat allowance, me
 
 - **Counted per:** account.
 - **On AutoGPT Cloud**, each plan has its own allowance, which can change without a new release. The **Usage limits** popover in the chat shows how much of each window you have used and when it resets.
-- **Free trial:** a trial has one allowance for the whole trial instead, to use at any pace. It doesn't reset, and it can't be reset with credits.
+- **Free trial:** a trial has one allowance for the whole trial instead, to use at any pace. It doesn't reset.
 - **What counts:** chat messages, tasks you continue, replies read aloud in voice mode, messages to Otto from chat apps you've linked, such as Telegram or Discord, and starting a computer's desktop from a chat or an Expert's page, which counts the running time it gives the computer, at about $0.08 an hour. Messages answered through your own connected ChatGPT or Microsoft 365 Copilot account don't count.
 - **What you see:** the chat says you've reached your daily or weekly usage limit and when it resets, and your message isn't sent. You can have a paused task resume, or a message send, when the allowance comes back. The API answers `429`, with the window and its reset time in the response body. Starting a computer's desktop is refused with `429` and the same message.
-- **Reset with credits:** when the daily window is used up and the weekly one isn't, you can spend $5.00 of credits to reset the daily window, up to 5 times per UTC day. A sixth attempt is refused with `429`.
+- **No reset with credits:** spending credits to reset the daily window is no longer available. `POST /api/chat/usage/reset` always answers `400` and charges nothing.
 
-**Self-hosting:** set `CHAT_DAILY_COST_LIMIT_MICRODOLLARS` and `CHAT_WEEKLY_COST_LIMIT_MICRODOLLARS` on the backend, in microdollars (1 USD = `1000000`). The defaults are `2500000` and `5000000`. A negative value such as `-1` removes that window's limit, and `0` allows nothing. The [single-container image](single-container.md#autopilot-spend-caps) sets both to `-1`. Resets with credits need the credit system on (`ENABLE_CREDIT=true`). `CHAT_RATE_LIMIT_RESET_COST` sets the price of a reset in cents (`500`; `0` turns resets off), and `CHAT_MAX_DAILY_RESETS` the number per UTC day (`5`; `0` means no limit). `CHAT_E2B_DESKTOP_USD_PER_HOUR` sets what a desktop's running time counts at (`0.08`; `0` counts none).
+**Self-hosting:** set `CHAT_DAILY_COST_LIMIT_MICRODOLLARS` and `CHAT_WEEKLY_COST_LIMIT_MICRODOLLARS` on the backend, in microdollars (1 USD = `1000000`). The defaults are `2500000` and `5000000`. A negative value such as `-1` removes that window's limit, and `0` allows nothing. The [single-container image](single-container.md#autopilot-spend-caps) sets both to `-1`. `CHAT_RATE_LIMIT_RESET_COST` and `CHAT_MAX_DAILY_RESETS` are no longer read: setting them does nothing. `CHAT_E2B_DESKTOP_USD_PER_HOUR` sets what a desktop's running time counts at (`0.08`; `0` counts none).
+
+### Paid usage reset refunds
+
+Where paid resets are available, a fully refunded card payment or a lost
+dispute blocks future card-paid resets if the original reset was granted.
+Partial refunds only block card-paid resets once the charge is fully
+refunded. An open card dispute pauses new card-paid resets while it is
+being resolved. Contact support if you have questions about a payment.
+
+Buying a paid reset or confirming a card payment has a two-second cooldown per
+account and action. If you try again too soon, the API responds with `429`
+and a `Retry-After` header. If the payment check is unavailable, the API
+responds with `503`.
 
 ### Tasks running at once
 
