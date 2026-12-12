@@ -298,3 +298,22 @@ async def test_the_covering_org_is_the_first_that_covers_them_in_the_order_joine
     _belong(memberships, "personal-org", PERSONAL)
 
     assert await entitlement.covering_org_id("u") == "newer-org"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "own_plan_lets_them_in, opens",
+    [(False, "team-org"), (True, None)],
+    ids=["personal-paywall", "own-plan"],
+)
+async def test_a_device_opens_the_covering_org_only_instead_of_a_personal_paywall(
+    world, memberships, own_plan_lets_them_in, opens
+):
+    """Someone their own plan lets into their personal organization opens
+    there, as before; only someone it would ask for a plan opens in the
+    company's organization instead."""
+    world.own_paywalled = not own_plan_lets_them_in
+    _belong(memberships, "personal-org", PERSONAL)
+    _belong(memberships, "team-org", _team(_plan()))
+
+    assert await entitlement.covering_org_to_open("u", "personal-org") == opens

@@ -18,7 +18,7 @@ from backend.api.features.store import exceptions as store_exceptions
 from backend.api.features.store import media as store_media
 from backend.api.live_auth import requires_live_org_permission
 from backend.api.org_rollout import org_rollout_cleanup
-from backend.data.entitlement import covering_org_id
+from backend.data.entitlement import covering_org_to_open
 from backend.data.org_credit import get_org_spend_by_team
 from backend.data.tenancy import live_org_permission_barrier
 
@@ -116,13 +116,13 @@ async def get_default_org(
     (``default_team``), whether the caller may create or convert
     organizations (``can_create_organization``), and the organization whose
     plan covers them (``covering_org_id``), where a device with no workspace
-    saved opens instead."""
+    saved opens them instead of a personal one that would ask for a plan."""
     personal = await org_db.get_personal_org_context(user_id)
     if personal is None:
         raise HTTPException(503, detail="Personal workspace is temporarily unavailable")
     org, default_team = personal
     can_create, covering = await asyncio.gather(
-        org_creation_enabled(user_id), _covering_org_id(user_id)
+        org_creation_enabled(user_id), _covering_org_id(user_id, org.id)
     )
     return DefaultOrgResponse(
         **org.model_dump(),
@@ -132,15 +132,15 @@ async def get_default_org(
     )
 
 
-async def _covering_org_id(user_id: str) -> str | None:
-    """The covering organization, or None: with organizations off, where the
-    API refuses any organization but the caller's own (and a personal account
-    asks nothing more of the database), or when it can't be read. The device
-    then opens the personal workspace, as it would with no cover."""
+async def _covering_org_id(user_id: str, personal_org_id: str) -> str | None:
+    """The covering organization to open, or None: with organizations off,
+    where the API refuses any organization but the caller's own (and a
+    personal account asks nothing more of the database), or when it can't be
+    read. The device then opens the personal workspace, as with no cover."""
     try:
         if not await org_collaboration_enabled(user_id):
             return None
-        return await covering_org_id(user_id)
+        return await covering_org_to_open(user_id, personal_org_id)
     except Exception:
         logger.warning(
             f"Could not read which organization covers user {user_id[:8]}",

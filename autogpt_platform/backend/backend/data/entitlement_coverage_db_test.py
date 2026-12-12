@@ -16,7 +16,7 @@ from prisma.enums import OrgMemberStatus
 from prisma.types import OrganizationSubscriptionUpdateInput, OrganizationUpdateInput
 
 from backend.api.features.orgs import db as orgs_db
-from backend.copilot.rate_limit import SubscriptionTier
+from backend.copilot.rate_limit import SubscriptionTier, set_user_tier
 from backend.data import entitlement
 from backend.data.org_plan import forget_org_plan
 from backend.data.org_plan_admin import OrgPlanInput, set_org_plan
@@ -178,6 +178,25 @@ async def test_a_company_joined_later_without_a_plan_leaves_the_one_that_covers_
     await _joined_at(unpaid, employee, NOW - timedelta(days=1))
 
     assert await entitlement.covering_org_id(employee) == covering
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_device_opens_the_company_only_for_someone_their_personal_org_would_refuse(
+    server: SpinTestServer, users: list[str], set_platform_payment
+):
+    """With payments on, a covered employee with no plan of their own would
+    meet their personal organization's paywall, so a device with nothing
+    saved opens the company's organization; once they have a plan of their
+    own, it opens their personal one, as before."""
+    set_platform_payment(True)
+    company, employee = await _company_with_an_employee(users)
+    personal, _ = await orgs_db.get_user_default_team(employee)
+    assert personal is not None
+
+    assert await entitlement.covering_org_to_open(employee, personal) == company
+
+    await set_user_tier(employee, SubscriptionTier.PRO)
+    assert await entitlement.covering_org_to_open(employee, personal) is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -170,7 +170,7 @@ async def test_default_context_uses_canonical_owner_lookup(
     )
     roster = mocker.patch.object(routes.org_db, "list_user_orgs", AsyncMock())
     cover = mocker.patch.object(
-        routes, "covering_org_id", AsyncMock(return_value="company-org")
+        routes, "covering_org_to_open", AsyncMock(return_value="company-org")
     )
     result = await routes.get_default_org("owner")
     assert result.model_dump(
@@ -183,7 +183,7 @@ async def test_default_context_uses_canonical_owner_lookup(
     # the API refuses any but the caller's own, so none is looked up.
     if enabled == "true":
         assert result.covering_org_id == "company-org"
-        cover.assert_awaited_once_with("owner")
+        cover.assert_awaited_once_with("owner", "my-personal-org")
     else:
         assert result.covering_org_id is None
         cover.assert_not_awaited()
@@ -212,7 +212,7 @@ async def test_a_covering_organization_that_cant_be_read_opens_the_personal_one(
         AsyncMock(return_value=(personal, None)),
     )
     mocker.patch.object(
-        routes, "covering_org_id", AsyncMock(side_effect=RuntimeError("down"))
+        routes, "covering_org_to_open", AsyncMock(side_effect=RuntimeError("down"))
     )
 
     result = await routes.get_default_org("owner")
