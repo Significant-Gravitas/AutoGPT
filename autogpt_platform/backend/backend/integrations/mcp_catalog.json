@@ -467,6 +467,21 @@
     }
   },
   {
+    "name": "mcp_clickup",
+    "display_name": "ClickUp",
+    "description": "Search and manage ClickUp tasks, lists, folders, docs, comments, chat messages, reminders and time tracking.",
+    "mcp_server": {
+      "server_url": "https://mcp.clickup.com/mcp",
+      "documentation_url": "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+      "setup_instructions": "Sign in with your ClickUp account and choose the Workspace to connect. Your existing ClickUp permissions apply. ClickUp limits MCP calls per day by plan unless the Workspace has the Everything AI add-on.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "clickup"
+    }
+  },
+  {
     "name": "mcp_cloudflare",
     "display_name": "Cloudflare",
     "description": "Manage Workers, DNS, R2, D1, KV and other Cloudflare resources through the Cloudflare API, and search Cloudflare's developer docs.",
@@ -890,6 +905,21 @@
       ],
       "icon_id": "linear",
       "provider": "linear"
+    }
+  },
+  {
+    "name": "mcp_mercury",
+    "display_name": "Mercury",
+    "description": "Review Mercury accounts, transactions, recipients, cards, budgets, reimbursements and Books reports, and request payments and transfers that you approve in Mercury.",
+    "mcp_server": {
+      "server_url": "https://mcp.mercury.com/mcp",
+      "documentation_url": "https://docs.mercury.com/docs/what-is-mercury-mcp",
+      "setup_instructions": "Sign in with your Mercury account and review the permissions on the consent screen. Payments and transfers still need approval in Mercury. Books tools need an active Books subscription and a role that can manage Books.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "mercury"
     }
   },
   {

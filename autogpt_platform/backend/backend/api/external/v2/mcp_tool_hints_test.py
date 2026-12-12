@@ -79,8 +79,7 @@ def test_a_tool_is_read_only_exactly_when_it_needs_only_read_permissions():
     most it can do with any value its arguments allow.
     """
     for name, tool in _exposed().items():
-        _, required = tool.allow_external_use
-        needed = set(required or []) | _what_arguments_add(tool)
+        needed = _permissions_needed(tool)
         reads_only = needed <= READ_PERMISSIONS
         assert MCP_TOOL_HINTS[name].readOnlyHint is reads_only, (
             f"{name} needs {sorted(p.value for p in needed)} but is listed "
@@ -102,6 +101,18 @@ def test_a_tool_that_deletes_or_changes_by_name_is_destructive():
             assert hints.destructiveHint is True, name
 
 
+def test_a_tool_that_can_start_runs_is_destructive():
+    """A run does whatever its workflow's blocks do, so a tool that starts one,
+    or arms a trigger that starts one on every event, can change anything."""
+    for name, tool in _exposed().items():
+        needed = _permissions_needed(tool)
+        if APIKeyPermission.RUN_AGENT in needed:
+            assert MCP_TOOL_HINTS[name].destructiveHint is True, (
+                f"{name} needs {sorted(p.value for p in needed)} but is listed "
+                f"destructiveHint={MCP_TOOL_HINTS[name].destructiveHint}"
+            )
+
+
 def test_a_tool_missing_from_the_table_gets_the_most_cautious_hints():
     hints = tool_hints("run_agent_nobody_classified")
 
@@ -111,6 +122,13 @@ def test_a_tool_missing_from_the_table_gets_the_most_cautious_hints():
     assert hints.destructiveHint is True
     assert hints.idempotentHint is False
     assert hints.openWorldHint is True
+
+
+def _permissions_needed(tool: BaseTool) -> set[APIKeyPermission]:
+    """Everything the tool can need: its own permissions, and those any of
+    its argument sets adds."""
+    _, required = tool.allow_external_use
+    return set(required or []) | _what_arguments_add(tool)
 
 
 def _what_arguments_add(tool: BaseTool) -> set[APIKeyPermission]:
