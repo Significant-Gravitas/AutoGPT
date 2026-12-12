@@ -104,7 +104,9 @@ def _personal_scope_from_context(
         != (user_id, organization_id, team_id)
     ):
         return None
-    # One live personal org per account, whose only owner is that account.
+    # One live personal org per account, whose only owner is that account. If
+    # an account briefly owns two (a sign-up race), either one is its own; the
+    # lookup accepted only the oldest.
     return (
         context.org_is_personal
         and context.is_org_owner

@@ -622,7 +622,6 @@ def _membership_include(user_id: str, team_id: str | None) -> dict:
                     "include": {
                         "Members": {"where": {"userId": user_id, "status": "ACTIVE"}}
                     },
-                    "order_by": {"createdAt": "asc"},
                 }
             }
         }
@@ -633,14 +632,17 @@ def _context_team(org, team_id: str | None, org_is_personal: bool):
     """The team a request acts in and the caller's membership in it, from what
     `_membership_include` read: the team it names when the caller is an
     active member of it; without one, in a personal org, the default team the
-    caller is an active member of, where its rows live; else none."""
+    caller is an active member of, where its rows live; else none.
+
+    Each team read holds the caller's membership in it or none. Of several,
+    the oldest membership decides, as in `default_team_membership`."""
     teams = (org.Teams or []) if org is not None else []
     if team_id is None and not org_is_personal:
         return None, None
-    for team in teams:
-        if team.Members:
-            return team, team.Members[0]
-    return None, None
+    joined = [(team, team.Members[0]) for team in teams if team.Members]
+    if not joined:
+        return None, None
+    return min(joined, key=lambda pair: pair[1].createdAt)
 
 
 async def default_team_membership(user_id: str, org_id: str):
@@ -648,8 +650,10 @@ async def default_team_membership(user_id: str, org_id: str):
 
     A personal organization keeps its work in that one team (the database
     moves rows written at its org-home there), so a request that names no team
-    acts in it. Without a live membership the request stays at org-home. Also
-    used by the backend's hand-built test contexts, so they match this one.
+    acts in it. Without a live membership the request stays at org-home.
+    `get_request_context` reads it with the org membership instead
+    (`_context_team`) and picks it the same way, oldest membership first; the
+    backend's hand-built test contexts read it here, so they match.
     """
     from backend.data.db import prisma  # deferred -- only needed at runtime
 
