@@ -500,7 +500,7 @@ def _serve_text_generator(mocker: pytest_mock.MockFixture) -> list[dict]:
         ran.append(input_data)
         yield "response", "ok"
 
-    block.execute = _execute  # type: ignore[method-assign]
+    mocker.patch.object(block, "execute", _execute)
     mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
     user = Mock()
     user.timezone = "UTC"

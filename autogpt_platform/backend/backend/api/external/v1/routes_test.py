@@ -421,7 +421,7 @@ def _serve_text_generator(monkeypatch: pytest.MonkeyPatch) -> tuple[list, AsyncM
         ran.append(input_data)
         yield "response", "ok"
 
-    block.execute = _execute  # type: ignore[method-assign]
+    monkeypatch.setattr(block, "execute", _execute)
     monkeypatch.setattr("backend.blocks.get_block", lambda _: block)
     charge = AsyncMock()
     monkeypatch.setattr(routes_mod, "charge_for_direct_block_execution", charge)
