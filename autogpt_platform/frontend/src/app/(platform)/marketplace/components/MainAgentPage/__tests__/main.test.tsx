@@ -132,7 +132,17 @@ describe("MainAgentPage", () => {
     useOrgTeamStore.setState({
       activeOrgID: "org-1",
       activeTeamID: "team-a",
-      orgs: [],
+      // A team organization: a personal workspace offers no teams to add to.
+      orgs: [
+        {
+          id: "org-1",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 3,
+        },
+      ],
       teams: [
         {
           id: "team-a",

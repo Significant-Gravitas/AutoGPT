@@ -27,6 +27,7 @@ from backend.data.org_migration import (
     create_personal_org,
 )
 from backend.data.org_plan import forget_org_plan
+from backend.data.organization_access import enable_for_owner_grant, lock_account_orgs
 from backend.data.tenancy import (
     lock_live_org_membership_scope,
     lock_live_org_membership_scopes,
@@ -402,6 +403,7 @@ async def _create_personal_org_for_user(
     display_name: str,
     replaces_org_id: str | None = None,
     check_first: Callable[[Prisma], Awaitable[None]] | None = None,
+    on_converted: Callable[[Prisma], Awaitable[object]] | None = None,
 ) -> OrgResponse:
     """Create a new personal org with all required records.
 
@@ -416,6 +418,7 @@ async def _create_personal_org_for_user(
         display_name,
         replaces_org_id=replaces_org_id,
         check_first=check_first,
+        on_converted=on_converted,
     )
     return OrgResponse.from_db(org, member_count=1)
 
@@ -509,6 +512,10 @@ async def create_org(
 
         # Create zero-balance row so credit operations don't need upsert
         await tx.orgbalance.create(data={"orgId": org.id, "balance": 0})
+
+        # A granted creator's organization passes access on to its members
+        # and invitees, whoever owns it later.
+        await enable_for_owner_grant(tx, org.id, user_id)
 
     return OrgResponse.from_db(org, member_count=1)
 
@@ -692,6 +699,8 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
             replaces_org_id=org_id,
             # The new personal org is a membership like any other.
             check_first=lambda tx: check_membership_count(tx, user_id),
+            # As a new team org would, it passes a granted owner's access on.
+            on_converted=lambda tx: enable_for_owner_grant(tx, org_id, user_id),
         )
     # New runs bill the team org's balance now, not after the cached minute,
     # and its own plan, not its owner's, decides what its members may use.
@@ -818,11 +827,7 @@ async def check_membership_count(
     Bounded at the write, because the listing has no page to truncate. The lock
     makes concurrent adds count one after another, which needs READ COMMITTED.
     """
-    await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-    await tx.execute_raw(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        f"org-memberships:{user_id}",
-    )
+    await lock_account_orgs(tx, user_id)
     where: OrgMemberWhereInput = {
         "userId": user_id,
         "status": "ACTIVE",
@@ -1157,6 +1162,9 @@ async def transfer_ownership(
         raise ValueError("Cannot transfer ownership to the same user")
 
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
+        # An admin turning either owner's account on or off waits for the
+        # transfer, so it reaches the organization where the transfer leaves it.
+        await lock_account_orgs(tx, current_owner_id, new_owner_id)
         await _lock_authorized_org_action(
             tx,
             org_id,
@@ -1189,11 +1197,12 @@ async def transfer_ownership(
 
         # Two statements, the old owner's first: the one-owner index is checked
         # row by row, so a single UPDATE that swaps both rows fails whenever the
-        # database happens to reach the new owner's row first.
+        # database happens to reach the new owner's row first. The old owner
+        # stays in the organization as an admin.
         await execute_raw_with_schema(
             """
             UPDATE {schema_prefix}"OrgMember"
-            SET "isOwner" = false, "updatedAt" = NOW()
+            SET "isOwner" = false, "isAdmin" = true, "updatedAt" = NOW()
             WHERE "orgId" = $1 AND "isOwner" = true AND "userId" <> $2
             """,
             org_id,

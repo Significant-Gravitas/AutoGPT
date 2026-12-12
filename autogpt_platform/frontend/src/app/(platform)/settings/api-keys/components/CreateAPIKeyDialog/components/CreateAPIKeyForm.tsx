@@ -24,6 +24,7 @@ interface Props {
   isPending: boolean;
   teamId: string | null;
   setTeamId: (teamId: string | null) => void;
+  hasTeams: boolean;
   isReady: boolean;
 }
 
@@ -33,6 +34,7 @@ export function CreateAPIKeyForm({
   isPending,
   teamId,
   setTeamId,
+  hasTeams,
   isReady,
 }: Props) {
   return (
@@ -77,6 +79,7 @@ export function CreateAPIKeyForm({
 
       <TeamPicker
         surfaceKey={CreateSurface.ApiKey}
+        hasTeams={hasTeams}
         value={teamId}
         onChange={setTeamId}
         label="Restrict to team"

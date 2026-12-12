@@ -18,8 +18,8 @@ export function OrgAccessView() {
         </Text>
         <Text variant="body" tone="secondary">
           Organizations stay hidden for every account until you turn them on
-          here. An account&apos;s team organizations pass access on to their
-          members and to the people they invite.
+          here. Each team organization such an account creates passes access on
+          to its members and to the people it invites, whoever owns it later.
         </Text>
       </div>
       <AdminSection
@@ -30,7 +30,7 @@ export function OrgAccessView() {
       </AdminSection>
       <AdminSection
         title="Team plans"
-        description="Find an account by the email it signs in with, then set its team organizations' plans and add the credits an invoice paid for."
+        description="Find an account by the email it signs in with, then turn each of its team organizations on or off, set its plan and add the credits an invoice paid for."
       >
         <TeamPlans />
       </AdminSection>

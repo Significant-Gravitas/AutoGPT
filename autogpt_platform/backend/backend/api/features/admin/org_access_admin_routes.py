@@ -1,4 +1,5 @@
-"""Admin endpoints that turn organizations on or off for one account."""
+"""Admin endpoints that turn organizations on or off for one account, or for
+one team organization whoever owns it."""
 
 from autogpt_libs.auth import get_user_id, requires_admin_user
 from fastapi import APIRouter, HTTPException, Query, Security
@@ -12,6 +13,11 @@ from backend.data.org_access import (
     grant_org_access,
     list_org_access_grants,
     revoke_org_access,
+)
+from backend.data.organization_access import (
+    OrganizationAccessStatus,
+    get_organization_access_status,
+    set_organization_access,
 )
 from backend.util.models import MAX_PAGE
 
@@ -33,6 +39,14 @@ class EnableOrgAccessByEmailRequest(EnableOrgAccessRequest):
     email: str = Field(min_length=3, max_length=320)
 
 
+class EnableOrganizationAccessRequest(BaseModel):
+    note: str | None = Field(
+        default=None,
+        max_length=500,
+        description="Why the organization is switched on, e.g. the plan or invoice.",
+    )
+
+
 @router.get("", summary="List organization access")
 async def list_org_access(
     search: str | None = Query(default=None, max_length=320),
@@ -45,7 +59,8 @@ async def list_org_access(
 
 @router.get("/users/{user_id}", summary="Get organization access")
 async def get_org_access(user_id: str) -> OrgAccessStatus:
-    """Whether an account has organizations, and through which grant. Admin-only."""
+    """Whether an account has organizations, and through which grant, with the
+    team organizations it owns now. Admin-only."""
     return await get_org_access_status(user_id)
 
 
@@ -55,8 +70,9 @@ async def enable_org_access(
     request: EnableOrgAccessRequest,
     admin_user_id: str = Security(get_user_id),
 ) -> OrgAccessStatus:
-    """Give an account organizations; its team organizations pass them on to
-    their members and invitees. Admin-only."""
+    """Give an account organizations, and switch on the team organizations it
+    owns now: they pass organizations on to their members and invitees, whoever
+    owns them later. Admin-only."""
     return await grant_org_access(user_id, admin_user_id, request.note)
 
 
@@ -77,6 +93,36 @@ async def disable_org_access(
     user_id: str,
     admin_user_id: str = Security(get_user_id),
 ) -> OrgAccessStatus:
-    """Take an account's organizations away. Memberships and data are kept,
-    and access through another owner's team organization remains. Admin-only."""
+    """Take an account's organizations away, and switch off the team
+    organizations it owns now. Those it only belongs to, or has handed to
+    someone else, stay on. Memberships and data are kept. Admin-only."""
     return await revoke_org_access(user_id, admin_user_id)
+
+
+@router.get("/orgs/{org_id}", summary="Get a team organization's access")
+async def get_organization_access(org_id: str) -> OrganizationAccessStatus:
+    """Whether a team organization passes organizations on to its members and
+    invitees, and who switched it on. Admin-only."""
+    return await get_organization_access_status(org_id)
+
+
+@router.put("/orgs/{org_id}", summary="Enable a team organization's access")
+async def enable_organization_access(
+    org_id: str,
+    request: EnableOrganizationAccessRequest,
+    admin_user_id: str = Security(get_user_id),
+) -> OrganizationAccessStatus:
+    """Let a team organization's members and invitees use organizations,
+    whoever owns it. An organization already on keeps its note. Admin-only."""
+    return await set_organization_access(org_id, admin_user_id, True, request.note)
+
+
+@router.delete("/orgs/{org_id}", summary="Disable a team organization's access")
+async def disable_organization_access(
+    org_id: str,
+    admin_user_id: str = Security(get_user_id),
+) -> OrganizationAccessStatus:
+    """Take organizations away from a team organization's members and invitees,
+    whoever owns it; accounts with access of their own keep it. Memberships and
+    data are kept. Admin-only."""
+    return await set_organization_access(org_id, admin_user_id, False, None)

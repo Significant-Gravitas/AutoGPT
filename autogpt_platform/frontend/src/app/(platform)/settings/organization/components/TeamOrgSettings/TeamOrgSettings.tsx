@@ -15,6 +15,7 @@ import { MembersSection } from "../MembersSection/MembersSection";
 import { OrgProfileSection } from "../OrgProfileSection/OrgProfileSection";
 import { SharedMemorySection } from "../SharedMemorySection/SharedMemorySection";
 import { TeamSpendSection } from "../TeamSpendSection/TeamSpendSection";
+import { TeamsSection } from "../TeamsSection/TeamsSection";
 import { useTeamOrgSettings } from "./useTeamOrgSettings";
 
 interface Props {
@@ -49,6 +50,7 @@ export function TeamOrgSettings({
         {canSeeInvitations ? (
           <TabsLineTrigger value="invitations">Invitations</TabsLineTrigger>
         ) : null}
+        <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
         {canSeeBilling ? (
           <TabsLineTrigger value="billing">Billing</TabsLineTrigger>
         ) : null}
@@ -98,6 +100,14 @@ export function TeamOrgSettings({
           />
         </TabsLineContent>
       ) : null}
+
+      <TabsLineContent value="teams">
+        <TeamsSection
+          orgId={org.id}
+          orgMembers={members}
+          currentMember={currentMember}
+        />
+      </TabsLineContent>
 
       {canSeeBilling ? (
         <TabsLineContent value="billing">

@@ -24,9 +24,7 @@ export function usePaidCheckoutStatus(
       enabled: !!userID,
       queryKey: [...getGetSubscriptionStatusQueryKey(), userID],
       select: (res) =>
-        res.status === 200
-          ? (res.data as SubscriptionStatusResponse).tier
-          : null,
+        res.status === 200 ? (res.data as SubscriptionStatusResponse) : null,
       refetchInterval: (state) => {
         const response = state.state.data;
         const confirmed =
@@ -35,7 +33,7 @@ export function usePaidCheckoutStatus(
       },
     },
   });
-  const active = !!query.data && query.data !== "NO_TIER";
+  const active = !!query.data && query.data.tier !== "NO_TIER";
   const unconfirmed = waitingForPayment && !active;
   useEffect(() => {
     if (!unconfirmed) return;
@@ -50,6 +48,7 @@ export function usePaidCheckoutStatus(
   }
   return {
     active,
+    isCoveredByOrgPlan: !!query.data?.covered_by_org_plan,
     isLoading: query.isLoading,
     ready: !unconfirmed,
     pending: unconfirmed && !timedOut,

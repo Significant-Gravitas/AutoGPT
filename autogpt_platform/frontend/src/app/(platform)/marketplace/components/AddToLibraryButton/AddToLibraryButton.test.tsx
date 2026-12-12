@@ -77,11 +77,21 @@ const LIB_AGENT = {
 function seedTeams(
   teams: (typeof TEAM_A)[],
   activeTeamID: string | null = null,
+  { isPersonal = false } = {},
 ) {
   useOrgTeamStore.setState({
     activeOrgID: "org-1",
     activeTeamID,
-    orgs: [],
+    orgs: [
+      {
+        id: "org-1",
+        name: isPersonal ? "Personal" : "Acme",
+        slug: "org-1",
+        avatarUrl: null,
+        isPersonal,
+        memberCount: isPersonal ? 1 : 3,
+      },
+    ],
     teams,
     isLoaded: true,
   });
@@ -150,7 +160,7 @@ describe("AddToLibraryButton", () => {
     });
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     expect(
-      screen.queryByRole("button", { name: /Choose where to add/ }),
+      screen.queryByRole("button", { name: /^Choose where to add / }),
     ).toBeNull();
     expect(
       screen.queryByText(/Add to (Organization|Growth|Design)/),
@@ -159,8 +169,58 @@ describe("AddToLibraryButton", () => {
 
     await waitFor(() => expect(add.called).toBe(1));
     expect(add.teamHeader).toBe(personalTeam.id);
+    // The success toast comes after the step that would remember a team.
+    await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
     expect(getLastUsedTeam("org-1", CreateSurface.MarketplaceAdd)).toBe(
       TEAM_B.id,
+    );
+  });
+
+  it("keeps one Add in a personal workspace with organizations on, adding to its default team", async () => {
+    const personalTeam = { ...TEAM_A, id: "personal-default", isDefault: true };
+    seedTeams([personalTeam], null, { isPersonal: true });
+    const add = captureAddHeader();
+    renderButton();
+
+    const button = screen.getByRole("button", {
+      name: "Add Test Agent to library",
+    });
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
+    // A personal workspace has no teams to pick between.
+    expect(
+      screen.queryByRole("button", { name: /^Choose where to add / }),
+    ).toBeNull();
+    await userEvent.click(button);
+
+    await waitFor(() => expect(add.called).toBe(1));
+    expect(add.teamHeader).toBe(personalTeam.id);
+    // Nothing to remember: there was no choice. The success toast comes after
+    // the step that would remember a team, so wait for it first.
+    await waitFor(() => expect(toastMocks.toast).toHaveBeenCalled());
+    expect(window.localStorage.getItem("create-surface-teams")).toBeNull();
+  });
+
+  it("hides Add in a personal workspace with organizations on once its default team has the workflow", async () => {
+    const personalTeam = { ...TEAM_A, id: "personal-default", isDefault: true };
+    seedTeams([personalTeam], null, { isPersonal: true });
+    server.use(
+      getGetV2ListLibraryAgentsMockHandler(
+        getGetV2ListLibraryAgentsResponseMock({
+          agents: [{ ...LIB_AGENT, team_id: personalTeam.id }],
+        }),
+      ),
+    );
+    renderButton();
+
+    // Shown, waiting, while the Library list loads; gone once it shows the
+    // workflow already there.
+    expect(
+      screen.getByRole("button", { name: "Add Test Agent to library" }),
+    ).toBeDefined();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Add Test Agent to library" }),
+      ).toBeNull(),
     );
   });
 

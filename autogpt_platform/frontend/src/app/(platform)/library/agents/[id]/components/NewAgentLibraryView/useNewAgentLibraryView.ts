@@ -93,6 +93,9 @@ export function useNewAgentLibraryView() {
       ),
       enabled: isOrgTeamLoaded,
       select: okData,
+      // A workflow that isn't there, or isn't the person's, is refused at
+      // once rather than after the retries' backoff.
+      retry: retryUnlessClientError,
     },
   });
 

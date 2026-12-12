@@ -20,6 +20,7 @@ import {
 
 import { cn } from "@/lib/utils";
 
+import { SHOW_DELETE_TEAM } from "./helpers";
 import { CreateTeamDialog } from "./components/CreateTeamDialog/CreateTeamDialog";
 import { TeamManagePanel } from "./components/TeamManagePanel/TeamManagePanel";
 import { TeamMembersPreview } from "./components/TeamMembersPreview/TeamMembersPreview";
@@ -46,18 +47,14 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
     handleDeleteConfirmed,
     isCreateOpen,
     setIsCreateOpen,
-    refetch,
+    refreshTeams,
   } = useTeamsSection({ orgId });
 
-  const canCreate = Boolean(
-    currentMember?.is_owner ||
-      currentMember?.is_admin ||
-      currentMember?.is_billing_manager,
-  );
   const orgIsAdmin = Boolean(
     currentMember?.is_owner || currentMember?.is_admin,
   );
-  const canDelete = orgIsAdmin;
+  const canCreate = orgIsAdmin;
+  const canDelete = SHOW_DELETE_TEAM && orgIsAdmin;
 
   return (
     <section className="flex flex-col gap-4" data-testid="org-teams-section">
@@ -173,7 +170,7 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
                     orgId={orgId}
                     team={team}
                     orgIsAdmin={orgIsAdmin}
-                    onChanged={refetch}
+                    onChanged={refreshTeams}
                   />
                 ) : null}
 
@@ -183,11 +180,12 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
                     team={team}
                     orgMembers={orgMembers}
                     currentUserId={currentMember?.user_id}
-                    onChanged={refetch}
+                    orgIsAdmin={orgIsAdmin}
+                    onChanged={refreshTeams}
                     onDone={() => setExpandedTeamId(null)}
                     onLeft={() => {
                       setExpandedTeamId(null);
-                      refetch();
+                      void refreshTeams();
                     }}
                   />
                 ) : null}
@@ -201,7 +199,7 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
         orgId={orgId}
         open={isCreateOpen}
         onOpenChange={setIsCreateOpen}
-        onCreated={refetch}
+        onCreated={refreshTeams}
       />
 
       <Dialog

@@ -34,6 +34,7 @@ export default function LibraryUploadAgentDialog() {
     agentObject,
     teamId,
     setTeamId,
+    hasTeams,
     isReady,
   } = useLibraryUploadAgentDialog();
 
@@ -127,6 +128,7 @@ export default function LibraryUploadAgentDialog() {
 
           <TeamPicker
             surfaceKey={CreateSurface.LibraryUpload}
+            hasTeams={hasTeams}
             value={teamId}
             onChange={setTeamId}
             wrapperClassName="!mb-4"

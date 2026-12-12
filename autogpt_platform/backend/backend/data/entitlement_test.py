@@ -189,3 +189,96 @@ async def test_the_route_dependency_reads_the_verified_context(world):
     )
     with pytest.raises(UserPaywalledError, match="organization needs"):
         await entitlement.enforce_payment_paywall(ctx)
+
+
+@pytest.fixture
+def memberships(world, mocker):
+    """The organizations the user belongs to, by id: each one's snapshot, and
+    whether their membership there is active."""
+    state = SimpleNamespace(snapshots={}, active=set())
+    mocker.patch.object(
+        entitlement,
+        "get_org_plan_snapshot",
+        AsyncMock(side_effect=lambda org_id: state.snapshots[org_id]),
+    )
+    db = SimpleNamespace(
+        query_member_org_ids=AsyncMock(side_effect=lambda _u: list(state.snapshots)),
+        query_active_membership=AsyncMock(
+            side_effect=lambda org_id, _u: org_id in state.active
+        ),
+    )
+    mocker.patch.object(entitlement, "org_plan_db", return_value=db)
+    return state
+
+
+def _belong(memberships, org_id: str, snapshot: OrgPlanSnapshot, active=True):
+    memberships.snapshots[org_id] = snapshot.model_copy(update={"org_id": org_id})
+    if active:
+        memberships.active.add(org_id)
+
+
+PERSONAL = OrgPlanSnapshot(
+    org_id="personal-org", exists=True, is_personal=True, is_live=True
+)
+
+
+@pytest.mark.asyncio
+async def test_a_team_orgs_plan_covers_an_active_member_without_a_plan(
+    world, memberships
+):
+    world.own_paywalled, world.own_tier = True, SubscriptionTier.NO_TIER
+    _belong(memberships, "personal-org", PERSONAL)
+    _belong(memberships, "team-org", _team(_plan()))
+
+    assert await entitlement.is_covered_by_org_plan("u")
+    # Their own plan isn't asked: a personal organization never counts.
+    entitlement.rate_limit.is_user_paywalled.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "snapshot, active, payments",
+    [
+        (_team(_plan(ends_at=NOW - timedelta(minutes=1))), True, True),
+        (_team(_plan(status="canceled")), True, True),
+        (_team(None), True, True),
+        (_team(None), True, False),
+        (_team(_plan(), is_live=False), True, True),
+        # With a plan, so the missing organization is what refuses it.
+        (OrgPlanSnapshot(org_id="team-org", exists=False, plan=_plan()), True, True),
+        (_team(_plan()), False, True),
+        (PERSONAL.model_copy(update={"plan": _plan()}), True, True),
+    ],
+    ids=[
+        "plan-ended",
+        "plan-canceled",
+        "no-plan",
+        "no-plan-payments-off",
+        "archived-or-deleted",
+        "missing",
+        "membership-not-active",
+        "personal-org",
+    ],
+)
+async def test_no_cover_without_a_counting_plan_a_live_team_org_and_an_active_membership(
+    world, memberships, snapshot, active, payments
+):
+    world.payments = payments
+    _belong(memberships, "team-org", snapshot, active=active)
+
+    assert not await entitlement.is_covered_by_org_plan("u")
+
+
+@pytest.mark.asyncio
+async def test_one_team_org_whose_plan_covers_them_is_enough(world, memberships):
+    _belong(memberships, "personal-org", PERSONAL)
+    _belong(memberships, "ended-org", _team(_plan(ends_at=NOW - timedelta(days=1))))
+    _belong(memberships, "left-org", _team(_plan()), active=False)
+    _belong(memberships, "paid-org", _team(_plan()))
+
+    assert await entitlement.is_covered_by_org_plan("u")
+
+
+@pytest.mark.asyncio
+async def test_someone_in_no_organization_is_not_covered(world, memberships):
+    assert not await entitlement.is_covered_by_org_plan("u")
