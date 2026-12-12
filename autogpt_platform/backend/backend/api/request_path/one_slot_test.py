@@ -164,6 +164,7 @@ async def test_a_lease_inside_a_request_is_granted_while_a_change_waits_for_it(
 
 
 WRITE_AND_FAIL = "/api/request-path/gather-a-write-and-a-failure"
+OUTLIVED = "autogpt_live_request_transactions_outlived_total"
 
 
 class _ChildFailed(Exception):
@@ -261,9 +262,8 @@ async def test_a_child_still_in_its_barrier_when_the_request_fails_ends_before_i
     org_id, team_id = await accounts.team_org(owner)
     await accounts.join(me, org_id, team_id)
     org_user = f"tenancy:org-user:{org_id}:{me.user_id}"
-    outlived = REGISTRY.get_sample_value(
-        "autogpt_live_request_transactions_outlived_total"
-    )
+    cancelled = {"outcome": "cancelled"}
+    outlived = REGISTRY.get_sample_value(OUTLIVED, cancelled) or 0
 
     async def remove() -> None:
         await _lock_exclusively(org_user)
@@ -299,7 +299,4 @@ async def test_a_child_still_in_its_barrier_when_the_request_fails_ends_before_i
     assert forced.writer_cancelled
     assert forced.order == ["writer ended", "removal committed"]
     assert written == 0
-    assert (
-        REGISTRY.get_sample_value("autogpt_live_request_transactions_outlived_total")
-        == (outlived or 0) + 1
-    )
+    assert REGISTRY.get_sample_value(OUTLIVED, cancelled) == outlived + 1
