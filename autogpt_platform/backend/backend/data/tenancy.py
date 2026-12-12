@@ -190,18 +190,18 @@ async def _request_or_direct_transaction(
     if active is not None and active[0] is task and active[1] is request_client:
         yield active[2]
         return
-    async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
-        if not in_request():
-            yield tx
-            return
+    if in_request():
         # A request whose scopes needed no locks opened no transaction of its
-        # own (`_unlocked_context`). This one stands in for it, so the barriers
-        # nested in it share it rather than each holding a connection.
-        token = _active_live_request_transaction.set((task, request_client, tx))
-        try:
+        # own (`_unlocked_context`). This one stands in for it: on a request
+        # slot, since a held transaction's handler still needs another pooled
+        # connection for its other queries, and more held at once than the
+        # slots allow take every connection; and published, so the barriers
+        # nested in it share it.
+        async with live_request_transaction(request_client) as tx:
             yield tx
-        finally:
-            _active_live_request_transaction.reset(token)
+        return
+    async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
+        yield tx
 
 
 async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
