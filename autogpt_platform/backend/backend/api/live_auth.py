@@ -35,12 +35,15 @@ def requires_live_resource_permission(
             autogpt_auth_lib.requires_resource_permission(org_action, team_action)
         ),
     ) -> AsyncIterator[autogpt_auth_lib.RequestContext]:
+        # The check that admits the request: refused with 503 rather than
+        # queued when every request slot stays taken.
         async with live_resource_permission_barrier(
             user_id,
             ctx.org_id,
             ctx.team_id,
             org_action,
             team_action,
+            bounded_wait=True,
         ) as allowed:
             if not allowed:
                 raise HTTPException(403, detail="Resource scope is inactive")
@@ -65,7 +68,7 @@ def requires_live_org_permission(
         if ctx.org_id is None:
             raise HTTPException(403, detail="Organization access is inactive")
         async with live_org_permission_barrier(
-            ctx.user_id, ctx.org_id, action
+            ctx.user_id, ctx.org_id, action, bounded_wait=True
         ) as allowed:
             if not allowed:
                 raise HTTPException(403, detail="Organization access is inactive")
@@ -86,7 +89,7 @@ def requires_live_actor_org_permission(
         if ctx.org_id is None:
             raise HTTPException(403, detail="Organization access is inactive")
         async with live_actor_org_permission_barrier(
-            ctx.user_id, ctx.org_id, action
+            ctx.user_id, ctx.org_id, action, bounded_wait=True
         ) as allowed:
             if not allowed:
                 raise HTTPException(403, detail="Organization access is inactive")

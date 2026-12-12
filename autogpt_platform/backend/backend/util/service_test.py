@@ -1891,6 +1891,9 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "NotFoundError",
     "PreconditionFailed",
     "RaisedExpertLifetimeLimitExceededError",
+    # A request refused at admission: its caller is told to come back, not
+    # retried by the client.
+    "RequestSlotUnavailableError",
     "RoutineNotFoundError",
     "RoutineUnansweredAsksError",
     "ScheduleLimitError",

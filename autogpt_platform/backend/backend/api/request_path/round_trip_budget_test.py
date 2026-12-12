@@ -7,8 +7,10 @@ doesn't flake on a slow runner the way a time does, so these reads' counts are
 pinned: a change that adds a round trip to one of them fails here, and so does
 one that removes some until it lowers the count.
 
-The token is stubbed, so the counts leave out the session check, one round
-trip that every signed-in request makes.
+A round trip here is one call from the Prisma client to its query engine: a
+read with nested relations is one, though the engine may run a statement for
+each level. The token is stubbed, so the counts leave out the session check,
+one round trip that every signed-in request makes.
 """
 
 import asyncio
@@ -169,32 +171,43 @@ async def test_a_block_that_has_run_waits_for_its_access_check_instead_of_a_503(
         AsyncMock(),
     )
     slots = request_slots.loop_request_slots()
-    releases: list[asyncio.Task] = []
+    held = 0
 
-    async def release_after_the_bound() -> None:
+    async def give_them_back_after_the_bound() -> None:
+        nonlocal held
         await asyncio.sleep(0.3)
-        for _ in range(request_slots.LIVE_REQUEST_TRANSACTION_LIMIT):
+        while held:
             slots.release()
+            held -= 1
+
+    releasing: list[asyncio.Task] = []
 
     async def run_while_every_slot_is_taken(*_args, **_kwargs) -> bytes:
+        nonlocal held
         for _ in range(request_slots.LIVE_REQUEST_TRANSACTION_LIMIT):
             await slots.acquire()
-        releases.append(asyncio.create_task(release_after_the_bound()))
+            held += 1
+        releasing.append(asyncio.create_task(give_them_back_after_the_bound()))
         return b'{"output": ["ran"]}'
 
     mocker.patch.object(
         block_routes, "run_block_in_child", run_while_every_slot_is_taken
     )
 
-    response = await asyncio.wait_for(
-        api.post(
-            f"/api/blocks/{StoreValueBlock().id}/execute",
-            headers=me.headers(),
-            json={},
-        ),
-        timeout=30,
-    )
-    await asyncio.gather(*releases)
+    try:
+        response = await asyncio.wait_for(
+            api.post(
+                f"/api/blocks/{StoreValueBlock().id}/execute",
+                headers=me.headers(),
+                json={},
+            ),
+            timeout=30,
+        )
+    finally:
+        await asyncio.gather(*releasing)
+        while held:
+            slots.release()
+            held -= 1
 
     assert response.status_code == 200, response.text
     assert response.json() == {"output": ["ran"]}

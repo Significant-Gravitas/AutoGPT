@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from backend.api.features.library import _schedule_info
 from backend.api.features.orgs.db import create_org
+from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.rest_api import app
 from backend.data import graph as graph_db
 from backend.data.db import prisma
@@ -184,6 +185,9 @@ async def api(accounts: Accounts) -> AsyncIterator[httpx.AsyncClient]:
     # Restored, not cleared: a session's SpinTestServer keeps its own
     # get_user_id override on this app.
     previous = dict(app.dependency_overrides)
+    # The rollout check is itself an override of get_request_context, which
+    # route tests that set their own context can leave popped.
+    install_org_rollout_boundary(app)
     app.dependency_overrides[get_unbanned_jwt_payload] = payload
     app.dependency_overrides[get_user_id] = user_id
     app.dependency_overrides[get_optional_user_id] = user_id
