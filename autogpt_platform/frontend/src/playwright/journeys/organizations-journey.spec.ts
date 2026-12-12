@@ -26,6 +26,7 @@ import {
   openLibrary,
   openLibraryInApp,
   uniqueStamp,
+  workflowCard,
   type Workflow,
 } from "./library-organization";
 import {
@@ -53,6 +54,7 @@ import {
 } from "./organization-menu";
 import {
   addMember,
+  addTeamCredits,
   askToCreateOrg,
   createTeamOrg,
   createWorkflowIn,
@@ -124,13 +126,6 @@ const PLAIN_MEMBERS_WALLET: ExpectedResponse = {
   status: 403,
   method: "GET",
   url: /\/api\/proxy\/api\/credits(\?.*)?$/,
-};
-// Once a team plan has ended its organization is read-only, so the app's
-// paid requests there are refused by design, with the plan-ended message
-// (backend/data/org_plan_status.py).
-const PLAN_ENDED_REFUSAL: ExpectedResponse = {
-  status: 402,
-  url: /\/api\/proxy\/api\//,
 };
 // What the organization's read-only banner, Run and Otto's chat input say.
 const PLAN_ENDED_REASON =
@@ -531,10 +526,7 @@ test.describe("organizations journey: links", () => {
 test.describe("organizations journey: a plan that ends", () => {
   test.skip(Boolean(noAdmin), noAdmin);
   test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
-  test.use({
-    expectedResponses: [PLAN_ENDED_REFUSAL],
-    flagOverrides: ORGANIZATIONS_ON,
-  });
+  test.use({ flagOverrides: ORGANIZATIONS_ON });
 
   test("once staff end its plan, a member still opens the organization's workflow, but Run and Otto's chat input say why they're off and the server refuses the run; once staff extend the plan, the member runs it", async ({
     page,
@@ -579,7 +571,10 @@ test.describe("organizations journey: a plan that ends", () => {
       .toMatch(PLAN_ENDED_REASON);
     await expect(chatInput).toBeDisabled();
 
-    const readOnly = await openRunDialog(member.page, workflow.libraryAgentID);
+    // Opened from the Library, as a person does: the app keeps the
+    // organization it has open, so the page asks for the workflow in it.
+    await openLibraryInApp(member.page);
+    const readOnly = await openRunDialog(member.page, workflow);
     await readOnly.getByTestId("agent-input-note").fill("Read-only");
     await expect(
       readOnly.getByText(PLAN_ENDED_REASON),
@@ -607,8 +602,12 @@ test.describe("organizations journey: a plan that ends", () => {
       new Date(Date.now() + 30 * DAY_MS),
     );
     expect(renewed, "an extended plan is in effect again").toBe(true);
+    // A team organization starts with an empty wallet; staff add the credits
+    // the renewal bought, as for a customer.
+    await addTeamCredits(admin.page, team, 1000);
 
-    const dialog = await openRunDialog(member.page, workflow.libraryAgentID);
+    await openLibrary(member.page);
+    const dialog = await openRunDialog(member.page, workflow);
     await dialog.getByTestId("agent-input-note").fill("Renewed");
     await expect(dialog.getByText(PLAN_ENDED_REASON)).toHaveCount(0);
     const started = member.page.waitForResponse(isRunStart(workflow.graphID));
@@ -772,10 +771,13 @@ function whose(ids: string[], personal: Workflow, team: Workflow) {
 
 /** The journey user's personal organization and a team one they own, with a
  * workflow made in each. */
-// The workflow's page in the active organization, settled, with its run
-// dialog open: a workflow that has never run shows "Setup your task".
-async function openRunDialog(page: Page, libraryAgentID: string) {
-  await page.goto(`/library/agents/${libraryAgentID}`);
+// The workflow's page, opened from its card on the Library page the person
+// is on, settled, with its run dialog open: a workflow that has never run
+// shows "Setup your task".
+async function openRunDialog(page: Page, workflow: Workflow) {
+  const card = workflowCard(page, workflow);
+  await expect(card).toBeVisible();
+  await card.getByTestId("library-agent-card-see-runs-link").click();
   await waitForAgentPageLoad(page);
   const setUp = page.getByRole("button", { name: "Setup your task" });
   await expect(setUp).toBeVisible();

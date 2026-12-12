@@ -118,6 +118,20 @@ export async function setTeamPlanEnd(
   return plan?.in_effect === true;
 }
 
+/** Adds credits to a team organization's wallet, as an admin does with
+ * what an invoice bought: a team organization starts with none, and its runs
+ * spend them. */
+export async function addTeamCredits(admin: Page, org: Org, amount: number) {
+  const response = await admin.request.post(
+    `/api/proxy/api/admin/org-plans/orgs/${org.id}/credits`,
+    { data: { amount, reference: `Organizations journey ${org.id}` } },
+  );
+  expect(
+    response.ok(),
+    `adding credits to ${org.name}: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+}
+
 /** Whether the backend has organizations on for the signed-in user, as its
  * flags answer says: through an admin's grant, or for every account on the
  * stack. The browser of a Playwright build doesn't read that answer. */

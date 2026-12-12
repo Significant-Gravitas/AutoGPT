@@ -146,7 +146,13 @@ function PlatformShell({
           </header>
           <AdminImpersonationBanner />
           {showOrgPlanBanner ? (
-            <OrgPlanBanner className="mx-auto w-full max-w-7xl px-6 pb-4 md:px-8" />
+            <OrgPlanBanner
+              className={cn(
+                "mx-auto w-full max-w-7xl px-6 pb-4 md:px-8",
+                // Titleless pages collapse the header on desktop.
+                !hasInsetHeaderTitle && "md:pt-4",
+              )}
+            />
           ) : null}
           <GlobalSearchOverlay />
           <AppSidebarToggleProvider>
