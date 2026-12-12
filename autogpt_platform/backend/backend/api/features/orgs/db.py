@@ -18,6 +18,7 @@ from backend.data.org_migration import (
     _soft_delete_blocking_orphan,
     create_personal_org,
 )
+from backend.data.organization_access import enable_for_owner_grant, lock_account_orgs
 from backend.data.tenancy import resource_role_refusal
 from backend.util.exceptions import NotFoundError
 
@@ -381,6 +382,10 @@ async def create_org(
         # Create zero-balance row so credit operations don't need upsert
         await tx.orgbalance.create(data={"orgId": org.id, "balance": 0})
 
+        # A granted creator's organization passes access on to its members
+        # and invitees, whoever owns it later.
+        await enable_for_owner_grant(tx, org.id, user_id)
+
     return OrgResponse.from_db(org, member_count=1)
 
 
@@ -593,11 +598,7 @@ async def _check_membership_count(
     Bounded at the write, because the listing has no page to truncate. The lock
     makes concurrent adds count one after another, which needs READ COMMITTED.
     """
-    await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-    await tx.execute_raw(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        f"org-memberships:{user_id}",
-    )
+    await lock_account_orgs(tx, user_id)
     where: OrgMemberWhereInput = {
         "userId": user_id,
         "status": "ACTIVE",
