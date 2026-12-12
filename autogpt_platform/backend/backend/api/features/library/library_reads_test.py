@@ -111,3 +111,35 @@ async def test_a_presets_page_and_its_total_are_read_side_by_side() -> None:
         4,
         2,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "library_name, graph_name, expected",
+    [
+        (None, "Builder workflow", "Builder workflow"),
+        ("Published name", "Original name", "Published name"),
+        ("", "Original name", ""),
+        (None, None, ""),
+    ],
+)
+async def test_run_reference_uses_the_library_display_name(
+    library_name: str | None, graph_name: str | None, expected: str
+) -> None:
+    row = SimpleNamespace(
+        id="library-id",
+        agentGraphId="graph-id",
+        name=library_name,
+        AgentGraph=SimpleNamespace(name=graph_name),
+        imageUrl=None,
+        isDeleted=False,
+    )
+    agents = MagicMock()
+    agents.find_many = AsyncMock(return_value=[row])
+    with patch.object(prisma.models.LibraryAgent, "prisma", return_value=agents):
+        refs = await library_db.get_library_agent_refs_by_graph_ids(
+            USER_ID, ["graph-id"]
+        )
+
+    assert [ref.name for ref in refs] == [expected]
+    assert agents.find_many.await_args.kwargs["include"]["AgentGraph"]

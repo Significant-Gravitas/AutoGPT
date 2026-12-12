@@ -238,7 +238,7 @@ class MarketplaceListing(pydantic.BaseModel):
 class LibraryAgentRef(pydantic.BaseModel):
     """Just enough of a library agent to label and deep-link a run.
 
-    Deliberately cheap: no relation includes, no schedule info, unlike
+    Only the graph is needed for the name, without the schedules or nodes of
     :class:`LibraryAgent`. Used where a caller only needs to turn a set of
     graph ids into display names and links.
     """

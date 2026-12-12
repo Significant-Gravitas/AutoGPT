@@ -14,7 +14,6 @@ import {
   runRow,
   scheduleInLibrary,
   statusInLibrary,
-  UNNAMED_WORKFLOW,
   waitForHomeToDrop,
   waitForHomeToList,
   type Workflow,
@@ -124,17 +123,9 @@ test.describe("Home recent work journey", () => {
 
       const shown = await group.getAttribute("aria-label");
       observe(testInfo, `Home calls the group ${JSON.stringify(shown)}`);
-      // Only "Workflow task" is the known bug: any other name, or none, fails
-      // here rather than under the pin.
-      expect(
-        [workflow.name, UNNAMED_WORKFLOW],
-        `Home should call the group "${workflow.name}" or, as #17357 does, "${UNNAMED_WORKFLOW}"`,
-      ).toContain(shown);
-      const pinned = pinKnownFailure(
-        `#17357: Home calls a workflow saved in the builder "${UNNAMED_WORKFLOW}"`,
-        "Home should call the group by the workflow's name",
+      expect(shown, "Home should use the Library workflow name").toBe(
+        workflow.name,
       );
-      expect(shown, pinned).toBe(workflow.name);
     },
   );
 
