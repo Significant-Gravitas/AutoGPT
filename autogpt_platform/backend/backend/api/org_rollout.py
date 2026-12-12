@@ -23,6 +23,7 @@ from fastapi import FastAPI, HTTPException, Request, Security
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.orgs.rollout import org_collaboration_enabled
+from backend.data.request_scopes import record_request_context
 
 _Endpoint = TypeVar("_Endpoint", bound=Callable[..., object])
 _cleanup_endpoints: set[Callable[..., object]] = set()
@@ -45,6 +46,9 @@ async def get_rollout_request_context(
     jwt_payload: dict = Security(get_unbanned_jwt_payload),
 ) -> RequestContext:
     ctx = await resolve_request_context(request, jwt_payload)
+    # The live-tenancy barriers this request reaches answer from it when its
+    # scope needs no locks (`backend.data.request_scopes`).
+    record_request_context(ctx)
     if request.scope.get("endpoint") in _cleanup_endpoints:
         return ctx
     if any(

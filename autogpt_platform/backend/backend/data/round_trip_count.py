@@ -24,6 +24,7 @@ TRANSACTION_START = "transaction start"
 
 _OPERATION = re.compile(r"result:\s*(\w+)")
 _RAW_SQL = re.compile(r'query:\s*"(.*?)"\s*parameters:', re.DOTALL)
+_RAW_PARAMETERS = re.compile(r'parameters:\s*"(.*)"\s*\)', re.DOTALL)
 
 EngineRequest = Callable[..., Awaitable[Any]]
 
@@ -43,7 +44,16 @@ class RoundTrips(BaseModel):
 
     @property
     def lock_statements(self) -> int:
-        return self.calls.count(ADVISORY_LOCK)
+        return sum(call.startswith(ADVISORY_LOCK) for call in self.calls)
+
+    def lock_statements_on(self, family: str) -> int:
+        """The advisory-lock statements that take a lock of *family*:
+        ``tenancy`` for the live-tenancy locks, ``agent-graph`` for a
+        workflow's."""
+        return sum(
+            call.startswith(ADVISORY_LOCK) and f" {family}" in call
+            for call in self.calls
+        )
 
     def __str__(self) -> str:
         return "\n".join(f"{n:>3}. {call}" for n, call in enumerate(self.calls, 1))
@@ -80,8 +90,10 @@ def counting_engine_request(request: EngineRequest) -> EngineRequest:
 
 
 def describe_engine_call(path: str, content: object) -> str:
-    """What one engine call was: a transaction step, an advisory lock, a raw
-    statement or the Prisma operation it ran (``findUniqueOrgMember``)."""
+    """What one engine call was: a transaction step, an advisory-lock
+    statement with the family of each lock it takes (``advisory lock
+    tenancy:org-user tenancy:org``), another raw statement or the Prisma
+    operation it ran (``findUniqueOrgMember``)."""
     if path == "/transaction/start":
         return TRANSACTION_START
     if path.startswith("/transaction/"):
@@ -100,5 +112,17 @@ def describe_engine_call(path: str, content: object) -> str:
     sql = _RAW_SQL.search(query)
     statement = sql.group(1).replace('\\"', '"') if sql else ""
     if "pg_advisory" in statement:
-        return ADVISORY_LOCK
+        return " ".join([ADVISORY_LOCK, *_lock_families(query)])
     return f"{name} {' '.join(statement.split())[:60]}"
+
+
+def _lock_families(query: str) -> list[str]:
+    """The family of each lock key a statement passes: its first part, and
+    its second for a live-tenancy lock (``tenancy:org``)."""
+    found = _RAW_PARAMETERS.search(query)
+    try:
+        keys = json.loads(found.group(1).replace('\\"', '"')) if found else []
+    except ValueError:
+        return []
+    parts = [str(key).split(":") for key in keys]
+    return [":".join(p[:2]) if p[0] == "tenancy" else p[0] for p in parts]

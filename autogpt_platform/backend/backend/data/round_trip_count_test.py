@@ -3,8 +3,8 @@ import json
 import pytest
 
 from backend.data.round_trip_count import (
-    ADVISORY_LOCK,
     TRANSACTION_START,
+    RoundTrips,
     describe_engine_call,
 )
 
@@ -12,6 +12,19 @@ from backend.data.round_trip_count import (
 def _query(text: str) -> str:
     """An engine call's body, as the Prisma client sends it."""
     return json.dumps({"variables": {}, "operation_name": "query", "query": text})
+
+
+def _lock(keys: list[str]) -> str:
+    """A shared advisory-lock statement on *keys*, as the client sends it."""
+    sql = ", ".join(
+        f"pg_advisory_xact_lock_shared(hashtextextended(${n}, 0))"
+        for n in range(1, len(keys) + 1)
+    )
+    parameters = json.dumps(keys).replace('"', '\\"')
+    return _query(
+        "mutation {\n  result: executeRaw\n  (\n    query: "
+        f'"SELECT {sql}"\n    parameters: "{parameters}"\n  )\n}}'
+    )
 
 
 @pytest.mark.parametrize(
@@ -28,15 +41,13 @@ def _query(text: str) -> str:
             ),
             "findUniqueOrgMember",
         ),
+        ("/", _lock(["tenancy:org:o-1"]), "advisory lock tenancy:org"),
         (
             "/",
-            _query(
-                "mutation {\n  result: executeRaw\n  (\n    query: "
-                '"SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"\n'
-                '    parameters: "[\\"tenancy:org:o-1\\"]"\n  )\n}'
-            ),
-            ADVISORY_LOCK,
+            _lock(["tenancy:org-user:o-1:u-1", "tenancy:org:o-1", "tenancy:team:t-1"]),
+            "advisory lock tenancy:org-user tenancy:org tenancy:team",
         ),
+        ("/", _lock(["agent-graph:g-1"]), "advisory lock agent-graph"),
         (
             "/",
             _query(
@@ -52,3 +63,17 @@ def _query(text: str) -> str:
 )
 def test_each_engine_call_is_named_for_what_it_was(path, content, described):
     assert describe_engine_call(path, content) == described
+
+
+def test_lock_statements_are_counted_by_family():
+    counted = RoundTrips(
+        calls=[
+            "advisory lock tenancy:org-user tenancy:org",
+            "advisory lock agent-graph",
+            "findUniqueOrgMember",
+        ]
+    )
+
+    assert counted.lock_statements == 2
+    assert counted.lock_statements_on("tenancy") == 1
+    assert counted.lock_statements_on("agent-graph") == 1

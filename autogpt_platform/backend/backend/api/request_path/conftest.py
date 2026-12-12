@@ -21,7 +21,7 @@ from autogpt_libs.auth.dependencies import get_unbanned_jwt_payload
 from pydantic import BaseModel
 
 from backend.api.features.library import _schedule_info
-from backend.api.features.orgs.db import create_org
+from backend.api.features.orgs.db import convert_personal_org, create_org
 from backend.api.rest_api import app
 from backend.data import graph as graph_db
 from backend.data.db import prisma
@@ -99,6 +99,19 @@ class Accounts:
             data={"teamId": team.id, "userId": member.user_id, "status": "ACTIVE"}
         )
         return team.id
+
+    async def convert(self, owner: Account) -> None:
+        """Turn *owner*'s personal org into a team org, as the org settings
+        page does; the account gets a new personal org."""
+        await convert_personal_org(owner.org_id, owner.user_id)
+        replacement = await prisma.organization.find_first_or_raise(
+            where={
+                "bootstrapUserId": owner.user_id,
+                "isPersonal": True,
+                "deletedAt": None,
+            }
+        )
+        self._org_ids.append(replacement.id)
 
     async def join(self, member: Account, org_id: str, team_id: str) -> None:
         """Make *member* an active member of *org_id* and its team *team_id*."""

@@ -154,6 +154,7 @@ from .features.oauth_registration import register_client
 from .middleware.analytics import AnalyticsContextMiddleware
 from .middleware.body_limit import RequestBodyLimitMiddleware
 from .middleware.compression import BoundedGZipMiddleware
+from .middleware.request_scopes import RequestScopesMiddleware
 from .middleware.request_slots import BoundedSlotWaitMiddleware
 from .middleware.security import SecurityHeadersMiddleware
 from .utils.auth_before_body import check_token_before_body
@@ -392,6 +393,8 @@ app.add_middleware(AnalyticsContextMiddleware)
 # Refuses a request that waits too long for a request-transaction slot. It
 # covers the mounted apps too.
 app.add_middleware(BoundedSlotWaitMiddleware)
+# Gives each request its own record of the scopes its context verified.
+app.add_middleware(RequestScopesMiddleware)
 
 # Add GZip compression middleware for large responses (like /api/blocks)
 app.add_middleware(BoundedGZipMiddleware)

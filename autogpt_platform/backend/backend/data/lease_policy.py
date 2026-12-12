@@ -1,4 +1,5 @@
-"""Whether this process holds a lease it is asked for (`backend.data.lease_mode`).
+"""Whether this process holds a lease it is asked for (`backend.data.lease_mode`),
+and whether a request's barrier takes the locks (`request_needs_locks`).
 
 Under ``team_orgs`` a lease is held when a resource it covers is in a team
 org. Its caller names the org: a resource lease and a multi-scope lease name
@@ -18,6 +19,8 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+
+from autogpt_libs.auth.models import RequestContext
 
 from backend.data.db import prisma
 from backend.data.lease_mode import is_unheld, live_lease_mode
@@ -54,6 +57,23 @@ async def holds_lease(
         return True
     organizations = sorted({org for org in organization_ids if org})
     return any(await asyncio.gather(*(is_team_org(org) for org in organizations)))
+
+
+def request_needs_locks(verified: RequestContext) -> bool:
+    """Whether a request's live-tenancy barrier on a scope the request's own
+    context verified (*verified*, `backend.data.request_scopes`) takes the
+    locks (`backend.data.tenancy`).
+
+    A personal org's owner takes none under ``off`` and ``team_orgs``: they
+    can't be removed from it, and it can't be transferred or deleted, so no
+    membership change waits on their requests. Their membership was still read
+    and checked for this request. Everyone else takes the locks in every mode,
+    and under ``all`` so does a personal org's owner. A scope the request
+    didn't verify isn't asked about here: it always takes the locks.
+    """
+    if live_lease_mode() is LiveLeaseMode.ALL:
+        return True
+    return not (verified.org_is_personal and verified.is_org_owner)
 
 
 def holds_platform_link_lease(lease_id: str | None) -> bool:
