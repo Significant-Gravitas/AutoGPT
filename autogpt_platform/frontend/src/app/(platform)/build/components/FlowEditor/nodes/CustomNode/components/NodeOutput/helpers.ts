@@ -1,9 +1,21 @@
+import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import type { NodeExecutionResult } from "@/app/api/__generated__/models/nodeExecutionResult";
 import type { OutputMetadata } from "@/components/contextual/OutputRenderers";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import React from "react";
 
 export type NodeDataType = "input" | "output";
+
+export function getExecutionSummary(results: NodeExecutionResult[]) {
+  let running = 0;
+  let completed = 0;
+  for (const { status } of results) {
+    if (status === AgentExecutionStatus.RUNNING) running++;
+    if (status === AgentExecutionStatus.COMPLETED) completed++;
+  }
+  const total = results.length;
+  return `${total} ${total === 1 ? "execution" : "executions"} · ${running} running · ${completed} completed`;
+}
 
 export type OutputItem = {
   key: string;
