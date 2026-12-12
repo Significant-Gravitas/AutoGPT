@@ -10,6 +10,7 @@ row in the request's transaction, which a revocation waits for, and so does a
 personal key under ``all``.
 """
 
+import inspect
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 
@@ -22,6 +23,7 @@ from backend.api.request_path.conftest import Account, Accounts
 from backend.data.auth import api_key
 from backend.data.db import prisma
 from backend.data.round_trip_count import RoundTrips
+from backend.util.cache import cached
 from backend.util.settings import LiveLeaseMode
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -32,10 +34,24 @@ KEY_ROW_LOCK = 'queryRaw SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE'
 # GET /v1/me with a personal key, once the first request filled the caches:
 # the key's candidates by head, the personal org and the default team it acts
 # in, and the key's live row. With the row lock, the transaction's start and
-# commit and the lock statement come on top. The count relies on the warm-up
-# request's membership answer still being cached for the counted one
-# (`middleware.MEMBERSHIP_CACHE_SECONDS`, 10 s); the two run back to back.
+# commit and the lock statement come on top. The owner's membership is
+# answered from the cache (`membership_answers_kept`).
 PERSONAL_KEY_ROUND_TRIPS = 4
+
+
+@pytest.fixture(autouse=True)
+def membership_answers_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The counted request finds the warm-up request's membership answer in
+    the cache however long the runner pauses between the two. The cache keeps
+    an answer for 10 s (`middleware.MEMBERSHIP_CACHE_SECONDS`); here the same
+    check keeps it for an hour."""
+    monkeypatch.setattr(
+        middleware,
+        "holds_membership",
+        cached(maxsize=1000, ttl_seconds=3600)(
+            inspect.unwrap(middleware.holds_membership)
+        ),
+    )
 
 
 async def _key(

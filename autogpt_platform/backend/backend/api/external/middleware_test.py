@@ -173,7 +173,9 @@ async def test_a_personal_oauth_token_is_checked_with_one_read(
     mocker.patch.object(
         middleware.PrismaOAuthAccessToken, "prisma", return_value=delegate
     )
-    token = _token("user-1").model_copy(update={"in_owners_personal_scope": True})
+    token = _token("user-1").bound_to(
+        "org-personal", "team-default", owners_personal_scope=True
+    )
 
     with (
         pytest.raises(HTTPException, match="no longer active")
@@ -302,8 +304,8 @@ async def test_a_personal_keys_long_action_rechecks_it_before_return(
     )
     delegate = MagicMock(find_unique=AsyncMock(return_value=row))
     mocker.patch.object(middleware.PrismaAPIKey, "prisma", return_value=delegate)
-    key = api_key_auth(APIKeyPermission.EXECUTE_BLOCK).model_copy(
-        update={"in_owners_personal_scope": True}
+    key = api_key_auth(APIKeyPermission.EXECUTE_BLOCK).bound_to(
+        "org-1", "team-1", owners_personal_scope=True
     )
 
     with pytest.raises(HTTPException, match="no longer active") as refused:
@@ -315,6 +317,66 @@ async def test_a_personal_keys_long_action_rechecks_it_before_return(
 
     assert refused.value.status_code == 401
     assert delegate.find_unique.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "moved_to",
+    [{"organization_id": "org-team"}, {"team_id_restriction": "team-other"}],
+    ids=["another organization", "another team"],
+)
+async def test_a_personal_credential_moved_to_another_scope_takes_its_row_lock(
+    mocker, set_live_leases, moved_to: dict[str, str]
+) -> None:
+    """Binding marks a credential as in its owner's own personal scope only
+    while it acts there: a copy moved to another organization or team is no
+    longer marked, and its row is locked in the request's transaction."""
+    set_live_leases(LiveLeaseMode.OFF)
+    mocker.patch.object(
+        middleware,
+        "resolve_credential_scope",
+        AsyncMock(
+            return_value=org_rollout.CredentialScope(
+                organization_id="org-1",
+                team_id="team-1",
+                in_owners_personal_scope=True,
+            )
+        ),
+    )
+    bound = await middleware._in_credential_scope(
+        api_key_auth(APIKeyPermission.READ_GRAPH), "org-1", None
+    )
+    assert bound.in_owners_personal_scope
+
+    moved = bound.model_copy(update=moved_to)
+
+    assert not moved.in_owners_personal_scope
+    tx = MagicMock(query_raw=AsyncMock(return_value=[{"id": "key-1"}]))
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=tx)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    mocker.patch.object(
+        middleware, "prisma", MagicMock(tx=MagicMock(return_value=transaction))
+    )
+    row = MagicMock(
+        status=APIKeyStatus.ACTIVE,
+        userId="user-1",
+        permissions=[APIKeyPermission.READ_GRAPH],
+    )
+    mocker.patch.object(
+        middleware.PrismaAPIKey,
+        "prisma",
+        return_value=MagicMock(find_unique=AsyncMock(return_value=row)),
+    )
+
+    async with middleware._live_authorization_principal(
+        moved, (APIKeyPermission.READ_GRAPH,)
+    ):
+        pass
+
+    tx.query_raw.assert_awaited_once_with(
+        'SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE', "key-1"
+    )
 
 
 @pytest.mark.asyncio

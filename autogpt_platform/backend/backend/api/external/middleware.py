@@ -250,12 +250,10 @@ async def _in_credential_scope(
     `require_auth` then refuses it unless its owner is still an active member
     there."""
     scope = await resolve_credential_scope(auth.user_id, organization_id, team_id)
-    return auth.model_copy(
-        update={
-            "organization_id": scope.organization_id,
-            "team_id_restriction": scope.team_id,
-            "in_owners_personal_scope": scope.in_owners_personal_scope,
-        }
+    return auth.bound_to(
+        scope.organization_id,
+        scope.team_id,
+        owners_personal_scope=scope.in_owners_personal_scope,
     )
 
 
