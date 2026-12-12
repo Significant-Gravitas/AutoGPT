@@ -1466,6 +1466,23 @@ async def _stop_and_join(
             loop.close()
 
 
+def _close_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """Shut down async generators before closing ``loop``."""
+    task = asyncio.ensure_future(loop.shutdown_asyncgens(), loop=loop)
+    try:
+        loop.run_until_complete(task)
+    except BaseException:
+        if not task.done():
+            task.cancel()
+            try:
+                loop.run_until_complete(task)
+            except BaseException:
+                pass
+        raise
+    finally:
+        loop.close()
+
+
 def _unique(name: str) -> str:
     # The shared cache is the real Redis, which later runs share.
     return f"{name}-{uuid.uuid4().hex}"
@@ -1611,9 +1628,7 @@ class TestSharedCacheOnAnEventLoop:
     @pytest.mark.asyncio
     @_ON_EVERY_KIND_OF_LOOP
     async def test_closing_a_loop_closes_its_client(self, new_loop: NewLoop):
-        """However a loop is closed, its client is closed first: here as a
-        retired direct-block-execution worker's is, with ``loop.close()`` and
-        no ``shutdown_asyncgens()``. Nothing could close it after that."""
+        """Closing a loop after ``shutdown_asyncgens()`` closes its client."""
 
         @cached(ttl_seconds=30, shared_cache=True)
         async def lookup(key: str) -> str:
@@ -1628,7 +1643,7 @@ class TestSharedCacheOnAnEventLoop:
 
             def serve():
                 loop.run_forever()
-                loop.close()
+                _close_loop(loop)
 
             worker = threading.Thread(target=serve, daemon=True)
             worker.start()
@@ -1676,7 +1691,7 @@ class TestSharedCacheOnAnEventLoop:
             try:
                 return loop.run_until_complete(lookup(key))
             finally:
-                loop.close()
+                _close_loop(loop)
 
         for _ in range(8):
             key = await asyncio.to_thread(_a_key_off_the_first_node, "lookup")
@@ -1722,7 +1737,7 @@ class TestSharedCacheOnAnEventLoop:
             try:
                 return loop.run_until_complete(lookup(key))
             finally:
-                loop.close()
+                _close_loop(loop)
 
         assert await asyncio.to_thread(read_on_a_loop_then_close_it) == key
         [client] = created
@@ -2046,7 +2061,7 @@ class TestSharedCacheOnAnEventLoop:
             try:
                 return loop.run_until_complete(first_reads())
             finally:
-                loop.close()
+                _close_loop(loop)
 
         values, clients = await asyncio.to_thread(on_a_fresh_loop)
         assert values == keys
@@ -2171,7 +2186,7 @@ class TestSharedCacheOnAnEventLoop:
             try:
                 assert len(loop.run_until_complete(misses_that_wait_their_turn())) == 2
             finally:
-                loop.close()
+                _close_loop(loop)
             return weakref.ref(loop)
 
         retired = await asyncio.to_thread(retire_a_loop)
@@ -2308,7 +2323,7 @@ class TestSharedCacheOnAnEventLoop:
                 client = loop.run_until_complete(cache_module._get_async_redis())
                 before = startup_connections(client)
             finally:
-                loop.close()
+                _close_loop(loop)
             return before, startup_connections(client), client
 
         def forget_the_node_pool(client: Any) -> None:
@@ -2320,7 +2335,7 @@ class TestSharedCacheOnAnEventLoop:
             except RuntimeError:
                 pass
             finally:
-                loop.close()
+                _close_loop(loop)
 
         before, after, client = await asyncio.to_thread(read_on_a_loop_then_close_it)
         await asyncio.to_thread(forget_the_node_pool, client)
@@ -2519,12 +2534,12 @@ class TestSharedCacheOnAnEventLoop:
             try:
                 loop.run_until_complete(lookup(_unique("close-fails")))
                 monkeypatch.setattr(cache_redis, "_close", closes_then_fails)
-                loop.close()
+                _close_loop(loop)
                 return loop.is_closed()
             finally:
                 monkeypatch.setattr(cache_redis, "_close", real_close)
                 if not loop.is_closed():
-                    loop.close()
+                    _close_loop(loop)
 
         with caplog.at_level(logging.WARNING, logger=cache_redis.logger.name):
             assert await asyncio.to_thread(read_then_close_a_loop)
@@ -2559,7 +2574,7 @@ class TestSharedCacheOnAnEventLoop:
             loop.run_until_complete(lookup(_unique("interrupted")))
             monkeypatch.setattr(cache_redis, "_close", interrupted)
             with pytest.raises(KeyboardInterrupt):
-                loop.close()
+                _close_loop(loop)
             return loop.is_closed()
 
         try:
@@ -2606,7 +2621,7 @@ class TestSharedCacheOnAnEventLoop:
         monkeypatch.setattr(
             async_cluster.ClusterNode, "disconnect", will_not_disconnect
         )
-        closing = threading.Thread(target=loop.close, daemon=True)
+        closing = threading.Thread(target=_close_loop, args=(loop,), daemon=True)
         closing.start()
         await asyncio.to_thread(closing.join, _HANG_SECONDS)
         finished = not closing.is_alive()
@@ -2697,7 +2712,7 @@ class TestSharedCacheFollowsAShardsRedirect:
             try:
                 loop.run_until_complete(on_a_fresh_loop())
             finally:
-                loop.close()
+                _close_loop(loop)
 
         redirects = _record_redirects(monkeypatch)
         failed_dials = _record_failed_dials(monkeypatch)

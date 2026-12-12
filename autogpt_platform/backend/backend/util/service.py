@@ -186,7 +186,17 @@ class BaseAppService(AppProcess, ABC):
             self.shared_event_loop.run_forever()
         finally:
             logger.info(f"[{self.service_name}] 🛑 Shared event loop stopped")
-            self.shared_event_loop.close()  # ensure held resources are released
+            try:
+                self.shared_event_loop.run_until_complete(
+                    self.shared_event_loop.shutdown_asyncgens()
+                )
+            except Exception:
+                logger.warning(
+                    f"[{self.service_name}] shutdown_asyncgens failed during teardown",
+                    exc_info=True,
+                )
+            finally:
+                self.shared_event_loop.close()  # ensure held resources are released
 
     def run_and_wait(
         self, coro: Coroutine[Any, Any, T], timeout: float | None = None
