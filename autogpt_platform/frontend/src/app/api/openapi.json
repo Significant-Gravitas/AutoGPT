@@ -43848,6 +43848,12 @@
             "description": "Active workflow schedules that won't run until the user has a plan. Counted only for NO_TIER; 0 for every other tier.",
             "default": 0
           },
+          "covered_by_org_plan": {
+            "type": "boolean",
+            "title": "Covered By Org Plan",
+            "description": "True when a team organization's plan covers the user, who may work there without a plan of their own. ``tier`` is still their own.",
+            "default": false
+          },
           "pending_tier": {
             "anyOf": [
               {

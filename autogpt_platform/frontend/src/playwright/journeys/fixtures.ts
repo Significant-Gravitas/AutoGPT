@@ -100,34 +100,59 @@ export interface Person {
   user: JourneyUser;
 }
 
+interface AnotherBrowserOptions {
+  baseURL: string | undefined;
+  flagOverrides: Record<string, unknown>;
+  /** Who they are, in the guard's report: "the admin". */
+  who: string;
+  /** API responses of 400 or more their browser gets on purpose. */
+  expectedResponses?: ExpectedResponse[];
+  /** Headers every request from their browser carries: `authHeaders()` for
+   * someone who signs up through the app's own form. */
+  extraHTTPHeaders?: Record<string, string>;
+}
+
 /**
  * Hands `body` another person: a brand-new user, signed in, in a browser
- * context of their own that gets what the journey's context gets. That is
- * its user agent and flags, the changelog and the day's out-of-credits prompt
- * marked seen, and a guard whose findings fail the journey, naming `who`, and
- * whose known bugs are noted on the test, as the journey's own guard notes
- * them. Call it from a `test.extend` fixture, so the context is closed after
- * the test.
+ * context of their own that gets what the journey's context gets (see
+ * `inAnotherBrowser`). Call it from a `test.extend` fixture, so the context
+ * is closed after the test.
  */
 export async function asAnotherPerson(
   browser: Browser,
-  options: {
-    baseURL: string | undefined;
-    flagOverrides: Record<string, unknown>;
-    /** Who they are, in the guard's report: "the admin". */
-    who: string;
-    /** API responses of 400 or more their browser gets on purpose. */
-    expectedResponses?: ExpectedResponse[];
+  options: AnotherBrowserOptions & {
     /** The domain their address is at (`ProvisionOptions.emailDomain`). */
     emailDomain?: string;
   },
   body: (person: Person) => Promise<void>,
+) {
+  await inAnotherBrowser(browser, options, async (page) => {
+    const user = await provisionNewJourneyUser(page, {
+      emailDomain: options.emailDomain,
+    });
+    await body({ page, user });
+  });
+}
+
+/**
+ * Hands `body` a page in a browser context of its own, signed out, that gets
+ * what the journey's context gets. That is its user agent and flags, the
+ * changelog and the day's out-of-credits prompt marked seen, and a guard
+ * whose findings fail the journey, naming `who`, and whose known bugs are
+ * noted on the test, as the journey's own guard notes them. The context is
+ * closed when `body` is done.
+ */
+export async function inAnotherBrowser(
+  browser: Browser,
+  options: AnotherBrowserOptions,
+  body: (page: Page) => Promise<void>,
 ) {
   const { who } = options;
   const context = await browser.newContext({
     baseURL: options.baseURL,
     bypassCSP: true,
     userAgent: JOURNEY_USER_AGENT,
+    extraHTTPHeaders: options.extraHTTPHeaders,
   });
   const guard = watchForUnexpectedErrors(
     context,
@@ -139,11 +164,7 @@ export async function asAnotherPerson(
     await markChangelogSeen(context);
     await markTopUpPromptSeen(context);
     await serveHostedFlags(context, options.flagOverrides);
-    const page = await context.newPage();
-    const user = await provisionNewJourneyUser(page, {
-      emailDomain: options.emailDomain,
-    });
-    await body({ page, user });
+    await body(await context.newPage());
   } catch (error) {
     failure = error;
   }

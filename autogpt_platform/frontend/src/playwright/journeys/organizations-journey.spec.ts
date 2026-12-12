@@ -7,13 +7,20 @@ import {
 import {
   asAnotherPerson,
   expect,
+  inAnotherBrowser,
   test as journeyTest,
   type Person,
 } from "./fixtures";
 import type { ExpectedResponse } from "./guard";
-import type { JourneyUser } from "./journey-user";
+import {
+  acceptTheInvitation,
+  signUpFromTheInvitation,
+  walkThroughOnboarding,
+} from "./invitee-onboarding";
+import { authHeaders, newJourneyUser, type JourneyUser } from "./journey-user";
 import {
   createWorkflows,
+  echoGraph,
   expectListed,
   openLibrary,
   openLibraryInApp,
@@ -51,6 +58,7 @@ import {
   deleteTeamOrg,
   grantOrgAccess,
   inOrg,
+  invite,
   listOrgs,
   orgsOnForAccount,
   personalOrg,
@@ -85,6 +93,8 @@ const ORGANIZATIONS_ON = { SHOW_ORG_SETTINGS: true };
 const noAdmin = adminGrantUnavailable();
 // Up to three people, one of them an admin, before the journey's own steps.
 const PEOPLE_TIMEOUT_MS = 180_000;
+// The same, then a sign-up and the whole of onboarding through the app.
+const NEW_EMPLOYEE_TIMEOUT_MS = 300_000;
 // A team organization's seats: its owner, and the one member the members
 // journeys invite.
 const TEAM_SEATS = 2;
@@ -526,6 +536,88 @@ test.describe("organizations journey: making one", () => {
   });
 });
 
+test.describe("organizations journey: a new employee's onboarding", () => {
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: NEW_EMPLOYEE_TIMEOUT_MS });
+  test.use({ flagOverrides: ORGANIZATIONS_ON });
+
+  test("someone new invited to a company on a team plan signs up from the invitation, accepts it, and goes through onboarding to Home in the company's organization without ever being asked to pay", async ({
+    page,
+    browser,
+    baseURL,
+    flagOverrides,
+    expectedResponses,
+    journeyUser: _owner,
+    teamOrgs,
+  }) => {
+    test.skip(
+      !(await paymentsOn(page)),
+      "the stack takes no payments, so onboarding asks nobody to pay",
+    );
+    const team = await teamOrgs.create(uniqueStamp());
+    const employee = newJourneyUser();
+    const token = await invite(await inOrg(page, team), employee.email);
+
+    await inAnotherBrowser(
+      browser,
+      {
+        baseURL,
+        flagOverrides,
+        who: "the new employee",
+        expectedResponses: [...expectedResponses, PLAIN_MEMBERS_WALLET],
+        extraHTTPHeaders: authHeaders(),
+      },
+      async (theirs) => {
+        await signUpFromTheInvitation(theirs, token, employee);
+        await acceptTheInvitation(theirs, team);
+        const homeScopes = recordHomeScopes(theirs);
+
+        const shown = await walkThroughOnboarding(theirs);
+
+        expect(
+          shown,
+          "onboarding should never ask the new employee to pay",
+        ).not.toContain("plan");
+        expect(shown).toEqual(expect.arrayContaining(["team", "role"]));
+        await expect(theirs).toHaveURL(/\/home(\?|$)/);
+        await expect
+          .poll(() => [...homeScopes], {
+            message: "Home should load in the company's organization",
+          })
+          .toContain(team.id);
+
+        // The company's plan covers them in its organization only: they have
+        // no plan of their own, and their personal organization still asks
+        // for one.
+        const status = await theirs.request.get(
+          "/api/proxy/api/credits/subscription",
+        );
+        expect(await status.json()).toMatchObject({
+          tier: "NO_TIER",
+          covered_by_org_plan: true,
+        });
+        const personal = await personalOrg(theirs);
+        const saved = await (
+          await inOrg(theirs, personal)
+        ).post("/graphs", {
+          source: "upload",
+          graph: echoGraph(`Org journey ${uniqueStamp()} Personal`),
+        });
+        expect(
+          saved.status(),
+          "saving a workflow in their personal organization should ask for a plan of their own",
+        ).toBe(402);
+        // Checked last, so it covers what Home asked for meanwhile too. The
+        // calls above are the test's own, not the page's.
+        expect(
+          [...homeScopes],
+          "Home's requests should all be in the company's organization",
+        ).toEqual([team.id]);
+      },
+    );
+  });
+});
+
 test.describe("organizations journey: making one while organizations are off", () => {
   test("someone organizations aren't on for gets no organizations in the account menu, and the API refuses to make one", async ({
     page,
@@ -583,6 +675,28 @@ async function twoOrganizations(page: Page, teamOrgs: TeamOrgs) {
     `Org journey ${stamp} Team`,
   );
   return { personal, team, mine, teams };
+}
+
+/** Whether the stack asks for a plan: without one, nobody meets a paywall. */
+async function paymentsOn(page: Page) {
+  const config = await page.request.get("/api/proxy/api/platform-config");
+  expect(config.ok(), `reading the platform config: ${config.status()}`).toBe(
+    true,
+  );
+  return ((await config.json()) as { payment_enabled: boolean })
+    .payment_enabled;
+}
+
+/** The organizations the page's API requests name while it shows Home. */
+function recordHomeScopes(page: Page) {
+  const scopes = new Set<string>();
+  page.on("request", (request) => {
+    if (!new URL(page.url()).pathname.startsWith("/home")) return;
+    if (!request.url().includes("/api/proxy/api/")) return;
+    const org = request.headers()["x-org-id"];
+    if (org) scopes.add(org);
+  });
+  return scopes;
 }
 
 /** A team organization the journey user owns, holding a workflow every

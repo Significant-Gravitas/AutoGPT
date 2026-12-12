@@ -110,6 +110,16 @@ async def _paid_status(
     return (await _as(client, account, "GET", url, org_id)).status_code
 
 
+async def _subscription(
+    client: httpx.AsyncClient, account: _Account
+) -> tuple[str, bool]:
+    """The account's own tier, and whether a team organization's plan covers
+    it, as its subscription status says."""
+    response = await _as(client, account, "GET", "/api/credits/subscription")
+    assert response.status_code == 200, response.text
+    return response.json()["tier"], response.json()["covered_by_org_plan"]
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_team_plan_from_sale_to_its_end_date(
     server: SpinTestServer,
@@ -179,13 +189,17 @@ async def test_a_team_plan_from_sale_to_its_end_date(
     assert "seats" in full.json()["detail"]
 
     # 4. The invitee, with no plan of their own, joins and works under the
-    # team plan, and stays paywalled in their own personal org.
+    # team plan, and stays paywalled in their own personal org. Their
+    # subscription status says the plan covers them once they've joined (so
+    # onboarding leaves its plan step out), and their own tier stays none.
+    assert await _subscription(client, invitee) == ("NO_TIER", False)
     accepted = await _as(
         client, invitee, "POST", f"/api/invitations/{tokens[0]}/accept"
     )
     assert accepted.status_code == 200, accepted.text
     assert await _paid_status(client, invitee, org_id) == 404
     assert await _paid_status(client, invitee, None) == 402
+    assert await _subscription(client, invitee) == ("NO_TIER", True)
 
     # 5. Credits keyed by the invoice are added once, however often they're sent.
     for granted in (True, False):
@@ -232,6 +246,7 @@ async def test_a_team_plan_from_sale_to_its_end_date(
     assert ended.json()["plan"]["in_effect"] is False
     assert await _paid_status(client, owner, org_id) == 402
     assert await _paid_status(client, invitee, org_id) == 402
+    assert await _subscription(client, invitee) == ("NO_TIER", False)
 
     # Each admin change left an audit row.
     actions = [
