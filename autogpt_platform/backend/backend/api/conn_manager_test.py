@@ -2427,11 +2427,33 @@ async def test_a_streams_slot_comes_back_exactly_once(
             assert held() == (2, 2)
             release.set()
         else:
+            closing = asyncio.Event()
+
+            async def blocked_close(**kwargs: object) -> None:
+                closing.set()
+                await release.wait()
+
+            ws.close.side_effect = blocked_close
             await _fall_behind(connection_manager, fake_redis, ws, client)
             closer = connection_manager._outboxes[ws]._closer
             assert closer is not None
-            async with asyncio.timeout(_HANG_SECONDS):
-                await asyncio.wait([closer])
+            try:
+                async with asyncio.timeout(_HANG_SECONDS):
+                    await closing.wait()
+                # The transport may never disconnect. Only the witness
+                # should still count while the close frame is blocked.
+                assert not closer.done()
+                assert held() == (1, 1)
+                monkeypatch.setattr("backend.api.conn_manager.MAX_STREAMS_PER_SHARD", 2)
+                healthy = AsyncMock(spec=WebSocket)
+                assert await connection_manager.connect_socket(
+                    healthy, user_id="user-2"
+                )
+                await connection_manager.disconnect_socket(healthy, user_id="user-2")
+            finally:
+                release.set()
+                async with asyncio.timeout(_HANG_SECONDS):
+                    await closer
             ws.close.assert_awaited_once()
 
         async with asyncio.timeout(_HANG_SECONDS):
