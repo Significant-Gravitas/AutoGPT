@@ -21,6 +21,7 @@ from posthog import Posthog
 from backend.blocks._base import Block
 from backend.blocks.anysearch._api import AnySearchAuth
 from backend.blocks.anysearch.search import AnySearchBlock
+from backend.blocks.autopilot import AutoPilotBlock, AutoPilotTransport
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.blocks.http import SendAuthenticatedWebRequestBlock
 from backend.blocks.llm import AITextGeneratorBlock, LLMModel
@@ -647,6 +648,20 @@ async def _stopped(run: asyncio.Task) -> None:
             id="credential-free-model",
         ),
         pytest.param(AnySearchBlock, {"query": "q"}, id="anonymous-by-default"),
+        pytest.param(AutoPilotBlock, {"prompt": "hi"}, id="platform-credits"),
+        pytest.param(
+            AutoPilotBlock,
+            {
+                "prompt": "hi",
+                "transport": AutoPilotTransport.CODEX_APP_SERVER.value,
+                "codex_credentials": {
+                    "id": "cred-1",
+                    "provider": "codex",
+                    "type": "oauth2",
+                },
+            },
+            id="credential-read-from-input",
+        ),
     ],
 )
 def test_a_block_that_runs_without_a_credential_passes(block_cls, input_data):

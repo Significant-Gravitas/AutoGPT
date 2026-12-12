@@ -111,7 +111,8 @@ def check_direct_block_credentials(
     required, or when the selection it is discriminated by (the input's, or the
     schema default) isn't credential-free: an Ollama model on the LLM blocks
     runs without one. A picker field (Google Drive) needs one when it is
-    required or given.
+    required or given. A field the block reads from its input itself
+    (``credential_reference_only``) never does.
 
     Raises:
         DirectBlockNeedsCredentialsError: A field needs a credential.
@@ -119,7 +120,11 @@ def check_direct_block_credentials(
     schema = block.input_schema
     required = schema.get_required_fields()
     for field_name, field_info in schema.get_credentials_fields_info().items():
-        if field_info.is_auto_credential:
+        if field_info.credential_reference_only:
+            # The block reads this one from its input (AutoPilot's ChatGPT
+            # connection), so a direct run passes it as it does any input.
+            needed = False
+        elif field_info.is_auto_credential:
             input_field = field_info.input_field_name or ""
             needed = input_field in required or input_data.get(input_field) is not None
         elif field_name in required:
