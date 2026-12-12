@@ -692,6 +692,7 @@ def test_a_block_that_runs_without_a_credential_passes(block_cls, input_data):
             {"spreadsheet": {"id": "s1"}, "range": "A1"},
             id="picker-field",
         ),
+        pytest.param(GoogleSheetsReadBlock, {"range": "A1"}, id="picker-omitted"),
     ],
 )
 def test_a_block_that_needs_a_credential_is_refused(block_cls, input_data):

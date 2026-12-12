@@ -492,7 +492,7 @@ def test_execute_graph_block_not_found(
 
 def _serve_text_generator(mocker: pytest_mock.MockFixture) -> list[dict]:
     """Serve the real AI Text Generator, whose run records its input instead of
-    calling a model, and a charge that goes through the real cost lookup."""
+    calling a model."""
     ran: list[dict] = []
     block = AITextGeneratorBlock()
 

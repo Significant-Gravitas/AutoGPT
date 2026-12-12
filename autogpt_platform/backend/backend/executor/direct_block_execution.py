@@ -110,9 +110,8 @@ def check_direct_block_credentials(
     and only after it was charged. A field needs a credential when it is
     required, or when the selection it is discriminated by (the input's, or the
     schema default) isn't credential-free: an Ollama model on the LLM blocks
-    runs without one. A picker field (Google Drive) needs one when it is
-    required or given. A field the block reads from its input itself
-    (``credential_reference_only``) never does.
+    runs without one. A picker field (Google Drive) always does. A field the
+    block reads from its own input (``credential_reference_only``) never does.
 
     Raises:
         DirectBlockNeedsCredentialsError: A field needs a credential.
@@ -125,8 +124,7 @@ def check_direct_block_credentials(
             # connection), so a direct run passes it as it does any input.
             needed = False
         elif field_info.is_auto_credential:
-            input_field = field_info.input_field_name or ""
-            needed = input_field in required or input_data.get(input_field) is not None
+            needed = True  # Block._execute refuses a picker without one.
         elif field_name in required:
             needed = True
         elif field_info.discriminator and field_info.discriminator_mapping:
