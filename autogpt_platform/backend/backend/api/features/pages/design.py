@@ -25,7 +25,9 @@ from backend.copilot.tools.render_ui_models import (
 from .collection_design import (
     MAX_COLLECTIONS_PER_PAGE,
     CollectionSection,
+    RowButton,
     collection_problems,
+    section_buttons,
     section_collection,
 )
 from .design_base import Ref
@@ -339,7 +341,9 @@ def _section_problems(
             return []
         if found is None:
             return [f"its collection is {UNAVAILABLE}"]
-        return collection_problems(section, found)
+        return collection_problems(section, found) + _button_problems(
+            section_buttons(section), sources, on_page
+        )
     agent = sources.workflows.get(workflow or "")
     if agent is None:
         return []
@@ -442,6 +446,30 @@ def _row_action_problems(
             f"the row button's workflow also needs '{name}', which a row can't give"
             for name in target.input_schema.get("required") or []
             if name != action.input
+        ]
+    return problems
+
+
+def _button_problems(
+    buttons: list[RowButton], sources: "PageSources", on_page: set[str]
+) -> list[str]:
+    problems: list[str] = []
+    for button in buttons:
+        problems += _ref_problems(button.workflow, on_page, sources)
+        target = sources.workflows.get(button.workflow)
+        if target is None:
+            continue
+        inputs = target.input_schema.get("properties") or {}
+        problems += [
+            f"the '{button.label}' button's workflow has no input named '{name}'"
+            for name in button.inputs
+            if name not in inputs
+        ]
+        # A button runs at once with the row's values; nothing asks for the rest.
+        problems += [
+            f"the '{button.label}' button leaves out required input '{name}'"
+            for name in target.input_schema.get("required") or []
+            if name not in button.inputs
         ]
     return problems
 

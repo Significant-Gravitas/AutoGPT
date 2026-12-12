@@ -14,7 +14,7 @@ import {
   YAxis,
 } from "recharts";
 import { useId } from "react";
-import { getChartData } from "../helpers";
+import { axisText, getChartData, valueText } from "../helpers";
 
 // Hex throughout: recharts writes these as SVG attributes, where CSS variables
 // do not resolve (ds-colour-exempt.json). Series match CHART_LEGEND_CLASSES.
@@ -76,10 +76,10 @@ export function ChartCanvas({ block }: Props) {
         <YAxis
           tickLine={false}
           axisLine={false}
-          unit={block.unit ?? undefined}
+          tickFormatter={(value: number) => axisText(value, block.unit)}
           tick={{ fontSize: 11, fill: TICK_COLOR }}
         />
-        <Tooltip />
+        <Tooltip formatter={(value) => valueText(Number(value), block.unit)} />
         {annotation ? (
           <ReferenceLine
             x={annotation.x}

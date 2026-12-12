@@ -8,6 +8,9 @@ from pydantic import ValidationError
 from backend.api.features.pages.design import MAX_SECTIONS, PageDesign
 from backend.api.features.pages.resolve import resolve_page
 from backend.api.features.pages.resolved import (
+    PageCollectionBoard,
+    PageCollectionCards,
+    PageCollectionChart,
     PageCollectionNumbers,
     PageCollectionTable,
     PageExpertLearned,
@@ -71,7 +74,7 @@ class DesignPageTool(BaseTool):
             "Compose a page the user opens from Pages, from any mix of their "
             "workflows, experts and collections: forms to run workflows, latest "
             "results, run history, schedules, what an expert is doing and has "
-            "learned, approvals waiting on them, and a collection shown as a table or as numbers. "
+            "learned, approvals waiting on them, and a collection shown as a table, board, cards, numbers or a chart. "
             "Call with no arguments first for the "
             "section catalogue; with page_id alone to read a stored page. Show a "
             "preview (save false) and save only once the user applies it, passing "
@@ -245,9 +248,11 @@ def catalogue() -> dict[str, Any]:
             "A row button or a from_output field names a workflow that has its own "
             "section on the page.",
             "'cards' holds fixed content you write; everything else is read live.",
-            "collection_table and collection_numbers show one of the user's "
-            "collections (the collection tool lists them): source "
-            "{type: 'collection', id}, naming its fields exactly.",
+            "collection_table, _board, _cards, _numbers and _chart show one of "
+            "the user's collections (the collection tool lists them): source "
+            "{type: 'collection', id}, naming its fields exactly. A board groups "
+            "by a select field. A row button runs a workflow on this page with "
+            "the row's fields as its inputs.",
             "Lead with what the user checks most: the result or number they asked "
             "about, then what they act on.",
             "Put a run form or a row button beside the result or rows it changes.",
@@ -294,7 +299,15 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
         elif isinstance(s, PageCollectionTable):
             parts += [p for row in s.rows for p in _outside_row(row, s.key_field)]
             parts += [c.options for c in s.columns if c.options]
-        elif isinstance(s, PageCollectionNumbers):
+        elif isinstance(s, PageCollectionCards):
+            parts += [p for row in s.rows for p in _outside_row(row, None)]
+        elif isinstance(s, PageCollectionBoard):
+            # A column is one of the grouping field's learned options.
+            parts.append([c.option for c in s.columns if c.option])
+            parts += [
+                p for c in s.columns for r in c.rows for p in _outside_row(r, None)
+            ]
+        elif isinstance(s, (PageCollectionNumbers, PageCollectionChart)):
             parts.append(s.block)
     return parts
 
