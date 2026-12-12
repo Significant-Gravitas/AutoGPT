@@ -2,7 +2,8 @@ import type { PageButton } from "@/app/api/__generated__/models/pageButton";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
-import { cellText, type TableRow } from "../CollectionTable/helpers";
+import { LinkChip } from "../CollectionTable/components/LinkCell/LinkCell";
+import { linkedRows, rowText, type TableRow } from "../CollectionTable/helpers";
 import { RowButtons } from "../RowButtons/RowButtons";
 import type { useRowButtons } from "../RowButtons/useRowButtons";
 
@@ -25,7 +26,7 @@ export function RowCard({
   canRun,
   footer,
 }: Props) {
-  const heading = cellText(title, row.values[title.field]) || "Untitled";
+  const heading = rowText(title, row) || "Untitled";
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 smooth-shadow-ring-sm">
       <Text variant="body" weight="medium" className="break-words">
@@ -41,13 +42,7 @@ export function RowCard({
                 </Text>
               </dt>
               <dd>
-                <Text
-                  as="span"
-                  variant="small"
-                  tabular={field.type === "number"}
-                >
-                  {cellText(field, row.values[field.field]) || "–"}
-                </Text>
+                <FieldValue field={field} row={row} />
               </dd>
             </div>
           ))}
@@ -63,5 +58,23 @@ export function RowCard({
       ) : null}
       {footer}
     </div>
+  );
+}
+
+function FieldValue({ field, row }: { field: PageTableColumn; row: TableRow }) {
+  const linked = field.type === "link" ? linkedRows(row, field.field) : [];
+  if (linked.length) {
+    return (
+      <span className="flex flex-wrap justify-end gap-1">
+        {linked.map((ref) => (
+          <LinkChip key={ref.id} linked={ref} target={field.target} />
+        ))}
+      </span>
+    );
+  }
+  return (
+    <Text as="span" variant="small" tabular={field.type === "number"}>
+      {rowText(field, row) || "–"}
+    </Text>
   );
 }

@@ -44,12 +44,13 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 const IDEAS = { collection_id: "ideas", collection_name: "Content ideas" };
 const KEYWORD = { field: "keyword", type: "text" };
 const VOLUME = { field: "volume", type: "number" };
+const COMPANY = { field: "company", type: "link", target: "companies" };
 const DRAFT = {
   label: "Draft",
   library_agent_id: "lib-draft",
   graph_id: "graph-draft",
   graph_version: 3,
-  inputs: { keyword: "keyword" },
+  inputs: { keyword: "keyword", site: "company.domain" },
 };
 
 function idea(id: string, keyword: string, volume: number, status: string) {
@@ -59,6 +60,7 @@ function idea(id: string, keyword: string, volume: number, status: string) {
     pending: {},
     manual_fields: [],
     written_by: "workflow:keyword-ideas",
+    hops: { "company.domain": "tidewell.com" },
     revision: 2,
     created_at: "2026-11-20T09:00:00Z",
     updated_at: "2026-11-21T09:00:00Z",
@@ -218,7 +220,7 @@ test("a card's button runs the workflow with that row's value and rereads when i
 
   await waitFor(() =>
     expect(started).toEqual([
-      { inputs: { keyword: "cohort retention chart" } },
+      { inputs: { keyword: "cohort retention chart", site: "tidewell.com" } },
     ]),
   );
   await waitFor(() => expect(readsAtEnd).not.toBeNull(), { timeout: 8_000 });
@@ -255,6 +257,39 @@ test("a run that started but can't be checked says so, not that it didn't start"
   expect(mockToast).not.toHaveBeenCalledWith(
     expect.objectContaining({ title: "Couldn't start the run" }),
   );
+});
+
+test("a card's link field is a chip that opens the linked collection", async () => {
+  serve();
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json({
+        ...page(),
+        sections: [
+          {
+            kind: "collection_cards",
+            index: 0,
+            ...IDEAS,
+            title: "Biggest ideas",
+            card_title: KEYWORD,
+            card_fields: [COMPANY],
+            rows: [
+              {
+                ...idea("i1", "cohort retention chart", 1900, "New"),
+                links: { company: [{ id: "c1", title: "Tidewell" }] },
+              },
+            ],
+            total: 1,
+            buttons: [],
+          },
+        ],
+      }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  const chip = await screen.findByRole("link", { name: "Tidewell" });
+  expect(chip.getAttribute("href")).toBe("/collections/companies");
 });
 
 test("cards show their fields and a chart with nothing to show says so", async () => {

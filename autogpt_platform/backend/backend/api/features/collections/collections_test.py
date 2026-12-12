@@ -414,6 +414,38 @@ async def test_a_value_reaches_the_judge_unless_its_owner_typed_it_in_the_app(
     assert (text is not None and _NOTE in text) is judged
 
 
+@pytest.mark.parametrize("action", ["find", "describe"])
+async def test_the_title_of_a_row_a_read_links_to_reaches_the_judge(ledger, action):
+    user_id, _ = ledger
+    notes = await collections_db.create_collection(
+        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)]
+    )
+    tasks = await collections_db.create_collection(
+        user_id,
+        "Tasks",
+        [
+            FieldSpec(name="task", type=FieldType.TEXT),
+            FieldSpec(name="about", type=FieldType.LINK, target="Notes"),
+        ],
+    )
+    workflow = workflow_writer("graph-1")
+    await collections_db.write_rows(
+        user_id, notes.id, [{"note": _NOTE}], writer=workflow
+    )
+    (note,) = (await collections_db.query_rows(user_id, notes.id, RowQuery())).rows
+    await collections_db.write_rows(
+        user_id,
+        tasks.id,
+        [{"task": "Chase the supplier", "about": note.id}],
+        writer=workflow,
+    )
+
+    text = await _judged(user_id, action=action, collection="Tasks")
+
+    # The note's text is in the task only as its link's title.
+    assert text is not None and _NOTE in text
+
+
 async def test_otto_s_write_echo_is_judged_on_all_but_the_values_he_sent(ledger):
     user_id, _ = ledger
     await collections_db.create_collection(
@@ -785,3 +817,69 @@ async def test_a_workflow_adds_finds_and_updates_through_the_blocks(
     assert (
         await collections_db.query_rows(user_id, "Content ideas", RowQuery())
     ).total == 2
+
+
+async def test_links_reach_the_tool_the_routes_and_a_delete_that_takes_children(
+    client, ledger
+):
+    http, _ = client
+    user_id, invoices = ledger
+    lines = await collections_db.create_collection(
+        user_id,
+        "Invoice lines",
+        [
+            FieldSpec(name="line", type=FieldType.TEXT),
+            FieldSpec(
+                name="invoice", type=FieldType.LINK, target="Invoices", owns=True
+            ),
+        ],
+        key_field="line",
+    )
+    session = await create_chat_session(user_id, dry_run=False)
+    with patch(
+        f"{CollectionTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        result = await CollectionTool().execute(
+            user_id,
+            session,
+            "c-links",
+            action="add",
+            collection="Invoice lines",
+            rows=[
+                {"line": "Pallets", "invoice": "INV-1"},
+                {"line": "Customs fee", "invoice": "INV-7"},
+            ],
+            create_missing_links=True,
+        )
+    added = (
+        json.loads(result.output) if isinstance(result.output, str) else result.output
+    )
+    base = f"/api/collections/{invoices}"
+    first = (await http.get(f"{base}/rows", params={"search": "INV-1"})).json()
+    inv1 = first["rows"][0]
+    linking = await http.get(
+        f"/api/collections/{lines.id}/rows",
+        params={"links_to": inv1["id"], "hops": ["invoice.supplier", "invoice.amount"]},
+    )
+    titles = await http.get(f"{base}/titles", params={"search": "inv-7"})
+    refused = await http.delete(f"{base}/rows/{inv1['id']}")
+    kept = (await http.get(f"/api/collections/{lines.id}/rows")).json()
+    deleted = await http.delete(
+        f"{base}/rows/{inv1['id']}", params={"with_children": "true"}
+    )
+    left = (await http.get(f"/api/collections/{lines.id}/rows")).json()
+
+    assert [r["links"]["invoice"][0]["title"] for r in added["rows"]] == [
+        "INV-1",
+        "INV-7",
+    ]
+    assert [r["key"] for r in linking.json()["rows"]] == ["Pallets"]
+    assert linking.json()["rows"][0]["hops"] == {
+        "invoice.supplier": "Harbour Pallets BV",
+        "invoice.amount": 640,
+    }
+    assert [t["title"] for t in titles.json()] == ["INV-7"]
+    assert refused.status_code == 409 and refused.json()["children"] == 1
+    assert kept["total"] == 2
+    assert deleted.status_code == 204
+    assert [r["key"] for r in left["rows"]] == ["Customs fee"]

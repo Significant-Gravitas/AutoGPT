@@ -22,6 +22,7 @@ interface Args {
   waiting: number;
   filter: Condition[];
   sort: Sort | null;
+  hops: string[];
 }
 
 export function useCollectionTable({
@@ -32,6 +33,7 @@ export function useCollectionTable({
   waiting,
   filter,
   sort,
+  hops,
 }: Args) {
   const [search, setSearch] = useState("");
   const [chips, setChips] = useState<string[]>([]);
@@ -50,6 +52,7 @@ export function useCollectionTable({
       direction: sort?.direction ?? "asc",
       waiting: waitingOnly || undefined,
       limit: 50,
+      hops: hops.length ? hops : undefined,
     },
     {
       query: {

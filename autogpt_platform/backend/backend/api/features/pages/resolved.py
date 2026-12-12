@@ -206,6 +206,9 @@ class PageTableColumn(BaseModel):
     type: FieldType
     options: list[str] = Field(default_factory=list)
     unit: str | None = None
+    # A link column's target collection, which its picker searches.
+    target: str | None = None
+    many: bool = False
 
 
 class PageButton(BaseModel):

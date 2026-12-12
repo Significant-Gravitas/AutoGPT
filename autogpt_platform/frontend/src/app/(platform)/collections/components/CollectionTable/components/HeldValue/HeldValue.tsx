@@ -8,7 +8,7 @@ import {
   PopoverTrigger,
 } from "@/components/molecules/Popover/Popover";
 import { useState } from "react";
-import { acceptLabel, heldVerbs, keepLabel, type Held } from "./helpers";
+import { acceptLabel, keepLabel, type Held } from "./helpers";
 
 interface Props {
   held: Held;
@@ -105,7 +105,7 @@ function HeldValueBody({
   onUse(): void;
   onKeep(): void;
 }) {
-  const verbs = heldVerbs(held);
+  const verbs = held.verbs;
   return (
     <div className="flex flex-col gap-3">
       {held.isShort ? (
