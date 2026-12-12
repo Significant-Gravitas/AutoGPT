@@ -159,6 +159,35 @@ describe("WebSocket token issuance recovery", () => {
     },
   );
 
+  it.each([
+    `can't access property "call", e[d] is undefined`,
+    "Cannot read properties of undefined (reading 'call')",
+  ])(
+    "hands off instead of retrying when the bundle misses a module of the new deployment: %s",
+    async (message) => {
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const failure = new TypeError(message);
+      vi.mocked(getWebSocketToken).mockRejectedValue(failure);
+      const outcome = api.subscribeToGraphExecution(executionID).then(
+        () => "sent",
+        () => "rejected",
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(getWebSocketToken).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(promptForNewDeployment).toHaveBeenCalledTimes(1);
+      expect(reloadForNewDeployment).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        "[BackendAPI] WebSocket token request hit a newer deployment:",
+        failure,
+      );
+      expect(await outcome).toBe("rejected");
+      expect(FakeWebSocket.instances).toHaveLength(0);
+    },
+  );
+
   it("caps token-error retries at thirty seconds and cancels them on disconnect", async () => {
     vi.mocked(getWebSocketToken).mockRejectedValue(
       new TypeError("Network error"),
