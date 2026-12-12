@@ -19,7 +19,9 @@ describe("GraphScheduleListItem", () => {
   it("shows a paused schedule with its name and actions", () => {
     render(<GraphScheduleListItem schedule={schedule} />);
     expect(screen.getByText("Expert schedule")).toBeDefined();
-    expect(screen.getByText("Paused")).toBeDefined();
+    expect(screen.getByText("Paused").title).toBe(
+      "Ask Otto to resume this schedule in chat.",
+    );
     expect(screen.queryByText("Pending")).toBeNull();
   });
 
@@ -50,5 +52,8 @@ describe("GraphScheduleListItem", () => {
     expect(await screen.findByText("Next run")).toBeDefined();
     expect(screen.queryByText("Pending")).toBeNull();
     expect(screen.getAllByText("Paused").length).toBeGreaterThan(1);
+    expect(
+      screen.getAllByTitle("Ask Otto to resume this schedule in chat."),
+    ).toHaveLength(2);
   });
 });
