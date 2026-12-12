@@ -172,11 +172,13 @@ def test_transcripts_are_only_swept_for_an_id_they_are_stored_under():
 async def test_a_self_hosted_stack_removes_the_accounts_folders(monkeypatch, tmp_path):
     workspaces = tmp_path / "workspaces"
     media = tmp_path / "store-media"
+    private_media = media / "private"
     mine = [
         workspaces / WORKSPACE_ID / "f1" / "a.txt",
         workspaces / "cli-sessions" / USER_ID / "s1.jsonl",
         workspaces / "chat-transcripts" / USER_ID / "s0.jsonl",
         media / "users" / USER_ID / "images" / "1.png",
+        private_media / "users" / USER_ID / "images" / "2.png",
     ]
     theirs = workspaces / "other-workspace" / "f" / "x.txt"
     their_transcript = workspaces / "chat-transcripts" / "other-user" / "s.jsonl"
@@ -185,9 +187,10 @@ async def test_a_self_hosted_stack_removes_the_accounts_folders(monkeypatch, tmp
         path.write_text("x")
     monkeypatch.setattr(storage, "Settings", lambda: _settings(local=str(workspaces)))
     monkeypatch.setattr(storage, "media_root", lambda: media)
+    monkeypatch.setattr(storage, "private_media_root", lambda: private_media)
 
     dry = await storage.delete_files(SUBJECT, dry_run=True)
-    assert dry.counts == {"local_files": 4}
+    assert dry.counts == {"local_files": 5}
     # Reported as the buckets skipped, so a cloud pod missing the setting
     # stops the erasure (routine.py) unless "buckets" is listed as unused.
     assert dry.status == StepStatus.SKIPPED
@@ -223,9 +226,12 @@ async def test_a_self_hosted_stack_keeps_media_a_kept_listing_shows(
     monkeypatch, tmp_path, kept
 ):
     media = tmp_path / "store-media"
+    private_media = media / "private"
     shown = media / "users" / USER_ID / "images" / "shown.png"
     unused = media / "users" / USER_ID / "images" / "unused.png"
-    for path in (shown, unused):
+    # The private original of a published file a kept listing still shows.
+    original = private_media / "users" / USER_ID / "images" / "shown.png"
+    for path in (shown, unused, original):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x")
     kept.return_value = {f"users/{USER_ID}/images/shown.png"}
@@ -233,10 +239,11 @@ async def test_a_self_hosted_stack_keeps_media_a_kept_listing_shows(
         storage, "Settings", lambda: _settings(local=str(tmp_path / "workspaces"))
     )
     monkeypatch.setattr(storage, "media_root", lambda: media)
+    monkeypatch.setattr(storage, "private_media_root", lambda: private_media)
 
     report = await storage.delete_files(SUBJECT, dry_run=False)
 
-    assert shown.exists() and not unused.exists()
+    assert shown.exists() and original.exists() and not unused.exists()
     assert report.counts == {"local_files": 1, "kept_media": 1}
 
 
@@ -303,6 +310,9 @@ async def test_workspace_files_on_disk_go_too_when_only_the_public_bucket_is_set
     )
     monkeypatch.setattr(storage.async_storage, "Storage", lambda: bucket)
     monkeypatch.setattr(storage, "media_root", lambda: tmp_path / "store-media")
+    monkeypatch.setattr(
+        storage, "private_media_root", lambda: tmp_path / "store-media" / "private"
+    )
 
     report = await storage.delete_files(SUBJECT, dry_run=False)
 

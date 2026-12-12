@@ -8,6 +8,7 @@ import pytest
 from backend.util.exceptions import NotFoundError
 from backend.util.settings import Settings
 
+from . import local_media
 from . import routes as store_routes
 from . import submission_media
 
@@ -420,3 +421,40 @@ def _membership(user_id: str, org_id: str) -> prisma.models.OrgMember:
         isAdmin=False,
         isBillingManager=False,
     )
+
+
+@pytest.fixture
+def local_storage(monkeypatch, tmp_path):
+    settings = Settings()
+    monkeypatch.setattr(settings.config, "media_gcs_bucket_name", "")
+    monkeypatch.setattr(settings.config, "public_site_media_bucket", "")
+    monkeypatch.setattr(settings.config, "private_user_data_bucket", "")
+    monkeypatch.setattr(
+        settings.config, "workspace_storage_dir", str(tmp_path / "workspaces")
+    )
+    monkeypatch.setattr(
+        "backend.api.features.store.submission_media.Settings", lambda: settings
+    )
+    monkeypatch.setattr(
+        "backend.api.features.store.local_media.Settings", lambda: settings
+    )
+    return settings
+
+
+async def test_private_media_read_serves_a_local_upload_to_its_owner(local_storage):
+    await local_media.store_media(
+        "owner", "images", "image.jpeg", b"private-image", private=True
+    )
+
+    response = await store_routes.get_private_submission_media(
+        owner_user_id="owner",
+        media_type="images",
+        filename="image.jpeg",
+        request=fastapi.Request({"type": "http", "headers": []}),
+        user=OWNER,
+    )
+
+    assert (
+        b"".join([chunk async for chunk in response.body_iterator]) == b"private-image"
+    )
+    assert response.headers["content-length"] == "13"
