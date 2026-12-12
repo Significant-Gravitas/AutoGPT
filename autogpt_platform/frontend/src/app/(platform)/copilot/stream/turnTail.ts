@@ -374,11 +374,22 @@ export function drainedChips(segments: readonly Segment[]) {
       if (row.role !== "user") continue;
       const index = count++;
       if (take(row.content, index)) continue;
-      // pending_message_text adds page or file context that the peek omits.
-      const suffix = row.content.search(
-        /\n\n\[(?:Page URL: [^\n]+\](?=$|\n\n\[)|Page content\]\n|Attached files\]\n- file_id=)/,
-      );
-      if (suffix >= 0) take(row.content.slice(0, suffix), index);
+      // A message can itself contain page or file markers. Prefer the
+      // longest queued text followed by a suffix from pending_message_text.
+      const text = row.content;
+      for (
+        let end = text.lastIndexOf("\n\n[");
+        end > 0;
+        end = text.lastIndexOf("\n\n[", end - 1)
+      ) {
+        if (
+          /^(?:Page URL: [^\n]+\](?=$|\n\n\[)|Page content\]\n|Attached files\]\n- file_id=)/.test(
+            text.slice(end + 3),
+          ) &&
+          take(text.slice(0, end), index)
+        )
+          break;
+      }
     }
   }
   return drained;

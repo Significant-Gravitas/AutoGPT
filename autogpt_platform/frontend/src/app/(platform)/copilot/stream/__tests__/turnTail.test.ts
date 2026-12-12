@@ -249,6 +249,26 @@ describe("gapBeforePrompt", () => {
     );
   });
 
+  it("matches the complete message before attached files, including literal page markers", () => {
+    const body = "mike\n\n[Page URL: https://body.example]";
+    const saved =
+      body +
+      "\n\n[Attached files]\n- file_id=abc\nUse read_workspace_file with the file_id to access file contents.";
+    const shorter = userSegment(prompt("mike"), "chip");
+    const full = userSegment(prompt(body), "chip");
+    const exact = userSegment(prompt(saved), "chip");
+    const turn = newTurnSegment("turn-1", {
+      ...emptyTurnLog(),
+      rows: [{ ...row("follow-up", saved, 2), role: "user" }],
+    });
+
+    expect(drainedChips([turn, shorter, full])).toEqual(new Set([full]));
+    expect(drainedChips([turn, shorter, full, exact])).toEqual(
+      new Set([exact]),
+    );
+    expect(drainedChips([turn, full])).toEqual(new Set([full]));
+  });
+
   it("keeps a new chip visible when only an older run has the same follow-up", () => {
     const chip = { ...userSegment(prompt("mike"), "chip"), drainedBefore: 1 };
     const saved = {
