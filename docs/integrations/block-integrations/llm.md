@@ -289,35 +289,34 @@ Automatically generating a list of key points or action items from a long meetin
 ## AI Music Generator
 
 ### What it is
-This block generates music using Meta's MusicGen model on Replicate.
+This block makes a music track from a description, with Google's Lyria or Stability AI's Stable Audio on Replicate.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-This block uses Meta's MusicGen model to generate original music from text descriptions. Describe the desired music style, mood, and instruments in the prompt, and the AI creates a matching audio track.
+This block makes an original track from a text description, with the model you pick. Describe the style, mood, instruments and tempo in the prompt.
 
-Configure duration, temperature (for variety), and output format. Higher temperature produces more diverse results, while lower values stay closer to typical patterns.
+- **Google Lyria 3.5** (the default) makes songs or instrumentals. Turn on Vocals for a song; the prompt can then hold your own lyrics. It aims for the duration you set, and a track that runs longer fades out there.
+- **Stable Audio 2.5** makes instrumentals and sound effects at exactly the duration you set, as MP3.
+
+A block set up with the earlier MusicGen model runs on Google Lyria 3.5.
 <!-- END MANUAL -->
 
 ### Inputs
 
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
-| prompt | A description of the music you want to generate | str | Yes |
-| music_gen_model_version | Model to use for generation | "stereo-large" \| "melody-large" \| "large" | No |
-| duration | Duration of the generated audio in seconds | int | No |
-| temperature | Controls the 'conservativeness' of the sampling process. Higher temperature means more diversity | float | No |
-| top_k | Reduces sampling to the k most likely tokens | int | No |
-| top_p | Reduces sampling to tokens with cumulative probability of p. When set to 0 (default), top_k sampling is used | float | No |
-| classifier_free_guidance | Increases the influence of inputs on the output. Higher values produce lower-variance outputs that adhere more closely to inputs | int | No |
-| output_format | Output format for generated audio | "wav" \| "mp3" | No |
-| normalization_strategy | Strategy for normalizing audio | "loudness" \| "clip" \| "peak" \| "rms" | No |
+| prompt | A description of the music: genre, mood, instruments and tempo. For Google Lyria 3.5 it can also hold lyrics. | str | Yes |
+| music_gen_model_version | Google Lyria 3.5 makes songs, with or without vocals, and takes the duration as a target. Stable Audio 2.5 makes instrumentals and sound effects at the exact duration, as MP3. | "Google Lyria 3.5" \| "Stable Audio 2.5" | No |
+| duration | Length of the track in seconds, up to 180. A Google Lyria 3.5 track that runs longer fades out there. | int | No |
+| vocals | Let Google Lyria 3.5 sing. Off, it makes an instrumental. Stable Audio 2.5 makes instrumentals only. | bool | No |
+| output_format | File format of the track. Stable Audio 2.5 makes MP3 only. | "wav" \| "mp3" | No |
 
 ### Outputs
 
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| result | URL of the generated audio file | str |
+| result | The generated audio file | str (file) |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
