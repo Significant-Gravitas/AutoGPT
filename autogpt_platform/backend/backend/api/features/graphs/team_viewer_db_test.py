@@ -11,6 +11,7 @@ import uuid
 import prisma.models
 import pytest
 from autogpt_libs.auth.models import RequestContext
+from prisma.enums import GrantCapability, GrantPrincipalType
 
 from backend.api.features.graphs import routes as graphs_routes
 from backend.api.features.orgs import db as orgs_db
@@ -62,6 +63,45 @@ async def test_someone_outside_a_team_reads_its_workflows_shared_copy(
             None,
         )
         assert "secret_token" not in copy.nodes[0].input_default
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_giving_a_teams_workflow_again_answers_with_what_the_caller_reads(
+    server: SpinTestServer,
+):
+    """Giving a workflow its team already owns changes nothing. Someone who
+    only views that team, and reads the workflow through a share with their
+    own team, gets its shared copy back, as from any read."""
+    owner, colleague, maker = [await _user() for _ in range(3)]
+    org = await orgs_db.create_org("Given team org", f"given-{_hex()}", owner)
+    for user_id in (colleague, maker):
+        await orgs_db.add_org_member(org.id, user_id)
+    team, their_team = await _team(org.id, maker), await _team(org.id, colleague)
+    saved = await graph_db.create_graph(
+        graph_db.make_graph_model(_workflow_with_a_secret(), maker),
+        maker,
+        organization_id=org.id,
+        team_id=team,
+    )
+    await prisma.models.AgentGraphGrant.prisma().create(
+        data={
+            "agentGraphId": saved.id,
+            "agentGraphVersion": saved.version,
+            "followLatest": True,
+            "principalType": GrantPrincipalType.TEAM,
+            "principalId": their_team,
+            "capability": GrantCapability.VIEW,
+            "organizationId": org.id,
+            "createdByUserId": owner,
+        }
+    )
+
+    answer = await graphs_routes.give_graph_to_team(
+        saved.id, colleague, _member(colleague, org.id, their_team)
+    )
+
+    assert (answer.created_by_user_id, answer.team_id) == (None, None)
+    assert "secret_token" not in answer.nodes[0].input_default
 
 
 def _workflow_with_a_secret() -> graph_db.Graph:
