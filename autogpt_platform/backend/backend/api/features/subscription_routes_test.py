@@ -222,6 +222,66 @@ def _stub_subscription_status_lookups(mocker: pytest_mock.MockFixture) -> None:
         new_callable=AsyncMock,
         return_value=1_900_000_000,
     )
+    # No team organization's plan covers the user unless a test says so.
+    mocker.patch.object(
+        subscription_routes,
+        "is_covered_by_org_plan",
+        new_callable=AsyncMock,
+        return_value=False,
+    )
+
+
+def test_subscription_status_says_an_organizations_plan_covers_a_user_without_one(
+    client: fastapi.testclient.TestClient,
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """Onboarding leaves its plan step out for them; their own tier stays
+    NO_TIER, so their personal organization is still paywalled."""
+    mocker.patch.object(
+        subscription_routes,
+        "get_user_by_id",
+        new_callable=AsyncMock,
+        return_value=Mock(subscription_tier=SubscriptionTier.NO_TIER),
+    )
+    covered = mocker.patch.object(
+        subscription_routes,
+        "is_covered_by_org_plan",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+
+    response = client.get("/credits/subscription")
+
+    assert response.status_code == 200
+    assert response.json()["tier"] == "NO_TIER"
+    assert response.json()["covered_by_org_plan"] is True
+    covered.assert_awaited_once_with(TEST_USER_ID)
+
+
+def test_subscription_status_says_not_covered_when_the_lookup_fails(
+    client: fastapi.testclient.TestClient,
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The rest of the status still loads, and the person sees what they
+    would without the team plan."""
+    mocker.patch.object(
+        subscription_routes,
+        "get_user_by_id",
+        new_callable=AsyncMock,
+        return_value=Mock(subscription_tier=SubscriptionTier.NO_TIER),
+    )
+    mocker.patch.object(
+        subscription_routes,
+        "is_covered_by_org_plan",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("database unavailable"),
+    )
+
+    response = client.get("/credits/subscription")
+
+    assert response.status_code == 200
+    assert response.json()["tier"] == "NO_TIER"
+    assert response.json()["covered_by_org_plan"] is False
 
 
 @pytest.mark.parametrize(

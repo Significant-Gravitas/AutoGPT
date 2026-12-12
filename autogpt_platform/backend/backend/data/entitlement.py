@@ -115,6 +115,25 @@ async def get_user_tier(user_id: str, org_id: str | None = None) -> Subscription
     return _plan_tier(team)
 
 
+async def is_covered_by_org_plan(user_id: str) -> bool:
+    """Whether a team organization's plan covers *user_id* somewhere: they're
+    an active member of a live team organization whose plan counts, so they
+    may work there without a plan of their own.
+
+    Unlike :func:`get_entitlement`, this names no organization, so it asks of
+    every one they belong to. Payments being off doesn't count as cover. It
+    doesn't change what they get anywhere: their personal organization still
+    goes by their own plan.
+    """
+    for org_id in await org_plan_db().query_member_org_ids(user_id):
+        team = await team_org_snapshot(org_id)
+        if team is None or team.counting_plan() is None:
+            continue
+        if await _org_paywall_reason(user_id, team) is None:
+            return True
+    return False
+
+
 async def require_entitlement(
     user_id: str, org_id: str | None = None, *, action: str = "use this feature"
 ) -> None:
