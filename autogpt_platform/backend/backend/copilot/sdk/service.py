@@ -6106,7 +6106,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # machine, or the working directory a non-E2B turn's file tools
         # resolve against. The re-send after a compaction names it again.
         env_ctx_content = ""
-        if is_local_pc:
+        if isinstance(e2b_sandbox, LocalPCShim):
             env_ctx_content = build_local_pc_env_context(
                 platform=e2b_sandbox.platform,
                 arch=e2b_sandbox.arch,
@@ -7485,12 +7485,17 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             await _detach_turn_local_executor(e2b_sandbox, session, user_id, config)
 
         # --- Graphiti: ingest conversation turn for temporal memory ---
-        if not from_hidden_row and _graphiti_ingest_allowed(
-            expert_identity_validated=expert_identity_validated,
-            graphiti_enabled=graphiti_enabled,
-            user_id=user_id,
-            message=message,
-            is_user_message=is_user_message,
+        if (
+            not from_hidden_row
+            and user_id
+            and message
+            and _graphiti_ingest_allowed(
+                expert_identity_validated=expert_identity_validated,
+                graphiti_enabled=graphiti_enabled,
+                user_id=user_id,
+                message=message,
+                is_user_message=is_user_message,
+            )
         ):
             _ingest_task = asyncio.create_task(
                 _enqueue_graphiti_turn(
