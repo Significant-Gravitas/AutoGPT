@@ -160,6 +160,7 @@ describe("workspaceFileRenderer.getDownloadContent", () => {
     ["audio/wav", "file.wav"],
     ["audio/mpeg", "file.mp3"],
     ["image/png", "file.png"],
+    ["unknown", "file.bin"],
   ])("names a downloaded %s file %s", (mimeType, filename) => {
     const result = workspaceFileRenderer.getDownloadContent(
       `workspace://file-123#${mimeType}`,
