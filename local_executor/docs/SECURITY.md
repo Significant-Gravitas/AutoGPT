@@ -307,8 +307,11 @@ why computer use is not working where it is on and can't, and whether
 a chat's request is being handled. It holds no token, no
 folder or file name, nothing a chat said or did, and no ID the platform
 knows the computer or the account by. The file and its folder are made
-readable by their owner only (on Windows they take the profile folder's
-permissions). Nothing listens for it: there is no socket or port.
+readable by their owner only. On Windows the folder is made for the
+account by name, with the system and the administrators' group, and the
+file takes that from its folder
+([below](#how-the-windows-app-is-installed-and-updated)). Nothing
+listens for it: there is no socket or port.
 
 A program that runs as the same account can write the `paused`, `stop` and
 `stop-if-idle` files beside it, and so disconnect the daemon or end it.
@@ -476,10 +479,38 @@ released and unchanged. What that means for trust:
   version that is not above its own, whatever a feed offers, so a feed
   can't send it back to an older build. It asks for the whole package
   alone: that is the file the feed's SHA-256 covers.
+- **Run as an administrator, the app says so and goes on.** Setup asks
+  for no administrator. Opened as one ("Run as administrator"), it starts
+  the app as one, and the app, a chat's commands and computer use then
+  all run as an administrator. Nothing refuses that, as nothing refuses
+  root on a Mac or on Linux: the first window warns of it, and so does
+  one message at a later start that was made so. An account whose every
+  program runs as an administrator is told in the first window and not
+  again. Setup installs for the account it runs as, so one opened as an
+  administrator with another account's name and password installs the
+  app for that account and not for the person at the computer.
 - **It installs for one account, with no administrator.** The app's
   folder is `%LOCALAPPDATA%\AutoGPTLocalPC`, which that account can
   write, as it can the folder the install script uses. Another program
   running as the same account can change either.
+- **The app's own folders are the account's, however it was started.**
+  Its state, its lock and what the tray program keeps are in folders
+  made for the account by name, with the system and the administrators'
+  group (`windows_private.py`), and not for "their owner". Windows calls
+  the administrators' group the owner of what a program makes that was
+  started as an administrator, which is how Setup opened with "Run as
+  administrator" starts the app, and the same account's programs, started
+  as any program is, have no way into a folder that is its owner's alone
+  ("Access is denied"). Nobody can open the app's folders who could not
+  before this was so, but that account itself. A folder an earlier build
+  made as an administrator stays closed, and the app does not open it by
+  itself. The account the folder belongs to opens it, from a prompt that
+  account opened as an administrator, with
+  `icacls "%USERPROFILE%\.autogpt-local-executor" /grant "%USERNAME%:(OI)(CI)F" /T`,
+  which gives it to the account by name, as a new one is given. Both
+  names in that line are whoever opened the prompt: in a prompt opened
+  with another account's name and password, write the folder's path and
+  the account's name out in their place.
 - **What a look sends.** One request to github.com for the feed, whose
   address carries the installed version, the app's ID and a random ID
   that Velopack makes for each install. Nothing else leaves the computer

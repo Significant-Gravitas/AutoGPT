@@ -237,6 +237,15 @@ jobs:
       # bytes. Where the repository names the signer to expect, by the
       # thumbprint of its certificate (a plain value, which anyone can read
       # off a signed file), Setup and those files are held to that one.
+      # The check reads the app's first window as a screen reader does:
+      # through UI Automation, which is what Narrator reads. Windows' own
+      # client for it is called through one package, pinned by hash
+      # (local_executor/packaging/standalone/check-windows.txt). Nothing of
+      # it goes into the build.
+      - name: Install what reads the app's window as a screen reader does (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pip install --require-hashes --no-deps -r packaging/standalone/check-windows.txt
+
       - name: Install, update and remove the app with Setup (Windows)
         if: runner.os == 'Windows'
         env:
@@ -249,7 +258,7 @@ jobs:
           if [ -n "$RELEASE" ]; then
             made_for=(--release "$RELEASE")
           fi
-          python scripts/check_windows_setup.py "$ARCHIVE" --setup dist/setup "${made_for[@]}"
+          python scripts/check_windows_setup.py "$ARCHIVE" --setup dist/setup "${made_for[@]}" --pictures dist/app-pictures
 
       - name: Give the archive's hash to the workflow that called
         id: sum
@@ -320,4 +329,18 @@ jobs:
           name: local-executor-try-an-update-${{ matrix.target }}
           path: local_executor/dist/try-an-update/*
           if-no-files-found: error
+          retention-days: 7
+
+      # The first start's window as the check above found it, for each
+      # thing it can have to say, at each scaling and light and dark:
+      # nobody is at this machine, and the pictures are what a person
+      # looks at. Also where a check failed: a picture says what was on
+      # the screen.
+      - name: Keep the pictures of the app's first window (Windows)
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-app-pictures-${{ matrix.target }}
+          path: local_executor/dist/app-pictures
+          if-no-files-found: warn
           retention-days: 7

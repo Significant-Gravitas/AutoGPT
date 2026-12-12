@@ -11,13 +11,15 @@ message-only one: Explorer announces a new taskbar (`TaskbarCreated`, at a
 sign-in and when Explorer restarts) to top-level windows alone, and the
 icon has to be added again then.
 
-A question with buttons of its own (the first start's, after Setup) is a
-task dialog, which Windows draws: `TaskDialogIndirect`.
+A question that comes in parts (the first start's, after Setup) is a
+window of the app's own (first_window.py). One with buttons of its own
+and no parts is a task dialog, which Windows draws: `TaskDialogIndirect`.
 
 What decides anything is outside the calls and tested without them:
 `menu_rows` (what each entry looks like), `login_command` (what starts at
 login), `starts` (whose entry one is), `runs_from` (whose program one is),
-`button_ids` and `tip`.
+`button_ids`, `tip`, and `administrator_from` and `same_account` (what
+Windows' word of the process comes to).
 """
 
 from __future__ import annotations
@@ -33,12 +35,17 @@ from pathlib import Path
 from typing import Any
 
 from .. import packaged, windows_jobs
+from . import first_window, model
 from .app import CantStartAtLogin
 from .model import LISTED_AS, NAME, Action, Asked, Icon, View
 
 logger = logging.getLogger(__name__)
 
 ICONS = Path(__file__).parent / "icons"
+# The app's own icon, in the title bar of a window of its own and on the
+# taskbar: the picture the program's file and Setup have
+# (packaging/standalone/autogpt-shim.spec, scripts/pack_windows_setup.py).
+APP_ICON = ICONS / "connected.ico"
 # Where Windows keeps what an account starts at its sign-in, which Task
 # Manager and Settings list under Startup apps.
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -81,6 +88,16 @@ _TDN_CREATED = 0
 _HWND_TOPMOST, _SWP_NOSIZE, _SWP_NOMOVE = -1, 0x0001, 0x0002
 # The blue "i" of Windows' own, as MAKEINTRESOURCE(-3).
 _TD_INFORMATION_ICON = 0xFFFD
+# What a process may ask of what it runs with, the two things asked
+# (TOKEN_QUERY; TokenElevation and TokenElevationType in winnt.h), and the
+# answer for the full one of an account's two ways of running.
+_TOKEN_QUERY, _TOKEN_ELEVATION, _TOKEN_ELEVATION_TYPE, _ELEVATION_FULL = 0x0008, 20, 18, 2
+# An account's name as `COMPUTER\name` (NameSamCompatible in secext.h),
+# with room for the longest; and, of the desktop a process is on
+# (WTS_CURRENT_SESSION in wtsapi32.h), the name of who is signed in to it
+# and of that account's computer or domain (WTSUserName, WTSDomainName).
+_NAME_SAM_COMPATIBLE, _ACCOUNT_CHARACTERS = 2, 512
+_WTS_CURRENT_SESSION, _WTS_USER_NAME, _WTS_DOMAIN_NAME = 0xFFFFFFFF, 5, 7
 
 
 def menu_rows(view: View) -> list[tuple[int, int, str]]:
@@ -197,6 +214,145 @@ def programs_running_from(folder: str, *, but: int) -> list[str]:
         finally:
             kernel32.CloseHandle(handle)
     return sorted(found)
+
+
+def administrator(
+    asked: Callable[[], tuple[bool, int]] | None = None,
+    accounts: Callable[[], tuple[str, str]] | None = None,
+) -> model.Administrator | None:
+    """How this process comes to run as an administrator, if it does, by
+    Windows' own word of what it runs with (`asked`: _what_it_runs_with)
+    and of whose it is (`accounts`: _accounts). None where it doesn't, and
+    where Windows could not be asked: said in the log, and never a warning
+    of something that is not known. Nor is the account taken for the
+    person's own where Windows did not say whose the desktop is."""
+    if asked is None:
+        if sys.platform != "win32":
+            return None
+        asked = _what_it_runs_with
+    try:
+        elevated, kind = asked()
+    except OSError as exc:
+        logger.warning("Whether AutoGPT runs as an administrator could not be asked (%s)", exc)
+        return None
+    own = False
+    if elevated and kind == _ELEVATION_FULL:
+        try:
+            own = same_account(*(accounts or _accounts)())
+        except OSError as exc:
+            logger.warning("Which account is signed in to Windows could not be asked (%s)", exc)
+    return administrator_from(elevated, kind, own)
+
+
+def administrator_from(elevated: bool, kind: int, own: bool = True) -> model.Administrator | None:
+    """What Windows' word of a process comes to: whether what it runs with
+    is an administrator's (TokenElevation), which of an account's two ways
+    of running that is (TokenElevationType), and whether the account is
+    the one signed in to Windows at this desktop (`own`).
+
+    An account whose programs run as the person unless one is started as
+    an administrator has both ways, and a process started so has the full
+    one: it was started so this once. Where the account is not the one
+    that is signed in, its name and password were given to start it (what
+    Windows asks of a person who is no administrator), and what belongs to
+    the account is not the person's. An account with only one way (no User
+    Account Control, or Windows' built-in Administrator) runs every
+    program as an administrator."""
+    if not elevated:
+        return None
+    if kind == _ELEVATION_FULL:
+        return model.Administrator.THIS_START if own else model.Administrator.AS_ANOTHER_ACCOUNT
+    return model.Administrator.ALWAYS
+
+
+def same_account(runs_as: str, signed_in: str) -> bool:
+    """Whether two accounts, each as Windows names one (`COMPUTER\\name`),
+    are one: Windows takes no account of capitals in either part. A
+    desktop nobody is signed in to has no name, and is nobody's own."""
+    name = signed_in.rpartition("\\")[2]
+    return bool(name) and runs_as.casefold() == signed_in.casefold()
+
+
+def _accounts() -> tuple[str, str]:
+    """The account this process runs as, and the one that is signed in to
+    Windows at the desktop it is on, each as `COMPUTER\\name`. OSError
+    where Windows gave no answer."""
+    if sys.platform != "win32":
+        raise OSError("Windows only")
+    secur32 = ctypes.WinDLL("secur32", use_last_error=True)
+    wtsapi32 = ctypes.WinDLL("wtsapi32", use_last_error=True)
+    secur32.GetUserNameExW.restype = ctypes.c_ubyte
+    secur32.GetUserNameExW.argtypes = [
+        ctypes.c_int,
+        ctypes.c_wchar_p,
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    wtsapi32.WTSQuerySessionInformationW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    wtsapi32.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+    name = ctypes.create_unicode_buffer(_ACCOUNT_CHARACTERS)
+    size = wintypes.ULONG(len(name))
+    if not secur32.GetUserNameExW(_NAME_SAM_COMPATIBLE, name, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    def of_this_desktop(what: int) -> str:
+        held, length = ctypes.c_void_p(), wintypes.DWORD()
+        if not wtsapi32.WTSQuerySessionInformationW(
+            None, _WTS_CURRENT_SESSION, what, ctypes.byref(held), ctypes.byref(length)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(held.value) if held.value else ""
+        finally:
+            wtsapi32.WTSFreeMemory(held)
+
+    signed_in = f"{of_this_desktop(_WTS_DOMAIN_NAME)}\\{of_this_desktop(_WTS_USER_NAME)}"
+    return name.value, signed_in
+
+
+def _what_it_runs_with() -> tuple[bool, int]:
+    """Windows' word of this process: whether it runs as an
+    administrator, and the kind of what it runs with. OSError where
+    Windows gave no answer."""
+    if sys.platform != "win32":
+        raise OSError("Windows only")
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    token = wintypes.HANDLE()
+    this = kernel32.GetCurrentProcess()
+    if not advapi32.OpenProcessToken(this, _TOKEN_QUERY, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        said = []
+        for what in (_TOKEN_ELEVATION, _TOKEN_ELEVATION_TYPE):
+            answer, size = wintypes.DWORD(), wintypes.DWORD()
+            if not advapi32.GetTokenInformation(
+                token, what, ctypes.byref(answer), ctypes.sizeof(answer), ctypes.byref(size)
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            said.append(int(answer.value))
+    finally:
+        kernel32.CloseHandle(token)
+    return bool(said[0]), said[1]
 
 
 def button_ids(asked: Asked) -> list[int]:
@@ -477,7 +633,20 @@ class WindowsShell:
 
     def ask(self, asked: Asked) -> str | None:
         """Show `asked` and wait for its answer: the button chosen, or
-        None for a dialog that was closed without one."""
+        None for a dialog that was closed without one.
+
+        A question that comes in parts (the first start's) is a window of
+        the app's own. Where that can't be made, it is asked as any other
+        is, in a dialog of Windows' own: said in the log, and never left
+        unasked."""
+        ids = button_ids(asked)
+        if asked.window is not None:
+            try:
+                chosen = first_window.show(asked, ids, icon=APP_ICON)
+            except Exception:
+                logger.warning("Asked in a dialog of Windows' own", exc_info=True)
+            else:
+                return asked.buttons[ids.index(chosen)] if chosen in ids else None
         try:
             chosen = self._task_dialog(asked)
         except Exception as exc:
@@ -485,7 +654,6 @@ class WindowsShell:
             # to use Windows' newer controls, as a plain Python isn't.
             logger.warning("Asked in a plain dialog (%s)", exc)
             return self._plain_dialog(asked)
-        ids = button_ids(asked)
         return asked.buttons[ids.index(chosen)] if chosen in ids else None
 
     def _task_dialog(self, asked: Asked) -> int:
@@ -680,6 +848,7 @@ def _libraries() -> tuple[Any, Any]:
 
 
 __all__ = [
+    "APP_ICON",
     "FIRST_BUTTON_ID",
     "ICONS",
     "RUN_CHARACTERS",
@@ -687,12 +856,15 @@ __all__ = [
     "RUN_NAME",
     "RUN_TOO_LONG",
     "WindowsShell",
+    "administrator",
+    "administrator_from",
     "button_ids",
     "forget_login_entry",
     "login_command",
     "menu_rows",
     "programs_running_from",
     "runs_from",
+    "same_account",
     "starts",
     "tip",
 ]
