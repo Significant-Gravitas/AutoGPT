@@ -2,6 +2,7 @@ import asyncio
 import logging
 
 import prisma.models
+import prisma.types
 from pydantic import BaseModel
 
 import backend.api.features.library.model as library_model
@@ -9,7 +10,11 @@ import backend.data.graph as graph_db
 from backend.data.includes import library_agent_include
 
 from ._schedule_info import _fetch_schedule_info
-from .db import _fetch_execution_counts, _fetch_store_listing
+from .db import (
+    _fetch_execution_counts,
+    _fetch_store_listing,
+    apply_library_organization_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +25,9 @@ _DETAIL_LOAD_CONCURRENCY = 10
 
 
 async def get_library_agents_by_ids(
-    ids: list[str], user_id: str
+    ids: list[str],
+    user_id: str,
+    organization_id: str | None = None,
 ) -> list[library_model.LibraryAgent]:
     """What ``get_library_agent`` returns, for several agents in one read.
 
@@ -39,8 +46,14 @@ async def get_library_agents_by_ids(
     unique_ids = list(dict.fromkeys(ids))
     if not unique_ids:
         return []
+    where: prisma.types.LibraryAgentWhereInput = {
+        "id": {"in": unique_ids},
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    apply_library_organization_scope(where, organization_id)
     rows = await prisma.models.LibraryAgent.prisma().find_many(
-        where={"id": {"in": unique_ids}, "userId": user_id, "isDeleted": False},
+        where=where,
         include=library_agent_include(user_id),
     )
     limit = asyncio.Semaphore(_DETAIL_LOAD_CONCURRENCY)
