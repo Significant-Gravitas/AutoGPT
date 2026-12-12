@@ -1729,6 +1729,7 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "ConflictError",
     "CredentialsExpiredError",
     "DuplicateChatMessageError",
+    "EmailNotVerifiedError",
     "EmailUndeliverableError",
     "ExpertLimitExceededError",
     "ExpertNotFoundError",

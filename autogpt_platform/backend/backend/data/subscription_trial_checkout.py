@@ -42,6 +42,7 @@ from backend.data.subscription_trial_config import (
 from backend.data.subscription_trial_eligibility import (
     verify_trial_eligibility as _verify_eligibility,
 )
+from backend.data.user import require_verified_email
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,7 @@ async def _create_trial_checkout(
     # out: closing expires the open Checkouts, and a closed account must get
     # none.
     await refuse_closed_account(user_id)
+    await require_verified_email(user_id)
     # The same question the status endpoint answers before showing the offer,
     # asked of the *current* flag: someone who would not be shown the trial
     # now cannot start or resume one, whatever they were shown earlier.

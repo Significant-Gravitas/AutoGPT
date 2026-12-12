@@ -33,6 +33,7 @@ from backend.data.subscription_trial_stripe import (
     SubscriptionSnapshot,
     _save_snapshot,
 )
+from backend.util.test import drop_verified_identity, seed_verified_identity
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("TRIAL_TEST_DATABASE") != "1",
@@ -60,9 +61,12 @@ async def user_id():
     await db.connect()
     user_id = str(uuid4())
     await User.prisma().create(data={"id": user_id, "email": f"{user_id}@example.com"})
+    # An onboarding reward is held for an unproven address.
+    await seed_verified_identity(user_id, f"{user_id}@example.com")
     yield user_id
     await CreditTransaction.prisma().delete_many(where={"userId": user_id})
     await User.prisma().delete(where={"id": user_id})
+    await drop_verified_identity(user_id)
     if owns_connection:
         await db.disconnect()
 

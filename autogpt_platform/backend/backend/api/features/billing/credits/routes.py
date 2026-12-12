@@ -93,6 +93,7 @@ async def request_top_up(
 @router.post(
     path="/credits/{transaction_key}/refund",
     summary="Refund credit transaction",
+    responses={428: {"description": "Email address not verified"}},
 )
 async def refund_top_up(
     user_id: Annotated[str, Security(get_user_id)],

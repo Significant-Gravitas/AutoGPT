@@ -3,6 +3,8 @@ import { OnboardingStep } from "@/lib/autogpt-server-api";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { setTrialUser } from "@/tests/integrations/trial-fixtures";
+
 import { WalletCompactPanel } from "../components/WalletCompactPanel";
 import {
   getEarnGroups,
@@ -73,7 +75,7 @@ const completedSteps: OnboardingStep[] = [
 
 describe("getEarnGroups", () => {
   it("marks a fully completed group done and collapsed by default", () => {
-    const earnGroups = getEarnGroups(groups, completedSteps);
+    const earnGroups = getEarnGroups(groups, completedSteps, []);
 
     expect(earnGroups[0]).toEqual({
       key: "First Wins",
@@ -86,12 +88,14 @@ describe("getEarnGroups", () => {
           key: "ONBOARDING_COMPLETE",
           label: "Complete onboarding",
           done: true,
+          held: false,
           amount: 3,
         },
         {
           key: "MARKETPLACE_ADD_AGENT",
           label: "Get an agent from the marketplace",
           done: true,
+          held: false,
           amount: 1,
         },
       ],
@@ -99,7 +103,7 @@ describe("getEarnGroups", () => {
   });
 
   it("keeps an in-progress group expanded and sums the remaining rewards", () => {
-    const earnGroups = getEarnGroups(groups, ["SCHEDULE_AGENT"]);
+    const earnGroups = getEarnGroups(groups, ["SCHEDULE_AGENT"], []);
 
     expect(earnGroups[1].label).toBe("Consistency Challenge · 1 of 2");
     expect(earnGroups[1].done).toBe(false);
@@ -109,7 +113,7 @@ describe("getEarnGroups", () => {
   });
 
   it("treats a missing completedSteps list as nothing claimed", () => {
-    const earnGroups = getEarnGroups(groups, undefined);
+    const earnGroups = getEarnGroups(groups, undefined, undefined);
 
     expect(earnGroups.every((group) => !group.done)).toBe(true);
     expect(
@@ -117,9 +121,24 @@ describe("getEarnGroups", () => {
     ).toBe(true);
   });
 
+  it("marks a completed step whose credit is held, and keeps the group open", () => {
+    const earnGroups = getEarnGroups(groups, completedSteps, [
+      "MARKETPLACE_ADD_AGENT",
+    ]);
+
+    expect(earnGroups[0].rows.map((row) => row.held)).toEqual([false, true]);
+    // Completed, so still ticked and counted, but the group is not done and
+    // its dollar stays on the "available" side until the credit arrives.
+    expect(earnGroups[0].rows.map((row) => row.done)).toEqual([true, true]);
+    expect(earnGroups[0].label).toBe("First Wins · 2 of 2");
+    expect(earnGroups[0].done).toBe(false);
+    expect(earnGroups[0].defaultOpen).toBe(true);
+    expect(earnGroups[0].amount).toBe(1);
+  });
+
   it("keeps every real onboarding task reachable", () => {
     const realGroups = getTaskGroups(null);
-    const earnGroups = getEarnGroups(realGroups, []);
+    const earnGroups = getEarnGroups(realGroups, [], []);
 
     expect(earnGroups.flatMap((group) => group.rows)).toHaveLength(
       realGroups.reduce((total, group) => total + group.tasks.length, 0),
@@ -133,6 +152,7 @@ describe("WalletCompactPanel", () => {
       <WalletCompactPanel
         groups={groups}
         completedSteps={completedSteps}
+        heldRewards={[]}
         formattedCredits="$9.79"
         trialNoteID="trial-note"
         onAddCredits={() => {}}
@@ -156,6 +176,7 @@ describe("WalletCompactPanel", () => {
       <WalletCompactPanel
         groups={groups}
         completedSteps={completedSteps}
+        heldRewards={[]}
         formattedCredits="$9.79"
         trialNoteID="trial-note"
         onAddCredits={() => {}}
@@ -207,6 +228,7 @@ describe("WalletCompactPanel", () => {
       <WalletCompactPanel
         groups={groups}
         completedSteps={completedSteps}
+        heldRewards={[]}
         formattedCredits="$9.79"
         trialNoteID="trial-note"
         onAddCredits={() => {}}
@@ -230,6 +252,7 @@ describe("WalletCompactPanel", () => {
       <WalletCompactPanel
         groups={groups}
         completedSteps={completedSteps}
+        heldRewards={[]}
         formattedCredits="$9.79"
         trialNoteID="trial-note"
         onAddCredits={() => {}}
@@ -253,6 +276,7 @@ describe("WalletCompactPanel", () => {
       <WalletCompactPanel
         groups={groups}
         completedSteps={["SCHEDULE_AGENT"]}
+        heldRewards={[]}
         formattedCredits="$9.79"
         trialNoteID="trial-note"
         onAddCredits={() => {}}
@@ -267,6 +291,7 @@ describe("WalletCompactPanel", () => {
       <WalletCompactPanel
         groups={groups}
         completedSteps={["SCHEDULE_AGENT", "RUN_3_DAYS"]}
+        heldRewards={[]}
         formattedCredits="$9.79"
         trialNoteID="trial-note"
         onAddCredits={() => {}}
@@ -285,6 +310,7 @@ describe("WalletCompactPanel", () => {
       <WalletCompactPanel
         groups={groups}
         completedSteps={completedSteps}
+        heldRewards={[]}
         formattedCredits="$9.79"
         trialNoteID="trial-note"
         onAddCredits={onAddCredits}
@@ -305,6 +331,7 @@ describe("WalletCompactPanel", () => {
       <WalletCompactPanel
         groups={groups}
         completedSteps={completedSteps}
+        heldRewards={[]}
         formattedCredits="$9.79"
         trialNoteID="trial-note"
         onAddCredits={() => {}}
@@ -353,4 +380,35 @@ describe("getTrialPlanLine", () => {
     expect(getTrialPlanLine({})).toBeNull();
     expect(getTrialPlanLine(undefined)).toBeNull();
   });
+});
+
+it("shows a held reward as held, with the one route out of it", async () => {
+  setTrialUser();
+  try {
+    render(
+      <WalletCompactPanel
+        groups={groups}
+        completedSteps={completedSteps}
+        heldRewards={["MARKETPLACE_ADD_AGENT"]}
+        formattedCredits="$9.79"
+        trialNoteID="trial-note"
+        onAddCredits={() => {}}
+        onOpenExplainer={() => {}}
+        onNavigate={() => {}}
+      />,
+    );
+
+    // The group is not "Done" while a reward in it is unpaid, so its rows show
+    // without a click. The one "Done" left is the sibling that was paid.
+    expect(screen.getByText("On hold")).toBeDefined();
+    expect(screen.getAllByText("Done")).toHaveLength(1);
+    expect(screen.getByLabelText("on hold")).toBeDefined();
+    const notice = screen.getByRole("alert");
+    expect(notice.textContent).toContain("Verify your email address");
+    expect(
+      screen.getByRole("button", { name: /Resend verification email/ }),
+    ).toBeDefined();
+  } finally {
+    setTrialUser(null);
+  }
 });

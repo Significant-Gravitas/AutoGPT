@@ -18,6 +18,7 @@ from backend.api.model import (
     UserConsentResponse,
 )
 from backend.data.notifications import NotificationPreference, NotificationPreferenceDTO
+from backend.data.onboarding import grant_held_onboarding_rewards
 from backend.data.posthog_lifecycle_sync import set_tier_on_sign_in
 from backend.data.user import (
     get_or_create_user,
@@ -29,6 +30,7 @@ from backend.data.user import (
     verify_preference_token,
 )
 from backend.notifications.posthog_audience import mark_internal_on_sign_in
+from backend.util.background import spawn_background_task
 from backend.util.exceptions import NotFoundError
 from backend.util.settings import Settings
 
@@ -72,6 +74,9 @@ async def get_or_create_user_route(
     # A sign-up's Google or Microsoft connection waits for the account this
     # request sets up (integrations/sign_in_connection.py).
     await keep_held_sign_in_connection(user.id)
+    # Every sign-in, the verification link's return included, pays a held grant,
+    # after the request: a sweep that keeps failing must not fail the sign-in.
+    spawn_background_task(_grant_held_rewards(user.id), name="grant-held-rewards")
     if not result.was_created:
         # A new account was just sent its properties, `is_internal` and the
         # tier included.
@@ -93,6 +98,15 @@ async def get_or_create_user_route(
             logger.debug("Failed to start Tally population task", exc_info=True)
 
     return user.model_dump()
+
+
+async def _grant_held_rewards(user_id: str) -> None:
+    try:
+        await grant_held_onboarding_rewards(user_id)
+    except Exception:
+        # Not spawn_background_task's warning: Sentry raises an event only at
+        # ERROR, and a grant that never arrives has no other alarm.
+        logger.exception(f"Failed to grant {user_id}'s held rewards")
 
 
 @router.get(

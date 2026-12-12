@@ -114,6 +114,8 @@ export interface EarnRow {
   key: string;
   label: string;
   done: boolean;
+  /** Completed, but the credit is owed: the address is not verified yet. */
+  held: boolean;
   amount: number;
 }
 
@@ -141,25 +143,33 @@ export function getEarnGroups(
   // TypeError. Plain string[] (not OnboardingStep[]): stored rows may contain
   // legacy step names; the typed task ids still get typo protection.
   completedSteps: string[] | undefined,
+  // Steps whose credit the backend is holding. `done` still comes from
+  // `completedSteps`, so a row that was never paid keeps its tick.
+  heldRewards: string[] | undefined,
 ): EarnGroup[] {
   const claimed = completedSteps ?? [];
+  const held = heldRewards ?? [];
 
   return groups.map((group): EarnGroup => {
     const rows = group.tasks.map((task) => ({
       key: task.id,
       label: task.name,
       done: claimed.includes(task.id),
+      held: held.includes(task.id),
       amount: task.amount,
     }));
     const completedCount = rows.filter((row) => row.done).length;
-    const done = completedCount === rows.length;
+    // A group with a held row is not done: its credit has not arrived, and the
+    // group would otherwise collapse with a "Done" pill over unpaid tasks.
+    const done =
+      completedCount === rows.length && !rows.some((row) => row.held);
 
     return {
       key: group.name,
       label: `${group.name} · ${completedCount} of ${rows.length}`,
       done,
       amount: rows
-        .filter((row) => !row.done)
+        .filter((row) => !row.done || row.held)
         .reduce((total, row) => total + row.amount, 0),
       defaultOpen: !done,
       rows,
