@@ -2746,12 +2746,12 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-6.3 Astra",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $16/$60 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
                 supports_image_input=True,
                 supports_pdf_input=True,
+                # OpenAI bills prompts above 272K input tokens at $16/$60,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 # $8/1M in, $40/1M out, $0.40/1M cache read -- live
                 # OpenRouter rate as of 2026-12-12, same price as
