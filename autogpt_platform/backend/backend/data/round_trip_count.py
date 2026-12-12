@@ -21,6 +21,8 @@ from pydantic import BaseModel
 
 ADVISORY_LOCK = "advisory lock"
 TRANSACTION_START = "transaction start"
+TRANSACTION_COMMIT = "transaction commit"
+TRANSACTION_ROLLBACK = "transaction rollback"
 
 _OPERATION = re.compile(r"result:\s*(\w+)")
 _RAW_SQL = re.compile(r'query:\s*"(.*?)"\s*parameters:', re.DOTALL)
@@ -46,12 +48,29 @@ class RoundTrips(BaseModel):
     def lock_statements(self) -> int:
         return sum(call.startswith(ADVISORY_LOCK) for call in self.calls)
 
+    @property
+    def most_open_transactions(self) -> int:
+        """The most transactions open at once: how many connections the code
+        held at its peak, apart from the one each query outside them takes."""
+        open_now = most = 0
+        for call in self.calls:
+            if call == TRANSACTION_START:
+                open_now += 1
+                most = max(most, open_now)
+            elif call in (TRANSACTION_COMMIT, TRANSACTION_ROLLBACK):
+                open_now -= 1
+        return most
+
     def lock_statements_on(self, family: str) -> int:
         """The advisory-lock statements that take a lock of *family*:
         ``tenancy`` for the live-tenancy locks, ``agent-graph`` for a
         workflow's."""
         return sum(
-            call.startswith(ADVISORY_LOCK) and f" {family}" in call
+            call.startswith(ADVISORY_LOCK)
+            and any(
+                taken == family or taken.startswith(f"{family}:")
+                for taken in call.removeprefix(ADVISORY_LOCK).split()
+            )
             for call in self.calls
         )
 

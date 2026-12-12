@@ -70,7 +70,7 @@ A taker doesn't tell `team_orgs` from `all`: it asks, and the database manager d
 
 ## Requests
 
-An HTTP request to the REST or External API takes no lease. Its live-tenancy barrier (`backend/data/tenancy.py`, through `backend/api/live_auth.py`'s dependencies and in handlers) checks the caller's role under the same shared locks, in a transaction of the request's own, and holds them while the request acts. So a membership change waits for requests already under way, as it waits for leases. Which requests take the locks is decided in one place, `request_needs_locks` (`backend/data/lease_policy.py`). External API requests have no verified context to answer from yet, so their barriers and their key and token checks (`backend/api/external/middleware.py`) take their locks as before.
+An HTTP request to the REST or External API takes no lease. Its live-tenancy barrier (`backend/data/tenancy.py`, through `backend/api/live_auth.py`'s dependencies and in handlers) checks the caller's role under the same shared locks, in a transaction of the request's own, and holds them while the request acts. So a membership change waits for requests already under way, as it waits for leases. Which requests take the locks is decided in one place, `request_needs_locks` (`backend/data/lease_policy.py`). External API requests have no verified context to answer from yet, so their barriers and their key and token checks (`backend/api/external/middleware.py`) always take their locks.
 
 | Caller | `off`, `team_orgs` | `all` |
 |---|---|---|
@@ -83,11 +83,13 @@ An HTTP request to the REST or External API takes no lease. Its live-tenancy bar
 
 **The owner is still checked on every request.** The request context reads the membership with its org and team (`get_request_context`) and refuses one that isn't active, a deleted org, a team that isn't the caller's and a scope the rollout doesn't allow. The barriers answer from what that read verified: a record kept for that request only (`backend/data/request_scopes.py`, made fresh for each request by `RequestScopesMiddleware`). Nothing verified is kept between requests.
 
+**A workflow's own lock is still taken.** Where a route locks a workflow (`agent-graph:`), the owner's request takes that lock in a transaction of its own, held while the guarded reads run, with no request slot. Barriers nested in it share that transaction (`_request_or_direct_transaction`), so the request holds one at a time however many workflows it locks, as a request holding its scope's transaction does.
+
 **What it gives up.** If the owner's personal org is converted to a team org while one of their requests is running, that request finishes without the locks, a streaming response to its end. Their next request takes them.
 
 **Unlike leases, team orgs take the locks under `off` too.** The request path stays safe whatever the setting, so the first team orgs don't depend on `LIVE_LEASES` being `team_orgs` before they exist.
 
-**Request slots.** A request's locks are held in a transaction on the shared Prisma pool, so a process allows at most 2 such transactions at once (`backend/data/request_slots.py`). Inside a request, a wait for one is refused after 10 s with 503 and `Retry-After`. Work outside a request waits as before, and so does the access check a route makes after it has acted (`completion_check`), since a refusal there would ask the caller to repeat what already happened. `autogpt_live_request_slots_in_use` and `autogpt_live_request_slot_wait_seconds` (by `outcome`) show when the limit binds.
+**Request slots.** A request's locks are held in a transaction on the shared Prisma pool, so a process allows at most 2 such transactions at once (`backend/data/request_slots.py`). Only the check that admits a request, in the live auth dependencies and the External API's first check of a key or token, waits at most 10 s for one, then answers 503 with `Retry-After`. Every other wait has no bound: a check after a route has acted, a webhook's trigger and work outside a request would be refused after doing something no one would retry. `autogpt_live_request_slots_in_use` and `autogpt_live_request_slot_wait_seconds` (by `outcome`) show when the limit binds.
 
 ## Names, renewal and release
 

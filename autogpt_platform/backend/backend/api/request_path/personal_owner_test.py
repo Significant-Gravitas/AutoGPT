@@ -11,17 +11,24 @@ owner under ``all``. So does the owner of a personal org converted to a team
 org, from their next request on.
 """
 
+import asyncio
+import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from prisma.enums import OrgMemberStatus
 
+from backend.api.features.store import db as store_db
 from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks.agent import AgentExecutorBlock
+from backend.data import request_slots
 from backend.data.db import prisma
 from backend.data.round_trip_count import RoundTrips
+from backend.util.json import SafeJson
 from backend.util.settings import LiveLeaseMode
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -62,6 +69,91 @@ async def test_a_personal_owner_takes_no_locks(
     assert response.status_code == 200, response.text
     assert counted.lock_statements_on("tenancy") == 0, str(counted)
     assert counted.transactions == 0, str(counted)
+
+
+async def test_a_personal_owners_request_takes_no_request_slot(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Every slot is held while the owner reads their library and a workflow
+    in it, which takes the workflow's lock: a check that asked for a slot
+    would be refused with 503 once the bound passed, and any other wait would
+    outlast the test's timeout."""
+    monkeypatch.setattr(request_slots, "LIVE_REQUEST_SLOT_WAIT_SECONDS", 0.2)
+    me = await accounts.personal()
+    workflow = await accounts.workflow(me)
+    slots = request_slots.loop_request_slots()
+    held = 0
+    try:
+        for _ in range(request_slots.LIVE_REQUEST_TRANSACTION_LIMIT):
+            await slots.acquire()
+            held += 1
+        for path in (LIBRARY, f"{LIBRARY}/{workflow.library_agent_id}"):
+            async with asyncio.timeout(10):
+                response = await api.get(path, headers=me.headers())
+            assert response.status_code == 200, response.text
+    finally:
+        for _ in range(held):
+            slots.release()
+
+
+async def test_a_submission_and_the_workflow_it_runs_share_one_lock_transaction(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    round_trips: CountRoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Submitting a workflow to the Marketplace locks it and the workflow it
+    runs, then checks each in a barrier of its own, nested in the last. The
+    owner's request opened no transaction for its scope, so those barriers
+    share the transaction the locks were taken in, and the submission writes
+    in one more: two open at most, however many workflows it runs."""
+    monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
+    me = await accounts.personal()
+    await prisma.profile.create(
+        data={
+            "userId": me.user_id,
+            "name": me.user_id,
+            "username": me.user_id,
+            "description": "",
+            "links": [],
+        }
+    )
+    runs = await accounts.workflow(me)
+    submitted = await accounts.workflow(me)
+    await prisma.agentnode.create(
+        data={
+            "agentGraphId": submitted.graph_id,
+            "agentGraphVersion": 1,
+            "agentBlockId": AgentExecutorBlock().id,
+            "constantInput": SafeJson({"graph_id": runs.graph_id, "graph_version": 1}),
+        }
+    )
+    try:
+        with round_trips() as counted:
+            response = await api.post(
+                "/api/store/submissions",
+                headers=me.headers(),
+                json={
+                    "graph_id": submitted.graph_id,
+                    "graph_version": 1,
+                    "slug": f"request-path-{uuid.uuid4().hex[:8]}",
+                    "name": "Request path",
+                    "sub_heading": "Runs another workflow",
+                    "categories": ["research"],
+                },
+            )
+    finally:
+        await prisma.storelisting.delete_many(where={"owningUserId": me.user_id})
+
+    assert response.status_code == 200, response.text
+    made = str(counted)
+    # Both workflows are locked, and nothing else is.
+    assert counted.lock_statements_on("agent-graph") == 2, made
+    assert counted.lock_statements == 2, made
+    assert counted.transactions == 2, made
+    assert counted.most_open_transactions == 2, made
 
 
 async def _suspended(accounts: Accounts, me: Account) -> dict[str, str]:

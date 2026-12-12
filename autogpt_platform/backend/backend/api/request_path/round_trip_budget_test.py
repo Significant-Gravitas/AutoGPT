@@ -48,7 +48,7 @@ class Budget(BaseModel):
 
 
 BUDGETS = [
-    # The one lock left is the workflow's own, in a transaction of its own.
+    # The only lock is the workflow's own, in a transaction of its own.
     Budget(
         path="/api/library/agents/{library_agent_id}",
         scoped=True,
@@ -118,8 +118,10 @@ async def test_a_personal_read_makes_its_round_trips(
     assert counted.total == budget.round_trips, made
     assert counted.transactions == budget.transactions, made
     assert counted.lock_statements == budget.lock_statements, made
-    # A personal org's owner takes no live-tenancy locks.
+    # A personal org's owner takes no live-tenancy locks: any lock is the
+    # workflow's own.
     assert counted.lock_statements_on("tenancy") == 0, made
+    assert counted.lock_statements_on("agent-graph") == budget.lock_statements, made
 
 
 async def test_a_request_refused_a_slot_answers_503_and_the_next_one_is_served(

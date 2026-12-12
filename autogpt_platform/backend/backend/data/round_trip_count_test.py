@@ -77,3 +77,25 @@ def test_lock_statements_are_counted_by_family():
     assert counted.lock_statements == 2
     assert counted.lock_statements_on("tenancy") == 1
     assert counted.lock_statements_on("agent-graph") == 1
+    # A family is matched whole, never as the start of another's name.
+    assert counted.lock_statements_on("agent") == 0
+    assert counted.lock_statements_on("tenancy:org") == 1
+
+
+def test_the_most_transactions_open_at_once_counts_nesting_not_turns():
+    counted = RoundTrips(
+        calls=[
+            TRANSACTION_START,
+            "findFirstAgentGraph",
+            "transaction commit",
+            TRANSACTION_START,
+            TRANSACTION_START,
+            "transaction rollback",
+            TRANSACTION_START,
+            "transaction commit",
+            "transaction commit",
+        ]
+    )
+
+    assert counted.transactions == 4
+    assert counted.most_open_transactions == 2

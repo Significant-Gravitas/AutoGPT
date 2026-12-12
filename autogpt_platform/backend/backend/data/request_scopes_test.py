@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import asynccontextmanager, nullcontext
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from autogpt_libs.auth.models import RequestContext
@@ -102,3 +104,57 @@ def test_work_started_to_outlive_the_request_has_no_record():
         )
 
     assert found is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "barrier, takes_locks",
+    [({}, False), ({"request_limited": False}, True), ({"client": object()}, True)],
+    ids=["the request's own", "not limited to the request", "a lease's own client"],
+)
+async def test_only_the_requests_own_barrier_answers_from_the_record(
+    set_live_leases, mocker, barrier, takes_locks
+):
+    """A barrier a lease holds on its own client, or one not limited to the
+    request, takes the locks on a scope the request verified as needing none."""
+    set_live_leases(LiveLeaseMode.OFF)
+    locked = mocker.patch.object(tenancy, "_lock_live_scope", AsyncMock())
+    mocker.patch.object(
+        tenancy, "_get_live_context", AsyncMock(return_value=_context())
+    )
+
+    @asynccontextmanager
+    async def transaction(*_args, **_kwargs):
+        yield object()
+
+    mocker.patch.object(tenancy, "_live_context_transaction", transaction)
+
+    with request_scopes.request_scope_record():
+        request_scopes.record_request_context(_context())
+        async with tenancy._live_context_barrier(
+            "user-1", "org-1", "team-1", **barrier
+        ) as ctx:
+            assert ctx is not None
+
+    assert locked.await_count == (1 if takes_locks else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inside_a_request", [True, False])
+async def test_a_workflow_locks_transaction_is_shared_only_inside_a_request(
+    inside_a_request: bool,
+):
+    """Inside a request, a barrier nested in another reuses its transaction;
+    outside one (the executor, the database manager), each opens its own."""
+    client = MagicMock()
+
+    @asynccontextmanager
+    async def transaction(**_kwargs):
+        yield object()
+
+    client.tx = transaction
+
+    with request_scopes.request_scope_record() if inside_a_request else nullcontext():
+        async with tenancy._request_or_direct_transaction(client) as outer:
+            async with tenancy._request_or_direct_transaction(client) as inner:
+                assert (inner is outer) is inside_a_request
