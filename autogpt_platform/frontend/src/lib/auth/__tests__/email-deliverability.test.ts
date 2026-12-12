@@ -57,6 +57,17 @@ describe("sign-up mail checks", () => {
     expect(mx).not.toHaveBeenCalled();
   });
 
+  test("Playwright keeps the address fallback offline when MX records are absent", async () => {
+    vi.stubEnv("NEXT_PUBLIC_PW_TEST", "true");
+    const v4 = vi.spyOn(Resolver.prototype, "resolve4").mockResolvedValue([]);
+    const v6 = vi.spyOn(Resolver.prototype, "resolve6").mockResolvedValue([]);
+    const dns = { ...sharedLookups(), resolveMx: failsWith("ENODATA") };
+
+    expect(await hasMailServer("signup.example", { dns })).toBe(false);
+    expect(v4).not.toHaveBeenCalled();
+    expect(v6).not.toHaveBeenCalled();
+  });
+
   test("regular sign-ups still check the domain and share one MX query", async () => {
     vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
     const mx = vi
