@@ -1,5 +1,5 @@
 import { environment } from "@/services/environment";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 interface useInfiniteScrollProps {
   scrollThreshold: number;
@@ -9,6 +9,14 @@ interface useInfiniteScrollProps {
   hasNextPage: boolean;
 }
 
+/**
+ * Loads the next page when the end-of-list loader comes into view. Only the
+ * IntersectionObserver says so: it knows the scroll area the list sits in,
+ * where the window's height does not, so a loader below that area but within
+ * the window counts as hidden. The observer is made again once each page has
+ * loaded, and its first report says whether the new rows pushed the loader
+ * out of view or more are needed to fill it.
+ */
 export const useInfiniteScroll = ({
   onLoadMore,
   hasNextPage,
@@ -18,66 +26,36 @@ export const useInfiniteScroll = ({
 }: useInfiniteScrollProps) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const endOfListRef = useRef<HTMLDivElement>(null);
-  const [isInView, setIsInView] = useState(false);
-  const isLoadingRef = useRef(false);
-
-  const loadMore = useCallback(async () => {
-    if (hasNextPage && !isFetchingNextPage && !isLoadingRef.current) {
-      isLoadingRef.current = true;
-      try {
-        fetchNextPage();
-        onLoadMore?.();
-      } finally {
-        isLoadingRef.current = false;
-      }
-    }
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage, onLoadMore]);
 
   useEffect(() => {
-    if (!hasNextPage || !endOfListRef.current || environment.isServerSide())
+    const loader = endOfListRef.current;
+    if (
+      !hasNextPage ||
+      isFetchingNextPage ||
+      !loader ||
+      environment.isServerSide()
+    )
       return;
 
     const observer = new IntersectionObserver(
-      (entries) => {
-        const [entry] = entries;
-        setIsInView(entry.isIntersecting);
+      ([entry]) => {
+        if (!entry?.isIntersecting) return;
+        observer.disconnect();
+        fetchNextPage();
+        onLoadMore?.();
       },
-      {
-        rootMargin: `${scrollThreshold}px`,
-      },
+      { rootMargin: `${scrollThreshold}px` },
     );
+    observer.observe(loader);
 
-    observer.observe(endOfListRef.current);
-
-    // Check if element is initially in view after a short delay to ensure DOM is ready
-    const checkInitialView = () => {
-      if (endOfListRef.current) {
-        const rect = endOfListRef.current.getBoundingClientRect();
-        const isInitiallyInView =
-          rect.top <= window.innerHeight + scrollThreshold &&
-          rect.bottom >= -scrollThreshold;
-
-        if (isInitiallyInView) {
-          setIsInView(true);
-        }
-      }
-    };
-
-    // Check immediately and after a short delay to catch cases where DOM updates
-    checkInitialView();
-    const timeoutId = setTimeout(checkInitialView, 100);
-
-    return () => {
-      clearTimeout(timeoutId);
-      observer.disconnect();
-    };
-  }, [hasNextPage, scrollThreshold]);
-
-  useEffect(() => {
-    if (isInView && hasNextPage && !isLoadingRef.current) {
-      loadMore();
-    }
-  }, [isInView, hasNextPage, loadMore]);
+    return () => observer.disconnect();
+  }, [
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+    onLoadMore,
+    scrollThreshold,
+  ]);
 
   return {
     containerRef,
