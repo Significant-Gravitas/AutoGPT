@@ -837,7 +837,7 @@ class TestLegacyRequests:
 
 
 def _modern_client(
-    extra: dict[str, list[_FakeResponse]]
+    extra: dict[str, list[_FakeResponse]],
 ) -> tuple[MCPClient, _Transport]:
     script = {"server/discover": [_FakeResponse(200, _rpc_result(DISCOVER_RESULT))]}
     script.update(extra)

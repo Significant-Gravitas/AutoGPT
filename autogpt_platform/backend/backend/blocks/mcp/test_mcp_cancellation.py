@@ -110,17 +110,13 @@ async def test_close_preserves_session_id_on_cancel_and_transient_errors_until_s
     assert client._session_id == "sess-1"
 
     with patch("backend.blocks.mcp.client.Requests") as MockRequests:
-        MockRequests.return_value.delete = AsyncMock(
-            return_value=MagicMock(status=503)
-        )
+        MockRequests.return_value.delete = AsyncMock(return_value=MagicMock(status=503))
         await client.close()
 
     assert client._session_id == "sess-1"
 
     with patch("backend.blocks.mcp.client.Requests") as MockRequests:
-        MockRequests.return_value.delete = AsyncMock(
-            return_value=MagicMock(status=204)
-        )
+        MockRequests.return_value.delete = AsyncMock(return_value=MagicMock(status=204))
         await client.close()
 
     assert client._session_id is None
