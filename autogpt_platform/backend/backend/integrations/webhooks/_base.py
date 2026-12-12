@@ -54,28 +54,6 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             if self._matches_tenancy(webhook, organization_id, team_id):
                 return webhook
 
-        # A legacy row predating tenancy stamping carries NULL org/team and
-        # is invisible to the tenancy-filtered lookup above; re-registering
-        # would duplicate the provider-side webhook. Rehome the legacy row
-        # instead (mirroring the manual-webhook path). It is looked up by its
-        # NULL tenancy, so the user's row for the same resource in another
-        # tenancy can't hide it, and by the same events (has_every), as a row
-        # subscribed to other events wouldn't fire the requested ones. A row
-        # in a DIFFERENT concrete tenancy still gets its own webhook below.
-        if organization_id is not None or team_id is not None:
-            if legacy := await integrations.find_webhook_by_credentials_and_props(
-                user_id=user_id,
-                credentials_id=credentials.id,
-                webhook_type=webhook_type,
-                resource=resource,
-                organization_id=None,
-                team_id=None,
-                events=events,
-            ):
-                return await integrations.set_webhook_tenancy(
-                    legacy.id, organization_id=organization_id, team_id=team_id
-                )
-
         return await self._create_webhook(
             user_id=user_id,
             webhook_type=webhook_type,
@@ -93,7 +71,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         events: list[str],
         graph_id: Optional[str] = None,
         preset_id: Optional[str] = None,
-        organization_id: str | None = None,
+        *,
+        organization_id: str,
         team_id: str | None = None,
     ) -> integrations.Webhook:
         """

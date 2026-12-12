@@ -292,13 +292,7 @@ async def test_a_store_submission_tags_its_listing_and_version(user_id):
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "listed_in, version_org",
-    [
-        ("personal", "listing"),
-        ("personal", "none"),
-        ("team", "listing"),
-        ("team", "none"),
-        ("team", "personal"),
-    ],
+    [("personal", "listing"), ("team", "listing"), ("team", "personal")],
 )
 async def test_an_approved_sub_workflow_is_listed_in_its_workflows_org(
     user_id, reviewer_id, listed_in, version_org
@@ -306,8 +300,8 @@ async def test_an_approved_sub_workflow_is_listed_in_its_workflows_org(
     """The sub-workflow of an approved submission is listed in the org of the
     submission's listing: the team org it was made in, or the creator's
     personal org. A version written before versions carried an org, which has
-    none or the personal org the org bootstrap gave it, doesn't change that.
-    Never the reviewer's."""
+    the personal org the org bootstrap gave it, doesn't change that. Never the
+    reviewer's."""
     await _creator_profile(user_id)
     team_org_id = await _team_org(user_id) if listed_in == "team" else None
     sub = await _graph(user_id, team_org_id)
@@ -315,12 +309,10 @@ async def test_an_approved_sub_workflow_is_listed_in_its_workflows_org(
         user_id, await _workflow_using(user_id, sub, team_org_id), team_org_id
     )
     personal_org_id, _ = await tenancy_for_new_row(user_id, None)
-    if version_org != "listing":
+    if version_org == "personal":
         await prisma.storelistingversion.update(
             where={"id": submission.listing_version_id},
-            data={
-                "organizationId": personal_org_id if version_org == "personal" else None
-            },
+            data={"organizationId": personal_org_id},
         )
 
     await _approve(submission, reviewer_id)
@@ -422,8 +414,8 @@ async def test_a_copy_into_a_team_needs_the_teams_org():
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_library_entry_restored_without_an_org_keeps_its_org(user_id):
-    """Re-adding a workflow from a caller that names no org, such as a key from
-    before organizations, restores its entry where it was, team and all."""
+    """Re-adding a workflow from a caller that names no org, such as a chat in
+    the web app, restores its entry where it was, team and all."""
     team_org_id = await _team_org(user_id)
     team_id = await _team(team_org_id, user_id)
     graph = await _graph(user_id, team_org_id)
@@ -477,47 +469,6 @@ async def test_a_version_saved_without_an_org_stays_in_the_workflows_org(user_id
         2,
         team_org_id,
         team_id,
-    )
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_version_of_a_workflow_from_before_orgs_goes_to_the_personal_org(
-    user_id,
-):
-    """A workflow made before orgs has no org on any version, so an edit that
-    names none, as a chat in the web app does, has none to stay in: the new
-    version and its library entry go to the owner's personal org and default
-    team."""
-    with _no_library_background_work():
-        graph, entry = await library_db.create_graph_in_library(
-            graph_db.Graph(name="Briefing", description="Summarises the week"),
-            user_id,
-        )
-        await prisma.agentgraph.update_many(
-            where={"id": graph.id}, data={"organizationId": None, "teamId": None}
-        )
-        await prisma.libraryagent.update_many(
-            where={"id": entry.id}, data={"organizationId": None, "teamId": None}
-        )
-
-        edited, _ = await library_db.update_graph_in_library(
-            graph_db.Graph(
-                id=graph.id, name="Briefing", description="Summarises the month"
-            ),
-            user_id,
-        )
-
-    personal_org_id, default_team_id = await _personal_tenancy(user_id)
-    row = await prisma.libraryagent.find_unique_or_raise(where={"id": entry.id})
-    assert (edited.version, edited.organization_id, edited.team_id) == (
-        2,
-        personal_org_id,
-        default_team_id,
-    )
-    assert (row.agentGraphVersion, row.organizationId, row.teamId) == (
-        2,
-        personal_org_id,
-        default_team_id,
     )
 
 
@@ -664,56 +615,6 @@ async def test_a_webhook_set_up_again_without_an_org_is_reused(user_id, github_t
     assert again.id == first.id
     register.assert_awaited_once()
     assert (again.organization_id, again.team_id) == await _personal_tenancy(user_id)
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_an_untagged_webhook_is_found_beside_another_orgs(
-    user_id, github_trigger
-):
-    """A webhook stored before tagging, and not tagged yet, is found again when
-    its trigger is set up without an org, and moved to the personal org, even
-    beside the user's webhook for the same repo in another org: the provider
-    gets no second registration."""
-    credentials, trigger_config = github_trigger
-    await _github_webhook(user_id, credentials.id, await _team_org(user_id))
-    untagged = await _github_webhook(user_id, credentials.id, None)
-    await prisma.integrationwebhook.update_many(
-        where={"id": untagged.id}, data={"organizationId": None, "teamId": None}
-    )
-    register = AsyncMock(return_value=("provider-hook-2", {}))
-
-    with patch.object(GithubWebhooksManager, "_register_webhook", register):
-        found, _ = await webhooks_utils.setup_webhook_for_block(
-            user_id,
-            GithubPullRequestTriggerBlock(),
-            trigger_config,
-            credentials=credentials,
-        )
-
-    assert found is not None and found.id == untagged.id
-    register.assert_not_awaited()
-    assert (found.organization_id, found.team_id) == await _personal_tenancy(user_id)
-
-
-async def _github_webhook(
-    user_id: str, credentials_id: str, organization_id: str | None
-) -> Webhook:
-    """A webhook for the pull requests of owner/repo, as `github_trigger`'s
-    trigger registers it."""
-    return await create_webhook(
-        Webhook(
-            id=str(uuid.uuid4()),
-            user_id=user_id,
-            provider=ProviderName.GITHUB,
-            credentials_id=credentials_id,
-            webhook_type="repo",
-            resource="owner/repo",
-            events=["pull_request.opened"],
-            secret="not-a-secret",
-            provider_webhook_id="provider-hook-1",
-            organization_id=organization_id,
-        )
-    )
 
 
 async def _personal_tenancy(user_id: str) -> tuple[str, str]:

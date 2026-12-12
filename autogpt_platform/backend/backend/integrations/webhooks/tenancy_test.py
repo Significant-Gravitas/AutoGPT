@@ -97,9 +97,7 @@ async def test_auto_webhook_does_not_reuse_mismatched_tenant(monkeypatch) -> Non
             "team_id": "team-1",
         }
     )
-    # The tenancy-scoped lookup answers with another tenancy's row, and there
-    # is no legacy row to rehome.
-    find_webhook = AsyncMock(side_effect=[mismatched, None])
+    find_webhook = AsyncMock(return_value=mismatched)
     create_webhook = AsyncMock(return_value=replacement)
 
     with (
@@ -121,76 +119,16 @@ async def test_auto_webhook_does_not_reuse_mismatched_tenant(monkeypatch) -> Non
         )
 
     assert result == replacement
-    assert find_webhook.await_args_list == [
-        call(
-            user_id="user-1",
-            credentials_id="cred-1",
-            webhook_type=manager.WebhookType.REPO,
-            resource="owner/repo",
-            organization_id=tenancy[0],
-            team_id=tenancy[1],
-            events=["push"],
-        )
-        for tenancy in (("org-1", "team-1"), (None, None))
-    ]
-    create_webhook.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_auto_webhook_rehomes_legacy_null_tenancy_row(monkeypatch) -> None:
-    """A pre-tenancy row (NULL org/team) is rehomed to the requested tenancy
-    instead of duplicating the provider-side webhook."""
-    monkeypatch.setattr(
-        webhooks_base.app_config, "platform_base_url", "https://example.com"
-    )
-    manager = GithubWebhooksManager()
-    legacy = _webhook(
-        provider=ProviderName.GITHUB,
-        webhook_type=manager.WebhookType.REPO,
-        resource="owner/repo",
-        organization_id=None,
-        team_id=None,
-    )
-    rehomed = legacy.model_copy(
-        update={"organization_id": "org-1", "team_id": "team-1"}
-    )
-    find_webhook = AsyncMock(side_effect=[None, legacy])
-    set_tenancy = AsyncMock(return_value=rehomed)
-    create_webhook = AsyncMock()
-
-    with (
-        patch.object(
-            integrations,
-            "find_webhook_by_credentials_and_props",
-            find_webhook,
-        ),
-        patch.object(integrations, "set_webhook_tenancy", set_tenancy),
-        patch.object(manager, "_create_webhook", create_webhook),
-    ):
-        result = await manager.get_suitable_auto_webhook(
-            user_id="user-1",
-            credentials=_credentials(ProviderName.GITHUB),
-            webhook_type=manager.WebhookType.REPO,
-            resource="owner/repo",
-            events=["push"],
-            organization_id="org-1",
-            team_id="team-1",
-        )
-
-    assert result == rehomed
-    assert find_webhook.await_args_list[1] == call(
+    find_webhook.assert_awaited_once_with(
         user_id="user-1",
         credentials_id="cred-1",
         webhook_type=manager.WebhookType.REPO,
         resource="owner/repo",
-        organization_id=None,
-        team_id=None,
+        organization_id="org-1",
+        team_id="team-1",
         events=["push"],
     )
-    set_tenancy.assert_awaited_once_with(
-        legacy.id, organization_id="org-1", team_id="team-1"
-    )
-    create_webhook.assert_not_awaited()
+    create_webhook.assert_awaited_once()
 
 
 @pytest.mark.asyncio
