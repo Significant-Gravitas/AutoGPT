@@ -30,7 +30,11 @@ from backend.blocks.github.issues import GithubAddLabelBlock
 from backend.blocks.github.repo import GithubCreateRepositoryBlock
 from backend.blocks.github.repo_files import GithubCreateFileBlock
 from backend.blocks.google.gmail import GmailSendBlock
-from backend.blocks.http import SendWebRequestBlock
+from backend.blocks.http import (
+    HttpMethod,
+    SendAuthenticatedWebRequestBlock,
+    SendWebRequestBlock,
+)
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.search import GetWikipediaSummaryBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
@@ -825,11 +829,43 @@ def test_an_irreversible_node_names_an_external_workflow(send_first):
         (SQLQueryBlock(), {}, (), BlockEffect.READ),
         (SQLQueryBlock(), {"read_only": False}, (), BlockEffect.EXTERNAL),
         (SQLQueryBlock(), {"read_only": True}, ("read_only",), None),
+        (SendWebRequestBlock(), {"method": 42}, (), None),
+        (SQLQueryBlock(), {"read_only": "yes"}, (), None),
     ],
-    ids=["no method", "POST", "HEAD", "SQL default", "SQL write", "SQL linked"],
+    ids=[
+        "no method",
+        "POST",
+        "HEAD",
+        "SQL default",
+        "SQL write",
+        "SQL linked",
+        "method not a string",
+        "read_only not a bool",
+    ],
 )
 def test_input_decided_blocks_follow_their_input(block, inputs, linked, effect):
     assert block_effect(block, inputs, linked) is effect
+
+
+@pytest.mark.parametrize(
+    "block, name, default, effect",
+    [
+        (SendWebRequestBlock(), "method", HttpMethod.GET, BlockEffect.READ),
+        (
+            SendAuthenticatedWebRequestBlock(),
+            "method",
+            HttpMethod.GET,
+            BlockEffect.READ,
+        ),
+        (SQLQueryBlock(), "read_only", False, BlockEffect.EXTERNAL),
+    ],
+    ids=["web request", "authenticated web request", "SQL query"],
+)
+def test_an_unset_input_is_decided_by_the_blocks_own_default(
+    monkeypatch, block, name, default, effect
+):
+    monkeypatch.setattr(block.input_schema.model_fields[name], "default", default)
+    assert block_effect(block, {}) is effect
 
 
 async def test_a_workflow_the_lookup_misses_asks(gate):
