@@ -83,6 +83,7 @@ async def test_who_may_act_on_a_teams_and_an_organizations_rows(
     for action in (SharedAction.VIEW, SharedAction.EDIT, SharedAction.RUN):
         assert await refusal(teammate, team, action) is ALLOWED
     assert await refusal(teammate, team, SharedAction.DELETE) == ownership.ROLE_REFUSES
+    assert await refusal(teammate, team, SharedAction.SHARE) == ownership.ROLE_REFUSES
     assert await refusal(team_billing, team, SharedAction.VIEW) == (
         ownership.ROLE_REFUSES
     )

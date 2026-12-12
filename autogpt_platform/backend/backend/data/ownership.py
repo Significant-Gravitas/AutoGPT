@@ -43,6 +43,7 @@ class SharedAction(str, Enum):
     EDIT = "edit"  # save or activate a version, change its library entry
     RUN = "run"
     DELETE = "delete"
+    SHARE = "share"  # share it with another team, see or stop its shares
     USE_CONNECTION = "use_connection"  # see a connection, pick it, run with it
     MANAGE_CONNECTIONS = "manage_connections"  # add or give one
     REMOVE_CONNECTION = "remove_connection"
@@ -56,6 +57,8 @@ _ROLES: dict[SharedAction, tuple[OrgAction, TeamAction]] = {
     SharedAction.EDIT: (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS),
     SharedAction.RUN: (OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS),
     SharedAction.DELETE: (OrgAction.DELETE_RESOURCES, TeamAction.DELETE_AGENTS),
+    # Whoever may delete it: on a team's row, that team's admins.
+    SharedAction.SHARE: (OrgAction.DELETE_RESOURCES, TeamAction.DELETE_AGENTS),
     SharedAction.USE_CONNECTION: (
         OrgAction.EXECUTE_RESOURCES,
         TeamAction.USE_CREDENTIALS,

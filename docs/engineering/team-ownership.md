@@ -42,6 +42,7 @@ On a team's or organization's row, `backend/data/ownership.py` decides
 | view, save a version, activate | `VIEW_RESOURCES` / `CREATE_RESOURCES` | `VIEW_AGENTS` / `CREATE_AGENTS` |
 | run | `EXECUTE_RESOURCES` | `EXECUTE_AGENTS` |
 | delete, take out of the library | `DELETE_RESOURCES` (owner, admins) | `DELETE_AGENTS` (team admins) |
+| share with another team, see or stop its shares | `DELETE_RESOURCES` (owner, admins) | `DELETE_AGENTS` (team admins) |
 
 Someone in a team organization who isn't in the team may only look at its
 rows (`team_access` in `autogpt_libs/auth/permissions.py`): the org's owner
@@ -49,10 +50,12 @@ and admins on any team, and on an open team anyone whose org role covers
 workflows. They read a workflow as a shared copy (`reads_as_owner`), as
 anyone outside its owners does. Everything else there takes joining the team,
 and then their role in the team decides, the org's owner and admins included.
-The one exception is removing a connection (below). Personal organizations
-have no such view. Billing-only roles get nothing. Archived teams and deleted
-orgs grant nothing. Someone outside the org or team gets "not found", as their
-reads do.
+Two things follow their own rule: removing a connection (below), and
+sharing (`backend/api/features/orgs/grant_db.py`). The org's owner and admins
+may share any workflow, a person may share their own, and a team's admins
+may share the team's. Personal organizations have no such view. Billing-only
+roles get nothing. Archived teams and deleted orgs grant nothing. Someone
+outside the org or team gets "not found", as their reads do.
 
 ## Defaults
 
