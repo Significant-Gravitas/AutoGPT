@@ -375,7 +375,10 @@ async def test_a_field_name_that_reads_as_a_formula_is_inert_in_the_export():
         }
     )
 
-    header = next(csv.reader(io.StringIO(routes.rows_csv(info, []))))
+    # The header is the export's first chunk, written before any row is read.
+    pages = routes.csv_pages("user-1", info)
+    header = next(csv.reader(io.StringIO(await anext(pages))))
+    await pages.aclose()
 
     assert header == ['\'=HYPERLINK("x")', "company"]
 

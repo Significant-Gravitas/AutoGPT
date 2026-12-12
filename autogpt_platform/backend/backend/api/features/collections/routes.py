@@ -2,12 +2,13 @@
 
 import csv
 import io
+from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 import autogpt_libs.auth as autogpt_auth_lib
 from fastapi import APIRouter, Depends, Path, Query, Response, Security, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.features.pages.resolve import owner_today
@@ -16,10 +17,12 @@ from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.collections import db, files
 from backend.data.collections.model import (
     MAX_COLLECTIONS_PER_USER,
+    MAX_CURSOR_CHARS,
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
     MAX_HOPS,
     MAX_NOTE_CHARS,
+    MAX_QUERY_LIMIT,
     MAX_ROW_BYTES,
     MAX_ROWS,
     OWNER,
@@ -153,6 +156,13 @@ async def list_rows(
         Query(max_length=4_000, description="A RowFilterRequest as JSON."),
     ] = None,
     offset: Annotated[int, Query(ge=0, le=MAX_ROWS)] = 0,
+    cursor: Annotated[
+        str | None,
+        Query(
+            max_length=MAX_CURSOR_CHARS,
+            description="The previous page's next_cursor.",
+        ),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     links_to: Annotated[
         str | None,
@@ -183,6 +193,7 @@ async def list_rows(
         sort=Sort(field=sort, direction=direction) if sort else None,
         waiting_only=waiting,
         offset=offset,
+        cursor=cursor,
         limit=limit,
         links_to=links_to,
         hops=hops,
@@ -214,19 +225,12 @@ async def export_collection(
     collection_id: CollectionID,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> Response:
-    """Every row as CSV, one column per field, in the collection's order."""
+    """Every row as CSV, one column per field, in the collection's order,
+    streamed a page at a time."""
     await _require_flag(user_id)
     owned = await _owned(user_id, collection_id)
-    rows = []
-    while len(rows) < owned.row_count:
-        page = await db.query_rows(
-            user_id, owned.id, RowQuery(limit=200, offset=len(rows))
-        )
-        if not page.rows:
-            break
-        rows += page.rows
-    return Response(
-        content=rows_csv(owned, rows),
+    return StreamingResponse(
+        csv_pages(user_id, owned),
         media_type="text/csv",
         headers={"Content-Disposition": _disposition(owned.name)},
     )
@@ -516,13 +520,25 @@ def _stale(error: StaleRowError) -> JSONResponse:
     return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
 
 
-def rows_csv(collection: CollectionInfo, rows: list[CollectionRowRecord]) -> str:
-    out = io.StringIO()
-    writer = csv.writer(out)
+async def csv_pages(user_id: str, collection: CollectionInfo) -> AsyncIterator[str]:
     names = [field.name for field in collection.fields]
-    writer.writerow([_csv_cell(name) for name in names])
-    for row in rows:
-        writer.writerow([_csv_cell(row.values.get(name)) for name in names])
+    yield _csv_lines([[_csv_cell(name) for name in names]])
+    cursor: str | None = None
+    while True:
+        page = await db.query_rows(
+            user_id, collection.id, RowQuery(limit=MAX_QUERY_LIMIT, cursor=cursor)
+        )
+        yield _csv_lines(
+            [[_csv_cell(row.values.get(name)) for name in names] for row in page.rows]
+        )
+        cursor = page.next_cursor
+        if cursor is None:
+            return
+
+
+def _csv_lines(lines: list[list[str]]) -> str:
+    out = io.StringIO()
+    csv.writer(out).writerows(lines)
     return out.getvalue()
 
 

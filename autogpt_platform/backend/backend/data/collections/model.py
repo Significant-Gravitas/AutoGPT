@@ -9,15 +9,23 @@ from pydantic import BaseModel, Field
 from backend.util.exceptions import NotFoundError
 
 MAX_COLLECTIONS_PER_USER = 50
-MAX_ROWS = 5_000
+# An unfiltered sorted page of 50 over 50,000 rows missed 150 ms at p95; 20,000 met it.
+MAX_ROWS = 20_000
+MAX_ROWS_PER_USER = 200_000
 MAX_FIELDS = 30
 MAX_ROW_BYTES = 8_192
 MAX_TEXT_CHARS = 2_000
+# Text sorts by its first this many characters, so a page's cursor stays small.
+SORT_PREFIX_CHARS = 200
+# A cursor holding the longest sort value, every character escaped, fits well inside.
+MAX_CURSOR_CHARS = 4_096
 MAX_OPTIONS = 20
 MAX_NAME_CHARS = 80
 MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
+# Groups a chart or a summary reads, the first in label order.
+MAX_GROUPS = 100
 # Fields one link away a query fills in: two row buttons of six inputs each.
 MAX_HOPS = 12
 MAX_LINK_FIELDS = 5
@@ -313,6 +321,11 @@ class RowQuery(BaseModel):
     waiting_only: bool = False
     limit: int = Field(default=50, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=0, ge=0, le=MAX_ROWS)
+    cursor: str | None = Field(
+        default=None,
+        max_length=MAX_CURSOR_CHARS,
+        description="Where the previous page ended, from its next_cursor.",
+    )
     today: date | None = Field(
         default=None, description="The reader's date; UTC's when not given."
     )
@@ -329,6 +342,9 @@ class RowQuery(BaseModel):
 class RowPage(BaseModel):
     rows: list[CollectionRowRecord]
     total: int
+    next_cursor: str | None = Field(
+        default=None, description="The next page's cursor; None on the last page."
+    )
     # Held values across the rows the query matches, waiting_only aside.
     waiting: int = 0
 
