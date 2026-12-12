@@ -4,7 +4,7 @@ import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExe
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Input } from "@/components/atoms/Input/Input";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-import { CredentialsInput } from "../../../../../../../../../../components/contextual/CredentialsInput/CredentialsInput";
+import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/components/RunCredentialField";
 import {
   getAgentCredentialsFields,
   getAgentInputFields,
@@ -180,13 +180,15 @@ export function SelectedTemplateView({
               <RunDetailCard title="Task Credentials">
                 <div className="flex flex-col gap-6">
                   {credentialFields.map(([key, inputSubSchema]) => (
-                    <CredentialsInput
+                    <RunCredentialField
                       key={key}
                       schema={
                         { ...inputSubSchema, discriminator: undefined } as any
                       }
                       selectedCredentials={
-                        credentials[key] ?? inputSubSchema.default
+                        Object.hasOwn(credentials, key)
+                          ? credentials[key]
+                          : inputSubSchema.default
                       }
                       onSelectCredentials={(value) =>
                         setCredentialValue(key, value!)

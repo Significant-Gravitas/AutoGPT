@@ -1,4 +1,3 @@
-import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
 import {
   Accordion,
   AccordionContent,
@@ -11,7 +10,7 @@ import {
   PickerField,
   useCredentialsGroupedView,
 } from "./useCredentialsGroupedView";
-import { ProviderKeyNotice } from "./components/ProviderKeyNotice";
+import { RunCredentialField } from "./components/RunCredentialField";
 import { SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -76,19 +75,11 @@ export function CredentialsGroupedView({
 
   function renderField({ key, schema, pickerSchema, autoSelect }: PickerField) {
     const isOptional = !requiredCredentials.has(key);
-    if (!pickerSchema) {
-      return (
-        <ProviderKeyNotice
-          key={key}
-          providers={schema.credentials_provider ?? []}
-          isOptional={isOptional}
-        />
-      );
-    }
     return (
-      <CredentialsInput
+      <RunCredentialField
         key={key}
-        schema={pickerSchema}
+        schema={{ ...schema, discriminator: undefined }}
+        initialProvider={pickerSchema?.credentials_provider[0]}
         selectedCredentials={inputCredentials?.[key]}
         onSelectCredentials={(value) => {
           handleFieldChange(key, value);
