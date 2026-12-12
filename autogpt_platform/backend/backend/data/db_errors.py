@@ -38,6 +38,7 @@ from prisma.errors import DataError
 from prisma.http_abstract import AbstractResponse
 from prisma.utils import is_dict
 
+
 def _indent_query(content: str, prefix: str) -> str:
     """``textwrap.indent`` for a built query: indent each non-blank line,
     splitting only on ``\\n`` so Unicode line boundaries inside string
@@ -50,7 +51,7 @@ def _indent_query(content: str, prefix: str) -> str:
 # prisma._builder does ``from textwrap import indent``, so replacing the
 # name in that module patches query building without touching textwrap
 # itself or any other caller.
-_prisma_builder.indent = _indent_query  # type: ignore[attr-defined]
+setattr(_prisma_builder, "indent", _indent_query)
 
 # The server can't be reached (P1001), was reached but timed out (P1002), the
 # server closed the connection (P1017).
