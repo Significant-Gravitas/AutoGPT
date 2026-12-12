@@ -15,6 +15,7 @@ from backend.data.db_accessors import execution_db, pages_db
 from backend.data.execution import GraphExecution
 from backend.util.exceptions import NotFoundError
 
+from .collection_design import CollectionSection
 from .db import PageRecord, StaleRevisionError
 from .design import (
     CardsSection,
@@ -147,6 +148,28 @@ async def remove_section(
     )
 
 
+async def add_section(
+    user_id: str, page_id: str | None, title: str, section: CollectionSection
+) -> ResolvedPage:
+    """*section* added at the end of the page, or as a new page's only one."""
+    if page_id is None:
+        design = PageDesign(title=title, sections=[section])
+        await _refuse_problems(user_id, design)
+        created = await pages_db().create_page(
+            user_id, design.title, design.model_dump(mode="json", exclude_none=True)
+        )
+        return await resolve_record(user_id, created)
+    record, stored = await _stored(user_id, page_id)
+    grown = PageDesign.model_validate(
+        {
+            **stored.model_dump(),
+            "sections": [*stored.model_dump()["sections"], section.model_dump()],
+        }
+    )
+    await _refuse_problems(user_id, grown)
+    return await _save_edit(user_id, record, grown)
+
+
 def _unbind_missing(design: PageDesign) -> PageDesign:
     """*design* without the form defaults and row buttons that read a workflow
     no section shows any more, which would make their whole section stale."""
@@ -214,6 +237,12 @@ async def _stored(
             f"This page changed since revision {based_on}; it is at revision {record.revision} now"
         )
     return record, stored_design(record)
+
+
+async def _refuse_problems(user_id: str, design: PageDesign) -> None:
+    _, problems = await check(user_id, design)
+    if problems:
+        raise ValueError(f"This can't go on the page: {problems[0].message}")
 
 
 async def _save_edit(

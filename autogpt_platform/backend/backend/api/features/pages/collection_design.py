@@ -13,6 +13,7 @@ from backend.data.collections.fields import FieldSet
 from backend.data.collections.model import (
     MAX_CONDITIONS,
     MAX_FIELD_NAME_CHARS,
+    WRITTEN_BY,
     AggregateOp,
     Bucket,
     CollectionError,
@@ -161,7 +162,7 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
     if isinstance(section, CollectionTableSection):
         if not any(c.casefold() in names for c in section.columns):
             return ["none of the table's columns is a field of the collection"]
-        named = [c.field for c in section.filter]
+        named = _filtered(section.filter)
         if section.sort:
             named.append(section.sort.field)
         return (
@@ -172,7 +173,7 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
     if isinstance(section, CollectionNumbersSection):
         problems = []
         for number in section.numbers:
-            problems += _missing([c.field for c in number.filter], names)
+            problems += _missing(_filtered(number.filter), names)
             problems += _runnable(number.filter, names, collection)
             if number.op != "count":
                 problems += _number_field(number.label, number.field, names)
@@ -182,7 +183,7 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
             [
                 section.card_title,
                 *section.card_fields,
-                *[c.field for c in section.filter],
+                *_filtered(section.filter),
             ],
             names,
         )
@@ -197,7 +198,7 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
         named = [
             section.card_title,
             *section.card_fields,
-            *[c.field for c in section.filter],
+            *_filtered(section.filter),
         ]
         if section.sort:
             named.append(section.sort.field)
@@ -208,7 +209,7 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
             + _button_fields(section.buttons, names)
         )
     if isinstance(section, CollectionChartSection):
-        problems = _missing([c.field for c in section.filter], names)
+        problems = _missing(_filtered(section.filter), names)
         problems += _runnable(section.filter, names, collection)
         if names.get(section.group_by.casefold()) not in (
             FieldType.SELECT,
@@ -275,6 +276,10 @@ def _names(collection: CollectionInfo) -> dict[str, FieldType]:
         for name in (field.name, *field.aliases):
             names[name.casefold()] = field.type
     return names
+
+
+def _filtered(conditions: list[Condition]) -> list[str]:
+    return [c.field for c in conditions if c.field != WRITTEN_BY]
 
 
 def _missing(named: list[str], names: dict[str, FieldType]) -> list[str]:
