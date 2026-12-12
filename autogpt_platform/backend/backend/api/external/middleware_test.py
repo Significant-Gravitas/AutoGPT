@@ -282,6 +282,42 @@ async def test_long_action_releases_principal_lock_and_rechecks_before_return(mo
 
 
 @pytest.mark.asyncio
+async def test_a_personal_keys_long_action_rechecks_it_before_return(
+    mocker, set_live_leases
+) -> None:
+    """A route that lets the check go while it acts (`hold_until_return`
+    False, as block execution does) reads a personal key again, with no lock
+    and no transaction, once the action returns: one revoked during the
+    action is refused."""
+    set_live_leases(LiveLeaseMode.OFF)
+    mocker.patch.object(
+        middleware,
+        "prisma",
+        MagicMock(tx=MagicMock(side_effect=AssertionError("opened a transaction"))),
+    )
+    row = MagicMock(
+        status=APIKeyStatus.ACTIVE,
+        userId="user-1",
+        permissions=[APIKeyPermission.EXECUTE_BLOCK],
+    )
+    delegate = MagicMock(find_unique=AsyncMock(return_value=row))
+    mocker.patch.object(middleware.PrismaAPIKey, "prisma", return_value=delegate)
+    key = api_key_auth(APIKeyPermission.EXECUTE_BLOCK).model_copy(
+        update={"in_owners_personal_scope": True}
+    )
+
+    with pytest.raises(HTTPException, match="no longer active") as refused:
+        async with middleware._live_authorization_principal(
+            key, (APIKeyPermission.EXECUTE_BLOCK,), hold_until_return=False
+        ):
+            assert delegate.find_unique.await_count == 1
+            row.status = APIKeyStatus.REVOKED
+
+    assert refused.value.status_code == 401
+    assert delegate.find_unique.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_oauth_without_app_scope_uses_live_default_context(mocker) -> None:
     token = OAuthAccessTokenInfo(
         id="token-1",

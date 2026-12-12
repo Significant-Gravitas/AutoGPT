@@ -32,7 +32,9 @@ KEY_ROW_LOCK = 'queryRaw SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE'
 # GET /v1/me with a personal key, once the first request filled the caches:
 # the key's candidates by head, the personal org and the default team it acts
 # in, and the key's live row. With the row lock, the transaction's start and
-# commit and the lock statement come on top.
+# commit and the lock statement come on top. The count relies on the warm-up
+# request's membership answer still being cached for the counted one
+# (`middleware.MEMBERSHIP_CACHE_SECONDS`, 10 s); the two run back to back.
 PERSONAL_KEY_ROUND_TRIPS = 4
 
 

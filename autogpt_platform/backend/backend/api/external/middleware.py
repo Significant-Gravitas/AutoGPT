@@ -132,7 +132,7 @@ async def _check_live_principal(
         ):
             raise _auth_error("API key no longer exists")
         key = await PrismaAPIKey.prisma(db).find_unique(where={"id": auth.id})
-        if key is None and not lock:
+        if key is None:
             raise _auth_error("API key no longer exists")
         _check_api_key(key, auth, permissions)
     elif isinstance(auth, OAuthAccessTokenInfo):
@@ -175,11 +175,11 @@ async def _locked_oauth_rows(
 
 
 def _check_api_key(
-    key: PrismaAPIKey | None,
+    key: PrismaAPIKey,
     auth: APIKeyInfo,
     permissions: tuple[APIKeyPermission, ...],
 ) -> None:
-    if key is None or key.status != APIKeyStatus.ACTIVE:
+    if key.status != APIKeyStatus.ACTIVE:
         raise _auth_error("API key is no longer active")
     if key.userId != auth.user_id:
         raise _auth_error("API key owner changed")

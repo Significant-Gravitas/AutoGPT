@@ -18,9 +18,12 @@ class APIAuthorizationInfo(BaseModel):
     # When set, actions authorized by this principal are pinned to this
     # team within ``organization_id`` (API keys minted with a team scope).
     team_id_restriction: Optional[str] = None
-    # Set by the External API as it binds the credential to the scope it
-    # acts in (`backend.api.org_rollout.resolve_credential_scope`); never
-    # serialized, so it is False wherever it wasn't bound this request.
+    # Set only by the External API as it binds the credential to the scope it
+    # acts in (`_in_credential_scope` in `backend.api.external.middleware`,
+    # from `backend.api.org_rollout.resolve_credential_scope`); never
+    # serialized, so it is False wherever it wasn't bound this request. True
+    # skips the credential's row locks, so a copy that moves a bound
+    # credential to another scope must set it back to False.
     in_owners_personal_scope: SkipJsonSchema[bool] = Field(
         default=False,
         exclude=True,

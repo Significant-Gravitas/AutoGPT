@@ -94,19 +94,26 @@ async def test_external_auth_refuses_a_team_without_an_organization(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "org,team,acts_in",
+    "org,team,acts_in,owners_personal_scope",
     [
-        (None, None, PERSONAL),
-        ("personal", None, PERSONAL),
-        (None, "default-team", PERSONAL),
-        ("personal", "default-team", PERSONAL),
-        ("shared", None, ("shared", None)),
-        ("shared", "shared-team", ("shared", "shared-team")),
+        (None, None, PERSONAL, True),
+        ("personal", None, PERSONAL, True),
+        (None, "default-team", PERSONAL, True),
+        ("personal", "default-team", PERSONAL, True),
+        # Pinned to another workspace of the personal org: it acts there and
+        # keeps its row locks, as the web app's requests there keep theirs.
+        ("personal", "other-team", ("personal", "other-team"), False),
+        ("shared", None, ("shared", None), False),
+        ("shared", "shared-team", ("shared", "shared-team"), False),
     ],
 )
 async def test_credential_scope_is_where_it_was_issued(
-    org, team, acts_in, default_team
+    org, team, acts_in, owners_personal_scope, default_team
 ):
+    scope = await org_rollout.resolve_credential_scope("owner", org, team)
+
+    assert (scope.organization_id, scope.team_id) == acts_in
+    assert scope.in_owners_personal_scope is owners_personal_scope
     assert await org_rollout.credential_scope("owner", org, team) == acts_in
 
 
