@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse
 
 from backend.api.features.blocks.routes import router
 from backend.api.utils.exceptions import add_exception_handlers
-from backend.blocks._base import Block
+from backend.blocks._base import Block, BlockSchemaInput
 from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.executor import direct_block_run_parent
 from backend.executor.direct_block_execution import (
@@ -37,9 +37,11 @@ async def health() -> dict[str, str]:
 
 
 class _Block:
-    """Has Block's default deadline unless it sets its own, as a real block does."""
+    """Has Block's default deadline unless it sets its own, as a real block does,
+    and no credentials fields, so the route runs it."""
 
     disabled = False
+    input_schema = BlockSchemaInput
 
     @property
     def direct_run_timeout_seconds(self) -> float:
