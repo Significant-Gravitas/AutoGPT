@@ -8,6 +8,7 @@ import { emptyTurnLog, type LogRow, type PersistedRow } from "../turnLog";
 import {
   gapBeforePrompt,
   gapBeforeTurn,
+  gapSegment,
   locatePrompt,
   mergeRows,
   newTurnSegment,
@@ -178,6 +179,42 @@ describe("gapBeforePrompt", () => {
     const gap = gapBeforePrompt(segments, 2, 0, ROWS, -Infinity);
 
     expect(gap?.rows.map((r) => r.sequence)).toEqual([2, 3]);
+  });
+
+  it("shows another tab's turn after a promoted follow-up, once, on refresh or send", () => {
+    // The turn already holds the follow-up (2) and its reply (3). The
+    // promoted chip stays in the tail without a sequence of its own.
+    const tail = [
+      sent("lima", 0),
+      newTurnSegment("turn-1", {
+        ...emptyTurnLog(),
+        rows: [
+          row("first", "Lima.", 1),
+          { ...row("follow-up", "mike", 2), role: "user" },
+          row("reply", "Mike.", 3),
+        ],
+      }),
+      userSegment(prompt("mike"), "chip"),
+    ];
+
+    expect(gapSegment(tail, Infinity, ROWS)?.rows).toEqual(ROWS.slice(4));
+    const next = [...tail, sent("oscar", 6)];
+    expect(gapBeforePrompt(next, 3, 0, ROWS, -Infinity)?.rows).toEqual(
+      ROWS.slice(4),
+    );
+  });
+
+  it("does not add the promoted follow-up again if its row is still outside the turn", () => {
+    const tail = [
+      sent("lima", 0),
+      newTurnSegment("turn-1", {
+        ...emptyTurnLog(),
+        rows: [row("first", "Lima.", 1)],
+      }),
+      userSegment(prompt("mike"), "chip"),
+    ];
+
+    expect(gapSegment(tail, Infinity, ROWS)).toBeNull();
   });
 
   it("takes nothing when the prompt follows the tail at once", () => {

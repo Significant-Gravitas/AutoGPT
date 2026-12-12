@@ -339,8 +339,42 @@ export function gapBeforeTurn(
   return rowsBetween(first - 1, start, rows);
 }
 
+/** The chips a turn already renders, one per matching user row. */
+export function drainedChips(segments: readonly Segment[]) {
+  const texts = new Map<string, number>();
+  for (const seg of segments) {
+    if (seg.kind !== "turn") continue;
+    for (const row of seg.log.rows) {
+      if (row.role !== "user") continue;
+      texts.set(row.content, (texts.get(row.content) ?? 0) + 1);
+    }
+  }
+  const drained = new Set<UserSegment>();
+  for (const seg of segments) {
+    if (seg.kind !== "user" || seg.origin !== "chip") continue;
+    const text = textOf(seg.message);
+    const count = texts.get(text) ?? 0;
+    if (count === 0) continue;
+    texts.set(text, count - 1);
+    drained.add(seg);
+  }
+  return drained;
+}
+
+function textOf(message: UIMessage) {
+  return message.parts
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("");
+}
+
 export function tailEndSequence(segments: readonly Segment[]) {
-  const last = segments[segments.length - 1];
+  let last = segments.at(-1);
+  // Only look past chips the renderer skips. A still-visible chip must
+  // keep its place until the turn takes its row, or it can appear twice.
+  if (last?.kind === "user" && last.origin === "chip") {
+    const drained = drainedChips(segments);
+    last = segments.findLast((seg) => seg.kind !== "user" || !drained.has(seg));
+  }
   if (!last) return null;
   if (last.kind === "rows")
     return last.rows[last.rows.length - 1]?.sequence ?? null;
@@ -449,9 +483,7 @@ export function locatePrompt(
 ) {
   if (seg.persistedId)
     return rows.find((r) => r.id === seg.persistedId) ?? null;
-  const text = seg.message.parts
-    .map((p) => (p.type === "text" ? p.text : ""))
-    .join("");
+  const text = textOf(seg.message);
   const row = rows.find(
     (r) =>
       r.role === "user" &&
