@@ -97,3 +97,38 @@ for (const modal of [false, true]) {
     });
   });
 }
+
+test("pointer and keyboard focus return to an icon menu trigger", async ({
+  page,
+}) => {
+  await page.goto("/src/playwright/tooltip/index.html?variant=icon-menu");
+  const trigger = page.getByRole("button", { name: "More actions" });
+  const tooltip = page.getByRole("tooltip", { name: "More actions" });
+
+  await trigger.click();
+  await page.getByRole("menuitem", { name: "Menu action" }).click();
+  await expect(trigger).toBeFocused();
+  await expect(tooltip).toHaveCount(0);
+
+  await trigger.hover();
+  await expect(tooltip).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toHaveCount(0);
+
+  await trigger.press("ArrowDown");
+  await expect(page.getByRole("menuitem")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(tooltip).toBeVisible();
+
+  // A menu opened from the keyboard can also be dismissed with the mouse.
+  await trigger.press("ArrowDown");
+  await page.getByRole("menuitem").click();
+  await expect(trigger).toBeFocused();
+  await expect(tooltip).toHaveCount(0);
+
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(trigger).toBeFocused();
+  await expect(tooltip).toBeVisible();
+});
