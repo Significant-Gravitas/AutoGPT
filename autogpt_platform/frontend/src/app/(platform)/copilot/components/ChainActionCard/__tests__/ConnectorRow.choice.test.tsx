@@ -5,7 +5,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectorRow } from "../ConnectorRow";
-import type { ConnectorRow as Row } from "../helpers";
+import {
+  toConnectorRows,
+  type ConnectorRequest,
+  type ConnectorRow as Row,
+} from "../helpers";
 
 vi.mock("@/app/api/__generated__/endpoints/experts/experts", () => ({
   useListExpertCredentials: () => ({
@@ -147,6 +151,51 @@ describe("ConnectorRow with several saved accounts for one provider", () => {
     expect(current.onConnected).toHaveBeenCalled();
     // Two accounts still match, which used to clear the selection again.
     expect(screen.getByText("Connected")).toBeDefined();
+  });
+
+  it("fills a matching card that arrives after the first auto-selection", () => {
+    const first: ConnectorRequest = {
+      id: "first",
+      fields: [["account", row().schema]],
+      selected: {},
+      onChange: vi.fn(),
+      onConnected: vi.fn(),
+    };
+    const second = { ...first, id: "second", onChange: vi.fn() };
+    const [initial] = toConnectorRows([first], []);
+    const view = renderRow(initial, [work]);
+    expect(first.onChange).toHaveBeenCalledWith(
+      "account",
+      expect.objectContaining({ id: work.id }),
+    );
+
+    const selected = { ...work, type: "api_key" as const };
+    const [merged] = toConnectorRows(
+      [{ ...first, selected: { account: selected } }, second],
+      [],
+    );
+    view.rerender(<StatefulRow current={merged} />);
+
+    expect(second.onChange).toHaveBeenCalledWith("account", selected);
+    expect(first.onChange).toHaveBeenCalledTimes(1);
+    expect(first.onConnected).not.toHaveBeenCalled();
+  });
+
+  it("does not overwrite differing selections when cards merge", () => {
+    const cards = [work, personal].map(
+      (account): ConnectorRequest => ({
+        id: account.id,
+        fields: [["account", row().schema]],
+        selected: { account: { ...account, type: "api_key" } },
+        onChange: vi.fn(),
+        onConnected: vi.fn(),
+      }),
+    );
+    const [merged] = toConnectorRows(cards, []);
+    renderRow(merged, [work, personal]);
+
+    expect(merged.hasUnansweredTarget).toBe(true);
+    for (const card of cards) expect(card.onChange).not.toHaveBeenCalled();
   });
 
   it("still connects a single saved account on its own", () => {

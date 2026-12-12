@@ -202,7 +202,10 @@ export function ConnectorRow({ row }: Props) {
       row.select(undefined);
       return;
     }
-    if (row.selected) return;
+    if (row.selected) {
+      if (selectedStillFits) row.fillMissing?.();
+      return;
+    }
     // The account just signed in with wins over the others that also fit.
     // It is picked once the provider list has it, so it is judged on the
     // scopes the backend stored rather than on what the sign-in reported.
@@ -225,13 +228,17 @@ export function ConnectorRow({ row }: Props) {
     });
   });
   // row.select is rebuilt each render by the card, so only these decide.
+  const canFillMissing = !!row.fillMissing;
   const rejectedKey = rejectedIds.join();
   const renewedKey = renewedIds.join();
   useEffect(() => {
     syncSelection();
   }, [
+    syncSelection,
     savedCredential?.id,
     row.selected,
+    canFillMissing,
+    selectedStillFits,
     allProviders,
     awaitingNewAccount,
     pendingCredentialId,

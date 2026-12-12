@@ -102,12 +102,13 @@ export interface ConnectorRow {
    *  reports the FIRST target's value, so without this a second card asking
    *  for the same provider reads as answered while its field is still empty. */
   hasUnansweredTarget: boolean;
+  fillMissing?: () => void;
   /** Saved credentials a merged card reported refused. None is usable until
    *  the user signs in to it again from this row. */
   rejectedCredentialIds: string[];
 }
 
-/** Flattens every request into one row per provider: two tools asking for
+/** Groups compatible requests by provider, host and credential types. Two tools asking for
  *  GitHub is one "Connect GitHub", and connecting it answers both. Fields
  *  whose provider can't be resolved are dropped — nothing to connect. */
 export function toConnectorRows(
@@ -130,7 +131,10 @@ export function toConnectorRows(
       const provider = schema.credentials_provider?.[0];
       if (!provider) continue;
       const hosts = credentialHosts(schema);
-      const rowKey = JSON.stringify([provider, hosts]);
+      // A Discord bot token and a Discord OAuth account cannot answer
+      // each other's cards. Only merge identical sets of accepted types.
+      const types = [...new Set<string>(schema.credentials_types ?? [])].sort();
+      const rowKey = JSON.stringify([provider, hosts, types]);
       const row = rows.get(rowKey);
       if (!row) {
         rows.set(rowKey, {
@@ -147,11 +151,7 @@ export function toConnectorRows(
         row.expertGrant,
         schema.expert_grant as ExpertGrant | undefined,
       );
-      // One row answers every card that asked for this provider, so it must
-      // request the union of their scopes — keeping only the first card's
-      // leaves the others permanently unsatisfiable. Scopes only: merging
-      // `credentials_types` would offer a method some cards cannot accept, and
-      // that needs a per-card row rather than a wider one.
+      // A shared account must cover the scopes required by every card.
       row.schema = withUnionedScopes(row.schema, schema);
       row.targets.push({ request, key });
       row.selected = row.selected ?? request.selected[key];
@@ -161,6 +161,16 @@ export function toConnectorRows(
   return [...rows.entries()].map(([key, row]) => {
     const provider = row.schema.credentials_provider![0];
     const service = credentialService(row.schema);
+    const selected = row.selected;
+    const missing = row.targets.filter(
+      ({ request, key }) => !request.selected[key],
+    );
+    // A later card may already hold a different account. Leave that choice
+    // to the user rather than silently changing which account a tool uses.
+    const conflict = row.targets.some(({ request, key }) => {
+      const current = request.selected[key];
+      return current && current.id !== selected?.id;
+    });
     return {
       key,
       iconId: service?.icon,
@@ -173,9 +183,14 @@ export function toConnectorRows(
       schema: row.schema,
       selected: row.selected,
       expertGrant: row.expertGrant,
-      hasUnansweredTarget: row.targets.some(
-        ({ request, key }) => request.selected[key]?.id !== row.selected?.id,
-      ),
+      hasUnansweredTarget: conflict || (!!selected && missing.length > 0),
+      fillMissing:
+        selected && missing.length > 0 && !conflict
+          ? () =>
+              missing.forEach(({ request, key }) =>
+                request.onChange(key, selected),
+              )
+          : undefined,
       rejectedCredentialIds: [
         ...new Set(
           row.targets.flatMap(({ request }) =>
