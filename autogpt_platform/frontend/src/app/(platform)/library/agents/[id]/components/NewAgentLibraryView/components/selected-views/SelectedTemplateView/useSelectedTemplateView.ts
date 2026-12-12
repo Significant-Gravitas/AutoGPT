@@ -38,6 +38,7 @@ type Args = {
   graphId: string;
   // The schemas the form shows, so a stored date is read as the day it shows.
   inputSchema?: LibraryAgent["input_schema"];
+  credentialsSchema?: LibraryAgent["credentials_input_schema"];
   triggerConfigSchema?: TriggerConfigSchema;
   onRunCreated?: (execution: GraphExecutionMeta) => void;
 };
@@ -45,6 +46,7 @@ type Args = {
 export function useSelectedTemplateView({
   templateId,
   graphId,
+  credentialsSchema,
   inputSchema,
   triggerConfigSchema,
   onRunCreated,
@@ -68,9 +70,38 @@ export function useSelectedTemplateView({
     {},
   );
   const [maskKey, setMaskKey] = useState<string | null>(null);
-  const [credentials, setCredentials] = useState<
-    Record<string, CredentialsMetaInput>
+  const [credentialDraft, setCredentials] = useState<
+    Record<string, CredentialsMetaInput | undefined>
   >({});
+  // Preserve an explicit clear in the form so a schema default does not
+  // reappear, but only send actual credentials to the API.
+  const credentials = Object.fromEntries(
+    Object.entries(credentialDraft).filter(
+      (entry): entry is [string, CredentialsMetaInput] =>
+        entry[1] !== undefined,
+    ),
+  );
+  const fields = credentialsSchema?.properties as
+    | Record<
+        string,
+        {
+          credentials_provider?: string[];
+          default?: CredentialsMetaInput;
+        }
+      >
+    | undefined;
+  const required = (credentialsSchema?.required as string[] | undefined) ?? [];
+  const canStart = required.every((key) => {
+    const field = fields?.[key];
+    const keyValue = Object.hasOwn(credentialDraft, key)
+      ? credentialDraft[key]
+      : field?.default;
+    return (
+      !!keyValue?.id &&
+      (!field?.credentials_provider?.length ||
+        field.credentials_provider.includes(keyValue.provider))
+    );
+  });
 
   function seedForm(preset: LibraryAgentPreset) {
     setName(preset.name || "");
@@ -199,7 +230,7 @@ export function useSelectedTemplateView({
   }
 
   function handleStartTask() {
-    if (!query.data) return;
+    if (!query.data || !canStart) return;
 
     // The backend merges what a task is started with over what the template
     // stores, so an emptied input it stores must be sent to clear it.
@@ -246,7 +277,7 @@ export function useSelectedTemplateView({
     setMaskKey(split.maskKey);
   }
 
-  function setCredentialValue(key: string, value: CredentialsMetaInput) {
+  function setCredentialValue(key: string, value?: CredentialsMetaInput) {
     setCredentials((prev) => ({ ...prev, [key]: value }));
   }
 
@@ -268,7 +299,8 @@ export function useSelectedTemplateView({
     triggerConfig,
     setTriggerConfigValue,
     hasTriggerConfig: maskKey !== null,
-    credentials,
+    credentials: credentialDraft,
+    canStart,
     setCredentialValue,
     handleSaveChanges,
     handleStartTask,

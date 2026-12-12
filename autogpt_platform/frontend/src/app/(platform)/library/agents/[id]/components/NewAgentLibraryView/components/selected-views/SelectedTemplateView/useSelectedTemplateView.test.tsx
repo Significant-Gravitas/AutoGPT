@@ -169,3 +169,53 @@ test("leaves a plain run-template preset untouched", async () => {
   expect(result.current.triggerConfig).toEqual({});
   expect(result.current.hasTriggerConfig).toBe(false);
 });
+
+test("a template requires a matching key after a provider switch", async () => {
+  const calls: unknown[] = [];
+  const key = { id: "stored", provider: "openai", type: "api_key" } as const;
+  server.use(
+    http.get(PRESET_PATH, () =>
+      HttpResponse.json({
+        id: "preset-1",
+        name: "Watcher",
+        inputs: {},
+        credentials: { llm: key },
+      }),
+    ),
+    http.post(`${PRESET_PATH}/execute`, async ({ request }) => {
+      calls.push(await request.json());
+      return HttpResponse.json({ id: "exec-1", status: "QUEUED" });
+    }),
+  );
+  const { result } = renderHook(
+    () =>
+      useSelectedTemplateView({
+        templateId: "preset-1",
+        graphId: "graph-1",
+        credentialsSchema: {
+          required: ["llm"],
+          properties: {
+            llm: { credentials_provider: ["openai", "anthropic"] },
+            optional: { credentials_provider: ["other"] },
+          },
+        },
+      }),
+    { wrapper },
+  );
+  await waitFor(() => expect(result.current.name).toBe("Watcher"));
+  expect(result.current.canStart).toBe(true);
+  act(() => result.current.setCredentialValue("llm", undefined));
+  expect(result.current.canStart).toBe(false);
+  act(() => result.current.handleStartTask());
+  act(() =>
+    result.current.setCredentialValue("llm", { ...key, provider: "other" }),
+  );
+  expect(result.current.canStart).toBe(false);
+  const replacement = { ...key, id: "new", provider: "anthropic" };
+  act(() => result.current.setCredentialValue("llm", replacement));
+  expect(result.current.canStart).toBe(true);
+  act(() => result.current.handleStartTask());
+  await waitFor(() =>
+    expect(calls).toEqual([{ credential_inputs: { llm: replacement } }]),
+  );
+});

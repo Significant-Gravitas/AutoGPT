@@ -26,6 +26,13 @@ vi.mock("@/app/(platform)/build/hooks/useSaveGraph", () => ({
   useSaveGraph: () => ({ saveGraph: mockSaveGraph, isSaving: false }),
 }));
 
+const waitForGraph = vi.fn();
+vi.mock("@/app/(platform)/build/helpers/waitForLoadedGraph", () => ({
+  showsSavedGraph: () => false,
+  waitForLoadedGraph: (...args: unknown[]) => waitForGraph(...args),
+  isSaveCancelled: () => false,
+}));
+
 const mockExecuteGraph = vi.fn();
 const mockStopGraph = vi.fn();
 interface ExecutionVariables {
@@ -150,6 +157,25 @@ describe("useRunGraph", () => {
 
     expect(mockExecuteGraph).not.toHaveBeenCalled();
     expect(graphState.setIsGraphRunning).not.toHaveBeenCalled();
+  });
+
+  it("keeps the dialog closed until the saved step keys load", async () => {
+    vi.spyOn(graphState, "hasCredentials").mockReturnValue(true);
+    mockSaveGraph.mockResolvedValue({ id: "graph-1", version: 2 });
+    waitForGraph.mockRejectedValueOnce(new Error("Workflow failed to load"));
+    const { result } = renderHook(() => useRunGraph());
+
+    await act(async () => {
+      await result.current.handleRunGraph();
+    });
+    expect(result.current.openRunInputDialog).toBe(false);
+    expect(mockToast).toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.handleRunGraph();
+    });
+    expect(waitForGraph).toHaveBeenCalledWith("graph-1", 2);
+    expect(result.current.openRunInputDialog).toBe(true);
   });
 
   it("sends a simulation as a dry run", async () => {

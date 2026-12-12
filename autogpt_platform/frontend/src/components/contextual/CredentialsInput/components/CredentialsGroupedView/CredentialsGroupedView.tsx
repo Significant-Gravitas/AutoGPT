@@ -1,4 +1,4 @@
-import { CredentialsInput } from "@/components/contextual/CredentialsInput/CredentialsInput";
+import { useState } from "react";
 import {
   Accordion,
   AccordionContent,
@@ -11,7 +11,7 @@ import {
   PickerField,
   useCredentialsGroupedView,
 } from "./useCredentialsGroupedView";
-import { ProviderKeyNotice } from "./components/ProviderKeyNotice";
+import { RunCredentialField } from "./components/RunCredentialField";
 import { SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -74,21 +74,21 @@ export function CredentialsGroupedView({
     fieldsToPick,
   });
 
+  // A picker remounts when it moves out of the collapsed section.
+  const [providers, setProviders] = useState<Record<string, string>>({});
+
   function renderField({ key, schema, pickerSchema, autoSelect }: PickerField) {
     const isOptional = !requiredCredentials.has(key);
-    if (!pickerSchema) {
-      return (
-        <ProviderKeyNotice
-          key={key}
-          providers={schema.credentials_provider ?? []}
-          isOptional={isOptional}
-        />
-      );
-    }
     return (
-      <CredentialsInput
+      <RunCredentialField
         key={key}
-        schema={pickerSchema}
+        schema={{ ...schema, discriminator: undefined }}
+        initialProvider={
+          providers[key] ?? pickerSchema?.credentials_provider[0]
+        }
+        onProviderChange={(provider) =>
+          setProviders((current) => ({ ...current, [key]: provider }))
+        }
         selectedCredentials={inputCredentials?.[key]}
         onSelectCredentials={(value) => {
           handleFieldChange(key, value);
