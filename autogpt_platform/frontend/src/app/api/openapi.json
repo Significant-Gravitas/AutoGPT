@@ -2943,11 +2943,137 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/admin/org-access/orgs/{org_id}": {
+      "delete": {
+        "tags": ["admin"],
+        "summary": "Disable a team organization's access",
+        "description": "Take organizations away from a team organization's members and invitees,\nwhoever owns it; accounts with access of their own keep it. Memberships and\ndata are kept. Admin-only.",
+        "operationId": "deleteAdminDisable a team organization's access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationAccessStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": ["admin"],
+        "summary": "Get a team organization's access",
+        "description": "Whether a team organization passes organizations on to its members and\ninvitees, and who switched it on. Admin-only.",
+        "operationId": "getAdminGet a team organization's access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationAccessStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["admin"],
+        "summary": "Enable a team organization's access",
+        "description": "Let a team organization's members and invitees use organizations,\nwhoever owns it. An organization already on keeps its note. Admin-only.",
+        "operationId": "putAdminEnable a team organization's access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableOrganizationAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationAccessStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/org-access/users/{user_id}": {
       "delete": {
         "tags": ["admin"],
         "summary": "Disable organization access",
-        "description": "Take an account's organizations away. Memberships and data are kept,\nand access through another owner's team organization remains. Admin-only.",
+        "description": "Take an account's organizations away, and switch off the team\norganizations it owns now. Those it only belongs to, or has handed to\nsomeone else, stay on. Memberships and data are kept. Admin-only.",
         "operationId": "deleteAdminDisable organization access",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -2983,7 +3109,7 @@
       "get": {
         "tags": ["admin"],
         "summary": "Get organization access",
-        "description": "Whether an account has organizations, and through which grant. Admin-only.",
+        "description": "Whether an account has organizations, and through which grant, with the\nteam organizations it owns now. Admin-only.",
         "operationId": "getAdminGet organization access",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -3019,7 +3145,7 @@
       "put": {
         "tags": ["admin"],
         "summary": "Enable organization access",
-        "description": "Give an account organizations; its team organizations pass them on to\ntheir members and invitees. Admin-only.",
+        "description": "Give an account organizations, and switch on the team organizations it\nowns now: they pass organizations on to their members and invitees, whoever\nowns them later. Admin-only.",
         "operationId": "putAdminEnable organization access",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -29865,6 +29991,20 @@
         "type": "object",
         "title": "EnableOrgAccessRequest"
       },
+      "EnableOrganizationAccessRequest": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note",
+            "description": "Why the organization is switched on, e.g. the plan or invoice."
+          }
+        },
+        "type": "object",
+        "title": "EnableOrganizationAccessRequest"
+      },
       "EnableShareRequest": {
         "properties": {
           "auto_share_executions": {
@@ -37615,6 +37755,11 @@
             "type": "array",
             "title": "Inherited From"
           },
+          "owned_organizations": {
+            "items": { "$ref": "#/components/schemas/OwnedOrganizationAccess" },
+            "type": "array",
+            "title": "Owned Organizations"
+          },
           "has_access": {
             "type": "boolean",
             "title": "Has Access",
@@ -37627,6 +37772,7 @@
           "email",
           "grant",
           "inherited_from",
+          "owned_organizations",
           "has_access"
         ],
         "title": "OrgAccessStatus"
@@ -37751,7 +37897,8 @@
             "title": "Pending Invitations"
           },
           "seats_in_use": { "type": "integer", "title": "Seats In Use" },
-          "balance": { "type": "integer", "title": "Balance" }
+          "balance": { "type": "integer", "title": "Balance" },
+          "access_enabled": { "type": "boolean", "title": "Access Enabled" }
         },
         "type": "object",
         "required": [
@@ -37764,7 +37911,8 @@
           "members",
           "pending_invitations",
           "seats_in_use",
-          "balance"
+          "balance",
+          "access_enabled"
         ],
         "title": "OrgPlanSummary"
       },
@@ -37854,6 +38002,61 @@
         "required": ["teams"],
         "title": "OrgSpendResponse"
       },
+      "OrganizationAccessInfo": {
+        "properties": {
+          "granted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Granted At"
+          },
+          "granted_by_user_id": {
+            "type": "string",
+            "title": "Granted By User Id"
+          },
+          "granted_by_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Granted By Email"
+          },
+          "via_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Via User Id"
+          },
+          "note": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "granted_at",
+          "granted_by_user_id",
+          "granted_by_email",
+          "via_user_id",
+          "note"
+        ],
+        "title": "OrganizationAccessInfo"
+      },
+      "OrganizationAccessStatus": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "access": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/OrganizationAccessInfo" },
+              { "type": "null" }
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Its members and invitees may use organizations.",
+            "readOnly": true
+          }
+        },
+        "type": "object",
+        "required": ["org_id", "org_name", "access", "enabled"],
+        "title": "OrganizationAccessStatus"
+      },
       "OrphanedScheduleDetail": {
         "properties": {
           "schedule_id": { "type": "string", "title": "Schedule Id" },
@@ -37919,6 +38122,17 @@
         "type": "object",
         "required": ["version_id", "outcome"],
         "title": "OutcomeReportRequest"
+      },
+      "OwnedOrganizationAccess": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "enabled": { "type": "boolean", "title": "Enabled" }
+        },
+        "type": "object",
+        "required": ["org_id", "org_name", "enabled"],
+        "title": "OwnedOrganizationAccess",
+        "description": "A team organization the account owns now, which its switch reaches."
       },
       "OwnerType": {
         "type": "string",

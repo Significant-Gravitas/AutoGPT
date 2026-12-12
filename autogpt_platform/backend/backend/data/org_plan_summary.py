@@ -1,5 +1,6 @@
 """What the admin page shows about a team organization's plan: the plan, the
-seats in use and the wallet balance."""
+seats in use, the wallet balance, and beside them whether the organization is
+switched on for its members."""
 
 from datetime import datetime, timezone
 
@@ -28,11 +29,14 @@ class OrgPlanSummary(BaseModel):
     seats_in_use: int
     # The organization's own wallet, in credits.
     balance: int
+    # Its members and invitees may use organizations (OrganizationAccess). A
+    # separate switch from the plan, which decides paid features only.
+    access_enabled: bool
 
 
 async def org_plan_summary(org_id: str) -> OrgPlanSummary:
     org = await Organization.prisma().find_unique(
-        where={"id": org_id}, include={"Subscription": True}
+        where={"id": org_id}, include={"Subscription": True, "Access": True}
     )
     if org is None or org.deletedAt is not None:
         raise NotFoundError(f"Organization #{org_id} not found")
@@ -66,4 +70,5 @@ async def org_plan_summary(org_id: str) -> OrgPlanSummary:
         pending_invitations=pending,
         seats_in_use=members + pending,
         balance=wallet.balance if wallet else 0,
+        access_enabled=org.Access is not None,
     )

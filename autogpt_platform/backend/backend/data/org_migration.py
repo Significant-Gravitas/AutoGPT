@@ -110,6 +110,7 @@ async def create_personal_org(
     display_name: str,
     replaces_org_id: str | None = None,
     check_first: Callable[[Prisma], Awaitable[None]] | None = None,
+    on_converted: Callable[[Prisma], Awaitable[object]] | None = None,
 ) -> Organization:
     """Create a personal Organization for *user_id* with all baseline records.
 
@@ -132,7 +133,8 @@ async def create_personal_org(
     leaves nothing written.
 
     *replaces_org_id* is the user's personal org being converted: it becomes a
-    team org with a zero balance in this same transaction.
+    team org with a zero balance in this same transaction. *on_converted* then
+    runs in it too, for the writes that go with the conversion.
 
     Raises:
         UniqueViolationError: if the resolved slug was taken concurrently. The
@@ -156,6 +158,8 @@ async def create_personal_org(
             await tx.orgbalance.update_many(
                 where={"orgId": replaces_org_id}, data={"balance": 0}
             )
+            if on_converted is not None:
+                await on_converted(tx)
 
         org = await tx.organization.create(
             data={

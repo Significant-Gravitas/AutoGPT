@@ -11,8 +11,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from prisma.models import AuditLog, Organization, OrgInvitation, OrgMember
 
-from backend.api.features.orgs.db import create_org
-from backend.data import org_access
+from backend.api.features.orgs.db import create_org, transfer_ownership
+from backend.data import org_access, organization_access
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
@@ -217,3 +217,46 @@ async def test_an_owner_without_a_grant_passes_nothing_on(server: SpinTestServer
 
     assert not await _access(owner_id)
     assert not await _access(member_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_transfer_keeps_the_organization_on_for_everyone_in_it(
+    server: SpinTestServer,
+):
+    buyer_id, _ = await _user("buyer")
+    new_owner_id, _ = await _user("new-owner")
+    member_id, _ = await _user("member")
+    invitee_id, invitee_email = await _user("invitee")
+    admin_id, _ = await _user("admin")
+    await org_access.grant_org_access(buyer_id, admin_id, "Invoice 1001")
+    org_id = await _team_org(buyer_id)
+    for user_id in (new_owner_id, member_id):
+        await OrgMember.prisma().create(
+            data={"orgId": org_id, "userId": user_id, "status": "ACTIVE"}
+        )
+    await OrgInvitation.prisma().create(
+        data={
+            "orgId": org_id,
+            "email": invitee_email,
+            "invitedByUserId": buyer_id,
+            "teamIds": [],
+            "expiresAt": datetime.now(timezone.utc) + timedelta(days=7),
+        }
+    )
+
+    await transfer_ownership(org_id, buyer_id, new_owner_id)
+
+    # Everyone the organization gave access to still has it...
+    for user_id in (buyer_id, new_owner_id, member_id, invitee_id):
+        assert await _access(user_id), user_id
+    # ...and the right to create organizations stayed where sales put it.
+    assert await org_access.query_own_org_access(buyer_id)
+    assert not await org_access.query_own_org_access(new_owner_id)
+
+    # The ex-buyer's switch no longer reaches the company...
+    await org_access.revoke_org_access(buyer_id, admin_id)
+    assert await _access(new_owner_id) and await _access(member_id)
+    # ...the organization's own switch does.
+    await organization_access.set_organization_access(org_id, admin_id, False, None)
+    for user_id in (new_owner_id, member_id, invitee_id):
+        assert not await _access(user_id), user_id

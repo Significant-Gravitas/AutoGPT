@@ -304,6 +304,33 @@ describe("/admin/users", () => {
     expect(within(updated).getByText(/by admin@agpt\.co/)).toBeDefined();
   });
 
+  it("names the team organization turning an account on switches on too", async () => {
+    server.use(
+      http.put(`*/api/admin/org-access/users/${ALEX.id}`, () =>
+        HttpResponse.json({
+          ...orgAccess(ALEX, true),
+          owned_organizations: [
+            { org_id: "org-acme", org_name: "Acme Inc", enabled: true },
+          ],
+        }),
+      ),
+    );
+    renderPage(`?user=${ALEX.id}`);
+
+    const control = await screen.findByTestId("org-access-control");
+    fireEvent.click(within(control).getByRole("button", { name: "Turn on" }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Organizations are on for ${ALEX.email}`,
+          description: "The team organization they own is on too: Acme Inc.",
+          variant: "success",
+        }),
+      ),
+    );
+  });
+
   it("links to the team plans of the account being looked up", async () => {
     renderPage(`?user=${ALEX.id}`);
 
@@ -392,6 +419,7 @@ function orgAccess(user: typeof ALEX, hasAccess: boolean) {
         }
       : null,
     inherited_from: [],
+    owned_organizations: [],
     has_access: hasAccess,
   };
 }

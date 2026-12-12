@@ -62,6 +62,7 @@ export function OrgAccessControl({ userId }: Props) {
       </div>
       {status.grant ? (
         <DisableAccessDialog
+          userId={userId}
           email={status.email}
           isDisabling={isSaving}
           onConfirm={disable}

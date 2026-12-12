@@ -1,11 +1,15 @@
 import re
+from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 
+from backend.api.features.orgs.db import create_org
 from backend.data.db import prisma
 from backend.data.org_migration import ensure_personal_org
+from backend.data.user import get_or_create_user
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -109,6 +113,22 @@ def _personal_slot_migration_sql() -> str:
         / "20261104140000_one_personal_team_slot"
         / "migration.sql"
     ).read_text(encoding="utf-8")
+
+
+def _organization_access_backfill() -> str:
+    """The migration's backfill, held to the organizations in $1 so it leaves
+    the rest of the shared test database alone."""
+    sql = (
+        Path(__file__).parents[4]
+        / "migrations"
+        / "20261212120000_organization_access"
+        / "migration.sql"
+    ).read_text(encoding="utf-8")
+    statement = sql[sql.index('INSERT INTO "OrganizationAccess"') :].strip()
+    assert statement.count("ON CONFLICT") == 1
+    return statement.rstrip(";").replace(
+        "ON CONFLICT", 'AND o."id" = ANY($1::text[])\nON CONFLICT'
+    )
 
 
 # Tables where a personal organization's rows move to its default team.
@@ -240,6 +260,64 @@ async def test_migrated_trigger_search_paths_match_the_live_schema(
     team_members = await prisma.teammember.count(where={"userId": setup_test_user})
     assert org_members >= 1
     assert team_members >= 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_organization_access_backfill_keeps_on_what_was_on(server) -> None:
+    """Each team organization whose active owner held a grant stays on,
+    archived ones included, and nothing else is switched on. Run again, the
+    backfill changes nothing."""
+    suffix = uuid4().hex[:8]
+    granted, other, admin = [
+        (
+            await get_or_create_user(
+                {
+                    "sub": str(uuid4()),
+                    "email": f"backfill-{label}-{suffix}@example.com",
+                    "name": label,
+                }
+            )
+        ).id
+        for label in ("granted", "other", "admin")
+    ]
+    live, archived, deleted = [
+        (await create_org(label, f"backfill-{label}-{suffix}", granted)).id
+        for label in ("live", "archived", "deleted")
+    ]
+    # Handed to another account before the switch moved to the organization.
+    handed_over = (
+        await create_org("handed-over", f"backfill-handed-{suffix}", other)
+    ).id
+    await prisma.orgmember.create(
+        data={"orgId": handed_over, "userId": granted, "isAdmin": True}
+    )
+    await ensure_personal_org(granted)
+    personal = await prisma.organization.find_first(
+        where={"bootstrapUserId": granted, "isPersonal": True, "deletedAt": None}
+    )
+    assert personal is not None
+    now = datetime.now(timezone.utc)
+    await prisma.organization.update(where={"id": archived}, data={"archivedAt": now})
+    await prisma.organization.update(where={"id": deleted}, data={"deletedAt": now})
+    # The grant as it stood before the table existed: nothing is marked on yet.
+    grant = await prisma.orgaccessgrant.create(
+        data={"userId": granted, "grantedByUserId": admin, "note": "Invoice 4004"}
+    )
+    ours = [live, archived, deleted, handed_over, personal.id]
+
+    for _ in range(2):
+        await prisma.execute_raw(_organization_access_backfill(), ours)
+        rows = await prisma.organizationaccess.find_many(
+            where={"organizationId": {"in": ours}}
+        )
+        assert {
+            (row.organizationId, row.grantedByUserId, row.viaUserId, row.note)
+            for row in rows
+        } == {
+            (live, admin, granted, "Invoice 4004"),
+            (archived, admin, granted, "Invoice 4004"),
+        }
+        assert {row.createdAt for row in rows} == {grant.createdAt}
 
 
 def test_workspace_migration_quarantines_legacy_rows_then_defaults_new_rows() -> None:
