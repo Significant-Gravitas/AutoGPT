@@ -22,8 +22,14 @@ import httpx
 import pytest
 from prisma.enums import OrgMemberStatus
 
+from backend.api.features.orgs import team_db
 from backend.api.features.store import db as store_db
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.conftest import (
+    LOCK_WAIT,
+    Account,
+    Accounts,
+    waiting_on,
+)
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data import request_slots, tenancy
 from backend.data.db import prisma
@@ -37,6 +43,9 @@ CountRoundTrips = Callable[[], AbstractContextManager[RoundTrips]]
 LIBRARY = "/api/library/agents"
 # One statement takes the org-user, org and team locks.
 TEAM_SCOPE_LOCK_STATEMENTS = 1
+# What a locked read adds to the same read without locks: the transaction's
+# start and commit, the lock statement and the membership read.
+LOCKED_READ_EXTRA_ROUND_TRIPS = 4
 
 
 async def _read(
@@ -252,6 +261,104 @@ async def test_a_team_org_members_workflow_read_locks_in_the_requests_own_transa
     assert counted.lock_statements_on("unparsed") == 0, made
     assert counted.transactions == 1, made
     assert counted.most_open_transactions == 1, made
+
+
+async def test_a_personal_owners_workspace_that_isnt_the_default_takes_the_locks(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    round_trips: CountRoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A workspace other than the default one can be archived, or left, so
+    the owner's reads in it take the scope's locks; the same owner's reads in
+    the default team and at the org's home take none. Organizations on, so
+    the owner may act in the workspace."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    me = await accounts.personal()
+    workspace = await accounts.team(me.org_id, me)
+    await accounts.workflow(me)
+    await accounts.workflow(me, team_id=workspace)
+
+    in_default_team = await _read(api, round_trips, me.headers())
+    in_workspace = await _read(api, round_trips, me.headers(team_id=workspace))
+    # An org-level read names the workspace but is checked at the org's home,
+    # which the same org membership proves.
+    with round_trips() as at_home:
+        response = await api.get("/api/credits", headers=me.headers(team_id=workspace))
+    assert response.status_code == 200, response.text
+
+    for unlocked in (in_default_team, at_home):
+        assert unlocked.lock_statements_on("tenancy") == 0, str(unlocked)
+        assert unlocked.transactions == 0, str(unlocked)
+    made = str(in_workspace)
+    assert (
+        in_workspace.lock_statements_on("tenancy") == TEAM_SCOPE_LOCK_STATEMENTS
+    ), made
+    assert in_workspace.transactions == 1, made
+    assert (
+        in_workspace.total == in_default_team.total + LOCKED_READ_EXTRA_ROUND_TRIPS
+    ), made
+
+
+async def test_an_archive_of_a_personal_owners_workspace_holds_their_read_then_refuses_it(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The archive takes the workspace's locks and deletes its memberships,
+    then waits to commit. The owner's read in the workspace, already past its
+    request context, waits for the archive's locks, and once the archive
+    commits it reads the workspace as it is then: archived, so the read is
+    refused."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    me = await accounts.personal()
+    workspace = await accounts.team(me.org_id, me)
+    archived, commit = asyncio.Event(), asyncio.Event()
+    revoke_keys = team_db.revoke_api_keys
+
+    async def revoke_keys_then_wait(tx, where) -> None:
+        # The archive's last step, inside its transaction.
+        await revoke_keys(tx, where)
+        archived.set()
+        await commit.wait()
+
+    monkeypatch.setattr(team_db, "revoke_api_keys", revoke_keys_then_wait)
+    archive = asyncio.create_task(
+        team_db.delete_team(workspace, org_id=me.org_id, actor_user_id=me.user_id)
+    )
+    try:
+        async with asyncio.timeout(LOCK_WAIT):
+            await archived.wait()
+        reading = asyncio.create_task(
+            api.get(LIBRARY, headers=me.headers(team_id=workspace))
+        )
+        # Done once the read is waiting for one of the archive's locks.
+        waiting = asyncio.create_task(
+            waiting_on(
+                [
+                    f"tenancy:org-user:{me.org_id}:{me.user_id}",
+                    f"tenancy:org:{me.org_id}",
+                    f"tenancy:team:{workspace}",
+                ]
+            )
+        )
+        try:
+            done, _ = await asyncio.wait(
+                {reading, waiting}, return_when=asyncio.FIRST_COMPLETED
+            )
+            assert waiting in done, "the read didn't wait for the archive's locks"
+        finally:
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+            commit.set()
+            await archive
+            async with asyncio.timeout(LOCK_WAIT):
+                response = await reading
+    finally:
+        commit.set()
+        await archive
+
+    assert response.status_code == 403, response.text
 
 
 async def _suspended(accounts: Accounts, me: Account) -> dict[str, str]:

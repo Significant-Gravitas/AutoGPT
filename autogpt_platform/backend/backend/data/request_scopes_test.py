@@ -15,6 +15,7 @@ def _context(
     personal: bool | None = True,
     owner: bool = True,
     team_id: str | None = "team-1",
+    default_team: bool = True,
 ) -> RequestContext:
     return RequestContext(
         user_id="user-1",
@@ -27,7 +28,7 @@ def _context(
         is_team_billing_manager=False,
         seat_status="ACTIVE",
         org_is_personal=personal,
-        team_is_default=team_id is not None,
+        team_is_default=team_id is not None and default_team,
     )
 
 
@@ -50,6 +51,23 @@ def test_only_a_personal_orgs_owner_goes_without_locks_and_not_under_all(
     set_live_leases(mode)
 
     assert request_needs_locks(_context(personal=personal, owner=owner)) is needs_locks
+
+
+@pytest.mark.parametrize(
+    "team_id, default_team, needs_locks",
+    [(None, False, False), ("team-1", True, False), ("team-1", False, True)],
+    ids=["the org's home", "its default team", "a workspace that isn't the default"],
+)
+def test_a_personal_owner_goes_without_locks_only_at_home_and_in_the_default_team(
+    set_live_leases, team_id, default_team, needs_locks
+):
+    """A non-default workspace can be archived or left, so its owner's
+    requests there take the locks."""
+    set_live_leases(LiveLeaseMode.OFF)
+
+    context = _context(team_id=team_id, default_team=default_team)
+
+    assert request_needs_locks(context) is needs_locks
 
 
 def test_a_request_records_its_scope_and_its_orgs_home_until_it_ends():

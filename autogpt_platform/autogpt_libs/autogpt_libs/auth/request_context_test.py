@@ -16,6 +16,7 @@ from fastapi import HTTPException, Request
 from pytest_mock import MockerFixture
 
 from autogpt_libs.auth.dependencies import get_request_context
+from autogpt_libs.auth.models import RequestContext
 
 USER = "user-1"
 PAYLOAD = {"sub": USER, "email": "a@b.c"}
@@ -206,3 +207,46 @@ async def test_an_explicit_team_is_still_validated_rather_than_replaced(
 
     assert refused.value.status_code == 403
     prisma.teammember.find_first.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "personal, owner, team_id, team_is_default, own",
+    [
+        (True, True, None, False, True),
+        (True, True, "team-1", True, True),
+        (True, True, "team-1", False, False),
+        (True, False, "team-1", True, False),
+        (False, True, "team-1", True, False),
+        (None, True, "team-1", None, False),
+    ],
+    ids=[
+        "the home of my personal org",
+        "its default team",
+        "another workspace of it",
+        "someone else's personal org",
+        "a team org",
+        "a context built without the facts",
+    ],
+)
+def test_my_own_personal_scope_is_its_home_or_default_team(
+    personal: bool | None,
+    owner: bool,
+    team_id: str | None,
+    team_is_default: bool | None,
+    own: bool,
+):
+    context = RequestContext(
+        user_id="user-1",
+        org_id="org-1",
+        team_id=team_id,
+        is_org_owner=owner,
+        is_org_admin=owner,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+        org_is_personal=personal,
+        team_is_default=team_is_default,
+    )
+
+    assert context.in_own_personal_scope() is own

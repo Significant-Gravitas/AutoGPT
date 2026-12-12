@@ -64,16 +64,20 @@ def request_needs_locks(verified: RequestContext) -> bool:
     context verified (*verified*, `backend.data.request_scopes`) takes the
     locks (`backend.data.tenancy`).
 
-    A personal org's owner takes none under ``off`` and ``team_orgs``: they
-    can't be removed from it, and it can't be transferred or deleted, so no
-    membership change waits on their requests. Their membership was still read
-    and checked for this request. Everyone else takes the locks in every mode,
-    and under ``all`` so does a personal org's owner. A scope the request
-    didn't verify isn't asked about here: it always takes the locks.
+    A personal org's owner takes none at the org's home or in its default
+    team under ``off`` and ``team_orgs``: no change can end their access
+    there, so none waits on their requests. That is the scope an account may
+    act in with organizations off, and the rollout check answers from the same
+    predicate (`RequestContext.in_own_personal_scope`). A non-default
+    workspace of that org can be archived or left, so it takes the locks, as
+    everyone else does in every mode, and as a personal org's owner does under
+    ``all``. The membership was still read and checked for this request. A
+    scope the request didn't verify isn't asked about here: it always takes
+    the locks.
     """
     if live_lease_mode() is LiveLeaseMode.ALL:
         return True
-    return not (verified.org_is_personal and verified.is_org_owner)
+    return not verified.in_own_personal_scope()
 
 
 def holds_platform_link_lease(lease_id: str | None) -> bool:

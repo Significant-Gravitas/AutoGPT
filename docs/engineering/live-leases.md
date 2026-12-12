@@ -74,12 +74,15 @@ An HTTP request to the REST or External API takes no lease. Its live-tenancy bar
 
 | Caller | `off`, `team_orgs` | `all` |
 |---|---|---|
-| A personal org's owner, in that org | no locks | locks |
+| A personal org's owner, at its home or in its default team | no locks | locks |
+| A personal org's owner, in another workspace of it | locks | locks |
 | Anyone else in a personal org | locks | locks |
 | A team-org member | locks | locks |
 | A scope the request's context didn't verify, or no request | locks | locks |
 
-**Why a personal org's owner takes none.** The changes that take the exclusive side are member additions, removals and role changes, team changes, ownership transfers, deletion and conversion. None can end an owner's access to their own personal org: a personal org refuses invitations, transfer and deletion, and its owner can't be removed. So nothing would wait on the owner's requests, and the transaction, the locks, the second membership read and the request slot bought nothing.
+**Why a personal org's owner takes none at its home and in its default team.** The changes that take the exclusive side are member additions, removals and role changes, team changes, ownership transfers, deletion and conversion. None can end an owner's access to their own personal org or its default team: a personal org refuses invitations, transfer and deletion, its owner can't be removed, and its default team can't be archived or left. So nothing would wait on the owner's requests there, and the transaction, the locks, the second membership read and the request slot bought nothing. That is also the scope an account may act in with organizations off, and the rollout check and `request_needs_locks` answer from the same predicate (`RequestContext.in_own_personal_scope`).
+
+**Why another workspace of it takes the locks.** With organizations on, the owner can make more workspaces in their personal org, and those can be archived, or left. An archive deletes the workspace's memberships, keys and stored credentials. With the locks, an archive waits for the owner's requests under way there, and a request that arrives during one waits and is then refused; without them, a write under way could land in the workspace after the archive, such as a credential saved after the archive deleted the others.
 
 **The owner is still checked on every request.** The request context reads the membership with its org and team (`get_request_context`) and refuses one that isn't active, a deleted org, a team that isn't the caller's and a scope the rollout doesn't allow. The barriers answer from what that read verified: a record kept for that request only (`backend/data/request_scopes.py`, made fresh for each request by `RequestScopesMiddleware`). Nothing verified is kept between requests.
 
