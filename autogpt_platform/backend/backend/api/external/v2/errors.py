@@ -27,6 +27,10 @@ from backend.api.features.library.exceptions import (
     LibraryAgentInAnotherOrganizationError,
 )
 from backend.api.features.store.exceptions import UnauthorizedError as StoreForbidden
+from backend.api.utils.exceptions import (
+    REQUEST_SLOT_RETRY_AFTER_SECONDS,
+    REQUEST_SLOT_UNAVAILABLE_DETAIL,
+)
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
@@ -36,6 +40,7 @@ from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
     PreconditionFailed,
+    RequestSlotUnavailableError,
     WebhookRegistrationError,
     WebhookSetupUnavailableError,
 )
@@ -82,6 +87,9 @@ def add_v2_exception_handlers(app: fastapi.FastAPI) -> None:
     }.items():
         app.add_exception_handler(exception, _handler_for(status_code))
 
+    app.add_exception_handler(
+        RequestSlotUnavailableError, _handle_request_slot_unavailable
+    )
     app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(pydantic.ValidationError, _handle_validation_error)
@@ -146,6 +154,22 @@ def _handler_for(status_code: int):
         return error_response(status_code, message)
 
     return handler
+
+
+def _handle_request_slot_unavailable(
+    request: fastapi.Request, exc: Exception
+) -> fastapi.responses.JSONResponse:
+    """Nothing was done; the caller may ask again once ``Retry-After`` passes
+    (`backend.data.request_slots`)."""
+    # A warning, which Sentry doesn't file, where `_log` would file every 5xx:
+    # the wait metric (autogpt_live_request_slot_wait_seconds) is what shows a
+    # process that keeps refusing.
+    logger.warning(f"{request.method} {request.url.path} -> 503: {exc}")
+    return error_response(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        REQUEST_SLOT_UNAVAILABLE_DETAIL,
+        headers={"Retry-After": str(REQUEST_SLOT_RETRY_AFTER_SECONDS)},
+    )
 
 
 def _handle_http_exception(

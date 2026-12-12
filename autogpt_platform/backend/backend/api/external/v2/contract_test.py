@@ -43,10 +43,15 @@ from backend.api.features.graph_executions.review.model import PendingHumanRevie
 from backend.api.features.library.exceptions import (
     LibraryAgentInAnotherOrganizationError,
 )
+from backend.api.utils.exceptions import REQUEST_SLOT_RETRY_AFTER_SECONDS
 from backend.api.utils.rate_limit import RateLimiter
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.human_review import ProcessedReviews
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.exceptions import (
+    NotAuthorizedError,
+    NotFoundError,
+    RequestSlotUnavailableError,
+)
 
 TEST_USER_ID = "test-user-id"
 
@@ -679,6 +684,17 @@ def test_a_paywalled_request_is_not_logged_as_a_server_warning(caplog):
 
     assert response.status_code == 402
     assert not caplog.records
+
+
+def test_a_request_refused_a_slot_is_a_503_to_retry(caplog):
+    with caplog.at_level(logging.WARNING, logger="backend.api.external.v2.errors"):
+        response = _error_client(RequestSlotUnavailableError("no slot")).get("/boom")
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == str(REQUEST_SLOT_RETRY_AFTER_SECONDS)
+    assert response.json()["error"]["code"] == "service_unavailable"
+    # A warning, not an error Sentry would file for every refused request.
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
 
 
 def test_http_exception_headers_are_forwarded():

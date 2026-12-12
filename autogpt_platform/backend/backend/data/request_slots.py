@@ -1,0 +1,91 @@
+"""The slots for request transactions: how many one process holds open at once,
+how long a request waits for one, and the metrics that show when the limit binds.
+
+A request's live-tenancy barrier holds its transaction on the shared Prisma
+pool (`backend.data.tenancy.live_request_transaction`). So a process allows
+one fewer than its pool's connections, and at most 2: the queries a request
+runs outside that transaction need a connection too.
+
+Only the check that admits a request asks for a bounded wait: the live auth
+dependencies (`backend.api.live_auth`) and the External API's check of a key
+or token (`backend.api.external.middleware`), before the handler has done
+anything. If no slot comes free within ``LIVE_REQUEST_SLOT_WAIT_SECONDS``
+there, the request is refused with `RequestSlotUnavailableError`, which the
+APIs answer with 503 and ``Retry-After``. Every other wait has no bound: a
+check after a handler has acted, a webhook's trigger, or work outside a request
+would all be refused after doing something no one would retry.
+"""
+
+import asyncio
+import os
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from prometheus_client import Gauge, Histogram
+
+from backend.util.exceptions import RequestSlotUnavailableError
+
+LIVE_REQUEST_TRANSACTION_LIMIT = max(
+    1, min(2, int(os.getenv("DB_CONNECTION_LIMIT") or 5) - 1)
+)
+LIVE_REQUEST_SLOT_WAIT_SECONDS = 10.0
+
+REQUEST_SLOTS_IN_USE = Gauge(
+    "autogpt_live_request_slots_in_use",
+    "Request-transaction slots held in this process",
+)
+# outcome is "granted" or "refused". A refused wait lasts the whole bound, so
+# it lands past the top bucket, in +Inf; read the wait's p95 from granted ones.
+REQUEST_SLOT_WAIT_SECONDS = Histogram(
+    "autogpt_live_request_slot_wait_seconds",
+    "How long a caller waited for a request-transaction slot",
+    labelnames=["outcome"],
+    buckets=[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+)
+_GRANTED_WAIT_SECONDS = REQUEST_SLOT_WAIT_SECONDS.labels(outcome="granted")
+_REFUSED_WAIT_SECONDS = REQUEST_SLOT_WAIT_SECONDS.labels(outcome="refused")
+
+_slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
+
+
+@asynccontextmanager
+async def request_slot(*, bounded_wait: bool = False) -> AsyncIterator[None]:
+    """Hold one of this process's request-transaction slots while open.
+
+    Args:
+        bounded_wait: refuse the wait after ``LIVE_REQUEST_SLOT_WAIT_SECONDS``;
+            only for the check that admits a request.
+
+    Raises:
+        RequestSlotUnavailableError: a bounded wait found no slot.
+    """
+    slots = loop_request_slots()
+    asked = time.monotonic()
+    try:
+        async with asyncio.timeout(
+            LIVE_REQUEST_SLOT_WAIT_SECONDS if bounded_wait else None
+        ):
+            await slots.acquire()
+    except TimeoutError:
+        _REFUSED_WAIT_SECONDS.observe(time.monotonic() - asked)
+        raise RequestSlotUnavailableError(
+            f"No request transaction came free in {LIVE_REQUEST_SLOT_WAIT_SECONDS:g}s"
+        ) from None
+    _GRANTED_WAIT_SECONDS.observe(time.monotonic() - asked)
+    REQUEST_SLOTS_IN_USE.inc()
+    try:
+        yield
+    finally:
+        REQUEST_SLOTS_IN_USE.dec()
+        slots.release()
+
+
+def loop_request_slots() -> asyncio.Semaphore:
+    """The running event loop's slots, made on first use."""
+    loop = asyncio.get_running_loop()
+    slots = _slots.get(loop)
+    if slots is None:
+        slots = asyncio.Semaphore(LIVE_REQUEST_TRANSACTION_LIMIT)
+        _slots[loop] = slots
+    return slots

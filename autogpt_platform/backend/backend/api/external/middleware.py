@@ -79,8 +79,11 @@ async def _live_authorization_principal(
     permissions: tuple[APIKeyPermission, ...],
     *,
     hold_until_return: bool = True,
+    bounded_wait: bool = False,
 ) -> AsyncIterator[None]:
-    async with live_request_transaction(prisma) as tx:
+    """*bounded_wait* for the check that admits the request: refused with 503
+    rather than queued when every request slot stays taken."""
+    async with live_request_transaction(prisma, bounded_wait=bounded_wait) as tx:
         if isinstance(auth, APIKeyInfo):
             locked = await tx.query_raw(
                 'SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE',
@@ -155,6 +158,8 @@ async def _live_authorization_principal(
             return
     # Not held: the lock is released before the handler runs, so a long call
     # doesn't hold it, and access is checked again once the handler returns.
+    # The handler has acted by then, so that check waits for a slot without a
+    # bound rather than asking the caller to retry.
     yield
     async with _live_authorization_principal(auth, permissions):
         pass
@@ -477,7 +482,10 @@ def permission_dependency(
                 f"{', '.join(p.value for p in missing)}",
             )
         async with _live_authorization_principal(
-            auth, permissions, hold_until_return=hold_until_return
+            auth,
+            permissions,
+            hold_until_return=hold_until_return,
+            bounded_wait=True,
         ):
             integration_admin = any(
                 permission

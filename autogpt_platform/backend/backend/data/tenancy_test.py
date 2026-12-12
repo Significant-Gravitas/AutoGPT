@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 
-from backend.data import tenancy
+from backend.data import request_slots, tenancy
 from backend.data.tenancy import (
     BILLING_ONLY_ORG_ROLE,
     BILLING_ONLY_TEAM_ROLE,
@@ -75,7 +75,7 @@ async def test_live_request_transactions_leave_pool_headroom(mocker):
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
-        if active == tenancy.LIVE_REQUEST_TRANSACTION_LIMIT:
+        if active == request_slots.LIVE_REQUEST_TRANSACTION_LIMIT:
             entered.set()
         try:
             await release.wait()
@@ -93,14 +93,14 @@ async def test_live_request_transactions_leave_pool_headroom(mocker):
 
     tasks = [
         asyncio.create_task(hold_transaction())
-        for _ in range(tenancy.LIVE_REQUEST_TRANSACTION_LIMIT + 3)
+        for _ in range(request_slots.LIVE_REQUEST_TRANSACTION_LIMIT + 3)
     ]
     await asyncio.wait_for(entered.wait(), timeout=10)
     await asyncio.sleep(0)
-    assert active == tenancy.LIVE_REQUEST_TRANSACTION_LIMIT
+    assert active == request_slots.LIVE_REQUEST_TRANSACTION_LIMIT
     release.set()
     await asyncio.gather(*tasks)
-    assert peak == tenancy.LIVE_REQUEST_TRANSACTION_LIMIT
+    assert peak == request_slots.LIVE_REQUEST_TRANSACTION_LIMIT
 
 
 @pytest.mark.asyncio

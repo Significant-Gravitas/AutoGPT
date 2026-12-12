@@ -1,0 +1,104 @@
+"""Count the database round trips code makes, for tests that pin how many a
+request may take (the ``round_trips`` fixture in ``backend/conftest.py``).
+
+Every Prisma query, raw statement, and transaction start, commit and rollback
+is one HTTP call from the client to its query engine, and each costs the REST
+process about a millisecond of CPU. A count doesn't flake on a slow runner the
+way a time does, so the request-path budgets are counts.
+
+Only calls made in the context that opened `count_round_trips` are counted:
+that context's tasks, and the tasks they start.
+"""
+
+import json
+import re
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
+
+from pydantic import BaseModel
+
+ADVISORY_LOCK = "advisory lock"
+TRANSACTION_START = "transaction start"
+
+_OPERATION = re.compile(r"result:\s*(\w+)")
+_RAW_SQL = re.compile(r'query:\s*"(.*?)"\s*parameters:', re.DOTALL)
+
+EngineRequest = Callable[..., Awaitable[Any]]
+
+
+class RoundTrips(BaseModel):
+    """The engine calls counted, in order, each named for what it was."""
+
+    calls: list[str] = []
+
+    @property
+    def total(self) -> int:
+        return len(self.calls)
+
+    @property
+    def transactions(self) -> int:
+        return self.calls.count(TRANSACTION_START)
+
+    @property
+    def lock_statements(self) -> int:
+        return self.calls.count(ADVISORY_LOCK)
+
+    def __str__(self) -> str:
+        return "\n".join(f"{n:>3}. {call}" for n, call in enumerate(self.calls, 1))
+
+
+_counting: ContextVar[RoundTrips | None] = ContextVar(
+    "counting_round_trips", default=None
+)
+
+
+@contextmanager
+def count_round_trips() -> Iterator[RoundTrips]:
+    """Count the engine calls made in this context until the block ends.
+    Needs `counting_engine_request` installed on the engine."""
+    counted = RoundTrips()
+    token = _counting.set(counted)
+    try:
+        yield counted
+    finally:
+        _counting.reset(token)
+
+
+def counting_engine_request(request: EngineRequest) -> EngineRequest:
+    """``AsyncHTTPEngine.request``, recording each call it makes while a
+    `count_round_trips` block is open."""
+
+    async def counted_request(self, method: str, path: str, **kwargs: Any) -> Any:
+        counted = _counting.get()
+        if counted is not None:
+            counted.calls.append(describe_engine_call(path, kwargs.get("content")))
+        return await request(self, method, path, **kwargs)
+
+    return counted_request
+
+
+def describe_engine_call(path: str, content: object) -> str:
+    """What one engine call was: a transaction step, an advisory lock, a raw
+    statement or the Prisma operation it ran (``findUniqueOrgMember``)."""
+    if path == "/transaction/start":
+        return TRANSACTION_START
+    if path.startswith("/transaction/"):
+        return f"transaction {path.rsplit('/', 1)[-1]}"
+    try:
+        body = json.loads(content) if isinstance(content, (str, bytes)) else {}
+    except ValueError:
+        body = {}
+    if "batch" in body:
+        return "batch"
+    query = str(body.get("query", ""))
+    operation = _OPERATION.search(query)
+    name = operation.group(1) if operation else "unknown"
+    if name not in ("executeRaw", "queryRaw"):
+        return name
+    sql = _RAW_SQL.search(query)
+    statement = sql.group(1).replace('\\"', '"') if sql else ""
+    if "pg_advisory" in statement:
+        return ADVISORY_LOCK
+    return f"{name} {' '.join(statement.split())[:60]}"
