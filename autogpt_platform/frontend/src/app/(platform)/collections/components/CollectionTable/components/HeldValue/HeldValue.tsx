@@ -8,7 +8,7 @@ import {
   PopoverTrigger,
 } from "@/components/molecules/Popover/Popover";
 import { useState } from "react";
-import { acceptLabel, keepLabel, type Held } from "./helpers";
+import { acceptLabel, keepLabel, sourceLink, type Held } from "./helpers";
 
 interface Props {
   held: Held;
@@ -120,6 +120,7 @@ function HeldValueBody({
   onKeep(): void;
 }) {
   const verbs = held.verbs;
+  const source = held.from ? sourceLink(held.from) : null;
   return (
     <div className="flex flex-col gap-3">
       {held.isShort ? (
@@ -164,6 +165,7 @@ function HeldValueBody({
               <RelativeTime date={held.from.at} />
             </Text>
           ) : null}
+          {source ? <Link href={source.href}>{source.label}</Link> : null}
           {readOnly && collectionHref ? (
             <Link href={collectionHref}>Open the collection to choose</Link>
           ) : null}

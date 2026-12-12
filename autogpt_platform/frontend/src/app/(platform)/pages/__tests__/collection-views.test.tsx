@@ -551,6 +551,42 @@ test("the activity section lists who changed what and opens a changed row", asyn
   ).toBeDefined();
 });
 
+test("a section whose collection has a paused rule says why and links to switch it on", async () => {
+  serve();
+  const [board, ...rest] = page().sections;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json({
+        ...page(),
+        sections: [
+          {
+            ...board,
+            paused_rules: [
+              {
+                name: "Draft new ideas",
+                reason: "Ran 60 times in an hour, its limit",
+              },
+            ],
+          },
+          ...rest,
+        ],
+      }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  expect(
+    await screen.findByText(
+      /The rule .Draft new ideas. paused itself: Ran 60 times in an hour, its limit\./,
+    ),
+  ).toBeDefined();
+  expect(
+    screen
+      .getByRole("link", { name: "Switch it on again" })
+      .getAttribute("href"),
+  ).toBe("/collections/ideas");
+});
+
 test("a button in the row panel reads its field one link away", async () => {
   serve();
   const started: unknown[] = [];

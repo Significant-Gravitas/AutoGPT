@@ -300,6 +300,37 @@ async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str)
     ]
 
 
+async def test_a_row_a_missing_link_adds_carries_the_cause_of_the_write(user_id: str):
+    # A rule's loop guard rides on the cause; a row the write created must keep it.
+    companies = await db.create_collection(
+        user_id, "Companies", [FieldSpec(name="domain", type=TEXT)], key_field="domain"
+    )
+    await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=TEXT),
+            FieldSpec(name="company", type=LINK, target=companies.id),
+        ],
+        key_field="deal",
+    )
+    await db.write_rows(
+        user_id,
+        "Deals",
+        [{"deal": "Annual plan", "company": "acme.com"}],
+        writer=SYNC,
+        create_missing_links=True,
+        session="chat-7",
+    )
+
+    acme = await db.get_row(user_id, companies.id, key="acme.com")
+    assert acme is not None
+    (created,) = await CollectionRowChange.prisma().find_many(
+        where={"rowId": acme.id, "kind": "created"}
+    )
+    assert created.sessionId == "chat-7"
+
+
 async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str):
     invoices = await db.create_collection(
         user_id, "Invoices", [FieldSpec(name="invoice", type=TEXT)], key_field="invoice"

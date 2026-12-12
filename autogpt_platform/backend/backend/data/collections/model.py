@@ -91,8 +91,22 @@ def workflow_writer(graph_id: str) -> Writer:
     return f"workflow:{graph_id}"
 
 
+def graph_of(writer: Writer) -> str | None:
+    """The workflow a workflow writer names."""
+    return writer.removeprefix("workflow:") if writer.startswith("workflow:") else None
+
+
 def expert_writer(expert_id: str) -> Writer:
     return f"expert:{expert_id}"
+
+
+def expert_of(writer: Writer) -> str | None:
+    """The expert an expert writer names."""
+    return writer.removeprefix("expert:") if writer.startswith("expert:") else None
+
+
+def rule_writer(rule_id: str) -> Writer:
+    return f"rule:{rule_id}"
 
 
 class CollectionInfo(BaseModel):
@@ -118,6 +132,10 @@ class HeldFrom(BaseModel):
 
     writer: Writer
     at: datetime
+    # The run or chat that wrote it, and the library entry the run opens under.
+    run_id: str | None = None
+    session_id: str | None = None
+    library_agent_id: str | None = None
     writer_name: str | None = None
     # A held link value by its rows' titles; the value itself holds their ids.
     titles: list[str] | None = None
@@ -150,7 +168,14 @@ class CollectionRowRecord(BaseModel):
 
 
 ChangeKind = Literal[
-    "created", "changed", "held", "accepted", "kept", "link_cleared", "deleted"
+    "created",
+    "changed",
+    "held",
+    "accepted",
+    "kept",
+    "link_cleared",
+    "deleted",
+    "rule_ran",
 ]
 
 
@@ -167,6 +192,13 @@ class FieldChange(BaseModel):
     stored: StoredChange | None = None
 
 
+class RuleRan(BaseModel):
+    rule: str
+    workflow: str
+    library_agent_id: str
+    run_id: str
+
+
 class RowChange(BaseModel):
     id: str
     at: datetime
@@ -175,6 +207,12 @@ class RowChange(BaseModel):
     writer: Writer
     kind: ChangeKind
     changes: dict[str, FieldChange] = Field(default_factory=dict)
+    # On a rule_ran record: the rule, the workflow it ran and the run.
+    ran: RuleRan | None = None
+    # The run or chat that made the change, and the library entry the run opens under.
+    run_id: str | None = None
+    session_id: str | None = None
+    library_agent_id: str | None = None
 
 
 class RowNote(BaseModel):

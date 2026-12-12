@@ -132,6 +132,9 @@ class AddToCollectionBlock(CollectionBlockBase):
             match_on_key=input_data.match_on_key,
             write_id=node_exec_id,
             create_missing_links=input_data.create_missing_links,
+            run=execution_context.root_execution_id,
+            # Otto running the block itself has its chat and no run.
+            session=execution_context.session_id,
         )
         (row,) = result.rows
         yield "row", _row(row)
@@ -149,6 +152,8 @@ class AddToCollectionBlock(CollectionBlockBase):
         match_on_key: bool,
         write_id: str,
         create_missing_links: bool,
+        run: str | None,
+        session: str | None,
     ) -> WriteResult:
         return await collections_db().write_rows(
             user_id,
@@ -158,6 +163,8 @@ class AddToCollectionBlock(CollectionBlockBase):
             match_on_key=match_on_key,
             write_id=write_id,
             create_missing_links=create_missing_links,
+            run=run,
+            session=session,
         )
 
 
@@ -215,12 +222,24 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
         if execution_context.dry_run:
             yield "row", {**input_data.values, "_id": input_data.row_id or ""}
             return
-        row = await self._update(user_id, input_data, graph_id=graph_id)
+        row = await self._update(
+            user_id,
+            input_data,
+            graph_id=graph_id,
+            run=execution_context.root_execution_id,
+            session=execution_context.session_id,
+        )
         yield "row", _row(row)
         yield "row_id", row.id
 
     async def _update(
-        self, user_id: str, input_data: Input, *, graph_id: str
+        self,
+        user_id: str,
+        input_data: Input,
+        *,
+        graph_id: str,
+        run: str | None,
+        session: str | None,
     ) -> CollectionRowRecord:
         return await collections_db().update_row(
             user_id,
@@ -229,6 +248,8 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             writer=workflow_writer(graph_id),
             key=input_data.key,
             row_id=input_data.row_id,
+            run=run,
+            session=session,
         )
 
 
@@ -481,9 +502,24 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         if execution_context.dry_run:
             yield "deleted", False
             return
-        yield "deleted", await self._delete(user_id, graph_id, input_data) > 0
+        deleted = await self._delete(
+            user_id,
+            graph_id,
+            input_data,
+            run=execution_context.root_execution_id,
+            session=execution_context.session_id,
+        )
+        yield "deleted", deleted > 0
 
-    async def _delete(self, user_id: str, graph_id: str, input_data: Input) -> int:
+    async def _delete(
+        self,
+        user_id: str,
+        graph_id: str,
+        input_data: Input,
+        *,
+        run: str | None,
+        session: str | None,
+    ) -> int:
         # The id wins over the key, as in Get and Update; passing both would
         # delete two rows when they name different ones.
         return await collections_db().delete_rows(
@@ -494,6 +530,8 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             ),
             row_ids=[input_data.row_id] if input_data.row_id else None,
             writer=workflow_writer(graph_id),
+            run=run,
+            session=session,
         )
 
 

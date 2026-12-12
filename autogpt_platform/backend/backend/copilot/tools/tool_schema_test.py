@@ -631,9 +631,13 @@ def test_total_schema_char_budget() -> None:
 # branch merged with SECRT-3756 at 8aa0a816177:
 #     merged tree                                 79,746
 #     + headroom                       +300       80,046
+# Collection links, notes, history and rules (SECRT-3808) ride it too. Measured
+# on the rules branch merged with its base at bf0d6e878e9:
+#     merged tree                                 80,069
+#     + headroom                       +300       80,369
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_SESSION_WIRE_BUDGET = 80_046
+_SESSION_WIRE_BUDGET = 80_369
 
 
 def test_largest_declared_session_wire_budget() -> None:

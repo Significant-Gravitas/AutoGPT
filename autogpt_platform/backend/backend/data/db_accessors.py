@@ -210,6 +210,16 @@ def collections_db():
     return get_database_manager_async_client()
 
 
+def collection_rules_db():
+    if db.is_connected():
+        from backend.data.collections import rule_store as _rule_store
+
+        return _rule_store
+    from backend.util.clients import get_database_manager_async_client
+
+    return get_database_manager_async_client()
+
+
 def pages_db():
     if db.is_connected():
         from backend.api.features.pages import db as _pages_db

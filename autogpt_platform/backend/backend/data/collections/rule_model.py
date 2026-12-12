@@ -1,0 +1,106 @@
+"""A collection's rules: which change runs which workflow, and the bounds on it."""
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, Field
+
+MAX_RULES_PER_COLLECTION = 5
+# Runs one rule may start; the owner may lower them, never raise them.
+RULE_HOURLY_CAP = 60
+RULE_DAILY_CAP = 500
+# Runs all of one user's rules may start in an hour.
+USER_HOURLY_RULE_RUNS = 200
+# A change made this many rule runs deep fires nothing, which ends every cycle.
+MAX_RULE_DEPTH = 3
+MAX_FAILED_STARTS = 5
+MAX_RULE_INPUTS = 6
+MAX_RULE_VALUE_CHARS = 200
+
+RuleEvent = Literal["row_added", "field_changed", "field_set_to"]
+RuleValue = str | float | bool
+FireStatus = Literal["claimed", "started", "failed"]
+InputSource = Annotated[str, Field(min_length=1, max_length=121)]
+
+
+class RuleSpec(BaseModel):
+    """A rule as Otto or the page sets it; *workflow* is a library entry's id."""
+
+    name: str = Field(min_length=1, max_length=80)
+    event: RuleEvent
+    field: str | None = None
+    value: RuleValue | None = None
+    workflow: str = Field(min_length=1)
+    inputs: dict[str, InputSource] = Field(
+        default_factory=dict, max_length=MAX_RULE_INPUTS
+    )
+    hourly_cap: int = Field(default=RULE_HOURLY_CAP, ge=1, le=RULE_HOURLY_CAP)
+    daily_cap: int = Field(default=RULE_DAILY_CAP, ge=1, le=RULE_DAILY_CAP)
+    enabled: bool = True
+
+
+class RuleWorkflow(BaseModel):
+    """The library entry a rule runs, read where the user's credentials can be
+    matched, so the store can check the rule against it."""
+
+    library_agent_id: str
+    name: str
+    input_names: list[str]
+    required_inputs: list[str]
+    # Input name -> credentials meta, as add_graph_execution takes them.
+    credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class RuleUpdate(BaseModel):
+    enabled: bool | None = None
+    hourly_cap: int | None = Field(default=None, ge=1, le=RULE_HOURLY_CAP)
+    daily_cap: int | None = Field(default=None, ge=1, le=RULE_DAILY_CAP)
+
+
+class CollectionRuleInfo(BaseModel):
+    id: str
+    collection_id: str
+    name: str
+    event: RuleEvent
+    field: str | None = None
+    value: RuleValue | None = None
+    library_agent_id: str
+    workflow_name: str
+    inputs: dict[str, str]
+    enabled: bool
+    # Set when the rule stopped itself; switching it on clears it.
+    paused_reason: str | None = None
+    hourly_cap: int
+    daily_cap: int
+    runs_last_hour: int = 0
+    updated_at: datetime
+
+
+class PausedRule(BaseModel):
+    name: str
+    reason: str
+
+
+class RuleCause(BaseModel):
+    """The run or chat that made a write, the rule that started that run, and
+    how many rule runs deep it is."""
+
+    rule_id: str | None = None
+    depth: int = 0
+    run_id: str | None = None
+    session_id: str | None = None
+
+
+class RuleStart(BaseModel):
+    """A run the dispatcher claimed for a rule, for the scheduler to start."""
+
+    fire_id: str
+    rule_id: str
+    user_id: str
+    graph_id: str
+    graph_version: int
+    inputs: dict[str, Any]
+    credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+NO_CAUSE = RuleCause()
