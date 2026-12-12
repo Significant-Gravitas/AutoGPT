@@ -110,6 +110,7 @@ async def create_personal_org(
     display_name: str,
     replaces_org_id: str | None = None,
     check_first: Callable[[Prisma], Awaitable[None]] | None = None,
+    on_converted: Callable[[Prisma], Awaitable[object]] | None = None,
 ) -> Organization:
     """Create a personal Organization for *user_id* with all baseline records.
 
@@ -132,7 +133,8 @@ async def create_personal_org(
     leaves nothing written.
 
     *replaces_org_id* is the user's personal org being converted: it becomes a
-    team org with a zero balance in this same transaction.
+    team org with a zero balance in this same transaction. *on_converted* then
+    runs in it too, for the writes that go with the conversion.
 
     Raises:
         UniqueViolationError: if the resolved slug was taken concurrently. The
@@ -156,6 +158,8 @@ async def create_personal_org(
             await tx.orgbalance.update_many(
                 where={"orgId": replaces_org_id}, data={"balance": 0}
             )
+            if on_converted is not None:
+                await on_converted(tx)
 
         org = await tx.organization.create(
             data={
@@ -880,7 +884,84 @@ async def assign_resources_to_teams(
         renew_lock=renew_lock,
     )
 
-    results["StoreListingVersion"] = await _assign_org_tenancy(
+    for table_name, count in results.items():
+        if count > 0:
+            logger.info(f"Org migration: assigned {count} {table_name} rows")
+
+    return results
+
+
+async def migrate_store_listings() -> int:
+    """Set owningOrgId on StoreListings that lack it.
+
+    Runs after ``assign_resources_to_teams``: the database refuses a listing
+    whose workflow is not already in the listing's organization. A listing
+    whose workflow sits in another organization keeps no organization and is
+    counted, so one such row cannot stop the rest of the bootstrap.
+
+    Returns the number of listings migrated.
+    """
+    result = await prisma.execute_raw(
+        """
+        UPDATE "StoreListing" sl
+        SET "owningOrgId" = o."id"
+        FROM "OrgMember" om
+        JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
+        WHERE sl."owningUserId" = om."userId"
+          AND om."isOwner" = true
+          AND sl."owningOrgId" IS NULL
+          AND EXISTS (
+              SELECT 1 FROM "AgentGraph" graph
+              WHERE graph."id" = sl."agentGraphId"
+                AND graph."organizationId" = o."id"
+          )
+        """
+    )
+    if result > 0:
+        logger.info(f"Org migration: assigned {result} store listings to orgs")
+    await _warn_about_listings_left_without_an_org()
+    return result
+
+
+async def _warn_about_listings_left_without_an_org() -> None:
+    """Name why listings are still without an org, with a few of their ids,
+    so whoever reads the start-up log can find and fix them."""
+    rows = await prisma.query_raw(
+        """
+        SELECT count(*)::int AS "total",
+               count(*) FILTER (WHERE personal."id" IS NULL)::int AS "noPersonalOrg",
+               (array_agg(sl."id" ORDER BY sl."id"))[1:5] AS "sample"
+        FROM "StoreListing" sl
+        LEFT JOIN LATERAL (
+            SELECT o."id"
+            FROM "OrgMember" om
+            JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
+            WHERE om."userId" = sl."owningUserId" AND om."isOwner" = true
+            LIMIT 1
+        ) personal ON true
+        WHERE sl."owningOrgId" IS NULL
+        """
+    )
+    if not rows or not rows[0]["total"]:
+        return
+    total, no_personal_org = rows[0]["total"], rows[0]["noPersonalOrg"]
+    logger.warning(
+        f"Org migration: {total} store listings still have no org: "
+        f"{no_personal_org} whose owner has no personal org, "
+        f"{total - no_personal_org} whose workflow is not in the owner's personal org. "
+        f"First ids: {', '.join(rows[0]['sample'] or [])}"
+    )
+
+
+async def assign_store_listing_versions(
+    renew_lock: _RenewLock | None = None,
+) -> int:
+    """Give each listing version its workflow's org and team.
+
+    Runs after ``migrate_store_listings``: a version takes an org only when
+    its listing is already in its workflow's org.
+    """
+    updated = await _assign_org_tenancy(
         """
         UPDATE "StoreListingVersion" slv
         SET "organizationId" = o."id", "teamId" = graph."teamId"
@@ -897,33 +978,9 @@ async def assign_resources_to_teams(
         """,
         renew_lock=renew_lock,
     )
-
-    for table_name, count in results.items():
-        if count > 0:
-            logger.info(f"Org migration: assigned {count} {table_name} rows")
-
-    return results
-
-
-async def migrate_store_listings() -> int:
-    """Set owningOrgId on StoreListings that lack it.
-
-    Returns the number of listings migrated.
-    """
-    result = await prisma.execute_raw(
-        """
-        UPDATE "StoreListing" sl
-        SET "owningOrgId" = o."id"
-        FROM "OrgMember" om
-        JOIN "Organization" o ON o."id" = om."orgId" AND o."isPersonal" = true AND o."deletedAt" IS NULL
-        WHERE sl."owningUserId" = om."userId"
-          AND om."isOwner" = true
-          AND sl."owningOrgId" IS NULL
-        """
-    )
-    if result > 0:
-        logger.info(f"Org migration: assigned {result} store listings to orgs")
-    return result
+    if updated > 0:
+        logger.info(f"Org migration: assigned {updated} StoreListingVersion rows")
+    return updated
 
 
 async def create_store_listing_aliases() -> int:
@@ -1136,9 +1193,15 @@ async def run_migration() -> None:
         await renew_lock()
         await migrate_credit_transactions()
         await renew_lock()
+        # Workflows, then listings, then listing versions: the database
+        # refuses a listing whose workflow is not yet in its org.
+        resource_counts = await assign_resources_to_teams(renew_lock=renew_lock)
+        await renew_lock()
         await migrate_store_listings()
         await renew_lock()
-        resource_counts = await assign_resources_to_teams(renew_lock=renew_lock)
+        resource_counts["StoreListingVersion"] = await assign_store_listing_versions(
+            renew_lock=renew_lock
+        )
         await renew_lock()
         await create_store_listing_aliases()
         await renew_lock()

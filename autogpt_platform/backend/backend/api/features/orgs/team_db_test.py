@@ -185,7 +185,7 @@ async def test_sole_admin_cannot_leave(store):
     store.teammember.add("admin", is_admin=True)
     store.teammember.add("member")
 
-    with pytest.raises(ValueError, match="last workspace admin"):
+    with pytest.raises(ValueError, match="team's last admin"):
         await member_removal.leave_team(WS, "admin", ORG)
     assert (WS, "admin") in store.teammember.rows
 
@@ -194,7 +194,7 @@ async def test_sole_admin_cannot_leave(store):
 async def test_sole_admin_cannot_be_demoted(store):
     store.teammember.add("admin", is_admin=True)
 
-    with pytest.raises(ValueError, match="last workspace admin"):
+    with pytest.raises(ValueError, match="team's last admin"):
         await team_db.update_team_member(WS, "admin", False, None)
     assert store.teammember.rows[(WS, "admin")].isAdmin is True
 
@@ -227,7 +227,7 @@ async def test_non_admin_can_leave(store):
 async def test_remove_still_guards_last_admin(store):
     store.teammember.add("admin", is_admin=True)
 
-    with pytest.raises(ValueError, match="Cannot remove the last workspace admin"):
+    with pytest.raises(ValueError, match="Cannot remove the team's last admin"):
         await member_removal.remove_team_member(WS, "admin")
 
 
@@ -258,7 +258,7 @@ async def test_a_suspended_admin_does_not_count_and_is_already_being_removed(sto
     store.teammember.add("admin", is_admin=True)
     store.teammember.add("gone", is_admin=True, status="SUSPENDED")
 
-    with pytest.raises(ValueError, match="last workspace admin"):
+    with pytest.raises(ValueError, match="team's last admin"):
         await member_removal.leave_team(WS, "admin", ORG)
     with pytest.raises(NotFoundError):
         await member_removal.remove_team_member(WS, "gone")

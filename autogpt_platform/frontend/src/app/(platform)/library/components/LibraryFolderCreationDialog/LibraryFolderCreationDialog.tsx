@@ -50,7 +50,7 @@ export default function LibraryFolderCreationDialog() {
   const [isOpen, setIsOpen] = useState(false);
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const { teamId, setTeamId, teamRequestInit, isReady } =
+  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
     useCreateTeamSelection(CreateSurface.LibraryFolder);
 
   const { mutate: createFolder, isPending } = usePostV2CreateFolder({
@@ -149,6 +149,7 @@ export default function LibraryFolderCreationDialog() {
 
           <TeamPicker
             surfaceKey={CreateSurface.LibraryFolder}
+            hasTeams={hasTeams}
             value={teamId}
             onChange={setTeamId}
             wrapperClassName="!mb-0"

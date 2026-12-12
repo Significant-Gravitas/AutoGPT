@@ -6,11 +6,17 @@ import {
   useGetAdminListOrganizationAccess,
   usePostAdminEnableOrganizationAccessByEmail,
 } from "@/app/api/__generated__/endpoints/admin/admin";
+import type { OrgAccessStatus } from "@/app/api/__generated__/models/orgAccessStatus";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { getErrorMessage, PAGE_SIZE } from "../../helpers";
+import {
+  describeOwnedTurnedOn,
+  getErrorMessage,
+  PAGE_SIZE,
+} from "../../helpers";
+import { refreshTeamOrgs } from "../TeamPlans/helpers";
 
 interface EnableArgs {
   email: string;
@@ -37,6 +43,7 @@ export function useOrgAccessView() {
     void queryClient.invalidateQueries({
       queryKey: getGetAdminListOrganizationAccessQueryKey().slice(0, 1),
     });
+    refreshTeamOrgs(queryClient);
   }
 
   function changeSearch(value: string) {
@@ -45,10 +52,13 @@ export function useOrgAccessView() {
   }
 
   async function enable({ email, note }: EnableArgs) {
+    let status: OrgAccessStatus | undefined;
     try {
-      await enableMutation.mutateAsync({
-        data: { email: email.trim(), note: note.trim() || null },
-      });
+      status = okData(
+        await enableMutation.mutateAsync({
+          data: { email: email.trim(), note: note.trim() || null },
+        }),
+      );
     } catch (error) {
       toast({
         title: "Couldn't turn organizations on",
@@ -60,6 +70,7 @@ export function useOrgAccessView() {
     refresh();
     toast({
       title: `Organizations are on for ${email.trim()}`,
+      description: describeOwnedTurnedOn(status?.owned_organizations ?? []),
       variant: "success",
     });
     return true;

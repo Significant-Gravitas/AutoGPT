@@ -11,7 +11,6 @@ export function useTeamPicker({ value, onChange }: Params) {
   const allTeams = useOrgTeamStore((s) => s.teams);
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const teams = allTeams.filter((team) => team.orgId === activeOrgID);
-  const hasTeams = false;
 
   const options: SelectOption[] = [
     { value: ORG_HOME_OPTION_VALUE, label: "Organization" },
@@ -26,5 +25,5 @@ export function useTeamPicker({ value, onChange }: Params) {
     onChange(next === ORG_HOME_OPTION_VALUE ? null : next);
   }
 
-  return { hasTeams, options, selectValue, handleChange };
+  return { options, selectValue, handleChange };
 }

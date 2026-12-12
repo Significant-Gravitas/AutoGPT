@@ -14,6 +14,7 @@ import {
   isOverSeats,
 } from "../helpers";
 import { AddCreditsDialog } from "./AddCreditsDialog/AddCreditsDialog";
+import { OrganizationsSwitch } from "./OrganizationsSwitch/OrganizationsSwitch";
 import { SetPlanDialog } from "./SetPlanDialog/SetPlanDialog";
 
 interface Props {
@@ -61,6 +62,9 @@ export function TeamOrgCard({ org }: Props) {
         ) : null}
       </div>
       <dl className="grid grid-cols-1 gap-y-1 sm:grid-cols-[8rem_1fr] sm:gap-x-4 sm:gap-y-2">
+        <Fact label="Organizations">
+          <OrganizationsSwitch org={org} />
+        </Fact>
         <Fact label="Plan">{plan ? getPlanName(plan.tier) : "No plan"}</Fact>
         {plan ? (
           <Fact label="Status">{getStatusLabel(plan.status)}</Fact>

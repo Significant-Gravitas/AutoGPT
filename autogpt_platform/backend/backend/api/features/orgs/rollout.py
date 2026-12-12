@@ -27,10 +27,10 @@ async def org_collaboration_enabled(
     """Whether *user_id* may use organizations.
 
     An explicit ``FORCE_FLAG_SHOW_ORG_SETTINGS`` decides for every account on
-    an installation (the flag read applies it). Otherwise an admin's grant
-    turns organizations on (the account's own, or one a team organization it
-    belongs to or is invited to passes on), and the rollout flag decides the
-    rest.
+    an installation (the flag read applies it). Otherwise an admin turns
+    organizations on (the account's own grant, or a switched-on team
+    organization it belongs to or is invited to), and the rollout flag decides
+    the rest.
 
     With *recheck_refusal*, a no is asked again of the database before it
     stands, for an invitee answering an invitation: the cached answer may be

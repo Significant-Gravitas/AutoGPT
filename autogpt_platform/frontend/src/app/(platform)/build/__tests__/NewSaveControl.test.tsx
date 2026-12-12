@@ -11,6 +11,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { renderHook } from "@testing-library/react";
 import { useControlPanelStore } from "../stores/controlPanelStore";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { NewSaveControl } from "../components/NewControlPanel/NewSaveControl/NewSaveControl";
 import { useNewSaveControl } from "../components/NewControlPanel/NewSaveControl/useNewSaveControl";
@@ -50,6 +51,7 @@ function setupMock(overrides: {
   graphVersion?: number;
   name?: string;
   description?: string;
+  showTeamPicker?: boolean;
 }) {
   const form = createMockForm({
     name: overrides.name ?? "",
@@ -63,7 +65,7 @@ function setupMock(overrides: {
     handleSave: mockHandleSave,
     teamId: null,
     setTeamId: vi.fn(),
-    showTeamPicker: false,
+    showTeamPicker: overrides.showTeamPicker ?? false,
     isReady: true,
   });
 
@@ -90,6 +92,53 @@ afterEach(() => {
 });
 
 describe("NewSaveControl", () => {
+  it("offers a team only when the save control says the save takes one", () => {
+    // A team organization with a team, so a picker that decided from the
+    // store would show whatever the save control says.
+    useOrgTeamStore.setState({
+      activeOrgID: "org-1",
+      activeTeamID: null,
+      orgs: [
+        {
+          id: "org-1",
+          name: "Acme",
+          slug: "acme",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 3,
+        },
+      ],
+      teams: [
+        {
+          id: "team-a",
+          name: "Growth",
+          slug: "growth",
+          isDefault: false,
+          joinPolicy: "OPEN",
+          orgId: "org-1",
+        },
+      ],
+      isLoaded: true,
+    });
+    useControlPanelStore.setState({ saveControlOpen: true });
+    setupMock({ showTeamPicker: false });
+    const { rerender } = render(
+      <TooltipProvider>
+        <NewSaveControl />
+      </TooltipProvider>,
+    );
+
+    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+
+    setupMock({ showTeamPicker: true });
+    rerender(
+      <TooltipProvider>
+        <NewSaveControl />
+      </TooltipProvider>,
+    );
+    expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
+  });
+
   it("renders save button trigger", () => {
     setupMock({});
     render(

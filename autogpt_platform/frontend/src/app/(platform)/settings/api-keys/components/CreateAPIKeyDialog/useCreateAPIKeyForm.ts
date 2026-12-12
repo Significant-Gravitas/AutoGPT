@@ -18,7 +18,7 @@ interface Args {
 export function useCreateAPIKeyForm({ onClose }: Args) {
   const [view, setView] = useState<View>("form");
   const [plainTextKey, setPlainTextKey] = useState("");
-  const { teamId, setTeamId, isReady } = useCreateTeamSelection(
+  const { teamId, setTeamId, hasTeams, isReady } = useCreateTeamSelection(
     CreateSurface.ApiKey,
   );
   const { createKey, isPending } = useCreateAPIKey(teamId, isReady);
@@ -59,6 +59,7 @@ export function useCreateAPIKeyForm({ onClose }: Args) {
     handleClose,
     teamId,
     setTeamId,
+    hasTeams,
     isReady,
   };
 }

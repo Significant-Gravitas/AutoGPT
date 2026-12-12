@@ -21,6 +21,7 @@ export function CreateAPIKeyDialog({ open, onOpenChange }: Props) {
     handleClose,
     teamId,
     setTeamId,
+    hasTeams,
     isReady,
   } = useCreateAPIKeyForm({ onClose: () => onOpenChange(false) });
 
@@ -56,6 +57,7 @@ export function CreateAPIKeyDialog({ open, onOpenChange }: Props) {
             isPending={isPending}
             teamId={teamId}
             setTeamId={setTeamId}
+            hasTeams={hasTeams}
             isReady={isReady}
           />
         )}

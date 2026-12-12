@@ -1,10 +1,13 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const mockDuplicate = vi.fn();
 let mockCanDuplicate = true;
 let mockIsDuplicating = false;
 let mockIsCheckingLibrary = false;
+const mockUseCreateTeamSelection = vi.fn();
 
 vi.mock("../../../hooks/useDuplicateGraph", () => ({
   useDuplicateGraph: () => ({
@@ -15,15 +18,24 @@ vi.mock("../../../hooks/useDuplicateGraph", () => ({
   }),
 }));
 
-vi.mock("@/components/contextual/TeamPicker/useCreateTeamSelection", () => ({
-  useCreateTeamSelection: () => ({
+vi.mock("../../../hooks/useBuilderTenantScope", () => ({
+  useBuilderTenantScope: () => ({
+    organizationId: "org-workflow",
     teamId: null,
-    setTeamId: vi.fn(),
     isReady: true,
   }),
 }));
 
+vi.mock("@/components/contextual/TeamPicker/useCreateTeamSelection", () => ({
+  useCreateTeamSelection: (...args: unknown[]) =>
+    mockUseCreateTeamSelection(...args),
+}));
+
 import { ReadOnlyBanner } from "../ReadOnlyBanner";
+
+function selection(hasTeams: boolean) {
+  return { teamId: null, setTeamId: vi.fn(), hasTeams, isReady: true };
+}
 
 describe("ReadOnlyBanner", () => {
   beforeEach(() => {
@@ -31,6 +43,56 @@ describe("ReadOnlyBanner", () => {
     mockCanDuplicate = true;
     mockIsDuplicating = false;
     mockIsCheckingLibrary = false;
+    mockUseCreateTeamSelection.mockReturnValue(selection(false));
+  });
+
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
+  });
+
+  test("offers teams only from the organization the copy goes to", () => {
+    // The selection hook is mocked. The active organization here has a team,
+    // so a picker that decided from the store would render; it shows only
+    // when the banner passes the selection's hasTeams.
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    useOrgTeamStore.setState({
+      activeOrgID: "org-active",
+      activeTeamID: null,
+      orgs: [
+        {
+          id: "org-active",
+          name: "Active",
+          slug: "active",
+          avatarUrl: null,
+          isPersonal: false,
+          memberCount: 2,
+        },
+      ],
+      teams: [
+        {
+          id: "team-active",
+          name: "Growth",
+          slug: "growth",
+          isDefault: false,
+          joinPolicy: "OPEN",
+          orgId: "org-active",
+        },
+      ],
+      isLoaded: true,
+    });
+    const { rerender } = render(<ReadOnlyBanner />);
+
+    expect(mockUseCreateTeamSelection).toHaveBeenCalledWith(
+      CreateSurface.BuilderDuplicate,
+      "org-workflow",
+    );
+    expect(screen.queryByRole("combobox")).toBeNull();
+
+    mockUseCreateTeamSelection.mockReturnValue(selection(true));
+    rerender(<ReadOnlyBanner />);
+    expect(
+      screen.getByRole("combobox", { name: "Duplicate into team" }),
+    ).toBeDefined();
   });
 
   test("shows the Duplicate CTA when the agent can be duplicated", () => {

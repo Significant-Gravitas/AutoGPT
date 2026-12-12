@@ -79,6 +79,7 @@ def test_setting_a_plan_passes_the_admin_and_the_plan(
         "pending_invitations": 0,
         "seats_in_use": 1,
         "balance": 0,
+        "access_enabled": True,
     }
 
     response = client.put(

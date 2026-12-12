@@ -1,8 +1,9 @@
-"""An admin turns organizations on for one account, then off again.
+"""An admin turns organizations on for one account, then off again, and a
+customer hands its organization to a colleague without an admin.
 
 Drives the real app end to end: the account's own flags, the organization API's
 gate, and the access its team organization passes to someone it invites all
-follow the admin's switch.
+follow the admin's switches, and a transfer of ownership changes none of it.
 """
 
 import uuid
@@ -153,3 +154,91 @@ async def test_an_admin_switches_organizations_on_and_off_for_one_account(
         client, admin, "GET", f"/api/admin/org-access/users/{owner.user_id}"
     )
     assert listed.json()["grant"] is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_buyer_hands_the_organization_to_a_colleague_and_back(
+    server: SpinTestServer, no_flag_overrides, client: httpx.AsyncClient
+):
+    buyer = await _account("buyer")
+    colleague = await _account("colleague")
+    admin = await _account("admin", role="admin")
+    enabled = await _as(
+        client,
+        admin,
+        "PUT",
+        f"/api/admin/org-access/users/{buyer.user_id}",
+        json={"note": "Invoice 1001"},
+    )
+    assert enabled.status_code == 200, enabled.text
+
+    # The buyer creates the organization and brings a colleague in.
+    created = await _as(
+        client,
+        buyer,
+        "POST",
+        "/api/orgs",
+        json={"name": "Acme", "slug": f"acme-{uuid.uuid4().hex[:8]}"},
+    )
+    assert created.status_code == 200, created.text
+    org_id = created.json()["id"]
+    in_org = {"X-Org-Id": org_id}
+    invited = await _as(
+        client,
+        buyer,
+        "POST",
+        f"/api/orgs/{org_id}/invitations",
+        json={"email": colleague.email},
+        headers=in_org,
+    )
+    assert invited.status_code == 200, invited.text
+    accepted = await _as(
+        client, colleague, "POST", f"/api/invitations/{invited.json()['token']}/accept"
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    # The buyer hands it over. The colleague keeps organizations...
+    handed = await _as(
+        client,
+        buyer,
+        "POST",
+        f"/api/orgs/{org_id}/transfer-ownership",
+        json={"new_owner_id": colleague.user_id},
+        headers=in_org,
+    )
+    assert handed.status_code == 200, handed.text
+    assert await _shows_orgs(client, colleague)
+    # ...but can't start one of their own, which is for sales to give...
+    refused = await _as(
+        client,
+        colleague,
+        "POST",
+        "/api/orgs",
+        json={"name": "Side", "slug": f"side-{uuid.uuid4().hex[:8]}"},
+    )
+    assert refused.status_code == 403
+    # ...and can hand it back.
+    returned = await _as(
+        client,
+        colleague,
+        "POST",
+        f"/api/orgs/{org_id}/transfer-ownership",
+        json={"new_owner_id": buyer.user_id},
+        headers=in_org,
+    )
+    assert returned.status_code == 200, returned.text
+
+    # Only an admin can turn the organization off...
+    forbidden = await _as(
+        client, colleague, "DELETE", f"/api/admin/org-access/orgs/{org_id}"
+    )
+    assert forbidden.status_code == 403
+    disabled = await _as(
+        client, admin, "DELETE", f"/api/admin/org-access/orgs/{org_id}"
+    )
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["enabled"] is False
+    # ...which hides organizations from everyone in it but the buyer, whose
+    # own grant it leaves alone.
+    assert not await _shows_orgs(client, colleague)
+    assert await _shows_orgs(client, buyer)

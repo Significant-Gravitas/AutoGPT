@@ -13,15 +13,28 @@ const TEAM_A = {
   orgId: "org-1",
 };
 
-beforeEach(() => {
-  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+function seed({ isPersonal = false } = {}) {
   useOrgTeamStore.setState({
     activeOrgID: "org-1",
     activeTeamID: null,
-    orgs: [],
+    orgs: [
+      {
+        id: "org-1",
+        name: "Acme",
+        slug: "acme",
+        avatarUrl: null,
+        isPersonal,
+        memberCount: 3,
+      },
+    ],
     teams: [TEAM_A],
     isLoaded: true,
   });
+}
+
+beforeEach(() => {
+  process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+  seed();
 });
 
 afterEach(() => {
@@ -29,6 +42,11 @@ afterEach(() => {
 });
 
 describe("TeamBadge", () => {
+  it("names the team a row belongs to in a team organization", () => {
+    render(<TeamBadge teamId="team-a" />);
+    expect(screen.getByText("Growth")).toBeDefined();
+  });
+
   it.each(["false", undefined])(
     "hides a known team when the flag is %s",
     (value) => {
@@ -41,7 +59,9 @@ describe("TeamBadge", () => {
       expect(container.textContent).toBe("");
     },
   );
-  it("hides human team labels in private organizations", () => {
+
+  it("hides the team in a personal organization, whose rows share one team", () => {
+    seed({ isPersonal: true });
     render(<TeamBadge teamId="team-a" />);
     expect(screen.queryByText("Growth")).toBeNull();
   });

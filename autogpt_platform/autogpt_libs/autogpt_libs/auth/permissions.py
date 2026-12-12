@@ -54,7 +54,7 @@ _ORG_PERMISSIONS: dict[OrgAction, set[str]] = {
     OrgAction.RENAME_ORG: {"owner", "admin"},
     OrgAction.MANAGE_MEMBERS: {"owner", "admin"},
     OrgAction.MANAGE_WORKSPACES: {"owner", "admin"},
-    OrgAction.CREATE_WORKSPACES: {"owner", "admin", "billing_manager"},
+    OrgAction.CREATE_WORKSPACES: {"owner", "admin"},
     OrgAction.MANAGE_BILLING: {"owner", "billing_manager"},
     OrgAction.PUBLISH_TO_STORE: {"owner", "admin", "member"},
     OrgAction.TRANSFER_RESOURCES: {"owner", "admin"},

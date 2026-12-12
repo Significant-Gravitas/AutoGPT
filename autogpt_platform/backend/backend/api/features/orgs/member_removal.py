@@ -55,7 +55,7 @@ async def remove_team_member(
         requesting_user_id=requesting_user_id or user_id,
         require_manage_permission=requesting_user_id is not None,
         last_admin_message=(
-            "Cannot remove the last workspace admin. "
+            "Cannot remove the team's last admin. "
             "Promote another member to admin first."
         ),
     )
@@ -71,7 +71,7 @@ async def leave_team(ws_id: str, user_id: str, org_id: str | None = None) -> Non
         requesting_user_id=user_id,
         require_manage_permission=False,
         last_admin_message=(
-            "The last workspace admin cannot leave. "
+            "The team's last admin cannot leave. "
             "Promote another member to admin first."
         ),
     )

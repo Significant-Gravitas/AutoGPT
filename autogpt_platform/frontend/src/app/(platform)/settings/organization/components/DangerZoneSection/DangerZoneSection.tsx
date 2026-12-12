@@ -64,8 +64,8 @@ export function DangerZoneSection({
           <div className="flex flex-1 flex-col">
             <Text variant="body">Transfer ownership</Text>
             <Text variant="small" className="text-foreground-tertiary">
-              Hand this organization to another member. You will keep your
-              current access but stop being the owner.
+              Hand this organization to another member. You stay in it as an
+              admin, and only the new owner can hand it back.
             </Text>
           </div>
           <Select
@@ -120,8 +120,9 @@ export function DangerZoneSection({
           <Text variant="body">
             {transferTarget?.name || transferTarget?.email} (
             {transferTarget?.email}) will become the owner of {org.name} and
-            gain admin access. You will stop being the owner. This cannot be
-            undone from the UI.
+            gain admin access. You will stop being the owner. Only{" "}
+            {transferTarget?.name || transferTarget?.email} can transfer it
+            back.
           </Text>
           <div className="flex justify-end gap-2 pt-4">
             <Button

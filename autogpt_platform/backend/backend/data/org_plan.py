@@ -120,6 +120,15 @@ async def query_active_membership(org_id: str, user_id: str) -> bool:
     return member is not None and member.status == "ACTIVE"
 
 
+async def query_member_org_ids(user_id: str) -> list[str]:
+    """Every organization *user_id* has a membership row in, whatever its
+    status, read live. The entitlement check decides which of them counts."""
+    members = await OrgMember.prisma().find_many(
+        where={"userId": user_id}, order={"orgId": "asc"}
+    )
+    return [member.orgId for member in members]
+
+
 def plan_from_row(row: OrganizationSubscription | None) -> OrgPlan | None:
     """The plan a subscription row describes, or None when it names no tier."""
     if row is None or not row.planTier:

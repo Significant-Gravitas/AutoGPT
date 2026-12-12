@@ -42,6 +42,7 @@ export const useNewSaveControl = () => {
   // (flowID present) reuses its ownership, so hide the picker then.
   const { teamId, setTeamId, hasTeams, isReady } = useCreateTeamSelection(
     CreateSurface.BuilderSave,
+    tenantScope.organizationId,
   );
 
   const { saveGraph, isSaving } = useSaveGraph({

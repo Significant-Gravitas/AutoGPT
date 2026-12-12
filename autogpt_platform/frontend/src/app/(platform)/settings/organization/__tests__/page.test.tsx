@@ -104,7 +104,7 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
 });
 
 async function goToTab(
-  name: "General" | "Members" | "Invitations" | "Billing",
+  name: "General" | "Members" | "Invitations" | "Teams" | "Billing",
 ) {
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
@@ -149,9 +149,13 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.getByTestId("org-danger-zone")).toBeDefined();
 
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs).toEqual(["General", "Members", "Invitations", "Billing"]);
-    // Team switching is off, so the Teams tab stays hidden.
-    expect(screen.queryByRole("tab", { name: "Teams" })).toBeNull();
+    expect(tabs).toEqual([
+      "General",
+      "Members",
+      "Invitations",
+      "Teams",
+      "Billing",
+    ]);
   });
 
   it("keeps the members roster on the Members tab, separate from invitations", async () => {
@@ -180,6 +184,8 @@ describe("OrganizationSettingsPage", () => {
 
     expect(screen.queryByRole("tab", { name: "Invitations" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Billing" })).toBeNull();
+    // Every member sees the organization's teams.
+    expect(screen.getByRole("tab", { name: "Teams" })).toBeDefined();
 
     await goToTab("Members");
     await screen.findByTestId("org-members-section");
@@ -603,6 +609,37 @@ describe("OrganizationSettingsPage", () => {
     });
   });
 
+  it("tells the owner they stay an admin and that only the new owner can hand it back", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+
+    const dangerZone = await screen.findByTestId("org-danger-zone");
+    expect(
+      within(dangerZone).getByText(
+        "Hand this organization to another member. You stay in it as an " +
+          "admin, and only the new owner can hand it back.",
+      ),
+    ).toBeDefined();
+    fireEvent.click(
+      within(dangerZone).getByRole("combobox", { name: "New owner" }),
+    );
+    fireEvent.click(await screen.findByRole("option", { name: "Bob" }));
+    await userEvent.click(
+      within(dangerZone).getByRole("button", { name: "Transfer" }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Transfer ownership of Acme Inc?",
+    });
+    expect(
+      within(dialog).getByText(
+        "Bob (bob@acme.test) will become the owner of Acme Inc and gain " +
+          "admin access. You will stop being the owner. Only Bob can transfer " +
+          "it back.",
+      ),
+    ).toBeDefined();
+  });
+
   it("keeps transfer ownership in the danger zone and hides deleting the organization", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
@@ -925,14 +962,14 @@ describe("OrganizationSettingsPage", () => {
     expect(await screen.findByTestId("org-members-section")).toBeDefined();
   });
 
-  it("falls back to General for a ?tab=teams link while teams are hidden", async () => {
+  it("opens the Teams tab a ?tab=teams link names", async () => {
     mockOrg();
     mockSearchParams.current = new URLSearchParams({ tab: "teams" });
     render(<OrganizationSettingsPage />);
 
-    const generalTab = await screen.findByRole("tab", { name: "General" });
-    expect(generalTab.getAttribute("data-state")).toBe("active");
-    expect(screen.queryByTestId("org-teams-section")).toBeNull();
+    const teamsTab = await screen.findByRole("tab", { name: "Teams" });
+    expect(teamsTab.getAttribute("data-state")).toBe("active");
+    expect(await screen.findByTestId("org-teams-section")).toBeDefined();
   });
 
   it("ignores an unknown ?tab= value and falls back to the General default", async () => {

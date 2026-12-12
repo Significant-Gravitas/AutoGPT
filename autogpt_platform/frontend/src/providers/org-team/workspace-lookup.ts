@@ -2,20 +2,14 @@ import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/fe
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
+import {
+  type MemberTeamFields,
+  toMemberTeams,
+} from "@/services/org-team/member-teams";
 import { normalizeOrg } from "@/services/org-team/normalize";
-import type { Org, Team } from "@/services/org-team/store";
+import type { Org } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import { handleIfAccountRefused } from "./helpers";
-
-interface TeamApiShape {
-  id: string;
-  name: string;
-  slug: string | null;
-  is_default: boolean;
-  join_policy: string;
-  org_id: string;
-  is_member: boolean;
-}
 
 // A lookup's answer, or that it failed, and whether because the API refused
 // the account itself (closed or banned), which has no workspace to load.
@@ -80,22 +74,8 @@ export function fetchMemberTeams(orgID: string) {
         [TEAM_HEADER_NAME]: "",
       },
     },
-    (data) =>
-      (unwrap(data) as TeamApiShape[])
-        .filter((team) => team.is_member)
-        .map(mapTeam),
+    (data) => toMemberTeams(unwrap(data) as MemberTeamFields[]),
   );
-}
-
-function mapTeam(team: TeamApiShape): Team {
-  return {
-    id: team.id,
-    name: team.name,
-    slug: team.slug,
-    isDefault: team.is_default,
-    joinPolicy: team.join_policy,
-    orgId: team.org_id,
-  };
 }
 
 /**
