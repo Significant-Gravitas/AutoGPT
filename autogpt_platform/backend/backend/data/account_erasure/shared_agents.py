@@ -25,7 +25,8 @@ nobody else uses are deleted with the account.
 A listing keeps its org unless the org is deleted with the account (one no
 other member is active in, `preflight._orgs`), which an org that owns listings
 can't be: the account's listings then go to the placeholder's own org, and those
-other, departed members published there go to each one's personal org.
+other, departed members published there go to each one's personal org, renamed
+to a free slug if that org already has a listing with theirs.
 """
 
 import logging
@@ -182,7 +183,8 @@ async def _other_members_listings(subject: Subject) -> list[StoreListing]:
 
 
 async def _rehome_other_members_listings(listings: list[StoreListing]) -> None:
-    """Each to its owner's personal org, with its versions."""
+    """Each to its owner's personal org, with its versions, under a slug that is
+    free there: a listing transferred into that org may already use its slug."""
     orgs = {
         owner: (await personal_org_tenancy(owner))[0]
         for owner in {listing.owningUserId for listing in listings}
@@ -190,9 +192,12 @@ async def _rehome_other_members_listings(listings: list[StoreListing]) -> None:
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
         for listing in listings:
             org_id = orgs[listing.owningUserId]
+            slug = await _free_slug(
+                tx, listing.slug, listing.id, listing.owningUserId, org_id
+            )
             await StoreListing.prisma(tx).update(
                 where={"id": listing.id},
-                data={"OwningOrg": {"connect": {"id": org_id}}},
+                data={"OwningOrg": {"connect": {"id": org_id}}, "slug": slug},
             )
             await StoreListingVersion.prisma(tx).update_many(
                 where={"storeListingId": listing.id}, data={"organizationId": org_id}
@@ -232,7 +237,9 @@ async def _transfer(subject: Subject) -> None:
             org_id = (
                 placeholder_org_id if listing.id in leaving else listing.owningOrgId
             )
-            slug = await _free_slug(tx, listing.slug, listing.id, org_id)
+            slug = await _free_slug(
+                tx, listing.slug, listing.id, DELETED_USER_ID, org_id
+            )
             await execute_raw_with_schema(
                 _TRANSFER_LISTING,
                 DELETED_USER_ID,
@@ -266,14 +273,16 @@ async def _placeholder() -> tuple[str, str]:
     return profile_id, organization_id
 
 
-async def _free_slug(tx: Prisma, slug: str, listing_id: str, org_id: str) -> str:
-    """The listing's slug, or the first `slug-N` free both among the placeholder's
+async def _free_slug(
+    tx: Prisma, slug: str, listing_id: str, owner_id: str, org_id: str
+) -> str:
+    """The listing's slug, or the first `slug-N` free both among *owner_id*'s
     listings and in the org it ends up in: slugs are unique per creator and per org."""
     candidate, n = slug, 2
     while await StoreListing.prisma(tx).find_first(
         where={
             "slug": candidate,
-            "OR": [{"owningUserId": DELETED_USER_ID}, {"owningOrgId": org_id}],
+            "OR": [{"owningUserId": owner_id}, {"owningOrgId": org_id}],
             "NOT": [{"id": listing_id}],
         }
     ):

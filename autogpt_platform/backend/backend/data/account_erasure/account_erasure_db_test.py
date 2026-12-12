@@ -683,7 +683,11 @@ async def test_agents_another_org_member_can_open_go_to_the_placeholder(
     )
     shared_version = await _listing(user_id, org_home, org_id=shared_org)
     personal = await prisma.models.AgentGraph.prisma().create(
-        data={"organizationId": "org-test", "userId": user_id, "name": "Personal agent"}
+        data={
+            "organizationId": (await tenancy_for_new_row(user_id, None))[0],
+            "userId": user_id,
+            "name": "Personal agent",
+        }
     )
     # Before: the colleague sees the org agent without any row of its own.
     assert await get_graph(org_home.id, None, colleague, organization_id=shared_org)
@@ -732,6 +736,53 @@ async def test_agents_another_org_member_can_open_go_to_the_placeholder(
         )
 
     await _erase_rows(colleague)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_departed_members_listing_takes_a_free_slug_in_their_personal_org(
+    server: SpinTestServer,
+):
+    """A listing another member published in an org deleted with the account
+    moves to that member's personal org under the first slug free there: a
+    listing transferred into that org may already use its slug."""
+    user_id = await _account()
+    colleague = await _account()
+    third = await _account()
+    lapsed_org = await _org((user_id, "ACTIVE"), (colleague, "SUSPENDED"))
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": colleague, "name": "Theirs", "organizationId": lapsed_org}
+    )
+    colleagues_version = await _listing(colleague, graph, org_id=lapsed_org)
+    colleagues_org, _ = await tenancy_for_new_row(colleague, None)
+    # Another account's listing with the same slug, moved into the colleague's
+    # personal org, as a transfer can.
+    clash = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": third, "name": "Clash", "organizationId": colleagues_org}
+    )
+    await prisma.models.StoreListing.prisma().create(
+        data={
+            "slug": f"deletion-{graph.id}",
+            "agentGraphId": clash.id,
+            "owningUserId": third,
+            "owningOrgId": colleagues_org,
+        }
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    await _erase_rows(user_id)
+
+    version = await prisma.models.StoreListingVersion.prisma().find_unique_or_raise(
+        where={"id": colleagues_version}, include={"StoreListing": True}
+    )
+    assert version.StoreListing
+    assert (
+        version.StoreListing.owningOrgId,
+        version.organizationId,
+        version.StoreListing.slug,
+    ) == (colleagues_org, colleagues_org, f"deletion-{graph.id}-2")
+
+    for other in (colleague, third):
+        await _erase_rows(other)
 
 
 async def _oauth_app(owner_id: str) -> str:
