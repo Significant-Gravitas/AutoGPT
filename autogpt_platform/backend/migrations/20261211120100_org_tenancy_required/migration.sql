@@ -2,7 +2,8 @@
 -- The app's startup bootstrap (backend/data/org_migration.py) gives untagged
 -- rows their owner's personal organization and its default team; this tags
 -- any it has not reached yet the same way, refuses to go on if a row's owner
--- has no personal organization, and adds each NOT NULL as a NOT VALID check.
+-- has no personal organization or two listings in one organization share a
+-- slug, and adds each NOT NULL as a NOT VALID check.
 -- 20261211120200 validates the checks and sets the columns NOT NULL in its own
 -- transaction, so the scan of existing rows holds no lock that blocks writes.
 -- teamId stays nullable: NULL is an org-home row, and deleting a team sets it.
@@ -114,6 +115,25 @@ BEGIN
     WHERE n > 0;
     IF remaining IS NOT NULL THEN
         RAISE EXCEPTION 'Rows without an organization remain (%). Their owners have no personal organization yet. Mark this migration rolled back (prisma migrate resolve --rolled-back 20261211120100_org_tenancy_required), start the previous release once so its startup creates them, then deploy this one again.', remaining;
+    END IF;
+END $$;
+
+-- A listing's slug was unique per creator; below it becomes unique within its
+-- organization too, so two members of one organization may already share one.
+-- Stop and name them rather than rename a listing whose address people use.
+DO $$
+DECLARE
+    shared text;
+BEGIN
+    SELECT string_agg(format('%L in organization %s', slug, "owningOrgId"), ', ' ORDER BY "owningOrgId", slug)
+    INTO shared
+    FROM (
+        SELECT "owningOrgId", slug FROM "StoreListing"
+        GROUP BY "owningOrgId", slug
+        HAVING count(*) > 1
+    ) AS clashes;
+    IF shared IS NOT NULL THEN
+        RAISE EXCEPTION 'Listings share a slug within an organization (%). Give all but one listing of each a new slug, mark this migration rolled back (prisma migrate resolve --rolled-back 20261211120100_org_tenancy_required), then deploy again.', shared;
     END IF;
 END $$;
 
