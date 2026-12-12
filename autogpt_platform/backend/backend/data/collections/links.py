@@ -15,6 +15,7 @@ from prisma.models import Collection, CollectionRow, CollectionRowLink
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
+from . import history
 from .fields import FieldSet, coerce, key_text, stored_fields
 from .model import (
     MAX_ROWS,
@@ -26,9 +27,11 @@ from .model import (
     OwnedRowsError,
     Writer,
 )
+from .titles import collections_by_id, title_field, titles_by_id
 
-UNTITLED = "Untitled"
-MAX_TITLE_CHARS = 200
+# Rows below a deleted one, and ancestors above a new owner, are walked at most
+# this deep; an ownership cycle is refused before it can form.
+MAX_DEPTH = 50
 
 
 async def link_field(
@@ -121,6 +124,7 @@ async def delete_rows(
     row_ids: list[str],
     *,
     with_children: bool,
+    writer: Writer,
 ) -> int:
     """Deletes the rows and, with *with_children*, the rows that belong to them;
     rows elsewhere that link to a deleted row keep their other values."""
@@ -138,7 +142,16 @@ async def delete_rows(
             len(children),
         )
     doomed = ids | children
-    await _clear_links_to(tx, user_id, doomed)
+    await _clear_links_to(tx, user_id, doomed, writer)
+    going = found + (
+        await CollectionRow.prisma(tx).find_many(
+            where={"id": {"in": list(children)}, "userId": user_id}
+        )
+        if children
+        else []
+    )
+    owners = await collections_by_id(user_id, {r.collectionId for r in going}, tx)
+    await history.deleted(tx, going, owners, writer)
     return await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
@@ -167,7 +180,7 @@ async def link_refs(
     }
     if not wanted:
         return {}
-    titles = await _titles_by_id(user_id, list(wanted))
+    titles = await titles_by_id(user_id, list(wanted))
     return {
         row.id: {
             f.name: [titles[i] for i in _as_list(_data(row).get(f.name)) if i in titles]
@@ -191,7 +204,7 @@ async def held_titles(
     }
     if not wanted:
         return {}
-    titles = await _titles_by_id(user_id, list(wanted))
+    titles = await titles_by_id(user_id, list(wanted))
     return {
         row.id: {
             f.name: [
@@ -226,7 +239,7 @@ async def hop_values(
     linked = await CollectionRow.prisma().find_many(
         where={"id": {"in": list(targets)}, "userId": user_id}
     )
-    collections = await _collections_by_id(user_id, {r.collectionId for r in linked})
+    collections = await collections_by_id(user_id, {r.collectionId for r in linked})
     by_id = {r.id: r for r in linked}
     out: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -263,19 +276,8 @@ async def search_titles(
         pattern,
         limit,
     )
-    titles = await _titles_by_id(user_id, [r["id"] for r in rows])
+    titles = await titles_by_id(user_id, [r["id"] for r in rows])
     return [titles[r["id"]] for r in rows if r["id"] in titles]
-
-
-def title_field(collection: Collection) -> str | None:
-    """The field its rows are shown by: the title field, else the key, else
-    the first text field."""
-    fields = FieldSet(stored_fields(collection.fields))
-    for name in (collection.titleField, collection.keyField):
-        if name and (found := fields.find(name)):
-            return found.name
-    first = next((f for f in fields.fields if f.type is FieldType.TEXT), None)
-    return first.name if first else None
 
 
 async def _row_ids(
@@ -335,7 +337,7 @@ async def _add_by_key(
         )
     data = json.dumps({key_field.name: coerce(key_field, key)})
     # ON CONFLICT, not a create: a unique violation would abort the transaction.
-    await execute_raw_with_schema(
+    inserted = await execute_raw_with_schema(
         'INSERT INTO {schema_prefix}"CollectionRow" '
         '("id", "collectionId", "userId", "key", "data", "sourceData", "writtenBy") '
         "VALUES ($1, $2, $3, $4, $5::jsonb, $5::jsonb, $6) "
@@ -352,6 +354,8 @@ async def _add_by_key(
         where={"collectionId": target.id, "key": key}
     )
     assert row is not None
+    if inserted:
+        await history.created(tx, row, target)
     return row.id
 
 
@@ -392,7 +396,9 @@ async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
     return {row["id"] for row in rows}
 
 
-async def _clear_links_to(tx: Any, user_id: str, doomed: set[str]) -> None:
+async def _clear_links_to(
+    tx: Any, user_id: str, doomed: set[str], writer: Writer
+) -> None:
     """Each row that stays drops the deleted rows from its link cells."""
     pointing = await CollectionRowLink.prisma(tx).find_many(
         where={"userId": user_id, "toRowId": {"in": list(doomed)}}
@@ -410,9 +416,12 @@ async def _clear_links_to(tx: Any, user_id: str, doomed: set[str]) -> None:
             sorted(gone),
             client=tx,
         )
+    owners = await collections_by_id(
+        user_id, {link.fromCollectionId for link in pointing}, tx
+    )
     for row_id, names in gone.items():
         row = await CollectionRow.prisma(tx).find_unique(where={"id": row_id})
-        if row is None:
+        if row is None or row.collectionId not in owners:
             continue
         data, pending = _data(row), (
             dict(row.pending) if isinstance(row.pending, dict) else {}
@@ -421,6 +430,7 @@ async def _clear_links_to(tx: Any, user_id: str, doomed: set[str]) -> None:
             data[name] = _without(data.get(name), doomed)
             if name in pending:
                 pending[name] = _without(pending[name], doomed)
+        await history.links_cleared(tx, row, data, owners[row.collectionId], writer)
         await CollectionRow.prisma(tx).update(
             where={"id": row_id},
             data={
@@ -431,25 +441,6 @@ async def _clear_links_to(tx: Any, user_id: str, doomed: set[str]) -> None:
         )
 
 
-async def _titles_by_id(user_id: str, ids: list[str]) -> dict[str, LinkRef]:
-    rows = await CollectionRow.prisma().find_many(
-        where={"id": {"in": ids}, "userId": user_id}
-    )
-    collections = await _collections_by_id(user_id, {r.collectionId for r in rows})
-    fields = {cid: title_field(c) for cid, c in collections.items()}
-    return {
-        row.id: LinkRef(id=row.id, title=_title(row, fields.get(row.collectionId)))
-        for row in rows
-    }
-
-
-async def _collections_by_id(user_id: str, ids: set[str]) -> dict[str, Collection]:
-    found = await Collection.prisma().find_many(
-        where={"id": {"in": list(ids)}, "userId": user_id}
-    )
-    return {c.id: c for c in found}
-
-
 async def _collection(tx: Any, user_id: str, ref: str) -> Collection | None:
     by_id = await Collection.prisma(tx).find_first(where={"id": ref, "userId": user_id})
     if by_id is not None:
@@ -457,14 +448,6 @@ async def _collection(tx: Any, user_id: str, ref: str) -> Collection | None:
     return await Collection.prisma(tx).find_first(
         where={"userId": user_id, "nameKey": ref.strip().casefold()}
     )
-
-
-def _title(row: CollectionRow, field: str | None) -> str:
-    value = _data(row).get(field) if field else None
-    if isinstance(value, list):
-        value = ", ".join(str(v) for v in value)
-    text = key_text(value) or row.key or UNTITLED
-    return text[:MAX_TITLE_CHARS]
 
 
 def _as_key(target: Collection, ref: str) -> str | None:

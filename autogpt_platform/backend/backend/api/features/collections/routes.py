@@ -18,13 +18,18 @@ from backend.data.collections.model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
     MAX_HOPS,
+    MAX_NOTE_CHARS,
     MAX_ROW_BYTES,
     MAX_ROWS,
+    OWNER,
     CollectionInfo,
     CollectionRowRecord,
     Condition,
     LinkRef,
     OwnedRowsError,
+    RowChange,
+    RowDetail,
+    RowNote,
     RowPage,
     RowQuery,
     Sort,
@@ -99,6 +104,10 @@ class CollectionUpdateRequest(SchemaChange):
 class StaleRow(BaseModel):
     detail: str
     row: CollectionRowRecord | None = None
+
+
+class NoteRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=MAX_NOTE_CHARS)
 
 
 class OwnedRows(BaseModel):
@@ -312,7 +321,11 @@ async def delete_row(
     owned = await _owned(user_id, collection_id)
     try:
         deleted = await db.delete_rows(
-            user_id, owned.id, row_ids=[row_id], with_children=with_children
+            user_id,
+            owned.id,
+            row_ids=[row_id],
+            with_children=with_children,
+            writer=OWNER,
         )
     except OwnedRowsError as e:
         body = OwnedRows(detail=str(e), children=e.children)
@@ -320,6 +333,120 @@ async def delete_row(
     if not deleted:
         raise NotFoundError(f"Row #{row_id} not found")
     return Response(status_code=204)
+
+
+@router.get("/{collection_id}/rows/{row_id}", operation_id="get_collection_row")
+async def get_row(
+    collection_id: CollectionID,
+    row_id: RowID,
+    hops: Annotated[
+        list[str],
+        Query(
+            max_length=MAX_HOPS,
+            description="Fields one link away to fill in, as link_field.field.",
+        ),
+    ] = [],
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> RowDetail:
+    """One row with what links to it, its notes and its newest changes."""
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    detail = await db.row_detail(user_id, owned.id, row_id=row_id, hops=hops)
+    if detail is None:
+        raise NotFoundError(f"Row #{row_id} not found")
+    return detail
+
+
+@router.get(
+    "/{collection_id}/rows/{row_id}/related",
+    operation_id="list_collection_row_related",
+)
+async def list_related(
+    collection_id: CollectionID,
+    row_id: RowID,
+    linking: Annotated[
+        str, Query(max_length=64, description="The collection whose rows link here.")
+    ],
+    field: Annotated[str, Query(max_length=MAX_FIELD_NAME_CHARS)],
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> RowPage:
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    linked = await _owned(user_id, linking)
+    return await db.related_rows(
+        user_id, owned.id, row_id, linking=linked.id, field=field
+    )
+
+
+@router.get(
+    "/{collection_id}/rows/{row_id}/notes", operation_id="list_collection_row_notes"
+)
+async def list_notes(
+    collection_id: CollectionID,
+    row_id: RowID,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> list[RowNote]:
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    return await db.row_notes(user_id, owned.id, row_id)
+
+
+@router.post(
+    "/{collection_id}/rows/{row_id}/notes", operation_id="add_collection_row_note"
+)
+async def add_note(
+    collection_id: CollectionID,
+    row_id: RowID,
+    body: NoteRequest,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> RowNote:
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    return await db.add_note(user_id, owned.id, body.body, author=OWNER, row_id=row_id)
+
+
+@router.delete(
+    "/{collection_id}/rows/{row_id}/notes/{note_id}",
+    operation_id="delete_collection_row_note",
+    status_code=204,
+)
+async def delete_note(
+    collection_id: CollectionID,
+    row_id: RowID,
+    note_id: Annotated[str, Path(max_length=64)],
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> Response:
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    if not await db.delete_note(user_id, owned.id, row_id, note_id):
+        raise NotFoundError(f"Note #{note_id} not found")
+    return Response(status_code=204)
+
+
+@router.get(
+    "/{collection_id}/rows/{row_id}/history",
+    operation_id="list_collection_row_history",
+)
+async def list_history(
+    collection_id: CollectionID,
+    row_id: RowID,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> list[RowChange]:
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    return await db.row_history(user_id, owned.id, row_id)
+
+
+@router.get("/{collection_id}/activity", operation_id="list_collection_activity")
+async def list_activity(
+    collection_id: CollectionID,
+    limit: Annotated[int, Query(ge=1, le=30)] = 30,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> list[RowChange]:
+    """The collection's newest changes, including rows deleted in the last 30 days."""
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    return await db.collection_activity(user_id, owned.id, limit)
 
 
 @router.patch("/{collection_id}", operation_id="update_collection")

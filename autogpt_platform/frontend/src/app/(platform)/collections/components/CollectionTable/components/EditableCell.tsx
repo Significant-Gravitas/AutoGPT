@@ -17,15 +17,19 @@ import {
 } from "../helpers";
 import { LinkCell } from "./LinkCell/LinkCell";
 import { HeldValue } from "./HeldValue/HeldValue";
-import { heldOf } from "./HeldValue/helpers";
+import { focusControl, heldOf } from "./HeldValue/helpers";
 
 interface Props {
   column: TableColumn;
   row: TableRow;
   rowLabel: string;
   readOnly: boolean;
+  /** Text edits on several lines, as in the row view. */
+  multiline?: boolean;
   /** Where a read-only table sends the person to choose a held value. */
   collectionID?: string;
+  /** The row view puts the marker on the field's label line itself. */
+  hideHeld?: boolean;
   /** *basedOn* is the row version an edit began on. */
   onSave(value: unknown, basedOn?: number): Promise<boolean>;
   onAccept(): Promise<boolean>;
@@ -37,7 +41,9 @@ export function EditableCell({
   row,
   rowLabel,
   readOnly,
+  multiline = false,
   collectionID,
+  hideHeld = false,
   onSave,
   onAccept,
   onKeep,
@@ -45,7 +51,7 @@ export function EditableCell({
   const cell = useRef<HTMLDivElement>(null);
   const value = row.values[column.field];
   const label = `${column.field} of ${rowLabel}`;
-  const held = heldOf(column, row);
+  const held = hideHeld ? null : heldOf(column, row);
   const numeric = column.type === "number";
   const marker = held ? (
     <HeldValue
@@ -88,6 +94,7 @@ export function EditableCell({
             revision={row.revision}
             label={label}
             readOnly={readOnly}
+            multiline={multiline && column.type === "text"}
             onSave={onSave}
           />
         )}
@@ -100,20 +107,13 @@ export function EditableCell({
 // The select's "No value" choice; a select item cannot carry an empty value.
 const CLEAR = "__clear__";
 
-function focusControl(cell: HTMLDivElement | null) {
-  cell
-    ?.querySelector<HTMLElement>(
-      "button, input, [role=combobox], [role=checkbox]",
-    )
-    ?.focus();
-}
-
 function CellValue({
   column,
   value,
   revision,
   label,
   readOnly,
+  multiline,
   onSave,
 }: {
   column: TableColumn;
@@ -121,6 +121,7 @@ function CellValue({
   revision: number;
   label: string;
   readOnly: boolean;
+  multiline: boolean;
   onSave(value: unknown, basedOn?: number): Promise<boolean>;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -168,7 +169,7 @@ function CellValue({
           {text}
         </Link>
       ) : (
-        <Display column={column} text={text} />
+        <Display column={column} text={text} multiline={multiline} />
       );
     }
     return (
@@ -186,7 +187,7 @@ function CellValue({
             setDraft(editText(value));
           }}
         >
-          <Display column={column} text={text} />
+          <Display column={column} text={text} multiline={multiline} />
         </button>
         {link ? (
           <Link href={link} isExternal>
@@ -222,13 +223,14 @@ function CellValue({
       size="small"
       wrapperClassName="!mb-0"
       autoFocus
-      type={inputType(column.type)}
+      type={multiline ? "textarea" : inputType(column.type)}
+      rows={multiline ? 4 : undefined}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => commit(draft)}
       onKeyDown={(e) => {
         // Without this the same Enter, landing on the refocused cell, opens it again.
-        if (isKey(e, "Enter")) {
+        if (!multiline && isKey(e, "Enter")) {
           e.preventDefault();
           commit(draft, true);
         }
@@ -238,7 +240,15 @@ function CellValue({
   );
 }
 
-function Display({ column, text }: { column: TableColumn; text: string }) {
+function Display({
+  column,
+  text,
+  multiline = false,
+}: {
+  column: TableColumn;
+  text: string;
+  multiline?: boolean;
+}) {
   if (!text) {
     return (
       <Text as="span" variant="body" tone="secondary">
@@ -251,7 +261,7 @@ function Display({ column, text }: { column: TableColumn; text: string }) {
       as="span"
       variant="body"
       tabular={column.type === "number"}
-      className="break-words"
+      className={cn("break-words", multiline && "whitespace-pre-wrap")}
     >
       {text}
     </Text>

@@ -5,6 +5,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { useRowWrites } from "../CollectionTable/useRowWrites";
 import { RowCard } from "../RowCard/RowCard";
 import { useRowButtons } from "../RowButtons/useRowButtons";
+import { RowSheet } from "../RowSheet/RowSheet";
+import { useRowSheet } from "../RowSheet/useRowSheet";
 
 interface Props {
   section: PageCollectionCards;
@@ -18,33 +20,42 @@ export function CollectionCards({ section, canRun, onRunStarted }: Props) {
     onRunStarted,
     onRunFinished: () => void writes.refresh(),
   });
+  const sheet = useRowSheet();
+  const runnable = canRun ? (section.buttons ?? []) : [];
 
-  if (!section.rows.length) {
-    return (
-      <Text variant="body" tone="secondary">
-        No rows.
-      </Text>
-    );
-  }
   return (
     <div className="flex flex-col gap-2">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {section.rows.map((row) => (
-          <RowCard
-            key={row.id}
-            row={row}
-            title={section.card_title}
-            fields={section.card_fields}
-            buttons={section.buttons ?? []}
-            actions={buttons}
-            canRun={canRun}
-          />
-        ))}
-      </div>
+      {section.rows.length ? (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {section.rows.map((row) => (
+            <RowCard
+              key={row.id}
+              row={row}
+              title={section.card_title}
+              fields={section.card_fields}
+              buttons={section.buttons ?? []}
+              actions={buttons}
+              canRun={canRun}
+              onOpen={
+                canRun
+                  ? () => sheet.open(section.collection_id, row.id)
+                  : undefined
+              }
+            />
+          ))}
+        </div>
+      ) : (
+        <Text variant="body" tone="secondary">
+          No rows.
+        </Text>
+      )}
       {section.total > section.rows.length ? (
         <Text variant="small" tone="secondary">
           {section.rows.length} of {section.total.toLocaleString("en-US")} rows
         </Text>
+      ) : null}
+      {canRun ? (
+        <RowSheet sheet={sheet} buttons={runnable} runs={buttons} />
       ) : null}
     </div>
   );

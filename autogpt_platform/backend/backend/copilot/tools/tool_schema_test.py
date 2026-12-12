@@ -362,9 +362,13 @@ from ._test_data import make_session
 # branch merged with SECRT-3756 at 8aa0a816177 (96 tools):
 #     merged tree                                 88,548
 #     + headroom                       +300       88,848
+# Raised for collection links, notes and history (SECRT-3808), behind the same flag.
+# Measured on that branch merged with its base at 2ca94783bd8 (96 tools):
+#     merged tree                                 88,771
+#     + headroom                       +300       89,071
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 88_848
+_CHAR_BUDGET = 89_071
 
 
 @pytest.fixture(scope="module")

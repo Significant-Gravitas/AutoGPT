@@ -196,7 +196,10 @@ async def test_deleting_a_linked_row_clears_its_links_and_keeps_the_rows(
         },
     )
 
-    assert await db.delete_rows(user_id, "Companies", keys=["tidewell.com"]) == 1
+    assert (
+        await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+        == 1
+    )
 
     after = await db.get_row(user_id, "Deals", row_id=annual.id)
     assert after is not None
@@ -223,7 +226,7 @@ async def test_an_edit_committed_while_a_linked_row_is_deleted_is_kept(
         (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
         deleting.append(
             asyncio.create_task(
-                db.delete_rows(user_id, "Companies", keys=["tidewell.com"])
+                db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
             )
         )
         await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
@@ -275,11 +278,13 @@ async def test_deleting_a_parent_deletes_the_rows_it_owns_and_nothing_else(
     )
 
     with pytest.raises(OwnedRowsError) as refused:
-        await db.delete_rows(user_id, "Invoices", keys=["INV-1"], with_children=False)
+        await db.delete_rows(
+            user_id, "Invoices", keys=["INV-1"], with_children=False, writer=SYNC
+        )
     assert refused.value.children == 2
     assert len(await _rows(user_id, "Lines")) == 3
 
-    assert await db.delete_rows(user_id, "Invoices", keys=["INV-1"]) == 3
+    assert await db.delete_rows(user_id, "Invoices", keys=["INV-1"], writer=SYNC) == 3
     assert [r.key for r in await _rows(user_id, "Invoices")] == ["INV-2"]
     assert [r.key for r in await _rows(user_id, "Lines")] == ["2a"]
 
@@ -315,7 +320,7 @@ async def test_a_row_can_belong_to_neither_itself_nor_a_row_below_it(user_id: st
     )
     assert related.values["related"] == [launch.id]
 
-    assert await db.delete_rows(user_id, "Tasks", keys=["Launch"]) == 3
+    assert await db.delete_rows(user_id, "Tasks", keys=["Launch"], writer=SYNC) == 3
 
 
 async def test_an_ownership_chain_deeper_than_fifty_rows_is_walked_to_its_end(
@@ -337,7 +342,7 @@ async def test_an_ownership_chain_deeper_than_fifty_rows_is_walked_to_its_end(
 
     with pytest.raises(CollectionError, match="can't belong to itself"):
         await db.update_row(user_id, "Steps", {"after": "s51"}, writer=SYNC, key="s0")
-    assert await db.delete_rows(user_id, "Steps", keys=["s0"]) == 52
+    assert await db.delete_rows(user_id, "Steps", keys=["s0"], writer=SYNC) == 52
     assert await _rows(user_id, "Steps") == []
 
 
@@ -597,7 +602,7 @@ async def test_a_held_link_to_a_row_deleted_since_is_refused_and_can_be_declined
         based_on=deal.revision,
     )
     held = await _deal(user_id, {"deal": "Renewal", "company": "brightline.io"})
-    await db.delete_rows(user_id, "Companies", keys=["brightline.io"])
+    await db.delete_rows(user_id, "Companies", keys=["brightline.io"], writer=SYNC)
 
     with pytest.raises(CollectionError, match="has no row with the key or id"):
         await db.accept_pending_values(

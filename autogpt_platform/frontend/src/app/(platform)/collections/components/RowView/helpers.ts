@@ -1,0 +1,106 @@
+import type { CollectionField } from "@/app/api/__generated__/models/collectionField";
+import type { CollectionInfo } from "@/app/api/__generated__/models/collectionInfo";
+import type { RowChange } from "@/app/api/__generated__/models/rowChange";
+import {
+  cellText,
+  rowText,
+  type TableColumn,
+  type TableRow,
+} from "../CollectionTable/helpers";
+
+// History keeps whole values; a line shows the start of a long one.
+const SHOWN_CHARS = 200;
+
+export function rowHref(collectionID: string, rowID: string) {
+  return `/collections/${collectionID}/rows/${rowID}`;
+}
+
+export function columnsOf(fields: CollectionField[]): TableColumn[] {
+  return fields.map((field) => ({
+    field: field.name,
+    type: field.type,
+    options: field.options,
+    unit: field.unit,
+    target: field.target,
+    many: field.many,
+  }));
+}
+
+/** The row's name: its title field, else its key, else its first text field. */
+export function rowTitle(
+  info: CollectionInfo,
+  columns: TableColumn[],
+  row: TableRow,
+) {
+  const column =
+    columns.find((c) => c.field === info.title_field) ??
+    columns.find((c) => c.field === info.key_field) ??
+    columns.find((c) => c.type === "text");
+  return (column ? rowText(column, row) : "") || row.key || "Untitled";
+}
+
+/** Who wrote a value, a note or a change, as the owner reads it. */
+export function writerLabel(writer: string) {
+  if (writer === "user") return "You";
+  if (writer === "otto") return "Otto";
+  if (writer.startsWith("expert:")) return "Your expert";
+  return "A workflow";
+}
+
+/** One line per field a change touched, or one line for the whole row. */
+export function changeLines(change: RowChange, columns: TableColumn[]) {
+  const who = writerLabel(change.writer);
+  if (change.kind === "deleted") return [`${who} deleted ${change.row_title}`];
+  if (change.kind === "created") return [`${who} added ${change.row_title}`];
+  return Object.entries(change.changes ?? {}).map(([field, values]) => {
+    const column = columns.find((c) => c.field === field);
+    const was = shown(column, values.old);
+    const now = shown(column, values.new);
+    if (change.kind === "held") {
+      return `${who} wrote a newer ${field}: ${now}. Yours (${was}) stayed.`;
+    }
+    if (change.kind === "kept") {
+      return `You kept your ${field} (${was}) over ${now}`;
+    }
+    if (change.kind === "accepted")
+      return `You used the newer ${field}: ${now}`;
+    if (change.kind === "link_cleared") {
+      const gone = removedLinks(values.old, values.new);
+      const verb = gone.length === 1 ? "was" : "were";
+      return `${field} no longer links to ${shown(column, gone)}, which ${verb} deleted`;
+    }
+    return `${who} changed ${field} from ${was} to ${now}`;
+  });
+}
+
+/** The linked rows in *old* that *now* no longer has, each counted once. */
+function removedLinks(old: unknown, now: unknown) {
+  const kept = asList(now);
+  return asList(old).filter((title) => {
+    const at = kept.indexOf(title);
+    if (at === -1) return true;
+    kept.splice(at, 1);
+    return false;
+  });
+}
+
+function asList(value: unknown): unknown[] {
+  if (value === null || value === undefined) return [];
+  return Array.isArray(value) ? [...value] : [value];
+}
+
+function shown(column: TableColumn | undefined, value: unknown) {
+  if (value === null || value === undefined || value === "") return "nothing";
+  // History keeps a value as written: "no", from before the field was a
+  // checkbox, and a whole address, where a table cell shows only its host.
+  const text =
+    column?.type === "link"
+      ? asList(value).map(String).join(", ")
+      : column &&
+          column.type !== "url" &&
+          (column.type !== "checkbox" || typeof value === "boolean")
+        ? cellText(column, value)
+        : String(value);
+  if (text.length > SHOWN_CHARS) return `${text.slice(0, SHOWN_CHARS)}\u2026`;
+  return text || "nothing";
+}

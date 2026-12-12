@@ -10,6 +10,8 @@ import { useState } from "react";
 import type { PageButton } from "@/app/api/__generated__/models/pageButton";
 import { hopPaths } from "../RowButtons/helpers";
 import { useRowButtons } from "../RowButtons/useRowButtons";
+import { RowSheet } from "../RowSheet/RowSheet";
+import { useRowSheet } from "../RowSheet/useRowSheet";
 import { DeleteOwnedDialog } from "./components/DeleteOwnedDialog";
 import { HeldDot } from "./components/HeldValue/HeldValue";
 import { TableRowView } from "./components/TableRowView";
@@ -64,6 +66,7 @@ export function CollectionTable({
     onRunStarted,
     onRunFinished: () => void table.refresh(),
   });
+  const sheet = useRowSheet();
   const runnable = onRunStarted ? buttons : [];
   const hasActions = !readOnly || runnable.length > 0;
 
@@ -167,6 +170,9 @@ export function CollectionTable({
                 table={table}
                 buttons={runnable}
                 runs={runs}
+                onOpen={
+                  readOnly ? undefined : () => sheet.open(collectionID, row.id)
+                }
               />
             ))}
           </tbody>
@@ -204,6 +210,9 @@ export function CollectionTable({
         </Text>
       ) : null}
       {readOnly ? null : <DeleteOwnedDialog columns={columns} table={table} />}
+      {readOnly ? null : (
+        <RowSheet sheet={sheet} buttons={runnable} runs={runs} />
+      )}
     </div>
   );
 }

@@ -139,9 +139,11 @@ from backend.data.briefing_data import (
 )
 from backend.data.collections.db import (
     accept_pending_values,
+    add_note,
     add_row,
     aggregate_rows,
     change_schema,
+    collection_activity,
     create_collection,
     delete_collection,
     delete_rows,
@@ -152,6 +154,7 @@ from backend.data.collections.db import (
     group_rows,
     list_collections,
     query_rows,
+    row_detail,
     update_row,
     write_rows,
 )
@@ -669,6 +672,9 @@ class DatabaseManager(AppService):
     accept_pending_values = _(accept_pending_values)
     delete_collection = _(delete_collection)
     change_schema = _(change_schema)
+    row_detail = _(row_detail)
+    add_note = _(add_note)
+    collection_activity = _(collection_activity)
     graph_created_by = _(graph_created_by)
 
     # ============ Pages ============ #
@@ -1341,6 +1347,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     accept_pending_values = d.accept_pending_values
     delete_collection = d.delete_collection
     change_schema = d.change_schema
+    row_detail = d.row_detail
+    add_note = d.add_note
+    collection_activity = d.collection_activity
     graph_created_by = d.graph_created_by
 
     # ============ Pages ============ #

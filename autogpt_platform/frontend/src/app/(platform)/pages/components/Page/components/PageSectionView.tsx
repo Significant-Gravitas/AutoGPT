@@ -86,6 +86,7 @@ function SectionBody({
     case "collection_board":
     case "collection_cards":
     case "collection_chart":
+    case "collection_activity":
       return <CollectionSection section={section} live={live} />;
     case "notice":
       return <NoticeSection section={section} editing={editing} />;
