@@ -92,6 +92,16 @@ describe("page preview card", () => {
     expect(link.getAttribute("href")).toBe("/pages/page-1");
   });
 
+  it("says when a long table was shortened, and where every row is", () => {
+    renderParts([pagePart({ output: { ...output, clipped: true } })]);
+
+    expect(
+      screen.getByText(
+        "Long tables are shortened in this card. Apply it to see every row on the page.",
+      ),
+    ).toBeDefined();
+  });
+
   it("leaves the link out of a shared chat, whose viewer can't open the page", () => {
     const page = { ...output.page, id: "page-1", revision: 1 };
     renderParts(

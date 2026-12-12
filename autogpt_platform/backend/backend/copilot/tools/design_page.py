@@ -8,6 +8,8 @@ from pydantic import ValidationError
 from backend.api.features.pages.design import MAX_SECTIONS, PageDesign
 from backend.api.features.pages.resolve import resolve_page
 from backend.api.features.pages.resolved import (
+    PageCollectionNumbers,
+    PageCollectionTable,
     PageExpertLearned,
     PageExpertWork,
     PageLatestResult,
@@ -25,6 +27,7 @@ from backend.api.features.pages.service import (
 )
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
+from backend.data.collections.model import CollectionRowRecord
 from backend.data.db_accessors import pages_db
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -36,6 +39,11 @@ DESIGN_PAGE_TOOL = "design_page"
 # Tool data replays into context on later turns; the page shows the rest.
 _MAX_OUTPUT_CHARS = 2_000
 _MAX_REPORTED_PROBLEMS = 5
+# The chat's copy of a page's collection tables: each table's first rows, cells
+# cut short, within one budget for them all; the page itself shows them whole.
+_PREVIEW_ROWS = 10
+_PREVIEW_CELL_CHARS = 200
+_PREVIEW_TABLE_CHARS = 25_000
 
 
 class PageResponse(ToolResponseBase):
@@ -46,6 +54,8 @@ class PageResponse(ToolResponseBase):
     design: dict[str, Any] | None = None
     catalogue: dict[str, Any] | None = None
     saved: bool = False
+    # A collection table on the page was cut for the chat; the card says so.
+    clipped: bool = False
 
 
 class DesignPageTool(BaseTool):
@@ -58,10 +68,11 @@ class DesignPageTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Compose a page the user opens from Pages, built from any of their "
-            "workflows and experts: forms to run workflows, latest results, run "
-            "history, schedules, what an expert is doing and has learned, and "
-            "approvals waiting on them. Call with no arguments first for the "
+            "Compose a page the user opens from Pages, from any mix of their "
+            "workflows, experts and collections: forms to run workflows, latest "
+            "results, run history, schedules, what an expert is doing and has "
+            "learned, approvals waiting on them, and a collection shown as a table or as numbers. "
+            "Call with no arguments first for the "
             "section catalogue; with page_id alone to read a stored page. Show a "
             "preview (save false) and save only once the user applies it, passing "
             "the revision you previewed as based_on. Say 'workflow' in page text, "
@@ -234,6 +245,9 @@ def catalogue() -> dict[str, Any]:
             "A row button or a from_output field names a workflow that has its own "
             "section on the page.",
             "'cards' holds fixed content you write; everything else is read live.",
+            "collection_table and collection_numbers show one of the user's "
+            "collections (the collection tool lists them): source "
+            "{type: 'collection', id}, naming its fields exactly.",
             "Lead with what the user checks most: the result or number they asked "
             "about, then what they act on.",
             "Put a run form or a row button beside the result or rows it changes.",
@@ -248,9 +262,13 @@ def catalogue() -> dict[str, Any]:
 def _page_response(
     message: str, session_id: str, page: ResolvedPage, *, saved: bool
 ) -> ToolResponseBase:
-    page = _clipped(page)
+    page, clipped = _clipped(page)
     return PageResponse(
-        message=message, session_id=session_id, page=page, saved=saved
+        message=message,
+        session_id=session_id,
+        page=page,
+        saved=saved,
+        clipped=clipped,
     ).from_outside(*_outside_parts(page))
 
 
@@ -273,11 +291,24 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
         elif isinstance(s, PageRunForm):
             # A default can be another workflow's output or the last run's input.
             parts.append([field.default for field in s.fields])
+        elif isinstance(s, PageCollectionTable):
+            parts += [p for row in s.rows for p in _outside_row(row, s.key_field)]
+            parts += [c.options for c in s.columns if c.options]
+        elif isinstance(s, PageCollectionNumbers):
+            parts.append(s.block)
     return parts
 
 
-def _clipped(page: ResolvedPage) -> ResolvedPage:
-    """*page* with each long output cut down for the transcript."""
+def _outside_row(row: CollectionRowRecord, key_field: str | None) -> list[Any]:
+    """A shown row's key, which shows even when its field is not a column, and its
+    values, but for what only the owner typed in the app."""
+    key = None if key_field in row.typed_fields else row.key
+    return [p for p in (key, row.outside_values(), row.pending) if p]
+
+
+def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
+    """*page* with each long output cut down for the transcript, and whether a
+    collection table on it was cut."""
     sections = [
         (
             s.model_copy(
@@ -299,7 +330,47 @@ def _clipped(page: ResolvedPage) -> ResolvedPage:
         )
         for s in page.sections
     ]
-    return page.model_copy(update={"sections": sections})
+    return _clip_tables(page.model_copy(update={"sections": sections}))
+
+
+def _clip_tables(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
+    room = _PREVIEW_TABLE_CHARS
+    sections = []
+    for section in page.sections:
+        if isinstance(section, PageCollectionTable):
+            section, room = _clip_table(section, room)
+        sections.append(section)
+    cut = any(new is not old for old, new in zip(page.sections, sections))
+    return page.model_copy(update={"sections": sections}), cut
+
+
+def _clip_table(
+    table: PageCollectionTable, room: int
+) -> tuple[PageCollectionTable, int]:
+    """*table*'s first rows that fit in *room* characters, and the room left."""
+    rows = []
+    for row in table.rows[:_PREVIEW_ROWS]:
+        row = row.model_copy(
+            update={
+                "key": _clip_cell(row.key),
+                "values": {k: _clip_cell(v) for k, v in row.values.items()},
+                "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
+            }
+        )
+        room -= len(row.model_dump_json())
+        if room < 0:
+            break
+        rows.append(row)
+    if rows == table.rows:
+        return table, room
+    # Edited from the card, a cut cell would save the cut text as its value.
+    return table.model_copy(update={"rows": rows, "read_only": True}), room
+
+
+def _clip_cell(value: Any) -> Any:
+    if not isinstance(value, str) or len(value) <= _PREVIEW_CELL_CHARS:
+        return value
+    return value[: _PREVIEW_CELL_CHARS - 1] + "…"
 
 
 def _clip_value(value: Any) -> Any:

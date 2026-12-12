@@ -1,0 +1,248 @@
+import { Checkbox } from "@/components/atoms/Checkbox/Checkbox";
+import { Input } from "@/components/atoms/Input/Input";
+import { Link } from "@/components/atoms/Link/Link";
+import { Select } from "@/components/atoms/Select/Select";
+import { Text } from "@/components/atoms/Text/Text";
+import { isKey } from "@/lib/keyboard";
+import { cn } from "@/lib/utils";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import {
+  cellText,
+  editText,
+  inputType,
+  parseInput,
+  type TableColumn,
+  type TableRow,
+} from "../helpers";
+import { HeldValue } from "./HeldValue/HeldValue";
+import { heldOf } from "./HeldValue/helpers";
+
+interface Props {
+  column: TableColumn;
+  row: TableRow;
+  rowLabel: string;
+  readOnly: boolean;
+  /** Where a read-only table sends the person to choose a held value. */
+  collectionID?: string;
+  /** *basedOn* is the row version an edit began on. */
+  onSave(value: unknown, basedOn?: number): Promise<boolean>;
+  onAccept(): Promise<boolean>;
+  onKeep(): Promise<boolean>;
+}
+
+export function EditableCell({
+  column,
+  row,
+  rowLabel,
+  readOnly,
+  collectionID,
+  onSave,
+  onAccept,
+  onKeep,
+}: Props) {
+  const cell = useRef<HTMLDivElement>(null);
+  const value = row.values[column.field];
+  const label = `${column.field} of ${rowLabel}`;
+  const held = heldOf(column, row);
+  const numeric = column.type === "number";
+  const marker = held ? (
+    <HeldValue
+      held={held}
+      field={column.field}
+      label={label}
+      readOnly={readOnly}
+      collectionHref={collectionID ? `/collections/${collectionID}` : undefined}
+      align={numeric ? "end" : "start"}
+      onUse={onAccept}
+      onKeep={onKeep}
+      onChosen={() => focusControl(cell.current)}
+    />
+  ) : null;
+  return (
+    // The marker sits on the value's ragged side, so the aligned edge never moves.
+    <div
+      ref={cell}
+      className={cn("flex items-center gap-1", numeric && "justify-end")}
+    >
+      {numeric ? marker : null}
+      <div
+        className={cn(
+          "min-w-0",
+          (!held || column.type === "select") && "flex-1",
+        )}
+      >
+        <CellValue
+          column={column}
+          value={value}
+          revision={row.revision}
+          label={label}
+          readOnly={readOnly}
+          onSave={onSave}
+        />
+      </div>
+      {numeric ? null : marker}
+    </div>
+  );
+}
+
+// The select's "No value" choice; a select item cannot carry an empty value.
+const CLEAR = "__clear__";
+
+function focusControl(cell: HTMLDivElement | null) {
+  cell
+    ?.querySelector<HTMLElement>(
+      "button, input, [role=combobox], [role=checkbox]",
+    )
+    ?.focus();
+}
+
+function CellValue({
+  column,
+  value,
+  revision,
+  label,
+  readOnly,
+  onSave,
+}: {
+  column: TableColumn;
+  value: unknown;
+  revision: number;
+  label: string;
+  readOnly: boolean;
+  onSave(value: unknown, basedOn?: number): Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  // The version the person began on: a newer row refetched meanwhile must
+  // turn their save into a 409, not quietly overwrite it.
+  const [basedOn, setBasedOn] = useState<number | undefined>(revision);
+  const editButton = useRef<HTMLButtonElement>(null);
+
+  if (column.type === "checkbox") {
+    return (
+      <Checkbox
+        aria-label={label}
+        checked={value === true}
+        disabled={readOnly}
+        onCheckedChange={(checked) => onSave(checked === true)}
+      />
+    );
+  }
+  if (column.type === "select" && !readOnly) {
+    const chosen = typeof value === "string" ? value : "";
+    const options = (column.options ?? []).map((o) => ({ value: o, label: o }));
+    return (
+      <Select
+        id={`cell-${label}`}
+        label={label}
+        hideLabel
+        size="small"
+        wrapperClassName="!mb-0"
+        value={chosen}
+        placeholder="–"
+        options={
+          chosen ? [...options, { value: CLEAR, label: "No value" }] : options
+        }
+        onValueChange={(next) => onSave(next === CLEAR ? null : next)}
+      />
+    );
+  }
+  if (draft === null) {
+    const text = cellText(column, value);
+    const link =
+      column.type === "url" && typeof value === "string" ? value : null;
+    if (readOnly) {
+      return link ? (
+        <Link href={link} isExternal>
+          {text}
+        </Link>
+      ) : (
+        <Display column={column} text={text} />
+      );
+    }
+    return (
+      <div className="flex items-center gap-1.5">
+        <button
+          ref={editButton}
+          type="button"
+          aria-label={`Edit ${label}`}
+          className={cn(
+            "min-h-6 w-full cursor-text rounded-md hover:bg-surface-muted",
+            column.type === "number" ? "text-right" : "text-left",
+          )}
+          onClick={() => {
+            setBasedOn(revision);
+            setDraft(editText(value));
+          }}
+        >
+          <Display column={column} text={text} />
+        </button>
+        {link ? (
+          <Link href={link} isExternal>
+            Open
+          </Link>
+        ) : null}
+      </div>
+    );
+  }
+
+  // Enter and Escape hand focus back to the cell; Tab has already moved it on.
+  function close(refocus: boolean) {
+    flushSync(() => setDraft(null));
+    if (refocus) editButton.current?.focus();
+  }
+
+  async function commit(text: string, refocus = false) {
+    // Saving marks the field as the owner's, so an untouched cell saves nothing.
+    if (text.trim() === editText(value).trim()) {
+      close(refocus);
+      return;
+    }
+    if (await onSave(parseInput(column.type, text), basedOn)) close(refocus);
+    // Refused: the text stays, and saving it again replaces the newer row.
+    else setBasedOn(undefined);
+  }
+
+  return (
+    <Input
+      id={`cell-${label}`}
+      label={label}
+      hideLabel
+      size="small"
+      wrapperClassName="!mb-0"
+      autoFocus
+      type={inputType(column.type)}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => commit(draft)}
+      onKeyDown={(e) => {
+        // Without this the same Enter, landing on the refocused cell, opens it again.
+        if (isKey(e, "Enter")) {
+          e.preventDefault();
+          commit(draft, true);
+        }
+        if (isKey(e, "Escape")) close(true);
+      }}
+    />
+  );
+}
+
+function Display({ column, text }: { column: TableColumn; text: string }) {
+  if (!text) {
+    return (
+      <Text as="span" variant="body" tone="secondary">
+        –
+      </Text>
+    );
+  }
+  return (
+    <Text
+      as="span"
+      variant="body"
+      tabular={column.type === "number"}
+      className="break-words"
+    >
+      {text}
+    </Text>
+  );
+}
