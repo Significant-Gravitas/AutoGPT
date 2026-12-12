@@ -2433,6 +2433,13 @@ async def test_a_streams_slot_comes_back_exactly_once(
             async with asyncio.timeout(_HANG_SECONDS):
                 await asyncio.wait([closer])
             ws.close.assert_awaited_once()
+            # The transport may never disconnect. Its stopped stream must
+            # already have given back its slot, leaving only the witness.
+            assert held() == (1, 1)
+            monkeypatch.setattr("backend.api.conn_manager.MAX_STREAMS_PER_SHARD", 2)
+            healthy = AsyncMock(spec=WebSocket)
+            assert await connection_manager.connect_socket(healthy, user_id="user-2")
+            await connection_manager.disconnect_socket(healthy, user_id="user-2")
 
         async with asyncio.timeout(_HANG_SECONDS):
             await connection_manager.disconnect_socket(ws, user_id="user-1")
