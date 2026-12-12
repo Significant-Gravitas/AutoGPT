@@ -4759,6 +4759,8 @@ def test_only_reviewed_blocks_override_the_input_check():
     }
     assert overriders == {
         ("AgentExecutorBlock", "get_mismatch_error"),
+        # Read a saved MusicGen version as Lyria 3.5, on a copy.
+        ("AIMusicGeneratorBlock", "validate_data"),
         # Read a saved retired Codex model as gpt-6.2-sol, on a copy (#17138).
         ("CodeGenerationBlock", "validate_data"),
         ("MCPToolBlock", "get_mismatch_error"),
