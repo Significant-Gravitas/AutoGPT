@@ -306,6 +306,7 @@ def file_path_to_title(file_path: str) -> str:
         "Anysearch": "AnySearch",
         "Heygen": "HeyGen",
         "Linkedin": "LinkedIn",
+        "Postonce": "PostOnce",
         "Tiktok": "TikTok",
         "Youtube": "YouTube",
         "Dataforb2B": "DataForB2B",  # str.title() key across the digit boundary
