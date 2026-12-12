@@ -221,17 +221,22 @@ export async function createWorkflowIn(
   };
 }
 
-/** Invites `member` and accepts as them, as an emailed invitation would be:
- * the app has no page to send or accept one. */
-export async function addMember(owner: OrgAPI, member: Person) {
+/** Invites `email` to the organization as its owner, through the API.
+ * Answers the invitation's token, which its email links to. */
+export async function invite(owner: OrgAPI, email: string) {
   const invited = await owner.post(`/orgs/${owner.org.id}/invitations`, {
-    email: member.user.email,
+    email,
   });
   expect(
     invited.ok(),
-    `inviting ${member.user.email}: ${invited.status()} ${await invited.text()}`,
+    `inviting ${email}: ${invited.status()} ${await invited.text()}`,
   ).toBe(true);
-  const { token } = (await invited.json()) as { token: string };
+  return ((await invited.json()) as { token: string }).token;
+}
+
+/** Invites `member` and accepts as them, through the API. */
+export async function addMember(owner: OrgAPI, member: Person) {
+  const token = await invite(owner, member.user.email);
   const accepted = await member.page.request.post(
     `/api/proxy/api/invitations/${token}/accept`,
   );
