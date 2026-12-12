@@ -1628,9 +1628,7 @@ class TestSharedCacheOnAnEventLoop:
     @pytest.mark.asyncio
     @_ON_EVERY_KIND_OF_LOOP
     async def test_closing_a_loop_closes_its_client(self, new_loop: NewLoop):
-        """However a loop is closed, its client is closed first: here as a
-        retired direct-block-execution worker's is, with ``loop.close()`` and
-        no ``shutdown_asyncgens()``. Nothing could close it after that."""
+        """Closing a loop after ``shutdown_asyncgens()`` closes its client."""
 
         @cached(ttl_seconds=30, shared_cache=True)
         async def lookup(key: str) -> str:
