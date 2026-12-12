@@ -34,7 +34,7 @@ def setup_app_auth(mock_jwt_user, monkeypatch):
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
 
     @asynccontextmanager
-    async def allow(*_args):
+    async def allow(*_args, **_kwargs):
         yield True
 
     monkeypatch.setattr("backend.api.live_auth.live_resource_permission_barrier", allow)
