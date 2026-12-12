@@ -22,6 +22,7 @@ from backend.blocks.google_maps import (
     to_place,
 )
 from backend.data.model import NodeExecutionStats
+from backend.executor.billing import usage_hold
 from backend.executor.utils import block_usage_cost
 from backend.integrations.credentials_store import google_maps_credentials
 from backend.util.request import Response
@@ -232,9 +233,11 @@ async def test_run_reports_one_item_per_request_even_with_no_places(monkeypatch)
     fake = _FakeRequests(_page(0))
     monkeypatch.setattr(google_maps, "Requests", fake)
     block = GoogleMapsSearchBlock()
-    input_data = GoogleMapsSearchBlock.Input(
-        credentials=google_maps.TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
-        query="nothing here",
+    input_data = GoogleMapsSearchBlock.Input.model_validate(
+        {
+            "credentials": google_maps.TEST_CREDENTIALS_INPUT,
+            "query": "nothing here",
+        }
     )
     outputs = [
         output
@@ -281,9 +284,11 @@ async def test_an_unreadable_first_page_fails_the_run_and_is_billed(monkeypatch)
     fake = _FakeRequests(_response(200, b"not json"))
     monkeypatch.setattr(google_maps, "Requests", fake)
     block = GoogleMapsSearchBlock()
-    input_data = GoogleMapsSearchBlock.Input(
-        credentials=google_maps.TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
-        query="pizza",
+    input_data = GoogleMapsSearchBlock.Input.model_validate(
+        {
+            "credentials": google_maps.TEST_CREDENTIALS_INPUT,
+            "query": "pizza",
+        }
     )
     with pytest.raises(ValueError, match="couldn't read"):
         async for _ in block.run(input_data, credentials=google_maps.TEST_CREDENTIALS):
@@ -329,12 +334,28 @@ async def test_a_run_stopped_on_a_later_page_is_charged_for_the_earlier_ones(
     fake = _FakeRequests(_page(20, "page-2"), asyncio.CancelledError())
     monkeypatch.setattr(google_maps, "Requests", fake)
     block = GoogleMapsSearchBlock()
-    input_data = GoogleMapsSearchBlock.Input(
-        credentials=google_maps.TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
-        query="cafes in Paris",
-        max_results=45,
+    input_data = GoogleMapsSearchBlock.Input.model_validate(
+        {
+            "credentials": google_maps.TEST_CREDENTIALS_INPUT,
+            "query": "cafes in Paris",
+            "max_results": 45,
+        }
     )
     with pytest.raises(asyncio.CancelledError):
         async for _ in block.run(input_data, credentials=google_maps.TEST_CREDENTIALS):
             pass
     assert block.execution_stats.provider_cost == 1
+
+
+@pytest.mark.parametrize("max_results, hold", [(1, 6), (20, 6), (21, 12), (60, 18)])
+def test_the_hold_before_a_run_is_the_pages_max_results_can_need(
+    max_results: int, hold: int
+):
+    platform_key = {
+        "id": google_maps_credentials.id,
+        "provider": google_maps_credentials.provider,
+        "type": google_maps_credentials.type,
+    }
+    inputs = {"query": "pizza", "max_results": max_results, "credentials": platform_key}
+    assert usage_hold(GoogleMapsSearchBlock(), inputs) == hold
+    assert usage_hold(GoogleMapsSearchBlock(), {**inputs, "max_results": None}) == 6

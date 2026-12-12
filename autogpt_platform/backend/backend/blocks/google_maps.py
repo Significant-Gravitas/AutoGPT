@@ -13,6 +13,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.data.block import BlockInput
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsField,
@@ -188,6 +189,15 @@ class GoogleMapsSearchBlock(Block):
         )
         for place in places:
             yield "place", place
+
+    def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
+        # At most one request per page of 20 places, so the hold before the run
+        # is the price of the pages max_results can need.
+        max_results = int(input_data.get("max_results") or PAGE_SIZE)
+        return NodeExecutionStats(
+            provider_cost=float(math.ceil(max_results / PAGE_SIZE)),
+            provider_cost_type="items",
+        )
 
     def _charge_request(self) -> None:
         # Google bills each Text Search request it answers, even one that
