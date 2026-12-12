@@ -2,6 +2,7 @@
 
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { Badge } from "@/components/atoms/Badge/Badge";
 import { IconWrapper } from "./IconWrapper";
 import { ScheduleActionsDropdown } from "./ScheduleActionsDropdown";
 import { SidebarItemCard } from "./SidebarItemCard";
@@ -29,7 +30,16 @@ export function ScheduleListItem({
   return (
     <SidebarItemCard
       title={schedule.name}
-      description={<RelativeTime date={schedule.next_run_time} />}
+      description={
+        <span className="flex flex-wrap items-center gap-1">
+          {schedule.skipped_runs && (
+            <Badge variant="warning" size="small">
+              Skipping runs
+            </Badge>
+          )}
+          <RelativeTime date={schedule.next_run_time} />
+        </span>
+      }
       descriptionTitle={new Date(schedule.next_run_time).toString()}
       onClick={onClick}
       selected={selected}
