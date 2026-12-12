@@ -23,6 +23,7 @@ ADVISORY_LOCK = "advisory lock"
 TRANSACTION_START = "transaction start"
 TRANSACTION_COMMIT = "transaction commit"
 TRANSACTION_ROLLBACK = "transaction rollback"
+UNPARSED = "unparsed"
 
 _OPERATION = re.compile(r"result:\s*(\w+)")
 _RAW_SQL = re.compile(r'query:\s*"(.*?)"\s*parameters:', re.DOTALL)
@@ -137,11 +138,14 @@ def describe_engine_call(path: str, content: object) -> str:
 
 def _lock_families(query: str) -> list[str]:
     """The family of each lock key a statement passes: its first part, and
-    its second for a live-tenancy lock (``tenancy:org``)."""
+    its second for a live-tenancy lock (``tenancy:org``). ``unparsed`` when
+    the keys can't be read, so a count by family can't pass by reading none."""
     found = _RAW_PARAMETERS.search(query)
     try:
-        keys = json.loads(found.group(1).replace('\\"', '"')) if found else []
+        keys = json.loads(found.group(1).replace('\\"', '"')) if found else None
     except ValueError:
-        return []
+        keys = None
+    if not keys:
+        return [UNPARSED]
     parts = [str(key).split(":") for key in keys]
     return [":".join(p[:2]) if p[0] == "tenancy" else p[0] for p in parts]

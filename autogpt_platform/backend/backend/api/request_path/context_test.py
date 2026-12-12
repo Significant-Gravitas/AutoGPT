@@ -4,8 +4,11 @@ membership in it. A named team the caller can't act in is still refused, never
 widened to the org's home; here against Postgres, where those rules are the
 read's own filters."""
 
+from datetime import datetime, timezone
+
 import httpx
 import pytest
+from autogpt_libs.auth.dependencies import default_team_membership
 from prisma.enums import OrgMemberStatus
 
 from backend.api.request_path.conftest import Account, Accounts
@@ -75,3 +78,37 @@ async def test_a_named_team_the_caller_acts_in_is_served(
     assert response.status_code == 200, response.text
     listed = [agent["graph_id"] for agent in response.json()["agents"]]
     assert listed == [in_the_team.graph_id]
+
+
+async def test_both_default_team_pickers_take_the_membership_made_first(
+    api: httpx.AsyncClient, accounts: Accounts
+):
+    """The request context picks a personal org's default team from what it
+    reads with the membership; the backend's hand-built contexts pick it with
+    `default_team_membership`. With two live default teams, both take the one
+    the caller joined first, here the one added second."""
+    me = await accounts.personal()
+    first_joined = await prisma.team.create(
+        data={"name": "Joined first", "orgId": me.org_id, "isDefault": True}
+    )
+    await prisma.teammember.create(
+        data={
+            "teamId": first_joined.id,
+            "userId": me.user_id,
+            "status": "ACTIVE",
+            "createdAt": datetime(2020, 1, 1, tzinfo=timezone.utc),
+        }
+    )
+    in_first = await accounts.workflow(me, team_id=first_joined.id)
+    await accounts.workflow(me)
+
+    picked = await default_team_membership(me.user_id, me.org_id)
+    response = await api.get(
+        "/api/library/agents", headers={**me.signed_in(), "X-Org-Id": me.org_id}
+    )
+
+    assert picked is not None and picked.teamId == first_joined.id
+    assert response.status_code == 200, response.text
+    listed = [agent["graph_id"] for agent in response.json()["agents"]]
+    assert listed == [in_first.graph_id]
+
