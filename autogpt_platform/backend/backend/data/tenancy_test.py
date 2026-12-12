@@ -717,9 +717,10 @@ async def test_graph_attachment_lease_holds_sorted_scope_until_release(mocker):
 async def test_billing_only_team_has_no_live_resource_access(mocker, access):
     org_member = MagicMock(isOwner=False, isAdmin=False, isBillingManager=False)
     team_member = MagicMock(isAdmin=False, isBillingManager=True)
+    # The team membership comes with the org membership, in one read.
+    org_member.Org.Teams = [MagicMock(Members=[team_member])]
     mock_prisma = MagicMock()
     mock_prisma.orgmember.find_first = AsyncMock(return_value=org_member)
-    mock_prisma.teammember.find_first = AsyncMock(return_value=team_member)
     mocker.patch.object(tenancy, "prisma", mock_prisma)
 
     assert await has_live_resource_access("u1", "org-1", "team-1", access) is False
@@ -730,9 +731,10 @@ async def test_billing_only_team_has_no_live_resource_access(mocker, access):
 async def test_plain_team_member_has_live_resource_access(mocker, access):
     org_member = MagicMock(isOwner=False, isAdmin=False, isBillingManager=False)
     team_member = MagicMock(isAdmin=False, isBillingManager=False)
+    # The team membership comes with the org membership, in one read.
+    org_member.Org.Teams = [MagicMock(Members=[team_member])]
     mock_prisma = MagicMock()
     mock_prisma.orgmember.find_first = AsyncMock(return_value=org_member)
-    mock_prisma.teammember.find_first = AsyncMock(return_value=team_member)
     mocker.patch.object(tenancy, "prisma", mock_prisma)
 
     assert await has_live_resource_access("u1", "org-1", "team-1", access) is True
@@ -743,9 +745,10 @@ async def test_plain_team_member_has_live_resource_access(mocker, access):
 async def test_org_billing_only_has_no_team_resource_access(mocker, access):
     org_member = MagicMock(isOwner=False, isAdmin=False, isBillingManager=True)
     team_member = MagicMock(isAdmin=False, isBillingManager=False)
+    # The team membership comes with the org membership, in one read.
+    org_member.Org.Teams = [MagicMock(Members=[team_member])]
     mock_prisma = MagicMock()
     mock_prisma.orgmember.find_first = AsyncMock(return_value=org_member)
-    mock_prisma.teammember.find_first = AsyncMock(return_value=team_member)
     mocker.patch.object(tenancy, "prisma", mock_prisma)
 
     assert await has_live_resource_access("u1", "org-1", "team-1", access) is False
@@ -757,9 +760,6 @@ async def test_graph_barrier_rechecks_graph_after_lock(mocker):
     tx.execute_raw = AsyncMock()
     tx.orgmember.find_first = AsyncMock(
         return_value=MagicMock(isOwner=False, isAdmin=False, isBillingManager=False)
-    )
-    tx.teammember.find_first = AsyncMock(
-        return_value=MagicMock(isAdmin=False, isBillingManager=False)
     )
     tx.agentgraph.find_first = AsyncMock(return_value=None)
     tx_context = MagicMock()
@@ -776,15 +776,11 @@ async def test_graph_barrier_rechecks_graph_after_lock(mocker):
     tx.execute_raw.assert_has_awaits(
         [
             call(
-                "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+                "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0)), "
+                "pg_advisory_xact_lock_shared(hashtextextended($2, 0)), "
+                "pg_advisory_xact_lock_shared(hashtextextended($3, 0))",
                 "tenancy:org-user:org-1:u1",
-            ),
-            call(
-                "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
                 "tenancy:org:org-1",
-            ),
-            call(
-                "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
                 "tenancy:team:team-1",
             ),
             call(

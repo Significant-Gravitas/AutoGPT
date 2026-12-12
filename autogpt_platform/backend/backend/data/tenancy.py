@@ -24,11 +24,11 @@ does not re-verify org membership.
 
 import asyncio
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar, copy_context
 from datetime import timedelta
-from typing import AsyncIterator, Literal
+from typing import AsyncIterator, Literal, LiteralString
 
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import (
@@ -221,9 +221,13 @@ async def has_live_tenancy(
 
 ResourceAccess = Literal["view", "create", "execute", "delete"]
 
-_active_live_scopes: ContextVar[frozenset[tuple[str, str, str | None]]] = ContextVar(
-    "active_live_tenancy_scopes", default=frozenset()
-)
+# The scopes whose locks a barrier in this task holds, each with the context
+# that barrier read under them: no membership change can commit while they
+# are held, so a barrier inside it on the same scope reuses that read. Never
+# changed in place; each barrier sets a new mapping.
+_active_live_scopes: ContextVar[
+    Mapping[tuple[str, str, str | None], RequestContext | None]
+] = ContextVar("active_live_tenancy_scopes", default={})
 _active_actor_scopes: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
     "active_actor_tenancy_scopes", default=frozenset()
 )
@@ -248,7 +252,7 @@ def context_without_live_tenancy_scopes() -> Context:
     context = copy_context()
 
     def clear() -> None:
-        _active_live_scopes.set(frozenset())
+        _active_live_scopes.set({})
         _active_actor_scopes.set(frozenset())
         _active_graph_scopes.set(frozenset())
         forget_wait_bound()
@@ -305,6 +309,9 @@ async def _get_live_context(
     team_id: str | None,
     client: Prisma | None = None,
 ) -> RequestContext | None:
+    """The caller's live roles in the org and, if one is named, its team: one
+    read of the active membership in an undeleted org, with that org's live
+    team *team_id* and the caller's active membership in it."""
     db = client or prisma
     org_member = await db.orgmember.find_first(
         where={
@@ -312,23 +319,31 @@ async def _get_live_context(
             "orgId": organization_id,
             "status": "ACTIVE",
             "Org": {"is": {"deletedAt": None}},
-        }
+        },
+        include=(
+            {
+                "Org": {
+                    "include": {
+                        "Teams": {
+                            "where": {"id": team_id, "archivedAt": None},
+                            "include": {
+                                "Members": {
+                                    "where": {"userId": user_id, "status": "ACTIVE"}
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+            if team_id is not None
+            else None
+        ),
     )
     if org_member is None:
         return None
 
-    team_member = (
-        await db.teammember.find_first(
-            where={
-                "userId": user_id,
-                "teamId": team_id,
-                "status": "ACTIVE",
-                "Team": {"is": {"orgId": organization_id, "archivedAt": None}},
-            }
-        )
-        if team_id is not None
-        else None
-    )
+    teams = (org_member.Org.Teams or []) if org_member.Org is not None else []
+    team_member = next((m for team in teams for m in team.Members or []), None)
     if team_id is not None and team_member is None:
         return None
 
@@ -353,15 +368,35 @@ async def _lock_live_scope(
     *,
     actor_scope_locked: bool = False,
 ) -> None:
-    if not actor_scope_locked:
-        await _lock_advisory_scope(
-            client,
-            f"tenancy:org-user:{organization_id}:{user_id}",
-            shared=True,
-        )
-    await _lock_advisory_scope(client, f"tenancy:org:{organization_id}", shared=True)
-    if team_id is not None:
-        await _lock_advisory_scope(client, f"tenancy:team:{team_id}", shared=True)
+    """Take the shared side of the scope's locks in one statement, in the order
+    membership, role, team and org changes take them: org-user, org, team.
+
+    Postgres evaluates a select list left to right, so the statement waits
+    for each lock in turn. The manual doesn't promise that order; a test
+    pins it (`request_path/locked_scope_test.py`).
+
+    The caller reads the membership in a later statement: under READ
+    COMMITTED a statement sees what had committed when it began, so a read in
+    this one would miss a change it waited for."""
+    keys = [
+        *(
+            []
+            if actor_scope_locked
+            else [f"tenancy:org-user:{organization_id}:{user_id}"]
+        ),
+        f"tenancy:org:{organization_id}",
+        *([f"tenancy:team:{team_id}"] if team_id is not None else []),
+    ]
+    locks = ", ".join(_SHARED_LOCKS[: len(keys)])
+    await client.execute_raw("SELECT " + locks, *keys)
+
+
+# One column per key of `_lock_live_scope`, in the order of its keys.
+_SHARED_LOCKS: tuple[LiteralString, ...] = (
+    "pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+    "pg_advisory_xact_lock_shared(hashtextextended($2, 0))",
+    "pg_advisory_xact_lock_shared(hashtextextended($3, 0))",
+)
 
 
 async def _lock_advisory_scope(
@@ -486,7 +521,9 @@ async def _live_context_barrier(
         yield unlocked
         return
     if scope in active_scopes:
-        yield await _get_live_context(user_id, organization_id, team_id)
+        # Its locks are held around this barrier: what was read under them
+        # is still the answer.
+        yield active_scopes[scope]
         return
 
     async with _live_context_transaction(request_limited, client) as tx:
@@ -498,7 +535,7 @@ async def _live_context_barrier(
             actor_scope_locked=actor_scope in active_actor_scopes,
         )
         ctx = await _get_live_context(user_id, organization_id, team_id, tx)
-        live_token = _active_live_scopes.set(active_scopes | {scope})
+        live_token = _active_live_scopes.set({**active_scopes, scope: ctx})
         actor_token = None
         if actor_scope not in active_actor_scopes:
             actor_token = _active_actor_scopes.set(active_actor_scopes | {actor_scope})
@@ -1023,7 +1060,7 @@ async def live_agent_graph_access_barrier(
         if unlocked is not None:
             ctx = unlocked
         elif scope in active_scopes:
-            ctx = await _get_live_context(user_id, organization_id, team_id, tx)
+            ctx = active_scopes[scope]
         else:
             await _lock_live_scope(tx, user_id, organization_id, team_id)
             ctx = await _get_live_context(user_id, organization_id, team_id, tx)
@@ -1040,7 +1077,7 @@ async def live_agent_graph_access_barrier(
         tenancy_token = None
         graph_token = None
         if unlocked is None and scope not in active_scopes:
-            tenancy_token = _active_live_scopes.set(active_scopes | {scope})
+            tenancy_token = _active_live_scopes.set({**active_scopes, scope: ctx})
         if graph_id not in active_graphs:
             graph_token = _active_graph_scopes.set(active_graphs | {graph_id})
         try:

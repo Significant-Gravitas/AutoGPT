@@ -122,24 +122,30 @@ class Accounts:
             data={"teamId": team_id, "userId": member.user_id, "status": "ACTIVE"}
         )
 
-    async def workflow(self, account: Account) -> Workflow:
-        """A workflow in *account*'s personal default team, a favorite in its
-        library."""
+    async def workflow(
+        self,
+        account: Account,
+        org_id: str | None = None,
+        team_id: str | None = None,
+    ) -> Workflow:
+        """A workflow *account* made, by default in its personal org's default
+        team, a favorite in its library."""
+        org_id, team_id = org_id or account.org_id, team_id or account.team_id
         graph = await graph_db.create_graph(
             graph_db.make_graph_model(
                 graph_db.Graph(name="Request path", description=""), account.user_id
             ),
             account.user_id,
-            organization_id=account.org_id,
-            team_id=account.team_id,
+            organization_id=org_id,
+            team_id=team_id,
         )
         library_agent = await prisma.libraryagent.create(
             data={
                 "userId": account.user_id,
                 "agentGraphId": graph.id,
                 "agentGraphVersion": graph.version,
-                "organizationId": account.org_id,
-                "teamId": account.team_id,
+                "organizationId": org_id,
+                "teamId": team_id,
                 "isFavorite": True,
             }
         )
@@ -147,6 +153,10 @@ class Accounts:
 
     async def clean_up(self) -> None:
         await prisma.libraryagent.delete_many(where={"userId": {"in": self._user_ids}})
+        # A team's workflows belong to the team, not to whoever made them.
+        await prisma.agentgraph.delete_many(
+            where={"organizationId": {"in": self._org_ids}}
+        )
         await prisma.user.delete_many(where={"id": {"in": self._user_ids}})
         await prisma.organization.delete_many(where={"id": {"in": self._org_ids}})
 
