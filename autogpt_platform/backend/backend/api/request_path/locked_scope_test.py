@@ -11,7 +11,7 @@ reads.
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -20,6 +20,7 @@ from prisma.enums import OrgMemberStatus
 
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data.db import prisma
+from backend.data.round_trip_count import RoundTrips
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -100,6 +101,9 @@ async def _held_exclusively(
 async def test_the_locks_are_taken_org_user_then_org_then_team(
     api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
+    """At most six pooled connections at once: the three holders, the
+    request's transaction, one query of its own outside it, and the poller.
+    The test client's pool is Prisma's default, twice the cores plus one."""
     me, org_id, team_id = await _team_member(accounts, monkeypatch)
     keys = [
         f"tenancy:org-user:{org_id}:{me.user_id}",
@@ -124,7 +128,8 @@ async def test_the_locks_are_taken_org_user_then_org_then_team(
         finally:
             for commit in (commit_org_user, commit_org, commit_team):
                 await commit()
-            response = await asyncio.wait_for(reading, WAIT)
+            async with asyncio.timeout(WAIT):
+                response = await reading
 
     assert waited == keys
     assert response.status_code == 200, response.text
@@ -172,7 +177,8 @@ async def test_a_read_waits_for_a_removal_under_way_and_then_sees_it(
         finally:
             commit.set()
             await removal
-            response = await asyncio.wait_for(reading, WAIT)
+            async with asyncio.timeout(WAIT):
+                response = await reading
     finally:
         commit.set()
         await removal
@@ -208,6 +214,30 @@ async def test_a_change_made_while_a_read_waits_is_what_it_reads(
                 )
         finally:
             await commit()
-            response = await asyncio.wait_for(reading, WAIT)
+            async with asyncio.timeout(WAIT):
+                response = await reading
 
     assert response.status_code == 403, response.text
+
+
+async def test_an_org_level_read_locks_and_reads_the_membership_with_no_team(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    round_trips: Callable[[], AbstractContextManager[RoundTrips]],
+):
+    """At the org's home the membership read binds no team: Postgres types
+    the empty team parameter, the team joins find nothing, and the org
+    membership decides."""
+    me, org_id, _ = await _team_member(accounts, monkeypatch)
+
+    with round_trips() as counted:
+        response = await api.get(
+            f"/api/orgs/{org_id}", headers={**me.signed_in(), "X-Org-Id": org_id}
+        )
+
+    assert response.status_code == 200, response.text
+    made = str(counted)
+    assert counted.lock_statements_on("tenancy") == 1, made
+    assert any(call.startswith("queryRaw SELECT om.") for call in counted.calls), made
+

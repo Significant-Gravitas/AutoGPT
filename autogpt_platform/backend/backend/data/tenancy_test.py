@@ -1126,3 +1126,41 @@ def test_organization_filter_matches_untagged_rows_only_when_asked():
     assert organization_filter({"org-1", None}) == {
         "OR": [{"organizationId": {"in": ["org-1"]}}, {"organizationId": None}]
     }
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_outlives_its_barrier_takes_the_locks_and_reads_again(
+    mocker,
+):
+    """A barrier nested in another on the same scope reuses the read made
+    under its locks. A task started inside the barrier inherits that read
+    too, but once the barrier has let go of the locks the task's own barrier
+    takes them and reads again, rather than reusing a read nothing holds."""
+    locked = mocker.patch.object(tenancy, "_lock_live_scope", AsyncMock())
+    read = mocker.patch.object(
+        tenancy, "_get_live_context", AsyncMock(return_value=object())
+    )
+
+    @asynccontextmanager
+    async def transaction(*_args, **_kwargs):
+        yield object()
+
+    mocker.patch.object(tenancy, "_live_context_transaction", transaction)
+    barrier_over = asyncio.Event()
+
+    async def outlive_the_barrier() -> None:
+        await barrier_over.wait()
+        async with tenancy._live_context_barrier("u1", "org-1", "team-1"):
+            pass
+
+    async with tenancy._live_context_barrier("u1", "org-1", "team-1"):
+        async with tenancy._live_context_barrier("u1", "org-1", "team-1"):
+            pass
+        assert (locked.await_count, read.await_count) == (1, 1)
+        outliving = asyncio.create_task(outlive_the_barrier())
+    barrier_over.set()
+    async with asyncio.timeout(10):
+        await outliving
+
+    assert (locked.await_count, read.await_count) == (2, 2)
+
