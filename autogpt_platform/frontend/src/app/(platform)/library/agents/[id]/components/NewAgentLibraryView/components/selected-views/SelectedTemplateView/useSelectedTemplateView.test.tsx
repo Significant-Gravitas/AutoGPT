@@ -1,4 +1,8 @@
 import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
+import {
+  CredentialsProvidersContext,
+  type CredentialsProvidersContextType,
+} from "@/providers/agent-credentials/credentials-provider";
 import { server } from "@/mocks/mock-server";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -328,4 +332,71 @@ test("leaves a missing single-provider key to the existing server validation", a
   );
   await waitFor(() => expect(result.current.name).toBe("Removed"));
   expect(result.current.canStart).toBe(true);
+});
+
+test("a saved step key allows an untouched template to run but never fills an explicit clear", async () => {
+  const key = {
+    id: "step",
+    type: "api_key",
+    provider: "anthropic",
+    title: "My key",
+  } as const;
+  const providers = {
+    anthropic: { savedCredentials: [key] },
+  } as unknown as CredentialsProvidersContextType;
+  const agent = getGetV2GetLibraryAgentResponseMock({
+    graph_id: "graph-1",
+    graph_version: 1,
+    credentials_input_schema: {
+      required: ["llm"],
+      properties: {
+        llm: {
+          credentials_provider: ["openai", "anthropic"],
+          credentials_types: ["api_key"],
+        },
+      },
+    },
+  });
+  server.use(
+    http.get(PRESET_PATH, () =>
+      HttpResponse.json({
+        id: "preset-1",
+        name: "With step",
+        graph_id: "graph-1",
+        graph_version: 1,
+        inputs: {},
+        credentials: {},
+      }),
+    ),
+    http.get("*/api/graphs/graph-1", () =>
+      HttpResponse.json({
+        version: 1,
+        nodes: [{ input_default: { model_credentials: key } }],
+      }),
+    ),
+  );
+  const { result } = renderHook(
+    () =>
+      useSelectedTemplateView({
+        templateId: "preset-1",
+        graphId: "graph-1",
+        agent,
+      }),
+    {
+      wrapper: ({ children }) =>
+        wrapper({
+          children: (
+            <CredentialsProvidersContext.Provider value={providers}>
+              {children}
+            </CredentialsProvidersContext.Provider>
+          ),
+        }),
+    },
+  );
+  await waitFor(() => expect(result.current.name).toBe("With step"));
+  await waitFor(() => expect(result.current.canStart).toBe(true));
+  expect(result.current.credentials.llm).toEqual(key);
+  act(() => result.current.setCredentialValue("llm", undefined));
+  expect(result.current.credentials.llm).toBeUndefined();
+  expect(result.current.canStart).toBe(false);
 });

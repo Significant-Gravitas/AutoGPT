@@ -16,7 +16,14 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useContext, useState } from "react";
+import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
+import {
+  type CredentialFieldSchema,
+  findNodeCredential,
+  toCredentialsInput,
+} from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
+import { useSavedNodeCredentials } from "../../modals/RunAgentModal/useSavedNodeCredentials";
 import { useVersionAgent } from "../shared/useVersionAgent";
 import {
   emptyRequiredNumbers,
@@ -90,18 +97,33 @@ export function useSelectedTemplateView({
   });
   const credentialsSchema = version.versionAgent?.credentials_input_schema;
   const fields = credentialsSchema?.properties as
-    | Record<
-        string,
-        {
-          credentials_provider?: string[];
-          default?: CredentialsMetaInput;
-        }
-      >
+    | Record<string, CredentialFieldSchema & { default?: CredentialsMetaInput }>
     | undefined;
   const required = (credentialsSchema?.required as string[] | undefined) ?? [];
   // Single-provider fields retain the server's removed-key validation.
   function hasProviderChoice(key: string) {
     return (fields?.[key]?.credentials_provider?.length ?? 0) > 1;
+  }
+
+  // A run can rely on a key saved on its steps. Display it without
+  // writing it into the preset or replacing a deliberate clear.
+  const providers = useContext(CredentialsProvidersContext);
+  const missing = required.filter(
+    (key) =>
+      hasProviderChoice(key) &&
+      !Object.hasOwn(credentialDraft, key) &&
+      !fields?.[key]?.default,
+  );
+  const { nodeCredentials } = useSavedNodeCredentials(
+    version.versionAgent,
+    !!query.data && missing.length > 0,
+  );
+  const displayedCredentials = { ...credentialDraft };
+  for (const key of missing) {
+    const field = fields?.[key];
+    const saved =
+      field && findNodeCredential(field, nodeCredentials, providers);
+    if (saved) displayedCredentials[key] = toCredentialsInput(saved);
   }
 
   // Execution merges overrides into the stored preset. Omitting a cleared
@@ -118,8 +140,8 @@ export function useSelectedTemplateView({
     !needsCredentialSave &&
     required.filter(hasProviderChoice).every((key) => {
       const field = fields?.[key];
-      const keyValue = Object.hasOwn(credentialDraft, key)
-        ? credentialDraft[key]
+      const keyValue = Object.hasOwn(displayedCredentials, key)
+        ? displayedCredentials[key]
         : field?.default;
       return (
         !!keyValue?.id &&
@@ -331,7 +353,7 @@ export function useSelectedTemplateView({
     triggerConfig,
     setTriggerConfigValue,
     hasTriggerConfig: maskKey !== null,
-    credentials: credentialDraft,
+    credentials: displayedCredentials,
     canStart,
     setCredentialValue,
     handleSaveChanges,

@@ -15,14 +15,17 @@ const NO_NODE_CREDENTIALS: CredentialsMetaInput[] = [];
  * sub-workflows' steps included. Only the graph's owner gets them back: the
  * API strips them for everyone else.
  */
-export function useSavedNodeCredentials(agent: LibraryAgent, enabled: boolean) {
+export function useSavedNodeCredentials(
+  agent: LibraryAgent | undefined,
+  enabled: boolean,
+) {
   const { data, isPending, isError, isFetching, refetch } =
     useGetV1GetSpecificGraph(
-      agent.graph_id,
-      { version: agent.graph_version },
+      agent?.graph_id ?? "",
+      { version: agent?.graph_version },
       {
         query: {
-          enabled,
+          enabled: enabled && !!agent,
           retry: retryUnlessClientError,
           select: (response) => {
             const graph = okData(response);

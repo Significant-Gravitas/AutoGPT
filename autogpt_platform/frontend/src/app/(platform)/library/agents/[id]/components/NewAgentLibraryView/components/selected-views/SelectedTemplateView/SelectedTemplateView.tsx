@@ -2,6 +2,7 @@
 
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { Text } from "@/components/atoms/Text/Text";
 import { Input } from "@/components/atoms/Input/Input";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { RunCredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/components/RunCredentialField";
@@ -185,10 +186,10 @@ export function SelectedTemplateView({
             {credentialFields.length > 0 && (
               <RunDetailCard title="Task Credentials">
                 {needsCredentialSave && (
-                  <p role="status">
+                  <Text variant="body-sm" role="status">
                     Save changes to remove the stored key or choose a
                     replacement before starting.
-                  </p>
+                  </Text>
                 )}
                 <div className="flex flex-col gap-6">
                   {credentialFields.map(([key, inputSubSchema]) => (
