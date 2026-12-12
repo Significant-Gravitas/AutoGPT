@@ -32,7 +32,11 @@ const PLAN = {
 
 type Plan = typeof PLAN;
 
-function org(plan: Partial<Plan> | null, balance = 12_500) {
+function org(
+  plan: Partial<Plan> | null,
+  balance = 12_500,
+  accessEnabled = true,
+) {
   return {
     org_id: "org-acme",
     name: "Acme",
@@ -44,6 +48,24 @@ function org(plan: Partial<Plan> | null, balance = 12_500) {
     pending_invitations: 1,
     seats_in_use: 3,
     balance,
+    access_enabled: accessEnabled,
+  };
+}
+
+function organizationAccess(enabled: boolean) {
+  return {
+    org_id: "org-acme",
+    org_name: "Acme",
+    access: enabled
+      ? {
+          granted_at: "2026-12-11T10:00:00Z",
+          granted_by_user_id: "admin-1",
+          granted_by_email: "admin@agpt.co",
+          via_user_id: null,
+          note: null,
+        }
+      : null,
+    enabled,
   };
 }
 
@@ -386,5 +408,100 @@ describe("Team plans", () => {
     ).toBeDefined();
     await waitFor(() => expect(lookups()).toBe(2));
     expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it("turns a team organization off for its members after asking", async () => {
+    const removed: string[] = [];
+    mockLookup(() => [org(PLAN, 12_500, removed.length === 0)]);
+    server.use(
+      http.delete("*/api/admin/org-access/orgs/:orgId", ({ params }) => {
+        removed.push(String(params.orgId));
+        return HttpResponse.json(organizationAccess(false));
+      }),
+    );
+    renderPage();
+
+    const card = await screen.findByTestId("team-org");
+    expect(fact(card, "Organizations")).toBe("On");
+    fireEvent.click(
+      within(card).getByRole("switch", { name: "Organizations for Acme" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Turn organizations off for Acme?",
+    });
+    expect(removed).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+
+    await waitFor(() => expect(removed).toEqual(["org-acme"]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(fact(screen.getByTestId("team-org"), "Organizations")).toBe("Off"),
+    );
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Organizations are off for Acme",
+        variant: "success",
+      }),
+    );
+  });
+
+  it("leaves a team organization on when the admin cancels", async () => {
+    let removed = 0;
+    mockLookup(() => [org(PLAN)]);
+    server.use(
+      http.delete("*/api/admin/org-access/orgs/:orgId", () => {
+        removed += 1;
+        return HttpResponse.json(organizationAccess(false));
+      }),
+    );
+    renderPage();
+
+    const card = await screen.findByTestId("team-org");
+    fireEvent.click(
+      within(card).getByRole("switch", { name: "Organizations for Acme" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Turn organizations off for Acme?",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(fact(screen.getByTestId("team-org"), "Organizations")).toBe("On");
+    expect(removed).toBe(0);
+  });
+
+  it("turns a team organization on for its members at once", async () => {
+    const enabled: unknown[] = [];
+    mockLookup(() => [org(PLAN, 12_500, enabled.length > 0)]);
+    server.use(
+      http.put(
+        "*/api/admin/org-access/orgs/:orgId",
+        async ({ params, request }) => {
+          enabled.push([String(params.orgId), await request.json()]);
+          return HttpResponse.json(organizationAccess(true));
+        },
+      ),
+    );
+    renderPage();
+
+    const card = await screen.findByTestId("team-org");
+    expect(fact(card, "Organizations")).toBe("Off");
+    fireEvent.click(
+      within(card).getByRole("switch", { name: "Organizations for Acme" }),
+    );
+
+    await waitFor(() =>
+      expect(enabled).toEqual([["org-acme", { note: null }]]),
+    );
+    await waitFor(() =>
+      expect(fact(screen.getByTestId("team-org"), "Organizations")).toBe("On"),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Organizations are on for Acme",
+        variant: "success",
+      }),
+    );
   });
 });

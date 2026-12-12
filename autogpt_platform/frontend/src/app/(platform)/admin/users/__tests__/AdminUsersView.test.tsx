@@ -392,6 +392,7 @@ function orgAccess(user: typeof ALEX, hasAccess: boolean) {
         }
       : null,
     inherited_from: [],
+    owned_organizations: [],
     has_access: hasAccess,
   };
 }

@@ -30,14 +30,34 @@ function page(grants: (typeof GRANT)[]) {
   return { grants, total: grants.length, page: 1, page_size: 25 };
 }
 
-function accessStatus(hasAccess: boolean) {
+function accessStatus(
+  hasAccess: boolean,
+  owned: { org_name: string; enabled: boolean }[] = [],
+) {
   return {
     user_id: GRANT.user_id,
     email: GRANT.email,
     grant: hasAccess ? GRANT : null,
     inherited_from: [],
+    owned_organizations: owned.map((org) => ({
+      org_id: `org-${org.org_name.toLowerCase()}`,
+      ...org,
+    })),
     has_access: hasAccess,
   };
+}
+
+async function openTurnOffDialog(owned: Parameters<typeof accessStatus>[1]) {
+  server.use(
+    http.get("*/api/admin/org-access", () => HttpResponse.json(page([GRANT]))),
+    http.get("*/api/admin/org-access/users/:userId", () =>
+      HttpResponse.json(accessStatus(true, owned)),
+    ),
+  );
+  render(<OrgAccessView />);
+  const row = await screen.findByTestId("org-access-row");
+  fireEvent.click(within(row).getByRole("button", { name: "Turn off" }));
+  return screen.findByRole("dialog");
 }
 
 beforeEach(() => {
@@ -144,6 +164,33 @@ describe("Organization access", () => {
     await waitFor(() => expect(removed).toBe("user-1"));
     expect(
       await screen.findByText("No account has organizations yet."),
+    ).toBeDefined();
+  });
+
+  it("names the team organizations turning an account off also turns off", async () => {
+    const dialog = await openTurnOffDialog([
+      { org_name: "Acme", enabled: true },
+      { org_name: "Beta", enabled: true },
+      { org_name: "Gamma", enabled: false },
+    ]);
+
+    expect(
+      await within(dialog).findByText(
+        "This also turns off the team organizations they own: Acme, Beta. " +
+          "Organizations they only belong to stay on.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says when turning an account off reaches no organization", async () => {
+    const dialog = await openTurnOffDialog([
+      { org_name: "Gamma", enabled: false },
+    ]);
+
+    expect(
+      await within(dialog).findByText(
+        "They own no team organization that is on.",
+      ),
     ).toBeDefined();
   });
 });

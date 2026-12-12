@@ -126,6 +126,7 @@ function GrantRows({
             </Text>
           </div>
           <DisableAccessDialog
+            userId={grant.user_id}
             email={grant.email}
             isDisabling={isDisabling}
             onConfirm={() => onDisable(grant.user_id, grant.email)}
