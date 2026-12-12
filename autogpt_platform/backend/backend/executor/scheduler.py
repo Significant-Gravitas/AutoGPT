@@ -663,23 +663,22 @@ async def _routine_stopped_since_fire(args: "CopilotTurnJobArgs") -> bool:
     """
     if args.routine_id is None:
         return False
+    # A disabled routine may still have an active job if deletion lags or
+    # fails. Always read the routine after checking the recurring job.
+    schedule_id = args.schedule_id if args.cron is not None else None
+    status = None
+    if schedule_id is not None:
+        status = await asyncio.to_thread(_copilot_turn_job_status, schedule_id)
     routine = await _routine_for_turn(args)
-    # A failure streak can pause the job while the routine is being read.
-    # Only recurring jobs remain in the store after firing.
+
+    # A failure streak can pause the job during that read. Honor a pause
+    # seen on either side without deleting a job the owner can resume.
     if (
-        (routine is None or routine.enabled)
-        and args.cron is not None
-        and args.schedule_id is not None
+        schedule_id is not None
+        and status != "paused"
+        and (routine is None or routine.enabled)
     ):
-        status = await asyncio.to_thread(_copilot_turn_job_status, args.schedule_id)
-        if status == "paused":
-            logger.info(
-                "Copilot turn schedule %s skipped — routine %s was paused while "
-                "it was firing",
-                args.schedule_id,
-                args.routine_id[:12],
-            )
-            return True
+        status = await asyncio.to_thread(_copilot_turn_job_status, schedule_id)
         if status == "missing":
             # disable_routine switches the routine off before removing its
             # jobs. Check whether that happened during the job lookup.
@@ -692,6 +691,14 @@ async def _routine_stopped_since_fire(args: "CopilotTurnJobArgs") -> bool:
             routine.id[:12],
         )
         await _self_delete_copilot_turn_schedule(args)
+        return True
+    if status == "paused":
+        logger.info(
+            "Copilot turn schedule %s skipped — routine %s was paused while "
+            "it was firing",
+            args.schedule_id,
+            args.routine_id[:12],
+        )
         return True
     return False
 

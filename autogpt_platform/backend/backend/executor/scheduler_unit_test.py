@@ -3084,24 +3084,32 @@ async def test_a_routine_switched_off_while_it_fires_does_not_start_its_run(
 
 
 @pytest.mark.asyncio
-async def test_a_routine_switched_off_during_the_job_lookup_does_not_fire():
-    """Disabling a routine writes the row before removing the job. By the
-    time the pause check finds no job, the routine may already be off."""
-    db = MagicMock()
+@pytest.mark.parametrize(
+    "lookup,job_state",
+    [(1, "active"), (1, "missing"), (1, "unavailable"), (2, "missing")],
+)
+async def test_a_routine_switched_off_during_the_job_lookup_does_not_fire(
+    lookup: int, job_state: str
+):
+    """A switch-off persists before job deletion, which can lag or fail.
+    The job can also disappear during the final pause check."""
+    db = MagicMock(record_routine_fired=AsyncMock())
     db.get_routine = AsyncMock(return_value=_routine())
     store = _JobStore()
 
-    def _switch_off_and_remove_job(schedule_id: str, jobstore: str) -> None:
+    def _check_job(schedule_id: str, jobstore: str) -> MagicMock | None:
+        if get_job.call_count < lookup:
+            return store.job
         db.get_routine.return_value = _routine(enabled=False)
-        return None
+        if job_state == "unavailable":
+            raise RuntimeError("job store unavailable")
+        return store.job if job_state == "active" else None
 
     args = _args(routine_id="routine-1", run_at=None, cron="0 9 * * *")
-    with patch.object(
-        store, "get_job", side_effect=_switch_off_and_remove_job
-    ) as get_job:
+    with patch.object(store, "get_job", side_effect=_check_job) as get_job:
         mocks = await _fire_while(args, db, lambda: None, store=store)
 
-    get_job.assert_called_once_with(args.schedule_id, jobstore="execution")
+    get_job.assert_any_call(args.schedule_id, jobstore="execution")
     mocks["schedule_turn"].assert_not_awaited()
     mocks["self_delete"].assert_awaited_once_with(args)
 
