@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearRecording,
   clearSkippedRecordings,
+  getAbandonedRecordings,
   getMeta,
   getMetaById,
   getParts,
@@ -374,6 +375,43 @@ describe("recordingStore", () => {
     expect(await getMetaById("skipped")).toBeNull();
     expect(await getParts("live")).toHaveLength(1);
     expect(await getParts("theirs")).toHaveLength(1);
+  });
+
+  it("finds the account's unfinished takes that no tab has written to for a minute", async () => {
+    const now = 10 * 60_000;
+    await saveMeta(meta({ recordingId: "closed-tab", userID: "u1" }));
+    // Started 5 min ago, last written at 4:30 by its 30-second recording.
+    await saveMeta(
+      meta({
+        recordingId: "stopped-long-ago",
+        userID: "u1",
+        startedAt: now - 5 * 60_000,
+        durationSecs: 30,
+      }),
+    );
+    // Started 5 min ago but still being recorded in another tab.
+    await saveMeta(
+      meta({
+        recordingId: "other-tab",
+        userID: "u1",
+        startedAt: now - 5 * 60_000,
+        durationSecs: 295,
+      }),
+    );
+    await saveMeta(
+      meta({ recordingId: "sent", userID: "u1", finalized: true }),
+    );
+    await saveMeta(meta({ recordingId: "theirs", userID: "u2" }));
+    await saveMeta(meta({ recordingId: "no-account" }));
+
+    const abandoned = await getAbandonedRecordings("u1", now);
+
+    expect(abandoned.map((m) => m.recordingId).sort()).toEqual([
+      "closed-tab",
+      "stopped-long-ago",
+    ]);
+    // Without a signed-in account, no take is the caller's to discard.
+    expect(await getAbandonedRecordings(undefined, now)).toEqual([]);
   });
 
   // Two tabs: one finished its dump, the other is still going. The

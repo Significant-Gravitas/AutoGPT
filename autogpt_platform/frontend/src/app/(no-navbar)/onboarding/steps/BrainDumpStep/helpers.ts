@@ -151,6 +151,13 @@ export function failureCauseOf(error: unknown): FailureCause {
   return error instanceof ApiError ? error.status : "network";
 }
 
+// Of a part's refusals, only a 429 has words of its own on the failure screen.
+export function uploadFailureCause(upload: {
+  refusedWith: number | null;
+}): FailureCause {
+  return upload.refusedWith === 429 ? 429 : "upload_failed";
+}
+
 export function typedCharsLeftHint(length: number) {
   const left = Math.max(0, MAX_TYPED_CHARS - length);
   if (left > TYPED_CHARS_LEFT_FROM) return null;
