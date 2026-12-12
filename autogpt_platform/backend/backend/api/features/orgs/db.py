@@ -11,7 +11,12 @@ from autogpt_libs.auth.permissions import OrgAction
 from prisma import Json, Prisma
 from prisma.enums import OrgMemberStatus
 from prisma.errors import UniqueViolationError
-from prisma.types import OrgMemberInclude, OrgMemberWhereInput
+from prisma.types import (
+    OrgMemberInclude,
+    OrgMemberWhereInput,
+    TeamOrderByInput,
+    TeamWhereInput,
+)
 
 from backend.data.auth.api_key import revoke_api_keys
 from backend.data.db import (
@@ -317,10 +322,18 @@ async def get_user_default_team(
             )
             return None, None
 
-    workspace = await prisma.team.find_first(where={"orgId": org_id, "isDefault": True})
+    workspace = await prisma.team.find_first(
+        where={"orgId": org_id, **_DEFAULT_TEAM}, order=_DEFAULT_TEAM_ORDER
+    )
     ws_id = workspace.id if workspace else None
     return org_id, ws_id
 
+
+# An org's default team, for every read of it here: its oldest live team
+# marked default, as the database picks a personal org's
+# (`personal_default_team_id`, migration 20261104140000).
+_DEFAULT_TEAM: TeamWhereInput = {"isDefault": True, "archivedAt": None}
+_DEFAULT_TEAM_ORDER: list[TeamOrderByInput] = [{"createdAt": "asc"}, {"id": "asc"}]
 
 # A personal org with its default team and that team's active members, which
 # give the team's member count and whether the caller is one of them.
@@ -328,8 +341,8 @@ _WITH_DEFAULT_TEAM: OrgMemberInclude = {
     "Org": {
         "include": {
             "Teams": {
-                "where": {"isDefault": True, "archivedAt": None},
-                "order_by": {"createdAt": "asc"},
+                "where": _DEFAULT_TEAM,
+                "order_by": _DEFAULT_TEAM_ORDER,
                 "take": 1,
                 "include": {"Members": {"where": {"status": OrgMemberStatus.ACTIVE}}},
             }

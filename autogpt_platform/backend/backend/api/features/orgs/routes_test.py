@@ -37,6 +37,10 @@ OTHER_USER_ID = "user-member-2"
 ORG_ID = "org-aaa"
 WS_ID = "ws-default"
 FIXED_NOW = datetime(2025, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+# An org's default team, as both reads of it take it: live, oldest first, as
+# the database picks it (`personal_default_team_id`).
+DEFAULT_TEAM_WHERE = {"isDefault": True, "archivedAt": None}
+DEFAULT_TEAM_ORDER = [{"createdAt": "asc"}, {"id": "asc"}]
 
 
 def _fake_transaction(client):
@@ -4520,9 +4524,32 @@ class TestPersonalOrgBootstrapOnDemand:
         # The default team as the workspace list reads it: not archived, and
         # only its active members count toward is_member and member_count.
         teams = query["include"]["Org"]["include"]["Teams"]
-        assert teams["where"] == {"isDefault": True, "archivedAt": None}
+        assert teams["where"] == DEFAULT_TEAM_WHERE
+        assert teams["order_by"] == DEFAULT_TEAM_ORDER
         assert teams["include"] == {"Members": {"where": {"status": "ACTIVE"}}}
         self.create_org.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_default_team_read_matches_the_personal_context_read(self):
+        """`get_user_default_team`, which the request context and credentials
+        fall back on, takes the default team as the read behind
+        ``/api/orgs/default`` does: live, oldest first."""
+        from backend.api.features.orgs.db import get_user_default_team
+
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=MagicMock(orgId="org-existing")
+        )
+        self.prisma.team.find_first = AsyncMock(
+            return_value=MagicMock(id="org-existing-default")
+        )
+
+        assert await get_user_default_team("old-user") == (
+            "org-existing",
+            "org-existing-default",
+        )
+        query = self.prisma.team.find_first.await_args.kwargs
+        assert query["where"] == {"orgId": "org-existing", **DEFAULT_TEAM_WHERE}
+        assert query["order"] == DEFAULT_TEAM_ORDER
 
     @pytest.mark.asyncio
     async def test_personal_context_says_when_the_caller_is_not_in_the_default_team(
@@ -4577,6 +4604,12 @@ class TestPersonalOrgBootstrapOnDemand:
         assert context is not None
         assert context[0].id == "org-new"
         self.create_org.assert_awaited_once()
+        # The read after the bootstrap asks for the default team as the first
+        # read does: the stand-in answers any read with the team, so only the
+        # query shows it.
+        first, *_, after = self.prisma.orgmember.find_first.await_args_list
+        assert first.kwargs["include"]["Org"]["include"]["Teams"]
+        assert after.kwargs["include"] == first.kwargs["include"]
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

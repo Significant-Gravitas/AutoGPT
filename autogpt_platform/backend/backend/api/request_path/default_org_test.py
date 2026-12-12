@@ -3,10 +3,14 @@
 workspace list shows it (`backend.api.features.orgs.db.get_personal_org_context`),
 so the web app with organizations off makes no second request for the team."""
 
+from datetime import timedelta
+
 import httpx
 import pytest
 
+from backend.api.features.orgs import db as org_db
 from backend.api.request_path.conftest import Accounts
+from backend.data.db import prisma
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -33,3 +37,34 @@ async def test_the_default_org_answers_with_its_default_team_as_the_list_shows_i
     assert team["is_default"] is True
     assert team["is_member"] is True
     assert [entry for entry in listed.json() if entry["id"] == me.team_id] == [team]
+
+
+async def test_every_read_of_the_default_team_finds_the_same_live_one(
+    api: httpx.AsyncClient, accounts: Accounts
+):
+    """An archived team still marked default, older than the live one, is
+    skipped alike by the read the request context and credentials fall back
+    on (`get_user_default_team`) and by ``/api/orgs/default``, as the database
+    skips it (`personal_default_team_id`)."""
+    me = await accounts.personal()
+    live = await prisma.team.find_unique_or_raise(where={"id": me.team_id})
+    await prisma.team.create(
+        data={
+            "orgId": me.org_id,
+            "name": f"Archived default {me.user_id}",
+            "isDefault": True,
+            "archivedAt": live.createdAt,
+            "createdAt": live.createdAt - timedelta(days=1),
+        }
+    )
+    database_pick = await prisma.query_raw(
+        "SELECT personal_default_team_id($1) AS id", me.org_id
+    )
+
+    _, fallback = await org_db.get_user_default_team(me.user_id)
+    response = await api.get("/api/orgs/default", headers=me.signed_in())
+
+    assert response.status_code == 200, response.text
+    assert database_pick == [{"id": live.id}]
+    assert fallback == live.id
+    assert response.json()["default_team"]["id"] == live.id
