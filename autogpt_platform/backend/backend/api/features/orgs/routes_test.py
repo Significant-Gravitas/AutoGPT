@@ -4517,6 +4517,11 @@ class TestPersonalOrgBootstrapOnDemand:
             "Org": {"isPersonal": True, "deletedAt": None},
         }
         assert query["order"] == {"createdAt": "asc"}
+        # The default team as the workspace list reads it: not archived, and
+        # only its active members count toward is_member and member_count.
+        teams = query["include"]["Org"]["include"]["Teams"]
+        assert teams["where"] == {"isDefault": True, "archivedAt": None}
+        assert teams["include"] == {"Members": {"where": {"status": "ACTIVE"}}}
         self.create_org.assert_not_called()
 
     @pytest.mark.asyncio

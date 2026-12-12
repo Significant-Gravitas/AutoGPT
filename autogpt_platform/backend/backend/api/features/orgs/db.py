@@ -362,7 +362,7 @@ _WITH_DEFAULT_TEAM: OrgMemberInclude = {
     "Org": {
         "include": {
             "Teams": {
-                "where": {"isDefault": True},
+                "where": {"isDefault": True, "archivedAt": None},
                 "order_by": {"createdAt": "asc"},
                 "take": 1,
                 "include": {"Members": {"where": {"status": OrgMemberStatus.ACTIVE}}},
