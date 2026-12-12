@@ -24,13 +24,16 @@ export async function signUpFromTheInvitation(
   });
 }
 
-/** Accepts the invitation on its page, which opens the organization. */
+/** Accepts the invitation on its page, which opens the organization and
+ * leaves for Home. */
 export async function acceptTheInvitation(page: Page, org: Org) {
   await expect(
     page.getByRole("heading", { name: `Join ${org.name}` }),
   ).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "Accept invitation" }).click();
-  await expect(page.getByText(`You joined ${org.name}`).first()).toBeVisible();
+  await page
+    .getByRole("button", { name: "Accept invitation" })
+    .click({ timeout: 15_000 });
+  await expect(page).not.toHaveURL(/\/org\/invite\//, { timeout: 30_000 });
 }
 
 interface Step {
@@ -115,7 +118,10 @@ function onboardingSteps(page: Page): Step[] {
 }
 
 // The step on screen, or null once onboarding has opened another page.
-// Between steps, and while the workspace is prepared, nothing matches.
+// Between steps, and while the workspace is prepared, nothing matches: that
+// screen can wait 30 s for the plan, then 15 s for its hire.
+const STEP_WITHIN_MS = 120_000;
+
 async function nextStep(page: Page, steps: Step[]) {
   let current: Step | null = null;
   await expect
@@ -135,7 +141,7 @@ async function nextStep(page: Page, steps: Step[]) {
       },
       {
         message: "onboarding should show a step, or open Home",
-        timeout: 60_000,
+        timeout: STEP_WITHIN_MS,
       },
     )
     .not.toBe("waiting");
