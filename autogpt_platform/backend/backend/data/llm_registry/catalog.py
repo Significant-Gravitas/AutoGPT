@@ -2742,6 +2742,29 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="gpt-6.3-astra",
+                display_name="GPT-6.3 Astra",
+                provider="openai",
+                creator="openai",
+                # Capped at the 272K base-price tier: OpenAI bills prompts
+                # above 272K at $16/$60 and the catalog has no tiered
+                # billing, so a larger window would under-bill.
+                context_window=272000,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=128000,
+                # $8/1M in, $40/1M out, $0.40/1M cache read -- live
+                # OpenRouter rate as of 2026-12-12, same price as
+                # gpt-6.2-astra (which stays listed). Tier 3 like it.
+                price_tier=3,
+                cost=CatalogModelCost(
+                    run_credits=16,
+                    input_credits_per_1m=1200.0,
+                    output_credits_per_1m=6000.0,
+                    cache_read_credits_per_1m=60.0,
+                ),
+            ),
+            CatalogModel(
                 slug="gpt-6-luna",
                 display_name="GPT-6 Luna",
                 provider="openai",
