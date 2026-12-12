@@ -75,9 +75,18 @@ def request_needs_locks(verified: RequestContext) -> bool:
     scope the request didn't verify isn't asked about here: it always takes
     the locks.
     """
+    return scope_needs_locks(verified.in_own_personal_scope())
+
+
+def scope_needs_locks(in_own_personal_scope: bool) -> bool:
+    """`request_needs_locks`'s rule, for a request that verified whether its
+    scope is the caller's own personal one some other way: the External
+    API's check of a key or token (`backend.api.external.middleware`), which
+    learns it as it binds the credential to the scope it acts in
+    (`backend.api.org_rollout.resolve_credential_scope`)."""
     if live_lease_mode() is LiveLeaseMode.ALL:
         return True
-    return not verified.in_own_personal_scope()
+    return not in_own_personal_scope
 
 
 def holds_platform_link_lease(lease_id: str | None) -> bool:

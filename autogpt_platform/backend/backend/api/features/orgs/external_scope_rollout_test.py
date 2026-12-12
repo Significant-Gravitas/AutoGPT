@@ -139,7 +139,7 @@ async def test_invalid_api_key_stays_unauthorized_before_its_scope_is_read(mocke
     validation = mocker.patch.object(
         middleware, "validate_api_key", AsyncMock(return_value=None)
     )
-    scope = mocker.patch.object(middleware, "credential_scope", AsyncMock())
+    scope = mocker.patch.object(middleware, "resolve_credential_scope", AsyncMock())
 
     response = await _get_resource({"X-API-Key": "invalid-key"})
 

@@ -20,6 +20,7 @@ from autogpt_libs.auth.dependencies import (
 from autogpt_libs.auth.dependencies import get_unbanned_jwt_payload
 from autogpt_libs.auth.models import RequestContext
 from fastapi import FastAPI, HTTPException, Request, Security
+from pydantic import BaseModel, Field
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.orgs.rollout import org_collaboration_enabled
@@ -130,17 +131,43 @@ async def _personal_scope_from_lookup(
     )
 
 
+class CredentialScope(BaseModel):
+    """Where an API key or OAuth token acts (`resolve_credential_scope`)."""
+
+    organization_id: str
+    team_id: str | None
+    in_owners_personal_scope: bool = Field(
+        description=(
+            "The owner's own personal organization, in its default team: where "
+            "no change can end the owner's access "
+            "(`RequestContext.in_own_personal_scope`)."
+        )
+    )
+
+
 async def credential_scope(
     user_id: str, organization_id: str | None, team_id: str | None
 ) -> tuple[str, str | None]:
-    """The organization and team an API key or OAuth token acts in.
+    """The organization and team an API key or OAuth token acts in
+    (`resolve_credential_scope`)."""
+    scope = await resolve_credential_scope(user_id, organization_id, team_id)
+    return scope.organization_id, scope.team_id
+
+
+async def resolve_credential_scope(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> CredentialScope:
+    """The organization and team an API key or OAuth token acts in, and
+    whether that is its owner's own personal scope.
 
     One issued in an organization acts there, in the team it is pinned to or
     at the organization's home, as upstream's credentials do. The exceptions
     are the personal organization's: a credential naming none (one made
     before organizations existed), or naming the personal organization but no
-    team, acts in its default team, where personal rows live. The caller
-    checks that the owner is still an active member of the scope returned.
+    team, acts in its default team, where personal rows live. That is the
+    owner's own personal scope: the personal organization the owner owns,
+    found as `get_user_default_team` finds it. The caller checks that the
+    owner is still an active member of the scope returned.
     """
     personal_org_id, default_team_id = await get_user_default_team(user_id)
     if organization_id in (None, personal_org_id) and team_id in (
@@ -155,9 +182,17 @@ async def credential_scope(
                     "an inconsistent state — please contact support."
                 ),
             )
-        return personal_org_id, default_team_id
+        return CredentialScope(
+            organization_id=personal_org_id,
+            team_id=default_team_id,
+            in_owners_personal_scope=True,
+        )
     if organization_id is None:
         raise HTTPException(
             status_code=403, detail="These credentials have an invalid workspace scope"
         )
-    return organization_id, team_id
+    return CredentialScope(
+        organization_id=organization_id,
+        team_id=team_id,
+        in_owners_personal_scope=False,
+    )

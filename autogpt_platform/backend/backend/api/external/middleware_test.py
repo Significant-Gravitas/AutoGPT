@@ -44,6 +44,7 @@ from backend.data.auth.oauth import (
     OAuthAccessTokenInfo,
     OAuthApplicationInfo,
 )
+from backend.util.settings import LiveLeaseMode
 
 _NOW = datetime.now(UTC)
 
@@ -143,6 +144,49 @@ def api_key_auth(*permissions: APIKeyPermission) -> APIKeyInfo:
         user_id="user-1",
         organization_id="org-1",
         team_id_restriction="team-1",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_a_personal_oauth_token_is_checked_with_one_read(
+    mocker, set_live_leases, revoked: bool
+) -> None:
+    """Bound to its owner's own personal scope, under ``off``, a token and
+    its application are read together, with no transaction and no row lock,
+    and a revoked token is still refused."""
+    set_live_leases(LiveLeaseMode.OFF)
+    mocker.patch.object(
+        middleware,
+        "prisma",
+        MagicMock(tx=MagicMock(side_effect=AssertionError("opened a transaction"))),
+    )
+    row = MagicMock(
+        applicationId="app-1",
+        userId="user-1",
+        revokedAt=_NOW if revoked else None,
+        expiresAt=_NOW + timedelta(hours=1),
+        scopes=[APIKeyPermission.EXECUTE_GRAPH],
+        Application=MagicMock(isActive=True, scopes=[APIKeyPermission.EXECUTE_GRAPH]),
+    )
+    delegate = MagicMock(find_unique=AsyncMock(return_value=row))
+    mocker.patch.object(
+        middleware.PrismaOAuthAccessToken, "prisma", return_value=delegate
+    )
+    token = _token("user-1").model_copy(update={"in_owners_personal_scope": True})
+
+    with (
+        pytest.raises(HTTPException, match="no longer active")
+        if revoked
+        else contextlib.nullcontext()
+    ):
+        async with middleware._live_authorization_principal(
+            token, (APIKeyPermission.EXECUTE_GRAPH,)
+        ):
+            pass
+
+    delegate.find_unique.assert_awaited_once_with(
+        where={"id": "token-1"}, include={"Application": True}
     )
 
 
