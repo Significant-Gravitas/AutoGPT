@@ -167,10 +167,13 @@ async function chooseLocalPC(user: User) {
 
 async function chooseTheProjectsFolder(user: User) {
   await chooseLocalPC(user);
-  await user.click(await screen.findByRole("button", { name: "Projects" }));
-  await user.click(
-    await screen.findByRole("button", { name: "Use This Folder" }),
+  // The chooser opens in the Projects folder, the computer's first.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Use This Folder" }),
+    ).toHaveProperty("disabled", false),
   );
+  await user.click(screen.getByRole("button", { name: "Use This Folder" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 }
 
