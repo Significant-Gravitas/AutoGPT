@@ -79,6 +79,26 @@ async def idempotent_run(
         yield claim
         return
 
+    await claim_key(claim)
+    if not claim.holds_key:
+        yield claim
+        return
+
+    try:
+        yield claim
+    except BaseException:
+        # No run came of it (a cancelled request included), so free the key for a
+        # retry. A run that started keeps it, so a retry finds it, not a second run.
+        await claim.release()
+        raise
+
+
+async def claim_key(claim: "RunClaim") -> None:
+    """Take `claim`'s key for this request, or find the run it already started.
+
+    Sets `holds_key` on a fresh claim, or `existing_run_id` on a repeat. Raises
+    503 when the store can't answer, and `resolve_existing`'s 409 or 422.
+    """
     try:
         redis = await get_redis_async()
         claimed = await redis.set(
@@ -91,20 +111,10 @@ async def idempotent_run(
             detail=f"Cannot claim the {IDEMPOTENCY_HEADER} right now; retry shortly.",
             headers={"Retry-After": "5"},
         )
-
-    if not claimed:
+    if claimed:
+        claim.holds_key = True
+    else:
         claim.existing_run_id = await claim.resolve_existing()
-        yield claim
-        return
-
-    claim.holds_key = True
-    try:
-        yield claim
-    except BaseException:
-        # No run came of it (a cancelled request included), so free the key for a
-        # retry. A run that started keeps it, so a retry finds it, not a second run.
-        await claim.release()
-        raise
 
 
 async def replayed_run(claim: "RunClaim", auth: TenantContext) -> AgentGraphRun:

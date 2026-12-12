@@ -1,0 +1,304 @@
+"""A retry key on an MCP `run_agent` call: one run however often it's sent."""
+
+import asyncio
+import json
+from itertools import count
+from types import SimpleNamespace
+from typing import Any
+from unittest import mock
+
+import pytest
+import pytest_mock
+from fastapi import HTTPException
+from mcp.server.fastmcp import FastMCP
+from mcp.types import CallToolRequest, CallToolRequestParams
+from prisma.enums import APIKeyPermission
+
+from backend.api.external.v2.mcp_calls import RETRY_KEY, TOOL_LIMITERS
+from backend.api.external.v2.mcp_server import TenantedAccessToken, create_mcp_server
+from backend.copilot.tools import TOOL_REGISTRY
+from backend.copilot.tools.models import (
+    AgentDetails,
+    AgentDetailsResponse,
+    ErrorResponse,
+    ExecutionStartedResponse,
+)
+from backend.data.execution import ExecutionStatus
+
+RUN = {"library_agent_id": "agent-1", "inputs": {"topic": "mail"}}
+RUN_SCOPES = [APIKeyPermission.RUN_AGENT, APIKeyPermission.WRITE_SCHEDULE]
+
+
+async def _call(arguments: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    """Call `run_agent` over MCP: whether it failed, and the JSON it answered."""
+    server = create_mcp_server()
+    result = await server._mcp_server.request_handlers[CallToolRequest](
+        CallToolRequest(
+            method="tools/call",
+            params=CallToolRequestParams(name="run_agent", arguments=arguments),
+        )
+    )
+    reply = result.root
+    text = reply.content[0].text
+    try:
+        return reply.isError, json.loads(text)
+    except ValueError:
+        return reply.isError, {"text": text}
+
+
+@pytest.fixture
+def key_store(mocker: pytest_mock.MockFixture) -> dict[str, str]:
+    """The idempotency key store REST shares, kept in memory."""
+    store: dict[str, str] = {}
+
+    async def set_(name: str, value: str, nx: bool = False, ex: int = 0) -> bool:
+        if nx and name in store:
+            return False
+        store[name] = value
+        return True
+
+    async def delete(name: str) -> None:
+        store.pop(name, None)
+
+    mocker.patch(
+        "backend.api.external.v2.idempotency.get_redis_async",
+        new_callable=mock.AsyncMock,
+        return_value=mock.Mock(
+            set=mock.AsyncMock(side_effect=set_),
+            get=mock.AsyncMock(side_effect=store.get),
+            delete=mock.AsyncMock(side_effect=delete),
+        ),
+    )
+    return store
+
+
+@pytest.fixture
+def tool(mocker: pytest_mock.MockFixture, key_store: dict[str, str]) -> mock.AsyncMock:
+    """`run_agent` behind a caller who may run it, starting a new run each time;
+    a retried call reads the first run back as still running."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=TenantedAccessToken(
+            token="agpt_test",
+            client_id="user-1",
+            scopes=[s.value for s in RUN_SCOPES],
+            organization_id="org-1",
+            team_id="team-1",
+        ),
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.check_ids_in_tenant",
+        new_callable=mock.AsyncMock,
+    )
+    for limiter in TOOL_LIMITERS.values():
+        mocker.patch.object(limiter, "check", new_callable=mock.AsyncMock)
+    mocker.patch(
+        "backend.api.external.v2.mcp_calls.get_credit_model",
+        new_callable=mock.AsyncMock,
+        return_value=mock.Mock(get_credits=mock.AsyncMock(return_value=100)),
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_idempotency.execution_db.get_graph_execution",
+        new_callable=mock.AsyncMock,
+        side_effect=lambda **kw: SimpleNamespace(
+            graph_id="graph-1", status=ExecutionStatus.RUNNING
+        ),
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_idempotency.library_db"
+        ".get_library_agent_by_graph_id",
+        new_callable=mock.AsyncMock,
+        return_value=SimpleNamespace(id="agent-1", name="Mail digest"),
+    )
+    runs = count(1)
+
+    async def start(*_args: Any, **_kwargs: Any) -> ExecutionStartedResponse:
+        return ExecutionStartedResponse(
+            message="Started",
+            execution_id=f"run-{next(runs)}",
+            graph_id="graph-1",
+            graph_name="Mail digest",
+            session_id=None,
+        )
+
+    return mocker.patch.object(
+        type(TOOL_REGISTRY["run_agent"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        side_effect=start,
+    )
+
+
+async def test_a_retried_call_with_the_same_key_starts_one_run(
+    tool: mock.AsyncMock,
+):
+    """The retry a client sends after a timeout gets the first run back."""
+    first_failed, first = await _call({**RUN, RETRY_KEY: "k-1"})
+    retry_failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert tool.await_count == 1
+    assert not first_failed and not retry_failed
+    assert first["type"] == retry["type"] == "execution_started"
+    assert retry["execution_id"] == first["execution_id"] == "run-1"
+    # The run as it is now, not as the first answer had it.
+    assert retry["status"] == ExecutionStatus.RUNNING.value
+    assert retry["library_agent_id"] == "agent-1"
+    assert "session_id" not in retry
+
+
+async def test_calls_without_a_key_or_with_new_keys_each_start_a_run(
+    tool: mock.AsyncMock, key_store: dict[str, str]
+):
+    await _call(RUN)
+    await _call(RUN)
+    await _call({**RUN, RETRY_KEY: "k-1"})
+    await _call({**RUN, RETRY_KEY: "k-2"})
+    # A blank key is no key.
+    await _call({**RUN, RETRY_KEY: "  "})
+
+    assert tool.await_count == 5
+    assert len(key_store) == 2
+
+
+async def test_a_retry_while_the_first_call_still_runs_is_refused(
+    tool: mock.AsyncMock,
+):
+    """There is no run to hand back yet, and starting one would be a second."""
+    held, release = asyncio.Event(), asyncio.Event()
+    starts = tool.side_effect
+
+    async def start_slowly(*args: Any, **kwargs: Any) -> ExecutionStartedResponse:
+        held.set()
+        await release.wait()
+        return await starts(*args, **kwargs)
+
+    tool.side_effect = start_slowly
+    first = asyncio.create_task(_call({**RUN, RETRY_KEY: "k-1"}))
+    async with asyncio.timeout(30):
+        await held.wait()
+
+    failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+    release.set()
+    first_failed, started = await first
+
+    assert failed
+    assert retry["type"] == "error"
+    assert retry["error"] == "idempotency_key_in_flight"
+    assert not first_failed and started["execution_id"] == "run-1"
+    assert tool.await_count == 1
+
+
+async def test_a_key_sent_again_with_other_arguments_is_refused(
+    tool: mock.AsyncMock,
+):
+    """A key is bound to the call it came with, never a replay of another."""
+    await _call({**RUN, RETRY_KEY: "k-1"})
+
+    failed, reply = await _call(
+        {**RUN, "inputs": {"topic": "calendar"}, RETRY_KEY: "k-1"}
+    )
+
+    assert failed
+    assert reply["error"] == "idempotency_key_reused"
+    assert tool.await_count == 1
+
+
+def _missing_inputs(**_kwargs: Any) -> AgentDetailsResponse:
+    return AgentDetailsResponse(
+        message="Send the inputs",
+        agent=AgentDetails(id="agent-1", name="Mail digest", description=""),
+        session_id=None,
+    )
+
+
+def _failed(**_kwargs: Any) -> ErrorResponse:
+    return ErrorResponse(message="Workflow not found", session_id=None)
+
+
+@pytest.mark.parametrize("first_answer", [_missing_inputs, _failed])
+async def test_a_call_that_started_no_run_frees_its_key(
+    tool: mock.AsyncMock, key_store: dict[str, str], first_answer
+):
+    """Fixed and sent again under the same key, the call runs."""
+    starts = tool.side_effect
+    tool.side_effect = [first_answer(), await starts()]
+
+    await _call({**RUN, "inputs": {}, RETRY_KEY: "k-1"})
+    assert key_store == {}
+    failed, reply = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert not failed
+    assert reply["type"] == "execution_started"
+    assert tool.await_count == 2
+
+
+async def test_a_call_refused_before_the_tool_frees_its_key(
+    tool: mock.AsyncMock, key_store: dict[str, str], mocker: pytest_mock.MockFixture
+):
+    limiter = mocker.patch.object(
+        TOOL_LIMITERS["run_agent"],
+        "check",
+        new_callable=mock.AsyncMock,
+        side_effect=[
+            HTTPException(status_code=429, detail="Rate limit exceeded"),
+            None,
+        ],
+    )
+
+    failed, reply = await _call({**RUN, RETRY_KEY: "k-1"})
+    assert failed and "Rate limit exceeded" in reply["text"]
+    assert key_store == {}
+    retry_failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert not retry_failed and retry["execution_id"] == "run-1"
+    assert limiter.await_count == 2
+    assert tool.await_count == 1
+
+
+async def test_a_schedule_takes_no_key(tool: mock.AsyncMock, key_store: dict[str, str]):
+    """Scheduling the same thing again already returns the existing schedule."""
+    schedule = {**RUN, "schedule_name": "Daily", "cron": "0 9 * * *"}
+
+    await _call({**schedule, RETRY_KEY: "k-1"})
+    await _call({**schedule, RETRY_KEY: "k-1"})
+
+    assert key_store == {}
+    assert tool.await_count == 2
+
+
+async def test_a_key_the_store_cannot_claim_starts_nothing(
+    tool: mock.AsyncMock, mocker: pytest_mock.MockFixture
+):
+    """Running anyway would make the retry the key was sent for a second run."""
+    mocker.patch(
+        "backend.api.external.v2.idempotency.get_redis_async",
+        new_callable=mock.AsyncMock,
+        side_effect=ConnectionError("redis down"),
+    )
+
+    failed, reply = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert failed
+    assert reply["error"] == "idempotency_unavailable"
+    tool.assert_not_awaited()
+
+
+@pytest.mark.parametrize("key", [7, "k" * 256])
+async def test_a_key_that_is_not_a_short_string_is_refused(
+    tool: mock.AsyncMock, key: Any
+):
+    failed, reply = await _call({**RUN, RETRY_KEY: key})
+
+    assert failed and "must be a string" in reply["text"]
+    tool.assert_not_awaited()
+
+
+async def test_only_run_agents_mcp_schema_offers_the_key():
+    """Otto's own schema doesn't: its turns aren't retried by an HTTP client."""
+    listed = {t.name: t for t in await FastMCP.list_tools(create_mcp_server())}
+
+    offering = [
+        n for n, t in listed.items() if RETRY_KEY in t.inputSchema["properties"]
+    ]
+    assert offering == ["run_agent"]
+    assert RETRY_KEY not in TOOL_REGISTRY["run_agent"].parameters["properties"]

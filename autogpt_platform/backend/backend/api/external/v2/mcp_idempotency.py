@@ -1,0 +1,182 @@
+"""A retry key for an MCP call that starts a paid run.
+
+A timed-out call says nothing about whether its run started, so without a key
+the only safe retry is no retry. REST's run routes take an `Idempotency-Key`
+header (`idempotency.py`); an MCP call has no headers of its own, so
+`run_agent` takes `idempotency_key` as an argument the server adds to its
+schema (`mcp_calls.SERVER_ARGUMENTS`) and handles here, before the tool runs.
+
+The key means what the header does, in the same store: the first call holds
+it, a repeat gets back the run the first call started, a repeat while that
+call is still running is refused, and the key sent with other arguments is
+refused. Refusals come back as the tool's own error JSON.
+"""
+
+import json
+from typing import Any, Awaitable, Callable, Protocol
+
+from fastapi import HTTPException
+from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import BaseModel
+from starlette import status
+
+from backend.api.features.library import db as library_db
+from backend.copilot.tools.models import (
+    ErrorResponse,
+    ExecutionStartedResponse,
+    ResponseType,
+    ToolResponseBase,
+    answering_external_caller,
+)
+from backend.data import execution as execution_db
+
+from .idempotency import RunClaim, claim_key, request_fingerprint
+from .mcp_calls import RETRY_KEY, starts_a_paid_run
+
+_MAX_KEY_LENGTH = 255
+
+
+class ToolReply(BaseModel):
+    """What a tool call answers: the tool's JSON, and whether it failed."""
+
+    text: str
+    is_error: bool = False
+
+
+class Tenant(Protocol):
+    """Whose run a key claims: the credential's user, organization and team."""
+
+    client_id: str
+    organization_id: str
+    team_id: str | None
+
+
+def retry_key(value: Any) -> str | None:
+    """The key a call sent, or None for none; a blank value is no key."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > _MAX_KEY_LENGTH:
+        raise ToolError(
+            f"{RETRY_KEY} must be a string of at most {_MAX_KEY_LENGTH} characters"
+        )
+    return value.strip() or None
+
+
+async def run_with_retry_key(
+    tool_name: str,
+    args: dict[str, Any],
+    key: str | None,
+    tenant: Tenant,
+    run: Callable[[], Awaitable[ToolReply]],
+) -> ToolReply:
+    """Run the call under `key`, or answer it from the run the key started.
+
+    Only a call that starts a paid run takes the key: a schedule is safe to
+    repeat already, since the duplicate check returns the existing schedule.
+    A call refused or failed before it started a run frees the key.
+    """
+    if key is None or not starts_a_paid_run(args):
+        return await run()
+    claim = RunClaim(
+        key=key,
+        user_id=tenant.client_id,
+        organization_id=tenant.organization_id,
+        team_id=tenant.team_id,
+        fingerprint=request_fingerprint(tool=tool_name, arguments=args),
+    )
+    try:
+        await claim_key(claim)
+    except HTTPException as e:
+        return _refusal(e, key)
+    if claim.existing_run_id is not None:
+        return await _replay(claim.existing_run_id, tenant)
+    try:
+        reply = await run()
+    except BaseException:
+        await claim.release()
+        raise
+    if run_id := _started_run(reply):
+        await claim.record(run_id)
+    else:
+        await claim.release()
+    return reply
+
+
+_REFUSALS = {
+    status.HTTP_409_CONFLICT: (
+        "idempotency_key_in_flight",
+        "A call with {key} is still running. Retry once it finishes.",
+    ),
+    status.HTTP_422_UNPROCESSABLE_ENTITY: (
+        "idempotency_key_reused",
+        "{key} was already used for a call with other arguments. Use a new "
+        "value for a new call.",
+    ),
+}
+_UNAVAILABLE = (
+    "idempotency_unavailable",
+    "Can't check {key} right now, so nothing was started. Retry shortly.",
+)
+
+
+def _refusal(error: HTTPException, key: str) -> ToolReply:
+    code, message = _REFUSALS.get(error.status_code, _UNAVAILABLE)
+    return _error(message.format(key=f"{RETRY_KEY} '{key}'"), code)
+
+
+async def _replay(run_id: str, tenant: Tenant) -> ToolReply:
+    """The answer the first call gave, with the run's status as it is now."""
+    run = await execution_db.get_graph_execution(
+        user_id=tenant.client_id,
+        execution_id=run_id,
+        organization_id=tenant.organization_id,
+    )
+    if run is None:
+        return _error(
+            f"The run this {RETRY_KEY} started, {run_id}, no longer exists.",
+            "execution_not_found",
+        )
+    agent = await library_db.get_library_agent_by_graph_id(
+        tenant.client_id, run.graph_id
+    )
+    started = ExecutionStartedResponse(
+        message=(
+            f"A call with this {RETRY_KEY} already started run {run_id}, so it "
+            "wasn't started again. Read its results with view_agent_output."
+        ),
+        execution_id=run_id,
+        graph_id=run.graph_id,
+        graph_name=agent.name if agent else run.graph_id,
+        library_agent_id=agent.id if agent else None,
+        library_agent_link=f"/library/agents/{agent.id}" if agent else None,
+        status=run.status.value,
+        session_id=None,
+    )
+    return ToolReply(text=_as_text(started))
+
+
+def _started_run(reply: ToolReply) -> str | None:
+    """The run a reply says the call started, if it started one."""
+    if reply.is_error:
+        return None
+    try:
+        payload = json.loads(reply.text)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("type") != ResponseType.EXECUTION_STARTED.value:
+        return None
+    run_id = payload.get("execution_id")
+    return run_id if isinstance(run_id, str) and run_id else None
+
+
+def _error(message: str, code: str) -> ToolReply:
+    reply = ErrorResponse(message=message, error=code, session_id=None)
+    return ToolReply(text=_as_text(reply), is_error=True)
+
+
+def _as_text(reply: ToolResponseBase) -> str:
+    """A reply as an MCP caller gets a tool's: its JSON, without a session."""
+    with answering_external_caller(True):
+        return reply.model_dump_json(exclude_none=True)
