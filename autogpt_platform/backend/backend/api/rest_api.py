@@ -81,7 +81,6 @@ import backend.api.features.store.routes
 import backend.api.features.store.skill_routes
 import backend.api.features.subscription_activation_routes as subscription_activation_routes
 import backend.api.features.subscription_trial_routes as subscription_trial_routes
-import backend.api.features.transfers.routes as transfer_routes
 import backend.api.features.user.routes as user_routes
 import backend.api.features.workspace.folder_routes as workspace_folder_routes
 import backend.api.features.workspace.routes as team_routes
@@ -660,11 +659,6 @@ app.include_router(
     backend.api.features.orgs.invitation_routes.router,
     tags=["v2", "invitations"],
     prefix="/api/invitations",
-)
-app.include_router(
-    transfer_routes.router,
-    tags=["v2", "transfers"],
-    prefix="/api/transfers",
 )
 app.include_router(
     feedback_prompt_routes.router,
