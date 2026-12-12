@@ -8,9 +8,11 @@ import {
   createFolderInDialog,
   createWorkflows,
   deleteFolderInDialog,
+  deleteFromCard,
   editFolderInDialog,
   expectEditDialogShows,
   expectListed,
+  favoritesLabel,
   favoritesTab,
   FOLDER_COLOR,
   folderCard,
@@ -174,7 +176,7 @@ test.describe("Library organization journey", () => {
     await expect(folderCard(page, folder.id)).toHaveCount(0);
   });
 
-  test("a favorite inside a folder shows on the Favorites tab until unfavorited, search finds workflows in folders, and each sort orders them by its own time", async ({
+  test("a favorite inside a folder shows on the Favorites tab until unfavorited, search finds workflows in folders, each sort orders them by its own time, and a deleted favorite leaves the Favorites tab at once", async ({
     page,
     journeyUser: _user,
   }, testInfo) => {
@@ -311,6 +313,37 @@ test.describe("Library organization journey", () => {
         message: "a reload should keep the Last Run order",
       })
       .toEqual(orders[2]);
+
+    // A deleted favorite leaves Favorites and its count at once (#17604).
+    // Without the search, the tab counts every favorite, as it did above.
+    await clearSearch(page, folderCard(page, folder.id));
+    await setFavorite(page, delta, true);
+    await expect(
+      favoritesTab(page),
+      "the Favorites tab should count the new favorite",
+    ).toHaveText(favoritesLabel(favoritesBefore + 1));
+    await favoritesTab(page).click();
+    await expectListed(
+      page,
+      workflows,
+      [delta],
+      "the Favorites tab should list the new favorite",
+    );
+    await deleteFromCard(page, delta);
+    await expectListed(
+      page,
+      workflows,
+      [],
+      "a deleted favorite should leave the Favorites tab",
+    );
+    await expect(
+      favoritesTab(page),
+      "the Favorites tab should stop counting a deleted favorite",
+    ).toHaveText(favoritesLabel(favoritesBefore));
+    expect(await readFavoritesCount(page)).toBe(favoritesBefore);
+    await page.reload();
+    await expect(workflowCard(page, alpha)).toBeVisible();
+    await expect(workflowCard(page, delta)).toHaveCount(0);
   });
 
   test("a subfolder opens from its parent, a workflow moves back out of a folder, and deleting a parent hands back everything under it", async ({
