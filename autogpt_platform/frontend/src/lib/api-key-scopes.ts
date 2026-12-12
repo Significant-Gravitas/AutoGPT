@@ -23,7 +23,7 @@ export const SCOPE_DESCRIPTIONS: Record<APIKeyPermission, string> = {
   READ_RUN_REVIEW: "View pending human-in-the-loop reviews",
   WRITE_RUN_REVIEW: "Submit human-in-the-loop review responses",
   READ_SCHEDULE: "View your schedules",
-  WRITE_SCHEDULE: "Create and delete schedules",
+  WRITE_SCHEDULE: "Create, pause, resume and delete schedules",
   READ_CREDITS:
     "View your credit balance, transactions, invoices and subscription",
   READ_FILES: "List and download workspace files",

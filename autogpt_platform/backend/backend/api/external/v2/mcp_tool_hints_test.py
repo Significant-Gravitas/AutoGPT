@@ -97,7 +97,7 @@ def test_a_tool_an_argument_makes_write_a_file_is_not_idempotent():
 
 def test_a_tool_that_deletes_or_changes_by_name_is_destructive():
     for name, hints in MCP_TOOL_HINTS.items():
-        if re.match(r"(delete|update|edit|move)_", name):
+        if re.match(r"(delete|update|edit|move|pause|resume)_", name):
             assert hints.destructiveHint is True, name
 
 

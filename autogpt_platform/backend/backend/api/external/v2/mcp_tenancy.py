@@ -63,6 +63,12 @@ UNTENANTED_ARGS: dict[str, dict[str, str]] = {
     "delete_schedule": {
         "schedule_id": "the schedule tools only find the organization's schedules",
     },
+    "pause_schedule": {
+        "schedule_id": "the schedule tools only find the organization's schedules",
+    },
+    "resume_schedule": {
+        "schedule_id": "the schedule tools only find the organization's schedules",
+    },
     "list_schedules": {
         "graph_id": "the schedule tools only list the organization's schedules",
     },
