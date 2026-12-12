@@ -221,6 +221,10 @@ class ChatSessionMetadata(BaseModel):
     # expert can tell "this is now mine" from "report back to whoever asked".
     handed_off_from_expert_id: str | None = None
 
+    # Set when the user wrote to Otto and automatic routing
+    # (``copilot/auto_routing.py``) opened this chat with the expert instead.
+    auto_routed: bool = False
+
     # What this session is for, set by the session itself so a teammate can
     # find it with ``find_session``. Free text: the task spine (#14240) can
     # narrow it to its own ids later without a migration.
@@ -288,6 +292,7 @@ class PublicChatSessionMetadata(BaseModel):
     delegated_by_expert_id: str | None = None
     delegated_by_session_id: str | None = None
     handed_off_from_expert_id: str | None = None
+    auto_routed: bool = False
     purpose: str | None = None
     pending_question: PendingQuestion | None = None
     # The interview step reads it to tell an open interview from one that
@@ -326,6 +331,7 @@ class PublicChatSessionMetadata(BaseModel):
             delegated_by_expert_id=metadata.delegated_by_expert_id,
             delegated_by_session_id=metadata.delegated_by_session_id,
             handed_off_from_expert_id=metadata.handed_off_from_expert_id,
+            auto_routed=metadata.auto_routed,
             purpose=metadata.purpose,
             pending_question=metadata.pending_question,
             onboarding_interview_stage=metadata.onboarding_interview_stage,
@@ -763,6 +769,7 @@ class ChatSession(ChatSessionInfo):
         handed_off_from_expert_id: str | None = None,
         autopilot_mode: AutopilotMode | None = None,
         text_only_result: bool = False,
+        auto_routed: bool = False,
     ) -> Self:
         return cls(
             session_id=session_id or str(uuid.uuid4()),
@@ -786,6 +793,7 @@ class ChatSession(ChatSessionInfo):
                 handed_off_from_expert_id=handed_off_from_expert_id,
                 autopilot_mode=autopilot_mode,
                 text_only_result=text_only_result,
+                auto_routed=auto_routed,
             ),
             organization_id=organization_id,
             team_id=team_id,
@@ -1691,6 +1699,7 @@ async def create_chat_session(
     autopilot_mode: AutopilotMode | None = None,
     inherited_autopilot_mode: AutopilotMode | None = None,
     text_only_result: bool = False,
+    auto_routed: bool = False,
 ) -> ChatSession:
     """Create a new chat session and persist it.
 
@@ -1726,6 +1735,8 @@ async def create_chat_session(
             target expert (``gate.child_autopilot_mode``). Stored
             as-is: it is a constraint rather than a pick, so the flag does
             not drop it and the expert is not read a second time.
+        auto_routed: The user wrote to Otto and automatic routing picked
+            ``expert_id``. Provenance only: the chat shows where it went.
 
     Raises:
         DatabaseError: If the database write fails. We fail fast to ensure
@@ -1758,6 +1769,7 @@ async def create_chat_session(
         handed_off_from_expert_id=handed_off_from_expert_id,
         autopilot_mode=autopilot_mode,
         text_only_result=text_only_result,
+        auto_routed=auto_routed,
     )
 
     # Create in database first - fail fast if this fails
@@ -1907,6 +1919,7 @@ async def get_or_create_client_chat_session(
     llm_credential_id: str | None = None,
     expert_id: str | None = None,
     autopilot_mode: AutopilotMode | None = None,
+    auto_routed: bool = False,
 ) -> ChatSession:
     """Create the session the client named, or adopt it on a retry.
 
@@ -1936,6 +1949,7 @@ async def get_or_create_client_chat_session(
                 llm_credential_id=llm_credential_id,
                 expert_id=expert_id,
                 autopilot_mode=autopilot_mode,
+                auto_routed=auto_routed,
             )
         except DatabaseError:
             existing = await get_chat_session(session_id, user_id)

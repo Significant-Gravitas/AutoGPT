@@ -216,6 +216,11 @@ interface CopilotUIState {
   initialPrompt: string | null;
   setInitialPrompt: (prompt: string | null) => void;
 
+  /** The message "Keep it with Otto" moves, for the next new chat with Otto
+   *  to send. Read only by a host with no session, never the routed one. */
+  keepWithOttoMessage: string | null;
+  setKeepWithOttoMessage: (text: string | null) => void;
+
   /** Text of a message that never went out. Unlike `initialPrompt`, the
    *  composer adds it to whatever the user has typed since. */
   recoveredDraft: string | null;
@@ -356,6 +361,8 @@ let _computerOverClosedPanel = false;
 export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   initialPrompt: null,
   setInitialPrompt: (prompt) => set({ initialPrompt: prompt }),
+  keepWithOttoMessage: null,
+  setKeepWithOttoMessage: (text) => set({ keepWithOttoMessage: text }),
 
   recoveredDraft: null,
   restoreDraft: (text) =>

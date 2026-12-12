@@ -43,7 +43,7 @@ from backend.api.features.onboarding_dump.interview import (
     typed_message_accepted,
 )
 from backend.blocks.desktop._api import DesktopStream
-from backend.copilot import active_turns
+from backend.copilot import active_turns, auto_routing
 from backend.copilot import service as chat_service
 from backend.copilot import stream_registry, turn_queue
 from backend.copilot.active_turns import (
@@ -81,6 +81,7 @@ from backend.copilot.expert_kickoff import (
     scoped_client_message_id,
 )
 from backend.copilot.gate.card_approval import record_card_decisions
+from backend.copilot.gate.policy import DEFAULT_MODE, strictest_mode
 from backend.copilot.limit_tracking import track_limit_exceeded, track_turn_cap
 from backend.copilot.llm_attribution import is_impersonated_request
 from backend.copilot.model import (
@@ -249,6 +250,7 @@ from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import background_task_db
 from backend.data.redis_client import get_redis_async
 from backend.data.understanding import get_business_understanding
+from backend.data.user import is_auto_routing_on, set_auto_routing
 from backend.data.workspace import build_files_block
 from backend.data.workspace_folder import resolve_attachable_workspace_folders
 from backend.integrations.codex.access import enforce_codex_access_http
@@ -647,6 +649,11 @@ class CreateSessionRequest(BaseModel):
     execution_target: ExecutionTargetRequest = Field(
         default_factory=CloudExecutionTargetRequest
     )
+    # The first message of a new chat with Otto, sent so automatic routing
+    # (``Flag.COPILOT_AUTO_ROUTING``) can open the chat with the expert it
+    # belongs to instead. Ignored while the flag is off and for any chat that
+    # is not a plain cloud chat with Otto.
+    route_message: str | None = Field(default=None, max_length=4000)
 
     @model_validator(mode="after")
     def builder_sessions_use_cloud_execution(self) -> "CreateSessionRequest":
@@ -1278,6 +1285,122 @@ async def set_default_chat_transport(
     return ChatTransportsResponse(transports=transports)
 
 
+class AutoRoutingSetting(BaseModel):
+    """Whether a person's first message to Otto may go to the expert it fits."""
+
+    # False while the feature is off for this person, so a client shows no
+    # switch for it at all.
+    available: bool
+    enabled: bool
+
+
+class SetAutoRoutingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+@router.get("/auto-routing", dependencies=[Security(auth.requires_user)])
+async def get_auto_routing(
+    user_id: Annotated[str, Security(auth.get_user_id)],
+) -> AutoRoutingSetting:
+    """The person's automatic-routing switch."""
+    if not await is_feature_enabled(Flag.COPILOT_AUTO_ROUTING, user_id):
+        return AutoRoutingSetting(available=False, enabled=False)
+    return AutoRoutingSetting(available=True, enabled=await is_auto_routing_on(user_id))
+
+
+@router.put(
+    "/auto-routing",
+    dependencies=[Security(auth.requires_user)],
+    responses={404: {"description": "Automatic routing is not available"}},
+)
+async def set_auto_routing_setting(
+    user_id: Annotated[str, Security(auth.get_user_id)],
+    request: SetAutoRoutingRequest,
+) -> AutoRoutingSetting:
+    """Turn automatic routing on or off for every new chat with Otto."""
+    if not await is_feature_enabled(Flag.COPILOT_AUTO_ROUTING, user_id):
+        raise HTTPException(
+            status_code=404, detail="Automatic routing is not available"
+        )
+    await set_auto_routing(user_id, request.enabled)
+    return AutoRoutingSetting(available=True, enabled=request.enabled)
+
+
+async def _is_auto_routing_wanted(user_id: str) -> bool:
+    try:
+        return await is_auto_routing_on(user_id)
+    except Exception as e:
+        # A choice that can't be read may be a no.
+        logger.warning(f"Auto routing: choice unreadable ({type(e).__name__}); kept")
+        return False
+
+
+def _may_auto_route(request: CreateSessionRequest) -> bool:
+    """Only a plain cloud chat with Otto, opened by its first message."""
+    return bool(
+        request.route_message
+        and request.route_message.strip()
+        and request.expert_id is None
+        and not request.expert_kickoff
+        and request.builder_graph_id is None
+        and not request.dry_run
+        and request.execution_target.kind == "cloud"
+    )
+
+
+async def _auto_routed_expert_id(
+    user_id: str, message: str, client_session_id: str | None
+) -> tuple[str, AutopilotMode | None] | None:
+    """The expert automatic routing opens this chat with, and that expert's
+    default approval mode, or None for Otto."""
+    if not await is_feature_enabled(Flag.COPILOT_AUTO_ROUTING, user_id):
+        return None
+    if client_session_id is not None:
+        # A retry after a lost response adopts what the first attempt made;
+        # a second pick could disagree and conflict with it.
+        try:
+            existing = await get_chat_session_metadata(client_session_id, user_id)
+        except Exception as e:
+            # Not proof the id is free: make no fresh pick, and let the
+            # normal create adopt whatever this id already names.
+            logger.warning(f"Auto routing: retry lookup failed ({type(e).__name__})")
+            return None
+        if existing is not None:
+            if existing.expert_id is None or not existing.metadata.auto_routed:
+                return None
+            return existing.expert_id, None
+    if not await _is_auto_routing_wanted(user_id):
+        return None
+    expert = await auto_routing.pick_expert(user_id, message)
+    return (expert.id, expert.autopilot_mode) if expert is not None else None
+
+
+async def _adoptable_routed_session(
+    user_id: str, client_session_id: str | None
+) -> tuple[str | None, bool] | None:
+    """The recipient a racing attempt of this same routed create already
+    chose, as ``(expert_id, auto_routed)``, or None when there is none.
+
+    A retry sent while the first attempt still waited on Jev picks on its
+    own; when the two picks differ, the slower insert conflicts. Both asked
+    for this chat, so the one that landed wins.
+    """
+    if client_session_id is None:
+        return None
+    try:
+        existing = await get_chat_session_metadata(client_session_id, user_id)
+    except Exception as e:
+        logger.warning(f"Auto routing: race lookup failed ({type(e).__name__})")
+        return None
+    if existing is None:
+        return None
+    if existing.expert_id is not None and not existing.metadata.auto_routed:
+        return None
+    return existing.expert_id, existing.metadata.auto_routed
+
+
 async def _new_session_expert(user_id: str, expert_id: str | None) -> Expert | None:
     if expert_id is None:
         return None
@@ -1370,7 +1493,7 @@ async def create_session(
 ) -> CreateSessionResponse:
     """Create (or get-or-create) a chat session.
 
-    Four modes, selected by the request body:
+    Five modes, selected by the request body:
 
     - Default: create a fresh session for the user. ``dry_run=True`` forces
       run_capability and run_agent calls to use dry-run simulation.
@@ -1387,6 +1510,10 @@ async def create_session(
     - Client-named: when ``session_id`` is set, a plain or expert create
       adopts the session that id already names, so a retry after a lost
       response never leaves an empty session behind.
+    - Automatic routing: with ``Flag.COPILOT_AUTO_ROUTING`` on, a plain
+      chat with Otto that carries its first message in ``route_message``
+      is opened with the expert Jev picks for it instead (see
+      ``copilot/auto_routing.py``), and says so in ``metadata.auto_routed``.
 
     Args:
         user_id: The authenticated user ID parsed from the JWT (required).
@@ -1446,6 +1573,22 @@ async def create_session(
 
     if llm_auth_provider == "platform":
         await enforce_payment_paywall(user_id)
+
+    # After the paywall and the connection checks, so a refused create never
+    # pays for a pick. The pick comes from the user's own active roster, and
+    # the create below checks the expert's ownership again.
+    auto_routed = False
+    may_auto_route = _may_auto_route(request)
+    if may_auto_route:
+        routed = await _auto_routed_expert_id(
+            user_id, request.route_message or "", client_session_id
+        )
+        if routed is not None:
+            expert_id, auto_routed = routed[0], True
+            if autopilot_mode is None:
+                # The user wrote to Otto: the expert's chat starts no more
+                # permissive than Otto's would have.
+                autopilot_mode = strictest_mode(DEFAULT_MODE, routed[1] or DEFAULT_MODE)
 
     logger.info(
         f"Creating session with user_id: "
@@ -1507,9 +1650,14 @@ async def create_session(
             autopilot_mode=autopilot_mode,
         )
     else:
-        try:
+
+        async def create_cloud_session(
+            scoped_expert_id: str | None,
+            routed: bool,
+            mode: AutopilotMode | None,
+        ) -> ChatSession:
             if client_session_id:
-                session = await get_or_create_client_chat_session(
+                return await get_or_create_client_chat_session(
                     user_id,
                     client_session_id,
                     dry_run=dry_run,
@@ -1517,19 +1665,60 @@ async def create_session(
                     team_id=ctx.team_id,
                     llm_auth_provider=llm_auth_provider,
                     llm_credential_id=llm_credential_id,
-                    expert_id=expert_id,
-                    autopilot_mode=autopilot_mode,
+                    expert_id=scoped_expert_id,
+                    autopilot_mode=mode,
+                    auto_routed=routed,
                 )
-            else:
-                session = await create_chat_session(
-                    user_id,
-                    dry_run=dry_run,
-                    organization_id=ctx.org_id,
-                    team_id=ctx.team_id,
-                    llm_auth_provider=llm_auth_provider,
-                    llm_credential_id=llm_credential_id,
-                    expert_id=expert_id,
-                    autopilot_mode=autopilot_mode,
+            return await create_chat_session(
+                user_id,
+                dry_run=dry_run,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+                llm_auth_provider=llm_auth_provider,
+                llm_credential_id=llm_credential_id,
+                expert_id=scoped_expert_id,
+                autopilot_mode=mode,
+                auto_routed=routed,
+            )
+
+        async def create_routed_or_with_otto() -> ChatSession:
+            try:
+                return await create_cloud_session(
+                    expert_id, auto_routed, autopilot_mode
+                )
+            except (
+                experts_db.ExpertNotFoundError,
+                experts_db.ExpertPrivateTenancyNotFoundError,
+            ):
+                if not auto_routed:
+                    raise
+                # The user wrote to Otto: an expert who can't take the chat
+                # right now leaves it with him, on the mode Otto's chat would
+                # have started on, instead of failing the send.
+                logger.warning("Auto routing: picked expert unavailable; kept")
+                return await create_cloud_session(None, False, request.autopilot_mode)
+
+        try:
+            try:
+                session = await create_routed_or_with_otto()
+            except SessionIdConflictError:
+                # Either attempt above (the pick or the Otto fallback) can meet
+                # the chat a racing attempt of this same create already made.
+                adopted = (
+                    await _adoptable_routed_session(user_id, client_session_id)
+                    if may_auto_route
+                    else None
+                )
+                if adopted is None:
+                    raise
+                adopted_expert_id, adopted_routed = adopted
+                # An adopted chat keeps the mode it has. Should the winner be
+                # deleted meanwhile, this creates one instead, and a routed
+                # chat nobody picked a mode for then starts on the strictest.
+                session = await create_cloud_session(
+                    adopted_expert_id,
+                    adopted_routed,
+                    request.autopilot_mode or ("ask_first" if adopted_routed else None),
                 )
         except SessionIdConflictError as e:
             raise HTTPException(

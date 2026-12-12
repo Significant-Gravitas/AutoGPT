@@ -92,6 +92,11 @@ class Flag(str, Enum):
     # off so a stale frontend cannot spend TTS budget. Fail-closed.
     COPILOT_VOICE_MODE = "copilot-voice-mode"
 
+    # Prototype: the first message of a new Otto chat goes to the hired
+    # expert Jev picks for it, in a fresh chat with that expert
+    # (``copilot/auto_routing.py``). Default off.
+    COPILOT_AUTO_ROUTING = "copilot-auto-routing"
+
     # The onboarding wizard's typed interview with Otto, in place of the brain
     # dump step. Off, the routes that open or read it, its typed turns and
     # the call start 404, while finishing what is under way stays open.

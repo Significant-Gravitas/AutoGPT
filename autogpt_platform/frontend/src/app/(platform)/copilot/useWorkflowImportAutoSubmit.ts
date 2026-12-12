@@ -2,6 +2,7 @@ import { COPILOT_PROMPT_KEYS } from "@/services/copilot/prompt-handoff";
 import type { FileUIPart } from "ai";
 import { useEffect, useRef } from "react";
 import { useCopilotUIStore } from "./store";
+import type { SendOptions } from "./useSendMessage";
 
 /**
  * Take the prompt the app stashed for this page, or the one in the URL hash
@@ -94,7 +95,13 @@ export function useWorkflowImportAutoSubmit({
   setPendingFileParts,
   isSendLocked = false,
 }: {
-  onSend: (message: string) => Promise<unknown>;
+  onSend: (
+    message: string,
+    files: undefined,
+    workspaceFiles: undefined,
+    metadata: undefined,
+    options: SendOptions,
+  ) => Promise<unknown>;
   setPendingFileParts: (parts: FileUIPart[]) => void;
   isSendLocked?: boolean;
 }) {
@@ -115,7 +122,10 @@ export function useWorkflowImportAutoSubmit({
       if (urlPrompt.filePart) {
         setPendingFileParts([urlPrompt.filePart]);
       }
-      void onSend(urlPrompt.prompt).catch(() => {
+      // The app wrote this prompt, so it goes to the chat it was sent to.
+      void onSend(urlPrompt.prompt, undefined, undefined, undefined, {
+        autoRoute: false,
+      }).catch(() => {
         setInitialPrompt(urlPrompt.prompt);
       });
     } else {

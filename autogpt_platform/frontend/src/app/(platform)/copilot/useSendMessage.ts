@@ -18,6 +18,15 @@ import {
 import { useCopilotUIStore } from "./store";
 import type { SendInput } from "./stream/turnRuntime";
 
+/** How one send is handled beyond its content. */
+export interface SendOptions {
+  /** False for a message the app sends for the user (a workflow import,
+   *  "Keep it with Otto", a reply to Otto's onboarding intro): its new chat
+   *  opens with Otto as asked, since automatic routing judges only what the
+   *  user typed. Defaults to true. */
+  autoRoute?: boolean;
+}
+
 type SendMessageFn = (
   message: SendInput,
   timing?: ReplyTimingStart,
@@ -28,6 +37,7 @@ interface Args {
   sendMessage: SendMessageFn;
   createSession: (options?: {
     expertKickoff?: boolean;
+    routeMessage?: string;
   }) => Promise<string | undefined>;
   isUserStoppingRef: React.MutableRefObject<boolean>;
 }
@@ -99,6 +109,7 @@ export function useSendMessage({
     workspaceFiles?: WorkspaceAttachment[],
     metadata?: ExpertKickoffMetadata,
     timing?: ReplyTimingStart,
+    options?: SendOptions,
   ) {
     const trimmed = message.trim();
     const workspaceParts = buildStoredAttachmentParts(workspaceFiles ?? []);
@@ -140,6 +151,12 @@ export function useSendMessage({
       const store = useCopilotStreamStore.getState();
       store.setPendingFileParts([...store.pendingFileParts, ...workspaceParts]);
     }
+    // Only a text-only message the user typed may be routed to an expert:
+    // files attached here belong to the chat they were picked in.
+    const mayRoute =
+      options?.autoRoute !== false &&
+      !hasAttachments(outgoing) &&
+      useCopilotStreamStore.getState().pendingFileParts.length === 0;
     useCopilotStreamStore.getState().setPendingFirstSend({
       text: trimmed,
       files: files ?? [],
@@ -148,14 +165,18 @@ export function useSendMessage({
     });
     return await createFirstSendSession(
       metadata?.kind === "expert_kickoff",
+      mayRoute ? trimmed : undefined,
     ).finally(() => {
       isCreatingSessionRef.current = false;
     });
   }
 
-  async function createFirstSendSession(expertKickoff: boolean) {
+  async function createFirstSendSession(
+    expertKickoff: boolean,
+    routeMessage: string | undefined,
+  ) {
     try {
-      return await createSession({ expertKickoff });
+      return await createSession({ expertKickoff, routeMessage });
     } catch (err) {
       const {
         pendingFirstSendSessionId,

@@ -176,6 +176,7 @@ describe("useCopilotPage — stable onSend", () => {
       undefined,
       undefined,
       expect.objectContaining({ isNewChat: false, isExpert: false }),
+      undefined,
     );
   });
 
@@ -210,6 +211,7 @@ describe("useCopilotPage — stable onSend", () => {
         undefined,
         undefined,
         expect.objectContaining({ isNewChat: false, isExpert: false }),
+        { autoRoute: false },
       ),
     );
   });

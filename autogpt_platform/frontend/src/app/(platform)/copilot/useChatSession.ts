@@ -79,8 +79,18 @@ interface CreateSessionBodyArgs {
   dryRun: boolean;
   expertId: string | null;
   executionTarget: ExecutionTargetRequest | null;
-  options?: { expertKickoff?: boolean };
+  options?: CreateSessionOptions;
 }
+
+interface CreateSessionOptions {
+  expertKickoff?: boolean;
+  /** The first message, for automatic routing to judge. Sent only for a
+   *  plain cloud chat with Otto; the server ignores it while its flag is off. */
+  routeMessage?: string;
+}
+
+// Enough of the message to tell whose work it is; the server reads no more.
+const ROUTE_MESSAGE_MAX_CHARS = 1000;
 
 interface PendingCreate {
   id: string;
@@ -114,6 +124,16 @@ function createSessionData(
   if (executionTarget) sessionData.execution_target = executionTarget;
   if (dryRun) sessionData.dry_run = true;
   if (expertId) sessionData.expert_id = expertId;
+  const routeMessage = options?.routeMessage?.trim();
+  if (
+    routeMessage &&
+    !expertId &&
+    !dryRun &&
+    !options?.expertKickoff &&
+    executionTarget?.kind !== "local"
+  ) {
+    sessionData.route_message = routeMessage.slice(0, ROUTE_MESSAGE_MAX_CHARS);
+  }
   // Same rule as the route: only a mode the user picked travels, so a new
   // expert thread starts on the expert's own default rather than "auto".
   // It is part of the request, so a different pick names a new session.
@@ -376,7 +396,7 @@ export function useChatSession({
       },
     });
 
-  async function createSession(options?: { expertKickoff?: boolean }) {
+  async function createSession(options?: CreateSessionOptions) {
     if (sessionId) return sessionId;
     // Latched for the life of this mount, including on failure: once the user
     // has asked for a new thread, auto-navigating them into an old one is
@@ -600,6 +620,11 @@ export function useChatSession({
       ? getSessionSentFrom(sessionQuery.data.data.metadata)
       : null;
 
+  // Automatic routing opened this chat with the expert instead of Otto.
+  const sessionAutoRouted =
+    sessionQuery.data?.status === 200 &&
+    sessionQuery.data.data.metadata?.auto_routed === true;
+
   return {
     sessionId,
     setSessionId,
@@ -634,6 +659,7 @@ export function useChatSession({
     sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
+    sessionAutoRouted,
     sessionAutopilotMode,
     isInterviewSession,
   };

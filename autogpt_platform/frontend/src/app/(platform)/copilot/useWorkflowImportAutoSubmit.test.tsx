@@ -48,7 +48,16 @@ describe("useWorkflowImportAutoSubmit", () => {
 
     rerender({ isSendLocked: false });
 
-    await waitFor(() => expect(onSend).toHaveBeenCalledWith(PROMPT));
+    // The app wrote this prompt, so automatic routing never judges it.
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        PROMPT,
+        undefined,
+        undefined,
+        undefined,
+        { autoRoute: false },
+      ),
+    );
     expect(window.sessionStorage.getItem("importWorkflowPrompt")).toBeNull();
   });
 

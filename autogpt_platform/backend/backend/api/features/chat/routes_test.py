@@ -1,6 +1,7 @@
 """Tests for chat API routes: session title update, file attachment validation, usage, and rate limiting."""
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -2117,6 +2118,7 @@ def _mock_create_chat_session(mocker: pytest_mock.MockerFixture):
         llm_credential_id: str | None = None,
         expert_id: str | None = None,
         autopilot_mode: AutopilotMode | None = None,
+        auto_routed: bool = False,
     ):
         return ChatSession.new(
             user_id,
@@ -2125,6 +2127,7 @@ def _mock_create_chat_session(mocker: pytest_mock.MockerFixture):
             llm_credential_id=llm_credential_id,
             expert_id=expert_id,
             autopilot_mode=autopilot_mode,
+            auto_routed=auto_routed,
         )
 
     return mocker.patch(
@@ -7020,6 +7023,7 @@ def _in_memory_session_store(mocker: pytest_mock.MockerFixture):
             organization_id=kwargs.get("organization_id"),
             team_id=kwargs.get("team_id"),
             expert_id=kwargs.get("expert_id"),
+            auto_routed=kwargs.get("auto_routed", False),
         )
         store[session.session_id] = session
         return session
@@ -7379,6 +7383,341 @@ def test_a_refused_message_writes_nothing_first(
     assert response.status_code == 422
     apply_mode.assert_not_awaited()
     mocks.enqueue.assert_not_awaited()
+
+
+# ─── Automatic routing (Flag.COPILOT_AUTO_ROUTING) ────────────────────────
+
+
+def _auto_routing(
+    mocker: pytest_mock.MockerFixture,
+    *,
+    enabled: bool = True,
+    wanted: bool | Exception = True,
+    picks=None,
+) -> AsyncMock:
+    """Switch the routing flag and the person's own switch, and stub Jev's
+    pick; returns the pick mock."""
+    mocker.patch.object(
+        chat_routes,
+        "is_auto_routing_on",
+        new=(
+            AsyncMock(side_effect=wanted)
+            if isinstance(wanted, Exception)
+            else AsyncMock(return_value=wanted)
+        ),
+    )
+
+    async def _flag(flag, *_args, **_kwargs):
+        return enabled and flag == chat_routes.Flag.COPILOT_AUTO_ROUTING
+
+    mocker.patch.object(chat_routes, "is_feature_enabled", side_effect=_flag)
+    return mocker.patch.object(
+        chat_routes.auto_routing,
+        "pick_expert",
+        new_callable=AsyncMock,
+        return_value=picks,
+    )
+
+
+def test_auto_routing_opens_the_chat_with_the_picked_expert(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    create = _mock_create_chat_session(mocker)
+    _mock_get_expert(mocker, _make_expert("expert-1"))
+    pick = _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] == "expert-1"
+    assert response.json()["metadata"]["auto_routed"] is True
+    pick.assert_awaited_once_with(test_user_id, "Draft this week's newsletter")
+    assert create.call_args.kwargs["expert_id"] == "expert-1"
+    assert create.call_args.kwargs["auto_routed"] is True
+
+
+def test_auto_routing_keeps_the_chat_with_otto_when_nobody_fits(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    create = _mock_create_chat_session(mocker)
+    _auto_routing(mocker, picks=None)
+
+    response = client.post("/sessions", json={"route_message": "Hi Otto"})
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    assert response.json()["metadata"]["auto_routed"] is False
+    assert create.call_args.kwargs["expert_id"] is None
+
+
+@pytest.mark.parametrize("posthog_state", ["no client", "no such flag", "unreachable"])
+def test_auto_routing_is_off_unless_posthog_turns_it_on(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    posthog_state: str,
+) -> None:
+    """Prod has no ``copilot-auto-routing`` flag: the real flag reader (not a
+    patched one) must read a missing key, a missing flag and an unreachable
+    PostHog all as off, so Jev is never asked."""
+    from backend.util import feature_flag
+    from backend.util.feature_flag import posthog as flag_posthog
+
+    # No env override either: prod sets none.
+    mocker.patch.dict("os.environ", {}, clear=False)
+    for name in (
+        "FORCE_FLAG_COPILOT_AUTO_ROUTING",
+        "NEXT_PUBLIC_FORCE_FLAG_COPILOT_AUTO_ROUTING",
+        "FORCE_ALL_FLAGS",
+        "NEXT_PUBLIC_FORCE_ALL_FLAGS",
+    ):
+        os.environ.pop(name, None)
+    flag_client = MagicMock()
+    if posthog_state == "no such flag":
+        flag_client.get_feature_flag_result.return_value = None
+    elif posthog_state == "unreachable":
+        flag_client.get_feature_flag_result.side_effect = ConnectionError("down")
+    mocker.patch.object(
+        flag_posthog,
+        "get_flag_client",
+        return_value=None if posthog_state == "no client" else flag_client,
+    )
+    mocker.patch.object(flag_posthog, "_known_unanswered", return_value=False)
+    mocker.patch.object(
+        feature_flag,
+        "_fetch_user_context_status",
+        new=AsyncMock(
+            return_value=(feature_flag._anonymous_context(test_user_id), True)
+        ),
+    )
+    create = _mock_create_chat_session(mocker)
+    pick = mocker.patch.object(
+        chat_routes.auto_routing,
+        "pick_expert",
+        new_callable=AsyncMock,
+        return_value=_make_expert("expert-1"),
+    )
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    assert response.json()["metadata"]["auto_routed"] is False
+    pick.assert_not_awaited()
+    assert create.call_args.kwargs["auto_routed"] is False
+
+
+def test_auto_routing_does_nothing_while_the_flag_is_off(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    create = _mock_create_chat_session(mocker)
+    pick = _auto_routing(mocker, enabled=False, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    pick.assert_not_awaited()
+    assert create.call_args.kwargs["auto_routed"] is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # The user already picked who they are writing to.
+        {"route_message": "Draft the newsletter", "expert_id": "expert-2"},
+        # Test mode chats stay where they were opened.
+        {"route_message": "Draft the newsletter", "dry_run": True},
+        # Nothing to judge.
+        {"route_message": "   "},
+        {},
+    ],
+)
+def test_auto_routing_only_judges_a_plain_chat_with_otto(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    body: dict,
+) -> None:
+    _mock_create_chat_session(mocker)
+    _mock_get_expert(mocker, _make_expert("expert-2"))
+    pick = _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post("/sessions", json=body)
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] == body.get("expert_id")
+    assert response.json()["metadata"]["auto_routed"] is False
+    pick.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "unavailable",
+    [
+        lambda: chat_routes.experts_db.ExpertNotFoundError("expert-1"),
+        lambda: chat_routes.experts_db.ExpertPrivateTenancyNotFoundError("user"),
+    ],
+)
+def test_auto_routing_keeps_it_with_otto_when_the_expert_cannot_take_it(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    unavailable,
+) -> None:
+    """The user wrote to Otto, so an expert archived since the pick (or a
+    workspace not set up yet) must not fail the send."""
+    create = _mock_create_chat_session(mocker)
+    fake_create = create.side_effect
+
+    async def _expert_unavailable(*args, **kwargs):
+        if kwargs.get("expert_id") is not None:
+            raise unavailable()
+        return await fake_create(*args, **kwargs)
+
+    create.side_effect = _expert_unavailable
+    _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    assert response.json()["metadata"]["auto_routed"] is False
+    assert create.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "expert_default,picked,started_on",
+    [
+        # Never more permissive than Otto's chat would have started.
+        ("unsupervised", None, "auto"),
+        (None, None, "auto"),
+        # A stricter expert keeps their own default.
+        ("ask_first", None, "ask_first"),
+        # What the user picked in the composer stands.
+        ("ask_first", "unsupervised", "unsupervised"),
+    ],
+)
+def test_a_routed_chat_starts_no_more_permissive_than_otto(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    expert_default: AutopilotMode | None,
+    picked: AutopilotMode | None,
+    started_on: str,
+) -> None:
+    create = _mock_create_chat_session(mocker)
+    expert = _make_expert("expert-1")
+    expert.autopilot_mode = expert_default
+    _auto_routing(mocker, picks=expert)
+    body: dict = {"route_message": "Draft this week's newsletter"}
+    if picked is not None:
+        body["autopilot_mode"] = picked
+
+    response = client.post("/sessions", json=body)
+
+    assert response.status_code == 200
+    assert create.call_args.kwargs["expert_id"] == "expert-1"
+    assert create.call_args.kwargs["autopilot_mode"] == started_on
+
+
+def test_auto_routing_never_judges_a_create_the_paywall_refuses(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """The pick is paid for, so a refused create must not reach it."""
+    _mock_create_chat_session(mocker)
+    mocker.patch.object(
+        chat_routes,
+        "enforce_payment_paywall",
+        new=AsyncMock(side_effect=fastapi.HTTPException(status_code=402)),
+    )
+    pick = _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 402
+    pick.assert_not_awaited()
+
+
+def test_a_retried_routed_create_adopts_the_chat_it_made(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """A second pick could disagree with the first, so a retry after a lost
+    response keeps the expert the first attempt opened the chat with."""
+    store, create = _in_memory_session_store(mocker)
+
+    async def _metadata(session_id: str, user_id: str | None = None):
+        session = store.get(session_id)
+        return session if session and session.user_id == user_id else None
+
+    mocker.patch.object(chat_routes, "get_chat_session_metadata", side_effect=_metadata)
+    _mock_get_expert(mocker, _make_expert("expert-1"))
+    pick = _auto_routing(mocker, picks=_make_expert("expert-1"))
+    session_id = "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c99"
+    body = {"session_id": session_id, "route_message": "Draft the newsletter"}
+
+    first = client.post("/sessions", json=body)
+    pick.return_value = None
+    second = client.post("/sessions", json=body)
+
+    assert first.status_code == second.status_code == 200
+    assert second.json()["id"] == session_id
+    assert second.json()["expert_id"] == "expert-1"
+    assert second.json()["metadata"]["auto_routed"] is True
+    pick.assert_awaited_once()
+    create.assert_awaited_once()
+
+
+def test_a_routed_create_that_lost_a_race_adopts_the_chat_that_won(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """A retry sent while the first attempt still waited on Jev picked Otto;
+    the first attempt then opened the chat with the expert. The retry takes
+    that chat instead of answering 409."""
+    store, create = _in_memory_session_store(mocker)
+
+    async def _metadata(session_id: str, user_id: str | None = None):
+        session = store.get(session_id)
+        return session if session and session.user_id == user_id else None
+
+    mocker.patch.object(chat_routes, "get_chat_session_metadata", side_effect=_metadata)
+    session_id = "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c98"
+
+    async def _first_attempt_lands(user_id: str, message: str):
+        # What the first attempt persisted while this one was picking.
+        store[session_id] = ChatSession.new(
+            user_id,
+            dry_run=False,
+            session_id=session_id,
+            expert_id="expert-1",
+            auto_routed=True,
+        )
+        return None
+
+    pick = _auto_routing(mocker)
+    pick.side_effect = _first_attempt_lands
+
+    response = client.post(
+        "/sessions",
+        json={"session_id": session_id, "route_message": "Draft the newsletter"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == session_id
+    assert response.json()["expert_id"] == "expert-1"
+    assert response.json()["metadata"]["auto_routed"] is True
+    create.assert_not_awaited()
 
 
 # ─── Onboarding interview turns ───────────────────────────────────────
@@ -7909,3 +8248,267 @@ def test_an_ordinary_chat_still_takes_the_request_s_switches(
     assert response.status_code == 200
     apply_mode.assert_awaited_once_with(mocks.session, test_user_id, "auto")
     assert mocks.enqueue.await_args.kwargs["model"] == "advanced"
+
+
+def test_a_routed_create_that_lost_a_race_to_otto_adopts_the_otto_chat(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """The mirror race: this attempt picked an expert while the first one
+    kept the chat with Otto and landed first."""
+    store, create = _in_memory_session_store(mocker)
+
+    async def _metadata(session_id: str, user_id: str | None = None):
+        session = store.get(session_id)
+        return session if session and session.user_id == user_id else None
+
+    mocker.patch.object(chat_routes, "get_chat_session_metadata", side_effect=_metadata)
+    _mock_get_expert(mocker, _make_expert("expert-1"))
+    session_id = "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c97"
+
+    async def _first_attempt_lands(user_id: str, message: str):
+        store[session_id] = ChatSession.new(
+            user_id,
+            dry_run=False,
+            session_id=session_id,
+            # The tenancy a plain create takes from the request context.
+            organization_id="test-org",
+            team_id="test-team",
+        )
+        return _make_expert("expert-1")
+
+    pick = _auto_routing(mocker)
+    pick.side_effect = _first_attempt_lands
+
+    response = client.post(
+        "/sessions",
+        json={"session_id": session_id, "route_message": "Draft the newsletter"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == session_id
+    assert response.json()["expert_id"] is None
+    assert response.json()["metadata"]["auto_routed"] is False
+    create.assert_not_awaited()
+
+
+def test_a_routed_create_whose_otto_fallback_meets_the_winning_chat_adopts_it(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """This attempt picked an expert who can't take the chat, and its Otto
+    fallback then met the chat a racing attempt opened with another expert.
+    It takes that chat, on the conflict path of either create."""
+    store, create = _in_memory_session_store(mocker)
+
+    async def _metadata(session_id: str, user_id: str | None = None):
+        session = store.get(session_id)
+        return session if session and session.user_id == user_id else None
+
+    mocker.patch.object(chat_routes, "get_chat_session_metadata", side_effect=_metadata)
+    session_id = "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c96"
+    unavailable = chat_routes.experts_db.ExpertNotFoundError("expert-1")
+    real_create = create.side_effect
+
+    async def _create(user_id: str, **kwargs):
+        if kwargs.get("expert_id") == "expert-1":
+            # The racing attempt lands its chat with expert 2 meanwhile.
+            store[session_id] = ChatSession.new(
+                user_id,
+                dry_run=False,
+                session_id=session_id,
+                expert_id="expert-2",
+                auto_routed=True,
+            )
+            raise unavailable
+        return await real_create(user_id, **kwargs)
+
+    create.side_effect = _create
+    _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions",
+        json={"session_id": session_id, "route_message": "Draft the newsletter"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == session_id
+    assert response.json()["expert_id"] == "expert-2"
+    assert response.json()["metadata"]["auto_routed"] is True
+
+
+def test_a_routed_chat_recreated_after_a_race_starts_on_the_strictest_mode(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """The chat that won the race was deleted before this attempt could adopt
+    it, so this attempt creates one, never looser than Otto's would be."""
+    store, create = _in_memory_session_store(mocker)
+    session_id = "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c94"
+    winner = ChatSession.new(
+        test_user_id,
+        dry_run=False,
+        session_id=session_id,
+        expert_id="expert-2",
+        auto_routed=True,
+    )
+
+    async def _delete_the_winner():
+        store.pop(session_id, None)
+
+    mocker.patch.object(
+        chat_routes,
+        "get_chat_session_metadata",
+        side_effect=[None, winner],
+    )
+
+    async def _winner_lands(user_id: str, message: str):
+        store[session_id] = winner
+        return None
+
+    pick = _auto_routing(mocker)
+    pick.side_effect = _winner_lands
+    adopt = chat_routes._adoptable_routed_session
+
+    async def _adopt(*args):
+        adopted = await adopt(*args)
+        await _delete_the_winner()
+        return adopted
+
+    mocker.patch.object(chat_routes, "_adoptable_routed_session", side_effect=_adopt)
+
+    response = client.post(
+        "/sessions",
+        json={"session_id": session_id, "route_message": "Draft the newsletter"},
+    )
+
+    assert response.status_code == 200
+    assert create.call_args.kwargs["expert_id"] == "expert-2"
+    assert create.call_args.kwargs["autopilot_mode"] == "ask_first"
+
+
+def test_the_otto_fallback_starts_on_otto_mode_not_the_expert_one(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    create = _mock_create_chat_session(mocker)
+    fake_create = create.side_effect
+
+    async def _expert_unavailable(*args, **kwargs):
+        if kwargs.get("expert_id") is not None:
+            raise chat_routes.experts_db.ExpertNotFoundError("expert-1")
+        return await fake_create(*args, **kwargs)
+
+    create.side_effect = _expert_unavailable
+    expert = _make_expert("expert-1")
+    expert.autopilot_mode = "ask_first"
+    _auto_routing(mocker, picks=expert)
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    assert create.call_args.kwargs["autopilot_mode"] is None
+
+
+def test_a_failed_retry_lookup_makes_no_fresh_pick(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """A lookup that fails is not proof the id is free; picking again could
+    disagree with the chat already made."""
+    _mock_create_chat_session(mocker)
+    mocker.patch.object(
+        chat_routes,
+        "get_or_create_client_chat_session",
+        new=AsyncMock(
+            return_value=ChatSession.new(
+                test_user_id,
+                dry_run=False,
+                session_id="0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c95",
+            )
+        ),
+    )
+    mocker.patch.object(
+        chat_routes,
+        "get_chat_session_metadata",
+        new=AsyncMock(side_effect=ConnectionError("db down")),
+    )
+    pick = _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions",
+        json={
+            "session_id": "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c95",
+            "route_message": "Draft the newsletter",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    pick.assert_not_awaited()
+
+
+# ─── The person's own switch for automatic routing ────────────────────────
+
+
+@pytest.mark.parametrize("wanted", [False, ConnectionError("db down")])
+def test_auto_routing_never_asks_jev_once_turned_off(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    wanted: bool | Exception,
+) -> None:
+    """Turned off, or a choice that can't be read and may be a no."""
+    create = _mock_create_chat_session(mocker)
+    pick = _auto_routing(mocker, wanted=wanted, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    assert response.json()["metadata"]["auto_routed"] is False
+    pick.assert_not_awaited()
+    assert create.call_args.kwargs["expert_id"] is None
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+def test_the_auto_routing_switch_reads_as_the_person_left_it(
+    mocker: pytest_mock.MockerFixture, test_user_id: str, wanted: bool
+) -> None:
+    _auto_routing(mocker, wanted=wanted)
+
+    response = client.get("/auto-routing")
+
+    assert response.json() == {"available": True, "enabled": wanted}
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_auto_routing_switch_saves(
+    mocker: pytest_mock.MockerFixture, test_user_id: str, enabled: bool
+) -> None:
+    _auto_routing(mocker)
+    save = mocker.patch.object(chat_routes, "set_auto_routing", new=AsyncMock())
+
+    response = client.put("/auto-routing", json={"enabled": enabled})
+
+    assert response.status_code == 200
+    assert response.json() == {"available": True, "enabled": enabled}
+    save.assert_awaited_once_with(test_user_id, enabled)
+
+
+def test_the_auto_routing_switch_is_hidden_while_the_flag_is_off(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    _auto_routing(mocker, enabled=False)
+    save = mocker.patch.object(chat_routes, "set_auto_routing", new=AsyncMock())
+
+    read = client.get("/auto-routing")
+    write = client.put("/auto-routing", json={"enabled": False})
+
+    assert read.json() == {"available": False, "enabled": False}
+    assert write.status_code == 404
+    save.assert_not_awaited()

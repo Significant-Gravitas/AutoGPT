@@ -53,6 +53,9 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/auth/user/preferences",
     "GET /api/auth/user/timezone",
     "POST /api/auth/user/timezone",
+    # A person's own switch; it starts no chat and calls nothing outside.
+    "GET /api/chat/auto-routing",
+    "PUT /api/chat/auto-routing",
     "PUT /api/chat/transports/default",
     "GET /api/experiments/assignments",
     "GET /api/experiments/assignments/{experiment}",
