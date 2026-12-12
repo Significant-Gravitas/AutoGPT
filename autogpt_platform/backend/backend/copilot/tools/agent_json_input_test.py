@@ -12,8 +12,11 @@ from backend.copilot.tools.agent_json_input import (
     AGENT_JSON_SCHEMA,
     resolve_agent_json_input,
     resolve_agent_json_or_error,
+    write_agent_json_to_workspace,
 )
 from backend.copilot.tools.models import ErrorResponse
+from backend.util.workspace import WorkspaceFileExistsError
+from backend.util.workspace_test import _make_workspace_file
 
 from ._test_data import make_session
 
@@ -254,3 +257,55 @@ async def test_ref_file_non_object_errors(mocker):
     assert graph is None
     assert err is not None
     assert "JSON object" in err
+
+
+async def _write_graph(mocker, *, folder_session: str | None, write_file):
+    manager = mocker.MagicMock(session_id=folder_session)
+    manager.write_file = write_file
+    mocker.patch(
+        f"{_MODULE}.get_workspace_manager", mocker.AsyncMock(return_value=manager)
+    )
+    return await write_agent_json_to_workspace(
+        _GRAPH,
+        "agent.json",
+        _USER_ID,
+        "session-1",
+        label="Workflow",
+        pass_to="tool:edit_agent",
+        fallback_note="returning it inline instead.",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "folder_session, internal_only",
+    [(None, True), ("session-1", False)],
+    ids=["MCP call, at the workspace root", "chat, in its own folder"],
+)
+async def test_at_the_root_a_graph_file_replaces_only_an_earlier_graph_file(
+    mocker, folder_session, internal_only
+):
+    """An MCP call writes beside the user's own files, so write_to may replace
+    only Otto's working files there; a chat's folder holds nothing else."""
+    write_file = mocker.AsyncMock(return_value=_make_workspace_file(path="/a.json"))
+
+    ref, _ = await _write_graph(
+        mocker, folder_session=folder_session, write_file=write_file
+    )
+
+    assert ref is not None
+    assert write_file.await_args.kwargs["overwrite"] is True
+    assert write_file.await_args.kwargs["replace_internal_only"] is internal_only
+
+
+@pytest.mark.asyncio
+async def test_a_graph_file_the_users_own_file_blocks_comes_back_inline(mocker):
+    write_file = mocker.AsyncMock(
+        side_effect=WorkspaceFileExistsError("File already exists at path: /a")
+    )
+
+    ref, note = await _write_graph(mocker, folder_session=None, write_file=write_file)
+
+    assert ref is None
+    assert "already has a file named agent.json" in note
+    assert note.endswith("returning it inline instead.")

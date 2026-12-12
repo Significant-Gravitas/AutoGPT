@@ -58,6 +58,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class WorkspaceFileExistsError(ValueError):
+    """The path holds a file this write may not replace."""
+
+
 class SkillPackageFile(BaseModel):
     """One file of a skill package written by :meth:`WorkspaceManager.write_skill_package`."""
 
@@ -269,6 +273,7 @@ class WorkspaceManager:
         metadata: Optional[dict] = None,
         scanned_checksums: Collection[str] = (),
         rename_on_conflict: bool = False,
+        replace_internal_only: bool = False,
     ) -> WorkspaceFile:
         """
         Write file to workspace.
@@ -290,6 +295,10 @@ class WorkspaceManager:
                 again. Never pass hashes a client supplied.
             rename_on_conflict: When the path is taken, store beside it as
                 ``name (n).ext`` instead of failing or replacing the file.
+            replace_internal_only: With ``overwrite``, replace only one of
+                Otto's own working files. A file of the user's at the path,
+                including one saved there while this write runs, is refused
+                with :class:`WorkspaceFileExistsError`.
 
         Returns:
             Created WorkspaceFile instance
@@ -359,6 +368,8 @@ class WorkspaceManager:
             raise existing
         if existing is not None and not overwrite:
             raise ValueError(f"File already exists at path: {path}")
+        if existing is not None and replace_internal_only and not existing.is_internal:
+            raise WorkspaceFileExistsError(f"File already exists at path: {path}")
         if existing is not None:
             current_usage = max(0, current_usage - existing.size_bytes)
 
@@ -430,6 +441,16 @@ class WorkspaceManager:
                     current = await db.get_workspace_file_by_path(
                         self.workspace_id, path
                     )
+                    # The insert retires only the file it is handed, so a file
+                    # saved here since the first look is checked like that one.
+                    if (
+                        replace_internal_only
+                        and current is not None
+                        and not current.is_internal
+                    ):
+                        raise WorkspaceFileExistsError(
+                            f"File already exists at path: {path}"
+                        ) from None
                     return await _persist_db_record(path, name, current, retries - 1)
                 if overwrite:
                     raise ValueError(
@@ -762,12 +783,17 @@ class WorkspaceManager:
             # Embedding is purely a search-quality concern — never block writes.
             logger.warning(f"Failed to schedule file embedding for {file_id}: {e}")
 
-    async def list_folders(self) -> list["WorkspaceFolder"]:
+    async def list_folders(
+        self, include_internal: bool = True
+    ) -> list["WorkspaceFolder"]:
         """The folder tree; empty for a scope without the owner's files, whose
-        folders these are."""
+        folders these are. ``include_internal`` decides whether each folder's
+        ``file_count`` counts Otto's working files; see :meth:`list_files`."""
         if self.scope is not None and not self.scope.reads_user_files:
             return []
-        return await workspace_folder_db().list_workspace_folders(self.workspace_id)
+        return await workspace_folder_db().list_workspace_folders(
+            self.workspace_id, include_internal=include_internal
+        )
 
     async def list_files(
         self,
@@ -975,6 +1001,7 @@ class WorkspaceManager:
         root_only: bool = False,
         allowed_path_prefixes: Optional[list[str]] = None,
         include_user_files: bool = False,
+        include_internal: bool = True,
     ) -> int:
         """
         Get number of files in workspace.
@@ -989,6 +1016,7 @@ class WorkspaceManager:
             folder_id: See :meth:`list_files`.
             folder_ids: See :meth:`list_files`.
             root_only: See :meth:`list_files`.
+            include_internal: See :meth:`list_files`.
 
         Returns:
             Number of files
@@ -1010,6 +1038,7 @@ class WorkspaceManager:
             root_only=root_only,
             allowed_path_prefixes=self._allowed_prefixes(allowed_path_prefixes),
             include_user_files=self._include_user_files(include_user_files),
+            include_internal=include_internal,
         )
 
 

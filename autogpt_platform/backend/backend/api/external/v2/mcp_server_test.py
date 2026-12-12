@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -40,8 +41,9 @@ from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import gate_active
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import ChatSession
-from backend.copilot.rate_limit import RateLimitUnavailable
+from backend.copilot.rate_limit import RateLimitUnavailable, SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.copilot.tools._test_data import setup_test_data
 from backend.copilot.tools.base import CARD_HINTS
 from backend.copilot.tools.models import ErrorResponse, FolderDeletedResponse
 from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
@@ -84,6 +86,8 @@ def no_tenancy_lookups(mocker: pytest_mock.MockerFixture) -> mock.AsyncMock:
 
 
 usage_snapshot = usage_activation_fixtures.usage_snapshot
+# Re-exported so pytest finds the session-scoped fixture of a user in the DB.
+setup_test_data = setup_test_data
 
 
 async def test_the_server_carries_every_opted_in_tool_with_its_scopes():
@@ -277,6 +281,27 @@ async def test_tools_list_states_every_tools_title_and_hints(
             "idempotentHint",
             "openWorldHint",
         }
+
+
+async def test_tools_list_gives_each_tool_the_description_written_for_clients(
+    mocker: pytest_mock.MockerFixture,
+):
+    """A client shows none of Otto's cards, so a description that sends Otto
+    to one is rewritten for clients, and tools/list sends that version."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
+    )
+    server = create_mcp_server()
+
+    result = await server._mcp_server.request_handlers[ListToolsRequest](
+        ListToolsRequest(method="tools/list")
+    )
+
+    listed = {tool.name: tool.description for tool in result.root.tools}
+    assert listed == {name: TOOL_REGISTRY[name].external_description for name in listed}
+    assert "card" in TOOL_REGISTRY["setup_agent_webhook_trigger"].description
+    assert "card" not in listed["setup_agent_webhook_trigger"]
 
 
 def test_exposed_tools_declare_permissions_as_a_sequence():
@@ -648,6 +673,84 @@ async def test_a_result_leaves_out_the_session_made_for_the_call(
     reply = json.loads(result.content[0].text)
     assert reply["type"] == ("error" if fails else "folder_deleted"), reply
     assert "session_id" not in reply
+
+
+@pytest.mark.parametrize("billing", [False, True], ids=["billing off", "billing on"])
+async def test_platform_info_reaches_a_client_without_ottos_instructions(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock, billing: bool
+):
+    """Otto is told what to say about its model providers; a client's model
+    would take that as an instruction too, so the client gets the facts alone."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("get_platform_info")),
+    )
+    mocker.patch(
+        "backend.copilot.tools.platform_info.is_platform_payment_enabled",
+        return_value=billing,
+    )
+    mocker.patch(
+        "backend.copilot.tools.platform_info.get_user_tier",
+        new_callable=mock.AsyncMock,
+        return_value=SubscriptionTier.PRO,
+    )
+
+    result = await _call("get_platform_info", {"topic": "subscription"})
+
+    assert not result.isError
+    reply = json.loads(result.content[0].text)
+    assert reply["type"] == "platform_info", reply
+    assert ("Pro plan" if billing else "Billing is not enabled") in reply["message"]
+    for phrase in ("OpenRouter", "Claude SDK", "only mention", "Never direct"):
+        assert phrase not in reply["message"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "filename",
+    ["notes.txt", "build_state.json"],
+    ids=["a file", "a name Otto keeps for its own working file"],
+)
+async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
+    mocker: pytest_mock.MockerFixture,
+    no_tenancy_lookups: mock.AsyncMock,
+    setup_test_data: dict[str, Any],
+    filename: str,
+):
+    """Each MCP call runs in a session made for it alone, so a path can't
+    depend on that session: a name one call saves is the same file to the
+    next, as it is to the v2 files API. The client chose the name, so it is
+    listed even when Otto uses the same name for a working file."""
+    user_id = setup_test_data["user"].id
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(
+            APIKeyPermission.READ_FILES, APIKeyPermission.WRITE_FILES
+        ).model_copy(update={"client_id": user_id}),
+    )
+    mocker.patch.object(
+        TOOL_LIMITERS["write_workspace_file"], "check", new_callable=mock.AsyncMock
+    )
+    path = f"/mcp-{uuid.uuid4().hex[:8]}/{filename}"
+
+    saved = await _call(
+        "write_workspace_file",
+        {"filename": filename, "path": path, "content": "kept"},
+    )
+    read = await _call("read_workspace_file", {"path": path})
+    listed = await _call("list_workspace_files", {})
+    removed = await _call("delete_workspace_file", {"path": path})
+    gone = await _call("read_workspace_file", {"path": path})
+
+    assert not saved.isError, saved.content[0].text
+    written = json.loads(saved.content[0].text)
+    assert written["path"] == path
+    assert not read.isError, read.content[0].text
+    assert json.loads(read.content[0].text)["content"] == "kept"
+    files = json.loads(listed.content[0].text)["files"]
+    assert written["file_id"] in [f["file_id"] for f in files]
+    assert not removed.isError, removed.content[0].text
+    assert gone.isError, gone.content[0].text
 
 
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(

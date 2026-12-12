@@ -85,6 +85,36 @@ async def test_personal_autopilot_turn_is_unrestricted(db):
     db.resolve_expert_workspace_scope.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "external_caller", [False, True], ids=["a chat", "an MCP call"]
+)
+async def test_only_an_mcp_call_works_from_the_workspace_root(
+    db, external_caller: bool
+):
+    """An MCP call's session is made for that call alone, so a folder of its
+    own would be empty on the next call; it works from the root instead."""
+    session = ChatSession.new("user-1", dry_run=False)
+    session.external_caller = external_caller
+    set_execution_context("user-1", session)
+
+    manager = await get_workspace_manager("user-1", session.session_id)
+
+    assert manager.session_id == (None if external_caller else session.session_id)
+    assert manager.scope is None
+
+
+async def test_an_mcp_call_naming_another_session_keeps_its_folder(db):
+    """A tool that names a session other than the call's own, as a sub-session
+    or a browser profile does, means that session's folder."""
+    session = ChatSession.new("user-1", dry_run=False)
+    session.external_caller = True
+    set_execution_context("user-1", session)
+
+    manager = await get_workspace_manager("user-1", "another-session")
+
+    assert manager.session_id == "another-session"
+
+
 async def test_outside_a_turn_fails_closed_to_the_requested_session(db):
     set_execution_context(None, None)
     manager = await get_workspace_manager("user-1", "session-1")

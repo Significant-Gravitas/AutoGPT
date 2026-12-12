@@ -10,7 +10,7 @@ import pytest
 from prisma.errors import UniqueViolationError
 
 from backend.data.workspace import FileAttributeTooLongError, WorkspaceFile
-from backend.util.workspace import WorkspaceManager
+from backend.util.workspace import WorkspaceFileExistsError, WorkspaceManager
 
 _NOW = datetime(2024, 1, 1, tzinfo=timezone.utc)
 
@@ -360,6 +360,107 @@ async def test_write_file_names_only_a_file_it_retired(
 
     assert result.replaced_file_id == expected
     assert "replaced_file_id" not in result.model_dump()
+
+
+_USERS_FILE = _make_workspace_file(id="users-file", storage_path="ws-123/u/test.txt")
+_WORKING_FILE = _make_workspace_file(
+    id="working-file", storage_path="ws-123/w/test.txt"
+).model_copy(update={"is_internal": True})
+
+
+@pytest.mark.asyncio
+async def test_an_internal_only_overwrite_refuses_the_users_file_at_the_path(
+    manager, mock_storage, mock_db
+):
+    """The user's own file is at the path already: refused before anything is
+    stored."""
+    mock_db.get_workspace_file_by_path.return_value = _USERS_FILE
+
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch(
+            "backend.util.workspace.get_workspace_storage_limit_bytes",
+            return_value=250 * 1024 * 1024,
+        ),
+    ):
+        with pytest.raises(WorkspaceFileExistsError):
+            await manager.write_file(
+                filename="test.txt",
+                content=b"hello",
+                overwrite=True,
+                replace_internal_only=True,
+            )
+
+    mock_storage.store.assert_not_called()
+    mock_db.create_workspace_file.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "saved_meanwhile, replaced",
+    [(_USERS_FILE, False), (_WORKING_FILE, True)],
+    ids=["the user's file", "one of Otto's working files"],
+)
+async def test_an_internal_only_overwrite_checks_a_file_saved_during_the_write(
+    manager, mock_storage, mock_db, saved_meanwhile, replaced
+):
+    """The path was free at the first look, and a file was saved there before
+    the insert. The insert retires only the file it is handed, so the retry
+    hands it the new file only if that is one of Otto's working files."""
+    mock_db.get_workspace_file_by_path.side_effect = [None, saved_meanwhile]
+    mock_db.create_workspace_file.side_effect = [
+        _unique_violation(),
+        _make_workspace_file(id="new-id"),
+    ]
+    mock_db.get_workspace_file.return_value = None  # the insert retired it
+
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch(
+            "backend.util.workspace.get_workspace_storage_limit_bytes",
+            return_value=250 * 1024 * 1024,
+        ),
+        patch(
+            "backend.api.features.workspace.embeddings.delete_workspace_file_embedding",
+            new_callable=AsyncMock,
+        ),
+    ):
+        if replaced:
+            result = await manager.write_file(
+                filename="test.txt",
+                content=b"hello",
+                overwrite=True,
+                replace_internal_only=True,
+            )
+            assert result.replaced_file_id == "working-file"
+        else:
+            with pytest.raises(WorkspaceFileExistsError):
+                await manager.write_file(
+                    filename="test.txt",
+                    content=b"hello",
+                    overwrite=True,
+                    replace_internal_only=True,
+                )
+
+    handed = [
+        c.kwargs["replacing_file_id"]
+        for c in mock_db.create_workspace_file.call_args_list
+    ]
+    assert handed == ([None, "working-file"] if replaced else [None])
+    deleted = [c.args[0] for c in mock_storage.delete.await_args_list]
+    assert deleted == (
+        ["ws-123/w/test.txt"] if replaced else ["ws-123/some-uuid/test.txt"]
+    )
 
 
 @pytest.mark.asyncio

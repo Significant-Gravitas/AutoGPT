@@ -34,6 +34,7 @@ from backend.copilot.sdk.file_ref import (
     read_file_bytes,
 )
 from backend.data.workspace_internal import WORKING_FILE_METADATA
+from backend.util.workspace import WorkspaceFileExistsError
 
 from .models import ErrorResponse
 
@@ -279,8 +280,17 @@ async def write_agent_json_to_workspace(
             content=json.dumps(agent_json, indent=2).encode("utf-8"),
             filename=write_to,
             overwrite=True,
+            # An MCP call writes at the workspace root, beside the user's own
+            # files, so there it may replace only an earlier graph file. A
+            # chat writes in its own folder.
+            replace_internal_only=manager.session_id is None,
             # A handoff to the next tool, not something the user asked for.
             metadata={"origin": "agent-created", **WORKING_FILE_METADATA},
+        )
+    except WorkspaceFileExistsError:
+        return None, (
+            f" NOTE: the user already has a file named {write_to}, so it "
+            f"was not replaced; {fallback_note}"
         )
     except Exception as e:
         logger.warning(f"Failed to write agent JSON to {write_to!r}: {e}")
