@@ -76,6 +76,29 @@ the per-user checks in `backend/copilot/rate_limit.py` directly.
   organization's plan rather than a personal upgrade.
 - With `ENABLE_PLATFORM_PAYMENT` off (self-hosted), nobody is refused and seats
   aren't counted.
+
+### When the plan ends
+
+The organization never disappears, and nothing in it is removed
+(`backend/data/org_plan_status.py`):
+
+- **From 14 days before the end date,** its owners, admins and billing managers
+  see a banner in the organization: "Acme's plan ends on Jan 15. Contact us to
+  renew." Members don't.
+- **At the end date, plus the grace days,** it turns read-only. The grace days
+  are one installation setting, `ORG_PLAN_GRACE_DAYS` (0 by default). During
+  them everyone keeps full access under a banner: "The plan ended on Jan 15.
+  Full access until Jan 22."
+- **Read-only:** everything stays visible, so workflows, chats and past results
+  still open. Runs, Otto turns (on any AI connection) and scheduled runs are
+  refused with the `org_plan_ended` message. Run, Schedule and Otto's chat
+  input are disabled with that reason, and everyone sees a banner; owners,
+  admins and billing managers get a **Renew** action that emails sales.
+- **Schedules pause.** A workflow schedule skips each time before a run is
+  created, so no failed runs pile up. A scheduled Otto chat skips without a
+  note; a one-shot one checks again hourly instead of being dropped.
+- **Renewal:** when an admin extends or replaces the plan, everything works
+  again at once, schedules included, with nothing for the organization to do.
 - Otto's usage limits and workspace storage use the plan's tier for each member:
   every seat gets that tier's whole allowance, nothing is pooled. Each person's
   usage counters are their own in every organization.

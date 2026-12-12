@@ -10,7 +10,7 @@ import pytest
 from autogpt_libs.auth.models import RequestContext
 
 from backend.copilot.rate_limit import SubscriptionTier
-from backend.data import entitlement
+from backend.data import entitlement, org_plan
 from backend.data.org_plan import OrgPlan, OrgPlanSnapshot
 from backend.util.exceptions import UserPaywalledError
 
@@ -282,3 +282,117 @@ async def test_one_team_org_whose_plan_covers_them_is_enough(world, memberships)
 @pytest.mark.asyncio
 async def test_someone_in_no_organization_is_not_covered(world, memberships):
     assert not await entitlement.is_covered_by_org_plan("u")
+
+
+# ---------------------------------------------------------------------------
+# When the plan ends: full access until the end date plus the grace days
+# (ORG_PLAN_GRACE_DAYS), then read-only with its own refusal.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def grace_days(mocker):
+    """Sets the installation's grace days; 0, the default, until a test says."""
+
+    def set_days(days: int) -> None:
+        mocker.patch.object(org_plan.settings.config, "org_plan_grace_days", days)
+
+    set_days(0)
+    return set_days
+
+
+def _ends(delta: timedelta) -> OrgPlanSnapshot:
+    """A team org whose plan ends *delta* from now: negative has passed."""
+    return _team(_plan(ends_at=datetime.now(timezone.utc) + delta))
+
+
+@pytest.mark.asyncio
+async def test_full_access_before_the_end_date(world, grace_days):
+    world.snapshot = _ends(timedelta(minutes=5))
+
+    assert await entitlement.paywall_reason("u", "team-org") is None
+    assert await entitlement.get_user_tier("u", "team-org") == SubscriptionTier.BUSINESS
+    assert not await entitlement.org_plan_has_ended("team-org")
+
+
+@pytest.mark.asyncio
+async def test_with_no_grace_days_the_org_is_read_only_from_the_end_date(
+    world, grace_days
+):
+    world.snapshot = _ends(-timedelta(seconds=1))
+
+    reason = await entitlement.paywall_reason("u", "team-org")
+
+    assert reason == "org_plan_ended"
+    assert await entitlement.org_plan_has_ended("team-org")
+    assert await entitlement.get_user_tier("u", "team-org") == SubscriptionTier.NO_TIER
+    with pytest.raises(UserPaywalledError) as refused:
+        await entitlement.require_entitlement("u", "team-org", action="run workflows")
+    assert str(refused.value) == (
+        "This organization's plan has ended, so you can't run workflows until "
+        "it's renewed. Its workflows and chats stay open to read. Ask its owner "
+        "to contact AutoGPT to renew it."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ended_ago, reason",
+    [
+        (timedelta(0), None),
+        (timedelta(days=7) - timedelta(minutes=5), None),
+        (timedelta(days=7), "org_plan_ended"),
+    ],
+    ids=["on-the-end-date", "last-minutes-of-day-7", "after-day-7"],
+)
+async def test_with_7_grace_days_full_access_lasts_through_day_7(
+    world, grace_days, ended_ago, reason
+):
+    grace_days(7)
+    world.snapshot = _ends(-ended_ago)
+
+    assert await entitlement.paywall_reason("u", "team-org") == reason
+    assert await entitlement.org_plan_has_ended("team-org") is (reason is not None)
+
+
+@pytest.mark.asyncio
+async def test_with_payments_off_an_ended_plan_changes_nothing(world, grace_days):
+    world.payments = False
+    world.snapshot = _ends(-timedelta(days=30))
+
+    assert await entitlement.paywall_reason("u", "team-org") is None
+    assert not await entitlement.org_plan_has_ended("team-org")
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_plan_is_not_an_ended_one(world, grace_days):
+    world.snapshot = _team(_plan(status="canceled"))
+
+    assert await entitlement.paywall_reason("u", "team-org") == "org_plan_required"
+    assert not await entitlement.org_plan_has_ended("team-org")
+
+
+@pytest.mark.asyncio
+async def test_whether_the_plan_ended_never_reads_a_personal_plan(world, grace_days):
+    """Work that needs no plan of its own asks it, so a personal account's
+    plan, or an outage reading it, must not come into it."""
+    world.snapshot = OrgPlanSnapshot(
+        org_id="personal-org", exists=True, is_personal=True, is_live=True
+    )
+
+    assert not await entitlement.org_plan_has_ended("personal-org")
+    assert not await entitlement.org_plan_has_ended(None)
+    entitlement.rate_limit.is_user_paywalled.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_http_gate_for_work_without_a_plan_refuses_an_ended_org(
+    world, grace_days
+):
+    world.snapshot = _ends(-timedelta(days=1))
+
+    with pytest.raises(UserPaywalledError, match="you can't send messages until"):
+        await entitlement.refuse_if_org_plan_ended("team-org", action="send messages")
+
+    world.snapshot = _ends(timedelta(days=1))
+    await entitlement.refuse_if_org_plan_ended("team-org", action="send messages")

@@ -258,6 +258,7 @@ from backend.data.entitlement import (
     enforce_entitlement,
     enforce_payment_paywall,
     is_user_paywalled,
+    refuse_if_org_plan_ended,
 )
 from backend.data.entitlement_limits import (
     check_rate_limit,
@@ -1681,11 +1682,14 @@ async def create_session(
         raise route
     llm_auth_provider, llm_credential_id = route
 
+    # A private expert's chat runs in its owner's personal organization.
+    entitlement_org_id = None if expert_id is not None else ctx.org_id
     if llm_auth_provider == "platform":
-        # A private expert's chat runs in its owner's personal organization.
-        await enforce_entitlement(
-            user_id, None if expert_id is not None else ctx.org_id
-        )
+        await enforce_entitlement(user_id, entitlement_org_id)
+    else:
+        # The person's own connection needs no plan, but an organization
+        # whose plan has ended is read-only whatever the connection.
+        await refuse_if_org_plan_ended(entitlement_org_id, action="start chats")
 
     logger.info(
         f"Creating session with user_id: "
@@ -2917,7 +2921,11 @@ async def stream_chat_post(
         is_platform_route = session.metadata.llm_auth_provider == "platform"
         if is_platform_route and interview_plan is None:
             await enforce_entitlement(user_id, session.organization_id)
-        elif session.metadata.llm_auth_provider == "codex":
+        elif not is_platform_route:
+            await refuse_if_org_plan_ended(
+                session.organization_id, action="send messages"
+            )
+        if session.metadata.llm_auth_provider == "codex":
             await enforce_codex_access_http(user_id)
 
         if request.is_user_message:
@@ -3549,8 +3557,10 @@ async def queue_pending_message(
         request = request.model_copy(update={"context": None})
     elif session.metadata.llm_auth_provider == "platform":
         await enforce_entitlement(user_id, session.organization_id)
-    elif session.metadata.llm_auth_provider == "codex":
-        await enforce_codex_access_http(user_id)
+    else:
+        await refuse_if_org_plan_ended(session.organization_id, action="send messages")
+        if session.metadata.llm_auth_provider == "codex":
+            await enforce_codex_access_http(user_id)
     client_message_id = (
         scoped_client_message_id(user_id, session_id, request.message_id)
         if request.message_id

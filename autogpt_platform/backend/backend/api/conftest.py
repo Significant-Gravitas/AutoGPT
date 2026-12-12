@@ -32,6 +32,14 @@ _PAYWALL_CHECK_SITES = (
 )
 
 _REAL_PAYWALL_REASON = entitlement.paywall_reason
+# Whether a team organization's plan has ended, which work that needs no plan
+# of its own (a chat on the person's own connection, a queued turn) asks
+# instead, and the modules that call it by name.
+_ORG_PLAN_ENDED_SITES = (
+    "backend.data.entitlement.org_plan_has_ended",
+    "backend.copilot.turn_queue.org_plan_has_ended",
+)
+_REAL_ORG_PLAN_HAS_ENDED = entitlement.org_plan_has_ended
 _BAN_CHECK_SITES = (
     "backend.data.user.is_user_banned",
     "backend.api.external.middleware.is_user_banned",
@@ -204,6 +212,8 @@ def _bypass_paywall(mocker):
     paywall_off = mocker.AsyncMock(return_value=None)
     for site in _PAYWALL_CHECK_SITES:
         mocker.patch(site, new=paywall_off)
+    for site in _ORG_PLAN_ENDED_SITES:
+        mocker.patch(site, new=mocker.AsyncMock(return_value=False))
 
 
 @pytest.fixture
@@ -211,6 +221,8 @@ def real_entitlement(mocker):
     """Undoes ``_bypass_paywall``: the entitlement check reads the database."""
     for site in _PAYWALL_CHECK_SITES:
         mocker.patch(site, new=_REAL_PAYWALL_REASON)
+    for site in _ORG_PLAN_ENDED_SITES:
+        mocker.patch(site, new=_REAL_ORG_PLAN_HAS_ENDED)
 
 
 @pytest.fixture
@@ -232,6 +244,8 @@ def paywalled_user(mocker, set_platform_payment, test_user_id):
 
     for site in _PAYWALL_CHECK_SITES:
         mocker.patch(site, new=_REAL_PAYWALL_REASON)
+    for site in _ORG_PLAN_ENDED_SITES:
+        mocker.patch(site, new=_REAL_ORG_PLAN_HAS_ENDED)
     mocker.patch.object(entitlement, "get_org_plan_snapshot", new=personal_org)
     mocker.patch(
         "backend.copilot.usage_activation.pro_activation_db",

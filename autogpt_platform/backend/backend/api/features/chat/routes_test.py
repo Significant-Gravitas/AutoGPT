@@ -1820,6 +1820,23 @@ def test_stream_chat_platform_still_enforces_paywall(
     mocks.enqueue.assert_not_awaited()
 
 
+def test_stream_chat_on_a_chatgpt_connection_is_refused_once_the_org_plan_ended(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The person's own connection needs no plan, but an organization whose
+    plan has ended is read-only whatever the connection."""
+    mocks = _mock_stream_internals(mocker, llm_auth_provider="codex")
+    mocker.patch(
+        "backend.data.entitlement.org_plan_has_ended",
+        new=AsyncMock(return_value=True),
+    )
+
+    with pytest.raises(UserPaywalledError, match="you can't send messages until"):
+        client.post("/sessions/sess-1/stream", json={"message": "hello"})
+    mocks.paywall.assert_not_awaited()
+    mocks.enqueue.assert_not_awaited()
+
+
 def test_stream_chat_returns_429_on_weekly_rate_limit(
     mocker: pytest_mock.MockerFixture,
     chat_blocked_events: list[dict],

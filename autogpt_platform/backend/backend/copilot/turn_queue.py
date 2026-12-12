@@ -85,7 +85,7 @@ from backend.data.db_accessors import (
     live_resource_lease,
     require_exact_chat_session_scope,
 )
-from backend.data.entitlement import is_user_paywalled
+from backend.data.entitlement import is_user_paywalled, org_plan_has_ended
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.data.user import is_user_refused
 from backend.integrations.codex.access import has_codex_access
@@ -947,14 +947,17 @@ def _promotion_permissions(
     )
 
 
-TurnRefusalKind = Literal["banned", "codex_access", "no_plan", "usage", "outage"]
+TurnRefusalKind = Literal[
+    "banned", "plan_ended", "codex_access", "no_plan", "usage", "outage"
+]
 
 
 class TurnRefusal(BaseModel):
     reason: str
     # What the owner could do about it, for callers that tell them: reconnect
     # the Codex route, choose a plan, wait for the usage window, or nothing
-    # (a banned account, or an outage on our side).
+    # (a banned account, an organization waiting for its plan's renewal, or
+    # an outage on our side).
     kind: TurnRefusalKind
     # The usage store was unreadable: an outage, not the user's state.
     transient: bool = False
@@ -971,13 +974,20 @@ async def turn_refusal(
     """Why a turn billed to this route may not start for this user in
     *org_id*, if so.
 
-    A ban or a closed account first, on every route; then access (Codex entitlement, the platform
+    A ban or a closed account first, and a team organization whose plan has
+    ended, on every route; then access (Codex entitlement, the platform
     paywall), then the platform route's usage: its daily and weekly windows and
     a trial's total budget. Lookup errors propagate, so each caller decides what
     an unknown means.
     """
     if await is_user_refused(user_id):
         return TurnRefusal(reason="is banned or closed", kind="banned")
+    if await org_plan_has_ended(org_id):
+        # Read-only until the plan is renewed, whatever the turn bills to.
+        return TurnRefusal(
+            reason="works in an organization whose plan has ended",
+            kind="plan_ended",
+        )
     if llm_auth_provider == "codex":
         if await has_codex_access(user_id):
             return None

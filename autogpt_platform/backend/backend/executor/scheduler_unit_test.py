@@ -43,6 +43,8 @@ from backend.copilot.tools.schedule_followup import (
     ScheduleCreatedResponse,
     ScheduleFollowupTool,
 )
+from backend.data import entitlement, org_plan
+from backend.data.org_plan import OrgPlan, OrgPlanSnapshot
 from backend.executor import scheduler as scheduler_module
 from backend.executor.scheduler import (
     _MAX_CAP_RETRIES,
@@ -108,6 +110,7 @@ class _OwnerGate(NamedTuple):
     is_user_paywalled: AsyncMock
     check_rate_limit: AsyncMock
     has_codex_access: AsyncMock
+    org_plan_has_ended: AsyncMock
 
 
 @pytest.fixture(autouse=True)
@@ -116,9 +119,15 @@ def owner_gate(monkeypatch: pytest.MonkeyPatch) -> _OwnerGate:
     tests that need another owner set these mocks rather than patch again.
     Patched where the shared gate resolves them."""
     gate = _OwnerGate(
-        AsyncMock(return_value=False), AsyncMock(), AsyncMock(return_value=True)
+        AsyncMock(return_value=False),
+        AsyncMock(),
+        AsyncMock(return_value=True),
+        AsyncMock(return_value=False),
     )
     monkeypatch.setattr(f"{_TURN_QUEUE_PATH}.is_user_paywalled", gate.is_user_paywalled)
+    monkeypatch.setattr(
+        f"{_TURN_QUEUE_PATH}.org_plan_has_ended", gate.org_plan_has_ended
+    )
     monkeypatch.setattr(
         f"{_TURN_QUEUE_PATH}.get_global_rate_limits",
         AsyncMock(return_value=(1_000_000, 5_000_000, None)),
@@ -1652,6 +1661,81 @@ async def test_execute_graph_forwards_expert_id_and_schedule_id():
 
     assert mock_add.call_args.kwargs["expert_id"] == "expert-1"
     assert mock_add.call_args.kwargs["schedule_id"] == "sched-1"
+
+
+def _team_plan_ending(ends_at: datetime) -> OrgPlanSnapshot:
+    return OrgPlanSnapshot(
+        org_id="team-org",
+        exists=True,
+        is_live=True,
+        plan=OrgPlan(
+            tier="BUSINESS",
+            seats=3,
+            status="active",
+            ends_at=ends_at,
+            note=None,
+            updated_at=ends_at,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("grace_days", "fires_while_ended"),
+    [(0, False), (7, True)],
+    ids=["no-grace", "within-7-grace-days"],
+)
+async def test_a_workflow_schedule_in_an_org_whose_plan_ended_pauses_until_renewed(
+    mocker, caplog, grace_days, fires_while_ended
+):
+    """While the org is read-only the schedule doesn't fire and creates no
+    failed run; it fires again by itself once an admin extends the plan.
+    The grace days keep it running until they are over."""
+    plan = {"ends_at": datetime.now(tz=timezone.utc) - timedelta(days=1)}
+    mocker.patch.object(
+        entitlement,
+        "get_org_plan_snapshot",
+        AsyncMock(side_effect=lambda _org: _team_plan_ending(plan["ends_at"])),
+    )
+    mocker.patch.object(entitlement, "is_platform_payment_enabled", return_value=True)
+    mocker.patch.object(org_plan.settings.config, "org_plan_grace_days", grace_days)
+    # The real check, under the conftest's default of no ended plans.
+    mocker.patch(
+        f"{_SCHEDULER_PATH}.org_plan_has_ended", new=entitlement.org_plan_has_ended
+    )
+    args = GraphExecutionJobArgs(
+        schedule_id="sched-1",
+        user_id="user-1",
+        graph_id="graph-1",
+        graph_version=3,
+        cron="* * * * *",
+        input_data={},
+        input_credentials={},
+        organization_id="team-org",
+        team_id="team-1",
+    )
+    add_run = AsyncMock(return_value=MagicMock(id="exec-1"))
+    db = MagicMock()
+    db.has_live_resource_access = AsyncMock(return_value=True)
+    db.increment_onboarding_runs = AsyncMock()
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution", new=add_run),
+        patch(f"{_SCHEDULER_PATH}.get_database_manager_async_client", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_skips.note_run_started", AsyncMock()),
+        caplog.at_level(logging.INFO, logger=_SCHEDULER_PATH),
+    ):
+        await _execute_graph(**args.model_dump(mode="json"))
+        assert add_run.await_count == int(fires_while_ended)
+        assert not any(record.levelno >= logging.ERROR for record in caplog.records)
+
+        plan["ends_at"] = datetime.now(tz=timezone.utc) + timedelta(days=365)
+        await _execute_graph(**args.model_dump(mode="json"))
+
+    assert add_run.await_count == int(fires_while_ended) + 1
+    assert add_run.call_args.kwargs["schedule_id"] == "sched-1"
+    paused = "Schedule sched-1 of graph #graph-1 is paused" in caplog.text
+    assert paused is not fires_while_ended
 
 
 @pytest.mark.asyncio
@@ -3348,6 +3432,11 @@ def _lookup_fails(gate: _OwnerGate) -> None:
     gate.is_user_paywalled.side_effect = RuntimeError("tier lookup down")
 
 
+def _plan_ended(gate: _OwnerGate) -> None:
+    """The owner works in a team org whose plan has ended: read-only."""
+    gate.org_plan_has_ended.return_value = True
+
+
 async def _fire_hourly(session_id: str | None, provider: str) -> dict[str, AsyncMock]:
     args = _args(session_id=session_id, run_at=None, cron="9 * * * *")
     mocks = {
@@ -3400,8 +3489,18 @@ async def _fire_hourly(session_id: str | None, provider: str) -> dict[str, Async
         (_limits_unreadable, "platform"),
         (_lost_codex, "codex"),
         (_lookup_fails, "platform"),
+        (_plan_ended, "platform"),
+        (_plan_ended, "codex"),
     ],
-    ids=["paywalled", "over-a-cap", "limits-unreadable", "lost-codex", "lookup-fails"],
+    ids=[
+        "paywalled",
+        "over-a-cap",
+        "limits-unreadable",
+        "lost-codex",
+        "lookup-fails",
+        "org-plan-ended",
+        "org-plan-ended-on-chatgpt",
+    ],
 )
 async def test_a_tick_that_may_not_start_is_skipped_and_the_schedule_kept(
     owner_gate, refuse, provider, session_id, caplog
@@ -3456,18 +3555,22 @@ _HOURLY = {"run_at": None, "cron": "9 * * * *"}
         (_over_a_cap, _ONE_SHOT, [], "usage_wait_count"),
         (_limits_unreadable, _ONE_SHOT, [], "limits_retry_count"),
         (_lookup_fails, _ONE_SHOT, [], "plan_lookup_retry_count"),
+        (_plan_ended, _ONE_SHOT, [], "plan_ended_wait_count"),
         (_paywalled, _HOURLY, [], None),
         (_limits_unreadable, _HOURLY, [], None),
         (_lookup_fails, _HOURLY, [], None),
+        (_plan_ended, _HOURLY, [], None),
     ],
     ids=[
         "paywalled-one-shot",
         "over-a-cap-one-shot",
         "brown-out-one-shot",
         "lookup-fails-one-shot",
+        "org-plan-ended-one-shot",
         "paywalled-cron",
         "brown-out-cron",
         "lookup-fails-cron",
+        "org-plan-ended-cron",
     ],
 )
 async def test_a_refused_one_shot_routine_is_retried_or_switched_off(
@@ -3680,6 +3783,31 @@ async def test_a_run_skipped_by_our_outage_tells_nobody(
     await _fire_hourly("session-1", "platform")
 
     post_notice.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "session_id", [None, "session-1"], ids=["fresh-chat", "existing-chat"]
+)
+async def test_a_scheduled_chat_in_an_org_whose_plan_ended_pauses_until_renewed(
+    owner_gate, post_notice, session_id
+):
+    """Its organization's banner already says why, so no note piles up in the
+    chat each week; nothing is deleted, and it fires again by itself once an
+    admin extends the plan."""
+    _plan_ended(owner_gate)
+
+    paused = await _fire_hourly(session_id, "platform")
+
+    paused["schedule_turn"].assert_not_awaited()
+    paused["create_chat_session"].assert_not_awaited()
+    paused["_self_delete_copilot_turn_schedule"].assert_not_awaited()
+    post_notice.assert_not_awaited()
+
+    owner_gate.org_plan_has_ended.return_value = False  # the plan is renewed
+    renewed = await _fire_hourly(session_id, "platform")
+
+    renewed["schedule_turn"].assert_awaited_once()
 
 
 @pytest.mark.asyncio
