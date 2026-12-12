@@ -15,6 +15,14 @@ A statement timeout (SQLSTATE 57014) and an operation timeout (P1008) are left
 as they were, on purpose: they mostly mean the database is overloaded, and the
 database manager's client, retrying about a hundred times up to 30 s apart,
 would keep re-running the statement on it.
+
+This module also patches how prisma-client-py indents a built query. It
+serializes values with ``ensure_ascii=False`` and indents nested query parts
+with ``textwrap.indent``, whose ``splitlines()`` also breaks on U+2028,
+U+2029, U+0085 and the other Unicode line boundaries, so the indentation
+landed inside string values containing those characters and more spaces were
+added on every save. The replacement below indents only at ``\\n``, which is
+the only line boundary the query structure itself uses.
 """
 
 import json
@@ -24,10 +32,25 @@ from typing import Any
 
 import httpx
 from prisma import Prisma
+from prisma import _builder as _prisma_builder
 from prisma.engine import AsyncAbstractEngine, AsyncQueryEngine
 from prisma.errors import DataError
 from prisma.http_abstract import AbstractResponse
 from prisma.utils import is_dict
+
+def _indent_query(content: str, prefix: str) -> str:
+    """``textwrap.indent`` for a built query: indent each non-blank line,
+    splitting only on ``\\n`` so Unicode line boundaries inside string
+    values (U+2028, U+2029, U+0085, ...) are left exactly as they are."""
+    return "\n".join(
+        prefix + line if line.strip() else line for line in content.split("\n")
+    )
+
+
+# prisma._builder does ``from textwrap import indent``, so replacing the
+# name in that module patches query building without touching textwrap
+# itself or any other caller.
+_prisma_builder.indent = _indent_query  # type: ignore[attr-defined]
 
 # The server can't be reached (P1001), was reached but timed out (P1002), the
 # server closed the connection (P1017).

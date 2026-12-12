@@ -319,3 +319,21 @@ async def _database_manager_answering(
         finally:
             db.prisma._internal_engine = previous
             await inner.aclose()
+
+
+def test_query_indent_leaves_unicode_line_boundaries_in_values_alone() -> None:
+    """prisma-client-py indents nested query parts with textwrap.indent,
+    which breaks lines at U+2028/U+2029/U+0085 too, so indentation landed
+    inside string values and grew on every save. Importing db_errors
+    replaces that indent with one that splits only on \n."""
+    from prisma import _builder
+
+    for separator in ("\u2028", "\u2029", "\u0085", "\x1c", "\x85"):
+        content = f'name: "Care card{separator}night run"'
+        assert _builder.indent(content, "  ") == f"  {content}"
+        # Indenting an already-indented query adds one level at the start
+        # of the line only, never after the separator inside the value.
+        assert _builder.indent(f"  {content}", "  ") == f"    {content}"
+
+    # Structural lines are still indented, blank lines are not.
+    assert _builder.indent("a\n\nb", "  ") == "  a\n\n  b"
