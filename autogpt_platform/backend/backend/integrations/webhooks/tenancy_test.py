@@ -98,7 +98,6 @@ async def test_auto_webhook_does_not_reuse_mismatched_tenant(monkeypatch) -> Non
         }
     )
     find_webhook = AsyncMock(return_value=mismatched)
-    find_webhook_any = AsyncMock(return_value=mismatched)
     create_webhook = AsyncMock(return_value=replacement)
 
     with (
@@ -106,11 +105,6 @@ async def test_auto_webhook_does_not_reuse_mismatched_tenant(monkeypatch) -> Non
             integrations,
             "find_webhook_by_credentials_and_props",
             find_webhook,
-        ),
-        patch.object(
-            integrations,
-            "find_webhook_by_credentials_and_props_any_tenant",
-            find_webhook_any,
         ),
         patch.object(manager, "_create_webhook", create_webhook),
     ):

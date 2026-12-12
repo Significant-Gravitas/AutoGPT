@@ -291,17 +291,18 @@ async def _run(user_id: str, graph: graph_db.GraphModel, organization_id: str) -
 async def _submit_to_marketplace(user_id: str, graph_id: str, org_id: str) -> None:
     """A pending submission, and the library entry its creator keeps."""
     await _profile(user_id)
+    listing_org_id, _ = await tenancy_for_new_row(user_id, None)
     listing = await StoreListing.prisma().create(
         data={
             "slug": f"weekly-report-{uuid.uuid4().hex[:8]}",
             "agentGraphId": graph_id,
             "owningUserId": user_id,
-            "owningOrgId": (await tenancy_for_new_row(user_id, None))[0],
+            "owningOrgId": listing_org_id,
         }
     )
     await StoreListingVersion.prisma().create(
         data={
-            "organizationId": "org-test",
+            "organizationId": listing_org_id,
             "storeListingId": listing.id,
             "version": 1,
             "agentGraphId": graph_id,
