@@ -259,6 +259,7 @@ async def test_body_team_override_cannot_select_shared_team(rollout_boundary, mo
 
 def _context(
     *,
+    user_id: str = "owner",
     org_id: str = "personal",
     team_id: str | None = "default-team",
     org_is_personal: bool | None = True,
@@ -266,7 +267,7 @@ def _context(
     is_org_owner: bool = True,
 ) -> RequestContext:
     return RequestContext(
-        user_id="owner",
+        user_id=user_id,
         org_id=org_id,
         team_id=team_id,
         is_org_owner=is_org_owner,
@@ -321,6 +322,7 @@ async def test_a_context_that_read_the_scope_refuses_without_the_lookup(
 @pytest.mark.parametrize(
     "context, team_id",
     [
+        (_context(user_id="someone-else"), "default-team"),
         (_context(org_id="another-org"), "default-team"),
         (_context(team_id="another-team"), "default-team"),
         (_context(org_is_personal=None), "default-team"),
@@ -330,6 +332,7 @@ async def test_a_context_that_read_the_scope_refuses_without_the_lookup(
         (_context(team_id=None, team_is_default=None), None),
     ],
     ids=[
+        "another user",
         "another org",
         "another team",
         "no org fact",
