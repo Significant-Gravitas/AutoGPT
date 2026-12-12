@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 DEFAULT_USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
 DEFAULT_EMAIL = "default@example.com"
@@ -41,3 +41,14 @@ class RequestContext:
     # without them, whose reader has to look them up.
     org_is_personal: bool | None = None
     team_is_default: bool | None = None  # False when team_id is None
+
+    def at_org_home(self) -> "RequestContext":
+        """The same org membership at the org's home: no team, so no team
+        roles."""
+        return replace(
+            self,
+            team_id=None,
+            is_team_admin=False,
+            is_team_billing_manager=False,
+            team_is_default=False,
+        )

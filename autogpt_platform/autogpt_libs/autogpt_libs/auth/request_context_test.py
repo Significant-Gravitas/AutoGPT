@@ -8,6 +8,7 @@ the team.
 
 import sys
 import types
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -47,10 +48,21 @@ def prisma(mocker: MockerFixture) -> Mock:
     return db_mod.prisma
 
 
-def _team(team_id: str, *, default: bool, member: bool = True) -> Mock:
+def _team(team_id: str, *, default: bool, member: bool = True, joined: int = 0) -> Mock:
     """A team as the read returns it: the caller's active membership in it,
-    or none."""
-    members = [Mock(isAdmin=True, isBillingManager=False)] if member else []
+    made *joined* days in, or none."""
+    members = (
+        [
+            Mock(
+                isAdmin=True,
+                isBillingManager=False,
+                createdAt=datetime(2026, 1, 1, tzinfo=timezone.utc)
+                + timedelta(days=joined),
+            )
+        ]
+        if member
+        else []
+    )
     return Mock(id=team_id, isDefault=default, Members=members)
 
 
@@ -90,10 +102,26 @@ async def test_a_personal_request_without_a_team_acts_in_the_default_team(
     assert _teams_read(prisma.orgmember.find_first) == {
         "where": {"isDefault": True, "archivedAt": None},
         "include": {"Members": {"where": {"userId": USER, "status": "ACTIVE"}}},
-        "order_by": {"createdAt": "asc"},
     }
     prisma.teammember.find_first.assert_not_awaited()
     prisma.teammember.find_unique.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_of_two_default_teams_the_oldest_membership_decides(prisma: Mock):
+    """As `default_team_membership` decides, which hand-built contexts use."""
+    _org_member(
+        prisma,
+        personal=True,
+        teams=[
+            _team("team-newer", default=True, joined=5),
+            _team("team-older", default=True, joined=1),
+        ],
+    )
+
+    ctx = await get_request_context(_request(), PAYLOAD)
+
+    assert ctx.team_id == "team-older"
 
 
 @pytest.mark.asyncio

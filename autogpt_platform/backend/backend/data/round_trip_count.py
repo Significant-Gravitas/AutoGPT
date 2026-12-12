@@ -24,7 +24,7 @@ TRANSACTION_START = "transaction start"
 
 _OPERATION = re.compile(r"result:\s*(\w+)")
 _RAW_SQL = re.compile(r'query:\s*"(.*?)"\s*parameters:', re.DOTALL)
-_RAW_PARAMETERS = re.compile(r'parameters:\s*"(.*)"\s*\)', re.DOTALL)
+_RAW_PARAMETERS = re.compile(r'parameters:\s*"(.*?)"\s*\)', re.DOTALL)
 
 EngineRequest = Callable[..., Awaitable[Any]]
 

@@ -257,6 +257,74 @@ async def test_body_team_override_cannot_select_shared_team(rollout_boundary, mo
     membership.assert_awaited_once_with("owner", "personal")
 
 
+def _context(
+    *,
+    org_id: str = "personal",
+    team_id: str | None = "default-team",
+    org_is_personal: bool | None = True,
+    team_is_default: bool | None = True,
+) -> RequestContext:
+    return RequestContext(
+        user_id="owner",
+        org_id=org_id,
+        team_id=team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+        org_is_personal=org_is_personal,
+        team_is_default=team_is_default,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_context_that_read_the_scope_answers_without_the_lookup(
+    rollout_boundary,
+):
+    _, _, default = rollout_boundary
+
+    await org_rollout.require_personal_scope_without_collaboration(
+        "owner", "personal", "default-team", context=_context()
+    )
+
+    default.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "context, team_id",
+    [
+        (_context(org_id="another-org"), "default-team"),
+        (_context(team_id="another-team"), "default-team"),
+        (_context(org_is_personal=None), "default-team"),
+        (_context(team_is_default=None), "default-team"),
+        # Without a team the team fact wouldn't change the answer, but a
+        # context that didn't read it still isn't trusted.
+        (_context(team_id=None, team_is_default=None), None),
+    ],
+    ids=[
+        "another org",
+        "another team",
+        "no org fact",
+        "no team fact",
+        "no team fact, no team",
+    ],
+)
+async def test_a_context_for_another_scope_or_without_the_facts_is_looked_up(
+    rollout_boundary, context: RequestContext, team_id: str | None
+):
+    """The lookup decides, as it did before contexts carried the facts."""
+    _, _, default = rollout_boundary
+
+    await org_rollout.require_personal_scope_without_collaboration(
+        "owner", "personal", team_id, context=context
+    )
+
+    default.assert_awaited_once_with("owner")
+
+
 @pytest.mark.asyncio
 async def test_disabled_boundary_fails_closed_without_canonical_org(rollout_boundary):
     _, _, default = rollout_boundary

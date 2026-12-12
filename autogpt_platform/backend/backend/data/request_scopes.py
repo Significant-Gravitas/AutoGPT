@@ -30,10 +30,14 @@ _verified: ContextVar[dict[Scope, RequestContext] | None] = ContextVar(
 @contextmanager
 def request_scope_record() -> Iterator[None]:
     """Keep a record for the request handled inside this block."""
-    token = _verified.set({})
+    record: dict[Scope, RequestContext] = {}
+    token = _verified.set(record)
     try:
         yield
     finally:
+        # Tasks the request started hold this same dict: empty it, so none of
+        # them answers from it once the request is over.
+        record.clear()
         _verified.reset(token)
 
 
@@ -51,22 +55,7 @@ def record_request_context(ctx: RequestContext) -> None:
         return
     record[(ctx.user_id, ctx.org_id, ctx.team_id)] = ctx
     if ctx.team_id is not None:
-        record.setdefault(
-            (ctx.user_id, ctx.org_id, None),
-            RequestContext(
-                user_id=ctx.user_id,
-                org_id=ctx.org_id,
-                team_id=None,
-                is_org_owner=ctx.is_org_owner,
-                is_org_admin=ctx.is_org_admin,
-                is_org_billing_manager=ctx.is_org_billing_manager,
-                is_team_admin=False,
-                is_team_billing_manager=False,
-                seat_status=ctx.seat_status,
-                org_is_personal=ctx.org_is_personal,
-                team_is_default=False,
-            ),
-        )
+        record.setdefault((ctx.user_id, ctx.org_id, None), ctx.at_org_home())
 
 
 def verified_context(
