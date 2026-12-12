@@ -245,6 +245,30 @@ async def test_continuous_mode_dedupes_by_id_before_link(monkeypatch):
     ]
 
 
+async def test_one_shot_read_keeps_entries_that_share_a_link(monkeypatch):
+    """A one-shot read returns every entry, as it did before polling existed."""
+    block = ReadRSSFeedBlock()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+
+    front_page = "https://example.com/"
+    first = make_feed_entry(now, "First", front_page, 10)
+    second = make_feed_entry(now, "Second", front_page, 5)
+    parse_feed = AsyncMock(return_value={"entries": [first, second]})
+    monkeypatch.setattr(block, "parse_feed", parse_feed)
+
+    input_data = continuous_input(run_continuously=False)
+    outputs = [output async for output in block.run(input_data)]
+
+    expected = [
+        make_expected_entry(now, "First", front_page, 10),
+        make_expected_entry(now, "Second", front_page, 5),
+    ]
+    assert outputs == [
+        *[("entry", e) for e in expected],
+        ("entries", expected),
+    ]
+
+
 async def test_polling_rate_zero_is_clamped_to_one_second(monkeypatch):
     """Saved run-once workflows hold polling_rate=0 and must stay valid."""
     block = ReadRSSFeedBlock()

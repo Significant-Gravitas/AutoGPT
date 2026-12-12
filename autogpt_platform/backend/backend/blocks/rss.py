@@ -162,9 +162,10 @@ class ReadRSSFeedBlock(Block):
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         # The window cutoff is fixed at run start: advancing it to the newest
         # pub_date seen would skip entries from feeds that stamp local time as
-        # UTC and entries that appear late with an older pub_date. Entries already
-        # emitted in this run (by id, else link) are skipped instead; the set stays small because
-        # the run is bounded by max_duration_seconds.
+        # UTC and entries that appear late with an older pub_date. A continuous
+        # run skips the entries it already emitted (by id, else link) instead;
+        # the set stays small because the run is bounded by max_duration_seconds.
+        # A one-shot run returns every entry, as it did before polling existed.
         window_start = datetime.now(timezone.utc) - timedelta(
             minutes=input_data.time_period
         )
@@ -211,12 +212,14 @@ class ReadRSSFeedBlock(Block):
                 if pub_date < window_start:
                     continue
                 link = entry.get("link", "")
-                # The entry id is the primary key and the link the fallback, so
-                # distinct ids sharing a link are both emitted and an entry with
-                # an id but no link is not repeated on every poll.
-                entry_key = entry.get("id") or link
-                if entry_key and entry_key in emitted_keys:
-                    continue
+                entry_key = ""
+                if input_data.run_continuously:
+                    # The entry id is the primary key and the link the fallback,
+                    # so distinct ids sharing a link are both emitted and an entry
+                    # with an id but no link is not repeated on every poll.
+                    entry_key = entry.get("id") or link
+                    if entry_key and entry_key in emitted_keys:
+                        continue
 
                 rss_entry = RSSEntry(
                     title=entry.get("title", ""),
