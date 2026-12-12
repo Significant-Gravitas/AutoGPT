@@ -51,7 +51,11 @@ from backend.data.request_scopes import (
     in_request,
     verified_context,
 )
-from backend.data.request_slots import nested_slot_wait, request_slot
+from backend.data.request_slots import (
+    nested_slot_wait,
+    request_slot,
+    request_transaction_ended,
+)
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
 
@@ -71,15 +75,21 @@ class _RequestTransaction:
     """A request's transaction on its slot, shared while it is open by the
     task that opened it and every task that task starts
     (`live_request_transaction`). They take turns running statements on it
-    (`_one_at_a_time`)."""
+    (`_one_at_a_time`).
 
-    __slots__ = ("client", "tx", "turn", "open")
+    The tasks share one database session, so the locks any of them takes
+    belong to the request: they last until its transaction ends, and they
+    don't exclude each other, an exclusive lock one task holds included, as
+    advisory locks don't within a session. Mutual exclusion between the
+    request's own tasks is the request's business."""
+
+    __slots__ = ("client", "tx", "turn", "is_open")
 
     def __init__(self, client: Prisma, tx: Prisma) -> None:
         self.client = client
         self.tx = tx
         self.turn = asyncio.Lock()
-        self.open = True
+        self.is_open = True
 
 
 _active_live_request_transaction: ContextVar[_RequestTransaction | None] = ContextVar(
@@ -172,7 +182,7 @@ async def live_request_transaction(
     request starts without it (`context_without_live_tenancy_scopes`)."""
     request_client = client or prisma
     active = _active_live_request_transaction.get()
-    if active is not None and active.open:
+    if active is not None and active.is_open:
         if active.client is request_client:
             yield active.tx
             return
@@ -186,7 +196,7 @@ async def live_request_transaction(
                 yield tx
             finally:
                 _active_live_request_transaction.reset(token)
-                shared.open = False
+                shared.is_open = False
                 # A turn a task it started has under way ends before the
                 # transaction does.
                 async with shared.turn:
@@ -195,21 +205,24 @@ async def live_request_transaction(
 
 @asynccontextmanager
 async def _one_at_a_time(tx: Prisma) -> AsyncIterator[None]:
-    """A turn on *tx* for a barrier's statements, when *tx* is the request's
-    transaction that the request's tasks share (`live_request_transaction`):
-    one task's statements at a time, and the transaction ends only between
-    turns. Any other transaction is its caller's alone."""
+    """A turn on *tx* for a barrier's own statements, when *tx* is the
+    request's transaction that the request's tasks share
+    (`live_request_transaction`): one task's statements at a time, and the
+    transaction ends only between turns. Turns never nest: a turn's
+    statements reach no other barrier, and the lock isn't reentrant. Any other
+    transaction is its caller's alone.
+
+    Raises:
+        RequestTransactionEnded: a task the request started outlived the
+            request's transaction, which it had shared.
+    """
     active = _active_live_request_transaction.get()
     if active is None or active.tx is not tx:
         yield
         return
     async with active.turn:
-        if not active.open:
-            raise RuntimeError(
-                "A request's transaction ended while a task it started was "
-                "using it; work that outlives the request starts from "
-                "context_without_live_tenancy_scopes()"
-            )
+        if not active.is_open:
+            request_transaction_ended()
         yield
 
 
@@ -237,10 +250,12 @@ async def _request_or_direct_transaction(
 ) -> AsyncIterator[Prisma]:
     request_client = client or prisma
     active = _active_live_request_transaction.get()
-    if active is not None and active.open and active.client is request_client:
+    if active is not None and active.is_open and active.client is request_client:
         yield active.tx
         return
-    if in_request():
+    # A lease's barrier passes its own client: its transaction is on the
+    # lease pool's slots, never on a request's, even in a request.
+    if client is None and in_request():
         # The request has no transaction yet: a personal owner's, whose scopes
         # needed no locks (`_unlocked_context`), or any request whose first
         # barrier is this one. This one stands in for the request's own: on a
@@ -325,6 +340,18 @@ _active_actor_scopes: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
 _active_graph_scopes: ContextVar[frozenset[str]] = ContextVar(
     "active_graph_scopes", default=frozenset()
 )
+_LIVE_RESOURCE_LEASES = LiveLeases()
+_GRAPH_ATTACHMENT_LEASES = LiveLeases()
+_ALERT_CONDITION_LEASES = LiveLeases()
+_STORE_LISTING_VERSION_LEASES = LiveLeases()
+# The granted resource leases and every lease's holder, by the names the
+# lease tests read.
+_live_resource_leases = _LIVE_RESOURCE_LEASES.held
+_live_transaction_lease_holders = live_leases.holders
+
+
+async def release_all_live_transaction_leases() -> None:
+    await live_leases.release_all_holders()
 
 
 def context_without_live_tenancy_scopes() -> Context:
@@ -343,24 +370,6 @@ def context_without_live_tenancy_scopes() -> Context:
 
     context.run(clear)
     return context
-
-
-# A lease is held by a task of its own until it is released, which can be
-# after the request that took it has ended.
-_LIVE_RESOURCE_LEASES = LiveLeases(task_context=context_without_live_tenancy_scopes)
-_GRAPH_ATTACHMENT_LEASES = LiveLeases(task_context=context_without_live_tenancy_scopes)
-_ALERT_CONDITION_LEASES = LiveLeases(task_context=context_without_live_tenancy_scopes)
-_STORE_LISTING_VERSION_LEASES = LiveLeases(
-    task_context=context_without_live_tenancy_scopes
-)
-# The granted resource leases and every lease's holder, by the names the
-# lease tests read.
-_live_resource_leases = _LIVE_RESOURCE_LEASES.held
-_live_transaction_lease_holders = live_leases.holders
-
-
-async def release_all_live_transaction_leases() -> None:
-    await live_leases.release_all_holders()
 
 
 async def has_live_resource_access(

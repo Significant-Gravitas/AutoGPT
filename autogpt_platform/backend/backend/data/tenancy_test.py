@@ -1,7 +1,7 @@
 """Tests for the shared org/team visibility predicate."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
@@ -12,7 +12,7 @@ from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prometheus_client import REGISTRY
 
-from backend.data import request_slots, tenancy
+from backend.data import request_scopes, request_slots, tenancy
 from backend.data.tenancy import (
     BILLING_ONLY_ORG_ROLE,
     BILLING_ONLY_TEAM_ROLE,
@@ -224,15 +224,17 @@ async def test_the_request_ends_its_transaction_only_between_turns(mocker):
 
 @pytest.mark.asyncio
 async def test_a_task_that_outlives_the_requests_transaction_opens_its_own(mocker):
-    """It can't share a transaction that has ended: a turn on it is refused,
-    and a barrier it enters opens a transaction of its own."""
+    """It can't share a transaction that has ended: a turn on it is counted
+    and refused, and a barrier it enters opens a transaction of its own."""
     fake_prisma = _fake_transactions(mocker)
     later = asyncio.Event()
     outcome: dict[str, object] = {}
+    outlived = "autogpt_live_request_transactions_outlived_total"
+    before = REGISTRY.get_sample_value(outlived) or 0.0
 
     async def outlive(tx) -> None:
         await later.wait()
-        with pytest.raises(RuntimeError, match="outlives the request"):
+        with pytest.raises(request_slots.RequestTransactionEnded):
             async with tenancy._one_at_a_time(tx):
                 pass
         async with tenancy.live_request_transaction() as own:
@@ -246,6 +248,7 @@ async def test_a_task_that_outlives_the_requests_transaction_opens_its_own(mocke
 
     assert outcome["own"] is not ended
     assert fake_prisma.tx.call_count == 2
+    assert REGISTRY.get_sample_value(outlived) == before + 1
 
 
 @pytest.mark.asyncio
@@ -261,6 +264,43 @@ async def test_work_started_without_the_requests_tenancy_opens_its_own_transacti
 
     assert own is not outer
     assert fake_prisma.tx.call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_transaction_open", [True, False])
+async def test_a_leases_own_client_never_takes_a_request_slot(
+    mocker, monkeypatch, request_transaction_open: bool
+):
+    """A lease's barrier passes its own client: inside a request, whether or
+    not the request's transaction is open, its transaction is a direct one on
+    that client, on the lease pool's slots."""
+    _fake_transactions(mocker)
+    lease_tx = MagicMock()
+    lease_client = MagicMock()
+    lease_client.tx.return_value.__aenter__ = AsyncMock(return_value=lease_tx)
+    lease_client.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+    slots_taken = 0
+    take_slot = tenancy.request_slot
+
+    @asynccontextmanager
+    async def counted_slot(*, bounded_wait: bool = False):
+        nonlocal slots_taken
+        slots_taken += 1
+        async with take_slot(bounded_wait=bounded_wait):
+            yield
+
+    monkeypatch.setattr(tenancy, "request_slot", counted_slot)
+
+    with request_scopes.request_scope_record():
+        async with (
+            tenancy.live_request_transaction()
+            if request_transaction_open
+            else nullcontext()
+        ):
+            async with tenancy._request_or_direct_transaction(lease_client) as tx:
+                assert tx is lease_tx
+
+    assert slots_taken == int(request_transaction_open)
 
 
 @pytest.mark.asyncio

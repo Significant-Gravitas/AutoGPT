@@ -25,7 +25,6 @@ here: renewing or releasing one is answered as granted, by any replica.
 import asyncio
 import logging
 from contextlib import AbstractAsyncContextManager, suppress
-from contextvars import Context
 from time import monotonic
 from typing import Any, Callable, TypeVar
 from uuid import uuid4
@@ -54,15 +53,9 @@ class LeaseReleased(ConflictError):
 
 class LiveLeases:
     """The granted leases of one kind, by id: the event that releases each and
-    the task holding its body open.
+    the task holding its body open."""
 
-    *task_context* makes the context each holder task starts in, a copy of
-    the caller's by default: a holder can outlive the call that took its
-    lease, so the tenancy leases start theirs without the request's tenancy
-    state (`backend.data.tenancy.context_without_live_tenancy_scopes`)."""
-
-    def __init__(self, task_context: Callable[[], Context] | None = None) -> None:
-        self._task_context = task_context
+    def __init__(self) -> None:
         self.held: dict[str, tuple[asyncio.Event, asyncio.Task[None]]] = {}
         self._results: dict[str, Any] = {}
         self._pending: dict[str, tuple[asyncio.Event, asyncio.Future[Any]]] = {}
@@ -126,13 +119,7 @@ class LiveLeases:
                 self._forget(lease_id)
 
         task = _track(
-            asyncio.create_task(
-                hold(),
-                name=f"{task_name}:{lease_id}",
-                context=self._task_context() if self._task_context else None,
-            ),
-            release,
-            ready,
+            asyncio.create_task(hold(), name=f"{task_name}:{lease_id}"), release, ready
         )
         self._pending[lease_id] = (release, ready)
         try:
