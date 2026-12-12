@@ -17,6 +17,7 @@ import logging
 import pickle
 import threading
 import time
+import uuid
 from collections.abc import Awaitable
 from dataclasses import dataclass
 from functools import cache, wraps
@@ -286,6 +287,7 @@ def cached(
     maxsize: int = 128,
     ttl_seconds: int,
     shared_cache: bool = False,
+    versioned: bool = False,
     refresh_ttl_on_get: bool = False,
     cache_none: bool = True,
     max_concurrent_misses: int = MAX_CONCURRENT_MISSES,
@@ -302,6 +304,7 @@ def cached(
     Args:
         maxsize: Maximum number of cached entries (only for in-memory cache)
         ttl_seconds: Time to live in seconds. Required - entries must expire.
+        versioned: For async shared caches, isolate reads across full clears.
         shared_cache: If True, use Redis for cross-process caching. A
             coroutine's reads and writes never block its event loop, and are
             best effort: when Redis doesn't answer within
@@ -343,6 +346,28 @@ def cached(
     def decorator(target_func: Callable[P, R]) -> CachedFunction[P, R]:
         func_name = target_func.__name__
         signature = inspect.signature(target_func)
+        if versioned and not (
+            shared_cache and inspect.iscoroutinefunction(target_func)
+        ):
+            raise ValueError("versioned requires an async shared cache")
+        generation_key = f"cache-generation:{func_name}"
+
+        async def _generation() -> bytes | str:
+            # A fresh random token on eviction, too: never reuse a namespace
+            # whose late writes could still be alive on another shard.
+            async with asyncio.timeout(REDIS_OP_TIMEOUT_S):
+                client = await _get_async_redis()
+                current = await client.get(generation_key)
+                if current is not None:
+                    return current
+                token = uuid.uuid4().hex.encode()
+                previous = await client.set(generation_key, token, nx=True, get=True)
+                return previous if isinstance(previous, (bytes, str)) else token
+
+        def _namespace(token: bytes | str) -> str:
+            generation = token.decode() if isinstance(token, bytes) else token
+            return f"{func_name}:{generation}"
+
         cache_storage: dict[tuple, CachedValue] = {}
         # Names this function's coordinator on each loop.
         in_flight_token = object()
@@ -468,9 +493,20 @@ def cached(
             @wraps(target_func)
             async def async_wrapper(*args: P.args, **kwargs: P.kwargs):
                 key = _make_hashable_key(*_bind_arguments(signature, args, kwargs))
-                redis_key = _make_redis_key(key, func_name) if shared_cache else ""
+                namespace = func_name
+                if versioned:
+                    try:
+                        namespace = _namespace(await _generation())
+                    except Exception as exc:
+                        # No trusted namespace: bypass Redis and retain the
+                        # per-process limit on simultaneous database queries.
+                        logger.warning(
+                            "Cannot read cache generation for %s: %r", func_name, exc
+                        )
+                        async with _in_flight().turns:
+                            return await target_func(*args, **kwargs)
+                redis_key = _make_redis_key(key, namespace) if shared_cache else ""
 
-                # Fast path: check cache without lock
                 if shared_cache:
                     result = await _aget_from_redis(redis_key)
                 else:
@@ -571,11 +607,19 @@ def cached(
         def cache_clear(pattern: str | None = None) -> None:
             """Clear cache entries. If pattern provided, clear matching entries."""
             if shared_cache:
+                if versioned and not pattern:
+                    # All processes switch keys, including for in-flight
+                    # deduplication. Entries under the old token expire by TTL.
+                    _get_redis().set(generation_key, uuid.uuid4().hex.encode())
+                    return
+                namespace = func_name
+                if versioned:
+                    namespace = _namespace(_get_redis().get(generation_key) or b"")
                 # SCAN must fan out across every primary on a cluster — without
                 # target_nodes the scan only walks the shard the client is
                 # bound to, leaving stale keys on the other shards.
                 match_pattern = (
-                    f"cache:{func_name}:{pattern}"
+                    f"cache:{namespace}:{pattern}"
                     if pattern
                     else f"cache:{func_name}:*"
                 )
@@ -609,9 +653,12 @@ def cached(
 
         def cache_info() -> dict[str, int | None]:
             if shared_cache:
+                namespace = func_name
+                if versioned:
+                    namespace = _namespace(_get_redis().get(generation_key) or b"")
                 cache_keys = list(
                     _get_redis().scan_iter(
-                        f"cache:{func_name}:*",
+                        f"cache:{namespace}:*",
                         count=_SCAN_BATCH_SIZE,
                         target_nodes=RedisCluster.PRIMARIES,
                     )
@@ -632,7 +679,10 @@ def cached(
             """Delete a specific cache entry. Returns True if entry existed."""
             key = _make_hashable_key(*_bind_arguments(signature, args, kwargs))
             if shared_cache:
-                redis_key = _make_redis_key(key, func_name)
+                namespace = func_name
+                if versioned:
+                    namespace = _namespace(_get_redis().get(generation_key) or b"")
+                redis_key = _make_redis_key(key, namespace)
                 deleted_count = cast(int, _get_redis().delete(redis_key))
                 return deleted_count > 0
             else:

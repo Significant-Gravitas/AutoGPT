@@ -1,6 +1,7 @@
 """The public store search cache, against the real Redis."""
 
 import asyncio
+import inspect
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -142,8 +143,8 @@ async def test_a_burst_of_distinct_searches_runs_a_capped_number_of_queries_at_o
 
 
 class _RedisThatKeepsNothing:
-    async def get(self, key: str) -> None:
-        return None
+    async def get(self, key: str) -> bytes | None:
+        return b"test" if key.startswith("cache-generation:") else None
 
     async def getex(self, key: str, ex: int | None = None) -> None:
         return None
@@ -166,6 +167,43 @@ async def _search(query: str):
         page=1,
         page_size=20,
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_late_listing_read_cannot_restore_a_withdrawn_version():
+    name = uuid.uuid4().hex
+    started, release = asyncio.Event(), asyncio.Event()
+    live = 3
+
+    async def read(**kwargs):
+        version = live
+        if version == 3:
+            started.set()
+            await release.wait()
+        return version
+
+    details = store_cache.get_cached_agent_details
+    # A second wrapper has its own in-flight table, like another worker.
+    other_worker = cache_util.cached(
+        ttl_seconds=300, shared_cache=True, versioned=True
+    )(inspect.unwrap(details))
+    with patch.object(store_cache.store_db, "get_store_agent_details", read):
+        old = asyncio.create_task(details(name, "agent"))
+        try:
+            async with asyncio.timeout(10):
+                await started.wait()
+            live = 2
+            await asyncio.to_thread(other_worker.cache_clear)
+            # A later request must not join the old in-flight computation.
+            async with asyncio.timeout(10):
+                assert await details(name, "agent") == 2
+        finally:
+            release.set()
+            await old
+        assert old.result() == 3
+        assert await details(name, "agent") == 2
+        assert await other_worker(name, "agent") == 2
+        assert await asyncio.to_thread(other_worker.cache_delete, name, "agent")
 
 
 def _agent_row() -> dict:
