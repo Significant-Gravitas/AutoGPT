@@ -51,6 +51,8 @@ build_frontend_environment() {
     LC_ALL=C.UTF-8
     NODE_ENV=production
     NEXT_TELEMETRY_DISABLED=1
+    MALLOC_ARENA_MAX=2
+    NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=256}"
     PORT=3001
     HOSTNAME=127.0.0.1
     # Only nginx reaches 127.0.0.1:3001, and it sends the visitor alone.

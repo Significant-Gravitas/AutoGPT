@@ -21,7 +21,7 @@ installation you intend to keep.
 
 - Docker Engine or Docker Desktop capable of running Linux containers on
   `linux/amd64` or `linux/arm64`. Building locally also requires Docker Buildx.
-- More than the measured 5–6 GiB of appliance memory use, with additional
+- More than the measured 2.8–3.4 GiB of appliance memory use, with additional
   headroom for agents, local models, and workload growth.
 - To build the image from source instead of pulling it, more than 8 GiB of
   memory available to Docker while it builds. The frontend build step alone
@@ -100,7 +100,7 @@ docker run --rm "${IMAGE}"
 Skip this check if you want to proceed directly to a persistent installation;
 Quick start performs the same first-boot work against its named volume. The
 check runs in the foreground. First boot may take several minutes and use
-roughly 5–6 GiB of memory; press Ctrl-C to stop it. That interruption is safe
+roughly 2.8–3.4 GiB of memory; press Ctrl-C to stop it. That interruption is safe
 for this check because `--rm` discards its anonymous `/data` volume. Do not
 generalize it to an installation that uses a named volume. The command does not
 publish the web port. Use the full setup below for a usable installation.
@@ -196,7 +196,7 @@ until explicitly stopped, so `docker exec` is not a reliable way to run
 the affected volume from a separate recovery environment. Do not use it without
 inspecting whether the migration's database changes completed.
 
-Test installations used about 5–6 GiB of memory during startup and steady-state
+Test installations used about 2.8–3.4 GiB of memory during startup and steady-state
 health checks. This is measured guidance, not a guaranteed minimum; allow
 headroom for enabled services, agents, local models, and workload growth. On
 Docker Desktop for macOS or Linux, or Windows in Hyper-V mode, make sure the
@@ -1181,7 +1181,7 @@ logs a warning, and startup continues without the catalog. Set
 | Port `3300` opens but auth actions fail | Use `--publish 127.0.0.1:3300:3000` and set `AUTOGPT_PUBLIC_URL=http://localhost:3300`, then replace the container. |
 | Signup shows **Email Not Allowed** | Inspect the API response or container logs to distinguish closed registration from an allowlist miss. Set `AUTH_ALLOW_NEW_ACCOUNTS=true` with an exact-address `AUTH_SIGNUP_ALLOWLIST=owner@example.com`, replace the container, create the intended accounts, and close signup again. |
 | The container remains `starting` or becomes `unhealthy` | First boot can take several minutes. Run `autogpt-healthcheck` and inspect container logs for the first failed service. |
-| The container is OOM-killed or repeatedly restarts during startup | The appliance uses about 5–6 GiB before workload headroom. On Docker Desktop, increase the VM memory allocation under **Settings → Resources**, or in `.wslconfig` with the Windows WSL 2 backend. |
+| The container is OOM-killed or repeatedly restarts during startup | The appliance uses about 2.8–3.4 GiB before workload headroom. On Docker Desktop, increase the VM memory allocation under **Settings → Resources**, or in `.wslconfig` with the Windows WSL 2 backend. |
 | Startup refuses to continue after an interrupted migration | Follow the empty-install versus existing-install recovery procedure in [Quick start](#quick-start). The restart-looping container cannot reliably run `docker exec`; do not mark the migration applied or rolled back until you verify which database changes completed. |
 | Startup rejects `DB_CONNECTION_LIMIT`, `DB_CONNECT_TIMEOUT`, or `DB_POOL_TIMEOUT` | Use an integer in the supported range: `1`–`5`, `1`–`600`, and `1`–`3600`, respectively. |
 | Startup rejects legacy JWT secrets | Remove `JWT_VERIFY_KEY` and `SUPABASE_JWT_SECRET` for a fresh Better Auth installation. Set `AUTOGPT_ENABLE_LEGACY_AUTH=true` only for an intentional legacy-auth migration, and set both legacy variables to the same shared secret of at least 32 characters. |

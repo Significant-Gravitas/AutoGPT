@@ -205,7 +205,15 @@ RUN groupadd --system --gid 10001 autogpt \
     && chmod -R a+rX /opt/autogpt/single-container /usr/share/licenses/autogpt-platform /usr/share/licenses/falkordb /usr/share/licenses/redis \
     && find /opt/autogpt/single-container -type f \( -name '*.sh' -o -name 'entrypoint' -o -name 'autogpt-*' \) -exec chmod 0755 {} + \
     && ln -sf /opt/autogpt/single-container/healthcheck.sh /usr/local/bin/autogpt-healthcheck \
-    && ln -sf /opt/autogpt/single-container/promote-admin.sh /usr/local/bin/autogpt-admin
+    && ln -sf /opt/autogpt/single-container/promote-admin.sh /usr/local/bin/autogpt-admin \
+    && /app/autogpt_platform/backend/.venv/bin/python \
+        /opt/autogpt/single-container/python/optimize_prisma.py \
+    && /app/autogpt_platform/backend/.venv/bin/python \
+        /opt/autogpt/single-container/python/optimize_runtime.py optimize-deps \
+    && /app/autogpt_platform/backend/.venv/bin/python -m compileall -q -j 0 \
+        /app/autogpt_platform/backend/.venv/lib/python3.13/site-packages/prisma \
+        /app/autogpt_platform/backend/.venv/lib/python3.13/site-packages/stripe \
+        /opt/autogpt/single-container/python
 
 # Everything above changes only when dependencies do. Everything below changes
 # with AutoGPT's code, so it goes last and a new commit reuses the layers above.
@@ -235,7 +243,15 @@ COPY --from=backend-code /app/docs /app/docs
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root \
     && rm -f /app/autogpt_platform/backend/config.json \
-    && ln -s /data/config/backend.json /app/autogpt_platform/backend/config.json
+    && ln -s /data/config/backend.json /app/autogpt_platform/backend/config.json \
+    && /app/autogpt_platform/backend/.venv/bin/python \
+        /opt/autogpt/single-container/python/optimize_runtime.py build-manifests \
+        /opt/autogpt/single-container/python \
+    && chmod 0644 /opt/autogpt/single-container/python/_blocks_manifest.json \
+        /opt/autogpt/single-container/python/_rpc_clients_manifest.json \
+    && /app/autogpt_platform/backend/.venv/bin/python -m compileall -q -j 0 \
+        /app/autogpt_platform/autogpt_libs \
+        /app/autogpt_platform/backend/backend
 
 ENV PATH="/opt/rabbitmq/sbin:/opt/erlang/bin:/opt/openssl/bin:/usr/lib/postgresql/15/bin:/app/autogpt_platform/backend/.venv/bin:${PATH}" \
     ERLANG_INSTALL_PATH_PREFIX=/opt/erlang \
