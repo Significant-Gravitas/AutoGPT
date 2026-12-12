@@ -1097,6 +1097,34 @@ export class TurnRuntime {
     const answered = rows.find((r) => r.sequence === start - 1);
     const unwritten =
       answered?.role === "user" ? this.takeUnwrittenPrompts(view, rows) : [];
+    // If a sent prompt at the tail already has its own saved row (different
+    // from the row this turn answers), pair it with its own row first so it
+    // never sits immediately before another tab's turn.
+    const tailPrompt = this.segments[this.segments.length - 1];
+    if (
+      answered?.role === "user" &&
+      tailPrompt?.kind === "user" &&
+      tailPrompt.sequence === null &&
+      tailPrompt.persistedId &&
+      answered.id !== tailPrompt.persistedId
+    ) {
+      const ownRow = locatePrompt(
+        tailPrompt,
+        rows,
+        promptFloor(this.segments, this.segments.length - 1, this.ownedFrom),
+      );
+      if (
+        ownRow &&
+        typeof ownRow.sequence === "number" &&
+        ownRow.sequence < start
+      ) {
+        this.segments[this.segments.length - 1] = withPromptRow(
+          tailPrompt,
+          ownRow,
+        );
+        this.placeGapBefore(this.segments.length - 1, view, rows);
+      }
+    }
     // Rows another tab (or the server) persisted between the tail and this turn.
     const gap =
       this.ownedFrom === null
@@ -1405,7 +1433,8 @@ export class TurnRuntime {
     if (
       prompt?.kind === "user" &&
       prompt.sequence === null &&
-      row?.role === "user"
+      row?.role === "user" &&
+      (!prompt.persistedId || row.id === prompt.persistedId)
     ) {
       this.segments[index - 1] = withPromptRow(prompt, row);
       this.placeGapBefore(index - 1, view, rows);
