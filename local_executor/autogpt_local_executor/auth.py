@@ -36,13 +36,23 @@ from typing import IO, Any
 import httpx
 import keyring
 
-from . import sign_in_pages
+from . import keychain, sign_in_pages
 from .audit import _fallback_path
 from .config import ShimConfig, _canonical_endpoint
+from .keychain import EARLIER_SERVICE
+from .keychain import SERVICE as KEYCHAIN_SERVICE
 
 logger = logging.getLogger(__name__)
 
-KEYCHAIN_SERVICE = "autogpt-local-executor"
+# How long a read that finds no sign-in under the name people read waits
+# for the stored sign-in's turn, to move one an earlier version kept
+# (KeychainTokenStore._carried_over). Past it the earlier one is read where
+# it is, and moved by a later read.
+CARRY_OVER_TURN_SECONDS = 5.0
+# How long a start's own look at the sign-in stands in for the read its
+# first connection makes, counted from when the start's reads of the
+# keychain are done (KeychainTokenStore.look_for_a_start).
+START_LOOK_SECONDS = 30.0
 # How long a token exchange, or a sign-out's revocations, may take in all.
 # The stored sign-in's turn (KeychainTokenStore.turn) is held across them, so
 # an endpoint that took a request and then went quiet would otherwise hold
@@ -506,6 +516,9 @@ class KeychainTokenStore:
     the record's turn (turn), across processes.
     """
 
+    # The clock a start's look is timed by (look_for_a_start).
+    _clock = staticmethod(time.monotonic)
+
     def __init__(self, config: ShimConfig) -> None:
         self.scope = CredentialScope.from_config(config)
         identity = json.dumps(asdict(self.scope), sort_keys=True, separators=(",", ":"))
@@ -516,6 +529,9 @@ class KeychainTokenStore:
         # The turn kept with it (turn), so that no other process sends the
         # refresh token its exchange used up.
         self._kept_turn: _Turn | None = None
+        # What a start read of the sign-in, and when the time it is good
+        # for began (look_for_a_start, start_reads_done).
+        self._start_look: tuple[dict[str, str], float] | None = None
 
     @contextlib.asynccontextmanager
     async def turn(self) -> AsyncIterator[None]:
@@ -586,9 +602,60 @@ class KeychainTokenStore:
         except CredentialScopeError:
             return False
 
+    def look_for_a_start(self) -> bool:
+        """Whether a sign-in for this deployment is kept, read once in the
+        caller's own thread, for a daemon that is starting: with none it
+        has nothing to connect with, and ends before it reads the audit
+        log's key, which a start with no sign-in has no use for.
+
+        What it read is handed to the next get_access_token, which is the
+        read the daemon's first connection makes: the one item is then
+        read once at a start and not twice. On macOS every read of an item
+        another build wrote is asked about again unless the person chose
+        Always Allow.
+
+        Only for START_LOOK_SECONDS, counted from when the start has made
+        its last read of the keychain (start_reads_done). The read of the
+        audit log's key comes after this one, and on macOS a person may
+        take any time over the question about it: counted from this read,
+        that time used the look up, and the connection's own read was one
+        more question. Past START_LOOK_SECONDS the connection reads for
+        itself, as every later one does: a daemon that is paused before it
+        connects does so much later, and by then another program may have
+        signed this computer out. A sign-out another program makes while
+        the look waits is not seen: AutoGPT then refuses the connection,
+        and the start ends as one whose sign-in was not taken.
+
+        A record that can't be read or verified raises as _read_record
+        does, and nothing is kept."""
+        self._start_look = None
+        record = self._read_record()
+        if record is not None:
+            self._start_look = (record, self._clock())
+        return record is not None
+
+    def start_reads_done(self) -> None:
+        """Count the time a start's look is good for from now: the start
+        has made its last read of the keychain (look_for_a_start)."""
+        if self._start_look is not None:
+            self._start_look = (self._start_look[0], self._clock())
+
     async def get_access_token(self) -> str | None:
+        look, self._start_look = self._start_look, None
+        if look is not None and self._clock() - look[1] <= START_LOOK_SECONDS:
+            return look[0]["access_token"]
         record = await asyncio.to_thread(self._read_record)
         return record["access_token"] if record is not None else None
+
+    async def get_tokens(self) -> tuple[str | None, str | None]:
+        """The access token and the refresh token, from one read of the
+        keychain: for a sign-out, which sends both. Read one after the
+        other they were two reads of one item, and on macOS two questions
+        about an item another build wrote."""
+        record = await asyncio.to_thread(self._read_record)
+        if record is None:
+            return None, None
+        return record["access_token"], record["refresh_token"]
 
     async def store_tokens(self, access_token: str, refresh_token: str) -> None:
         """Persist one versioned, deployment-bound token pair atomically, in
@@ -600,13 +667,43 @@ class KeychainTokenStore:
         record = self._record(access_token, refresh_token)
         async with self.turn():
             # To its end, cancelled or not: the turn isn't let go under it.
-            await _to_its_end(
-                lambda: keyring.set_password(KEYCHAIN_SERVICE, self._record_key, record),
-                self._forget_unsaved_refresh,
-            )
+            await _to_its_end(lambda: self._store(record), self._the_stored_sign_in_changed)
 
-    def _forget_unsaved_refresh(self) -> None:
+    def _store(self, record: str) -> None:
+        """Store a new sign-in under the name people read, and take away
+        one an earlier version kept under its own name: left there, an
+        older version started again would find it and send its refresh
+        token, which this sign-in's first refresh makes a used-up one."""
+        keychain.write(keyring, KEYCHAIN_SERVICE, self._record_key, record)
+        self._forget_the_earlier_one()
+
+    def _forget_the_earlier_one(self) -> None:
+        """Take away the sign-in an earlier version kept, after the one
+        under the name people read was stored, and say so in the log where
+        it is still there afterwards (keychain.forget). The stored one is
+        the one read from now on, so nothing more fails for it here: a
+        sign-out, which leaves nothing under the first name, is what must
+        not leave this one (_delete_record)."""
+        try:
+            gone = keychain.forget(keyring, EARLIER_SERVICE, self._record_key)
+        except Exception as exc:
+            # Its kind and not its text, as for every keychain failure.
+            why = type(exc).__name__
+        else:
+            if gone:
+                return
+            why = "it is still there"
+        logger.warning("The sign-in an earlier version kept could not be removed (%s)", why)
+
+    def _the_stored_sign_in_changed(self) -> None:
+        """Forget what this store kept from before a change to the stored
+        sign-in went through: a refreshed pair that waited to be stored,
+        and what a start read (look_for_a_start), which the next
+        get_access_token would otherwise hand on in the changed sign-in's
+        place. Every write and delete of the record ends with it
+        (_to_its_end), and a new one must too."""
         self.unsaved_refresh = None
+        self._start_look = None
 
     async def store_refreshed(self, tokens: RefreshedTokens) -> bool:
         """Store a refreshed pair while the keychain still holds the refresh
@@ -637,10 +734,10 @@ class KeychainTokenStore:
             if current is None or current["refresh_token"] != tokens.used_refresh_token:
                 stored.append(False)
                 return
-            keyring.set_password(KEYCHAIN_SERVICE, self._record_key, record)
+            keychain.write(keyring, KEYCHAIN_SERVICE, self._record_key, record)
             stored.append(True)
 
-        await _to_its_end(store_if_unchanged, self._forget_unsaved_refresh)
+        await _to_its_end(store_if_unchanged, self._the_stored_sign_in_changed)
         return stored[0]
 
     def _record(self, access_token: str, refresh_token: str) -> str:
@@ -664,13 +761,26 @@ class KeychainTokenStore:
         turn is held until the keychain call is over, even if the caller is
         cancelled meanwhile (_to_its_end)."""
         async with self.turn():
-            await _to_its_end(self._delete_record, self._forget_unsaved_refresh)
+            await _to_its_end(self._delete_record, self._the_stored_sign_in_changed)
 
     def _delete_record(self) -> None:
-        try:
-            keyring.delete_password(KEYCHAIN_SERVICE, self._record_key)
-        except keyring.errors.PasswordDeleteError:
-            pass
+        """Under both names: one an earlier version kept is this
+        deployment's sign-in too, which a read would otherwise find again
+        and carry over.
+
+        Each of the two is tried, and where either is still there
+        afterwards (keychain.forget) the sign-out fails, as it does where
+        the keychain refuses a delete outright. Said to be done with the
+        earlier one left, the sign-out was undone by the next read: the
+        computer read as signed in, with a sign-in AutoGPT had ended."""
+        gone = [
+            keychain.forget(keyring, service, self._record_key)
+            for service in (KEYCHAIN_SERVICE, EARLIER_SERVICE)
+        ]
+        if not all(gone):
+            raise keyring.errors.PasswordDeleteError(
+                "The stored sign-in could not be removed from the keychain"
+            )
 
     async def get_refresh_token(self) -> str | None:
         record = await asyncio.to_thread(self._read_record)
@@ -678,6 +788,8 @@ class KeychainTokenStore:
 
     def _read_record(self) -> dict[str, str] | None:
         stored = keyring.get_password(KEYCHAIN_SERVICE, self._record_key)
+        if stored is None:
+            stored = self._carried_over()
         if stored is None:
             return None
         try:
@@ -698,6 +810,70 @@ class KeychainTokenStore:
                 "Run `autogpt-shim auth` with the intended deployment configuration."
             ) from None
         return {"access_token": record["access_token"], "refresh_token": record["refresh_token"]}
+
+    def _carried_over(self) -> str | None:
+        """The sign-in a version before keychain.SERVICE kept under its own
+        name, moved to the name people read, or None where there is none.
+        For a read that found nothing under that name.
+
+        Moved, and not copied: the platform replaces the refresh token at
+        every refresh, so a copy left under the earlier name would hold a
+        used-up one from the first refresh on, and an older version started
+        again would send it, which the platform answers by ending the
+        sign-in. With the earlier item gone that version finds no sign-in,
+        and asks for one.
+
+        In the record's turn, which an earlier version takes under the
+        same name: one look at the earlier item and the write that follows
+        it are one step for every process, so no refresh, sign-in or
+        sign-out of another lands between them. That look is the only read
+        of the earlier item: on macOS it is the one a person is asked
+        about, and from the move on the item is this build's own. Where the
+        turn is another's for longer than CARRY_OVER_TURN_SECONDS, the
+        earlier item is read where it is and moved by a later read.
+
+        So the turn is held while a person answers that question, and
+        another process's sign-in, sign-out or refresh for this record
+        waits meanwhile, and past TURN_WAIT_SECONDS says it is busy,
+        having changed nothing. Reading the earlier item before the turn
+        is taken would not spare that: what was read then could be gone or
+        used up by the time the turn is had (an earlier version's sign-out
+        or refresh, which nothing but the turn keeps out), so it would
+        have to be read again inside the turn, and a second read is a
+        second question for whoever chose Allow and not Always Allow,
+        asked with the turn held all the same."""
+        if self._record_key in _turns_held.get():
+            return self._move_the_earlier_one()
+        turn = _Turn(self._record_key)
+        try:
+            if not _took(turn, CARRY_OVER_TURN_SECONDS):
+                return keyring.get_password(EARLIER_SERVICE, self._record_key)
+            return self._move_the_earlier_one()
+        finally:
+            turn.release()
+
+    def _move_the_earlier_one(self) -> str | None:
+        """With the record's turn held: what is under the name people read
+        by now, or else the earlier version's sign-in, moved there."""
+        stored = keyring.get_password(KEYCHAIN_SERVICE, self._record_key)
+        if stored is not None:
+            # Another process moved it, or signed in, while this one waited.
+            return stored
+        earlier = keyring.get_password(EARLIER_SERVICE, self._record_key)
+        if earlier is None:
+            return None
+        try:
+            keychain.write(keyring, KEYCHAIN_SERVICE, self._record_key, earlier)
+        except Exception as exc:
+            # Read all the same: it is the sign-in, and a later read moves it.
+            logger.warning(
+                "The sign-in an earlier version kept could not be moved to the name this "
+                "one keeps it under (%s). It is used where it is.",
+                type(exc).__name__,
+            )
+            return earlier
+        self._forget_the_earlier_one()
+        return earlier
 
 
 def _revocation(token: str, token_type_hint: str, client_id: str) -> dict[str, str]:
@@ -734,7 +910,9 @@ class Ended:
     # the revocations, and "deleted" where only this computer's copy is
     # gone (AutoGPT goes on accepting that sign-in until it runs out).
     # Without the turn nothing is deleted: "revoked" then too, or "kept"
-    # where AutoGPT did not take them.
+    # where AutoGPT did not take them. "kept" in the turn as well, where
+    # AutoGPT did not take them and this computer's copy could not be
+    # deleted either: never "deleted" of what is still there.
     said: str
     # Whether it was done in the stored sign-in's turn. Where not, another
     # process had the turn, between its look at the keychain and its
@@ -823,29 +1001,51 @@ def _end_what_is_kept(kept: KeptSignIn, give_up: float, *, in_turn: bool) -> str
 
     AutoGPT is asked before an entry goes, and at once where the turn is
     another program's: for _ASK_SECONDS_AT_LEAST where `give_up` is sooner
-    than that, counted from once the keychain has been read."""
-    try:
-        stored = keyring.get_password(kept.service, kept.entry)
-    except Exception as exc:
-        # Not readable (a keychain that is locked): there is nothing to
-        # send, and in the turn the entry is still deleted where it can be.
-        logger.warning("A kept sign-in could not be read: %s", type(exc).__name__)
-        stored = ""
+    than that, counted from once the keychain has been read.
+
+    A sign-in is looked for under the name people read and under the one
+    an earlier version kept it under (_names_of), whichever of the two was
+    written down: it is moved from one to the other at its first read, and
+    a note of it may be from before the move or after.
+
+    An entry that is still there after its delete (keychain.forget) is
+    said in the log, and as "kept" where AutoGPT did not take the
+    revocations."""
+    names = _names_of(kept.service)
+    stored = None
+    for service in names:
+        try:
+            stored = keyring.get_password(service, kept.entry)
+        except Exception as exc:
+            # Not readable (a keychain that is locked): there is nothing to
+            # send, and in the turn the entry is still deleted where it can be.
+            logger.warning("A kept sign-in could not be read: %s", type(exc).__name__)
+            stored = ""
+        if stored is not None:
+            break
     if stored is None:
         return "none"
     give_up = max(give_up, time.monotonic() + _ASK_SECONDS_AT_LEAST)
     revoked = False
+    gone = True
     try:
         revoked = _ask_to_revoke(kept, stored, give_up)
     finally:
         if in_turn:
-            try:
-                keyring.delete_password(kept.service, kept.entry)
-            except keyring.errors.PasswordDeleteError:
-                pass
-    if not in_turn:
+            gone = all([keychain.forget(keyring, service, kept.entry) for service in names])
+    if not gone:
+        logger.warning("A kept sign-in could not be deleted from this computer's keychain")
+    if not in_turn or not gone:
         return "revoked" if revoked else "kept"
     return "revoked" if revoked else "deleted"
+
+
+def _names_of(service: str) -> tuple[str, ...]:
+    """The keychain names a sign-in written down under `service` may be
+    kept under: both of AutoGPT's for either of them, the one people read
+    first, and any other name alone."""
+    ours = (KEYCHAIN_SERVICE, EARLIER_SERVICE)
+    return ours if service in ours else (service,)
 
 
 def _ask_to_revoke(kept: KeptSignIn, stored: str, give_up: float) -> bool:
@@ -1079,8 +1279,11 @@ class OAuthFlow:
         """
         self._ensure_scope()
         async with self.token_store.turn():
-            access = await self.token_store.get_access_token()
-            refresh = await self.token_store.get_refresh_token()
+            if isinstance(self.token_store, KeychainTokenStore):
+                access, refresh = await self.token_store.get_tokens()
+            else:
+                access = await self.token_store.get_access_token()
+                refresh = await self.token_store.get_refresh_token()
             tokens = (
                 (access, "access_token"),
                 (refresh, "refresh_token"),

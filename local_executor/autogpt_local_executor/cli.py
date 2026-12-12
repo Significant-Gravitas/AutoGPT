@@ -32,7 +32,10 @@ from pydantic import ValidationError
 
 if TYPE_CHECKING:
     from . import local_state
+    from .auth import KeychainTokenStore
     from .config import ShimConfig
+
+logger = logging.getLogger(__name__)
 
 
 def main() -> None:
@@ -504,15 +507,29 @@ async def _cmd_start(config) -> int:
         if config.enable_hardware:
             print("Note: enable_hardware has no effect yet; no hardware access is offered.")
         print("Press Ctrl+C to stop.\n")
+        store = KeychainTokenStore(config)
         # Building it reads the audit log's key from the keychain, here and
-        # now, on this thread. A keychain that asks a person first (macOS,
-        # of an item another build wrote) holds that read for as long as
-        # the person takes: said, and the state kept young meanwhile, so
-        # that nothing reads a daemon that waits as one that is not running.
+        # now, on this thread, and the look before it reads the sign-in. A
+        # keychain that asks a person first (macOS, of an item another
+        # build wrote) holds a read for as long as the person takes: said,
+        # and the state kept young meanwhile, so that nothing reads a
+        # daemon that waits as one that is not running.
         with state.reading_the_keychain() if state is not None else contextlib.nullcontext():
-            daemon = ShimDaemon(
-                config=config, token_store=KeychainTokenStore(config), local_state=state
-            )
+            # Not where this computer is paused, or where that can't be
+            # told: a paused daemon makes no connection, so it reads no
+            # sign-in, and it stays running, signed in or not, so that
+            # whatever started it needn't start it again and can ask it to
+            # stop for an update. It is left exactly as it was.
+            looked = False
+            if state is None or local_state.pause_set(state.where) is False:
+                looked = _end_where_no_sign_in_is_kept(store)
+            daemon = ShimDaemon(config=config, token_store=store, local_state=state)
+        if looked:
+            # The start's reads of the keychain are over, the audit log's
+            # key last. The time its look at the sign-in is good for is
+            # counted from here, and not from before a question a person
+            # may have taken minutes to answer.
+            store.start_reads_done()
         await daemon.run()
         why = getattr(daemon, "ended_why", None) or "ended"
     except DaemonPreflightError as exc:
@@ -570,6 +587,33 @@ async def _cmd_start(config) -> int:
 
         return supervise.IDLE_STOP
     return 0
+
+
+def _end_where_no_sign_in_is_kept(store: KeychainTokenStore) -> bool:
+    """End a start that has no sign-in to connect with, before the audit
+    log's key is read (daemon.NoSignInError, as its first connection
+    raises it), and say whether a sign-in was found.
+
+    A start with no sign-in does nothing on this computer, so it has
+    nothing to record and no use for that key, and on macOS a read of the
+    key can be a question on the screen, here before anyone has signed in
+    (docs/SECURITY.md, "What macOS asks about the keychain").
+
+    Only a keychain that answers, and holds no sign-in, ends the start
+    here. One that can't be asked, or holds a sign-in that can't be
+    verified, is the daemon's to say, in its own words and with its own
+    exit status: False, with the kind of the failure in the log."""
+    from .daemon import NO_SIGN_IN, NoSignInError
+
+    try:
+        kept = store.look_for_a_start()
+    except Exception as exc:
+        # Its kind and not its text, as for every keychain failure.
+        logger.debug("Whether a sign-in is kept could not be asked: %s", type(exc).__name__)
+        return False
+    if not kept:
+        raise NoSignInError(NO_SIGN_IN)
+    return True
 
 
 def _what_is_on(config) -> list[str]:
