@@ -4460,6 +4460,85 @@ class TestPersonalOrgBootstrapOnDemand:
         assert org_id == "org-from-winner"
         self.create_org.assert_not_called()
 
+    @staticmethod
+    def _personal_member(org_id: str, member_ids: list[str]) -> MagicMock:
+        """An owner's membership row with its personal org and that org's
+        default team, whose active members are *member_ids*."""
+        team = MagicMock(
+            id=f"{org_id}-default",
+            slug=None,
+            description=None,
+            isDefault=True,
+            joinPolicy="OPEN",
+            orgId=org_id,
+            createdAt=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            Members=[MagicMock(userId=user_id) for user_id in member_ids],
+        )
+        team.name = "Default"
+        org = MagicMock(
+            id=org_id,
+            slug=org_id,
+            avatarUrl=None,
+            description=None,
+            isPersonal=True,
+            createdAt=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            settings=None,
+            Teams=[team],
+        )
+        org.name = "Me"
+        return MagicMock(orgId=org_id, Org=org)
+
+    @pytest.mark.asyncio
+    async def test_personal_context_reads_the_org_and_its_default_team_at_once(self):
+        from backend.api.features.orgs.db import get_personal_org_context
+
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=self._personal_member("org-existing", ["old-user", "other"])
+        )
+
+        context = await get_personal_org_context("old-user")
+
+        assert context is not None
+        org, team = context
+        assert org.id == "org-existing"
+        assert team is not None
+        assert (team.id, team.is_member, team.member_count) == (
+            "org-existing-default",
+            True,
+            2,
+        )
+        # One read, of the canonical personal org: the oldest one the caller
+        # owns, as get_user_default_team finds it.
+        self.prisma.orgmember.find_first.assert_awaited_once()
+        query = self.prisma.orgmember.find_first.await_args.kwargs
+        assert query["where"] == {
+            "userId": "old-user",
+            "isOwner": True,
+            "Org": {"isPersonal": True, "deletedAt": None},
+        }
+        assert query["order"] == {"createdAt": "asc"}
+        self.create_org.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_personal_context_bootstraps_a_new_users_org_first(self):
+        from backend.api.features.orgs.db import get_personal_org_context
+
+        user = MagicMock()
+        user.email = "newbie@example.com"
+        user.name = None
+        self.prisma.user.find_unique = AsyncMock(return_value=user)
+        # The first read finds no org, nor does the check under the lock; the
+        # read after the bootstrap does.
+        self.prisma.orgmember.find_first = AsyncMock(
+            side_effect=[None, None, self._personal_member("org-new", ["new-user"])]
+        )
+
+        context = await get_personal_org_context("new-user")
+
+        assert context is not None
+        assert context[0].id == "org-new"
+        self.create_org.assert_awaited_once()
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SECRT-2453: Manage teams by target ws_id, independent of active-team header

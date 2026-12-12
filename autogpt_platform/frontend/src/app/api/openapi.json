@@ -16592,7 +16592,7 @@
       "get": {
         "tags": ["v2", "orgs", "orgs"],
         "summary": "Get personal organization context",
-        "description": "The caller's personal organization, and whether the caller may create\nor convert organizations (``can_create_organization``).",
+        "description": "The caller's personal organization with its default team\n(``default_team``), and whether the caller may create or convert\norganizations (``can_create_organization``).",
         "operationId": "getV2Get personal organization context",
         "responses": {
           "200": {
@@ -28751,6 +28751,13 @@
             "title": "Memory Hold Buffer",
             "default": true
           },
+          "default_team": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamResponse" },
+              { "type": "null" }
+            ],
+            "description": "The organization's default team, as the workspace list shows it; null if it has none. Opens a personal account's workspace without a second request."
+          },
           "can_create_organization": {
             "type": "boolean",
             "title": "Can Create Organization",
@@ -28770,7 +28777,7 @@
           "can_create_organization"
         ],
         "title": "DefaultOrgResponse",
-        "description": "The caller's personal organization, with what the caller may do."
+        "description": "The caller's personal organization, with its default team and what the\ncaller may do."
       },
       "DeleteFileResponse": {
         "properties": { "deleted": { "type": "boolean", "title": "Deleted" } },

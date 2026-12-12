@@ -17,6 +17,7 @@ from backend.api.features.orgs.rollout_test import owner_context
 from backend.api.features.orgs.team_model import (
     AddTeamMemberRequest,
     CreateTeamRequest,
+    TeamResponse,
     UpdateTeamMemberRequest,
     UpdateTeamRequest,
 )
@@ -150,36 +151,47 @@ async def test_default_context_uses_canonical_owner_lookup(
         member_count=1,
         created_at=datetime.now(timezone.utc),
     )
-    default = mocker.patch.object(
-        routes.org_db,
-        "get_user_default_team",
-        AsyncMock(return_value=(personal.id, "default-team")),
+    default_team = TeamResponse(
+        id="default-team",
+        name="Me",
+        slug=None,
+        description=None,
+        is_default=True,
+        join_policy="OPEN",
+        org_id=personal.id,
+        member_count=1,
+        is_member=True,
+        created_at=personal.created_at,
     )
-    get_org = mocker.patch.object(
-        routes.org_db, "get_org", AsyncMock(return_value=personal)
+    context = mocker.patch.object(
+        routes.org_db,
+        "get_personal_org_context",
+        AsyncMock(return_value=(personal, default_team)),
     )
     roster = mocker.patch.object(routes.org_db, "list_user_orgs", AsyncMock())
     result = await routes.get_default_org("owner")
-    assert result.model_dump(exclude={"can_create_organization"}) == (
+    assert result.model_dump(exclude={"can_create_organization", "default_team"}) == (
         personal.model_dump()
     )
+    assert result.default_team == default_team
     # The installation override decides who may create organizations too.
     assert result.can_create_organization is (enabled == "true")
-    default.assert_awaited_once_with("owner")
-    get_org.assert_awaited_once_with(personal.id)
+    context.assert_awaited_once_with("owner")
     roster.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_missing_personal_context_does_not_fall_back_to_shared_org(mocker):
     mocker.patch.object(
-        routes.org_db, "get_user_default_team", AsyncMock(return_value=(None, None))
+        routes.org_db, "get_personal_org_context", AsyncMock(return_value=None)
     )
     read = mocker.patch.object(routes.org_db, "get_org", AsyncMock())
+    roster = mocker.patch.object(routes.org_db, "list_user_orgs", AsyncMock())
     with pytest.raises(HTTPException) as error:
         await routes.get_default_org("owner")
     assert error.value.status_code == 503
     read.assert_not_awaited()
+    roster.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -84,10 +84,11 @@ BUDGETS = [
         transactions=0,
         lock_statements=0,
     ),
+    # The org, its default team and that team's members, in one read.
     Budget(
         path="/api/orgs/default",
         scoped=False,
-        round_trips=3,
+        round_trips=1,
         transactions=0,
         lock_statements=0,
     ),

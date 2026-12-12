@@ -1,4 +1,5 @@
 import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
+import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
@@ -6,8 +7,8 @@ import {
   type MemberTeamFields,
   toMemberTeams,
 } from "@/services/org-team/member-teams";
-import { normalizeOrg } from "@/services/org-team/normalize";
-import type { Org } from "@/services/org-team/store";
+import { normalizeOrg, normalizeTeam } from "@/services/org-team/normalize";
+import type { Org, Team } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import { handleIfAccountRefused } from "./helpers";
 
@@ -47,13 +48,31 @@ function unwrap(data: unknown) {
   return body?.data ?? body;
 }
 
-/** The caller's own personal organization (`GET /api/orgs/default`). */
-export function fetchPersonalOrg() {
+export interface PersonalWorkspace {
+  org: Org;
+  // Its default team, when the caller is a member of it, as the team list
+  // would show it.
+  defaultTeam: Team | null;
+}
+
+/**
+ * The caller's own personal organization and its default team
+ * (`GET /api/orgs/default`): all it takes to open the personal workspace.
+ */
+export function fetchPersonalWorkspace() {
   return lookUp(
     "/api/proxy/api/orgs/default",
     { headers: JSON_HEADERS },
-    (data) => normalizeOrg(unwrap(data) as OrgResponse),
+    (data) => toPersonalWorkspace(unwrap(data) as DefaultOrgResponse),
   );
+}
+
+function toPersonalWorkspace(body: DefaultOrgResponse): PersonalWorkspace {
+  const team = body.default_team;
+  return {
+    org: normalizeOrg(body),
+    defaultTeam: team?.is_member ? normalizeTeam(team) : null,
+  };
 }
 
 /** Every organization the caller belongs to (`GET /api/orgs`). */

@@ -16,12 +16,12 @@ import { useMemberTeams } from "./useMemberTeams";
 import { useResetOnScopeSwitch } from "./useResetOnScopeSwitch";
 import {
   chooseOrg,
-  fetchMemberTeams,
   fetchOrgList,
-  fetchPersonalOrg,
+  fetchPersonalWorkspace,
   forgetSavedScope,
   isUnscopedOrg,
   type Lookup,
+  type PersonalWorkspace,
   readSavedOrg,
   resetScopedQueries,
 } from "./workspace-lookup";
@@ -40,8 +40,9 @@ interface PersonalScope {
  * `isLoaded` themselves.
  *
  * Without organizations, the server's personal organization and its default
- * team, in one update; the saved choice is deleted unread. With them, the
- * saved organization if the server's list holds it, else the personal one.
+ * team, from its one answer and in one update; the saved choice is deleted
+ * unread. With them, the saved organization if the server's list holds it,
+ * else the personal one.
  */
 export function useOrgTeamProvider() {
   const { isLoggedIn, user, isUserLoading } = useAuth();
@@ -59,18 +60,18 @@ export function useOrgTeamProvider() {
   // The lookup that failed, by user and retry: a later attempt starts clear.
   const [failedLookup, setFailedLookup] = useState<string | null>(null);
   const personalScope = useRef<PersonalScope | null>(null);
-  // One lookup of the personal organization per user and retry, asked for as
+  // One lookup of the personal workspace per user and retry, asked for as
   // soon as the user is known so it runs beside the flag request, not after.
   // With organizations on its answer goes unused: one spare request per cold
   // load, on purpose, so organizations off never waits for the flag first.
   const personalLookup = useRef<{
     key: string;
-    answer: Promise<Lookup<Org>>;
+    answer: Promise<Lookup<PersonalWorkspace>>;
   } | null>(null);
 
-  function lookUpPersonalOrg(key: string) {
+  function lookUpPersonalWorkspace(key: string) {
     if (personalLookup.current?.key !== key) {
-      personalLookup.current = { key, answer: fetchPersonalOrg() };
+      personalLookup.current = { key, answer: fetchPersonalWorkspace() };
     }
     return personalLookup.current.answer;
   }
@@ -88,7 +89,7 @@ export function useOrgTeamProvider() {
     // answers or times out. The personal lookup starts meanwhile, for when
     // it answers off.
     if (!collaborationReady) {
-      void lookUpPersonalOrg(lookupKey);
+      void lookUpPersonalWorkspace(lookupKey);
       return;
     }
 
@@ -105,24 +106,20 @@ export function useOrgTeamProvider() {
     }
 
     async function openPersonalScope(signedInID: string) {
-      const org = await lookUpPersonalOrg(lookupKey);
+      const workspace = await lookUpPersonalWorkspace(lookupKey);
       if (cancelled) return;
-      const teams = org.ok ? await fetchMemberTeams(org.value.id) : null;
-      if (cancelled) return;
-      const team = teams?.ok
-        ? teams.value.find((member) => member.isDefault)
-        : undefined;
-      if (!org.ok || !team) {
-        const failed = !org.ok ? org : teams && !teams.ok ? teams : null;
-        failWorkspace(failed?.refused ?? false);
+      const team = workspace.ok ? workspace.value.defaultTeam : null;
+      if (!workspace.ok || !team) {
+        failWorkspace(!workspace.ok && workspace.refused);
         return;
       }
+      const { org } = workspace.value;
       // A timed-out flag may yet answer on, so the saved choice is kept, but
       // for the next page load: this one stays in the personal scope it opens
       // here, since chooseOrg prefers the organization already open.
       if (collaborationAnswered) forgetSavedScope();
-      personalScope.current = { userID: signedInID, org: org.value, team };
-      useOrgTeamStore.getState().setPersonalScope(org.value, team);
+      personalScope.current = { userID: signedInID, org, team };
+      useOrgTeamStore.getState().setPersonalScope(org, team);
       setFailedLookup(null);
     }
 

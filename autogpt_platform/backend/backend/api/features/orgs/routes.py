@@ -107,11 +107,16 @@ async def list_orgs(
 async def get_default_org(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> DefaultOrgResponse:
-    """The caller's personal organization, and whether the caller may create
-    or convert organizations (``can_create_organization``)."""
-    org = await _personal_org(user_id)
+    """The caller's personal organization with its default team
+    (``default_team``), and whether the caller may create or convert
+    organizations (``can_create_organization``)."""
+    personal = await org_db.get_personal_org_context(user_id)
+    if personal is None:
+        raise HTTPException(503, detail="Personal workspace is temporarily unavailable")
+    org, default_team = personal
     return DefaultOrgResponse(
         **org.model_dump(),
+        default_team=default_team,
         can_create_organization=await org_creation_enabled(user_id),
     )
 
