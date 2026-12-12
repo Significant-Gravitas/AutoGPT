@@ -51,6 +51,8 @@ model AuthSession {
   userId         String
   user           AuthUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  MobilePushDevices MobilePushDevice[]
+
   @@index([userId])
   @@map("UserAuthSession")
 }
@@ -240,6 +242,7 @@ model User {
   UserOnboarding        UserOnboarding?
   CoPilotUnderstanding  CoPilotUnderstanding?
   OnboardingBrainDump   OnboardingBrainDump?
+  InterviewTakes        OnboardingInterviewTake[]
   BuilderSearchHistory  BuilderSearchHistory[]
   StoreListings         StoreListing[]
   StoreListingReviews   StoreListingReview[]
@@ -251,6 +254,7 @@ model User {
   NotificationBatches   UserNotificationBatch[]
   AlertConditions       AlertCondition[]
   PushSubscriptions     PushSubscription[]
+  MobilePushDevices     MobilePushDevice[]
   FeedbackPrompts       FeedbackPrompt[]
   PendingHumanReviews   PendingHumanReview[]
   Workspace             UserWorkspace?
@@ -510,8 +514,78 @@ model UserOnboarding {
   role      String?
   roleOther String?
 
+  // The chat session of the user's onboarding interview, recorded the first
+  // time it is opened (backend/copilot/onboarding_interview.py) and cleared
+  // when that session is deleted, so the next start is a new interview. Not
+  // a relation: should the session go without the clear, the next start
+  // creates the interview again at the id.
+  interviewSessionId String? @unique
+
+  // The user's latest onboarding voice call, recorded when the call starts on
+  // the voice relay (backend/voice_relay). The call's own record lives in
+  // Redis for a day; a later call replaces this one.
+  voiceCallId String? @unique
+
+  // The voice call whose words became the user's onboarding interview's take:
+  // accepted by the pipeline from a call that ran to its close, or that the
+  // user confirmed. Kept here because the call's record expires in a day and
+  // the interview does not. NULL while no call has taken the interview.
+  voiceInterviewCallId String? @unique
+
+  // Which reply step the wizard showed the user when they first reached it:
+  // "interview" (Otto) or "brain_dump". Set once, from the first wizard save
+  // whose current step is either, and never changed after
+  // (backend/data/onboarding.py), so the two can be compared by what each
+  // person actually got.
+  replyStepShown   String?
+  replyStepShownAt DateTime?
+
   userId String @unique
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// One row per take of the onboarding interview: a typed interview (one chat
+// session) or a voice call that went live. Holds what the take showed, as
+// counts and outcomes only: no text of what anyone said is stored here
+// (backend/data/onboarding_interview_takes.py). Every write is best-effort
+// and keyed on takeId, so a write that lands before the row exists still
+// lands.
+model OnboardingInterviewTake {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The typed interview's chat session id, or the call's id. Not a relation:
+  // the session or the call's record can go while the row stays.
+  takeId String @unique
+  // "typed" or "voice".
+  mode   String
+
+  // When the typed interview was first opened, or when the call went live.
+  startedAt DateTime
+  endedAt   DateTime?
+  // Null while under way or abandoned; else otto, turn_cap, clock,
+  // spend_cap, user_done, hangup, scope, idle, cut_off, superseded or other.
+  endReason String?
+
+  // The person's own answers, and their words in total and per answer,
+  // split on whitespace.
+  answers     Int   @default(0)
+  words       Int   @default(0)
+  answerWords Int[] @default([])
+
+  // Whether a first task was agreed; null until the take ends.
+  firstTaskAgreed Boolean?
+
+  // "unchanged" or "edited" once the person confirmed the profile card,
+  // and when they first did; "edited" never goes back to "unchanged".
+  profile            String?
+  profileConfirmedAt DateTime?
+
+  @@index([userId])
 }
 
 model CoPilotUnderstanding {
@@ -1441,6 +1515,32 @@ model PushSubscription {
   @@unique([userId, endpoint])
 }
 
+model MobilePushDevice {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The auth session that registered this phone. Signing out, a password
+  // reset or closing the account deletes the session, and the row with it.
+  authSessionId String
+  AuthSession   AuthSession @relation(fields: [authSessionId], references: [id], onDelete: Cascade)
+
+  // One phone, one account at a time: registering moves the token.
+  expoPushToken String  @unique
+  platform      String // "ios" | "android"
+  appVersion    String?
+  showPreviews  Boolean @default(true)
+
+  failCount    Int       @default(0)
+  lastFailedAt DateTime?
+
+  @@index([userId])
+  @@index([authSessionId])
+}
+
 // For the library page
 // It is a user controlled list of agents, that they will see in their library
 model LibraryAgent {
@@ -1572,6 +1672,12 @@ model Expert {
   sourceTemplateId String?
   SourceTemplate   Expert?  @relation("ExpertFromTemplate", fields: [sourceTemplateId], references: [id])
   HiredCopies      Expert[] @relation("ExpertFromTemplate")
+
+  // Template-only, written by every catalog publish and never copied to a
+  // hire: a draft shows only to staff (the `expert-drafts` flag), and an access
+  // flag shows the template only to users that PostHog flag is on for.
+  isDraft    Boolean @default(false)
+  accessFlag String?
 
   isArchived Boolean @default(false)
 
@@ -3370,34 +3476,38 @@ model OAuthApplication {
   id        String   @id @default(uuid())
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  // Last authorization or token issue, kept for a client that registered
+  // itself: the cleanup deletes one after 30 days without either
+  lastUsedAt DateTime @default(now())
 
   // Application metadata
   name             String
   description      String?
   logoUrl          String? // URL to app logo stored in GCS
   clientId         String  @unique
-  clientSecret     String // Hashed with Scrypt (same as API keys)
-  clientSecretSalt String // Salt for Scrypt hashing
+  // Hashed with Scrypt (same as API keys); null for a client that registered
+  // itself, which is public
+  clientSecret     String?
+  clientSecretSalt String? // Salt for Scrypt hashing
 
   // OAuth configuration
   redirectUris String[] // Allowed callback URLs
   grantTypes   String[]           @default(["authorization_code", "refresh_token"])
   scopes       APIKeyPermission[] // Which permissions the app can request
 
-  // Application management
-  ownerId  String
-  Owner    User    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  // Application management; no owner for a client that registered itself
+  ownerId  String?
+  Owner    User?   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   isActive Boolean @default(true)
 
   // Public clients (e.g. native desktop apps, mobile apps, SPAs) cannot
   // safely keep a `clientSecret`. For these, PKCE (RFC 7636) is the only
   // credential — the secret check in `validate_client_credentials` is
-  // skipped when `isPublic && grant uses PKCE`. `clientSecret` /
-  // `clientSecretSalt` are still required at the column level (they hold
-  // a random placeholder for public clients); the auth path simply
-  // never compares them. autogpt-local-executor (the desktop shim
-  // that drives the platform from a user's machine) is the first
-  // first-party public client.
+  // skipped when `isPublic && grant uses PKCE`. A first-party public client
+  // holds a random placeholder `clientSecret`, and a client that registered
+  // itself holds none; the auth path never compares either.
+  // autogpt-local-executor (the desktop shim that drives the platform from a
+  // user's machine) is the first first-party public client.
   isPublic Boolean @default(false)
 
   // Relations
@@ -3462,6 +3572,7 @@ model OAuthAccessToken {
 
   @@index([token]) // For token lookup
   @@index([userId, applicationId])
+  @@index([applicationId]) // For the client cleanup and the delete cascade
   @@index([expiresAt]) // For cleanup
   @@index([refreshFamilyId])
 }
@@ -3489,6 +3600,7 @@ model OAuthRefreshToken {
 
   @@index([token]) // For token lookup
   @@index([userId, applicationId])
+  @@index([applicationId]) // For the client cleanup and the delete cascade
   @@index([expiresAt]) // For cleanup
   @@index([familyId])
 }

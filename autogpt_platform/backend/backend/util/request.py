@@ -46,7 +46,12 @@ class HTTPServerError(Exception):
         self.body = body
 
 
-# Default User-Agent for all requests
+class UnresolvableHostError(ValueError):
+    """A host with no address: its lookup failed or found none. A caller can
+    tell this from a refusal, as a host that's down rather than one that's
+    blocked."""
+
+
 class ResponseTooLargeError(ValueError):
     """The response body is over the caller's size limit."""
 
@@ -55,6 +60,7 @@ class ResponseTooLargeError(ValueError):
         self.limit = limit
 
 
+# Default User-Agent for all requests
 DEFAULT_USER_AGENT = "AutoGPT-Platform/1.0 (https://github.com/Significant-Gravitas/AutoGPT; info@agpt.co) aiohttp"
 
 # A response is read in chunks and dropped once it passes the limit, so a
@@ -62,6 +68,10 @@ DEFAULT_USER_AGENT = "AutoGPT-Platform/1.0 (https://github.com/Significant-Gravi
 # its size. Downloads share the file-size setting.
 DEFAULT_MAX_RESPONSE_BYTES = Config().max_file_size_mb * 1024 * 1024
 RESPONSE_READ_CHUNK_SIZE = 64 * 1024
+
+# How much of an error response's body its exception message quotes: callers
+# log that message and hand it to users, while ``.body`` still carries it all.
+MAX_ERROR_MESSAGE_BODY_BYTES = 10 * 1024
 
 # Retry status codes for which we will automatically retry the request
 THROTTLE_RETRY_STATUS_CODES: set[int] = {429, 500, 502, 503, 504, 408}
@@ -86,7 +96,6 @@ CREDENTIAL_REJECTED_STATUS_CODES: set[int] = {401}
 
 # List of IP networks to block
 BLOCKED_IP_NETWORKS = [
-    # --8<-- [start:BLOCKED_IP_NETWORKS]
     # IPv4 Ranges
     ipaddress.ip_network("0.0.0.0/8"),  # "This" Network
     ipaddress.ip_network("10.0.0.0/8"),  # Private-Use
@@ -108,7 +117,6 @@ BLOCKED_IP_NETWORKS = [
     ipaddress.ip_network("fc00::/7"),  # Unique local addresses (ULA)
     ipaddress.ip_network("fe80::/10"),  # Link-local
     ipaddress.ip_network("ff00::/8"),  # Multicast
-    # --8<-- [end:BLOCKED_IP_NETWORKS]
 ]
 
 ALLOWED_SCHEMES = ["http", "https"]
@@ -373,7 +381,9 @@ async def _resolve_host(hostname: str) -> list[str]:
     try:
         infos = await loop.getaddrinfo(hostname, None)
     except socket.gaierror:
-        raise ValueError(f"Unable to resolve IP address for hostname {hostname}")
+        raise UnresolvableHostError(
+            f"Unable to resolve IP address for hostname {hostname}"
+        )
 
     # AF_INET/AF_INET6 sockaddrs start with the address string; anything else is not
     # an IP we could validate or connect to.
@@ -383,7 +393,7 @@ async def _resolve_host(hostname: str) -> list[str]:
     ip_addresses = ipv4 + ipv6
 
     if not ip_addresses:
-        raise ValueError(f"No IP addresses found for {hostname}")
+        raise UnresolvableHostError(f"No IP addresses found for {hostname}")
     return ip_addresses
 
 
@@ -697,7 +707,10 @@ def _response_charset(content_type: str) -> str | None:
 
 def http_status_error(status: int, reason: str | None, body: bytes) -> Exception:
     """Build the exception ``Requests`` raises for an HTTP error status."""
-    message = f"HTTP {status} Error: {reason}, Body: {body.decode(errors='replace')}"
+    quoted = body[:MAX_ERROR_MESSAGE_BODY_BYTES].decode(errors="replace")
+    if len(body) > MAX_ERROR_MESSAGE_BODY_BYTES:
+        quoted += f"… (first {MAX_ERROR_MESSAGE_BODY_BYTES} of {len(body)} bytes)"
+    message = f"HTTP {status} Error: {reason}, Body: {quoted}"
     if 400 <= status <= 499:
         return HTTPClientError(message, status, body)
     if 500 <= status <= 599:

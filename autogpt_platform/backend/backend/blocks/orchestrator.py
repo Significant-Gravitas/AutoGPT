@@ -35,6 +35,7 @@ from backend.copilot.sdk.env import config as copilot_config
 from backend.copilot.sdk.env import without_url_credentials
 from backend.copilot.sdk.launch_env import launch_options
 from backend.data.dynamic_fields import (
+    apply_input_defaults,
     extract_base_field_name,
     get_dynamic_field_description,
     get_dynamic_field_schema,
@@ -1195,7 +1196,9 @@ class OrchestratorBlock(Block):
         # The LLM only passes values it decides to fill (e.g., "value"), but
         # static defaults like "name" on Agent Output Blocks must be included
         # so the execution record is complete for from_db() reconstruction.
-        merged_input_data = {**target_node.input_default, **raw_input_data}
+        merged_input_data = apply_input_defaults(
+            raw_input_data, target_node.input_default
+        )
 
         # Add all inputs to the execution
         if not merged_input_data:
@@ -1819,7 +1822,16 @@ class OrchestratorBlock(Block):
 
         sdk_error: Exception | None = None
         try:
-            sdk_env = await key_relay.start()
+            # As the copilot's ``build_sdk_env`` does: the CLI's experimental
+            # betas hide MCP tools behind its ToolSearch (the model then sees
+            # none of the graph's tools until it searches) and send the
+            # context-management beta OpenRouter refuses, and its nonessential
+            # traffic turns on built-ins such as DesignSync.
+            sdk_env = {
+                **await key_relay.start(),
+                "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            }
             # Build SDK options
             options = ClaudeAgentOptions(
                 system_prompt=input_data.sys_prompt or "",

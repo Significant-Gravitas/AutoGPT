@@ -4,12 +4,19 @@ with no Python.
 
     python scripts/build_standalone.py --out dist
 
-writes `dist/autogpt-shim-<version>-<target>.tar.gz` (`.zip` on Windows) for
-the machine it runs on, and a `.sha256` file beside it. The archive holds
-one folder, `autogpt-shim/`, with the program and everything it runs on,
+writes `dist/autogpt-shim-<target>.tar.gz` (`.zip` on Windows) for the
+machine it runs on, and a `.sha256` file beside it. The archive holds one
+folder, `autogpt-shim/`, with the program and everything it runs on,
 computer use's driver included. scripts/check_standalone.py proves a build.
 
-It needs uv on PATH and nothing else. uv makes the build's environment: a
+The archive's name has no version in it, so that a release's download has
+the same address every week. --release <tag> records, inside the build, the
+release it is made for: `autogpt-shim --version` then names that release
+after the version, which stays the same from one release to the next.
+
+It needs uv on PATH. On Linux PyInstaller also runs `objdump` and `objcopy`
+(the binutils package) and `ldd` (which comes with the C library): a bare
+container image may lack the first two. uv makes the build's environment: a
 Python it downloads and checks itself, the packages
 packaging/standalone/requirements.txt pins by hash, and this package. Then
 PyInstaller, inside that environment, puts them in the folder
@@ -25,6 +32,7 @@ import argparse
 import hashlib
 import os
 import platform
+import re
 import shutil
 import stat
 import struct
@@ -49,6 +57,20 @@ WORK_MARKER = ".autogpt-shim-build"
 # PyInstaller keeps everything but the program in.
 DRIVER = "cua-driver"
 DRIVER_FOLDER = Path("_internal", "cua_driver", "bin")
+
+# The tray program: a second, windowed program in the folder of a build
+# whose OS has a tray written for it (packaging/standalone/autogpt-shim.spec,
+# TRAY_NAME in autogpt_local_executor/packaged.py).
+TRAY = "autogpt-tray"
+
+# Where a build made with --release keeps the release's tag: one line of
+# text beside the packages, which the shim reads for `--version` and
+# `doctor` (RELEASE_FILE in autogpt_local_executor/packaged.py). A build
+# made without --release has no such file.
+RELEASE_FILE = Path("_internal", "autogpt-shim-release.txt")
+# A release's tag as it may be recorded: a plain name, which can be printed
+# and put in an address as it is.
+RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 # The Python inside the build, as uv names it. uv checks the download
 # against a hash built into that uv release (packaging/standalone/tools.txt).
@@ -88,9 +110,31 @@ def this_target() -> str:
     return name
 
 
+def has_tray(target: str) -> bool:
+    """Whether the build for `target` holds the tray program: Windows' does,
+    and no other yet."""
+    return target.startswith("windows-")
+
+
+def own_environment() -> dict[str, str]:
+    """The environment the build's commands run in: this one, without
+    Python's own settings (PYTHONHOME, PYTHONPATH and the rest). The
+    build's Python is started by uv, to build this package, and by
+    PyInstaller, for its own helpers, and each start reads the environment
+    it is given: a setting of the shell the build is run in would mislead
+    it, or reach a release."""
+    return {
+        name: value for name, value in os.environ.items() if not name.upper().startswith("PYTHON")
+    }
+
+
 def run(*command: str | os.PathLike[str], env: dict[str, str] | None = None) -> None:
     print("+", " ".join(str(part) for part in command), flush=True)
-    subprocess.run([str(part) for part in command], check=True, env=env)
+    subprocess.run(
+        [str(part) for part in command],
+        check=True,
+        env=own_environment() if env is None else env,
+    )
 
 
 def environment_python(environment: Path) -> Path:
@@ -180,12 +224,16 @@ def fetch_driver(python: Path, work: Path, target: str) -> Path:
 
 def build(python: Path, work: Path, target: str) -> Path:
     """Run PyInstaller in the build's environment and return the folder."""
-    env = dict(os.environ)
+    env = own_environment()
     env.pop("AUTOGPT_SHIM_MACOS_ARCH", None)
     if "macos_arch" in TARGETS[target]:
         env["AUTOGPT_SHIM_MACOS_ARCH"] = TARGETS[target]["macos_arch"]
+    # -I, as describe() runs it: nothing of the folder the build is run in
+    # is imported either. The environment's packages are still found, since
+    # its pyvenv.cfg is what names them.
     run(
         python,
+        "-I",
         "-m",
         "PyInstaller",
         "--noconfirm",
@@ -200,13 +248,17 @@ def build(python: Path, work: Path, target: str) -> Path:
     folder = work / "dist" / NAME
     if not folder.is_dir():
         raise SystemExit(f"PyInstaller left no {folder}")
+    if has_tray(target) and not (folder / f"{TRAY}.exe").is_file():
+        raise SystemExit(f"PyInstaller left no {TRAY}.exe in {folder}")
     return folder
 
 
 # What the build's environment reports about itself, run by its Python: the
 # shim's version, and the licence files of every package that goes into the
 # build (the package's requirements, followed through, plus the macOS
-# frameworks' and Python's own).
+# frameworks' and Python's own). A name given as `only:<name>` is a package
+# of which the build holds a part and nothing of what the package itself
+# needs: its own licence files, and no other's.
 _DESCRIBE = r"""
 import json, sys, sysconfig
 from importlib import metadata
@@ -215,7 +267,8 @@ from pathlib import Path
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-wanted = ["autogpt-local-executor", *sys.argv[1:]]
+alone = [name[len("only:"):] for name in sys.argv[1:] if name.startswith("only:")]
+wanted = ["autogpt-local-executor", *(name for name in sys.argv[1:] if not name.startswith("only:"))]
 seen = {}
 while wanted:
     name = canonicalize_name(wanted.pop())
@@ -230,6 +283,9 @@ while wanted:
         requirement = Requirement(line)
         if requirement.marker is None or requirement.marker.evaluate({"extra": ""}):
             wanted.append(requirement.name)
+for name in alone:
+    # Not there, the build stops: its text can't be left out unnoticed.
+    seen.setdefault(canonicalize_name(name), metadata.distribution(name))
 
 licences = {}
 for name, found in sorted(seen.items()):
@@ -252,12 +308,31 @@ MACOS_FRAMEWORKS = (
     "pyobjc-framework-Cocoa",
     "pyobjc-framework-Quartz",
 )
+# And on Windows: what the app that Setup installs updates itself with.
+WINDOWS_PACKAGES = ("velopack",)
+# What makes the build, of which each program holds a part: PyInstaller's
+# bootloader is the start of every program it writes, and its loader and
+# run-time hooks are inside. It is under the GPL, version 2 or later, with
+# an exception written for this (COPYING.txt, "Bootloader Exception":
+# "unlimited permission to link or embed compiled bootloader and related
+# files into combinations with other programs, and to distribute those
+# combinations without any restriction coming from the use of those
+# files"), and the run-time hooks under Apache 2.0, whose text is in the
+# same file. So the exception asks nothing of the download; the text goes
+# with it all the same, as every other part's does. Nothing of what
+# PyInstaller needs to run goes into a build, so only its own text.
+BUILD_TOOLS = ("pyinstaller",)
 
 
 def describe(python: Path) -> dict:
     import json
 
-    extra = MACOS_FRAMEWORKS if sys.platform == "darwin" else ()
+    extra: tuple[str, ...] = ()
+    if sys.platform == "darwin":
+        extra = MACOS_FRAMEWORKS
+    elif sys.platform == "win32":
+        extra = WINDOWS_PACKAGES
+    extra += tuple(f"only:{tool}" for tool in BUILD_TOOLS)
     answer = subprocess.run(
         [str(python), "-I", "-c", _DESCRIBE, *extra], check=True, capture_output=True, text=True
     )
@@ -385,19 +460,33 @@ def add_licences(folder: Path, licences: dict[str, list[str]]) -> None:
         )
 
 
-def archive(folder: Path, out: Path, version: str, target: str) -> Path:
+def archive_name(target: str) -> str:
+    """The name of the archive for `target`, the same for every version."""
+    return f"{NAME}-{target}{'.zip' if target.startswith('windows-') else '.tar.gz'}"
+
+
+def add_release(folder: Path, release: str) -> None:
+    """Record the release this build is made for, where the shim reads it."""
+    if not RELEASE_TAG.fullmatch(release):
+        raise SystemExit(
+            f"{release!r} is not a release's tag as a build records one: letters, digits, "
+            "`.`, `-` and `_`, starting with a letter or a digit."
+        )
+    (folder / RELEASE_FILE).write_text(f"{release}\n", encoding="ascii", newline="\n")
+
+
+def archive(folder: Path, out: Path, target: str) -> Path:
     """Pack the folder as `autogpt-shim/` in one archive, with its links
     and its files' modes kept."""
     out.mkdir(parents=True, exist_ok=True)
-    stem = f"{NAME}-{version}-{target}"
     if target.startswith("windows-"):
-        packed = out / f"{stem}.zip"
+        packed = out / archive_name(target)
         with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
             for path in sorted(folder.rglob("*")):
                 if path.is_file():
                     bundle.write(path, Path(NAME, path.relative_to(folder)).as_posix())
         return packed
-    packed = out / f"{stem}.tar.gz"
+    packed = out / archive_name(target)
 
     def owned_by_nobody(member: tarfile.TarInfo) -> tarfile.TarInfo:
         member.uid = member.gid = 0
@@ -431,7 +520,18 @@ def main() -> None:
         default=ROOT / "build" / "standalone",
         help="a folder for the build's environment and PyInstaller's files (emptied first)",
     )
+    parser.add_argument(
+        "--release",
+        metavar="TAG",
+        help="the release this build is made for, which `autogpt-shim --version` then names",
+    )
     args = parser.parse_args()
+    if args.release is not None and not RELEASE_TAG.fullmatch(args.release):
+        # Before the minutes a build takes.
+        parser.error(
+            f"{args.release!r} is not a release's tag as a build records one: letters, "
+            "digits, `.`, `-` and `_`, starting with a letter or a digit"
+        )
     target = this_target()
     work: Path = args.work.resolve()
     if work.exists():
@@ -457,7 +557,9 @@ def main() -> None:
         print(f"{driver}: {added.name}, {megabytes:.1f} MB", flush=True)
     # Its wheel ships no licence file: the text comes from notices/.
     add_licences(folder, {**described["licences"], driver: []})
-    packed = archive(folder, args.out.resolve(), described["version"], target)
+    if args.release is not None:
+        add_release(folder, args.release)
+    packed = archive(folder, args.out.resolve(), target)
     digest = sha256(packed)
     # As `sha256sum` writes it, and reads it back with --check.
     # (With "\n" on Windows too: the release reads the line in a POSIX shell.)
@@ -465,7 +567,12 @@ def main() -> None:
         f"{digest}  {packed.name}\n", encoding="utf-8", newline="\n"
     )
     megabytes = packed.stat().st_size / 1_000_000
-    print(f"\n{packed}\n  {megabytes:.1f} MB, sha256 {digest}", flush=True)
+    made_for = f", for the release {args.release}" if args.release else ""
+    print(
+        f"\n{packed}\n  {NAME} {described['version']}{made_for}\n"
+        f"  {megabytes:.1f} MB, sha256 {digest}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

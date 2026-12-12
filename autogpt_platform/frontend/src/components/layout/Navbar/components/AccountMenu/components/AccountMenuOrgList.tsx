@@ -14,17 +14,19 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useAccountMenuCreateOrg } from "./CreateOrganizationDialog";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 export function AccountMenuOrgList() {
   const { orgs, teams, activeOrg, activeTeam, switchOrg, switchTeam } =
     useOrgTeamSwitcher();
   const openCreateOrg = useAccountMenuCreateOrg();
+  const canCreateOrganization = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
   function handleCreateOrganization() {
     openCreateOrg?.();
   }
 
-  const createOrgButton = (
+  const createOrgButton = canCreateOrganization ? (
     <button
       type="button"
       className="flex w-full items-center gap-2 rounded-lg bg-surface-hover px-2 py-1.5 text-body text-foreground-body hover:bg-surface-active"
@@ -36,7 +38,7 @@ export function AccountMenuOrgList() {
       </span>
       <span className="flex-1 truncate text-left">Create organization</span>
     </button>
-  );
+  ) : null;
 
   if (orgs.length === 0) {
     return (

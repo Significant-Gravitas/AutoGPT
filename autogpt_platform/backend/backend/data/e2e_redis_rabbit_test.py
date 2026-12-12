@@ -359,17 +359,23 @@ async def test_notification_fan_out_per_user_channel() -> None:
         await redis_client.disconnect_async()
 
 
-# ---------- Scenario 7: idle WS connection 60s ----------
+# ---------- Scenario 7: idle WS connection past a health check ----------
 
 
 @pytest.mark.asyncio
 @cluster_only
-async def test_idle_subscriber_60s_then_receives_publish() -> None:
+async def test_idle_subscriber_then_receives_publish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An SSUBSCRIBE that sits idle past one health-check interval must
-    still deliver a subsequent SPUBLISH (uses HEALTH_CHECK_INTERVAL+5s)."""
+    still deliver a subsequent SPUBLISH. The interval is shortened to 1 s
+    for this fresh client so the idle window stays short; the default is
+    pinned by ``redis_client_test.test_health_check_interval_is_30s_default``."""
+    monkeypatch.setattr(redis_client, "HEALTH_CHECK_INTERVAL", 1)
     redis_client._async_clients.clear()
     channel = "{idle-e2e}/exec/" + uuid4().hex[:8]
     client = await redis_client.connect_sharded_pubsub_async(channel)
+    assert client.connection_pool.connection_kwargs["health_check_interval"] == 1
     pubsub = client.pubsub()
     try:
         await pubsub.execute_command("SSUBSCRIBE", channel)
@@ -378,7 +384,7 @@ async def test_idle_subscriber_60s_then_receives_publish() -> None:
         async for _msg in pubsub.listen():
             break
 
-        idle_seconds = redis_client.HEALTH_CHECK_INTERVAL + 5
+        idle_seconds = redis_client.HEALTH_CHECK_INTERVAL + 2
         await asyncio.sleep(idle_seconds)
 
         cluster = await redis_client.get_redis_async()

@@ -31,6 +31,9 @@ class PostHogEvent(StrEnum):
     INTEGRATION_CONNECTED = "integration_connected"
     CREDENTIAL_OAUTH_STARTED = "credential_oauth_started"
     CREDENTIAL_OAUTH_EXCHANGE_FAILED = "credential_oauth_exchange_failed"
+    # backend/integrations/inbox_discovery/service.py: how many tools a
+    # connected inbox scan found, as counts only, never their names.
+    INBOX_TOOLS_DISCOVERED = "inbox_tools_discovered"
 
     # Experts loop: backend/util/funnel_analytics.py
     EXPERT_HIRED = "expert_hired"
@@ -55,6 +58,8 @@ class PostHogEvent(StrEnum):
     CHAT_BLOCKED = "chat_blocked"
     # backend/copilot/gate/shadow.py
     CHAT_READ_SCREEN_SHADOW_DECISION = "chat_read_screen_shadow_decision"
+    # backend/copilot/gate/action_shadow.py
+    CHAT_GATE_SHADOW_DECISION = "chat_gate_shadow_decision"
 
     # Billing: backend/data/credit.py
     TOPUP_COMPLETED = "topup_completed"
@@ -74,8 +79,12 @@ class PostHogEvent(StrEnum):
     TRIAL_CONVERTED = "trial_converted"
     PAYMENT_FAILED = "payment_failed"
 
+    # A paid plan's failed renewal: backend/notifications/payment_failure_analytics.py
+    RENEWAL_FAILED = "renewal_failed"
+
     # Person properties: backend/data/posthog_lifecycle_sync.py,
-    # product_analytics.set_onboarding_role and
+    # product_analytics.set_onboarding_role,
+    # product_analytics.set_onboarding_reply_step and
     # backend/notifications/posthog_audience.py. PostHog's own person-update
     # event, not a user action; keep it out of funnels.
     SET_PERSON_PROPERTIES = "$set"

@@ -46,7 +46,7 @@ from backend.data.db import prisma
 from backend.data.db_accessors import chat_db, credit_db
 from backend.data.db_accessors import experts_db as get_experts_db
 from backend.data.db_accessors import spend_approval_db
-from backend.data.dynamic_fields import merge_execution_input
+from backend.data.dynamic_fields import apply_input_defaults, merge_execution_input
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
@@ -85,6 +85,7 @@ from backend.executor.nesting import nested_context, resumed_chain
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
+    retired_system_credential_message,
 )
 from backend.monitoring.instrumentation import record_graph_execution
 from backend.util import product_analytics
@@ -497,9 +498,9 @@ def validate_exec(
                 data = {**data, field_name: None}
                 placeholders.add(field_name)
 
-    # Merge input data with default values and resolve dynamic dict/list/object pins.
+    # A linked value must follow every default so it overrides it at any depth.
     input_default = schema.get_input_defaults(node.input_default)
-    data = {**input_default, **data}
+    data = apply_input_defaults(data, input_default)
     if resolve_input:
         data = merge_execution_input(data)
 
@@ -739,6 +740,12 @@ async def _validate_node_input_credentials(
                     f"{CRED_ERR_NOT_AVAILABLE_PREFIX} "
                     f"{sdk_default_refused_message(credentials_meta.id)}"
                 )
+                continue
+
+            if retired := retired_system_credential_message(credentials_meta.id):
+                credential_errors[node.id][
+                    field_name
+                ] = f"{CRED_ERR_NOT_AVAILABLE_PREFIX} {retired}"
                 continue
 
             if is_platform_credential(
@@ -1662,7 +1669,11 @@ async def _enforce_expert_credential_scope(
         {
             meta.id
             for meta in graph_credentials_inputs.values()
-            if not is_system_credential(meta.id) and meta.id not in allowed
+            if not is_system_credential(meta.id)
+            # A retired platform key can't be granted; validation says what to
+            # use instead.
+            and not retired_system_credential_message(meta.id)
+            and meta.id not in allowed
         }
     )
     if denied:

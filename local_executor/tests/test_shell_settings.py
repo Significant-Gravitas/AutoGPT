@@ -69,13 +69,15 @@ def test_no_settings_variable_reaches_a_test() -> None:
 
 def test_a_variable_in_another_letter_case_does_not_reach_a_test_either(tmp_path: Path) -> None:
     """`autogpt_shim_enable_shell=true` in a person's shell on Linux turned
-    the shell on in every config a test built."""
+    the shell on in every config a test built, when it was off unless asked
+    for. It is on unless turned off now, and the same variable set to
+    false would turn it off in every one."""
     lowered = environment_variable("enable_shell").lower()
     assert lowered == "autogpt_shim_enable_shell" and lowered in _EXPORTED
     left = [name for name in os.environ if name.upper() == lowered.upper()]
 
     assert left == []
-    assert _config(tmp_path).enable_shell is False
+    assert _config(tmp_path).enable_shell is True
 
 
 def test_the_config_reads_a_variable_in_any_letter_case(
@@ -83,19 +85,21 @@ def test_the_config_reads_a_variable_in_any_letter_case(
 ) -> None:
     """Which is why each of them has to be cleared."""
     monkeypatch.setenv(environment_variable("max_concurrent").lower(), "3")
-    monkeypatch.setenv(environment_variable("enable_shell").title(), "true")
+    # Off, which is not what a config with nothing set has.
+    monkeypatch.setenv(environment_variable("enable_shell").title(), "false")
 
     config = _config(tmp_path)
 
     assert config.max_concurrent == 3
-    assert config.enable_shell is True
+    assert config.enable_shell is False
 
 
 def test_a_config_a_test_builds_has_the_defaults(tmp_path: Path) -> None:
     config = _config(tmp_path)
 
     assert config.enable_hardware is False
-    assert config.enable_shell is False
+    assert config.enable_shell is True
+    assert config.enable_computer_use is True
     assert config.max_concurrent == ShimConfig.model_fields["max_concurrent"].default
     assert config.platform_url == HOSTED_PLATFORM_URL
 

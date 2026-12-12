@@ -1,6 +1,7 @@
 import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   render,
@@ -57,6 +58,14 @@ async function openCreateOrgFromAccountMenu(
 describe("CreateOrganizationDialog", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    server.use(
+      http.get("*/api/feature-flags", () =>
+        HttpResponse.json({
+          flags: { [Flag.SHOW_ORG_SETTINGS]: true },
+          configured: true,
+        }),
+      ),
+    );
     useOrgTeamStore.setState({
       activeOrgID: PERSONAL_ORG.id,
       activeTeamID: null,

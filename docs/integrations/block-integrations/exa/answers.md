@@ -1,7 +1,16 @@
+---
+description: Get an LLM answer to a question informed by Exa search results, with citations, optionally as structured JSON.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Answers
 <!-- MANUAL: file_description -->
 Blocks for getting AI-generated answers to questions using Exa's search-informed answer API.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Answer
 
