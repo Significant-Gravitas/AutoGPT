@@ -1,9 +1,10 @@
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from backend.blocks import ai_shortform_video_block as revid
+from backend.blocks.elevenlabs import _voices
 from backend.data.execution import ExecutionContext
 
 AI_IMAGE_BLOCKS = [revid.AIAdMakerVideoCreatorBlock, revid.AIScreenshotToVideoAdBlock]
@@ -48,7 +49,10 @@ async def test_revid_payload_names_no_openai_image_model(monkeypatch, block_clas
 
 
 def test_callum_voice_uses_replacement_voice_id():
-    assert revid.Voice.CALLUM.voice_id == "fs2OqxduwXgp9foh2xjK"
+    assert revid.Voice.CALLUM.voice_id == "5OSluWlAJntR1KG2pWaB"
+    assert revid.Voice.CALLUM.voice_id == serving_voice_id_after_expiry(
+        "N2lVS1w4EtoT3dr4eOWO"
+    )
     assert "N2lVS1w4EtoT3dr4eOWO" not in {voice.voice_id for voice in revid.Voice}
 
 
@@ -58,7 +62,7 @@ def test_default_voices_exclude_expiring_elevenlabs_ids():
         revid.Voice.DANIEL: "fnYMz3F5gMEDGMWcH1ex",
         revid.Voice.BRIAN: "8dEUmyPMdDdK91vboYih",
         revid.Voice.JESSICA: "g7LVvkPWALzPxOQbF6OE",
-        revid.Voice.CALLUM: "fs2OqxduwXgp9foh2xjK",
+        revid.Voice.CALLUM: "5OSluWlAJntR1KG2pWaB",
         revid.Voice.EVA: "WQP7cQUF5aAS6Axh5yaa",
     }
     for voice, expected_id in expected_ids.items():
@@ -73,3 +77,14 @@ def test_default_voices_exclude_expiring_elevenlabs_ids():
         "FGY2WhTYpPnrIDTdsKH5",
     }
     assert expiring_ids.isdisjoint({voice.voice_id for voice in revid.Voice})
+
+
+def test_no_voice_names_the_callum_id_elevenlabs_cannot_find():
+    not_found = "fs2OqxduwXgp9foh2xjK"
+    assert not_found not in {voice.voice_id for voice in revid.Voice}
+    assert not_found not in _voices._REPLACEMENT_VOICES.values()
+
+
+def serving_voice_id_after_expiry(voice_id: str) -> str:
+    with patch.object(_voices, "_today", return_value=_voices.DEFAULT_VOICES_EXPIRE_ON):
+        return _voices.serving_voice_id(voice_id)
