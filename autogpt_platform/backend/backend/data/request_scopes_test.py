@@ -1,7 +1,9 @@
+import asyncio
+
 import pytest
 from autogpt_libs.auth.models import RequestContext
 
-from backend.data import request_scopes
+from backend.data import request_scopes, tenancy
 from backend.data.lease_policy import request_needs_locks
 from backend.util.settings import LiveLeaseMode
 
@@ -72,3 +74,31 @@ def test_nothing_is_recorded_outside_a_request():
     request_scopes.record_request_context(_context())
 
     assert request_scopes.verified_context("user-1", "org-1", "team-1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_task_the_request_started_finds_nothing_once_it_is_over():
+    """A task made with a plain ``create_task`` holds the request's record; it
+    is emptied when the request ends."""
+    request_over = asyncio.Event()
+
+    async def outlive_the_request() -> RequestContext | None:
+        await request_over.wait()
+        return request_scopes.verified_context("user-1", "org-1", "team-1")
+
+    with request_scopes.request_scope_record():
+        request_scopes.record_request_context(_context())
+        outliving = asyncio.create_task(outlive_the_request())
+    request_over.set()
+
+    assert await asyncio.wait_for(outliving, timeout=10) is None
+
+
+def test_work_started_to_outlive_the_request_has_no_record():
+    with request_scopes.request_scope_record():
+        request_scopes.record_request_context(_context())
+        found = tenancy.context_without_live_tenancy_scopes().run(
+            request_scopes.verified_context, "user-1", "org-1", "team-1"
+        )
+
+    assert found is None

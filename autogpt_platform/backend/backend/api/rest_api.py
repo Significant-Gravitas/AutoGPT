@@ -155,7 +155,6 @@ from .middleware.analytics import AnalyticsContextMiddleware
 from .middleware.body_limit import RequestBodyLimitMiddleware
 from .middleware.compression import BoundedGZipMiddleware
 from .middleware.request_scopes import RequestScopesMiddleware
-from .middleware.request_slots import BoundedSlotWaitMiddleware
 from .middleware.security import SecurityHeadersMiddleware
 from .utils.auth_before_body import check_token_before_body
 from .utils.cors import build_cors_params
@@ -390,9 +389,6 @@ app.add_middleware(SecurityHeadersMiddleware)
 # Marks the PostHog events of an admin acting as a user, and joins a request's
 # events to the browser's PostHog session.
 app.add_middleware(AnalyticsContextMiddleware)
-# Refuses a request that waits too long for a request-transaction slot. It
-# covers the mounted apps too.
-app.add_middleware(BoundedSlotWaitMiddleware)
 # Gives each request its own record of the scopes its context verified.
 app.add_middleware(RequestScopesMiddleware)
 

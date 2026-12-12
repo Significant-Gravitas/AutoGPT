@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 import pytest
 from prometheus_client import REGISTRY
 
-from backend.data import request_slots, tenancy
+from backend.data import request_slots
 from backend.util.exceptions import RequestSlotUnavailableError
 
 IN_USE = "autogpt_live_request_slots_in_use"
@@ -45,8 +45,8 @@ async def _every_slot_taken() -> AsyncIterator[Callable[[], None]]:
             slots.release()
 
 
-async def _hold_a_slot() -> bool:
-    async with request_slots.request_slot():
+async def _hold_a_slot(*, bounded_wait: bool = False) -> bool:
+    async with request_slots.request_slot(bounded_wait=bounded_wait):
         return True
 
 
@@ -62,51 +62,40 @@ async def test_a_held_slot_is_counted_in_use_and_its_wait_is_recorded():
 
 
 @pytest.mark.asyncio
-async def test_inside_an_api_request_a_wait_past_the_bound_is_refused(short_bound):
+async def test_a_bounded_wait_past_the_bound_is_refused(short_bound):
     in_use = _sample(IN_USE)
     granted, refused = _sample(WAITS, GRANTED), _sample(WAITS, REFUSED)
     quick = _sample(WAIT_BUCKETS, {**REFUSED, "le": "0.025"})
 
     async with _every_slot_taken():
-        with request_slots.bounded_slot_waits():
-            with pytest.raises(RequestSlotUnavailableError):
-                # Bounded far above the slot wait, so a wait without a bound
-                # fails here instead of hanging the run.
-                await asyncio.wait_for(_hold_a_slot(), timeout=10)
+        with pytest.raises(RequestSlotUnavailableError):
+            # Bounded far above the slot wait, so a wait without a bound
+            # fails here instead of hanging the run.
+            await asyncio.wait_for(_hold_a_slot(bounded_wait=True), timeout=10)
 
     assert _sample(IN_USE) == in_use
     assert _sample(WAITS, GRANTED) == granted
     assert _sample(WAITS, REFUSED) == refused + 1
     # The refused wait lasted the whole bound, so it isn't among the quick ones.
     assert _sample(WAIT_BUCKETS, {**REFUSED, "le": "0.025"}) == quick
-    with request_slots.bounded_slot_waits():
-        assert await _hold_a_slot()
+    assert await _hold_a_slot(bounded_wait=True)
 
 
-@pytest.mark.parametrize(
-    "where",
-    ["outside an API request", "in a completion check", "in work that outlives it"],
-)
 @pytest.mark.asyncio
-async def test_other_waits_last_until_a_slot_comes_free(short_bound, where: str):
-    """Work outside a request, the check after a route has acted, and work a
-    request started that outlives it: none has anyone to retry it, so each
-    waits past the bound and gets the slot when one comes free."""
+async def test_any_other_wait_lasts_until_a_slot_comes_free(short_bound):
+    """Only the check that admits a request asks for the bound. Any other
+    wait, such as a check after a route has acted or a webhook's trigger,
+    waits past it and gets the slot when one comes free."""
+    asking = asyncio.Event()
 
     async def wait() -> bool:
-        if where == "outside an API request":
-            return await _hold_a_slot()
-        with request_slots.bounded_slot_waits():
-            if where == "in a completion check":
-                with request_slots.completion_check():
-                    return await _hold_a_slot()
-            outliving = asyncio.create_task(
-                _hold_a_slot(), context=tenancy.context_without_live_tenancy_scopes()
-            )
-            return await outliving
+        asking.set()
+        # Nothing runs between this and the wait for the slot.
+        return await _hold_a_slot()
 
     async with _every_slot_taken() as give_one_back:
         waiting = asyncio.create_task(wait())
+        await asyncio.wait_for(asking.wait(), timeout=10)
         # Past the bound: a bounded wait would have been refused by now.
         await asyncio.sleep(0.25)
         assert not waiting.done()

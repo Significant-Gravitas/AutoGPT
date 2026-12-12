@@ -83,7 +83,7 @@ An HTTP request to the REST or External API takes no lease. Its live-tenancy bar
 
 **The owner is still checked on every request.** The request context reads the membership with its org and team (`get_request_context`) and refuses one that isn't active, a deleted org, a team that isn't the caller's and a scope the rollout doesn't allow. The barriers answer from what that read verified: a record kept for that request only (`backend/data/request_scopes.py`, made fresh for each request by `RequestScopesMiddleware`). Nothing verified is kept between requests.
 
-**What it gives up.** If the owner's personal org is converted to a team org while one of their requests is running, that request finishes without the locks. Their next request takes them.
+**What it gives up.** If the owner's personal org is converted to a team org while one of their requests is running, that request finishes without the locks, a streaming response to its end. Their next request takes them.
 
 **Unlike leases, team orgs take the locks under `off` too.** The request path stays safe whatever the setting, so the first team orgs don't depend on `LIVE_LEASES` being `team_orgs` before they exist.
 

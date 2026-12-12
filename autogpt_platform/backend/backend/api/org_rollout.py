@@ -46,17 +46,16 @@ async def get_rollout_request_context(
     jwt_payload: dict = Security(get_unbanned_jwt_payload),
 ) -> RequestContext:
     ctx = await resolve_request_context(request, jwt_payload)
-    # The live-tenancy barriers this request reaches answer from it when its
-    # scope needs no locks (`backend.data.request_scopes`).
-    record_request_context(ctx)
-    if request.scope.get("endpoint") in _cleanup_endpoints:
-        return ctx
-    if any(
+    if request.scope.get("endpoint") not in _cleanup_endpoints and any(
         request.headers.get(header, "").strip() for header in ("X-Org-Id", "X-Team-Id")
     ):
         await require_personal_scope_without_collaboration(
             ctx.user_id, ctx.org_id, ctx.team_id, context=ctx
         )
+    # Recorded once every check has passed: the live-tenancy barriers this
+    # request reaches answer from it when its scope needs no locks
+    # (`backend.data.request_scopes`).
+    record_request_context(ctx)
     return ctx
 
 
@@ -108,7 +107,9 @@ def _personal_scope_from_context(
         != (user_id, organization_id, team_id)
     ):
         return None
-    # One live personal org per account, whose only owner is that account.
+    # One live personal org per account, whose only owner is that account. If
+    # an account briefly owns two (a sign-up race), either one is its own; the
+    # lookup accepted only the oldest.
     return (
         context.org_is_personal
         and context.is_org_owner

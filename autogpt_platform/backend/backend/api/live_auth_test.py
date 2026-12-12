@@ -67,11 +67,12 @@ async def test_live_resource_dependency_holds_barrier_through_consumer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     active = False
+    bounded = None
 
     @asynccontextmanager
-    async def barrier(*_args):
-        nonlocal active
-        active = True
+    async def barrier(*_args, bounded_wait: bool = False):
+        nonlocal active, bounded
+        active, bounded = True, bounded_wait
         try:
             yield True
         finally:
@@ -90,6 +91,8 @@ async def test_live_resource_dependency_holds_barrier_through_consumer(
 
     assert await anext(iterator) == _context()
     assert active is True
+    # It admits the request, so a wait for a slot there is bounded.
+    assert bounded is True
     await iterator.aclose()
     assert active is False
 
@@ -99,7 +102,7 @@ async def test_live_resource_dependency_rejects_revoked_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     @asynccontextmanager
-    async def barrier(*_args):
+    async def barrier(*_args, bounded_wait: bool = False):
         yield False
 
     monkeypatch.setattr(live_auth, "live_resource_permission_barrier", barrier)
@@ -123,9 +126,11 @@ async def test_live_org_dependency_holds_requested_permission(
     seen = None
 
     @asynccontextmanager
-    async def barrier(user_id: str, org_id: str, action: OrgAction):
+    async def barrier(
+        user_id: str, org_id: str, action: OrgAction, bounded_wait: bool = False
+    ):
         nonlocal seen
-        seen = (user_id, org_id, action)
+        seen = (user_id, org_id, action, bounded_wait)
         yield True
 
     monkeypatch.setattr(live_auth, "live_org_permission_barrier", barrier)
@@ -138,7 +143,7 @@ async def test_live_org_dependency_holds_requested_permission(
     iterator = dependency(ctx=_context())
 
     assert await anext(iterator) == _context()
-    assert seen == ("user", "org", OrgAction.MANAGE_BILLING)
+    assert seen == ("user", "org", OrgAction.MANAGE_BILLING, True)
     await iterator.aclose()
 
 
@@ -149,9 +154,11 @@ async def test_live_actor_org_dependency_uses_membership_only_barrier(
     seen = None
 
     @asynccontextmanager
-    async def barrier(user_id: str, org_id: str, action: OrgAction):
+    async def barrier(
+        user_id: str, org_id: str, action: OrgAction, bounded_wait: bool = False
+    ):
         nonlocal seen
-        seen = (user_id, org_id, action)
+        seen = (user_id, org_id, action, bounded_wait)
         yield True
 
     monkeypatch.setattr(live_auth, "live_actor_org_permission_barrier", barrier)
@@ -164,5 +171,5 @@ async def test_live_actor_org_dependency_uses_membership_only_barrier(
     iterator = dependency(ctx=_context())
 
     assert await anext(iterator) == _context()
-    assert seen == ("user", "org", OrgAction.MANAGE_MEMBERS)
+    assert seen == ("user", "org", OrgAction.MANAGE_MEMBERS, True)
     await iterator.aclose()
