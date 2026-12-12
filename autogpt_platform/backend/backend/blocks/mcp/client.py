@@ -18,6 +18,7 @@ References:
   https://modelcontextprotocol.io/specification/2025-03-26/basic/transports
 """
 
+import asyncio
 import json
 import logging
 from typing import Any, NoReturn
@@ -340,7 +341,12 @@ class MCPClient:
     ) -> Any:
         """Legacy request: session header in, ``Mcp-Session-Id`` captured out."""
         payload = self._build_jsonrpc_request(method, params)
-        response = await self._post(payload, self._build_headers())
+        try:
+            response = await self._post(payload, self._build_headers())
+        except asyncio.CancelledError:
+            if method != "initialize":
+                await self._try_send_cancelled(payload["id"], modern=False)
+            raise
         response.raise_for_status()
 
         session_id = response.headers.get(HEADER_SESSION_ID)
@@ -354,20 +360,59 @@ class MCPClient:
             self._raise_jsonrpc_error(body)
         return body.get("result")
 
-    async def _send_notification(self, method: str) -> None:
+    async def _send_notification(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        *,
+        retry_max_attempts: int = _HTTP_RETRY_ATTEMPTS,
+    ) -> None:
         """Send a JSON-RPC notification (no id, no response expected), through
         a same-origin 301 or 302 as a POST, as ``_post`` sends a request."""
-        headers = self._build_headers()
-        notification = {"jsonrpc": "2.0", "method": method}
+        headers = headers if headers is not None else self._build_headers()
+        notification: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            notification["params"] = params
         requests = Requests(
             raise_for_status=False,
-            retry_max_attempts=_HTTP_RETRY_ATTEMPTS,
+            retry_max_attempts=retry_max_attempts,
             extra_headers=headers,
             keep_post_on_same_origin_redirect=True,
         )
         await requests.post(
             self.server_url, json=notification, allow_redirects=self.follow_redirects
         )
+
+    async def _try_send_cancelled(
+        self,
+        request_id: int,
+        *,
+        modern: bool,
+        protocol_version: str | None = None,
+        reason: str = "Client cancelled request",
+    ) -> None:
+        """Best-effort MCP ``notifications/cancelled`` with a short bound."""
+        params: dict[str, Any] = {"requestId": request_id, "reason": reason}
+        headers: dict[str, str] | None = None
+        if modern:
+            version = (
+                protocol_version or self.protocol_version or MODERN_PROTOCOL_VERSION
+            )
+            params["_meta"] = build_request_meta(version)
+            headers = self._modern_headers("notifications/cancelled", params, version)
+        try:
+            await asyncio.wait_for(
+                self._send_notification(
+                    "notifications/cancelled",
+                    params,
+                    headers=headers,
+                    retry_max_attempts=1,
+                ),
+                timeout=2.0,
+            )
+        except BaseException:
+            pass
 
     async def _legacy_initialize(self) -> dict[str, Any]:
         result = await self._send_legacy(
@@ -421,7 +466,16 @@ class MCPClient:
         body_params["_meta"] = build_request_meta(protocol_version)
         payload = self._build_jsonrpc_request(method, body_params)
         headers = self._modern_headers(method, params, protocol_version)
-        response = await self._post(payload, headers)
+        try:
+            response = await self._post(payload, headers)
+        except asyncio.CancelledError:
+            if method != "initialize":
+                await self._try_send_cancelled(
+                    payload["id"],
+                    modern=True,
+                    protocol_version=protocol_version,
+                )
+            raise
         return self._decode_reply(response, strict=False)
 
     def _adopt_negotiated_version(self, reply: _Reply) -> str:
@@ -806,6 +860,7 @@ class MCPClient:
         """
         if not self._session_id:
             return
+        cleared = False
         try:
             headers = self._build_headers()
             requests = Requests(
@@ -813,12 +868,14 @@ class MCPClient:
                 retry_max_attempts=_HTTP_RETRY_ATTEMPTS,
                 extra_headers=headers,
             )
-            await requests.delete(
+            response = await requests.delete(
                 self.server_url, allow_redirects=self.follow_redirects
             )
+            if response.status < 500 and response.status != 429:
+                cleared = True
         except Exception:
             pass
-        finally:
+        if cleared:
             self._session_id = None
 
     async def list_tools(self) -> list[MCPTool]:

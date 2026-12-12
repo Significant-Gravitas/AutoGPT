@@ -792,7 +792,7 @@ class TestLegacyRequests:
             def __init__(self, *a, **kw):
                 deleted.append(kw.get("extra_headers") or {})
 
-            async def delete(self, url):
+            async def delete(self, url, **_kwargs):
                 return _FakeResponse(200)
 
         with patch("backend.blocks.mcp.client.Requests", _FakeRequests):
@@ -837,7 +837,7 @@ class TestLegacyRequests:
 
 
 def _modern_client(
-    extra: dict[str, list[_FakeResponse]]
+    extra: dict[str, list[_FakeResponse]],
 ) -> tuple[MCPClient, _Transport]:
     script = {"server/discover": [_FakeResponse(200, _rpc_result(DISCOVER_RESULT))]}
     script.update(extra)
