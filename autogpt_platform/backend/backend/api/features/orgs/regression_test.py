@@ -29,6 +29,17 @@ GRAPH_VERSION = 1
 EXEC_ID = "exec-2222"
 SESSION_ID = "session-3333"
 API_KEY_ID = "key-4444"
+PERSONAL_ORG_ID = "org-personal"
+
+
+@pytest.fixture(autouse=True)
+def _personal_org():
+    """A row written without an org takes the user's personal one."""
+    with patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        new=AsyncMock(return_value=(PERSONAL_ORG_ID, "team-default")),
+    ):
+        yield
 
 
 # ---------------------------------------------------------------------------
@@ -1086,12 +1097,18 @@ class TestRegressionLibraryAgents:
 
             result = await fork_library_agent(LIBRARY_AGENT_ID, USER_ID)
 
-        # fork_graph must be called with the caller's user_id
+        # fork_graph must be called with the caller's user_id, and without an
+        # org given, with the personal org the library entry gets too
         mock_fork.assert_called_once_with(
-            GRAPH_ID, GRAPH_VERSION, USER_ID, organization_id=None, team_id=None
+            GRAPH_ID,
+            GRAPH_VERSION,
+            USER_ID,
+            organization_id=PERSONAL_ORG_ID,
+            team_id="team-default",
         )
         # create_library_agent must use the caller's user_id
         assert mock_create_lib.call_args.args[1] == USER_ID
+        assert mock_create_lib.call_args.kwargs["organization_id"] == PERSONAL_ORG_ID
         assert result.id == "lib-forked"
 
     @pytest.mark.asyncio
@@ -1838,6 +1855,7 @@ class TestPR10WebhookTenancy:
         mock_review.editable = True
 
         mock_actions = AsyncMock()
+        mock_actions.find_unique = AsyncMock(return_value=None)
         mock_actions.upsert = AsyncMock(return_value=mock_review)
 
         with patch(
@@ -1948,8 +1966,8 @@ class TestPR14APIKeyTenancy:
 
     @pytest.mark.asyncio
     async def test_create_api_key_defaults_to_user_owned(self):
-        """Current behavior: create_api_key sets userId and nothing else
-        for org context. This must keep working."""
+        """A key made without an org is the user's own, in their personal
+        org."""
         key_row = _make_api_key_row()
         self.mock_prisma_actions.create = AsyncMock(return_value=key_row)
 
@@ -1965,7 +1983,8 @@ class TestPR14APIKeyTenancy:
             "data", self.mock_prisma_actions.create.call_args[1].get("data")
         )
         assert create_data["userId"] == USER_ID
-        assert "organizationId" not in create_data
+        assert create_data["organizationId"] == PERSONAL_ORG_ID
+        assert "ownerType" not in create_data
         assert info.user_id == USER_ID
 
     @pytest.mark.asyncio

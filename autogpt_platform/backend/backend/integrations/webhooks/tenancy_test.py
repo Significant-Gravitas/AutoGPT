@@ -97,8 +97,9 @@ async def test_auto_webhook_does_not_reuse_mismatched_tenant(monkeypatch) -> Non
             "team_id": "team-1",
         }
     )
-    find_webhook = AsyncMock(return_value=mismatched)
-    find_webhook_any = AsyncMock(return_value=mismatched)
+    # The tenancy-scoped lookup answers with another tenancy's row, and there
+    # is no legacy row to rehome.
+    find_webhook = AsyncMock(side_effect=[mismatched, None])
     create_webhook = AsyncMock(return_value=replacement)
 
     with (
@@ -106,11 +107,6 @@ async def test_auto_webhook_does_not_reuse_mismatched_tenant(monkeypatch) -> Non
             integrations,
             "find_webhook_by_credentials_and_props",
             find_webhook,
-        ),
-        patch.object(
-            integrations,
-            "find_webhook_by_credentials_and_props_any_tenant",
-            find_webhook_any,
         ),
         patch.object(manager, "_create_webhook", create_webhook),
     ):
@@ -125,15 +121,18 @@ async def test_auto_webhook_does_not_reuse_mismatched_tenant(monkeypatch) -> Non
         )
 
     assert result == replacement
-    find_webhook.assert_awaited_once_with(
-        user_id="user-1",
-        credentials_id="cred-1",
-        webhook_type=manager.WebhookType.REPO,
-        resource="owner/repo",
-        organization_id="org-1",
-        team_id="team-1",
-        events=["push"],
-    )
+    assert find_webhook.await_args_list == [
+        call(
+            user_id="user-1",
+            credentials_id="cred-1",
+            webhook_type=manager.WebhookType.REPO,
+            resource="owner/repo",
+            organization_id=tenancy[0],
+            team_id=tenancy[1],
+            events=["push"],
+        )
+        for tenancy in (("org-1", "team-1"), (None, None))
+    ]
     create_webhook.assert_awaited_once()
 
 
@@ -155,6 +154,7 @@ async def test_auto_webhook_rehomes_legacy_null_tenancy_row(monkeypatch) -> None
     rehomed = legacy.model_copy(
         update={"organization_id": "org-1", "team_id": "team-1"}
     )
+    find_webhook = AsyncMock(side_effect=[None, legacy])
     set_tenancy = AsyncMock(return_value=rehomed)
     create_webhook = AsyncMock()
 
@@ -162,12 +162,7 @@ async def test_auto_webhook_rehomes_legacy_null_tenancy_row(monkeypatch) -> None
         patch.object(
             integrations,
             "find_webhook_by_credentials_and_props",
-            AsyncMock(return_value=None),
-        ),
-        patch.object(
-            integrations,
-            "find_webhook_by_credentials_and_props_any_tenant",
-            AsyncMock(return_value=legacy),
+            find_webhook,
         ),
         patch.object(integrations, "set_webhook_tenancy", set_tenancy),
         patch.object(manager, "_create_webhook", create_webhook),
@@ -183,6 +178,15 @@ async def test_auto_webhook_rehomes_legacy_null_tenancy_row(monkeypatch) -> None
         )
 
     assert result == rehomed
+    assert find_webhook.await_args_list[1] == call(
+        user_id="user-1",
+        credentials_id="cred-1",
+        webhook_type=manager.WebhookType.REPO,
+        resource="owner/repo",
+        organization_id=None,
+        team_id=None,
+        events=["push"],
+    )
     set_tenancy.assert_awaited_once_with(
         legacy.id, organization_id="org-1", team_id="team-1"
     )

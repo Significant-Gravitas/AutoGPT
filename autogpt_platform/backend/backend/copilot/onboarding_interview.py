@@ -481,8 +481,9 @@ async def get_or_create_onboarding_interview_session(user_id: str) -> "ChatSessi
     interview. Deleting the interview's session forgets the id, so the next
     start is a new interview; an id whose session is gone all the same is
     created again at it, and one that names a chat of another kind is
-    replaced by a new id. Created outside any organization or team, and on
-    the platform route: someone who just signed up has no other connection.
+    replaced by a new id. Created on the platform route and naming no
+    organization or team, so it lands in the owner's personal one: someone
+    who just signed up has no other connection.
     """
     session_id = await claim_onboarding_interview_session_id(user_id, str(uuid.uuid4()))
     existing = await get_chat_session(session_id, user_id)

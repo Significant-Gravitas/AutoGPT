@@ -16,7 +16,11 @@ from prisma.models import (
     LibraryAgent,
     PendingHumanReview,
 )
-from prisma.types import PendingHumanReviewUpdateInput, PendingHumanReviewWhereInput
+from prisma.types import (
+    PendingHumanReviewCreateInput,
+    PendingHumanReviewUpdateInput,
+    PendingHumanReviewWhereInput,
+)
 from pydantic import BaseModel, ValidationError
 
 from backend.api.features.graph_executions.review.model import (
@@ -33,6 +37,7 @@ from backend.copilot.constants import (
     step_card_id,
 )
 from backend.data.execution import get_graph_execution_meta
+from backend.data.tenancy import tenancy_for_new_row
 from backend.notifications.review_alerts import sync_awaiting_review
 from backend.util.json import SafeJson
 from backend.util.models import Pagination
@@ -171,9 +176,12 @@ async def create_auto_approval_record(
     graph_exec_id, chat_session_id = _review_scope(graph_exec_id, chat_session_id)
     # A chat review's session is the caller's by construction (the review row
     # was looked up by userId); a graph execution is checked here.
-    if graph_exec_id is not None and not await get_graph_execution_meta(
-        user_id=user_id, execution_id=graph_exec_id
-    ):
+    run = (
+        await get_graph_execution_meta(user_id=user_id, execution_id=graph_exec_id)
+        if graph_exec_id is not None
+        else None
+    )
+    if graph_exec_id is not None and not run:
         raise ValueError(
             f"Graph execution {graph_exec_id} not found or doesn't belong to user {user_id}"
         )
@@ -182,24 +190,20 @@ async def create_auto_approval_record(
     assert scope_id
     auto_approve_key = get_auto_approve_key(scope_id, node_id)
 
-    await PendingHumanReview.prisma().upsert(
-        where={"nodeExecId": auto_approve_key},
-        data={
-            "create": {
-                "nodeExecId": auto_approve_key,
-                "userId": user_id,
-                **_scope_columns(
-                    graph_exec_id, graph_id, graph_version, chat_session_id
-                ),
-                "payload": SafeJson(payload),
-                "instructions": "Auto-approval record",
-                "editable": False,
-                "status": ReviewStatus.APPROVED,
-                "processed": True,
-                "reviewedAt": datetime.now(timezone.utc),
-            },
-            "update": {},  # Already exists, no update needed
+    await _find_or_create_review(
+        user_id,
+        {
+            "nodeExecId": auto_approve_key,
+            **_scope_columns(graph_exec_id, graph_id, graph_version, chat_session_id),
+            "payload": SafeJson(payload),
+            "instructions": "Auto-approval record",
+            "editable": False,
+            "status": ReviewStatus.APPROVED,
+            "processed": True,
+            "reviewedAt": datetime.now(timezone.utc),
         },
+        run.organization_id if run else None,
+        run.team_id if run else None,
     )
 
 
@@ -220,7 +224,8 @@ async def get_or_create_human_review(
     """
     Get existing review or create a new pending review entry.
 
-    Uses upsert with empty update to get existing or create new review in a single operation.
+    An existing review is returned as it is; a new one is written only when
+    there is none.
 
     Args:
         user_id: ID of the user who owns this review
@@ -241,29 +246,24 @@ async def get_or_create_human_review(
     try:
         logger.debug(f"Getting or creating review for node {node_exec_id}")
 
-        # Upsert - get existing or create new review
-        review = await PendingHumanReview.prisma().upsert(
-            where={"nodeExecId": node_exec_id},
-            data={
-                "create": {
-                    "userId": user_id,
-                    "nodeExecId": node_exec_id,
-                    **_scope_columns(
-                        graph_exec_id, graph_id, graph_version, chat_session_id
-                    ),
-                    "payload": SafeJson(input_data),
-                    "instructions": message,
-                    "editable": editable,
-                    "status": ReviewStatus.WAITING,
-                    **({"organizationId": organization_id} if organization_id else {}),
-                    **({"teamId": team_id} if team_id else {}),
-                },
-                "update": {},  # Do nothing on update - keep existing review as is
+        review, found = await _find_or_create_review(
+            user_id,
+            {
+                "nodeExecId": node_exec_id,
+                **_scope_columns(
+                    graph_exec_id, graph_id, graph_version, chat_session_id
+                ),
+                "payload": SafeJson(input_data),
+                "instructions": message,
+                "editable": editable,
+                "status": ReviewStatus.WAITING,
             },
+            organization_id,
+            team_id,
         )
 
         logger.info(
-            f"Review {'created' if review.createdAt == review.updatedAt else 'retrieved'} for node {node_exec_id} with status {review.status}"
+            f"Review {'retrieved' if found else 'created'} for node {node_exec_id} with status {review.status}"
         )
     except Exception as e:
         logger.error(
@@ -309,25 +309,21 @@ async def record_gate_approval(
 
     A decision already on the row stands; None means it is still waiting.
     """
-    review = await PendingHumanReview.prisma().upsert(
-        where={"nodeExecId": node_exec_id},
-        data={
-            "create": {
-                "userId": user_id,
-                "nodeExecId": node_exec_id,
-                **_scope_columns(graph_exec_id, graph_id, graph_version, None),
-                "payload": SafeJson(input_data),
-                "instructions": block_name,
-                "editable": False,
-                "status": ReviewStatus.APPROVED,
-                "reviewMessage": message,
-                "processed": True,
-                "reviewedAt": datetime.now(timezone.utc),
-                **({"organizationId": organization_id} if organization_id else {}),
-                **({"teamId": team_id} if team_id else {}),
-            },
-            "update": {},
+    review, _ = await _find_or_create_review(
+        user_id,
+        {
+            "nodeExecId": node_exec_id,
+            **_scope_columns(graph_exec_id, graph_id, graph_version, None),
+            "payload": SafeJson(input_data),
+            "instructions": block_name,
+            "editable": False,
+            "status": ReviewStatus.APPROVED,
+            "reviewMessage": message,
+            "processed": True,
+            "reviewedAt": datetime.now(timezone.utc),
         },
+        organization_id,
+        team_id,
     )
     if review.status == ReviewStatus.WAITING:
         return None
@@ -338,6 +334,43 @@ async def record_gate_approval(
         processed=review.processed,
         node_exec_id=review.nodeExecId,
     )
+
+
+async def _find_or_create_review(
+    user_id: str,
+    create: PendingHumanReviewCreateInput,
+    organization_id: str | None,
+    team_id: str | None,
+) -> tuple[PendingHumanReview, bool]:
+    """The review of ``create["nodeExecId"]`` as it stands, or a new one of
+    *user_id*'s written from *create*, and whether the read found it.
+
+    The org and team are resolved only for a new row, so finding one, as a
+    resumed run does, takes a single read. A row another call writes between
+    the read and the write stands as it is.
+    """
+    node_exec_id = create["nodeExecId"]
+    review = await PendingHumanReview.prisma().find_unique(
+        where={"nodeExecId": node_exec_id}
+    )
+    if review is not None:
+        return review, True
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
+    review = await PendingHumanReview.prisma().upsert(
+        where={"nodeExecId": node_exec_id},
+        data={
+            "create": {
+                **create,
+                "userId": user_id,
+                "organizationId": organization_id,
+                **({"teamId": team_id} if team_id else {}),
+            },
+            "update": {},
+        },
+    )
+    return review, False
 
 
 def _review_scope(
