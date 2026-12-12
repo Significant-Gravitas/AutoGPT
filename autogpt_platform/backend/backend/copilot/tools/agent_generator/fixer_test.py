@@ -462,6 +462,14 @@ class TestFixAiModelParameter:
                 "claude-opus-4-6",
                 id="valid_model_unchanged",
             ),
+            # A retiring model is not offered, so it falls back to the default.
+            pytest.param(
+                None,
+                {"type": "string", "llm_model": True},
+                {"model": "gpt-4o"},
+                "gpt-6-luna",
+                id="retiring_gpt_4o_is_replaced",
+            ),
             # In generic_allowed_models, so it must not fall back to the default.
             pytest.param(
                 None,
