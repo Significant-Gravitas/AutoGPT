@@ -307,8 +307,11 @@ why computer use is not working where it is on and can't, and whether
 a chat's request is being handled. It holds no token, no
 folder or file name, nothing a chat said or did, and no ID the platform
 knows the computer or the account by. The file and its folder are made
-readable by their owner only (on Windows they take the profile folder's
-permissions). Nothing listens for it: there is no socket or port.
+readable by their owner only. On Windows the folder is made for the
+account by name, with the system and the administrators' group, and the
+file takes that from its folder
+([below](#how-the-windows-app-is-installed-and-updated)). Nothing
+listens for it: there is no socket or port.
 
 A program that runs as the same account can write the `paused`, `stop` and
 `stop-if-idle` files beside it, and so disconnect the daemon or end it.
@@ -480,6 +483,42 @@ released and unchanged. What that means for trust:
   folder is `%LOCALAPPDATA%\AutoGPTLocalPC`, which that account can
   write, as it can the folder the install script uses. Another program
   running as the same account can change either.
+- **The app's own folders are the account's, however it was started.**
+  Its state, its lock and what the tray program keeps are in folders
+  made for the account by name, with the system and the administrators'
+  group (`windows_private.py`), and not for "their owner". Windows calls
+  the administrators' group the owner of what a program makes that was
+  started as an administrator, which is how Setup opened with "Run as
+  administrator" starts the app, and the same account's programs, started
+  as any program is, have no way into a folder that is its owner's alone
+  ("Access is denied"). Besides the system and the administrators' group,
+  only that account has an entry on the app's folders. A folder an earlier
+  build made as an administrator stays closed, and the app does not open
+  it by itself. The account the folder belongs to opens it, from a Command
+  Prompt that account opened as an administrator, with
+  `icacls "%USERPROFILE%\.autogpt-local-executor" /grant "%USERDOMAIN%\%USERNAME%:(OI)(CI)F" /T`,
+  which gives it to the account by name, as a new one is given. That line
+  is Command Prompt's: PowerShell hands the names between `%` on as they
+  are written, and there it is
+  `icacls "$env:USERPROFILE\.autogpt-local-executor" /grant "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" /T`
+  (with the braces: without them PowerShell drops the name). The account
+  is named with its computer or domain, so that an account of the same
+  name on the computer is not the one given it. The names in either line
+  are whoever opened the prompt: in a prompt opened with another
+  account's name and password, write the folder's path and the account's
+  name out in their place. Where `AUTOGPT_SHIM_FALLBACK_DIR` puts the
+  app's folder somewhere else, that folder is the one to give, and with
+  it any folder above it that the app made. Where Windows won't make a
+  folder for the account by name, it is made by `mkdir`'s mode, and the
+  program says so, and that a later start without an administrator's
+  rights may then not be able to open it. That mode is for the folder's
+  owner alone on Python 3.12.4 and later, which the app carries; an
+  earlier Python ignores it on Windows, and the folder then has the
+  entries of the folder above it, so nothing leans on this way for who
+  may open a folder. The program says it in `tray.log` for the tray
+  program, which keeps what it logs before that log is open and writes it
+  there first, and on the error stream for `autogpt-shim` (`shim.err.log`
+  where the tray program runs it).
 - **What a look sends.** One request to github.com for the feed, whose
   address carries the installed version, the app's ID and a random ID
   that Velopack makes for each install. Nothing else leaves the computer
