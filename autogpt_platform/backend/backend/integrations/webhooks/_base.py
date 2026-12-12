@@ -71,7 +71,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         events: list[str],
         graph_id: Optional[str] = None,
         preset_id: Optional[str] = None,
-        organization_id: str | None = None,
+        *,
+        organization_id: str,
         team_id: str | None = None,
     ) -> integrations.Webhook:
         """

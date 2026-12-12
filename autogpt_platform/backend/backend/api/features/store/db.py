@@ -1088,8 +1088,8 @@ async def create_store_submission(
         if "slug" in error_str.lower():
             logger.debug(f"Slug '{slug}' is already in use by graph #{graph_id}")
             raise store_exceptions.SlugAlreadyInUseError(
-                f"The slug '{slug}' is already in use by another one of your workflows. "
-                "Please choose a different slug."
+                f"The slug '{slug}' is already in use by another of your workflows "
+                "or by a workflow in this organization. Please choose a different slug."
             ) from exc
         else:
             # Reraise as a generic database error for other unique violations

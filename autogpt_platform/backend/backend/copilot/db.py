@@ -143,8 +143,9 @@ async def get_chat_messages_by_ids(
 def _own_org_scope(organization_id: str | None) -> list[ChatSessionWhereInput]:
     """AND-clause scoping a user's own sessions to the active org.
 
-    Always paired with a ``userId`` filter, so it only ever widens to the
-    caller's own rows.
+    Only the expert carve-out below reaches outside the active org, and the
+    clause is always paired with a ``userId`` filter, so that reach covers
+    only the caller's own rows.
 
     Expert-scoped sessions (``expertId`` set) are exempt from org scoping:
     they are pinned to the owner's personal organization by design (see
