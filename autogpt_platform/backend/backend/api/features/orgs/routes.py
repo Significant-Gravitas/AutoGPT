@@ -129,23 +129,6 @@ async def delete_org(
     await org_db.delete_org(org_id)
 
 
-@router.post(
-    "/{org_id}/convert",
-    summary="Convert personal org to team org",
-    tags=["orgs"],
-)
-async def convert_org(
-    org_id: str,
-    ctx: Annotated[
-        RequestContext,
-        Security(requires_org_permission(OrgAction.DELETE_ORG)),
-    ],
-) -> OrgResponse:
-    _verify_org_path(ctx, org_id)
-    await require_org_creation(ctx.user_id)
-    return await org_db.convert_personal_org(org_id, ctx.user_id)
-
-
 # --- Members ---
 
 # A member joins only by accepting an invitation (invitation_routes.py).
