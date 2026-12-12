@@ -103,6 +103,7 @@ export function SelectedScheduleView({
               <RunDetailHeader
                 agent={agent}
                 run={undefined}
+                isSchedulePaused={readOnlyReason !== null}
                 scheduleRecurrence={`${humanizeCronExpression(schedule.cron || "")} · ${getTimezoneDisplayName(scheduleTimezone)}`}
               />
               {!isLgScreenUp ? (

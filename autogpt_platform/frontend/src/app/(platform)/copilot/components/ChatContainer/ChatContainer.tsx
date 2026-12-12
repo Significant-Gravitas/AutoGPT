@@ -266,12 +266,15 @@ export const ChatContainer = ({
   const isSessionUnavailable =
     !!isReconnecting || isLoadingSession || !!isSessionError;
   const isUsageExhausted = useIsUsageLimitReached(chatAuthProvider);
-  const isLimitReached = isUsageExhausted || isUsageRefused;
-  const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
   // An organization whose plan has ended is read-only: the chat stays open to
   // read, and the composer says why it takes nothing new. The chat's own
-  // organization decides, not the one open in the navigation.
+  // organization decides, not the one open in the navigation. Its members'
+  // usage runs out with the plan, but that isn't the reason, so the usage
+  // card, which would offer a plan to choose, stays away.
   const { readOnlyReason } = useOrgPlanStatus(sessionOrganizationId);
+  const isLimitReached =
+    (isUsageExhausted || isUsageRefused) && readOnlyReason === null;
+  const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
   const isInputDisabled =
     isSessionUnavailable ||
     !!isResolvingExpertIdentity ||

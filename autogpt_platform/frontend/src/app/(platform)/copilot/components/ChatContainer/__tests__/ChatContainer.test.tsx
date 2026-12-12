@@ -11,6 +11,11 @@ import {
   fireEvent,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import {
+  ACME,
+  planStatus,
+  workInAcme,
+} from "@/tests/integrations/org-plan-status";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatContainer } from "../ChatContainer";
 import { useCopilotUIStore } from "../../../store";
@@ -606,6 +611,17 @@ describe("ChatContainer", () => {
     );
 
     expect(screen.queryByTestId("usage-limit-backdrop")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows no usage card in an organization whose plan ended: the composer says why instead", async () => {
+    // A lapsed plan's members have no usage left, which isn't the reason.
+    mockIsUsageLimitReached.mockReturnValue(true);
+    workInAcme(planStatus({ state: "ended" }));
+    render(<ChatContainer {...baseProps} sessionOrganizationId={ACME.id} />);
+
+    const input = screen.getByTestId("chat-input") as HTMLInputElement;
+    await waitFor(() => expect(input.disabled).toBe(true));
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

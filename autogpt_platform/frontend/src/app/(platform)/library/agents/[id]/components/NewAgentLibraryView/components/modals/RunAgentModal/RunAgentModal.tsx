@@ -297,17 +297,17 @@ export function RunAgentModal({
                   : ""
               }`}
             >
-              {readOnlyReason ? (
-                <Text
-                  variant="small"
-                  tone="secondary"
-                  className="mb-3"
-                  data-testid="run-blocked-reason"
-                >
-                  {readOnlyReason}
-                </Text>
-              ) : null}
-              <div className="flex items-center justify-end gap-3">
+              <div className="flex w-full flex-col items-end gap-3">
+                {readOnlyReason ? (
+                  <Text
+                    variant="small"
+                    tone="secondary"
+                    className="w-full"
+                    data-testid="run-blocked-reason"
+                  >
+                    {readOnlyReason}
+                  </Text>
+                ) : null}
                 <RunActions
                   defaultRunType={defaultRunType}
                   onRun={handleRunWithSafetyCheck}

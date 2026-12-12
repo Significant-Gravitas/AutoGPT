@@ -122,6 +122,8 @@ describe("a schedule once its organization's plan ended", () => {
       ),
     ).toBeDefined();
     expect(screen.getByText("Paused until the plan is renewed")).toBeDefined();
+    expect(screen.getByText("Paused", { exact: true })).toBeDefined();
+    expect(screen.queryByText("Scheduled", { exact: true })).toBeNull();
   });
 
   test("the schedules list shows it as paused instead of its next run", async () => {
