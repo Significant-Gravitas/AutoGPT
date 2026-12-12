@@ -19,11 +19,16 @@ from backend.integrations.codex.models import (
     CodexLoginCompletion,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.util.tasks import stop_tasks
 
 logger = logging.getLogger(__name__)
 
 CodexDeviceLogin = CodexDeviceCodeDetails
 CodexLoginStatus = Literal["pending", "completed", "failed", "canceled"]
+
+# On 3.11 a sign-in still running this long after its cancel is cancelled
+# again; it must outlast the shielded credential commit, which that would cut.
+PERSIST_STOP_AGAIN_S = 30.0
 
 _COMPARE_DELETE_SCRIPT = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
@@ -271,9 +276,11 @@ class CodexLoginCoordinator:
                 self._local_users.pop(login_id, None)
             raise
         finally:
-            startup_lease.cancel()
-            with suppress(asyncio.CancelledError):
-                await startup_lease
+            await stop_tasks([startup_lease])
+            if not startup_lease.cancelled() and (error := startup_lease.exception()):
+                logger.warning(
+                    f"Codex sign-in owner lease failed with {type(error).__name__}"
+                )
             self._startup_tasks.pop(login_id, None)
             self._startup_users.pop(login_id, None)
 
@@ -326,16 +333,7 @@ class CodexLoginCoordinator:
                 login_id,
                 "ChatGPT sign-in was interrupted by service shutdown",
             )
-            if task is not asyncio.current_task():
-                task.cancel()
-        await asyncio.gather(
-            *(
-                task
-                for _, _, task in starting_logins
-                if task is not asyncio.current_task()
-            ),
-            return_exceptions=True,
-        )
+            await stop_tasks([task])
 
         local_logins = [
             (login_id, user_id, session)
@@ -439,10 +437,7 @@ class CodexLoginCoordinator:
             child_tasks = [login_task, state_task]
             if persist_task is not None:
                 child_tasks.append(persist_task)
-            for child_task in child_tasks:
-                if not child_task.done():
-                    child_task.cancel()
-            await asyncio.gather(*child_tasks, return_exceptions=True)
+            await stop_tasks(child_tasks, again_after_s=PERSIST_STOP_AGAIN_S)
             try:
                 await session.close()
             finally:

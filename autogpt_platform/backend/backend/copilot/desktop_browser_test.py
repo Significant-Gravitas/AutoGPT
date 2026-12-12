@@ -3,6 +3,7 @@ the receipts its results become. The batch shapes are agent-browser
 0.37.1's, recorded from a real E2B desktop."""
 
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -18,6 +19,8 @@ from backend.copilot.desktop_browser import (
     parse_call,
     receipts_for,
 )
+from backend.util import tasks
+from backend.util.tasks_test import ends_within, losing_the_first_cancel
 
 _LIVE = {"token": "tok", "refs": ["e1", "e2", "e12"]}
 
@@ -347,6 +350,26 @@ async def test_a_long_call_keeps_its_lock_and_a_dead_one_frees_it_soon(monkeypat
     assert redis.renewed >= 2
     assert redis.data == {}
     assert driver.LOCK_HOLD_SECONDS <= 60
+
+
+@pytest.mark.asyncio
+async def test_a_call_ends_though_its_lock_renewal_lost_its_cancellation(monkeypatch):
+    """On Python 3.11 a library can drop the renewer's cancellation: the call
+    still ends, and frees the box."""
+    redis = _LockRedis()
+    monkeypatch.setattr(driver, "get_redis_async", AsyncMock(return_value=redis))
+    monkeypatch.setattr(driver, "_LOCK_RENEW_SECONDS", 0.01)
+    monkeypatch.setattr(tasks, "CANCELS_CAN_BE_LOST", True)
+    redis.eval, renewing = losing_the_first_cancel(
+        redis.eval, when=lambda script, *args: "expire" in script
+    )
+
+    async def call() -> None:
+        async with driver.call_lock("sb-1", driver.LOCK_HOLD_SECONDS):
+            await renewing.wait()
+
+    assert await ends_within(call(), 10)
+    assert redis.data == {}
 
 
 # ---------------------------------------------------------------- review fixes

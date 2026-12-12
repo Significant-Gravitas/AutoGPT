@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from redis.asyncio.lock import Lock as AsyncRedisLock
 
 from backend.data.model import Credentials
+from backend.util.tasks import stop_tasks
 
 CheckpointCallback = Callable[[Credentials, AsyncRedisLock], Awaitable[None]]
 DeleteCallback = Callable[[Credentials, AsyncRedisLock], Awaitable[None]]
@@ -73,16 +74,13 @@ class CredentialLease:
         self._deleted = True
 
     async def release(self) -> None:
-        heartbeat = self._heartbeat_task
-        if heartbeat is not None:
-            heartbeat.cancel()
-            try:
-                await heartbeat
-            except asyncio.CancelledError:
-                pass
-            self._heartbeat_task = None
-        if (await self._lock.locked()) and (await self._lock.owned()):
-            await self._lock.release()
+        heartbeat, self._heartbeat_task = self._heartbeat_task, None
+        try:
+            if heartbeat is not None:
+                await stop_tasks([heartbeat])
+        finally:
+            if (await self._lock.locked()) and (await self._lock.owned()):
+                await self._lock.release()
 
     async def _heartbeat(self) -> None:
         timeout = float(self._lock.timeout or 60)

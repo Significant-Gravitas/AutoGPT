@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from backend.data.redis_client import get_redis_async
+from backend.util.tasks import stop_tasks
 
 from .local_pc_relay_backlog import (
     acknowledge_stream_entry,
@@ -238,9 +239,7 @@ class RedisShimRelay:
             )
             for task in done:
                 task.result()
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            await stop_tasks(pending)
         except RelayConnectionReplaced:
             envelope = json.dumps(
                 {
@@ -258,10 +257,7 @@ class RedisShimRelay:
             except Exception:
                 pass
         finally:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await stop_tasks(tasks)
             await self._clear_presence(presence)
 
     async def revoke_owner(

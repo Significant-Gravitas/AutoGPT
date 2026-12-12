@@ -19,6 +19,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.copilot.local_executor import LocalPCExecutorMarker
+from backend.util.tasks import stop_tasks
 
 from .local_pc_errors import translate_shim_error
 from .local_pc_llm import LocalLLMError
@@ -814,9 +815,7 @@ class ShimConnectionManager:
                 shim._replace_connection(transport, self._hellos[session_id])
             return transport
         finally:
-            if not relay_task.done():
-                relay_task.cancel()
-            await asyncio.gather(relay_task, return_exceptions=True)
+            await stop_tasks([relay_task])
             if not fut.done():
                 fut.cancel()
             waiters = self._waiters.get(session_id)
@@ -2268,14 +2267,11 @@ class LocalPCShim(LocalPCExecutorMarker):
             await self._ws.close()
         except Exception:
             pass
-        if not self._recv_task.done():
-            self._recv_task.cancel()
-            try:
-                await self._recv_task
-            except asyncio.CancelledError:
-                pass
-        if self._manager is not None:
-            self._manager.remove_shim(self.sandbox_id, self)
+        try:
+            await stop_tasks([self._recv_task])
+        finally:
+            if self._manager is not None:
+                self._manager.remove_shim(self.sandbox_id, self)
 
 
 def _record_response_outcome(msg_type: str, response: dict) -> str:
