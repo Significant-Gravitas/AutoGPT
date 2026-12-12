@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 from backend.blocks.ai_condition import AIConditionBlock
 from backend.blocks.ai_image_customizer import AIImageCustomizerBlock, GeminiImageModel
 from backend.blocks.ai_image_generator_block import AIImageGeneratorBlock, ImageGenModel
-from backend.blocks.ai_music_generator import AIMusicGeneratorBlock
+from backend.blocks.ai_music_generator import AIMusicGeneratorBlock, MusicModel
 from backend.blocks.apollo.organization import SearchOrganizationsBlock
 from backend.blocks.apollo.people import SearchPeopleBlock
 from backend.blocks.apollo.person import GetPersonDetailBlock
@@ -545,17 +545,31 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
             },
         ),
     ],
+    # Replicate bills each model per track; credits at 1.5x. A node saved on
+    # a MusicGen version runs on, and is priced as, Lyria 3.5.
     AIMusicGeneratorBlock: [
         BlockCost(
-            cost_amount=11,
+            cost_amount=12,  # Lyria 3.5: $0.08 per track
             cost_filter={
+                "music_gen_model_version": MusicModel.LYRIA_3_5,
                 "credentials": {
                     "id": replicate_credentials.id,
                     "provider": replicate_credentials.provider,
                     "type": replicate_credentials.type,
-                }
+                },
             },
-        )
+        ),
+        BlockCost(
+            cost_amount=30,  # Stable Audio 2.5: $0.20 per track
+            cost_filter={
+                "music_gen_model_version": MusicModel.STABLE_AUDIO_2_5,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
     ],
     JinaEmbeddingBlock: [
         BlockCost(
