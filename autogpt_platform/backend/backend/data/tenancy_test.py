@@ -139,6 +139,16 @@ def _fake_transactions(mocker, ended: list[str] | None = None) -> MagicMock:
     return fake_prisma
 
 
+def _outlived(outcome: str) -> float:
+    """Tasks counted as outliving their request's transaction, by outcome."""
+    return (
+        REGISTRY.get_sample_value(
+            "autogpt_live_request_transactions_outlived_total", {"outcome": outcome}
+        )
+        or 0.0
+    )
+
+
 async def _transaction_in_a_task(**task_options) -> object:
     async def use_transaction():
         async with tenancy.live_request_transaction() as tx:
@@ -229,8 +239,7 @@ async def test_a_task_that_outlives_the_requests_transaction_opens_its_own(mocke
     fake_prisma = _fake_transactions(mocker)
     later = asyncio.Event()
     outcome: dict[str, object] = {}
-    outlived = "autogpt_live_request_transactions_outlived_total"
-    before = REGISTRY.get_sample_value(outlived) or 0.0
+    before = _outlived("refused")
 
     async def outlive(tx) -> None:
         await later.wait()
@@ -248,7 +257,7 @@ async def test_a_task_that_outlives_the_requests_transaction_opens_its_own(mocke
 
     assert outcome["own"] is not ended
     assert fake_prisma.tx.call_count == 2
-    assert REGISTRY.get_sample_value(outlived) == before + 1
+    assert _outlived("refused") == before + 1
 
 
 @pytest.mark.asyncio
@@ -333,6 +342,301 @@ async def test_asking_for_a_slot_while_the_request_holds_one_is_counted(
     after = REGISTRY.get_sample_value("autogpt_live_request_slot_nested_waits_total")
     assert after == before + 1
     assert second.tx.call_count == int(not fail)
+
+
+def _transactions_recording_ends(mocker, order: list[str]) -> None:
+    """A client whose every ``tx()`` is a new transaction, and whose end is
+    appended to *order*, however it ends."""
+
+    @asynccontextmanager
+    async def transaction(**_kwargs):
+        try:
+            yield MagicMock()
+        finally:
+            order.append("transaction ends")
+
+    fake_prisma = MagicMock()
+    fake_prisma.tx.side_effect = transaction
+    mocker.patch.object(tenancy, "prisma", fake_prisma)
+
+
+_SCOPE = ("user-1", "org-1", "team-1")
+# How a task the request started is inside a barrier on its transaction: a
+# barrier that joined the transaction, or one that reuses locks a barrier
+# around it took in it.
+_INSIDE = {
+    "joined": lambda: tenancy.live_request_transaction(),
+    "joined by a workflow barrier": lambda: tenancy._request_or_direct_transaction(),
+    "reusing the scope's read": lambda: tenancy._live_context_barrier(*_SCOPE),
+    "reusing the actor's lock": lambda: tenancy._live_actor_context(*_SCOPE[:2]),
+    "reusing workflow locks": lambda: tenancy.agent_graph_attachment_barriers(
+        ["graph-1"]
+    ),
+}
+
+
+@asynccontextmanager
+async def _locks_held_around(inside: str):
+    """What a barrier around the task holds, for the barriers that reuse it."""
+    if inside == "reusing the scope's read":
+        with tenancy._holding_read(_SCOPE, None):
+            yield
+        return
+    if inside == "reusing the actor's lock":
+        token = tenancy._active_actor_scopes.set(frozenset({_SCOPE[:2]}))
+    elif inside == "reusing workflow locks":
+        token = tenancy._active_graph_scopes.set(frozenset({"graph-1"}))
+    else:
+        yield
+        return
+    try:
+        yield
+    finally:
+        if inside == "reusing the actor's lock":
+            tenancy._active_actor_scopes.reset(token)
+        else:
+            tenancy._active_graph_scopes.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inside", list(_INSIDE))
+async def test_the_request_ends_a_task_still_inside_a_barrier_on_it_first(
+    mocker, inside: str
+):
+    """A task the request started, still inside a barrier on the request's
+    transaction when the request ends it, relies on locks that go with the
+    transaction. The request cancels it and waits for it before the
+    transaction ends, and counts it with the tasks that outlived it."""
+    order: list[str] = []
+    _transactions_recording_ends(mocker, order)
+    in_barrier = asyncio.Event()
+    before = _outlived("cancelled")
+    task: asyncio.Task | None = None
+
+    async def stay_inside() -> None:
+        try:
+            async with _INSIDE[inside]():
+                in_barrier.set()
+                await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            order.append("task cancelled")
+            raise
+
+    try:
+        async with asyncio.timeout(10):
+            async with tenancy.live_request_transaction():
+                async with _locks_held_around(inside):
+                    task = asyncio.create_task(stay_inside())
+                    await in_barrier.wait()
+    finally:
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert order == ["task cancelled", "transaction ends"]
+    assert _outlived("cancelled") == before + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["in its barrier's body", "in a turn"])
+async def test_a_task_that_ignores_its_cancel_holds_the_request_only_up_to_the_bound(
+    mocker, monkeypatch, where: str
+):
+    """A task inside a barrier on the request's transaction that ignores the
+    request's cancel is waited for, and so is a turn it holds, only up to the
+    bound: then the request ends its transaction without it and counts it
+    unfinished, rather than holding its slot for good."""
+    order: list[str] = []
+    _transactions_recording_ends(mocker, order)
+    monkeypatch.setattr(request_slots, "LIVE_REQUEST_JOINED_TASKS_WAIT_SECONDS", 0.2)
+    in_barrier, let_go = asyncio.Event(), asyncio.Event()
+    before = _outlived("unfinished")
+    tasks: list[asyncio.Task] = []
+
+    async def ignore_the_cancel() -> None:
+        async with tenancy.live_request_transaction() as tx:
+            turn = tenancy._one_at_a_time(tx) if where == "in a turn" else nullcontext()
+            async with turn:
+                in_barrier.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    # Swallowed: it goes on until the test lets it go.
+                    await let_go.wait()
+        order.append("task ends")
+
+    async def request() -> None:
+        async with tenancy.live_request_transaction():
+            tasks.append(asyncio.create_task(ignore_the_cancel()))
+            await in_barrier.wait()
+
+    requesting = asyncio.create_task(request())
+    try:
+        # Far longer than the bound: the request ends without the task.
+        done, _ = await asyncio.wait({requesting}, timeout=10)
+        assert requesting in done
+        assert order == ["transaction ends"]
+        assert _outlived("unfinished") == before + 1
+    finally:
+        let_go.set()
+        async with asyncio.timeout(10):
+            await asyncio.gather(requesting, *tasks, return_exceptions=True)
+
+    assert order == ["transaction ends", "task ends"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_task_that_then_uses_the_transaction_is_counted_once(
+    mocker,
+):
+    """A task the request cancelled that goes on to use the ended transaction
+    is refused, and counted once: as cancelled, not again as refused."""
+    _transactions_recording_ends(mocker, [])
+    in_barrier = asyncio.Event()
+    before = {outcome: _outlived(outcome) for outcome in ("cancelled", "refused")}
+    refused: list[bool] = []
+    task: asyncio.Task | None = None
+
+    async def use_it_after_the_cancel() -> None:
+        async with tenancy.live_request_transaction() as tx:
+            in_barrier.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                with pytest.raises(request_slots.RequestTransactionEnded):
+                    async with tenancy._one_at_a_time(tx):
+                        pass
+                refused.append(True)
+                raise
+
+    try:
+        async with asyncio.timeout(10):
+            async with tenancy.live_request_transaction():
+                task = asyncio.create_task(use_it_after_the_cancel())
+                await in_barrier.wait()
+    finally:
+        if task is not None and not task.done():
+            task.cancel()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert refused == [True]
+    assert _outlived("cancelled") == before["cancelled"] + 1
+    assert _outlived("refused") == before["refused"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leaves", ["the inner barrier", "both barriers"])
+async def test_a_task_is_inside_until_it_leaves_its_outermost_barrier(
+    mocker, leaves: str
+):
+    """Barriers nest. A task that has left the inner of two barriers on the
+    request's transaction is still inside the outer one, so the request ends
+    it; one that has left both goes on, neither cancelled nor counted."""
+    order: list[str] = []
+    _transactions_recording_ends(mocker, order)
+    paused, go_on = asyncio.Event(), asyncio.Event()
+    before = _outlived("cancelled")
+    task: asyncio.Task | None = None
+
+    async def pause() -> None:
+        paused.set()
+        await go_on.wait()
+
+    async def visit() -> None:
+        try:
+            async with tenancy.live_request_transaction():
+                async with tenancy._request_or_direct_transaction():
+                    pass
+                if leaves == "the inner barrier":
+                    await pause()
+            if leaves == "both barriers":
+                await pause()
+            order.append("task ends")
+        except asyncio.CancelledError:
+            order.append("task cancelled")
+            raise
+
+    try:
+        async with asyncio.timeout(10):
+            async with tenancy.live_request_transaction():
+                task = asyncio.create_task(visit())
+                await paused.wait()
+            go_on.set()
+            await asyncio.gather(task, return_exceptions=True)
+    finally:
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    if leaves == "the inner barrier":
+        assert order == ["task cancelled", "transaction ends"]
+        assert _outlived("cancelled") == before + 1
+    else:
+        assert order == ["transaction ends", "task ends"]
+        assert _outlived("cancelled") == before
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_doesnt_end_the_transaction_before_a_turn_under_way(
+    mocker,
+):
+    """Cancelled again while it waits for a turn under way, the request still
+    ends its transaction only once the turn has ended, and then is cancelled."""
+    order: list[str] = []
+    _transactions_recording_ends(mocker, order)
+    in_turn, finish, ending = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    end_joined_tasks = tenancy._RequestTransaction.end_joined_tasks
+
+    async def signalling_end(self) -> None:
+        ending.set()
+        await end_joined_tasks(self)
+
+    mocker.patch.object(tenancy._RequestTransaction, "end_joined_tasks", signalling_end)
+
+    async def turn(tx) -> None:
+        async with tenancy._one_at_a_time(tx):
+            in_turn.set()
+            await finish.wait()
+            order.append("turn ends")
+
+    turns: list[asyncio.Task] = []
+
+    async def request() -> None:
+        async with tenancy.live_request_transaction() as tx:
+            turns.append(asyncio.create_task(turn(tx)))
+            await in_turn.wait()
+
+    requesting = asyncio.create_task(request())
+    async with asyncio.timeout(10):
+        await in_turn.wait()
+        # The request has reached the end of its barrier and waits for the turn.
+        await ending.wait()
+        requesting.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert order == []
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await requesting
+        await turns[0]
+
+    assert order == ["turn ends", "transaction ends"]
+
+
+@pytest.mark.asyncio
+async def test_a_task_asking_for_a_turn_it_holds_is_refused(mocker):
+    """Turns don't nest: the lock isn't reentrant, so a second turn would wait
+    for the task's own first one for good. Bounded, so it fails rather than
+    hangs."""
+    _transactions_recording_ends(mocker, [])
+
+    async with asyncio.timeout(10):
+        async with tenancy.live_request_transaction() as tx:
+            async with tenancy._one_at_a_time(tx):
+                with pytest.raises(RuntimeError, match="turns don't nest"):
+                    async with tenancy._one_at_a_time(tx):
+                        pass
 
 
 def test_no_org_degrades_to_personal_ownership():

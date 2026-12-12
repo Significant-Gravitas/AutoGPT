@@ -24,8 +24,8 @@ does not re-verify org membership.
 
 import asyncio
 import logging
-from collections.abc import Collection, Iterator, Mapping
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from collections.abc import Collection, Coroutine, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from contextvars import Context, ContextVar, copy_context
 from datetime import timedelta
 from types import MappingProxyType
@@ -41,7 +41,7 @@ from autogpt_libs.auth.permissions import (
 from prisma import Prisma
 from prisma.models import OrgMember, TeamMember
 
-from backend.data import live_leases
+from backend.data import live_leases, request_slots
 from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
 from backend.data.lease_mode import unheld_lease_id
 from backend.data.lease_policy import holds_lease, request_needs_locks
@@ -52,6 +52,7 @@ from backend.data.request_scopes import (
     verified_context,
 )
 from backend.data.request_slots import (
+    joined_tasks_ended,
     nested_slot_wait,
     request_slot,
     request_transaction_ended,
@@ -81,15 +82,85 @@ class _RequestTransaction:
     belong to the request: they last until its transaction ends, and they
     don't exclude each other, an exclusive lock one task holds included, as
     advisory locks don't within a session. Mutual exclusion between the
-    request's own tasks is the request's business."""
+    request's own tasks is the request's business.
 
-    __slots__ = ("client", "tx", "turn", "is_open")
+    A task other than the opener inside a barrier on the transaction, one
+    that joined it or reuses locks taken in it (`joined_by_current_task`,
+    `_relying_on_the_request`), holds the request's locks only while the
+    transaction lasts. So the request ends it before ending the transaction
+    (`end_joined_tasks`): a sibling plain `asyncio.gather` left running when
+    another raised would otherwise write after its locks were gone."""
+
+    __slots__ = (
+        "client",
+        "tx",
+        "turn",
+        "is_open",
+        "opener",
+        "joined",
+        "ended",
+        "turn_holder",
+    )
 
     def __init__(self, client: Prisma, tx: Prisma) -> None:
         self.client = client
         self.tx = tx
         self.turn = asyncio.Lock()
         self.is_open = True
+        self.opener = asyncio.current_task()
+        # Each task other than the opener inside a barrier on the transaction,
+        # one that joined it or reuses locks taken in it, with how many such
+        # barriers it is in.
+        self.joined: dict[asyncio.Task[object], int] = {}
+        # The tasks `end_joined_tasks` cancelled, already counted.
+        self.ended: set[asyncio.Task[object]] = set()
+        self.turn_holder: asyncio.Task[object] | None = None
+
+    @contextmanager
+    def joined_by_current_task(self) -> Iterator[None]:
+        """The current task is inside a barrier on the transaction, one that
+        joined it or reuses locks taken in it (`_relying_on_the_request`),
+        unless it is the task that opened the transaction, which ends it."""
+        task = asyncio.current_task()
+        if task is None or task is self.opener:
+            yield
+            return
+        self.joined[task] = self.joined.get(task, 0) + 1
+        try:
+            yield
+        finally:
+            if self.joined[task] == 1:
+                del self.joined[task]
+            else:
+                self.joined[task] -= 1
+
+    async def end_joined_tasks(self) -> None:
+        """Once the transaction is closed to new turns: cancel the tasks still
+        inside a barrier on it and wait for them, then for a turn still under
+        way, so the transaction ends with no task relying on its locks.
+
+        Both waits share one bound
+        (``request_slots.LIVE_REQUEST_JOINED_TASKS_WAIT_SECONDS``): a task that
+        ignores its cancel is counted unfinished, and the transaction ends
+        without it rather than holding the request's slot for good."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + request_slots.LIVE_REQUEST_JOINED_TASKS_WAIT_SECONDS
+        joined = [task for task in self.joined if not task.done()]
+        if joined:
+            self.ended.update(joined)
+            for task in joined:
+                task.cancel()
+            _, unfinished = await asyncio.wait(joined, timeout=deadline - loop.time())
+            joined_tasks_ended(
+                cancelled=[
+                    task.get_name() for task in joined if task not in unfinished
+                ],
+                unfinished=[task.get_name() for task in unfinished],
+            )
+        with suppress(TimeoutError):
+            async with asyncio.timeout_at(deadline):
+                async with self.turn:
+                    pass
 
 
 _active_live_request_transaction: ContextVar[_RequestTransaction | None] = ContextVar(
@@ -179,12 +250,17 @@ async def live_request_transaction(
     `create_task`) share it, and their barriers take turns running statements
     on it (`_one_at_a_time`). A child that asked for a slot of its own would
     wait for the request's, which waits for the child. Work that outlives the
-    request starts without it (`context_without_live_tenancy_scopes`)."""
+    request starts without it (`context_without_live_tenancy_scopes`).
+
+    The request ends a child still inside a barrier it joined before it ends
+    the transaction, and waits for a turn under way, even if cancelled again
+    meanwhile (`_RequestTransaction.end_joined_tasks`)."""
     request_client = client or prisma
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open:
         if active.client is request_client:
-            yield active.tx
+            with active.joined_by_current_task():
+                yield active.tx
             return
         nested_slot_wait()
 
@@ -197,10 +273,24 @@ async def live_request_transaction(
             finally:
                 _active_live_request_transaction.reset(token)
                 shared.is_open = False
-                # A turn a task it started has under way ends before the
-                # transaction does.
-                async with shared.turn:
-                    pass
+                await _to_the_end(shared.end_joined_tasks())
+
+
+async def _to_the_end(work: Coroutine[object, object, None]) -> None:
+    """Await *work* until it ends, even if this task is cancelled meanwhile;
+    such a cancel is passed on once *work* has ended."""
+    task = asyncio.ensure_future(work)
+    cancelled = False
+    while True:
+        try:
+            await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            if task.done():
+                raise
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError()
 
 
 @asynccontextmanager
@@ -220,10 +310,20 @@ async def _one_at_a_time(tx: Prisma) -> AsyncIterator[None]:
     if active is None or active.tx is not tx:
         yield
         return
+    task = asyncio.current_task()
+    if task is not None and active.turn_holder is task:
+        raise RuntimeError(
+            "A barrier asked for a turn on the request's transaction while its "
+            "task already held one; turns don't nest"
+        )
     async with active.turn:
-        if not active.is_open:
-            request_transaction_ended()
-        yield
+        active.turn_holder = task
+        try:
+            if not active.is_open:
+                request_transaction_ended(counted=task in active.ended)
+            yield
+        finally:
+            active.turn_holder = None
 
 
 @asynccontextmanager
@@ -251,7 +351,8 @@ async def _request_or_direct_transaction(
     request_client = client or prisma
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open and active.client is request_client:
-        yield active.tx
+        with active.joined_by_current_task():
+            yield active.tx
         return
     # A lease's barrier passes its own client: its transaction is on the
     # lease pool's slots, never on a request's, even in a request.
@@ -636,7 +737,8 @@ async def _live_context_barrier(
     if held is not None:
         # Its locks are held around this barrier: what was read under them
         # is still the answer.
-        yield held.ctx
+        with _relying_on_the_request():
+            yield held.ctx
         return
 
     async with _live_context_transaction(
@@ -689,6 +791,27 @@ def _held_read(
     return read if read is not None and read.held else None
 
 
+@contextmanager
+def _relying_on_the_request() -> Iterator[None]:
+    """For a barrier that reuses locks a barrier around it took instead of
+    joining a transaction: while the request's transaction is open, those
+    locks are the request's, so the current task is inside a barrier on it,
+    as a task that joined it is (`_RequestTransaction.joined_by_current_task`).
+
+    A lease's holder inherits the request's context and takes its own locks on
+    the lease pool, so its reuse of those registers too. That is safe while
+    every lease a route takes ends inside its handler, before the request
+    ends its transaction, as all of them do now: a holder still reusing them
+    then would be cancelled and counted, as a task outliving the request is.
+    """
+    active = _active_live_request_transaction.get()
+    if active is None or not active.is_open:
+        yield
+        return
+    with active.joined_by_current_task():
+        yield
+
+
 @asynccontextmanager
 async def _live_actor_context(
     user_id: str, organization_id: str, *, bounded_wait: bool = False
@@ -696,7 +819,8 @@ async def _live_actor_context(
     scope = (user_id, organization_id)
     active_scopes = _active_actor_scopes.get()
     if scope in active_scopes:
-        yield prisma
+        with _relying_on_the_request():
+            yield prisma
         return
 
     async with live_request_transaction(bounded_wait=bounded_wait) as tx:
@@ -1181,7 +1305,8 @@ async def agent_graph_attachment_barriers(
     active_graphs = _active_graph_scopes.get()
     graph_ids_to_lock = sorted(set(graph_ids) - active_graphs)
     if not graph_ids_to_lock:
-        yield
+        with _relying_on_the_request():
+            yield
         return
 
     async with _request_or_direct_transaction(client) as tx:

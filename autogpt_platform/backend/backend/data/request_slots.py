@@ -23,7 +23,10 @@ wait on each other for good. Production counts it; the backend's tests and CI's
 journeys refuse it (``FAIL_NESTED_REQUEST_SLOT_WAITS``). A task that outlives
 the request's transaction while it shares it (`request_transaction_ended`) is
 counted and refused everywhere: work that outlives the request starts without
-it.
+it. A task still inside a barrier on that transaction when the request ends it
+is cancelled and waited for first, for at most
+``LIVE_REQUEST_JOINED_TASKS_WAIT_SECONDS`` (`joined_tasks_ended`), and counted
+the same way: its locks go with the transaction.
 """
 
 import asyncio
@@ -43,6 +46,10 @@ LIVE_REQUEST_TRANSACTION_LIMIT = max(
     1, min(2, int(os.getenv("DB_CONNECTION_LIMIT") or 5) - 1)
 )
 LIVE_REQUEST_SLOT_WAIT_SECONDS = 10.0
+# How long a request, ending its transaction, waits for the tasks it cancelled
+# there and for a turn under way. One that ignores its cancel stays running,
+# and the request ends its transaction without it.
+LIVE_REQUEST_JOINED_TASKS_WAIT_SECONDS = 5.0
 FAIL_NESTED_SLOT_WAITS = os.getenv("FAIL_NESTED_REQUEST_SLOT_WAITS") == "true"
 """Refuse a nested wait (`nested_slot_wait`) instead of only counting it."""
 
@@ -68,7 +75,11 @@ REQUEST_SLOT_NESTED_WAITS = Counter(
 )
 REQUEST_TRANSACTIONS_OUTLIVED = Counter(
     "autogpt_live_request_transactions_outlived",
-    "Times a task the request started used its transaction after it ended",
+    "Tasks a request started that outlived its transaction, by outcome: "
+    "refused (used it after it ended), cancelled (were in a barrier on it as "
+    "it ended, and ended when cancelled), unfinished (ignored that cancel; "
+    "the request ended its transaction without them)",
+    labelnames=["outcome"],
 )
 
 _slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
@@ -98,16 +109,18 @@ def nested_slot_wait() -> None:
     logger.warning(detail, stack_info=True)
 
 
-def request_transaction_ended() -> None:
+def request_transaction_ended(*, counted: bool = False) -> None:
     """Report a task the request started, still in a barrier on the request's
-    transaction after the request ended it: counted and refused, as its
-    statements have no transaction to run in. Work that outlives the request
-    starts from `backend.data.tenancy.context_without_live_tenancy_scopes`.
+    transaction after the request ended it: counted, unless the request
+    *counted* it already as it ended, and refused, as its statements have no
+    transaction to run in. Work that outlives the request starts from
+    `backend.data.tenancy.context_without_live_tenancy_scopes`.
 
     Raises:
         RequestTransactionEnded: always.
     """
-    REQUEST_TRANSACTIONS_OUTLIVED.inc()
+    if not counted:
+        REQUEST_TRANSACTIONS_OUTLIVED.labels(outcome="refused").inc()
     detail = (
         f"Task {_task_name()} used its request's transaction after the request "
         "ended it; work that outlives the request starts from "
@@ -115,6 +128,29 @@ def request_transaction_ended() -> None:
     )
     logger.warning(detail, stack_info=True)
     raise RequestTransactionEnded(detail)
+
+
+def joined_tasks_ended(cancelled: list[str], unfinished: list[str]) -> None:
+    """Report tasks the request started that were still inside a barrier on
+    the request's transaction as the request ended it, which it cancelled and
+    waited for: *cancelled* ended in time, *unfinished* didn't, and the request
+    ends its transaction without them. Each is counted once, by outcome."""
+    if cancelled:
+        REQUEST_TRANSACTIONS_OUTLIVED.labels(outcome="cancelled").inc(len(cancelled))
+        logger.warning(
+            f"Cancelled {len(cancelled)} task(s) still in a barrier on their "
+            f"request's transaction as the request ended it: {', '.join(cancelled)}",
+            stack_info=True,
+        )
+    if unfinished:
+        REQUEST_TRANSACTIONS_OUTLIVED.labels(outcome="unfinished").inc(len(unfinished))
+        logger.warning(
+            f"{len(unfinished)} task(s) still running "
+            f"{LIVE_REQUEST_JOINED_TASKS_WAIT_SECONDS:g}s after their request "
+            "cancelled them, in a barrier on its transaction; the request ends "
+            f"it without them: {', '.join(unfinished)}",
+            stack_info=True,
+        )
 
 
 def _task_name() -> str:
