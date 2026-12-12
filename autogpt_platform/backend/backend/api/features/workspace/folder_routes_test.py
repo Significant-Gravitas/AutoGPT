@@ -316,3 +316,43 @@ def test_update_folder_cycle_returns_400(mocker):
     response = client.patch("/folders/fld-1", json={"parent_id": "own-child"})
 
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"name": "night\x00folder"},
+        {"name": "Reports", "icon": "ic\x00on"},
+        {"name": "Reports", "parent_id": "fld\x001"},
+    ],
+)
+def test_create_folder_rejects_nul_characters(mocker, payload):
+    create = mocker.patch(
+        "backend.api.features.workspace.folder_routes.create_folder",
+        AsyncMock(),
+    )
+
+    response = client.post("/folders", json=payload)
+
+    assert response.status_code == 422
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"name": "night\x00folder"},
+        {"icon": "ic\x00on"},
+        {"parent_id": "fld\x001"},
+    ],
+)
+def test_update_folder_rejects_nul_characters(mocker, payload):
+    update = mocker.patch(
+        "backend.api.features.workspace.folder_routes.apply_folder_update",
+        AsyncMock(),
+    )
+
+    response = client.patch("/folders/fld-1", json=payload)
+
+    assert response.status_code == 422
+    update.assert_not_called()

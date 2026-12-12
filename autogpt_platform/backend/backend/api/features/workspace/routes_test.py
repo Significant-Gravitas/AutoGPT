@@ -19,6 +19,7 @@ from backend.api.features.workspace.routes import (
     rename_workspace_file_route,
     router,
 )
+from backend.api.features.workspace.service import store_workspace_upload
 from backend.copilot.tools.skills import (
     ParsedSkill,
     list_user_skills,
@@ -644,6 +645,41 @@ async def test_renaming_a_skill_file_reaches_the_owners_cached_skill_index():
         )
 
         assert await list_user_skills("u-1", "expert-1") == []
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_nul_in_filename(mocker):
+    # Test directly against store_workspace_upload because httpx's multipart
+    # encoder percent-encodes \x00 to %00 in Content-Disposition filenames.
+    mock_get_workspace = mocker.patch(
+        "backend.api.features.workspace.service.get_or_create_workspace"
+    )
+    mock_manager = mocker.patch(
+        "backend.api.features.workspace.service.WorkspaceManager"
+    )
+    upload = fastapi.UploadFile(
+        file=io.BytesIO(b"Hello, world!"),
+        filename="up\x00load.txt",
+    )
+    with pytest.raises(fastapi.HTTPException) as exc_info:
+        await store_workspace_upload("test-user-id", upload, session_id="sess-1")
+    assert exc_info.value.status_code == 400
+    assert "NUL" in exc_info.value.detail
+    mock_get_workspace.assert_not_called()
+    mock_manager.assert_not_called()
+
+
+def test_upload_rejects_nul_in_session_id(mocker):
+    mock_manager = mocker.patch(
+        "backend.api.features.workspace.service.WorkspaceManager"
+    )
+    response = client.post(
+        "/files/upload?session_id=sess%001",
+        files={"file": ("hello.txt", io.BytesIO(b"Hello, world!"), "text/plain")},
+    )
+    assert response.status_code == 400
+    assert "NUL" in response.text
+    mock_manager.assert_not_called()
 
 
 def test_upload_write_file_too_large_returns_413(mocker):
@@ -1680,7 +1716,10 @@ def test_rename_file_conflict(mock_get_workspace, mock_rename, mocker):
     assert "already exists" in response.text
 
 
-@pytest.mark.parametrize("name", ["", "   ", ".", "..", "a/b.txt", "a\\b.txt"])
+@pytest.mark.parametrize(
+    "name",
+    ["", "   ", ".", "..", "a/b.txt", "a\\b.txt", "bad\x00name.txt", "\x00"],
+)
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
 def test_rename_file_rejects_bad_names(mock_get_workspace, mock_rename, name):
