@@ -61,7 +61,7 @@ export function useExpertConnectServiceDialog({
     request: credentialsScope.request,
     query: {
       queryKey: credentialsScope.queryKey,
-      enabled: open,
+      enabled: credentialsScope.ready && open,
       select: (response) => (response.status === 200 ? response.data : []),
     },
   });

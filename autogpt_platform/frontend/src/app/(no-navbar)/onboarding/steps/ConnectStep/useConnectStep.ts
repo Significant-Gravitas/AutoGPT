@@ -19,7 +19,11 @@ export function useConnectStep() {
   const connectionsScope = useOrgConnectionScope("connections");
   const connectionsQuery = useGetV2ListChatConnections({
     request: connectionsScope.request,
-    query: { queryKey: connectionsScope.queryKey, refetchOnWindowFocus: false },
+    query: {
+      queryKey: connectionsScope.queryKey,
+      enabled: connectionsScope.ready,
+      refetchOnWindowFocus: false,
+    },
   });
   const offers =
     connectionsQuery.data?.status === 200

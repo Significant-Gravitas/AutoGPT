@@ -11,7 +11,10 @@ export function useNoAIConnectionNotice(enabled: boolean) {
   );
   const transportsQuery = useGetV2ListChatTransports({
     request: transportsScope.request,
-    query: { queryKey: transportsScope.queryKey, enabled },
+    query: {
+      queryKey: transportsScope.queryKey,
+      enabled: transportsScope.ready && enabled,
+    },
   });
   const transports =
     transportsQuery.data?.status === 200
