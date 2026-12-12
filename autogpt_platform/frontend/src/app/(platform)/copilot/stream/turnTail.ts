@@ -307,10 +307,9 @@ export function gapBeforePrompt(
 ): RowsSegment | null {
   const prompt = segments[index];
   if (prompt?.kind !== "user" || prompt.sequence === null) return null;
-  const before = segments.slice(0, index);
   const end =
-    before.length > 0
-      ? tailEndSequence(before)
+    index > 0
+      ? tailEndSequence(segments, index)
       : ownedFrom === null
         ? null
         : ownedFrom - 1;
@@ -341,23 +340,39 @@ export function gapBeforeTurn(
 
 /** The chips a turn already renders, one per matching user row. */
 export function drainedChips(segments: readonly Segment[]) {
-  const texts = new Map<string, number>();
+  const drained = new Set<UserSegment>();
+  const chips = new Map<string, UserSegment[]>();
+  // Pop the earliest chip first when several have the same text.
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (seg.kind !== "user" || seg.origin !== "chip") continue;
+    const text = textOf(seg.message);
+    const group = chips.get(text) ?? [];
+    group.push(seg);
+    chips.set(text, group);
+  }
+  if (!chips.size) return drained;
+
+  function take(text: string) {
+    const chip = chips.get(text)?.pop();
+    if (chip) drained.add(chip);
+    return chip;
+  }
+
+  // pending_message_text appends page context that the pending peek omits.
+  // Give exact matches first choice, then try the original text once per row.
+  const contextual: string[] = [];
   for (const seg of segments) {
     if (seg.kind !== "turn") continue;
     for (const row of seg.log.rows) {
-      if (row.role !== "user") continue;
-      texts.set(row.content, (texts.get(row.content) ?? 0) + 1);
+      if (row.role !== "user" || take(row.content)) continue;
+      const context = row.content.search(
+        /\n\n\[(?:Page URL: [^\n]+\](?=$|\n\n\[)|Page content\]\n)/,
+      );
+      if (context >= 0) contextual.push(row.content.slice(0, context));
     }
   }
-  const drained = new Set<UserSegment>();
-  for (const seg of segments) {
-    if (seg.kind !== "user" || seg.origin !== "chip") continue;
-    const text = textOf(seg.message);
-    const count = texts.get(text) ?? 0;
-    if (count === 0) continue;
-    texts.set(text, count - 1);
-    drained.add(seg);
-  }
+  for (const text of contextual) take(text);
   return drained;
 }
 
@@ -367,13 +382,19 @@ function textOf(message: UIMessage) {
     .join("");
 }
 
-export function tailEndSequence(segments: readonly Segment[]) {
-  let last = segments.at(-1);
-  // Only look past chips the renderer skips. A still-visible chip must
-  // keep its place until the turn takes its row, or it can appear twice.
+export function tailEndSequence(
+  segments: readonly Segment[],
+  before = segments.length,
+) {
+  let index = before - 1;
+  let last = segments[index];
+  // Even a turn after the prompt can take an earlier chip. Match against
+  // the whole snapshot, but look for the boundary only before the prompt.
   if (last?.kind === "user" && last.origin === "chip") {
     const drained = drainedChips(segments);
-    last = segments.findLast((seg) => seg.kind !== "user" || !drained.has(seg));
+    while (last?.kind === "user" && drained.has(last)) {
+      last = segments[--index];
+    }
   }
   if (!last) return null;
   if (last.kind === "rows")
