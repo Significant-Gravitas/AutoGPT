@@ -3,7 +3,7 @@ import time
 from asyncio import sleep
 from datetime import datetime, timedelta
 from typing import Any, Literal, Union
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel
 
@@ -16,7 +16,7 @@ from backend.blocks._base import (
     BlockSchemaOutput,
 )
 from backend.data.execution import ExecutionContext
-from backend.data.model import SchemaField
+from backend.data.model import USER_TIMEZONE_NOT_SET, SchemaField
 
 # Shared timezone literal type for all time/date blocks
 TimezoneLiteral = Literal[
@@ -77,9 +77,26 @@ def _get_timezone(
     Returns:
         ZoneInfo object for the determined timezone
     """
-    if format_type.use_user_timezone and user_timezone:
-        tz = ZoneInfo(user_timezone)
-        logger.debug(f"Using user timezone: {user_timezone}")
+    # A profile that never set a timezone carries the "not-set" sentinel; the
+    # callers used to swap it for "UTC" before the block saw it, which made
+    # this fallback unreachable and silently overrode the block's timezone.
+    if (
+        format_type.use_user_timezone
+        and user_timezone
+        and user_timezone != USER_TIMEZONE_NOT_SET
+    ):
+        try:
+            tz = ZoneInfo(user_timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            # A stored profile value that is not a valid IANA zone used to be
+            # normalized to UTC by the producers before the block ran; the raw
+            # passthrough must keep that fallback instead of crashing.
+            logger.warning(
+                f"Invalid user timezone '{user_timezone}', falling back to UTC"
+            )
+            tz = ZoneInfo("UTC")
+        else:
+            logger.debug(f"Using user timezone: {user_timezone}")
     else:
         tz = ZoneInfo(format_type.timezone)
         logger.debug(f"Using specified timezone: {format_type.timezone}")
