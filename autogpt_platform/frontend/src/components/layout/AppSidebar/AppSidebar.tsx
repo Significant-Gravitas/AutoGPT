@@ -15,6 +15,7 @@ import {
 } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { isEditableElement } from "@/lib/platform";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import {
   AddTeamIcon,
   FlowIcon,
@@ -177,12 +178,13 @@ export function AppSidebar(props: Props) {
   const { isMobile } = useSidebar();
   const itemVariants = getSidebarItemVariants(!!reduceMotion);
   const router = useRouter();
+  const expertsLabels = useExpertsLabels();
 
   const mainLinks = MAIN_LINKS.filter((link) => link.href !== "/library");
 
   const workspaceLinks = [
     {
-      name: "Team",
+      name: expertsLabels.name,
       href: "/team",
       icon: AddTeamIcon,
       tourTarget: "team" as const,
