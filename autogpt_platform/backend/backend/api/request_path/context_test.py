@@ -111,4 +111,3 @@ async def test_both_default_team_pickers_take_the_membership_made_first(
     assert response.status_code == 200, response.text
     listed = [agent["graph_id"] for agent in response.json()["agents"]]
     assert listed == [in_first.graph_id]
-
