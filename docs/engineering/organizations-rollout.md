@@ -13,16 +13,24 @@ browser the same answer as `SHOW_ORG_SETTINGS`. It checks, in order:
 2. **An admin's grant.** **Admin → Organization Access** turns organizations on
    for one account, found by its sign-in email, with an optional note such as the
    plan. The Users page shows the same switch for the account being looked up.
-   The account's team organizations pass access on to their active members and
-   to everyone with a pending invitation, so a customer's team can join without
-   an admin turning each person on. Personal, archived and deleted organizations
-   pass nothing on.
-3. **The PostHog flag** `SHOW_ORG_SETTINGS`, for the internal cohort.
+   The account may then create team organizations. Each one it creates, or
+   converts from its personal organization, is switched on
+   (`OrganizationAccess`) and passes access on to its active members and to
+   everyone with a pending invitation, whoever owns it later, so a customer's
+   team can join without an admin turning each person on. Personal, archived and
+   deleted organizations pass nothing on.
+3. **The PostHog flag** `SHOW_ORG_SETTINGS`, for the internal cohort. An
+   organization created by an account that has only the flag is not switched
+   on: its members need the flag too.
 
 Every grant and revoke writes an `AuditLog` row (`entityType` `OrgAccessGrant`,
-actor = the admin). Each account's answer is cached in Redis for up to a minute.
-A grant or revoke reaches the account itself at once, and the members and
-invitees of its organizations within that minute.
+actor = the admin), and so does every organization an admin's switch turns on
+or off (`entityType` `OrganizationAccess`, with the organization's id). An
+organization switched on as it is created records the grant's admin and the
+account on its own row instead. Each account's answer is cached in Redis for up
+to a minute. A switch reaches the account itself, and the active members of the
+organizations it turned on or off, at once; their invitees within that minute.
+A transfer of ownership changes nobody's answer.
 
 ## Testing or selling a team plan
 
@@ -46,6 +54,9 @@ then an AutoGPT admin sets the plan up.
    sending the same reference again adds nothing and answers `granted: false`.
    Runs in the organization spend its wallet, not the members' own.
 5. The buyer invites the team.
+
+The buyer may later hand the organization to a colleague (**Transfer
+ownership** in its settings) without an admin; everyone in it keeps access.
 
 ### What the plan decides
 
@@ -113,11 +124,24 @@ and converting a personal organization, drop the cached copy at once.
 
 - Setting `status` to `canceled`, or an `ends_at` in the past, refuses paid
   features to everyone in the organization at once. Memberships, data and the
-  wallet are kept.
-- Turning the buyer's access off hides organizations again for the buyer and
-  for everyone whose only access came through the buyer's organizations.
-  Memberships, invitations and organization data are kept; turning access back
-  on restores them.
+  wallet are kept, and the organization stays visible: the plan decides paid
+  features, the switch below decides who sees organizations.
+- Turning an account off (**Admin → Organization Access**, or
+  `DELETE /api/admin/org-access/users/{user_id}`) hides organizations for that
+  account and switches off the team organizations it owns at that moment, for
+  everyone whose only access came through them. Organizations it only belongs
+  to, or has handed to someone else, stay on. Turning it back on switches the
+  ones it owns then back on.
+- To turn one organization off whoever owns it, for example after its buyer
+  handed it to a colleague, use the switch on its **Team plans** row
+  (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and
+  `GET` reads it).
+- A transfer of ownership changes nobody's access. The organization stays on
+  for everyone in it; the old owner keeps their own grant and stays an admin;
+  the new owner gets no grant, so they run the organization but can't create
+  new ones.
+- Memberships, invitations and organization data are kept throughout; turning
+  access back on restores them.
 - A personal organization has a single member and takes no invitations: it bills
   its owner only. Collaboration happens in a team organization.
 
