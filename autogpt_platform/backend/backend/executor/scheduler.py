@@ -632,6 +632,79 @@ def _scheduled_turn_permissions(
     )
 
 
+def _copilot_turn_job_status(
+    schedule_id: str,
+) -> Literal["active", "paused", "missing", "unavailable"]:
+    """APScheduler keeps paused jobs with ``next_run_time = NULL``."""
+    if _scheduler_instance is None:
+        return "unavailable"
+    try:
+        job = _scheduler_instance.scheduler.get_job(
+            schedule_id, jobstore=Jobstores.EXECUTION.value
+        )
+    except Exception:
+        logger.warning(
+            "Could not read scheduled turn %s to check for a pause",
+            schedule_id,
+            exc_info=True,
+        )
+        return "unavailable"
+    if job is None:
+        return "missing"
+    return "paused" if job.next_run_time is None else "active"
+
+
+async def _routine_stopped_since_fire(args: "CopilotTurnJobArgs") -> bool:
+    """Re-check a routine just before its turn starts.
+
+    The fire reads the routine once, at its start, and several awaits follow
+    before the run begins. An owner who pauses or switches the routine off in
+    that window, or a failure streak that pauses it, must still stop this run.
+    Returns True when the fire was skipped. A re-read that fails is no reason
+    to stop a run the first read allowed, so only positive evidence skips.
+    """
+    if args.routine_id is None:
+        return False
+    # A disabled routine may still have an active job if deletion lags or
+    # fails. Always read the routine after checking the recurring job.
+    schedule_id = args.schedule_id if args.cron is not None else None
+    status = None
+    if schedule_id is not None:
+        status = await asyncio.to_thread(_copilot_turn_job_status, schedule_id)
+    routine = await _routine_for_turn(args)
+
+    # A failure streak can pause the job during that read. Honor a pause
+    # seen on either side without deleting a job the owner can resume.
+    if (
+        schedule_id is not None
+        and status != "paused"
+        and (routine is None or routine.enabled)
+    ):
+        status = await asyncio.to_thread(_copilot_turn_job_status, schedule_id)
+        if status == "missing":
+            # disable_routine switches the routine off before removing its
+            # jobs. Check whether that happened during the job lookup.
+            routine = await _routine_for_turn(args)
+    if routine is not None and not routine.enabled:
+        logger.info(
+            "Copilot turn schedule %s skipped — routine %s was switched off "
+            "while it was firing; removing the schedule that outlived it",
+            args.schedule_id,
+            routine.id[:12],
+        )
+        await _self_delete_copilot_turn_schedule(args)
+        return True
+    if status == "paused":
+        logger.info(
+            "Copilot turn schedule %s skipped — routine %s was paused while "
+            "it was firing",
+            args.schedule_id,
+            args.routine_id[:12],
+        )
+        return True
+    return False
+
+
 async def _execute_copilot_turn(**kwargs):
     expert_scope_was_persisted = "expert_id" in kwargs
     args = CopilotTurnJobArgs(**kwargs)
@@ -686,6 +759,8 @@ async def _execute_copilot_turn(**kwargs):
             )
             if await _refuse_if_turn_may_not_start(args, llm_auth_provider, routine):
                 return
+            if await _routine_stopped_since_fire(args):
+                return
             new_session = await create_chat_session(
                 args.user_id,
                 dry_run=False,
@@ -736,6 +811,11 @@ async def _execute_copilot_turn(**kwargs):
                         routine.id[:12],
                         exc_info=True,
                     )
+            # Creating the chat and recording the thread both await, and the
+            # owner can stop the routine during either. Check once more so a
+            # stopped routine never dispatches; the new chat is left in place.
+            if await _routine_stopped_since_fire(args):
+                return
             # Nothing can be forged in a chat that has never existed before:
             # its ``origin="automation"`` refuses the staffing tools outright,
             # so no proposal can be parked here to approve. Persist the opener
@@ -788,6 +868,8 @@ async def _execute_copilot_turn(**kwargs):
             if await _refuse_if_turn_may_not_start(
                 args, session.metadata.llm_auth_provider, routine
             ):
+                return
+            if await _routine_stopped_since_fire(args):
                 return
             target_session_id = args.session_id
             target_session = session

@@ -428,7 +428,10 @@ async def disable_routine(
     restores what the owner set up rather than reverting to the proposal.
     """
     row = await _owned_routine(user_id, expert_id, routine_id)
-    await delete_routine_schedules(user_id, row)
+    # Record the switch-off before removing the jobs: a fire that reads the
+    # row after its job is gone must see the routine as off, since a missing
+    # job alone can't be told apart from a spent one-shot. A job a failed
+    # delete leaves behind is removed by its own fire-time check.
     updated = await prisma.models.ExpertRoutine.prisma().update(
         where={"id": row.id},
         data={
@@ -439,6 +442,7 @@ async def disable_routine(
     )
     if updated is None:
         raise RoutineNotFoundError(routine_id)
+    await delete_routine_schedules(user_id, row)
     # Switched off is no longer paused for failing: its jobs are gone. The
     # routine is off whatever this does, so a failure is logged, not raised;
     # a streak left behind ends on its first run once switched back on.
