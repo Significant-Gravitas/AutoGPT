@@ -524,7 +524,7 @@ async def _live_context_barrier(
 
 @asynccontextmanager
 async def _live_actor_context(
-    user_id: str, organization_id: str, bounded_wait: bool = False
+    user_id: str, organization_id: str, *, bounded_wait: bool = False
 ) -> AsyncIterator[Prisma]:
     scope = (user_id, organization_id)
     active_scopes = _active_actor_scopes.get()

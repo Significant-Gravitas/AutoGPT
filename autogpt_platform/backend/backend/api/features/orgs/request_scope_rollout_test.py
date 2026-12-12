@@ -263,12 +263,13 @@ def _context(
     team_id: str | None = "default-team",
     org_is_personal: bool | None = True,
     team_is_default: bool | None = True,
+    is_org_owner: bool = True,
 ) -> RequestContext:
     return RequestContext(
         user_id="owner",
         org_id=org_id,
         team_id=team_id,
-        is_org_owner=True,
+        is_org_owner=is_org_owner,
         is_org_admin=True,
         is_org_billing_manager=False,
         is_team_admin=True,
@@ -289,6 +290,30 @@ async def test_a_context_that_read_the_scope_answers_without_the_lookup(
         "owner", "personal", "default-team", context=_context()
     )
 
+    default.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "context",
+    [
+        _context(org_is_personal=False),
+        _context(is_org_owner=False),
+        _context(team_is_default=False),
+    ],
+    ids=["a team org", "not its owner", "not its default team"],
+)
+async def test_a_context_that_read_the_scope_refuses_without_the_lookup(
+    rollout_boundary, context: RequestContext
+):
+    _, _, default = rollout_boundary
+
+    with pytest.raises(HTTPException) as refused:
+        await org_rollout.require_personal_scope_without_collaboration(
+            "owner", "personal", "default-team", context=context
+        )
+
+    assert refused.value.status_code == 403
     default.assert_not_awaited()
 
 
