@@ -14,22 +14,37 @@ there, the request is refused with `RequestSlotUnavailableError`, which the
 APIs answer with 503 and ``Retry-After``. Every other wait has no bound: a
 check after a handler has acted, a webhook's trigger, or work outside a request
 would all be refused after doing something no one would retry.
+
+One request holds one slot at most: the tasks it starts share its transaction
+rather than ask for slots of their own (`backend.data.tenancy`). A task that
+asks for a slot while its request holds one (`nested_slot_wait`) could wait for
+the request's own slot, which waits for it, so two such requests at once would
+wait on each other for good. Production counts it; the backend's tests and CI's
+journeys refuse it (``FAIL_NESTED_REQUEST_SLOT_WAITS``). A task that outlives
+the request's transaction while it shares it (`request_transaction_ended`) is
+counted and refused everywhere: work that outlives the request starts without
+it.
 """
 
 import asyncio
+import logging
 import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from prometheus_client import Gauge, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 
 from backend.util.exceptions import RequestSlotUnavailableError
+
+logger = logging.getLogger(__name__)
 
 LIVE_REQUEST_TRANSACTION_LIMIT = max(
     1, min(2, int(os.getenv("DB_CONNECTION_LIMIT") or 5) - 1)
 )
 LIVE_REQUEST_SLOT_WAIT_SECONDS = 10.0
+FAIL_NESTED_SLOT_WAITS = os.getenv("FAIL_NESTED_REQUEST_SLOT_WAITS") == "true"
+"""Refuse a nested wait (`nested_slot_wait`) instead of only counting it."""
 
 REQUEST_SLOTS_IN_USE = Gauge(
     "autogpt_live_request_slots_in_use",
@@ -45,8 +60,66 @@ REQUEST_SLOT_WAIT_SECONDS = Histogram(
 )
 _GRANTED_WAIT_SECONDS = REQUEST_SLOT_WAIT_SECONDS.labels(outcome="granted")
 _REFUSED_WAIT_SECONDS = REQUEST_SLOT_WAIT_SECONDS.labels(outcome="refused")
+# No alert reads these yet: they are the production side of the checks the
+# tests make. Each is logged with the task and its stack, to trace it.
+REQUEST_SLOT_NESTED_WAITS = Counter(
+    "autogpt_live_request_slot_nested_waits",
+    "Times a task asked for a request-transaction slot while its request held one",
+)
+REQUEST_TRANSACTIONS_OUTLIVED = Counter(
+    "autogpt_live_request_transactions_outlived",
+    "Times a task the request started used its transaction after it ended",
+)
 
 _slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
+
+
+class NestedRequestSlotWait(RuntimeError):
+    """A task asked for a request slot while its request already held one."""
+
+
+class RequestTransactionEnded(RuntimeError):
+    """A task the request started used the request's transaction after it
+    ended."""
+
+
+def nested_slot_wait() -> None:
+    """Report a task about to ask for a request slot while its request holds
+    one on a transaction the task can't share: counted, and refused where
+    ``FAIL_NESTED_REQUEST_SLOT_WAITS`` is on.
+
+    Raises:
+        NestedRequestSlotWait: ``FAIL_NESTED_REQUEST_SLOT_WAITS`` is on.
+    """
+    REQUEST_SLOT_NESTED_WAITS.inc()
+    detail = f"Task {_task_name()} asked for a request slot while its request held one"
+    if FAIL_NESTED_SLOT_WAITS:
+        raise NestedRequestSlotWait(detail)
+    logger.warning(detail, stack_info=True)
+
+
+def request_transaction_ended() -> None:
+    """Report a task the request started, still in a barrier on the request's
+    transaction after the request ended it: counted and refused, as its
+    statements have no transaction to run in. Work that outlives the request
+    starts from `backend.data.tenancy.context_without_live_tenancy_scopes`.
+
+    Raises:
+        RequestTransactionEnded: always.
+    """
+    REQUEST_TRANSACTIONS_OUTLIVED.inc()
+    detail = (
+        f"Task {_task_name()} used its request's transaction after the request "
+        "ended it; work that outlives the request starts from "
+        "context_without_live_tenancy_scopes()"
+    )
+    logger.warning(detail, stack_info=True)
+    raise RequestTransactionEnded(detail)
+
+
+def _task_name() -> str:
+    task = asyncio.current_task()
+    return task.get_name() if task is not None else "(no task)"
 
 
 @asynccontextmanager

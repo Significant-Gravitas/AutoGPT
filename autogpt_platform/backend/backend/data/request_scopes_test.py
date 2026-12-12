@@ -160,7 +160,7 @@ async def test_only_the_requests_own_barrier_answers_from_the_record(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inside_a_request", [True, False])
 async def test_a_workflow_locks_transaction_is_shared_only_inside_a_request(
-    inside_a_request: bool,
+    inside_a_request: bool, monkeypatch: pytest.MonkeyPatch
 ):
     """Inside a request, a barrier nested in another reuses its transaction;
     outside one (the executor, the database manager), each opens its own."""
@@ -171,8 +171,10 @@ async def test_a_workflow_locks_transaction_is_shared_only_inside_a_request(
         yield object()
 
     client.tx = transaction
+    # The request's own client: a lease's barrier passes one of its own.
+    monkeypatch.setattr(tenancy, "prisma", client)
 
     with request_scopes.request_scope_record() if inside_a_request else nullcontext():
-        async with tenancy._request_or_direct_transaction(client) as outer:
-            async with tenancy._request_or_direct_transaction(client) as inner:
+        async with tenancy._request_or_direct_transaction() as outer:
+            async with tenancy._request_or_direct_transaction() as inner:
                 assert (inner is outer) is inside_a_request

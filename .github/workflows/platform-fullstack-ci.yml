@@ -369,6 +369,10 @@ jobs:
             echo "CHAT_TEST_MODE=true" >> ../backend/.env
           fi
           echo "SCHEDULER_STARTUP_EMBEDDING_BACKFILL=false" >> ../backend/.env
+          # A task that asks for a request slot while its request holds one
+          # fails its request here, as in the backend's tests; production
+          # only counts it (backend/data/request_slots.py).
+          echo "FAIL_NESTED_REQUEST_SLOT_WAITS=true" >> ../backend/.env
         env:
           # Used by E2E test data script to generate embeddings for approved store agents
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

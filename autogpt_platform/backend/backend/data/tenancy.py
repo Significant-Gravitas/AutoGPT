@@ -51,7 +51,11 @@ from backend.data.request_scopes import (
     in_request,
     verified_context,
 )
-from backend.data.request_slots import request_slot
+from backend.data.request_slots import (
+    nested_slot_wait,
+    request_slot,
+    request_transaction_ended,
+)
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
 
@@ -65,8 +69,31 @@ LiveTransactionLeaseClass = Literal["resource", "attachment", "delivery"]
 _live_transaction_lease_slots: dict[
     asyncio.AbstractEventLoop, dict[LiveTransactionLeaseClass, asyncio.Semaphore]
 ] = {}
-_active_live_request_transaction: ContextVar[tuple[object, Prisma, Prisma] | None] = (
-    ContextVar("active_live_request_transaction", default=None)
+
+
+class _RequestTransaction:
+    """A request's transaction on its slot, shared while it is open by the
+    task that opened it and every task that task starts
+    (`live_request_transaction`). They take turns running statements on it
+    (`_one_at_a_time`).
+
+    The tasks share one database session, so the locks any of them takes
+    belong to the request: they last until its transaction ends, and they
+    don't exclude each other, an exclusive lock one task holds included, as
+    advisory locks don't within a session. Mutual exclusion between the
+    request's own tasks is the request's business."""
+
+    __slots__ = ("client", "tx", "turn", "is_open")
+
+    def __init__(self, client: Prisma, tx: Prisma) -> None:
+        self.client = client
+        self.tx = tx
+        self.turn = asyncio.Lock()
+        self.is_open = True
+
+
+_active_live_request_transaction: ContextVar[_RequestTransaction | None] = ContextVar(
+    "active_live_request_transaction", default=None
 )
 live_transaction_lease_prisma = Prisma(
     auto_register=False,
@@ -145,21 +172,58 @@ async def live_request_transaction(
 ) -> AsyncIterator[Prisma]:
     """The request's transaction, on one of the process's request slots
     (`backend.data.request_slots`); *bounded_wait* only for the check that
-    admits a request."""
-    task = asyncio.current_task()
+    admits a request.
+
+    One request holds one slot at most. While its transaction is open, the
+    task that opened it and every task that task starts (`asyncio.gather`,
+    `create_task`) share it, and their barriers take turns running statements
+    on it (`_one_at_a_time`). A child that asked for a slot of its own would
+    wait for the request's, which waits for the child. Work that outlives the
+    request starts without it (`context_without_live_tenancy_scopes`)."""
     request_client = client or prisma
     active = _active_live_request_transaction.get()
-    if active is not None and active[0] is task and active[1] is request_client:
-        yield active[2]
-        return
+    if active is not None and active.is_open:
+        if active.client is request_client:
+            yield active.tx
+            return
+        nested_slot_wait()
 
     async with request_slot(bounded_wait=bounded_wait):
         async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
-            token = _active_live_request_transaction.set((task, request_client, tx))
+            shared = _RequestTransaction(request_client, tx)
+            token = _active_live_request_transaction.set(shared)
             try:
                 yield tx
             finally:
                 _active_live_request_transaction.reset(token)
+                shared.is_open = False
+                # A turn a task it started has under way ends before the
+                # transaction does.
+                async with shared.turn:
+                    pass
+
+
+@asynccontextmanager
+async def _one_at_a_time(tx: Prisma) -> AsyncIterator[None]:
+    """A turn on *tx* for a barrier's own statements, when *tx* is the
+    request's transaction that the request's tasks share
+    (`live_request_transaction`): one task's statements at a time, and the
+    transaction ends only between turns. Turns never nest: a turn's
+    statements reach no other barrier, and the lock isn't reentrant. Any other
+    transaction is its caller's alone.
+
+    Raises:
+        RequestTransactionEnded: a task the request started outlived the
+            request's transaction, which it had shared.
+    """
+    active = _active_live_request_transaction.get()
+    if active is None or active.tx is not tx:
+        yield
+        return
+    async with active.turn:
+        if not active.is_open:
+            request_transaction_ended()
+        yield
 
 
 @asynccontextmanager
@@ -185,12 +249,13 @@ async def _request_or_direct_transaction(
     client: Prisma | None = None,
 ) -> AsyncIterator[Prisma]:
     request_client = client or prisma
-    task = asyncio.current_task()
     active = _active_live_request_transaction.get()
-    if active is not None and active[0] is task and active[1] is request_client:
-        yield active[2]
+    if active is not None and active.is_open and active.client is request_client:
+        yield active.tx
         return
-    if in_request():
+    # A lease's barrier passes its own client: its transaction is on the
+    # lease pool's slots, never on a request's, even in a request.
+    if client is None and in_request():
         # The request has no transaction yet: a personal owner's, whose scopes
         # needed no locks (`_unlocked_context`), or any request whose first
         # barrier is this one. This one stands in for the request's own: on a
@@ -290,9 +355,14 @@ async def release_all_live_transaction_leases() -> None:
 
 
 def context_without_live_tenancy_scopes() -> Context:
+    """This context for work that outlives the request or barrier it starts
+    in: without the request's transaction, the scopes and workflows held
+    around it, or the request's record, so its barriers take locks of their
+    own, in a transaction of their own."""
     context = copy_context()
 
     def clear() -> None:
+        _active_live_request_transaction.set(None)
         _active_live_scopes.set(MappingProxyType({}))
         _active_actor_scopes.set(frozenset())
         _active_graph_scopes.set(frozenset())
@@ -572,14 +642,15 @@ async def _live_context_barrier(
     async with _live_context_transaction(
         request_limited, client, bounded_wait=bounded_wait
     ) as tx:
-        await _lock_live_scope(
-            tx,
-            user_id,
-            organization_id,
-            team_id,
-            actor_scope_locked=actor_scope in active_actor_scopes,
-        )
-        ctx = await _get_live_context(user_id, organization_id, team_id, tx)
+        async with _one_at_a_time(tx):
+            await _lock_live_scope(
+                tx,
+                user_id,
+                organization_id,
+                team_id,
+                actor_scope_locked=actor_scope in active_actor_scopes,
+            )
+            ctx = await _get_live_context(user_id, organization_id, team_id, tx)
         actor_token = None
         if actor_scope not in active_actor_scopes:
             actor_token = _active_actor_scopes.set(active_actor_scopes | {actor_scope})
@@ -629,11 +700,12 @@ async def _live_actor_context(
         return
 
     async with live_request_transaction(bounded_wait=bounded_wait) as tx:
-        await _lock_advisory_scope(
-            tx,
-            f"tenancy:org-user:{organization_id}:{user_id}",
-            shared=True,
-        )
+        async with _one_at_a_time(tx):
+            await _lock_advisory_scope(
+                tx,
+                f"tenancy:org-user:{organization_id}:{user_id}",
+                shared=True,
+            )
         token = _active_actor_scopes.set(active_scopes | {scope})
         try:
             yield tx
@@ -979,7 +1051,9 @@ async def live_actor_org_context_barrier(
     async with _live_actor_context(
         user_id, organization_id, bounded_wait=bounded_wait
     ) as client:
-        yield await _get_live_context(user_id, organization_id, None, client)
+        async with _one_at_a_time(client):
+            ctx = await _get_live_context(user_id, organization_id, None, client)
+        yield ctx
 
 
 @asynccontextmanager
@@ -1005,15 +1079,17 @@ async def live_actor_org_or_team_permission_barrier(
     team_action: TeamAction,
 ) -> AsyncIterator[bool]:
     async with _live_actor_context(user_id, organization_id) as client:
-        org_ctx = await _get_live_context(user_id, organization_id, None, client)
-        if org_ctx is None:
-            yield False
-            return
-        if check_org_permission(org_ctx, org_action):
-            yield True
-            return
-        team_ctx = await _get_live_context(user_id, organization_id, team_id, client)
-        yield team_ctx is not None and check_team_permission(team_ctx, team_action)
+        async with _one_at_a_time(client):
+            org_ctx = await _get_live_context(user_id, organization_id, None, client)
+            allowed = org_ctx is not None and check_org_permission(org_ctx, org_action)
+            if org_ctx is not None and not allowed:
+                team_ctx = await _get_live_context(
+                    user_id, organization_id, team_id, client
+                )
+                allowed = team_ctx is not None and check_team_permission(
+                    team_ctx, team_action
+                )
+        yield allowed
 
 
 @asynccontextmanager
@@ -1087,7 +1163,8 @@ async def agent_graph_attachment_mutation_barrier(
     graph_id: str,
 ) -> AsyncIterator[None]:
     async with _request_or_direct_transaction() as tx:
-        await _lock_advisory_scope(tx, f"agent-graph:{graph_id}")
+        async with _one_at_a_time(tx):
+            await _lock_advisory_scope(tx, f"agent-graph:{graph_id}")
         active_graphs = _active_graph_scopes.get()
         token = _active_graph_scopes.set(active_graphs | {graph_id})
         try:
@@ -1108,8 +1185,9 @@ async def agent_graph_attachment_barriers(
         return
 
     async with _request_or_direct_transaction(client) as tx:
-        for graph_id in graph_ids_to_lock:
-            await _lock_advisory_scope(tx, f"agent-graph:{graph_id}", shared=True)
+        async with _one_at_a_time(tx):
+            for graph_id in graph_ids_to_lock:
+                await _lock_advisory_scope(tx, f"agent-graph:{graph_id}", shared=True)
         token = _active_graph_scopes.set(active_graphs | set(graph_ids_to_lock))
         try:
             yield
@@ -1138,23 +1216,24 @@ async def live_agent_graph_access_barrier(
     unlocked = _unlocked_context(*scope)
     held = _held_read(active_scopes, scope)
     async with _request_or_direct_transaction() as tx:
-        if unlocked is not None:
-            ctx = unlocked
-        elif held is not None:
-            ctx = held.ctx
-        else:
-            await _lock_live_scope(tx, user_id, organization_id, team_id)
-            ctx = await _get_live_context(user_id, organization_id, team_id, tx)
-        if graph_id not in active_graphs:
-            await _lock_advisory_scope(tx, f"agent-graph:{graph_id}", shared=True)
-        graph = await tx.agentgraph.find_first(
-            where={
-                "id": graph_id,
-                "version": graph_version,
-                "organizationId": organization_id,
-                "teamId": team_id,
-            }
-        )
+        async with _one_at_a_time(tx):
+            if unlocked is not None:
+                ctx = unlocked
+            elif held is not None:
+                ctx = held.ctx
+            else:
+                await _lock_live_scope(tx, user_id, organization_id, team_id)
+                ctx = await _get_live_context(user_id, organization_id, team_id, tx)
+            if graph_id not in active_graphs:
+                await _lock_advisory_scope(tx, f"agent-graph:{graph_id}", shared=True)
+            graph = await tx.agentgraph.find_first(
+                where={
+                    "id": graph_id,
+                    "version": graph_version,
+                    "organizationId": organization_id,
+                    "teamId": team_id,
+                }
+            )
         graph_token = None
         if graph_id not in active_graphs:
             graph_token = _active_graph_scopes.set(active_graphs | {graph_id})

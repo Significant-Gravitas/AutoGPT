@@ -26,6 +26,7 @@ from backend.api.features.orgs.db import convert_personal_org, create_org
 from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.rest_api import app
 from backend.data import graph as graph_db
+from backend.data.block import initialize_blocks
 from backend.data.db import prisma
 from backend.data.org_migration import create_personal_org
 from backend.util.settings import LiveLeaseMode
@@ -203,8 +204,23 @@ def deployed_settings(monkeypatch: pytest.MonkeyPatch, set_live_leases, mocker):
     mocker.patch.object(_schedule_info, "get_scheduler_client", return_value=scheduler)
 
 
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def registered_blocks() -> None:
+    """Every block's row, which a workflow's nodes reference. The server
+    fixture writes them as it starts; these tests start no services, so on a
+    database no server fixture has used yet they write them themselves."""
+    connected_here = not prisma.is_connected()
+    if connected_here:
+        await prisma.connect()
+    try:
+        await initialize_blocks()
+    finally:
+        if connected_here and prisma.is_connected():
+            await prisma.disconnect()
+
+
 @pytest_asyncio.fixture(loop_scope="session")
-async def accounts() -> AsyncIterator[Accounts]:
+async def accounts(registered_blocks: None) -> AsyncIterator[Accounts]:
     connected_here = not prisma.is_connected()
     if connected_here:
         await prisma.connect()

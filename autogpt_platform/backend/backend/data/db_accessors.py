@@ -249,11 +249,10 @@ class LiveResourceLeaseGuard(_LiveGuard):
         if not is_unheld(self.lease_id):
             return await super()._run(action, context, before=before, after=after)
         # Nothing is held, so there is nothing to check or to watch for. The
-        # action still runs in a task of its own, as under a held lease: a
-        # request transaction is reused only by the task that opened it
-        # (`backend.data.tenancy.live_request_transaction`), so an action
-        # awaited here would take its locks in its caller's transaction, and
-        # only while its lease goes unheld.
+        # action still runs in a task of its own, as under a held lease, so
+        # it runs the same way whether or not its lease is held. Either way
+        # it shares the request transaction its caller holds, if any
+        # (`backend.data.tenancy.live_request_transaction`).
         action_started = False
 
         async def run_action() -> T:
