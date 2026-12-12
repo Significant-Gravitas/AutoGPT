@@ -43,9 +43,16 @@ On a team's or organization's row, `backend/data/ownership.py` decides
 | run | `EXECUTE_RESOURCES` | `EXECUTE_AGENTS` |
 | delete, take out of the library | `DELETE_RESOURCES` (owner, admins) | `DELETE_AGENTS` (team admins) |
 
-On a team's row, the org's owner and admins may act without joining the team.
-Billing-only roles get nothing. Archived teams and deleted orgs grant nothing.
-Someone outside the org or team gets "not found", as their reads do.
+Someone in a team organization who isn't in the team may only look at its
+rows (`team_access` in `autogpt_libs/auth/permissions.py`): the org's owner
+and admins on any team, and on an open team anyone whose org role covers
+workflows. They read a workflow as a shared copy (`reads_as_owner`), as
+anyone outside its owners does. Everything else there takes joining the team,
+and then their role in the team decides, the org's owner and admins included.
+The one exception is removing a connection (below). Personal organizations
+have no such view. Billing-only roles get nothing. Archived teams and deleted
+orgs grant nothing. Someone outside the org or team gets "not found", as their
+reads do.
 
 ## Defaults
 
@@ -92,11 +99,14 @@ written one row at a time (`backend/data/shared_credentials.py`,
 `shared_credential_access.py`), never by replacing a person's list.
 
 - **Who may do what.** Team members use the team's connections; the team's
-  admins, and the org's owner and admins without joining the team, add, give
-  and remove them. Every member uses the org's own; its owner and admins
-  manage them (`OrgAction.MANAGE_ORG_CREDENTIALS`). Billing-only roles get
-  neither. Someone who may not use a connection gets 404 for it, as if it
-  didn't exist.
+  admins add, give and remove them. The org's owner and admins may also
+  remove a team's connection, in the team or not, but from outside the team
+  they may not use it: no run reads it for them. Such a removal is
+  audit-logged as `SHARED_CREDENTIAL_REMOVED` with `removedFromOutsideTheTeam`
+  set. Every member uses the org's own; its owner and admins manage them
+  (`OrgAction.MANAGE_ORG_CREDENTIALS`). Billing-only roles get neither.
+  Someone who may neither use nor remove a connection gets 404 for it, as if
+  it didn't exist.
 - **API.** Under `/api/integrations`: `GET /shared-credentials` (the org's,
   and the request's team's or `team_id`'s), `GET` and `DELETE
   /shared-credentials/{id}`, `POST /{provider}/shared-credentials` (an API

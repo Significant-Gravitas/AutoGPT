@@ -42,6 +42,9 @@ class RequestContext:
     # in a context get_request_context resolved with no team.
     org_is_personal: bool | None = None
     team_is_default: bool | None = None
+    # team_id names a team the caller isn't in and may only look at
+    # (`permissions.team_access`). Their one team role there is team_viewer.
+    team_view_only: bool = False
 
     def in_own_personal_scope(self) -> bool:
         """Whether this is the caller's own personal org, at its home or in
@@ -66,4 +69,5 @@ class RequestContext:
             is_team_admin=False,
             is_team_billing_manager=False,
             team_is_default=False,
+            team_view_only=False,
         )

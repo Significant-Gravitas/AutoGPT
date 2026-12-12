@@ -10,8 +10,9 @@ another row. They stay when whoever added them leaves or deletes their
 account: removal and erasure delete only USER rows.
 
 Seeing or using one takes `SharedAction.USE_CONNECTION` where it lives;
-adding, giving or removing one takes `SharedAction.MANAGE_CONNECTIONS`
-(`backend.data.ownership`).
+adding or giving one takes `SharedAction.MANAGE_CONNECTIONS`, and removing
+one `SharedAction.REMOVE_CONNECTION`, which the organization's owner and
+admins also hold on a team they aren't in (`backend.data.ownership`).
 """
 
 import logging

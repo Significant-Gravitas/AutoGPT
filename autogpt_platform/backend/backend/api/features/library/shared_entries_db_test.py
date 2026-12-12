@@ -7,7 +7,7 @@ import uuid
 import prisma.models
 import pytest
 from autogpt_libs.auth.models import RequestContext
-from prisma.enums import OwnerType
+from prisma.enums import OwnerType, TeamJoinPolicy
 
 from backend.api.features.graphs import routes as graphs_routes
 from backend.api.features.library import db as library_db
@@ -34,7 +34,8 @@ async def test_a_teams_entry_is_its_members_to_use_by_their_role(
     org = await orgs_db.create_org("Entry org", f"entry-{_hex()}", owner)
     for user_id in (maker, teammate, team_admin, colleague):
         await orgs_db.add_org_member(org.id, user_id)
-    team = await _team(org.id, maker, teammate, team_admin)
+    # Private: on an open team, anyone in the org may look at its workflows.
+    team = await _team(org.id, maker, teammate, team_admin, private=True)
     await prisma.models.TeamMember.prisma().update_many(
         where={"teamId": team, "userId": team_admin}, data={"isAdmin": True}
     )
@@ -261,9 +262,13 @@ async def _user() -> str:
     return user.id
 
 
-async def _team(organization_id: str, *member_ids: str) -> str:
+async def _team(organization_id: str, *member_ids: str, private: bool = False) -> str:
     team = await prisma.models.Team.prisma().create(
-        data={"name": f"Entry team {_hex()}", "orgId": organization_id}
+        data={
+            "name": f"Entry team {_hex()}",
+            "orgId": organization_id,
+            "joinPolicy": (TeamJoinPolicy.PRIVATE if private else TeamJoinPolicy.OPEN),
+        }
     )
     for member_id in member_ids:
         await prisma.models.TeamMember.prisma().create(
