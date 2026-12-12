@@ -18,7 +18,7 @@ tests need only Postgres and Redis, so they connect Prisma themselves.
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -36,7 +36,7 @@ from backend.api.rest_api import app
 from backend.api.utils.exceptions import REQUEST_SLOT_RETRY_AFTER_SECONDS
 from backend.blocks.basic import StoreValueBlock
 from backend.data import graph as graph_db
-from backend.data import request_slots
+from backend.data import request_slots, tenancy
 from backend.data.db import prisma
 from backend.data.org_migration import create_personal_org
 from backend.data.round_trip_count import RoundTrips
@@ -281,10 +281,23 @@ async def test_a_block_that_has_run_waits_for_its_access_check_instead_of_a_503(
     )
     slots = request_slots.loop_request_slots()
     held = 0
+    check_waiting = asyncio.Event()
+    take_slot = tenancy.request_slot
+
+    @asynccontextmanager
+    async def noticed_slot(*, bounded_wait: bool = False) -> AsyncIterator[None]:
+        if held:
+            check_waiting.set()
+        async with take_slot(bounded_wait=bounded_wait):
+            yield
+
+    monkeypatch.setattr(tenancy, "request_slot", noticed_slot)
 
     async def give_them_back_after_the_bound() -> None:
         nonlocal held
-        await asyncio.sleep(0.3)
+        await check_waiting.wait()
+        # Six times the bound: a bounded wait would have been refused by now.
+        await asyncio.sleep(request_slots.LIVE_REQUEST_SLOT_WAIT_SECONDS * 6)
         while held:
             slots.release()
             held -= 1
@@ -313,10 +326,14 @@ async def test_a_block_that_has_run_waits_for_its_access_check_instead_of_a_503(
             timeout=30,
         )
     finally:
-        await asyncio.gather(*releasing)
+        for task in releasing:
+            task.cancel()
+        await asyncio.gather(*releasing, return_exceptions=True)
         while held:
             slots.release()
             held -= 1
 
     assert response.status_code == 200, response.text
     assert response.json() == {"output": ["ran"]}
+    # The check after the run asked for a slot while every one was taken.
+    assert check_waiting.is_set()
