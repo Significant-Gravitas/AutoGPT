@@ -57,7 +57,8 @@ BUDGETS = [
         transactions=0,
         lock_statements=0,
     ),
-    # The caller's teams, without their org membership again.
+    # The caller's teams; their org membership comes from the request's
+    # verified context.
     Budget(
         path="/api/library/agents",
         scoped=True,

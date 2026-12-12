@@ -559,12 +559,13 @@ async def _get_checked_library_agent(
             not exist.
         DatabaseError: If there's an error during retrieval.
     """
-    id = candidate.id
     organization_id, team_id = candidate.organizationId, candidate.teamId
     library_agent = await prisma.models.LibraryAgent.prisma().find_first(
         where={
-            "id": id,
+            "id": candidate.id,
             **shared_entries.entry_owner_where(candidate),
+            # A person's entry is pinned to its user only; this pins its type
+            # too, as the shared ones' already is.
             "ownerType": candidate.ownerType,
             "isDeleted": False,
             "organizationId": organization_id,
@@ -578,10 +579,10 @@ async def _get_checked_library_agent(
     )
 
     if not library_agent:
-        raise NotFoundError(f"Library agent #{id} not found")
+        raise NotFoundError(f"Library agent #{candidate.id} not found")
 
     if not library_agent.AgentGraph:
-        raise NotFoundError(f"Agent graph for library agent #{id} not found")
+        raise NotFoundError(f"Agent graph for library agent #{candidate.id} not found")
 
     (
         store_listing,
