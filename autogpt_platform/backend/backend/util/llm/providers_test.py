@@ -750,7 +750,7 @@ def _compat_client(create, base_url: str = "https://api.openai.com/v1/"):
 
 class TestSmallCallNativeReasoning:
     """On the native OpenAI and Anthropic paths, a small call asks each model
-    that workflows move onto for its least reasoning. Reasoning counts against
+    that reasons or thinks by default for its least reasoning. Reasoning counts against
     the cap, so without it AI Condition's 16-token call can come back empty."""
 
     @pytest.mark.parametrize(
@@ -793,21 +793,89 @@ class TestSmallCallNativeReasoning:
     @pytest.mark.parametrize(
         ("model", "max_tokens", "expected"),
         [
-            ("claude-sonnet-5-5", 16, {"type": "between_tools"}),
+            # Opus 5, Sonnet 5 and Haiku 5.5 could turn thinking off, but then
+            # reason in the answer: low effort, with room to think first.
+            (
+                "claude-opus-5",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "claude-sonnet-5",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "claude-haiku-5-5",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "claude-sonnet-5-5",
+                16,
+                ({"thinking": {"type": "between_tools"}}, 16),
+            ),
             (
                 "anthropic/claude-sonnet-5-5",
                 NO_REASONING_MAX_TOKENS,
-                {"type": "between_tools"},
+                ({"thinking": {"type": "between_tools"}}, NO_REASONING_MAX_TOKENS),
             ),
-            ("claude-sonnet-5-5", NO_REASONING_MAX_TOKENS + 1, None),
+            # Thinking can't be turned off: low effort, with room to think first.
+            (
+                "claude-opus-5-5",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "claude-fable-5-1",
+                NO_REASONING_MAX_TOKENS,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "claude-fable-5-2",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            # A dated snapshot or a dotted name thinks like the model itself.
+            (
+                "claude-opus-5-5-20270115",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "anthropic/claude-haiku-5.5",
+                16,
+                ({"output_config": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            # A bigger call keeps the model's default thinking and effort.
+            (
+                "claude-sonnet-5-5",
+                NO_REASONING_MAX_TOKENS + 1,
+                ({}, NO_REASONING_MAX_TOKENS + 1),
+            ),
+            (
+                "claude-opus-5-5",
+                NO_REASONING_MAX_TOKENS + 1,
+                ({}, NO_REASONING_MAX_TOKENS + 1),
+            ),
             # Runs without thinking unless asked, so it is sent nothing.
-            ("claude-sonnet-4-6", 16, None),
+            ("claude-sonnet-4-6", 16, ({}, 16)),
+            ("claude-opus-4-5-20251101", 16, ({}, 16)),
         ],
     )
     def test_anthropic_thinking_per_model(
-        self, model: str, max_tokens: int, expected: dict | None
+        self, model: str, max_tokens: int, expected: tuple
     ):
         assert small_call_anthropic_thinking(model, max_tokens) == expected
+
+    @pytest.mark.parametrize(
+        ("ceiling", "cap"), [(288, 288), (100_000, SMALL_CALL_REASONING_FLOOR)]
+    )
+    def test_the_anthropic_floor_stays_inside_the_window(self, ceiling: int, cap: int):
+        assert small_call_anthropic_thinking("claude-opus-5-5", 16, ceiling) == (
+            {"output_config": {"effort": "low"}},
+            cap,
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -862,14 +930,28 @@ class TestSmallCallNativeReasoning:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("model", "thinking"),
+        ("model", "ceiling", "fields", "cap"),
         [
-            ("claude-sonnet-5-5", {"type": "between_tools"}),
-            ("claude-sonnet-4-6", None),
+            ("claude-sonnet-5-5", None, {"thinking": {"type": "between_tools"}}, 16),
+            (
+                "claude-haiku-5-5",
+                None,
+                {"output_config": {"effort": "low"}},
+                SMALL_CALL_REASONING_FLOOR,
+            ),
+            (
+                "claude-opus-5-5",
+                None,
+                {"output_config": {"effort": "low"}},
+                SMALL_CALL_REASONING_FLOOR,
+            ),
+            # Near a full context window the floor can't pass the room left.
+            ("claude-opus-5-5", 288, {"output_config": {"effort": "low"}}, 288),
+            ("claude-sonnet-4-6", None, {}, 16),
         ],
     )
     async def test_the_anthropic_request_carries_it(
-        self, model: str, thinking: dict | None
+        self, model: str, ceiling: int | None, fields: dict, cap: int
     ):
         async_create = AsyncMock(
             return_value=SimpleNamespace(
@@ -894,17 +976,20 @@ class TestSmallCallNativeReasoning:
                 api_key="sk-test",
                 messages=[_msg("user", "true or false?")],
                 max_tokens=16,
+                max_tokens_ceiling=ceiling,
             )
 
         kwargs = async_create.call_args.kwargs
-        assert kwargs["max_tokens"] == 16
-        assert kwargs.get("thinking") == thinking
+        assert kwargs["max_tokens"] == cap
+        assert {k: kwargs[k] for k in ("thinking", "output_config") if k in kwargs} == (
+            fields
+        )
 
 
 def _wire_body(model: str, controls: dict) -> bytes:
     if model.startswith("claude"):
         body = {
-            "max_tokens": 16,
+            "max_tokens": controls.pop("max_tokens", 16),
             "messages": [{"role": "user", "content": "true or false?"}],
             "model": model,
             **controls,
@@ -941,6 +1026,24 @@ class TestSmallCallWireRequest:
                 },
             ),
             ("anthropic", "claude-sonnet-5-5", {"thinking": {"type": "between_tools"}}),
+            *(
+                (
+                    "anthropic",
+                    model,
+                    {
+                        "max_tokens": SMALL_CALL_REASONING_FLOOR,
+                        "output_config": {"effort": "low"},
+                    },
+                )
+                for model in (
+                    "claude-opus-5",
+                    "claude-sonnet-5",
+                    "claude-haiku-5-5",
+                    "claude-opus-5-5",
+                    "claude-fable-5-1",
+                    "claude-fable-5-2",
+                )
+            ),
         ],
     )
     async def test_the_request_body_on_the_wire(
