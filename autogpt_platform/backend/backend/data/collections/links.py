@@ -15,7 +15,7 @@ from prisma.models import Collection, CollectionRow, CollectionRowLink
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
-from . import history
+from . import computed, history
 from .fields import FieldSet, coerce, key_text, stored_fields
 from .model import (
     MAX_ROWS,
@@ -41,6 +41,8 @@ async def link_field(
     """The field *spec* declares, its link target resolved to a collection of
     the same owner; a collection may link to itself."""
     field = CollectionField(**spec.model_dump(exclude={"target", "many", "owns"}))
+    if spec.formula and spec.type is FieldType.LINK:
+        raise CollectionError(f"Formula field '{spec.name}' can't be a link")
     if spec.type is not FieldType.LINK:
         if spec.target or spec.many or spec.owns:
             raise CollectionError(
@@ -146,6 +148,7 @@ async def delete_rows(
             len(children),
         )
     doomed = ids | children
+    readers = await _readers_of_doomed(tx, user_id, doomed)
     await _clear_links_to(tx, user_id, doomed, writer, cause)
     going = found + (
         await CollectionRow.prisma(tx).find_many(
@@ -156,9 +159,21 @@ async def delete_rows(
     )
     owners = await collections_by_id(user_id, {r.collectionId for r in going}, tx)
     await history.deleted(tx, going, owners, writer, cause)
-    return await CollectionRow.prisma(tx).delete_many(
+    deleted = await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
+    reading = await collections_by_id(user_id, set(readers), tx)
+    for collection_id, stale in readers.items():
+        if collection_id in reading:
+            await computed.refresh_rows(
+                tx,
+                user_id,
+                reading[collection_id],
+                sorted(stale),
+                writer=writer,
+                cause=cause,
+            )
+    return deleted
 
 
 async def linked_from(tx: Any, user_id: str, collection_id: str) -> list[str]:
@@ -362,6 +377,9 @@ async def _add_by_key(
     if inserted:
         # The write's own cause, so a rule's run creating a row keeps its loop guard.
         await history.created(tx, row, target, cause)
+    await computed.refresh_rows(
+        tx, target.userId, target, [row.id], writer=writer, record=False
+    )
     return row.id
 
 
@@ -400,6 +418,29 @@ async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
         client=tx,
     )
     return {row["id"] for row in rows}
+
+
+async def _readers_of_doomed(
+    tx: Any, user_id: str, doomed: set[str]
+) -> dict[str, set[str]]:
+    """Per collection, the rows that stay and either link to a doomed row or
+    are linked from one: the rows whose formulas may read it."""
+    either = await CollectionRowLink.prisma(tx).find_many(
+        where={
+            "userId": user_id,
+            "OR": [
+                {"toRowId": {"in": list(doomed)}},
+                {"fromRowId": {"in": list(doomed)}},
+            ],
+        }
+    )
+    readers: dict[str, set[str]] = {}
+    for link in either:
+        if link.fromRowId not in doomed:
+            readers.setdefault(link.fromCollectionId, set()).add(link.fromRowId)
+        if link.toRowId not in doomed:
+            readers.setdefault(link.toCollectionId, set()).add(link.toRowId)
+    return readers
 
 
 async def _clear_links_to(

@@ -51,7 +51,9 @@ export function EditableCell({
   const cell = useRef<HTMLDivElement>(null);
   const value = row.values[column.field];
   const label = `${column.field} of ${rowLabel}`;
-  const held = hideHeld ? null : heldOf(column, row);
+  const formula = column.formula;
+  // A formula refuses every write, so nothing is ever held on it.
+  const held = hideHeld || formula ? null : heldOf(column, row);
   const numeric = column.type === "number";
   const marker = held ? (
     <HeldValue
@@ -71,6 +73,7 @@ export function EditableCell({
     <div
       ref={cell}
       className={cn("flex items-center gap-1", numeric && "justify-end")}
+      title={formula ? `= ${formula}` : undefined}
     >
       {numeric ? marker : null}
       <div
@@ -93,7 +96,7 @@ export function EditableCell({
             value={value}
             revision={row.revision}
             label={label}
-            readOnly={readOnly}
+            readOnly={readOnly || Boolean(formula)}
             multiline={multiline && column.type === "text"}
             onSave={onSave}
           />
