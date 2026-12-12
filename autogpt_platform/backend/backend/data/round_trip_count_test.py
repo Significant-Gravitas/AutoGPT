@@ -66,6 +66,15 @@ def _lock(keys: list[str]) -> str:
             ),
             'queryRaw SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE',
         ),
+        (
+            "/",
+            _query(
+                "mutation {\n  result: queryRaw\n  (\n    query: "
+                '"\\n    SELECT om.\\"isOwner\\"\\n    FROM \\"OrgMember\\" om\\n"\n'
+                '    parameters: "[]"\n  )\n}'
+            ),
+            'queryRaw SELECT om."isOwner" FROM "OrgMember" om',
+        ),
         ("/", json.dumps({"batch": [{"query": "..."}]}), "batch"),
         ("/", "not json", "unknown"),
     ],

@@ -124,6 +124,58 @@ async def test_a_personal_read_makes_its_round_trips(
     assert counted.lock_statements_on("agent-graph") == budget.lock_statements, made
 
 
+# A team org's member takes the live-tenancy locks, in one statement, and reads
+# the membership once under them.
+TEAM_BUDGETS = [
+    # The scope's lock statement and the workflow's, in the request's
+    # transaction; the handler's own barrier reuses the barrier's read.
+    Budget(
+        path="/api/library/agents/{library_agent_id}",
+        scoped=True,
+        round_trips=11,
+        transactions=1,
+        lock_statements=2,
+    ),
+    Budget(
+        path="/api/library/agents",
+        scoped=True,
+        round_trips=11,
+        transactions=1,
+        lock_statements=1,
+    ),
+]
+
+
+@pytest.mark.parametrize("budget", TEAM_BUDGETS, ids=lambda budget: budget.path)
+async def test_a_team_org_members_read_makes_its_round_trips(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    round_trips: CountRoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+    budget: Budget,
+):
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    owner, me = await accounts.personal(), await accounts.personal()
+    org_id, team_id = await accounts.team_org(owner)
+    await accounts.join(me, org_id, team_id)
+    workflow = await accounts.workflow(me, org_id, team_id)
+    path = budget.path.format(**workflow.model_dump())
+    headers = me.headers(org_id=org_id, team_id=team_id)
+    warm = await api.get(path, headers=headers)
+    assert warm.status_code == 200, warm.text
+
+    with round_trips() as counted:
+        response = await api.get(path, headers=headers)
+
+    assert response.status_code == 200, response.text
+    made = f"{path} made {counted.total} round trips:\n{counted}"
+    assert counted.total == budget.round_trips, made
+    assert counted.transactions == budget.transactions, made
+    assert counted.lock_statements == budget.lock_statements, made
+    # The scope's locks: one statement.
+    assert counted.lock_statements_on("tenancy") == 1, made
+
+
 async def test_a_request_refused_a_slot_answers_503_and_the_next_one_is_served(
     api: httpx.AsyncClient,
     accounts: Accounts,

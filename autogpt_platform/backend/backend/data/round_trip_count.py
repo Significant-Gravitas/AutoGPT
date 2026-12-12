@@ -130,7 +130,8 @@ def describe_engine_call(path: str, content: object) -> str:
     if name not in ("executeRaw", "queryRaw"):
         return name
     sql = _RAW_SQL.search(query)
-    statement = sql.group(1).replace('\\"', '"') if sql else ""
+    # The statement as the client escaped it: quotes and line breaks.
+    statement = sql.group(1).replace('\\"', '"').replace("\\n", " ") if sql else ""
     if "pg_advisory" in statement:
         return " ".join([ADVISORY_LOCK, *_lock_families(query)])
     return f"{name} {' '.join(statement.split())[:60]}"

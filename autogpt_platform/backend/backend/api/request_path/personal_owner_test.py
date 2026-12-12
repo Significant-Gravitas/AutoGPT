@@ -41,11 +41,11 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 CountRoundTrips = Callable[[], AbstractContextManager[RoundTrips]]
 LIBRARY = "/api/library/agents"
-# One statement per lock: org-user, org and team.
-TEAM_SCOPE_LOCK_STATEMENTS = 3
+# One statement takes the org-user, org and team locks.
+TEAM_SCOPE_LOCK_STATEMENTS = 1
 # What a locked read adds to the same read without locks: the transaction's
-# start and commit, the lock statements and the membership reads.
-LOCKED_READ_EXTRA_ROUND_TRIPS = 7
+# start and commit, the lock statement and the membership read.
+LOCKED_READ_EXTRA_ROUND_TRIPS = 4
 
 
 async def _read(
