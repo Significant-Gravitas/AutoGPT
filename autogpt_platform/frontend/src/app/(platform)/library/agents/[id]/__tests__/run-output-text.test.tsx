@@ -170,3 +170,36 @@ test("the run view shows text holding a JSON object laid out, not as the bare te
     "the run view should lay the object out, not show its bare text",
   ).not.toBe(objectText);
 });
+
+test("the run view shows each file of a list of saved files", async () => {
+  mockRunWithOutputs({
+    files: [["workspace://file-1#image/webp", "workspace://file-2#image/png"]],
+    one_file: [["workspace://file-3#image/png"]],
+  });
+
+  renderRunView();
+
+  const sources = (element: HTMLElement) =>
+    Array.from(element.querySelectorAll("img"), (image) =>
+      image.getAttribute("src"),
+    );
+  expect(sources(await shownOutput("files"))).toEqual([
+    "/api/proxy/api/workspace/files/file-1/download",
+    "/api/proxy/api/workspace/files/file-2/download",
+  ]);
+  expect(sources(await shownOutput("one_file"))).toEqual([
+    "/api/proxy/api/workspace/files/file-3/download",
+  ]);
+});
+
+test("the run view shows a list that holds more than saved files as a list", async () => {
+  mockRunWithOutputs({
+    mixed: [["workspace://file-1#image/webp", "a note"]],
+  });
+
+  renderRunView();
+
+  const shown = await shownOutput("mixed");
+  expect(shown.querySelector("img")).toBeNull();
+  expect(shown.textContent).toContain("a note");
+});

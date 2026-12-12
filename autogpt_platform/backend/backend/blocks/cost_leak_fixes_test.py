@@ -91,7 +91,7 @@ async def test_pinecone_insert_emits_items_provider_cost():
         ("eleven_flash_v2_5", 0.000167 * 0.5),
         ("eleven_turbo_v2_5", 0.000167 * 0.5),
         ("eleven_multilingual_v2", 0.000167 * 1.0),
-        ("eleven_turbo_v2", 0.000167 * 1.0),
+        ("eleven_flash_v2", 0.000167 * 1.0),
     ],
 )
 def test_narration_per_char_rate_scales_with_model(model_id, expected_rate_per_char):
