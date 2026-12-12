@@ -190,12 +190,13 @@ async def _request_or_direct_transaction(
         yield active[2]
         return
     if in_request():
-        # A request whose scopes needed no locks opened no transaction of its
-        # own (`_unlocked_context`). This one stands in for it: on a request
-        # slot, since a held transaction's handler still needs another pooled
-        # connection for its other queries, and more held at once than the
-        # slots allow take every connection; and published, so the barriers
-        # nested in it share it.
+        # The request has no transaction yet: a personal owner's, whose scopes
+        # needed no locks (`_unlocked_context`), or any request whose first
+        # barrier is this one. This one stands in for the request's own: on a
+        # request slot, since its handler still takes other pooled connections
+        # while it is held, and more held at once than the slots allow take
+        # every connection; and published, so every barrier nested in it,
+        # scope barriers included, shares it.
         async with live_request_transaction(request_client) as tx:
             yield tx
         return

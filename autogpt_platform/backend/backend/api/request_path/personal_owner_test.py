@@ -24,9 +24,11 @@ from prisma.enums import OrgMemberStatus
 
 from backend.api.features.store import db as store_db
 from backend.api.request_path.conftest import Account, Accounts
+from backend.api.rest_api import app
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data import request_slots, tenancy
 from backend.data.db import prisma
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.round_trip_count import RoundTrips
 from backend.util.json import SafeJson
 from backend.util.settings import LiveLeaseMode
@@ -35,6 +37,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 CountRoundTrips = Callable[[], AbstractContextManager[RoundTrips]]
 LIBRARY = "/api/library/agents"
+# One statement per lock: org-user, org and team.
+TEAM_SCOPE_LOCK_STATEMENTS = 3
 
 
 async def _read(
@@ -221,6 +225,67 @@ async def test_a_submission_and_the_workflow_it_runs_share_one_lock_transaction(
     assert counted.most_open_transactions == 2, made
 
 
+async def test_a_team_org_members_submission_locks_in_the_requests_own_transaction(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    round_trips: CountRoundTrips,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A team-org member's request holds its scope's locks in a transaction
+    of its own from the start, so the submission's workflow locks join it:
+    the scope's locks, both workflows' locks, and the transaction the
+    submission writes in, two open at most. Organizations on, so the member
+    may act in the team org; its paywall isn't what this counts."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    owner = await accounts.personal()
+    org_id, team_id = await accounts.team_org(owner)
+    await prisma.profile.create(
+        data={
+            "userId": owner.user_id,
+            "name": owner.user_id,
+            "username": owner.user_id,
+            "description": "",
+            "links": [],
+        }
+    )
+    runs = await accounts.workflow(owner, org_id, team_id)
+    submitted = await accounts.workflow(owner, org_id, team_id)
+    await prisma.agentnode.create(
+        data={
+            "agentGraphId": submitted.graph_id,
+            "agentGraphVersion": 1,
+            "agentBlockId": AgentExecutorBlock().id,
+            "constantInput": SafeJson({"graph_id": runs.graph_id, "graph_version": 1}),
+        }
+    )
+    try:
+        with round_trips() as counted:
+            response = await api.post(
+                "/api/store/submissions",
+                headers=owner.headers(org_id=org_id, team_id=team_id),
+                json={
+                    "graph_id": submitted.graph_id,
+                    "graph_version": 1,
+                    "slug": f"request-path-{uuid.uuid4().hex[:8]}",
+                    "name": "Request path",
+                    "sub_heading": "Runs another workflow",
+                    "categories": ["research"],
+                },
+            )
+    finally:
+        await prisma.storelisting.delete_many(where={"owningUserId": owner.user_id})
+
+    assert response.status_code == 200, response.text
+    made = str(counted)
+    assert counted.lock_statements_on("tenancy") == TEAM_SCOPE_LOCK_STATEMENTS, made
+    assert counted.lock_statements_on("agent-graph") == 2, made
+    assert counted.lock_statements_on("unparsed") == 0, made
+    assert counted.transactions == 2, made
+    assert counted.most_open_transactions == 2, made
+
+
 async def _suspended(accounts: Accounts, me: Account) -> dict[str, str]:
     await prisma.orgmember.update(
         where={"orgId_userId": {"orgId": me.org_id, "userId": me.user_id}},
@@ -268,7 +333,7 @@ async def test_a_personal_owner_is_still_checked_on_every_request(
     api: httpx.AsyncClient, accounts: Accounts, refusal
 ):
     """Each is refused although the account's earlier request was served:
-    nothing verified is carried from one request to the next."""
+    the request context checks the membership on every request."""
     me = await accounts.personal()
     served = await api.get(LIBRARY, headers=me.headers())
     assert served.status_code == 200, served.text

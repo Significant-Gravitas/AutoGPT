@@ -51,6 +51,15 @@ def _lock(keys: list[str]) -> str:
         (
             "/",
             _query(
+                "mutation {\n  result: executeRaw\n  (\n    query: "
+                '"SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"\n'
+                '    parameters: "[unreadable"\n  )\n}'
+            ),
+            "advisory lock unparsed",
+        ),
+        (
+            "/",
+            _query(
                 "mutation {\n  result: queryRaw\n  (\n    query: "
                 '"SELECT \\"id\\" FROM \\"APIKey\\" WHERE \\"id\\" = $1 FOR SHARE"\n'
                 '    parameters: "[\\"k-1\\"]"\n  )\n}'
