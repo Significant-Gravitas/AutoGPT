@@ -3084,6 +3084,29 @@ async def test_a_routine_switched_off_while_it_fires_does_not_start_its_run(
 
 
 @pytest.mark.asyncio
+async def test_a_routine_switched_off_during_the_job_lookup_does_not_fire():
+    """Disabling a routine writes the row before removing the job. By the
+    time the pause check finds no job, the routine may already be off."""
+    db = MagicMock()
+    db.get_routine = AsyncMock(return_value=_routine())
+    store = _JobStore()
+
+    def _switch_off_and_remove_job(schedule_id: str, jobstore: str) -> None:
+        db.get_routine.return_value = _routine(enabled=False)
+        return None
+
+    args = _args(routine_id="routine-1", run_at=None, cron="0 9 * * *")
+    with patch.object(
+        store, "get_job", side_effect=_switch_off_and_remove_job
+    ) as get_job:
+        mocks = await _fire_while(args, db, lambda: None, store=store)
+
+    get_job.assert_called_once_with(args.schedule_id, jobstore="execution")
+    mocks["schedule_turn"].assert_not_awaited()
+    mocks["self_delete"].assert_awaited_once_with(args)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["switch_off", "pause"])
 async def test_a_routine_stopped_while_its_chat_is_created_does_not_start_its_run(
     stop,
