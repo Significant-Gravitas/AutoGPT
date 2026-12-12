@@ -13,6 +13,7 @@ later turns.
 from typing import Any
 
 from backend.copilot import engine_switch
+from backend.copilot.capabilities.sources import as_group_calls
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.env import config as chat_config
 
@@ -41,9 +42,9 @@ class EnterAgentBuildingModeTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Enter agent-building mode: loads the building guide into "
-            "your system prompt, compaction-proof. Call BEFORE "
-            "designing or building an agent."
+            "Enter agent-building mode, which you need to create, edit, fix or "
+            "validate a workflow: loads the building guide into your system "
+            "prompt, compaction-proof. Call BEFORE designing or building an agent."
         )
 
     @property
@@ -111,7 +112,7 @@ class EnterAgentBuildingModeTool(BaseTool):
             )
         # SDK-less deployment (local LLM): no engine to switch to — degrade
         # to serving the guide inline, exactly like get_agent_building_guide.
-        content = await load_guide_for_user(user_id)
+        content = as_group_calls(await load_guide_for_user(user_id))
         return BuildingModeResponse(
             message="Agent building guide loaded.",
             content=content,

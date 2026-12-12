@@ -2216,7 +2216,7 @@ class TestRequireLibraryCheck:
         session = make_session("user-lib-check", guide_read=False, library_check=False)
         result = require_library_check(session, "create_agent")
         assert isinstance(result, ErrorResponse)
-        assert "find_library_agent" in result.message
+        assert "workflow.find" in result.message
         assert "for_creation" in result.message
         assert "library_check_ack" in result.message
 

@@ -81,6 +81,15 @@ def test_allowing_a_deferred_tool_grants_the_dispatcher():
         assert {name, "run_capability"} <= allowed
 
 
+def test_allowing_a_group_member_grants_its_group_and_the_dispatcher():
+    """The group is how Otto calls the member; ``run_capability`` still reaches
+    it by its ``tool:`` id, which prompts written before the group name."""
+    allowed = CopilotPermissions(
+        tools=["list_presets"], tools_exclude=False
+    ).effective_allowed_tools(ALL_TOOL_NAMES)
+    assert allowed == frozenset({"list_presets", "workflow", "run_capability"})
+
+
 def test_allowing_an_eager_tool_does_not_grant_the_dispatcher():
     allowed = CopilotPermissions(
         tools=["web_fetch"], tools_exclude=False

@@ -468,8 +468,8 @@ async def test_run_agent_dispatches_once_the_user_has_answered_the_card():
         run_agent, "execute", new=AsyncMock(return_value="it ran")
     ) as execute_mock:
         result = await execute_tool(
-            tool_name="run_agent",
-            parameters={},
+            tool_name="workflow",
+            parameters={"action": "run", "input": {}},
             user_id="alice",
             session=session,
             tool_call_id="call-1",

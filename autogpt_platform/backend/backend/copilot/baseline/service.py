@@ -199,6 +199,7 @@ from backend.copilot.tools.e2b_sandbox import (
     pause_sandbox_direct,
 )
 from backend.copilot.tools.end_interview import END_INTERVIEW_TOOL
+from backend.copilot.tools.helpers import hidden_build_tools
 from backend.copilot.tools.render_ui import (
     RENDER_UI_TOOL,
     render_ui_disabled_tools,
@@ -2882,8 +2883,13 @@ async def stream_chat_completion_baseline(
         else origin_disabled_tools(session.metadata.origin)
         | render_ui_disabled_tools(session)
     ) | interview_disabled_tools(session.metadata.kind)
+    # A group offers only the actions this turn can run. The build tools are
+    # hidden from the offer only: reached another way, their gate answers.
     tools = get_available_tools(
-        disabled_groups=disabled_tool_groups, disabled_tools=disabled_tools
+        disabled_groups=disabled_tool_groups,
+        disabled_tools=disabled_tools
+        | hidden_build_tools(session)
+        | denied_tool_names(permissions),
     )
 
     # --- Permission filtering ---

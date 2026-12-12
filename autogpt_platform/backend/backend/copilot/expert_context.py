@@ -341,7 +341,7 @@ def render_expert_workflows_block(expert: Expert) -> ContextBlock:
         f"- {escape_prompt_xml_tags(w.name or 'Unnamed workflow')} (library_agent_id: {w.library_agent_id}, graph_id: {w.graph_id}): {escape_prompt_xml_tags(w.description or 'No description')}"
         for w in expert.workflows
     )
-    installed = "Workflows installed on this expert. Only these can be run, edited or scheduled (`run_agent` with the ids below). To use another workflow, install it with `tool:install_expert_workflow` from the marketplace or the owner's library (`find_library_agent` lists the library); workflows you build here are installed for you:"
+    installed = "Workflows installed on this expert. Only these can be run, edited or scheduled (`workflow.run` with the ids below). To use another workflow, install it with `tool:install_expert_workflow` from the marketplace or the owner's library (`workflow.find` lists the library); workflows you build here are installed for you:"
     return ContextBlock(
         tag="expert_workflows",
         head=installed if workflows else f"{installed}\n- No workflows installed yet.",

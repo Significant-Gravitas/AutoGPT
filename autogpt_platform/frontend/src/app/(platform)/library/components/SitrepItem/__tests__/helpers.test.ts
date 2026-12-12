@@ -25,7 +25,7 @@ describe("buildAutoPilotPrompt", () => {
         makeItem(priority, { executionID: "failed-run" }),
       );
       expect(prompt).toContain("run failed-run");
-      expect(prompt).toContain("view_agent_output");
+      expect(prompt).toContain("workflow.view_run");
       expect(prompt).toContain("show_execution_details=true");
       expect(prompt).not.toContain("last run");
     },
@@ -33,7 +33,7 @@ describe("buildAutoPilotPrompt", () => {
 
   it("asks to investigate logs for the workflow named by its ID", () => {
     const prompt = buildAutoPilotPrompt(makeItem("error"));
-    expect(prompt).toContain("find_library_agent with the exact agent_id a-1");
+    expect(prompt).toContain("workflow.find with the exact agent_id a-1");
     expect(prompt.toLowerCase()).toContain("logs");
   });
 

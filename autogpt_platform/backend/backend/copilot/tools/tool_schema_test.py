@@ -342,15 +342,20 @@ from ._test_data import make_session
 #     + headroom                       +300       84,204
 # Raised for desktop_browser (SECRT-2652): Otto drives the desktop's Chrome
 # through a fixed action set. It must be eager, since the computer note names
-# it next to start_desktop. Measured on this branch, dev 40072102bf plus the tool:
+# it next to start_desktop. Measured on that branch, dev 40072102bf plus the tool:
 #     dev 40072102bf                              83,394 (92 tools)
 #     + desktop_browser                +1,653     85,047 (93 tools)
 #     + headroom                         +300     85,347
 # Re-measured with both on one tree: end_interview beside desktop_browser.
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
+# Raised for the ``workflow`` tool group (SECRT-3818): the group's own schema
+# joins the registry while its members stay in it. Measured on that branch
+# merged with dev 35891b7b78c:
+#     merged tree                                 87,113
+#     + headroom                       +300       87,413
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_074
+_CHAR_BUDGET = 87_413
 
 
 @pytest.fixture(scope="module")
@@ -598,12 +603,16 @@ def test_total_schema_char_budget() -> None:
 #     merged tree                                 75,382
 #     + headroom                       +300       75,682
 # desktop_browser, the same tool as ``_CHAR_BUDGET`` above, is in the largest
-# session (an Otto chat on E2B). Measured on this branch, dev 40072102bf:
+# session (an Otto chat on E2B). Measured on that branch, dev 40072102bf:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
-#     + headroom                         +300     77,179
+# The ``workflow`` tool group (SECRT-3818) adds to members this measure already
+# counts, since it counts deferred tools too; the real wire shrinks. Measured on
+# that branch merged with dev 9bc5fb01023:
+#     merged tree                                 78,389
+#     + headroom                       +300       78,689
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+_SESSION_WIRE_BUDGET = 78_689
 
 
 def test_largest_declared_session_wire_budget() -> None:

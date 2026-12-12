@@ -152,7 +152,7 @@ class InstallExpertWorkflowTool(BaseTool):
             name=ref.name,
             message=(
                 f"Installed '{ref.name or 'workflow'}' on expert {target}. "
-                f"Run it with run_agent using library_agent_id='{ref.library_agent_id}'."
+                f"Run it with tool:run_agent using library_agent_id='{ref.library_agent_id}'."
             ),
             session_id=session_id,
         )
