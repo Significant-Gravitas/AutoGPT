@@ -47,7 +47,7 @@ export function FolderFormDialog({
   return (
     <Dialog
       controlled={{ isOpen, set: setIsOpen }}
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
       title={mode === "create" ? "Create folder" : "Rename folder"}
     >
       <Dialog.Content>

@@ -25,7 +25,7 @@ export function ImpersonateDialog({
   return (
     <Dialog
       title={`Impersonate ${getDisplayName(user)}?`}
-      styling={{ maxWidth: "480px" }}
+      size="md"
       controlled={{ isOpen, set: setIsOpen }}
     >
       <Dialog.Trigger>

@@ -120,7 +120,8 @@ export function UseExistingCredentialsDialog({
   return (
     <Dialog
       variant="compact"
-      styling={{ maxWidth: "40rem", maxHeight: "60vh" }}
+      size="2xl"
+      styling={{ maxHeight: "60vh" }}
       title="Use an existing connection"
       controlled={{
         isOpen: open,

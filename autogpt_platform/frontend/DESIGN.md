@@ -178,6 +178,7 @@ Reduced motion is handled once at the app root (`MotionConfig reducedMotion="use
 - Never build a class from a variable (`` `bg-${tone}` ``); map the prop to whole class names.
 - Arbitrary values are for layout and transitions only (`w-[320px]`, `top-[7px]`, `transition-[width]`).
 - No inline `style` for a fixed value. A value known only at runtime goes through a CSS custom property and a class: ``style={{ "--w": `${width}px` } as React.CSSProperties}`` with `w-(--w)`.
+- A `Dialog`'s width is its `size`, a maximum width: `sm` (28rem), `md` (30rem), `lg` (32rem), `xl` (37.5rem), `2xl` (40rem), or none for the default (60vw). Never set it with `styling` or `className`. Two things can make the dialog wider than its size: the modal is never narrower than 40vw, so on a wide screen the smaller sizes all render at 40vw; and below `lg` the dialog is a full-width bottom drawer that ignores `size`.
 
 ## Inputs and copy
 

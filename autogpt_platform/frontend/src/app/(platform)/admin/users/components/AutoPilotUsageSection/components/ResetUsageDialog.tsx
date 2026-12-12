@@ -25,7 +25,7 @@ export function ResetUsageDialog({
   return (
     <Dialog
       title={both ? "Reset daily and weekly usage?" : "Reset daily usage?"}
-      styling={{ maxWidth: "480px" }}
+      size="md"
       controlled={{ isOpen, set: setIsOpen }}
     >
       <Dialog.Trigger>

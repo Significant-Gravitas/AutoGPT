@@ -86,7 +86,7 @@ export function TemplateActionsDropdown({ agent, template, onDeleted }: Props) {
           isOpen: showDeleteDialog,
           set: setShowDeleteDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete template"
       >
         <Dialog.Content>

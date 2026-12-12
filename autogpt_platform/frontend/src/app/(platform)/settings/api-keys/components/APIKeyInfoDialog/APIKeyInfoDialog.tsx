@@ -20,7 +20,7 @@ export function APIKeyInfoDialog({ open, apiKey, onOpenChange }: Props) {
   return (
     <Dialog
       title={apiKey.name}
-      styling={{ maxWidth: "30rem" }}
+      size="md"
       controlled={{ isOpen: open, set: onOpenChange }}
     >
       <Dialog.Content>

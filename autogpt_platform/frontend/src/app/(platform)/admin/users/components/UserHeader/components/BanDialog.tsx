@@ -49,7 +49,7 @@ export function BanDialog({ user }: Props) {
   return (
     <Dialog
       title={`Ban ${getDisplayName(user)}?`}
-      styling={{ maxWidth: "480px" }}
+      size="md"
       controlled={{ isOpen, set: handleOpenChange }}
     >
       <Dialog.Trigger>

@@ -15,7 +15,8 @@ export function ExternalLinkModal({ url, isOpen, onClose, onConfirm }: Props) {
   return (
     <Dialog
       title="Open external link"
-      styling={{ maxWidth: "30rem", minWidth: "auto" }}
+      size="md"
+      styling={{ minWidth: "auto" }}
       controlled={{
         isOpen,
         set: async (open) => {
