@@ -75,17 +75,20 @@ def backend(mocker: MockerFixture):
         isAdmin=False,
         isBillingManager=False,
     )
-    org_member.Org = Mock(deletedAt=None, isPersonal=True)
-    # A request in a personal org acts in its default team
-    # (``default_team_membership``).
-    default_team_member = Mock(teamId="team-1", isAdmin=True, isBillingManager=False)
+    # A request in a personal org acts in its default team, read with the
+    # membership.
+    default_team = Mock(
+        id="team-1",
+        isDefault=True,
+        Members=[Mock(isAdmin=True, isBillingManager=False)],
+    )
+    org_member.Org = Mock(deletedAt=None, isPersonal=True, Teams=[default_team])
 
     db_mod = types.ModuleType("backend.data.db")
     mocker.patch.object(db_mod, "prisma", Mock(), create=True)
     db_mod.prisma.is_connected = Mock(return_value=True)
     db_mod.prisma.orgmember.find_first = AsyncMock(return_value=org_member)
     db_mod.prisma.orgmember.find_unique = AsyncMock(return_value=org_member)
-    db_mod.prisma.teammember.find_first = AsyncMock(return_value=default_team_member)
 
     deletion_mod = types.ModuleType("backend.data.account_deletion")
     is_closed = AsyncMock(side_effect=lambda user_id: user_id == CLOSED)

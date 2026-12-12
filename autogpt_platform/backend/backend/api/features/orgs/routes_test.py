@@ -3793,11 +3793,14 @@ class TestAuthErrorMessage:
     ):
         from autogpt_libs.auth.dependencies import get_request_context
 
+        member = _make_member(isOwner=False, isAdmin=False)
+        # The team read with the membership comes back without the caller's
+        # membership in it.
+        team = _make_workspace(id="ws-private")
+        team.Members = []
+        member.Org.Teams = [team]
         mock_prisma = MagicMock()
-        mock_prisma.orgmember.find_unique = AsyncMock(
-            return_value=_make_member(isOwner=False, isAdmin=False)
-        )
-        mock_prisma.teammember.find_unique = AsyncMock(return_value=None)
+        mock_prisma.orgmember.find_unique = AsyncMock(return_value=member)
         mocker.patch("backend.data.db.prisma", mock_prisma)
 
         mock_request = MagicMock()
@@ -3818,11 +3821,14 @@ class TestAuthErrorMessage:
             isAdmin=True,
             isBillingManager=True,
         )
+        member = _make_member(isOwner=False, isAdmin=False)
+        # The named team comes with the membership, with the caller's active
+        # membership in it.
+        team = _make_workspace(id=WS_ID)
+        team.Members = [team_member]
+        member.Org.Teams = [team]
         mock_prisma = MagicMock()
-        mock_prisma.orgmember.find_unique = AsyncMock(
-            return_value=_make_member(isOwner=False, isAdmin=False)
-        )
-        mock_prisma.teammember.find_unique = AsyncMock(return_value=team_member)
+        mock_prisma.orgmember.find_unique = AsyncMock(return_value=member)
         mocker.patch("backend.data.db.prisma", mock_prisma)
 
         mock_request = MagicMock()
@@ -3842,16 +3848,17 @@ class TestAuthErrorMessage:
         self, mocker, archived_at, expected_team
     ):
         """An archived team is no longer a usable scope, so the explicit header
-        fails closed (403) rather than widening to org-home."""
+        fails closed (403) rather than widening to org-home. The read asks for
+        the named team only while it is live, so an archived one doesn't come
+        back."""
         from autogpt_libs.auth.dependencies import get_request_context
 
-        team_member = _make_ws_member(workspaceId="team-1", userId=USER_ID)
-        team_member.Team.archivedAt = archived_at
+        member = _make_member(userId=USER_ID)
+        team = _make_workspace(id="team-1", archivedAt=archived_at)
+        team.Members = [_make_ws_member(workspaceId="team-1", userId=USER_ID)]
+        member.Org.Teams = [team] if archived_at is None else []
         mock_prisma = MagicMock()
-        mock_prisma.orgmember.find_unique = AsyncMock(
-            return_value=_make_member(userId=USER_ID)
-        )
-        mock_prisma.teammember.find_unique = AsyncMock(return_value=team_member)
+        mock_prisma.orgmember.find_unique = AsyncMock(return_value=member)
         mocker.patch("backend.data.db.prisma", mock_prisma)
 
         mock_request = MagicMock()
@@ -3861,11 +3868,16 @@ class TestAuthErrorMessage:
             with pytest.raises(fastapi.HTTPException) as exc_info:
                 await get_request_context(mock_request, {"sub": USER_ID})
             assert exc_info.value.status_code == 403
-            return
-        ctx = await get_request_context(mock_request, {"sub": USER_ID})
-
-        assert ctx.org_id == ORG_ID
-        assert ctx.team_id == expected_team
+        else:
+            ctx = await get_request_context(mock_request, {"sub": USER_ID})
+            assert ctx.org_id == ORG_ID
+            assert ctx.team_id == expected_team
+        read = mock_prisma.orgmember.find_unique.await_args
+        assert read is not None
+        assert read.kwargs["include"]["Org"]["include"]["Teams"]["where"] == {
+            "id": "team-1",
+            "archivedAt": None,
+        }
 
 
 # ============================================================================

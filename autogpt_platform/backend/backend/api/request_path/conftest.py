@@ -1,0 +1,211 @@
+"""The request-path tests drive the real app against Postgres and Redis: the
+request context, the organizations rollout check, the live-tenancy barrier and
+the handler, with accounts and organizations made in the database.
+
+Only the token and the scheduler's answer are stubbed: the token names the
+user in ``X-Test-User``, so a test can act as several people, and the
+scheduler is an RPC, not a database round trip. These tests need no service,
+so they connect Prisma themselves, as ``workflow_org_scope_db_test.py`` does.
+"""
+
+import uuid
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, MagicMock
+
+import fastapi
+import httpx
+import pytest
+import pytest_asyncio
+from autogpt_libs.auth import get_optional_user_id, get_user_id
+from autogpt_libs.auth.dependencies import get_unbanned_jwt_payload
+from pydantic import BaseModel
+
+from backend.api.features.library import _schedule_info
+from backend.api.features.orgs.db import create_org
+from backend.api.org_rollout import install_org_rollout_boundary
+from backend.api.rest_api import app
+from backend.data import graph as graph_db
+from backend.data.db import prisma
+from backend.data.org_migration import create_personal_org
+from backend.util.settings import LiveLeaseMode
+
+USER_HEADER = "X-Test-User"
+
+
+class Account(BaseModel):
+    """A person with their personal org and its default team."""
+
+    user_id: str
+    org_id: str
+    team_id: str
+
+    def headers(
+        self, org_id: str | None = None, team_id: str | None = None
+    ) -> dict[str, str]:
+        """What the web app sends on a scoped call: by default, the personal
+        org and its default team, as it does with organizations off."""
+        return {
+            **self.signed_in(),
+            "X-Org-Id": org_id or self.org_id,
+            "X-Team-Id": team_id or self.team_id,
+        }
+
+    def signed_in(self) -> dict[str, str]:
+        """An unscoped call's headers."""
+        return {USER_HEADER: self.user_id}
+
+
+class Workflow(BaseModel):
+    graph_id: str
+    library_agent_id: str
+
+
+class Accounts:
+    """Makes accounts, organizations and workflows, and removes them all
+    when the test ends."""
+
+    def __init__(self) -> None:
+        self._user_ids: list[str] = []
+        self._org_ids: list[str] = []
+
+    async def personal(self) -> Account:
+        user_id = f"request-path-{uuid.uuid4().hex[:8]}"
+        await prisma.user.create(
+            data={"id": user_id, "email": f"{user_id}@example.com"}
+        )
+        self._user_ids.append(user_id)
+        org = await create_personal_org(user_id, user_id, user_id)
+        self._org_ids.append(org.id)
+        team = await prisma.team.find_first_or_raise(
+            where={"orgId": org.id, "isDefault": True}
+        )
+        return Account(user_id=user_id, org_id=org.id, team_id=team.id)
+
+    async def team_org(self, owner: Account) -> tuple[str, str]:
+        """A team organization *owner* made, and its default team."""
+        slug = f"request-path-{uuid.uuid4().hex[:8]}"
+        org = await create_org("Request path", slug, owner.user_id)
+        self._org_ids.append(org.id)
+        team = await prisma.team.find_first_or_raise(
+            where={"orgId": org.id, "isDefault": True}
+        )
+        return org.id, team.id
+
+    async def team(self, org_id: str, member: Account) -> str:
+        """Another team in *org_id*, *member* an active member of it."""
+        team = await prisma.team.create(
+            data={"name": f"Team {uuid.uuid4().hex[:8]}", "orgId": org_id}
+        )
+        await prisma.teammember.create(
+            data={"teamId": team.id, "userId": member.user_id, "status": "ACTIVE"}
+        )
+        return team.id
+
+    async def join(self, member: Account, org_id: str, team_id: str) -> None:
+        """Make *member* an active member of *org_id* and its team *team_id*."""
+        await prisma.orgmember.create(
+            data={"orgId": org_id, "userId": member.user_id, "status": "ACTIVE"}
+        )
+        await prisma.teammember.create(
+            data={"teamId": team_id, "userId": member.user_id, "status": "ACTIVE"}
+        )
+
+    async def workflow(
+        self,
+        account: Account,
+        org_id: str | None = None,
+        team_id: str | None = None,
+    ) -> Workflow:
+        """A workflow *account* made, by default in its personal org's default
+        team, a favorite in its library."""
+        org_id, team_id = org_id or account.org_id, team_id or account.team_id
+        graph = await graph_db.create_graph(
+            graph_db.make_graph_model(
+                graph_db.Graph(name="Request path", description=""), account.user_id
+            ),
+            account.user_id,
+            organization_id=org_id,
+            team_id=team_id,
+        )
+        library_agent = await prisma.libraryagent.create(
+            data={
+                "userId": account.user_id,
+                "agentGraphId": graph.id,
+                "agentGraphVersion": graph.version,
+                "organizationId": org_id,
+                "teamId": team_id,
+                "isFavorite": True,
+            }
+        )
+        return Workflow(graph_id=graph.id, library_agent_id=library_agent.id)
+
+    async def clean_up(self) -> None:
+        await prisma.libraryagent.delete_many(where={"userId": {"in": self._user_ids}})
+        # A team's workflows belong to the team, not to whoever made them.
+        await prisma.agentgraph.delete_many(
+            where={"organizationId": {"in": self._org_ids}}
+        )
+        await prisma.user.delete_many(where={"id": {"in": self._user_ids}})
+        await prisma.organization.delete_many(where={"id": {"in": self._org_ids}})
+
+
+@pytest.fixture(autouse=True)
+def deployed_settings(monkeypatch: pytest.MonkeyPatch, set_live_leases, mocker):
+    """Organizations off, ``LIVE_LEASES`` at its default, and a scheduler
+    with no schedules. A test that needs another setting sets it itself."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
+    set_live_leases(LiveLeaseMode.OFF)
+    scheduler = MagicMock()
+    scheduler.get_graph_execution_schedules = AsyncMock(return_value=[])
+    mocker.patch.object(_schedule_info, "get_scheduler_client", return_value=scheduler)
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def accounts() -> AsyncIterator[Accounts]:
+    connected_here = not prisma.is_connected()
+    if connected_here:
+        await prisma.connect()
+    made = Accounts()
+    try:
+        yield made
+    finally:
+        try:
+            if prisma.is_connected():
+                await made.clean_up()
+        finally:
+            if connected_here and prisma.is_connected():
+                await prisma.disconnect()
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def api(accounts: Accounts) -> AsyncIterator[httpx.AsyncClient]:
+    """The real app, signed in as the user ``X-Test-User`` names."""
+
+    def payload(request: fastapi.Request) -> dict:
+        user_id = request.headers[USER_HEADER]
+        return {
+            "sub": user_id,
+            "role": "authenticated",
+            "email": f"{user_id}@example.com",
+        }
+
+    def user_id(request: fastapi.Request) -> str:
+        return request.headers[USER_HEADER]
+
+    # Restored, not cleared: a session's SpinTestServer keeps its own
+    # get_user_id override on this app.
+    previous = dict(app.dependency_overrides)
+    # The rollout check is itself an override of get_request_context, which
+    # route tests that set their own context can leave popped.
+    install_org_rollout_boundary(app)
+    app.dependency_overrides[get_unbanned_jwt_payload] = payload
+    app.dependency_overrides[get_user_id] = user_id
+    app.dependency_overrides[get_optional_user_id] = user_id
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
