@@ -536,9 +536,19 @@ async def install_marketplace_skills(
         if count_installs and isinstance(outcome, StoredSkill) and outcome.is_new
     ]
     if new_ids:
-        await prisma.models.SkillListing.prisma().update_many(
-            where={"id": {"in": new_ids}}, data={"installCount": {"increment": 1}}
-        )
+        try:
+            await prisma.models.SkillListing.prisma().update_many(
+                where={"id": {"in": new_ids}},
+                data={"installCount": {"increment": 1}},
+            )
+        except Exception:
+            # The skill files are already installed. A catalogue counter write
+            # must not turn a successful install into a reported failure.
+            logger.warning(
+                "Could not increment skill install counts for "
+                f"{len(new_ids)} listing(s)",
+                exc_info=True,
+            )
     await _record_scanned(live, stored)
     outcomes: list[skill_model.InstalledSkill | Exception] = []
     for slug in slugs:
