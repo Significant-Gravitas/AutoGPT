@@ -12,6 +12,7 @@ from backend.data.credit_history.cursor import (
     encode_cursor,
 )
 from backend.data.credit_history.enrichment import enrich_credit_history
+from backend.data.credit_history.people import name_people_and_teams
 from backend.data.credit_history.queries import credit_history_query
 from backend.data.db import query_raw_with_schema
 from backend.data.model import (
@@ -19,6 +20,7 @@ from backend.data.model import (
     CreditTransactionItem,
     TransactionHistory,
 )
+from backend.data.spend_view import SpendView
 
 
 async def get_credit_history(
@@ -29,6 +31,7 @@ async def get_credit_history(
     cursor: str | None = None,
     organization_id: str | None = None,
     viewer_organization_id: str | None = None,
+    spend_view: SpendView | None = None,
 ) -> TransactionHistory:
     """Read wallet history with separately scoped viewer enrichment.
 
@@ -36,16 +39,20 @@ async def get_credit_history(
     personal wallet. viewer_organization_id scopes execution/chat visibility,
     falling back to organization_id; it never changes the wallet being read.
 
-    Org history is organization-wide, with no initiator or team filtering:
-    active members can read ledger run/graph/node IDs and charge block names.
-    Viewer-scoped enrichment restricts agent names and navigation links, not
-    those ledger fields.
+    An org wallet is read through its reader's ``spend_view``: the charges
+    their role shows them, each with what it was for only where the view
+    gives them that (`backend.data.spend_view`). A personal wallet is its
+    owner's alone.
     """
     limit = transaction_count_limit if transaction_count_limit is not None else 100
     if not 1 <= limit <= 1000:
         raise ValueError("Transaction count limit must be between 1 and 1000")
     if transaction_type is not None:
         CreditTransactionType(transaction_type)
+    if organization_id is not None and (
+        spend_view is None or spend_view.organization_id != organization_id
+    ):
+        raise ValueError("An organization's history is read through its reader's view")
     scope = cursor_scope(user_id, organization_id, transaction_type)
     position = decode_cursor(cursor, scope) if cursor is not None else None
     snapshot = position.snapshot_at if position else datetime.now(timezone.utc)
@@ -59,21 +66,24 @@ async def get_credit_history(
         position.group_id if position else None,
         ceiling,
         limit + 1,
+        *(organization_reader_arguments(spend_view) if spend_view else []),
         model=_HistoryRow,
     )
-    selected = [_to_item(row, user_id) for row in rows[:limit]]
-    transactions = await enrich_credit_history(
-        selected,
-        user_id=user_id,
-        organization_id=(
+    page = rows[:limit]
+    transactions = await _detailed(
+        page,
+        user_id,
+        (
             viewer_organization_id
             if viewer_organization_id is not None
             else organization_id
         ),
+        names_everywhere=bool(
+            organization_id is not None and spend_view and spend_view.details_everywhere
+        ),
     )
-    for item in transactions:
-        if item.activity_type == "agent_run":
-            item.description = item.agent_name or "Workflow unavailable"
+    if organization_id is not None and spend_view is not None:
+        transactions = await name_people_and_teams(transactions, spend_view.user_id)
     has_more = len(rows) > limit
     last = rows[limit - 1] if has_more else None
     return TransactionHistory(
@@ -85,13 +95,79 @@ async def get_credit_history(
                 CreditHistoryCursor(
                     snapshot_at=snapshot,
                     transaction_time=as_utc(last.transaction_time),
-                    group_id=last.id,
+                    group_id=last.page_key,
                     scope=scope,
                 )
             )
             if last is not None
             else None
         ),
+        view=spend_view.kind if organization_id is not None and spend_view else None,
+    )
+
+
+def organization_reader_arguments(view: SpendView) -> list[object]:
+    """The org history query's reader arguments, $8 to $13, in order."""
+    return [
+        view.every_charge,
+        view.user_id,
+        view.team_ids,
+        view.details_everywhere,
+        view.own_details,
+        view.detail_team_ids,
+    ]
+
+
+async def _detailed(
+    rows: list["_HistoryRow"],
+    user_id: str,
+    organization_id: str | None,
+    names_everywhere: bool,
+) -> list[CreditTransactionItem]:
+    """Each row as an item, enriched with what it was for where its reader
+    sees that, and without it where they don't."""
+    items = [_to_item(row, user_id) for row in rows]
+    shown = await enrich_credit_history(
+        [item for item, row in zip(items, rows) if row.has_details],
+        user_id=user_id,
+        organization_id=organization_id,
+        names_everywhere=names_everywhere,
+    )
+    enriched = iter(shown)
+    result: list[CreditTransactionItem] = []
+    for item, row in zip(items, rows):
+        if not row.has_details:
+            result.append(_without_details(item, row.page_key))
+            continue
+        item = next(enriched)
+        if item.activity_type == "agent_run":
+            item.description = item.agent_name or "Workflow unavailable"
+        result.append(item)
+    return result
+
+
+def _without_details(
+    item: CreditTransactionItem, page_key: str
+) -> CreditTransactionItem:
+    """The money of a charge whose reader doesn't see what it was for: no
+    workflow, steps, run or chat. A usage group's own id names its run or
+    chat, so the item takes the key its page is ordered by instead."""
+    key = f"charge:{page_key}"
+    return item.model_copy(
+        update={
+            "id": key,
+            "transaction_key": key,
+            "usage_graph_id": None,
+            "usage_execution_id": None,
+            "usage_chat_session_id": None,
+            "charges": [
+                charge.model_copy(
+                    update={"block_name": None, "node_execution_id": None}
+                )
+                for charge in item.charges
+            ],
+            "details_hidden": True,
+        }
     )
 
 
@@ -99,6 +175,8 @@ class _HistoryRow(CreditTransactionItem):
     user_id: str = ""
     usage_has_block: bool = False
     usage_is_daily_reset: bool = False
+    page_key: str = ""
+    has_details: bool = True
 
     @field_validator("charges", mode="before")
     @classmethod
@@ -135,6 +213,8 @@ def _to_item(row: _HistoryRow, user_id: str) -> CreditTransactionItem:
                 "charges",
                 "usage_has_block",
                 "usage_is_daily_reset",
+                "page_key",
+                "has_details",
             }
         ),
         user_id=user_id,

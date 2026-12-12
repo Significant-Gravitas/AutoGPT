@@ -23,6 +23,7 @@ from backend.api.features.orgs.team_model import (
 )
 from backend.api.features.transfers import routes as transfer_routes
 from backend.api.features.transfers.model import CreateTransferRequest
+from backend.data.spend_view import SpendView
 
 
 @pytest.mark.asyncio
@@ -85,7 +86,7 @@ async def test_flag_off_blocks_collaboration_surfaces_before_data_access(
     ):
         for method in methods:
             mocker.patch.object(module, method, blocked)
-    mocker.patch.object(routes, "get_org_spend_by_team", blocked)
+    mocker.patch.object(routes.org_spend, "get_org_spend", blocked)
     mocker.patch.object(
         invitation_routes,
         "prisma",
@@ -98,7 +99,9 @@ async def test_flag_off_blocks_collaboration_surfaces_before_data_access(
             "org", UpdateOrgRequest(name="New"), ctx
         ),
         "org_members": lambda: routes.list_members("org", ctx),
-        "org_spend": lambda: routes.get_org_spend("org", ctx),
+        "org_spend": lambda: routes.get_org_spend(
+            "org", SpendView(user_id=ctx.user_id, organization_id="org", kind="org")
+        ),
         "org_aliases": lambda: routes.list_aliases("org", ctx),
         "team_create": lambda: team_routes.create_team(
             "org", CreateTeamRequest(name="New team"), ctx

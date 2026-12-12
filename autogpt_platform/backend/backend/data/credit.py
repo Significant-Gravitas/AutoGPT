@@ -40,6 +40,7 @@ from backend.data.model import User as AppUser
 from backend.data.model import UserCreditTransactionAdminView
 from backend.data.notifications import NotificationEventModel, OpsData
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
+from backend.data.spend_view import SpendView
 from backend.data.stripe_authentication import requires_authentication
 from backend.data.stripe_client import (
     api_base_override,
@@ -210,6 +211,7 @@ class UserCreditBase(ABC):
         transaction_type: str | None = None,
         cursor: str | None = None,
         viewer_organization_id: str | None = None,
+        spend_view: SpendView | None = None,
     ) -> TransactionHistory:
         """
         Get the credit transactions for the user.
@@ -219,6 +221,8 @@ class UserCreditBase(ABC):
             transaction_count_limit (int): The transaction count limit.
             transaction_time_ceiling (datetime): The upper bound of the transaction time.
             transaction_type (str): The transaction type filter.
+            spend_view (SpendView): Which of an organization's charges the
+                reader sees; an organization's wallet needs it.
 
         Returns:
             TransactionHistory: The credit transactions for the user.
@@ -1612,7 +1616,9 @@ class UserCredit(UserCreditBase):
         transaction_type: str | None = None,
         cursor: str | None = None,
         viewer_organization_id: str | None = None,
+        spend_view: SpendView | None = None,
     ) -> TransactionHistory:
+        # A personal wallet is its owner's alone, so there is no view to apply.
         user_id = self._billing_user(user_id)
         return await get_credit_history(
             user_id=user_id,

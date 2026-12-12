@@ -160,6 +160,18 @@ _ORG_EXPECTED: dict[OrgAction, dict[str, bool]] = {
         "billing_manager": False,
         "member": False,
     },
+    OrgAction.VIEW_SPEND: {
+        "owner": True,
+        "admin": True,
+        "billing_manager": True,
+        "member": False,
+    },
+    OrgAction.VIEW_CHARGE_DETAILS: {
+        "owner": True,
+        "admin": True,
+        "billing_manager": False,
+        "member": False,
+    },
 }
 
 _ORG_ROLE_CTX = {

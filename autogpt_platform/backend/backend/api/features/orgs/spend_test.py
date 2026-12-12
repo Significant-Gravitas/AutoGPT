@@ -1,15 +1,16 @@
-"""Tests for the org-scoped per-team spend breakdown route.
+"""Tests for the org's spend route, ``GET /orgs/{org_id}/spend``.
 
-SECRT-2450: ``GET /orgs/{org_id}/spend`` aggregates the org's ``USAGE`` (debit)
-ledger by the team each debit was attributed to. It must require org-level
-``MANAGE_BILLING`` (owner or billing_manager); a plain member is rejected with
-403. Usage with no team attribution (org-home / legacy migrations) forms a
-single NULL-team bucket, top-ups are never counted as spend, and
-``total_spent`` is reported as a positive magnitude of credits spent.
+It totals the org's ``USAGE`` ledger by the team each charge was in and the
+person it was for, counting the charges the caller's view covers
+(`backend.data.spend_view`): every charge for the owner, admins and billing
+managers, their own and their teams' for a team's admin, their own for anyone
+else. Usage with no team (org-home spend, legacy migrations) forms a bucket of
+its own, top-ups are never spend, and ``total_spent`` is the positive amount
+spent. The database-backed version, per role, is ``org_spend_by_role_db_test``.
 """
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -21,6 +22,8 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from autogpt_libs.auth.models import RequestContext
 from prisma.enums import CreditTransactionType
 
+from backend.data.spend_view import SpendView
+
 from .routes import router
 
 ORG_ID = "test-org"
@@ -29,141 +32,168 @@ app = fastapi.FastAPI()
 app.include_router(router, prefix="/orgs")
 client = fastapi.testclient.TestClient(app)
 
-
-def _ctx(
-    user_id: str,
-    *,
-    owner: bool = False,
-    admin: bool = False,
-    billing: bool = False,
-    org_id: str = ORG_ID,
-) -> RequestContext:
-    return RequestContext(
-        user_id=user_id,
-        org_id=org_id,
-        team_id=None,
-        is_org_owner=owner,
-        is_org_admin=admin,
-        is_org_billing_manager=billing,
-        is_team_admin=False,
-        is_team_billing_manager=False,
-        seat_status="ACTIVE",
-    )
-
-
-# role -> (RequestContext role flags, expected HTTP status).
-# MANAGE_BILLING is owner or billing_manager only; a plain member is rejected.
-ROLE_CASES: dict[str, tuple[dict, int]] = {
-    "org_owner": (dict(owner=True, admin=True), 200),
-    "billing_manager": (dict(billing=True), 200),
-    "plain_member": (dict(), 403),
+VIEWS = {
+    "org": dict(every_charge=True, details_everywhere=True, own_details=True),
+    "billing": dict(every_charge=True),
+    "teams": dict(own_details=True, team_ids=["team-a"], detail_team_ids=["team-a"]),
+    "own": dict(own_details=True),
 }
 
 
 @pytest.fixture(autouse=True)
-def _auth(mock_jwt_user):
+def _auth(mock_jwt_user, test_user_id):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=test_user_id,
+        org_id=ORG_ID,
+        team_id=None,
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     yield
     app.dependency_overrides.clear()
 
 
-def _team(team_id: str, name: str) -> SimpleNamespace:
-    # ``name`` is a reserved Mock kwarg, so use a plain namespace for the
-    # id/name attributes the aggregation reads.
-    return SimpleNamespace(id=team_id, name=name)
+@pytest.fixture
+def view_as(mocker: pytest_mock.MockFixture, test_user_id: str):
+    """Answer the caller's live view with one of VIEWS."""
+
+    def use(kind: str) -> None:
+        @asynccontextmanager
+        async def live_view(user_id: str, organization_id: str, **_kwargs):
+            yield SpendView(
+                user_id=user_id,
+                organization_id=organization_id,
+                kind=kind,
+                **VIEWS[kind],
+            )
+
+        mocker.patch("backend.api.live_auth.live_spend_view", live_view)
+
+    return use
 
 
 @pytest.fixture
-def spend_prisma(mocker: pytest_mock.MockFixture):
-    """Patch the prisma client used by the spend aggregation.
-
-    ``group_by`` returns two attributed team buckets plus a NULL-team bucket,
-    each with a negative USAGE ``_sum`` (a debit); ``find_many`` resolves the
-    two team names.
-    """
+def ledger(mocker: pytest_mock.MockFixture, test_user_id: str):
+    """The org's usage by team and person: two people in team-a, one in
+    team-b and one at the org's home; and their names."""
     prisma = MagicMock()
     prisma.orgcredittransaction.group_by = AsyncMock(
         return_value=[
-            {"teamId": "team-a", "_sum": {"amount": -300}, "_count": {"_all": 3}},
-            {"teamId": "team-b", "_sum": {"amount": -150}, "_count": {"_all": 2}},
-            {"teamId": None, "_sum": {"amount": -50}, "_count": {"_all": 1}},
+            _row("team-a", test_user_id, -100, 2),
+            _row("team-a", "colleague", -200, 3),
+            _row("team-b", "other", -150, 2),
+            _row(None, "admin", -50, 1),
         ]
     )
-    prisma.team.find_many = AsyncMock(
-        return_value=[_team("team-a", "Alpha"), _team("team-b", "Bravo")]
+    mocker.patch("backend.data.org_spend.prisma", prisma)
+    mocker.patch(
+        "backend.data.org_spend.person_names",
+        AsyncMock(
+            return_value={
+                test_user_id: "You Yourself",
+                "colleague": "Casey",
+                "other": "Oli",
+                "admin": "Ada",
+            }
+        ),
     )
-    mocker.patch("backend.data.org_credit.prisma", prisma)
+    mocker.patch(
+        "backend.data.org_spend.team_names",
+        AsyncMock(return_value={"team-a": "Alpha", "team-b": "Bravo"}),
+    )
     return prisma
 
 
-def _use_role(role: str, user_id: str) -> int:
-    flags, expected = ROLE_CASES[role]
-    ctx = _ctx(user_id, **flags)
-
-    async def _override() -> RequestContext:
-        return ctx
-
-    app.dependency_overrides[get_request_context] = _override
-    return expected
+def _row(team: str | None, person: str, amount: int, count: int) -> dict:
+    return {
+        "teamId": team,
+        "initiatedByUserId": person,
+        "_sum": {"amount": amount},
+        "_count": {"_all": count},
+    }
 
 
-@pytest.mark.parametrize("role", list(ROLE_CASES))
-def test_spend_requires_manage_billing(role, test_user_id, spend_prisma):
-    expected = _use_role(role, test_user_id)
-
-    resp = client.get(f"/orgs/{ORG_ID}/spend")
-
-    assert resp.status_code == expected
-    if expected == 403:
-        # The gate rejects during dependency resolution, before the route body
-        # ever runs the aggregation query.
-        spend_prisma.orgcredittransaction.group_by.assert_not_awaited()
-
-
-def test_spend_aggregation_shape(test_user_id, spend_prisma):
-    _use_role("org_owner", test_user_id)
+@pytest.mark.parametrize("kind", list(VIEWS))
+def test_every_member_reads_spend_through_their_view(
+    kind, view_as, ledger, test_user_id
+):
+    view_as(kind)
 
     resp = client.get(f"/orgs/{ORG_ID}/spend")
 
-    assert resp.status_code == 200
-    # Highest spend first; USAGE debit sums negated into positive magnitudes;
-    # the NULL-team bucket is preserved with team_name null.
-    assert resp.json()["teams"] == [
-        {
-            "team_id": "team-a",
-            "team_name": "Alpha",
-            "total_spent": 300,
-            "transaction_count": 3,
-        },
-        {
-            "team_id": "team-b",
-            "team_name": "Bravo",
-            "total_spent": 150,
-            "transaction_count": 2,
-        },
-        {
-            "team_id": None,
-            "team_name": None,
-            "total_spent": 50,
-            "transaction_count": 1,
-        },
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["view"] == kind
+    where = ledger.orgcredittransaction.group_by.call_args.kwargs["where"]
+    assert where["orgId"] == ORG_ID
+    assert where["type"] == CreditTransactionType.USAGE
+    assert where["isActive"] is True
+    if VIEWS[kind].get("every_charge"):
+        assert "OR" not in where
+    else:
+        assert where["OR"] == [
+            {"initiatedByUserId": test_user_id},
+            {"teamId": {"in": VIEWS[kind].get("team_ids", [])}},
+        ]
+
+
+def test_spend_is_grouped_by_team_and_person_with_totals(view_as, ledger, test_user_id):
+    view_as("org")
+
+    body = client.get(f"/orgs/{ORG_ID}/spend").json()
+
+    # Highest spend first; debits negated into positive amounts; the org-home
+    # bucket kept with no team.
+    assert body["total_spent"] == 500
+    assert body["transaction_count"] == 8
+    assert [
+        (team["team_name"], team["total_spent"], team["transaction_count"])
+        for team in body["teams"]
+    ] == [("Alpha", 300, 5), ("Bravo", 150, 2), (None, 50, 1)]
+    alpha = body["teams"][0]
+    assert alpha["includes_everyone"] is True
+    assert [
+        (person["name"], person["total_spent"], person["is_you"])
+        for person in alpha["people"]
+    ] == [("Casey", 200, False), ("You Yourself", 100, True)]
+
+
+def test_a_team_admins_other_buckets_hold_only_their_own_charges(
+    view_as, ledger, test_user_id
+):
+    view_as("teams")
+    ledger.orgcredittransaction.group_by.return_value = [
+        _row("team-a", "colleague", -200, 3),
+        _row("team-b", test_user_id, -40, 1),
     ]
 
+    body = client.get(f"/orgs/{ORG_ID}/spend").json()
 
-def test_spend_empty_history_returns_empty_list(test_user_id, spend_prisma):
-    spend_prisma.orgcredittransaction.group_by = AsyncMock(return_value=[])
-    _use_role("billing_manager", test_user_id)
-
-    resp = client.get(f"/orgs/{ORG_ID}/spend")
-
-    assert resp.status_code == 200
-    assert resp.json() == {"teams": []}
-    # No team ids to resolve -> no second query over the Team table.
-    spend_prisma.team.find_many.assert_not_awaited()
+    by_team = {team["team_id"]: team for team in body["teams"]}
+    assert by_team["team-a"]["includes_everyone"] is True
+    assert by_team["team-b"]["includes_everyone"] is False
 
 
-def test_spend_time_window_passed_to_query(test_user_id, spend_prisma):
-    _use_role("org_owner", test_user_id)
+def test_no_spend_yet(view_as, ledger):
+    view_as("own")
+    ledger.orgcredittransaction.group_by.return_value = []
+
+    body = client.get(f"/orgs/{ORG_ID}/spend").json()
+
+    assert body == {
+        "view": "own",
+        "total_spent": 0,
+        "transaction_count": 0,
+        "teams": [],
+    }
+
+
+def test_spend_time_window_passed_to_query(view_as, ledger):
+    view_as("billing")
 
     resp = client.get(
         f"/orgs/{ORG_ID}/spend",
@@ -171,13 +201,17 @@ def test_spend_time_window_passed_to_query(test_user_id, spend_prisma):
     )
 
     assert resp.status_code == 200
-    where = spend_prisma.orgcredittransaction.group_by.call_args.kwargs["where"]
+    where = ledger.orgcredittransaction.group_by.call_args.kwargs["where"]
     assert where["createdAt"] == {
         "gte": datetime(2026, 1, 1, tzinfo=timezone.utc),
         "lte": datetime(2026, 2, 1, tzinfo=timezone.utc),
     }
-    # Only active USAGE debits for this org are aggregated — top-ups are never
-    # counted as spend.
-    assert where["type"] == CreditTransactionType.USAGE
-    assert where["orgId"] == ORG_ID
-    assert where["isActive"] is True
+
+
+def test_another_orgs_spend_is_refused(view_as, ledger):
+    view_as("org")
+
+    resp = client.get("/orgs/another-org/spend")
+
+    assert resp.status_code == 403
+    ledger.orgcredittransaction.group_by.assert_not_awaited()

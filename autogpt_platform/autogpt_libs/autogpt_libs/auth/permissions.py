@@ -30,6 +30,12 @@ class OrgAction(str, Enum):
     # Add or remove the organization's own connections, which every member
     # may use; MANAGE_CREDENTIALS is a member's own.
     MANAGE_ORG_CREDENTIALS = "MANAGE_ORG_CREDENTIALS"
+    # Every member's charges to the organization's credits, and their totals by
+    # team and person. A member without it sees their own charges, and a team's
+    # admin those of their team (TeamAction.VIEW_SPEND).
+    VIEW_SPEND = "VIEW_SPEND"
+    # What each of those charges was for: its workflow, steps and run.
+    VIEW_CHARGE_DETAILS = "VIEW_CHARGE_DETAILS"
 
 
 class TeamAction(str, Enum):
@@ -66,6 +72,8 @@ _ORG_PERMISSIONS: dict[OrgAction, set[str]] = {
     OrgAction.SHARE_RESOURCES: {"owner", "admin", "member"},
     OrgAction.DELETE_RESOURCES: {"owner", "admin"},
     OrgAction.MANAGE_ORG_CREDENTIALS: {"owner", "admin"},
+    OrgAction.VIEW_SPEND: {"owner", "admin", "billing_manager"},
+    OrgAction.VIEW_CHARGE_DETAILS: {"owner", "admin"},
 }
 
 # Workspace permission map: action -> set of roles that are allowed.

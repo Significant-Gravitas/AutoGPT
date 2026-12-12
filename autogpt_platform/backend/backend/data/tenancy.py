@@ -1156,8 +1156,12 @@ async def live_org_permission_barrier(
 async def live_org_context_barrier(
     user_id: str,
     organization_id: str,
+    *,
+    bounded_wait: bool = False,
 ) -> AsyncIterator[RequestContext | None]:
-    async with _live_context_barrier(user_id, organization_id, None) as ctx:
+    async with _live_context_barrier(
+        user_id, organization_id, None, bounded_wait=bounded_wait
+    ) as ctx:
         yield ctx
 
 

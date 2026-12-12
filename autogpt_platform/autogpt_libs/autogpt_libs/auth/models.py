@@ -67,3 +67,16 @@ class RequestContext:
             is_team_billing_manager=False,
             team_is_default=False,
         )
+
+    def in_team(
+        self, team_id: str, *, is_admin: bool, is_billing_manager: bool
+    ) -> "RequestContext":
+        """The same org membership in team *team_id*, with the roles the
+        caller holds there."""
+        return replace(
+            self,
+            team_id=team_id,
+            is_team_admin=is_admin,
+            is_team_billing_manager=is_billing_manager,
+            team_is_default=None,
+        )
