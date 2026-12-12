@@ -36,8 +36,12 @@ import { CollapsibleNavGroup } from "./components/CollapsibleNavGroup/Collapsibl
 import { ShortcutHint } from "./components/ShortcutHint/ShortcutHint";
 import { SidebarUserActions } from "./components/SidebarUserActions/SidebarUserActions";
 
+import { useTranslations } from "next-intl";
+import { LanguageSwitcher } from "@/components/molecules/LanguageSwitcher/LanguageSwitcher";
+
 type NavLink = {
-  name: string;
+  /** Translation key under `sidebar`. */
+  key: string;
   href: string;
   icon: IconSvgElement;
   /** Pointed at by the first-run walkthrough. */
@@ -45,14 +49,14 @@ type NavLink = {
 };
 
 const MAIN_LINKS: NavLink[] = [
-  { name: "Workflows", href: "/library", icon: GridViewIcon },
-  { name: "Marketplace", href: "/marketplace", icon: Store01Icon },
-  { name: "Build", href: "/build", icon: FlowIcon },
+  { key: "workflows", href: "/library", icon: GridViewIcon },
+  { key: "marketplace", href: "/marketplace", icon: Store01Icon },
+  { key: "build", href: "/build", icon: FlowIcon },
 ];
 
 const WORKSPACE_LINKS: NavLink[] = [
   {
-    name: "Files",
+    key: "files",
     href: "/artifacts",
     icon: Folder01Icon,
     tourTarget: "files",
@@ -103,19 +107,20 @@ function HomeIcon() {
 }
 
 function HomeItem() {
+  const t = useTranslations("sidebar");
   const pathname = usePathname();
 
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
         asChild
-        tooltip="Home"
+        tooltip={t("home")}
         isActive={isLinkActive(pathname, "/home")}
         variant="nav"
       >
         <Link href="/home">
           <HomeIcon />
-          <span className="truncate">Home</span>
+          <span className="truncate">{t("home")}</span>
           <ShortcutHint letter="O" />
         </Link>
       </SidebarMenuButton>
@@ -128,13 +133,14 @@ interface NavItemProps {
 }
 
 function NavItem({ link }: NavItemProps) {
+  const t = useTranslations("sidebar");
   const pathname = usePathname();
 
   return (
     <SidebarMenuItem {...(link.tourTarget && tourTarget(link.tourTarget))}>
       <SidebarMenuButton
         asChild
-        tooltip={link.name}
+        tooltip={t(link.key)}
         isActive={isLinkActive(pathname, link.href)}
         variant="nav"
       >
@@ -144,7 +150,7 @@ function NavItem({ link }: NavItemProps) {
             tone="emphasis-soft"
             className="size-4 group-data-[collapsible=icon]:size-4.5"
           />
-          <span className="truncate">{link.name}</span>
+          <span className="truncate">{t(link.key)}</span>
           <NavLinkLoader />
         </Link>
       </SidebarMenuButton>
@@ -172,6 +178,7 @@ function NavMenu({
 type Props = ComponentProps<typeof Sidebar>;
 
 export function AppSidebar(props: Props) {
+  const t = useTranslations("sidebar");
   const { isLoggedIn } = useAuth();
   const reduceMotion = useReducedMotion();
   const { isMobile } = useSidebar();
@@ -182,7 +189,7 @@ export function AppSidebar(props: Props) {
 
   const workspaceLinks = [
     {
-      name: "Team",
+      key: "team",
       href: "/team",
       icon: AddTeamIcon,
       tourTarget: "team" as const,
@@ -228,13 +235,17 @@ export function AppSidebar(props: Props) {
 
           {workspaceLinks.length > 0 ? (
             <motion.div variants={itemVariants} {...tourTarget("workspace")}>
-              <CollapsibleNavGroup label="Workspace">
+              <CollapsibleNavGroup label={t("workspace")}>
                 <NavMenu links={workspaceLinks} />
               </CollapsibleNavGroup>
             </motion.div>
           ) : null}
 
           {isLoggedIn && <ChatsNavSection itemVariants={itemVariants} />}
+
+          <motion.div variants={itemVariants}>
+            <LanguageSwitcher />
+          </motion.div>
         </motion.div>
 
         <SidebarUserActions />

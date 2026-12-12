@@ -1,5 +1,8 @@
 import { withPostHogConfig } from "@posthog/nextjs-config";
 import { withSentryConfig } from "@sentry/nextjs/config";
+import createNextIntlPlugin from "next-intl/plugin";
+
+const withNextIntl = createNextIntlPlugin("./src/i18n.ts");
 
 // Allow Docker builds to skip source-map generation (halves memory usage).
 // Defaults to true so Vercel/local builds are unaffected.
@@ -310,15 +313,17 @@ const postHogUploadConfigured = Boolean(
     process.env.POSTHOG_SOURCEMAP_PROJECT_ID,
 );
 
-export default postHogUploadConfigured
-  ? withPostHogConfig(configWithSentry, {
-      personalApiKey: process.env.POSTHOG_SOURCEMAP_UPLOAD_KEY,
-      projectId: process.env.POSTHOG_SOURCEMAP_PROJECT_ID,
-      host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-      sourcemaps: {
-        enabled: enableSourceMaps,
-        // Sentry also uploads these maps; neither plugin should delete them first.
-        deleteAfterUpload: false,
-      },
-    })
-  : configWithSentry;
+export default withNextIntl(
+  postHogUploadConfigured
+    ? withPostHogConfig(configWithSentry, {
+        personalApiKey: process.env.POSTHOG_SOURCEMAP_UPLOAD_KEY,
+        projectId: process.env.POSTHOG_SOURCEMAP_PROJECT_ID,
+        host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
+        sourcemaps: {
+          enabled: enableSourceMaps,
+          // Sentry also uploads these maps; neither plugin should delete them first.
+          deleteAfterUpload: false,
+        },
+      })
+    : configWithSentry,
+);
