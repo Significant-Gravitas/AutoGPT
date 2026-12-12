@@ -12,6 +12,7 @@ import prisma.types
 import pydantic
 from starlette.datastructures import Headers
 
+import backend.api.features.experts.scheduling as expert_scheduling
 import backend.api.features.store.image_gen as store_image_gen
 import backend.api.features.store.media as store_media
 import backend.data.graph as graph_db
@@ -824,9 +825,20 @@ async def update_agent_version_in_library(
                 "library in another organization"
             )
         if conflicts:
-            await prisma.models.LibraryAgent.prisma(tx).delete_many(
-                where={"id": {"in": [conflict.id for conflict in conflicts]}}
+            conflict_ids = [conflict.id for conflict in conflicts]
+            duplicate_schedules = await _reassign_conflict_workflows_in_tx(
+                tx,
+                conflict_ids,
+                library_agent.id,
+                user_id,
             )
+            await _hard_delete_library_agents_in_tx(
+                tx,
+                conflict_ids,
+                user_id,
+            )
+        else:
+            duplicate_schedules = []
 
         lib = await prisma.models.LibraryAgent.prisma(tx).update(
             where={"id": library_agent.id},
@@ -860,6 +872,11 @@ async def update_agent_version_in_library(
     # similarity search results before the next create-time gate runs.
     assert lib.AgentGraph is not None  # for type checker
     schedule_library_agent_embedding(library_agent.id, user_id, lib.AgentGraph)
+
+    for schedule_id, expert_id in duplicate_schedules:
+        await expert_scheduling.delete_workflow_schedule(
+            schedule_id, user_id, expert_id
+        )
 
     return library_agent
 
@@ -1195,6 +1212,66 @@ async def update_library_agent(
     )
 
 
+async def _reassign_conflict_workflows_in_tx(
+    tx: prisma.Prisma,
+    conflict_ids: list[str],
+    target_library_agent_id: str,
+    user_id: str,
+) -> list[tuple[str, str]]:
+    """Move expert workflows off conflicting LibraryAgent entries to the
+    surviving entry and return `(scheduleId, expertId)` pairs for duplicates
+    so their schedules can be deleted after the transaction commits."""
+    conflict_workflows = await prisma.models.ExpertWorkflow.prisma(tx).find_many(
+        where={
+            "libraryAgentId": {"in": conflict_ids},
+            "LibraryAgent": {"is": {"userId": user_id}},
+        },
+        order={"createdAt": "asc"},
+    )
+    if not conflict_workflows:
+        return []
+
+    existing_rows = await prisma.models.ExpertWorkflow.prisma(tx).find_many(
+        where={"libraryAgentId": target_library_agent_id}
+    )
+    seen_experts = {row.expertId for row in existing_rows}
+
+    move_ids: list[str] = []
+    duplicate_schedules: list[tuple[str, str]] = []
+    for wf in conflict_workflows:
+        if wf.expertId in seen_experts:
+            if wf.scheduleId:
+                duplicate_schedules.append((wf.scheduleId, wf.expertId))
+        else:
+            seen_experts.add(wf.expertId)
+            move_ids.append(wf.id)
+
+    if move_ids:
+        await prisma.models.ExpertWorkflow.prisma(tx).update_many(
+            where={"id": {"in": move_ids}},
+            data={"libraryAgentId": target_library_agent_id},
+        )
+    return duplicate_schedules
+
+
+async def _hard_delete_library_agents_in_tx(
+    tx: prisma.Prisma,
+    library_agent_ids: list[str],
+    user_id: str,
+) -> int:
+    """Remove expert-workflow links before hard-deleting library agents so
+    Postgres ``ON DELETE SET NULL`` never leaves orphaned workflow rows."""
+    await prisma.models.ExpertWorkflow.prisma(tx).delete_many(
+        where={
+            "libraryAgentId": {"in": library_agent_ids},
+            "LibraryAgent": {"is": {"userId": user_id}},
+        }
+    )
+    return await prisma.models.LibraryAgent.prisma(tx).delete_many(
+        where={"id": {"in": library_agent_ids}, "userId": user_id}
+    )
+
+
 async def delete_library_agent(
     library_agent_id: str, user_id: str, soft_delete: bool = True
 ) -> None:
@@ -1230,9 +1307,10 @@ async def delete_library_agent(
             data={"isDeleted": True},
         )
     else:
-        deleted_count = await prisma.models.LibraryAgent.prisma().delete_many(
-            where={"id": library_agent_id, "userId": user_id}
-        )
+        async with transaction() as tx:
+            deleted_count = await _hard_delete_library_agents_in_tx(
+                tx, [library_agent_id], user_id
+            )
 
     if deleted_count < 1:
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
