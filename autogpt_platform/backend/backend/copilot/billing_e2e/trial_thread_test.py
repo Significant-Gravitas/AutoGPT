@@ -23,8 +23,8 @@ from backend.copilot.gate import policy as gate_policy
 from backend.copilot.gate.policy import Effect
 from backend.copilot.model import ChatMessage, ChatSession, Usage
 from backend.copilot.sdk import service as sdk_service
-from backend.copilot.sdk.cli_openrouter_compat_test import _resolve_cli_path
 from backend.copilot.sdk.governor import TurnGovernor
+from backend.copilot.sdk.real_cli_test_support import configured_cli_path
 from backend.copilot.sdk.tool_adapter import MCP_TOOL_PREFIX
 from backend.copilot.sdk.trial_budget import resolve_trial_sdk_budget
 from backend.copilot.tools import TOOL_REGISTRY
@@ -67,7 +67,7 @@ async def test_a_trial_users_turns_are_spent_from_the_trial(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if scenario.needs_cli and _resolve_cli_path() is None:
+    if scenario.needs_cli and configured_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
     session = _session(scenario)
     account = TrialAccount(session.user_id, spent_before=SPENT_BEFORE)
@@ -165,7 +165,7 @@ async def test_a_trial_turn_reads_the_trial_once_before_the_model_answers(
     all look the trial up before the model's first request, and they share one
     read. A trial this far spent leaves less than the task's cap, so the SDK
     budget also works out which window limits the turn, from the usage status."""
-    if scenario.needs_cli and _resolve_cli_path() is None:
+    if scenario.needs_cli and configured_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
     session = _session(scenario)
     account = TrialAccount(session.user_id, spent_before=SPENT_BEFORE)
@@ -205,7 +205,7 @@ async def test_a_tool_sees_the_trial_as_it_is_when_the_tool_runs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if scenario.needs_cli and _resolve_cli_path() is None:
+    if scenario.needs_cli and configured_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
     session = _session(scenario)
     account = TrialAccount(session.user_id, spent_before=SPENT_BEFORE)
@@ -242,7 +242,7 @@ async def test_a_turn_the_budget_backstop_cuts_off_is_still_charged(
     """A trial with less left than one call costs: the CLI stops the turn after
     that call, the call is charged in full, and the next turn is refused before
     it reaches the model rather than run for nothing."""
-    if _resolve_cli_path() is None:
+    if configured_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
     session = _session(scenario)
     account = TrialAccount(

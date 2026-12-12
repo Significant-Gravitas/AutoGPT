@@ -34,8 +34,8 @@ from backend.copilot.model import ChatMessage, ChatSession
 from backend.data.model import APIKeyCredentials
 
 from . import service as sdk_service
-from .cli_openrouter_compat_test import _resolve_cli_path
 from .cli_prelaunch import CLIPrelaunch
+from .real_cli_test_support import configured_cli_path
 
 _SECRET_NAME = "SOME_PLATFORM_SECRET"
 _SECRET = "sk-FAKE-platform-secret"
@@ -220,7 +220,7 @@ def _holds(env: dict[str, str], secret: str) -> bool:
 def _require_cli() -> Path:
     """The Linux SDK wheel bundles the CLI, so there a missing one fails the
     test instead of skipping it."""
-    cli = _resolve_cli_path()
+    cli = configured_cli_path()
     if cli is not None:
         return cli
     if platform.system() == "Linux":
@@ -231,7 +231,7 @@ def _require_cli() -> Path:
 def _config() -> ChatConfig:
     """A direct-Anthropic deployment, pinned so the deployment's own settings
     cannot change the path a turn takes, on the CLI ``_require_cli`` found."""
-    cli = _resolve_cli_path()
+    cli = configured_cli_path()
     return sdk_service.config.model_copy(
         update={
             "use_local": False,

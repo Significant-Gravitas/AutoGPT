@@ -20,8 +20,8 @@ from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk.service import stream_chat_completion_sdk
 from backend.copilot.transcript import TranscriptDownload
 
-from .cli_openrouter_compat_test import _resolve_cli_path
 from .launch_env import launch_options
+from .real_cli_test_support import configured_cli_path
 from .retry_scenarios_test import _make_sdk_patches
 
 _SVC = "backend.copilot.sdk.service"
@@ -48,7 +48,7 @@ _STUBBED_HERE = {
 async def test_second_turn_on_a_new_pod_is_charged_only_its_own_call(
     tmp_path, monkeypatch
 ):
-    cli = _resolve_cli_path()
+    cli = configured_cli_path()
     if cli is None or not cli.is_file():
         pytest.skip("No Claude Code CLI binary available")
     config_dir = tmp_path / "config"

@@ -23,7 +23,7 @@ from backend.copilot.baseline import service as baseline_service
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, ChatSession, Usage
 from backend.copilot.sdk import service as sdk_service
-from backend.copilot.sdk.cli_openrouter_compat_test import _resolve_cli_path
+from backend.copilot.sdk.real_cli_test_support import configured_cli_path
 
 from .audit import audit_thread
 from .baseline_turns import BaselineTurns
@@ -50,7 +50,7 @@ async def test_each_turn_is_charged_what_its_provider_billed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if scenario.needs_cli and _resolve_cli_path() is None:
+    if scenario.needs_cli and configured_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
     provider.generation_lookups_fail = scenario.generation_lookups_fail
     provider.faults = [scenario.fault] if scenario.fault else []
@@ -96,7 +96,7 @@ async def test_every_call_through_openrouter_asks_for_the_preferred_providers(
 ) -> None:
     """Every model call the CLI makes through OpenRouter, on every turn,
     restricts fallback to the configured providers."""
-    if _resolve_cli_path() is None:
+    if configured_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
     preferred = ["provider-a/global", "provider-b"]
     scenario = next(s for s in SCENARIOS if s.id == "sdk-openrouter")

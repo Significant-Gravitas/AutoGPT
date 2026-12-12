@@ -4,7 +4,7 @@ Runs ``_execute_tools_sdk_mode`` end to end: the block's own key relay
 forwards the CLI's model calls to a fake Anthropic API, which records them.
 The model must be handed the graph's tools as ordinary tools, not hidden
 behind the CLI's ToolSearch, and no call may carry what an OpenRouter
-endpoint refuses. Skips only when no CLI is bundled or configured.
+endpoint refuses. Skips only when the SDK wheel bundles no CLI.
 """
 
 import asyncio
@@ -16,11 +16,13 @@ import pytest
 from pydantic import SecretStr
 
 from backend.blocks.orchestrator import OrchestratorBlock
-from backend.copilot.sdk.cli_openrouter_compat_test import (
-    _CapturedRequest,
-    _resolve_cli_path,
-    _scan_request_for_forbidden_patterns,
-    _start_fake_anthropic_server,
+from backend.copilot.sdk.fake_anthropic_test_support import (
+    CapturedRequest,
+    start_fake_anthropic_api,
+)
+from backend.copilot.sdk.real_cli_test_support import (
+    bundled_cli_path,
+    scan_request_for_forbidden_patterns,
 )
 from backend.data.model import APIKeyCredentials
 
@@ -45,8 +47,8 @@ _GRAPH_TOOL = {
 async def test_sdk_mode_hands_the_model_its_graph_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if _resolve_cli_path() is None:
-        pytest.skip("No Claude Code CLI binary bundled or configured")
+    if bundled_cli_path() is None:
+        pytest.skip("No Claude Code CLI binary bundled")
     # A run inside Claude Code inherits its CLAUDE_* flags.
     for key in [k for k in os.environ if k.startswith("CLAUDE")]:
         monkeypatch.delenv(key)
@@ -62,15 +64,15 @@ async def test_sdk_mode_hands_the_model_its_graph_tools(
     assert any(graph_tool in names for names in offered), offered
     assert all(set(names) <= {graph_tool} for names in offered), offered
     for body, headers in calls:
-        assert _scan_request_for_forbidden_patterns(body, headers) == []
+        assert scan_request_for_forbidden_patterns(body, headers) == []
 
 
 async def _model_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[tuple[str, dict[str, str]]]:
     """The body and headers of every model call the block's CLI made."""
-    captured: list[_CapturedRequest] = []
-    runner, port = await _start_fake_anthropic_server(captured)
+    captured: list[CapturedRequest] = []
+    runner, port = await start_fake_anthropic_api(captured)
     try:
         # Where the block's key relay sends Anthropic traffic.
         monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{port}")

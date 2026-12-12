@@ -34,8 +34,8 @@ from backend.copilot.response_model import (
     StreamTextDelta,
 )
 from backend.copilot.sdk import service as sdk_service
-from backend.copilot.sdk.cli_openrouter_compat_test import _resolve_cli_path
 from backend.copilot.sdk.codex_compat_gateway import CodexAnthropicGateway
+from backend.copilot.sdk.real_cli_test_support import configured_cli_path
 
 from .ledger import PlatformLedger
 from .provider import FakeProvider
@@ -246,7 +246,7 @@ def _session(prompt: str) -> ChatSession:
 
 
 def _require_cli() -> None:
-    if _resolve_cli_path() is None:
+    if configured_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
 
 
