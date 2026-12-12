@@ -297,6 +297,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [AnySearch Extract](block-integrations/anysearch/extract.md#anysearch-extract) | Extracts readable content from a single URL using AnySearch, optimized for LLM consumption |
 | [AnySearch Parallel Search](block-integrations/anysearch/parallel_search.md#anysearch-parallel-search) | Runs several AnySearch queries in parallel (client-side concurrency via asyncio) |
 | [Ask Wolfram](block-integrations/wolfram/llm_api.md#ask-wolfram) | Ask Wolfram Alpha a question |
+| [Autom Search](block-integrations/autom/search.md#autom-search) | Searches Google, Google News, Bing, Brave, DuckDuckGo or Yahoo with the Autom SERP API and returns the organic results |
 | [Exa Batch Search Monitors](block-integrations/exa/search_monitors_batch.md#exa-batch-search-monitors) | Delete, pause or unpause every Exa Search Monitor matching a name, status or metadata filter (previews by default) |
 | [Exa Bulk Webset Items](block-integrations/exa/websets_items.md#exa-bulk-webset-items) | Get all items from a webset in bulk (with configurable limits) |
 | [Exa Cancel Agent Run](block-integrations/exa/agent_manage.md#exa-cancel-agent-run) | Cancel an Exa Agent run immediately |
