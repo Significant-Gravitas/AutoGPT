@@ -167,11 +167,12 @@ export async function deleteTeamOrg(page: Page, org: Org) {
 
 /**
  * The backend, called as a request the app makes with `org` active should
- * reach it: with the session's own token and `X-Org-Id`. Until #17533 is
+ * reach it: with the session's own token and `X-Org-Id`, and `X-Team-Id` when
+ * it acts in one of the organization's teams (`teamID`). Until #17533 is
  * fixed no request the app sends names an organization, so this calls the
  * backend directly.
  */
-export async function inOrg(page: Page, org: Org) {
+export async function inOrg(page: Page, org: Org, teamID?: string) {
   // Its own client address, as sign-up gets: the mint is rate-limited per
   // address, and on a local stack every request comes from one.
   const minted = await page.request.get("/api/auth/token", {
@@ -181,7 +182,11 @@ export async function inOrg(page: Page, org: Org) {
     true,
   );
   const { token } = (await minted.json()) as { token: string };
-  const headers = { Authorization: `Bearer ${token}`, "X-Org-Id": org.id };
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    "X-Org-Id": org.id,
+  };
+  if (teamID) headers["X-Team-Id"] = teamID;
   const url = (path: string) => `${backendURL()}/api${path}`;
   return {
     org,
