@@ -299,6 +299,7 @@ async def test_a_child_still_in_its_barrier_when_the_request_fails_ends_before_i
     assert forced.writer_cancelled
     assert forced.order == ["writer ended", "removal committed"]
     assert written == 0
-    assert REGISTRY.get_sample_value(
-        "autogpt_live_request_transactions_outlived_total"
-    ) == (outlived or 0) + 1
+    assert (
+        REGISTRY.get_sample_value("autogpt_live_request_transactions_outlived_total")
+        == (outlived or 0) + 1
+    )
