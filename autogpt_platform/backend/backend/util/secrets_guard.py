@@ -32,14 +32,14 @@ logger = logging.getLogger(__name__)
 # `make init-env` only fills `NAME=` lines that are present and blank, so each
 # hint spells out the one edit that makes it apply.
 MISSING_HINT = (
-    "Add a line `ENCRYPTION_KEY=` to autogpt_platform/backend/.env (create the "
+    "Add a line `{name}=` to autogpt_platform/backend/.env (create the "
     "file if needed) and run `make init-env` in autogpt_platform/ to generate a "
-    "value for it. Values you already set are never overwritten."
+    "value for it."
 )
 UPGRADE_HINT = (
-    " Upgrading an install that already has connected integrations? They can be "
-    "moved to the new key instead of reconnected: see 'Upgrading: secrets are "
-    "generated per install' in docs/platform/getting-started.md."
+    " On an existing Compose install, first follow 'Upgrading: secrets are "
+    "generated per install' in docs/platform/getting-started.md to preserve "
+    "queued work and any stored integration credentials."
 )
 RETIRED_HINT = (
     "Clear the value in autogpt_platform/backend/.env (leave `{name}=`) and run "
@@ -166,7 +166,8 @@ def check_secrets(settings: Settings | None = None) -> None:
         raise ValueError(
             "ENCRYPTION_KEY is not set. It encrypts stored integration "
             "credentials and signs cached values, so the backend will not "
-            f"start without it. {MISSING_HINT}{UPGRADE_HINT}"
+            f"start without it. {MISSING_HINT.format(name='ENCRYPTION_KEY')}"
+            f"{UPGRADE_HINT}"
         )
 
     for name, value in configured.items():
@@ -174,18 +175,17 @@ def check_secrets(settings: Settings | None = None) -> None:
             _RETIRED_DIGESTS[name]
         ):
             continue
-        rotation_note = UPGRADE_HINT if name == "ENCRYPTION_KEY" else ""
         raise ValueError(
             f"{name} is set to a value that was published in this repository's "
             "public .env.default and must be treated as compromised. "
-            f"{RETIRED_HINT.format(name=name)}{rotation_note}"
+            f"{RETIRED_HINT.format(name=name)}{UPGRADE_HINT}"
         )
 
     if not configured["UNSUBSCRIBE_SECRET_KEY"]:
-        logger.warning(
-            "[SECURITY] UNSUBSCRIBE_SECRET_KEY is not set: email unsubscribe "
-            "links cannot be signed. "
-            + MISSING_HINT.replace("ENCRYPTION_KEY", "UNSUBSCRIBE_SECRET_KEY")
+        raise ValueError(
+            "UNSUBSCRIBE_SECRET_KEY is not set. It signs the unsubscribe and "
+            "preference links in emails, so the backend will not start without "
+            f"it. {MISSING_HINT.format(name='UNSUBSCRIBE_SECRET_KEY')}{UPGRADE_HINT}"
         )
 
 
