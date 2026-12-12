@@ -41,6 +41,12 @@ def request_scope_record() -> Iterator[None]:
         _verified.reset(token)
 
 
+def in_request() -> bool:
+    """Whether this runs inside a request: one with a record, made fresh for
+    it, which work outliving the request no longer has."""
+    return _verified.get() is not None
+
+
 def forget_request_scopes() -> None:
     """For work that outlives the request it started in: it has no record
     (`backend.data.tenancy.context_without_live_tenancy_scopes`)."""

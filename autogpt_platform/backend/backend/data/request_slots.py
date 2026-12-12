@@ -11,9 +11,9 @@ dependencies (`backend.api.live_auth`) and the External API's check of a key
 or token (`backend.api.external.middleware`), before the handler has done
 anything. If no slot comes free within ``LIVE_REQUEST_SLOT_WAIT_SECONDS``
 there, the request is refused with `RequestSlotUnavailableError`, which the
-APIs answer with 503 and ``Retry-After``. Every other wait has no bound, as
-before: a check after a handler has acted, a webhook's trigger, or work outside
-a request would all be refused after doing something no one would retry.
+APIs answer with 503 and ``Retry-After``. Every other wait has no bound: a
+check after a handler has acted, a webhook's trigger, or work outside a request
+would all be refused after doing something no one would retry.
 """
 
 import asyncio
@@ -36,13 +36,15 @@ REQUEST_SLOTS_IN_USE = Gauge(
     "Request-transaction slots held in this process",
 )
 # outcome is "granted" or "refused". A refused wait lasts the whole bound, so
-# its samples land in the top bucket; read the wait's p95 from granted ones.
+# it lands past the top bucket, in +Inf; read the wait's p95 from granted ones.
 REQUEST_SLOT_WAIT_SECONDS = Histogram(
     "autogpt_live_request_slot_wait_seconds",
     "How long a caller waited for a request-transaction slot",
     labelnames=["outcome"],
     buckets=[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
 )
+_GRANTED_WAIT_SECONDS = REQUEST_SLOT_WAIT_SECONDS.labels(outcome="granted")
+_REFUSED_WAIT_SECONDS = REQUEST_SLOT_WAIT_SECONDS.labels(outcome="refused")
 
 _slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
 
@@ -66,15 +68,11 @@ async def request_slot(*, bounded_wait: bool = False) -> AsyncIterator[None]:
         ):
             await slots.acquire()
     except TimeoutError:
-        REQUEST_SLOT_WAIT_SECONDS.labels(outcome="refused").observe(
-            time.monotonic() - asked
-        )
+        _REFUSED_WAIT_SECONDS.observe(time.monotonic() - asked)
         raise RequestSlotUnavailableError(
             f"No request transaction came free in {LIVE_REQUEST_SLOT_WAIT_SECONDS:g}s"
         ) from None
-    REQUEST_SLOT_WAIT_SECONDS.labels(outcome="granted").observe(
-        time.monotonic() - asked
-    )
+    _GRANTED_WAIT_SECONDS.observe(time.monotonic() - asked)
     REQUEST_SLOTS_IN_USE.inc()
     try:
         yield

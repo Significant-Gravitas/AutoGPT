@@ -161,7 +161,10 @@ def _handle_request_slot_unavailable(
 ) -> fastapi.responses.JSONResponse:
     """Nothing was done; the caller may ask again once ``Retry-After`` passes
     (`backend.data.request_slots`)."""
-    _log(request, status.HTTP_503_SERVICE_UNAVAILABLE, exc)
+    # A warning, which Sentry doesn't file, where `_log` would file every 5xx:
+    # the wait metric (autogpt_live_request_slot_wait_seconds) is what shows a
+    # process that keeps refusing.
+    logger.warning(f"{request.method} {request.url.path} -> 503: {exc}")
     return error_response(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         REQUEST_SLOT_UNAVAILABLE_DETAIL,

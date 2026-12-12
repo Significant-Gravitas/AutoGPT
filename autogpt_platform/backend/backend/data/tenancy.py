@@ -46,7 +46,11 @@ from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
 from backend.data.lease_mode import unheld_lease_id
 from backend.data.lease_policy import holds_lease, request_needs_locks
 from backend.data.live_leases import LiveLeases
-from backend.data.request_scopes import forget_request_scopes, verified_context
+from backend.data.request_scopes import (
+    forget_request_scopes,
+    in_request,
+    verified_context,
+)
 from backend.data.request_slots import request_slot
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
@@ -187,7 +191,17 @@ async def _request_or_direct_transaction(
         yield active[2]
         return
     async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
-        yield tx
+        if not in_request():
+            yield tx
+            return
+        # A request whose scopes needed no locks opened no transaction of its
+        # own (`_unlocked_context`). This one stands in for it, so the barriers
+        # nested in it share it rather than each holding a connection.
+        token = _active_live_request_transaction.set((task, request_client, tx))
+        try:
+            yield tx
+        finally:
+            _active_live_request_transaction.reset(token)
 
 
 async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
@@ -499,10 +513,20 @@ async def lock_live_org_or_team_permission_scope(
 
 
 def _unlocked_context(
-    user_id: str, organization_id: str, team_id: str | None
+    user_id: str,
+    organization_id: str,
+    team_id: str | None,
+    *,
+    request_limited: bool = True,
+    client: Prisma | None = None,
 ) -> RequestContext | None:
     """The context this request verified for the scope when the scope needs
-    no locks (`backend.data.lease_policy.request_needs_locks`), else None."""
+    no locks (`backend.data.lease_policy.request_needs_locks`), else None.
+
+    Only a request's own barrier answers from it: not one a lease holds on its
+    own client, nor one that isn't limited to the request."""
+    if not request_limited or client is not None:
+        return None
     verified = verified_context(user_id, organization_id, team_id)
     if verified is None or request_needs_locks(verified):
         return None
@@ -522,8 +546,7 @@ async def _live_context_barrier(
     actor_scope = (user_id, organization_id)
     active_scopes = _active_live_scopes.get()
     active_actor_scopes = _active_actor_scopes.get()
-    # A request's own barrier, not a lease's (those name their client).
-    unlocked = _unlocked_context(*scope) if request_limited and not client else None
+    unlocked = _unlocked_context(*scope, request_limited=request_limited, client=client)
     if unlocked is not None:
         yield unlocked
         return
@@ -560,7 +583,7 @@ async def _live_context_barrier(
 
 @asynccontextmanager
 async def _live_actor_context(
-    user_id: str, organization_id: str, bounded_wait: bool = False
+    user_id: str, organization_id: str, *, bounded_wait: bool = False
 ) -> AsyncIterator[Prisma]:
     scope = (user_id, organization_id)
     active_scopes = _active_actor_scopes.get()
