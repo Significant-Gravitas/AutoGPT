@@ -493,22 +493,23 @@ def cached(
             @wraps(target_func)
             async def async_wrapper(*args: P.args, **kwargs: P.kwargs):
                 key = _make_hashable_key(*_bind_arguments(signature, args, kwargs))
-                namespace = func_name
-                if versioned:
+                redis_key = ""
+                if shared_cache:
                     try:
-                        namespace = _namespace(await _generation())
+                        namespace = (
+                            _namespace(await _generation()) if versioned else func_name
+                        )
                     except Exception as exc:
-                        # No trusted namespace: bypass Redis and retain the
-                        # per-process limit on simultaneous database queries.
+                        # Share the database lookup during an outage, without
+                        # joining a read started in a previous generation.
                         logger.warning(
                             "Cannot read cache generation for %s: %r", func_name, exc
                         )
-                        async with _in_flight().turns:
-                            return await target_func(*args, **kwargs)
-                redis_key = _make_redis_key(key, namespace) if shared_cache else ""
-
-                if shared_cache:
-                    result = await _aget_from_redis(redis_key)
+                        redis_key = _make_redis_key(key, f"{func_name}:unreachable")
+                        result = _UNREACHABLE
+                    else:
+                        redis_key = _make_redis_key(key, namespace)
+                        result = await _aget_from_redis(redis_key)
                 else:
                     result = _get_from_memory(key)
                 if _is_hit(result):
