@@ -336,6 +336,25 @@ def test_mercury_money_movement_and_deletes_are_irreversible():
     )
 
 
+def test_clickup_posts_deletes_and_merges_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_clickup"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "clickup_delete_task",
+            "clickup_merge_tasks",
+            "clickup_attach_task_file",
+            "clickup_create_comment",
+            "clickup_create_task_comment",
+            "clickup_update_comment",
+            "clickup_delete_comment",
+            "clickup_update_document_page",
+            "clickup_send_chat_message",
+            "clickup_update_chat_message",
+        ]
+    )
+    assert "clickup_execute_operator" in effects.external
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
@@ -569,6 +588,11 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.mercury.com/mcp", "approveReimbursement", "irreversible"),
         ("https://mcp.mercury.com/mcp", "cancelReimbursement", "irreversible"),
         ("https://mcp.mercury.com/mcp", "not_published", None),
+        ("https://mcp.clickup.com/mcp", "clickup_get_task", "read"),
+        ("https://mcp.clickup.com/mcp", "clickup_update_task", "external"),
+        ("https://mcp.clickup.com/mcp", "clickup_send_chat_message", "irreversible"),
+        ("https://mcp.clickup.com/mcp", "clickup_delete_task", "irreversible"),
+        ("https://mcp.clickup.com/mcp", "not_published", None),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )
