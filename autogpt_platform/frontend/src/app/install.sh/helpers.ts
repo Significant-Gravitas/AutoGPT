@@ -1,12 +1,9 @@
-import { localExecutorDeployment } from "@/app/(platform)/copilot/components/EmptySession/components/ExecutionTargetPicker/components/LocalExecutorSetup/helpers";
+import {
+  HTTPS_NEEDED,
+  localExecutorDeployment,
+} from "@/app/(platform)/copilot/components/EmptySession/components/ExecutionTargetPicker/components/LocalExecutorSetup/helpers";
 import { getAuthBaseURL } from "@/lib/auth/base-url";
 import { environment } from "@/services/environment";
-
-// What the setup card says where it gives no command, word for word (a test
-// holds the two together). The script says it to whoever runs the command
-// anyway.
-export const HTTPS_NEEDED =
-  "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.";
 
 // Said after a run that was told `install-only`. The installer can't say it:
 // run by its own address, it connects to nothing with the word left out.
