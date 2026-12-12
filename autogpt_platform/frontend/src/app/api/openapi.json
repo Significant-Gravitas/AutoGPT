@@ -23763,6 +23763,7 @@
           },
           "part_index": {
             "type": "integer",
+            "exclusiveMaximum": 4800.0,
             "minimum": 0.0,
             "title": "Part Index"
           },
