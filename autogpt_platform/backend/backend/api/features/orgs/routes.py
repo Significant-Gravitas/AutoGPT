@@ -454,9 +454,9 @@ async def get_org_spend(
     to_time: Annotated[datetime | None, Query(alias="to")] = None,
 ) -> org_spend.OrgSpend:
     """Credits spent in the org, by the team each charge was in and the person
-    it was for, as the caller's role shows them (`backend.data.spend_view`):
-    the owner, admins and billing managers every charge, a team's admin their
-    team's and their own, anyone else their own. Charges with no team (work at
+    it was for, counting the charges the caller's role covers: every charge
+    for the owner, admins and billing managers, their team's and their own for
+    a team's admin, their own for anyone else. Charges with no team (work at
     the org's home, legacy personal-org migrations) form the bucket whose
     ``team_id`` is null.
     """

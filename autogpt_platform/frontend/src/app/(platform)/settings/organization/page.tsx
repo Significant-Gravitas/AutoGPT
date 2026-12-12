@@ -33,7 +33,6 @@ function OrganizationSettingsPageContent() {
     currentMember,
     isOwner,
     isAdmin,
-    canManageBilling,
     isLoading,
     isError,
     refetchOrg,
@@ -79,7 +78,6 @@ function OrganizationSettingsPageContent() {
           currentMember={currentMember}
           isOwner={isOwner}
           isAdmin={isAdmin}
-          canManageBilling={canManageBilling}
           onOrgChanged={refetchOrg}
           onMembersChanged={refetchMembers}
         />

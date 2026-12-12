@@ -292,9 +292,6 @@
   "src/app/(platform)/settings/organization/components/SharedMemorySection/components/HeldMemoryReviewQueue/HeldMemoryReviewQueue.tsx": {
     "no-restyle": 5
   },
-  "src/app/(platform)/settings/organization/components/TeamSpendSection/TeamSpendSection.tsx": {
-    "no-restyle": 3
-  },
   "src/app/(platform)/settings/organization/components/TeamsSection/TeamsSection.tsx": {
     "no-restyle": 8
   },

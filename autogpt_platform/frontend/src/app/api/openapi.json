@@ -8333,6 +8333,7 @@
       "get": {
         "tags": ["v1", "credits"],
         "summary": "Get credit history",
+        "description": "The active wallet's history. In a team organization every member reads\nit, each seeing the charges their role covers, unlike its balance; a\npersonal wallet's history is its owner's.",
         "operationId": "getV1Get credit history",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -17653,9 +17654,9 @@
     "/api/orgs/{org_id}/spend": {
       "get": {
         "tags": ["v2", "orgs", "orgs"],
-        "summary": "Per-team spend breakdown",
-        "description": "Credits spent by the org, grouped by the team each debit was attributed to.\n\nRequires org-level MANAGE_BILLING (owner or billing_manager). Usage with no\nteam attribution — org-home spend and legacy personal-org migrations — is\nreported in a single bucket with ``team_id = null``.",
-        "operationId": "getV2Per-team spend breakdown",
+        "summary": "Spend by team and person",
+        "description": "Credits spent in the org, by the team each charge was in and the person\nit was for, counting the charges the caller's role covers: every charge\nfor the owner, admins and billing managers, their team's and their own for\na team's admin, their own for anyone else. Charges with no team (work at\nthe org's home, legacy personal-org migrations) form the bucket whose\n``team_id`` is null.",
+        "operationId": "getV2Spend by team and person",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
           {
@@ -17694,7 +17695,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/OrgSpendResponse" }
+                "schema": { "$ref": "#/components/schemas/OrgSpend" }
               }
             }
           },
@@ -28633,6 +28634,35 @@
             "type": "boolean",
             "title": "Charges Truncated",
             "default": false
+          },
+          "initiated_by_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Initiated By User Id",
+            "description": "Whose work an organization's charge was for"
+          },
+          "initiated_by_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Initiated By Name"
+          },
+          "initiated_by_you": {
+            "type": "boolean",
+            "title": "Initiated By You",
+            "default": false
+          },
+          "team_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Id",
+            "description": "The team the charged work was in; none at the organization's home"
+          },
+          "team_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Name"
+          },
+          "details_hidden": {
+            "type": "boolean",
+            "title": "Details Hidden",
+            "description": "Whether what the charge was for is withheld from this reader",
+            "default": false
           }
         },
         "type": "object",
@@ -37997,17 +38027,27 @@
         ],
         "title": "OrgResponse"
       },
-      "OrgSpendResponse": {
+      "OrgSpend": {
         "properties": {
+          "view": {
+            "type": "string",
+            "enum": ["own", "teams", "org", "billing"],
+            "title": "View"
+          },
+          "total_spent": { "type": "integer", "title": "Total Spent" },
+          "transaction_count": {
+            "type": "integer",
+            "title": "Transaction Count"
+          },
           "teams": {
-            "items": { "$ref": "#/components/schemas/TeamSpendBucket" },
+            "items": { "$ref": "#/components/schemas/TeamSpend" },
             "type": "array",
             "title": "Teams"
           }
         },
         "type": "object",
-        "required": ["teams"],
-        "title": "OrgSpendResponse"
+        "required": ["view", "total_spent", "transaction_count", "teams"],
+        "title": "OrgSpend"
       },
       "OrganizationAccessInfo": {
         "properties": {
@@ -38416,6 +38456,33 @@
         "required": ["text", "asked_at"],
         "title": "PendingQuestion",
         "description": "The last unanswered question a session asked the user."
+      },
+      "PersonSpend": {
+        "properties": {
+          "user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "User Id"
+          },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "is_you": { "type": "boolean", "title": "Is You" },
+          "total_spent": { "type": "integer", "title": "Total Spent" },
+          "transaction_count": {
+            "type": "integer",
+            "title": "Transaction Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "name",
+          "is_you",
+          "total_spent",
+          "transaction_count"
+        ],
+        "title": "PersonSpend"
       },
       "PhaseUsage": {
         "properties": {
@@ -44375,7 +44442,7 @@
         ],
         "title": "TeamResponse"
       },
-      "TeamSpendBucket": {
+      "TeamSpend": {
         "properties": {
           "team_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -44385,20 +44452,31 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Name"
           },
+          "includes_everyone": {
+            "type": "boolean",
+            "title": "Includes Everyone"
+          },
           "total_spent": { "type": "integer", "title": "Total Spent" },
           "transaction_count": {
             "type": "integer",
             "title": "Transaction Count"
+          },
+          "people": {
+            "items": { "$ref": "#/components/schemas/PersonSpend" },
+            "type": "array",
+            "title": "People"
           }
         },
         "type": "object",
         "required": [
           "team_id",
           "team_name",
+          "includes_everyone",
           "total_spent",
-          "transaction_count"
+          "transaction_count",
+          "people"
         ],
-        "title": "TeamSpendBucket"
+        "title": "TeamSpend"
       },
       "TestDataScriptType": {
         "type": "string",
@@ -45312,6 +45390,14 @@
               { "type": "null" }
             ],
             "title": "Snapshot At"
+          },
+          "view": {
+            "anyOf": [
+              { "type": "string", "enum": ["own", "teams", "org", "billing"] },
+              { "type": "null" }
+            ],
+            "title": "View",
+            "description": "Which charges an organization's history holds for its reader"
           }
         },
         "type": "object",

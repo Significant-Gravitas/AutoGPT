@@ -5,6 +5,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import {
   formatActivityDate,
+  isSomeoneElses,
   statusLabel,
   taskHref,
   type Transaction,
@@ -109,6 +110,20 @@ function ReceiptDestination({ transaction }: Props) {
       </Button>
     );
   }
+  if (transaction.details_hidden)
+    return (
+      <Text variant="small" tone="secondary">
+        What it was for is visible to the owner and admins
+      </Text>
+    );
+  if (isSomeoneElses(transaction))
+    return (
+      <Text variant="small" tone="secondary">
+        {transaction.activity_type === "copilot_tools"
+          ? "Only its owner can open the conversation"
+          : "Only the person who ran it can open the run"}
+      </Text>
+    );
   if (transaction.activity_type === "agent_run") {
     const label = transaction.library_agent_id
       ? "Run unavailable"

@@ -24,7 +24,6 @@ interface Props {
   currentMember: OrgMemberResponse | null;
   isOwner: boolean;
   isAdmin: boolean;
-  canManageBilling: boolean;
   onOrgChanged: () => void;
   onMembersChanged: () => void;
 }
@@ -35,12 +34,12 @@ export function TeamOrgSettings({
   currentMember,
   isOwner,
   isAdmin,
-  canManageBilling,
   onOrgChanged,
   onMembersChanged,
 }: Props) {
-  const { activeTab, canSeeInvitations, canSeeBilling, handleTabChange } =
-    useTeamOrgSettings({ isAdmin, canManageBilling });
+  const { activeTab, canSeeInvitations, handleTabChange } = useTeamOrgSettings({
+    isAdmin,
+  });
 
   return (
     <TabsLine value={activeTab} onValueChange={handleTabChange}>
@@ -51,9 +50,7 @@ export function TeamOrgSettings({
           <TabsLineTrigger value="invitations">Invitations</TabsLineTrigger>
         ) : null}
         <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
-        {canSeeBilling ? (
-          <TabsLineTrigger value="billing">Billing</TabsLineTrigger>
-        ) : null}
+        <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
       </TabsLineList>
 
       <TabsLineContent value="profile">
@@ -109,14 +106,9 @@ export function TeamOrgSettings({
         />
       </TabsLineContent>
 
-      {canSeeBilling ? (
-        <TabsLineContent value="billing">
-          <TeamSpendSection
-            orgId={org.id}
-            canManageBilling={canManageBilling}
-          />
-        </TabsLineContent>
-      ) : null}
+      <TabsLineContent value="billing">
+        <TeamSpendSection orgId={org.id} />
+      </TabsLineContent>
     </TabsLine>
   );
 }

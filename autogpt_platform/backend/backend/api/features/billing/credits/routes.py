@@ -258,9 +258,9 @@ async def get_credit_history(
     transaction_count_limit: int = 100,
     cursor: str | None = None,
 ) -> TransactionHistory:
-    """The active wallet's history. A team organization's holds the charges
-    the caller's role shows them (`backend.data.spend_view`), so every member
-    reads it, unlike its balance; a personal wallet's is its owner's."""
+    """The active wallet's history. In a team organization every member reads
+    it, each seeing the charges their role covers, unlike its balance; a
+    personal wallet's history is its owner's."""
     if transaction_count_limit < 1 or transaction_count_limit > 1000:
         raise ValueError("Transaction count limit must be between 1 and 1000")
 
