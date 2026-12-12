@@ -49,6 +49,8 @@ import type { TranscriptRow } from "./components/VirtualTranscript/helpers";
 import type { JumpToMessage } from "./components/VirtualTranscript/useVirtualTranscript";
 import { MessageRow } from "./components/MessageRow/MessageRow";
 import { PendingAnswerContexts } from "./components/PendingAnswerContexts";
+import { AssistantNameContext } from "./AssistantNameContext";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { ThreadHeader, type FloatingControls } from "./components/ThreadHeader";
 import {
   PENDING_UPLOAD_MESSAGE_ID,
@@ -477,7 +479,7 @@ export function ChatMessagesContainer({
     if (getRowHeldCallKind(message) === "answered") {
       return (
         <Text tone="muted" variant="small" className="py-1 text-center">
-          {answeredLabel(renderRows, rowIndex)}
+          {answeredLabel(renderRows, rowIndex, expertIdentity?.name)}
         </Text>
       );
     }
@@ -695,9 +697,13 @@ export function ChatMessagesContainer({
   // (clarifying questions, a hire's onboarding, held calls) lives here too
   // instead of in each host. Read-only viewers receive saved answers only.
   return (
-    <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
-      {thread}
-    </PendingAnswerContexts>
+    <AssistantNameContext.Provider
+      value={expertIdentity?.name ?? AUTOPILOT_NAME}
+    >
+      <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
+        {thread}
+      </PendingAnswerContexts>
+    </AssistantNameContext.Provider>
   );
 }
 

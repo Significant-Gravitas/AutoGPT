@@ -39,6 +39,7 @@ export function countHeldCalls(
 export function answeredLabel(
   messages: UIMessage<unknown, UIDataTypes, UITools>[],
   wakeIndex: number,
+  recipient: string = AUTOPILOT_NAME,
 ): string {
   const asks = new Map<string, string>();
   for (const message of messages.slice(0, wakeIndex)) {
@@ -71,7 +72,10 @@ export function answeredLabel(
   }
   if (!byOutcome.size) return "Approval answered";
   const clauses = [...byOutcome].map(([outcome, names]) =>
-    [`${names.join(", ")}.`, outcome && sentOn(outcome, names.length > 1)]
+    [
+      `${names.join(", ")}.`,
+      outcome && sentOn(outcome, names.length > 1, recipient),
+    ]
       .filter(Boolean)
       .join(" "),
   );
@@ -79,18 +83,22 @@ export function answeredLabel(
 }
 
 // Every answer writes a result row, but only an approval's carries a result.
-function sentOn(outcome: AnswerKind, several: boolean): string {
+function sentOn(
+  outcome: AnswerKind,
+  several: boolean,
+  recipient: string,
+): string {
   switch (outcome) {
     case "approved":
-      return `${several ? "Results" : "Result"} sent to ${AUTOPILOT_NAME}.`;
+      return `${several ? "Results" : "Result"} sent to ${recipient}.`;
     case "rejected":
-      return `Declined; nothing was sent to ${AUTOPILOT_NAME}.`;
+      return `Declined; nothing was sent to ${recipient}.`;
     case "expired":
-      return `Expired; nothing was sent to ${AUTOPILOT_NAME}.`;
+      return `Expired; nothing was sent to ${recipient}.`;
     case "closed":
       return "Closed; nothing ran.";
     case "closed-read":
-      return `Closed; nothing was released, or ${AUTOPILOT_NAME} already had it.`;
+      return `Closed; nothing was released, or ${recipient} already had it.`;
     case "unknown":
       return "Unclear; check before relying on it.";
   }
