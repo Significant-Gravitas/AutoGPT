@@ -3291,13 +3291,14 @@ def _build_catalog() -> CatalogPayload:
                     # (still selectable, still billed) -- only the default
                     # moved.
                     "standard": "gpt-6-luna",
-                    # gpt-6-astra stays in the catalog (selectable, billed);
-                    # only the advanced default points at gpt-6.2-astra.
-                    "advanced": "gpt-6.2-astra",
+                    # gpt-6-astra and gpt-6.2-astra stay in the catalog
+                    # (selectable, billed); only the advanced default points
+                    # at gpt-6.3-astra.
+                    "advanced": "gpt-6.3-astra",
                 },
                 "thinking": {
                     "standard": "gpt-5.6-terra",
-                    "advanced": "gpt-6.2-astra",
+                    "advanced": "gpt-6.3-astra",
                 },
             },
         },
