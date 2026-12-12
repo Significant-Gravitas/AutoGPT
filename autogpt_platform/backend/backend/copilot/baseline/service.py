@@ -2124,6 +2124,7 @@ async def stream_chat_completion_baseline(
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        gated=(await active_mode(session.user_id, session)) is not None,
     )
 
     # The session row is the tenancy anchor; the turn entry's org/team only
