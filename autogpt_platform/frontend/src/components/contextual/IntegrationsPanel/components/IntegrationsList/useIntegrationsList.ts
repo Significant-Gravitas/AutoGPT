@@ -29,6 +29,7 @@ export function useIntegrationsList(query: string) {
     request: credentialsScope.request,
     query: {
       queryKey: credentialsScope.queryKey,
+      enabled: credentialsScope.ready,
       select: (response) =>
         response.status === 200 ? filterSystemCredentials(response.data) : [],
     },

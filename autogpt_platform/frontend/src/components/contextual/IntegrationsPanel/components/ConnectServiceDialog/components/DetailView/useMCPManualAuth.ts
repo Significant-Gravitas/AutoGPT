@@ -19,6 +19,7 @@ export function useMCPManualAuth(
     request: credentialsScope.request,
     query: {
       queryKey: credentialsScope.queryKey,
+      enabled: credentialsScope.ready,
       select: (response) => (response.status === 200 ? response.data : []),
     },
   });

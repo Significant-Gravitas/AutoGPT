@@ -59,7 +59,7 @@ export function useSkillPage(slug: string) {
     request: credentialsScope.request,
     query: {
       queryKey: credentialsScope.queryKey,
-      enabled: isLoggedIn,
+      enabled: credentialsScope.ready && isLoggedIn,
       select: (response) => okData(response) ?? [],
     },
   });

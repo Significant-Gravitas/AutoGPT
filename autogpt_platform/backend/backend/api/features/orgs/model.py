@@ -15,6 +15,8 @@ from backend.util.text_limits import (
     IDText,
 )
 
+from .team_model import TeamResponse
+
 
 class CreateOrgRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_NAME_LENGTH)
@@ -110,8 +112,17 @@ class OrgResponse(BaseModel):
 
 
 class DefaultOrgResponse(OrgResponse):
-    """The caller's personal organization, with what the caller may do."""
+    """The caller's personal organization, with its default team and what the
+    caller may do."""
 
+    default_team: TeamResponse | None = Field(
+        default=None,
+        description=(
+            "The organization's default team, as the workspace list shows it; "
+            "null if it has none. Opens a personal account's workspace without "
+            "a second request."
+        ),
+    )
     can_create_organization: bool = Field(
         description=(
             "Whether this account may create a team organization or convert its "

@@ -105,7 +105,10 @@ export function useBuilderChatPanel({
   );
   const transportsQuery = useGetV2ListChatTransports({
     request: transportsScope.request,
-    query: { queryKey: transportsScope.queryKey, enabled: isOpen },
+    query: {
+      queryKey: transportsScope.queryKey,
+      enabled: transportsScope.ready && isOpen,
+    },
   });
   const modelStatus = sessionRefusedNoModel
     ? "missing"

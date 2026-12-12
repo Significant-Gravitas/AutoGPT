@@ -69,6 +69,24 @@ const COMPANY_ORG_API = {
   created_at: "2026-01-01T00:00:00Z",
 };
 
+// GET /api/orgs/default: the personal organization with its default team,
+// which is all organizations off needs to open the workspace.
+const PERSONAL_DEFAULT_API = {
+  ...PERSONAL_ORG_API,
+  default_team: {
+    id: "team-default",
+    name: "General",
+    slug: "general",
+    description: null,
+    is_default: true,
+    join_policy: "OPEN",
+    org_id: PERSONAL_ORG_API.id,
+    member_count: 1,
+    is_member: true,
+    created_at: "2026-01-01T00:00:00Z",
+  },
+};
+
 const PERSONAL_ORG = normalizeOrg({
   ...PERSONAL_ORG_API,
   created_at: new Date(PERSONAL_ORG_API.created_at),
@@ -169,7 +187,7 @@ describe("OrgTeamProvider", () => {
   });
 
   it.each(["false", undefined])(
-    "renders at once, uses the server's own personal workspace and deletes a saved shared scope unread when the flag is %s",
+    "renders at once, opens the server's own personal workspace from its one answer and deletes a saved shared scope unread when the flag is %s",
     async (flagValue) => {
       if (flagValue === undefined) {
         delete process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
@@ -185,11 +203,13 @@ describe("OrgTeamProvider", () => {
         Promise.resolve({
           ok: true,
           json: async () => ({
+            // The team list answers with another team, so a workspace opened
+            // from it rather than from /default would show.
             data: url.endsWith("/default")
-              ? PERSONAL_ORG_API
+              ? PERSONAL_DEFAULT_API
               : [
                   {
-                    id: "team-default",
+                    id: "team-from-the-list",
                     name: "General",
                     slug: "general",
                     is_default: true,
@@ -218,14 +238,12 @@ describe("OrgTeamProvider", () => {
         orgs: [PERSONAL_ORG],
         isLoaded: true,
       });
+      // One request opens it: no team list.
       expect(
         fetchMock.mock.calls
           .map(([url]) => url)
           .filter((url) => url.startsWith("/api/proxy/api/orgs")),
-      ).toEqual([
-        "/api/proxy/api/orgs/default",
-        `/api/proxy/api/orgs/${PERSONAL_ORG.id}/workspaces`,
-      ]);
+      ).toEqual(["/api/proxy/api/orgs/default"]);
       // Nothing was scoped before the first load, so nothing is refetched.
       expect(resetQueries).not.toHaveBeenCalled();
       expect(window.localStorage.getItem("active-org-id")).toBeNull();
@@ -353,43 +371,89 @@ describe("OrgTeamProvider", () => {
     },
   );
 
-  it("renders a closed account's page when only the teams request is refused", async () => {
-    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
-    mockLoggedIn();
-    const replace = spyOnRedirects("/home");
-    vi.stubGlobal(
-      "fetch",
-      vi
+  it.each([
+    {
+      answer: "no default team",
+      body: { ...PERSONAL_ORG_API, default_team: null },
+    },
+    {
+      answer: "a default team the caller isn't in",
+      body: {
+        ...PERSONAL_DEFAULT_API,
+        default_team: {
+          ...PERSONAL_DEFAULT_API.default_team,
+          is_member: false,
+        },
+      },
+    },
+  ])(
+    "shows the workspace error when the personal workspace answers with $answer",
+    async ({ body }) => {
+      process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+      mockLoggedIn();
+      const fetchMock = vi
         .fn()
-        .mockImplementation((url: string) =>
-          Promise.resolve(
-            url.endsWith("/default")
-              ? jsonResponse(200, { data: PERSONAL_ORG_API })
-              : jsonResponse(401, CLOSED),
-          ),
-        ),
-    );
+        .mockImplementation(() =>
+          Promise.resolve(jsonResponse(200, { data: body })),
+        );
+      vi.stubGlobal("fetch", fetchMock);
 
-    try {
       render(
         <OrgTeamProvider>
-          <span>account page</span>
+          <span>app content</span>
         </OrgTeamProvider>,
       );
 
-      expect(screen.getByText("account page")).toBeDefined();
-      await waitFor(() => {
-        expect(replace.mock.calls.map(([url]) => url)).toContain(
-          "/account-closed",
-        );
-      });
-      await waitForOrgs();
-      expect(screen.getByText("account page")).toBeDefined();
-      expect(screen.queryByText("We couldn't load your workspace.")).toBeNull();
-    } finally {
-      replace.mockRestore();
-      window.history.replaceState({}, "", "/");
-    }
+      await screen.findByText("We couldn't load your workspace.");
+      expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
+      // The answer settles it: the team list isn't asked.
+      expect(
+        fetchMock.mock.calls
+          .map(([url]) => url)
+          .filter((url) => url.startsWith("/api/proxy/api/orgs")),
+      ).toEqual(["/api/proxy/api/orgs/default"]);
+    },
+  );
+
+  it("asks the team list for the default team when the answer has no default_team at all, as an older server's hasn't", async () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+    mockLoggedIn();
+    const fetchMock = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve(
+        jsonResponse(200, {
+          data: url.endsWith("/default")
+            ? PERSONAL_ORG_API
+            : [
+                {
+                  id: "team-from-the-list",
+                  name: "General",
+                  slug: "general",
+                  is_default: true,
+                  join_policy: "OPEN",
+                  org_id: PERSONAL_ORG.id,
+                  is_member: true,
+                },
+              ],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderProvider();
+    await waitForOrgs();
+
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      activeOrgID: PERSONAL_ORG.id,
+      activeTeamID: "team-from-the-list",
+    });
+    expect(
+      fetchMock.mock.calls
+        .map(([url]) => url)
+        .filter((url) => url.startsWith("/api/proxy/api/orgs")),
+    ).toEqual([
+      "/api/proxy/api/orgs/default",
+      `/api/proxy/api/orgs/${PERSONAL_ORG.id}/workspaces`,
+    ]);
   });
 
   it("keeps the workspace error for a refusal that isn't about the account", async () => {
@@ -494,7 +558,7 @@ describe("OrgTeamProvider", () => {
     await act(async () => {
       answerLookup({
         ok: true,
-        json: async () => ({ data: PERSONAL_ORG_API }),
+        json: async () => ({ data: PERSONAL_DEFAULT_API }),
       });
     });
     await waitFor(() =>
@@ -523,7 +587,7 @@ describe("OrgTeamProvider", () => {
           ok: true,
           json: async () => ({
             data: url.endsWith("/default")
-              ? PERSONAL_ORG_API
+              ? PERSONAL_DEFAULT_API
               : [
                   {
                     id: "team-default",
@@ -572,7 +636,7 @@ describe("OrgTeamProvider", () => {
         ok: true,
         json: async () => ({
           data: url.endsWith("/default")
-            ? PERSONAL_ORG_API
+            ? PERSONAL_DEFAULT_API
             : isWorkspacesUrl(url)
               ? [
                   {

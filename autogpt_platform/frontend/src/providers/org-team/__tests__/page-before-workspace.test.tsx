@@ -140,7 +140,12 @@ beforeEach(() => {
       HttpResponse.json([]),
     ),
     http.get("*/api/integrations/credentials", () => HttpResponse.json([])),
-    http.get("*/api/orgs/default", () => HttpResponse.json(PERSONAL_ORG)),
+    http.get("*/api/orgs/default", () =>
+      HttpResponse.json({
+        ...PERSONAL_ORG,
+        default_team: teamsOf(PERSONAL_ORG.id)[0],
+      }),
+    ),
     http.get("*/api/orgs", () => HttpResponse.json([PERSONAL_ORG, TEAM_ORG])),
     http.get("*/api/orgs/:orgID/workspaces", ({ params }) =>
       HttpResponse.json(teamsOf(String(params.orgID))),

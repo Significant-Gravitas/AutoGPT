@@ -9,8 +9,14 @@ from datetime import datetime, timezone
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction
 from prisma import Json, Prisma
+from prisma.enums import OrgMemberStatus
 from prisma.errors import UniqueViolationError
-from prisma.types import OrgMemberWhereInput
+from prisma.types import (
+    OrgMemberInclude,
+    OrgMemberWhereInput,
+    TeamOrderByInput,
+    TeamWhereInput,
+)
 
 from backend.data.auth.api_key import revoke_api_keys
 from backend.data.db import (
@@ -40,6 +46,7 @@ from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
 from .roles import require_owner_for_role_change
+from .team_model import TeamResponse
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +175,9 @@ async def get_shared_memory_hold_buffer(org_id: str) -> bool:
     return bool(memory.get("holdBuffer", True))
 
 
-async def _find_personal_org_member(user_id: str):
+async def _find_personal_org_member(
+    user_id: str, include: OrgMemberInclude | None = None
+):
     # Ordered oldest-first so this agrees with get_request_context (auth) and
     # _find_owned_personal_org (org_migration) on the canonical personal org
     # when a user briefly has more than one.
@@ -179,6 +188,7 @@ async def _find_personal_org_member(user_id: str):
             "Org": {"isPersonal": True, "deletedAt": None},
         },
         order={"createdAt": "asc"},
+        include=include,
     )
 
 
@@ -312,9 +322,67 @@ async def get_user_default_team(
             )
             return None, None
 
-    workspace = await prisma.team.find_first(where={"orgId": org_id, "isDefault": True})
+    workspace = await prisma.team.find_first(
+        where={"orgId": org_id, **_DEFAULT_TEAM}, order=_DEFAULT_TEAM_ORDER
+    )
     ws_id = workspace.id if workspace else None
     return org_id, ws_id
+
+
+# An org's default team, for every read of it here: its oldest live team
+# marked default, as the database picks a personal org's
+# (`personal_default_team_id`, migration 20261104140000).
+_DEFAULT_TEAM: TeamWhereInput = {"isDefault": True, "archivedAt": None}
+_DEFAULT_TEAM_ORDER: list[TeamOrderByInput] = [{"createdAt": "asc"}, {"id": "asc"}]
+
+# A personal org with its default team and that team's active members, which
+# give the team's member count and whether the caller is one of them.
+_WITH_DEFAULT_TEAM: OrgMemberInclude = {
+    "Org": {
+        "include": {
+            "Teams": {
+                "where": _DEFAULT_TEAM,
+                "order_by": _DEFAULT_TEAM_ORDER,
+                "take": 1,
+                "include": {"Members": {"where": {"status": OrgMemberStatus.ACTIVE}}},
+            }
+        }
+    }
+}
+
+
+async def get_personal_org_context(
+    user_id: str,
+) -> tuple[OrgResponse, TeamResponse | None] | None:
+    """The user's personal org and its default team, as the workspace list
+    shows it, read together: all a personal account needs to open its
+    workspace (``GET /api/orgs/default``).
+
+    The same canonical org `get_user_default_team` finds, bootstrapped the
+    same way on first touch. None when the user has none and none could be
+    made; the team is None when the org has no default team.
+    """
+    member = await _find_personal_org_member(user_id, _WITH_DEFAULT_TEAM)
+    if member is None:
+        if await _bootstrap_personal_org(user_id) is None:
+            logger.warning(
+                f"User {user_id} has no personal org — "
+                "account may be in inconsistent state"
+            )
+            return None
+        member = await _find_personal_org_member(user_id, _WITH_DEFAULT_TEAM)
+    if member is None or member.Org is None:
+        return None
+    org = member.Org
+    team = next(iter(org.Teams or []), None)
+    if team is None:
+        return OrgResponse.from_db(org), None
+    members = team.Members or []
+    return OrgResponse.from_db(org), TeamResponse.from_db(
+        team,
+        member_count=len(members),
+        is_member=any(row.userId == user_id for row in members),
+    )
 
 
 async def resolve_default_tenancy(user_id: str) -> tuple[str | None, str | None]:

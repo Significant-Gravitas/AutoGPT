@@ -30,7 +30,11 @@ export function useAIConnectionsSection() {
   const connectionsScope = useOrgConnectionScope("connections");
   const connectionsQuery = useGetV2ListChatConnections({
     request: connectionsScope.request,
-    query: { queryKey: connectionsScope.queryKey, refetchOnWindowFocus: true },
+    query: {
+      queryKey: connectionsScope.queryKey,
+      enabled: connectionsScope.ready,
+      refetchOnWindowFocus: true,
+    },
   });
 
   const offers: AIConnectionOffer[] = visibleOffers(
@@ -48,6 +52,7 @@ export function useAIConnectionsSection() {
     request: credentialsScope.request,
     query: {
       queryKey: credentialsScope.queryKey,
+      enabled: credentialsScope.ready,
       select: (response) => (response.status === 200 ? response.data : []),
     },
   });

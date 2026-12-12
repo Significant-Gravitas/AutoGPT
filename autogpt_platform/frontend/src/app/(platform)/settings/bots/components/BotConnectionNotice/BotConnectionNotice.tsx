@@ -17,7 +17,10 @@ export function BotConnectionNotice() {
   const transportsScope = useOrgConnectionScope("transports");
   const transportsQuery = useGetV2ListChatTransports({
     request: transportsScope.request,
-    query: { queryKey: transportsScope.queryKey },
+    query: {
+      queryKey: transportsScope.queryKey,
+      enabled: transportsScope.ready,
+    },
   });
   const transports =
     transportsQuery.data?.status === 200

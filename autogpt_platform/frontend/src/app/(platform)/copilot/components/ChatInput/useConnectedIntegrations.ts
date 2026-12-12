@@ -14,7 +14,7 @@ export function useConnectedIntegrations(expertId?: string | null) {
     request: credentialsScope.request,
     query: {
       queryKey: credentialsScope.queryKey,
-      enabled: !expertId,
+      enabled: credentialsScope.ready && !expertId,
       select: (response) => (response.status === 200 ? response.data : []),
     },
   });

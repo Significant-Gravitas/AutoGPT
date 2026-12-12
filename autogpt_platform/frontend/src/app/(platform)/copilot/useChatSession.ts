@@ -205,7 +205,7 @@ export function useChatSession({
     request: transportsScope.request,
     query: {
       queryKey: transportsScope.queryKey,
-      enabled: !sessionId,
+      enabled: transportsScope.ready && !sessionId,
       refetchOnWindowFocus: true,
       staleTime: 0,
     },

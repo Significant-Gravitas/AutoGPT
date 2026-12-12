@@ -41,7 +41,10 @@ export function useProviderLimitDialog({
   );
   const connectionsQuery = useGetV2ListChatConnections({
     request: connectionsScope.request,
-    query: { queryKey: connectionsScope.queryKey, enabled: Boolean(failure) },
+    query: {
+      queryKey: connectionsScope.queryKey,
+      enabled: connectionsScope.ready && Boolean(failure),
+    },
   });
   const offers =
     connectionsQuery.data?.status === 200

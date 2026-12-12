@@ -154,6 +154,7 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
     request: credentialsScope.request,
     query: {
       queryKey: credentialsScope.queryKey,
+      enabled: credentialsScope.ready,
       select: (res) => (res.status === 200 ? res.data : null),
       // No staleTime — when this card mounts (e.g. immediately after the
       // backend's ``invalidate_mcp_credential`` deleted a stale row),

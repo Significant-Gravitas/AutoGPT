@@ -73,7 +73,7 @@ export function useExpertKickoff({
           ...getGetV2ListSessionsQueryKey(latestExpertSessionParams(expertId)),
           transportsScope.request.headers,
         ],
-        enabled: wantsSession,
+        enabled: transportsScope.ready && wantsSession,
         refetchOnWindowFocus: false,
         // A kickoff link opened again must find the chat the first visit
         // made, not the empty list cached from before it existed. The page
@@ -89,7 +89,10 @@ export function useExpertKickoff({
   );
   const transportsQuery = useGetV2ListChatTransports({
     request: transportsScope.request,
-    query: { queryKey: transportsScope.queryKey, enabled: wantsCreatePath },
+    query: {
+      queryKey: transportsScope.queryKey,
+      enabled: transportsScope.ready && wantsCreatePath,
+    },
   });
 
   const onKickoffRef = useRef(onKickoff);

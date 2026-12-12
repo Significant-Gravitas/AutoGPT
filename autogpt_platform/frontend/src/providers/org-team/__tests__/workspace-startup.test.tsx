@@ -143,6 +143,7 @@ beforeEach(() => {
     http.get("*/api/integrations/credentials", () => HttpResponse.json([])),
     http.get("*/api/credits", () => HttpResponse.json({ credits: 100 })),
     flagsAnswer("off"),
+    // The personal workspace in one answer: the org and its default team.
     http.get("*/api/orgs/default", () =>
       HttpResponse.json({
         id: PERSONAL_ORG,
@@ -151,11 +152,7 @@ beforeEach(() => {
         is_personal: true,
         avatar_url: null,
         member_count: 1,
-      }),
-    ),
-    http.get(`*/api/orgs/${PERSONAL_ORG}/workspaces`, () =>
-      HttpResponse.json([
-        {
+        default_team: {
           id: DEFAULT_TEAM,
           org_id: PERSONAL_ORG,
           is_default: true,
@@ -164,7 +161,7 @@ beforeEach(() => {
           slug: "default",
           join_policy: "OPEN",
         },
-      ]),
+      }),
     ),
   );
 });
@@ -210,6 +207,12 @@ describe("a saved team organization, with organizations off", () => {
     // What loaded before the workspace was already the personal workspace's:
     // nothing is fetched again.
     expect(resetQueries).not.toHaveBeenCalled();
+    // The workspace opened from the personal organization's one answer.
+    expect(
+      sent
+        .map((request) => request.path)
+        .filter((path) => path.startsWith("/api/proxy/api/orgs")),
+    ).toEqual(["/api/proxy/api/orgs/default"]);
     expect(screen.getByText("Page content")).toBeDefined();
   });
 

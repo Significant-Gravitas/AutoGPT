@@ -104,7 +104,7 @@ async def test_disabled_default_context_fails_closed_when_unavailable(
 ):
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
     mocker.patch.object(
-        routes.org_db, "get_user_default_team", AsyncMock(return_value=(None, None))
+        routes.org_db, "get_personal_org_context", AsyncMock(return_value=None)
     )
     with pytest.raises(HTTPException) as error:
         await routes.get_default_org("owner")

@@ -1,4 +1,5 @@
 import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
+import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
@@ -6,8 +7,8 @@ import {
   type MemberTeamFields,
   toMemberTeams,
 } from "@/services/org-team/member-teams";
-import { normalizeOrg } from "@/services/org-team/normalize";
-import type { Org } from "@/services/org-team/store";
+import { normalizeOrg, normalizeTeam } from "@/services/org-team/normalize";
+import type { Org, Team } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import { handleIfAccountRefused } from "./helpers";
 
@@ -47,13 +48,50 @@ function unwrap(data: unknown) {
   return body?.data ?? body;
 }
 
-/** The caller's own personal organization (`GET /api/orgs/default`). */
-export function fetchPersonalOrg() {
-  return lookUp(
+export interface PersonalWorkspace {
+  org: Org;
+  // Its default team, when the caller is a member of it, as the team list
+  // would show it.
+  defaultTeam: Team | null;
+}
+
+/**
+ * The caller's own personal organization and its default team
+ * (`GET /api/orgs/default`): all it takes to open the personal workspace.
+ */
+export async function fetchPersonalWorkspace(): Promise<
+  Lookup<PersonalWorkspace>
+> {
+  const answer = await lookUp(
     "/api/proxy/api/orgs/default",
     { headers: JSON_HEADERS },
-    (data) => normalizeOrg(unwrap(data) as OrgResponse),
+    (data) => toPersonalWorkspace(unwrap(data) as DefaultOrgResponse),
   );
+  if (!answer.ok) return answer;
+  const { org, defaultTeam } = answer.value;
+  if (defaultTeam !== undefined) {
+    return { ok: true, value: { org, defaultTeam } };
+  }
+  // A server from before this answer carried the default team sends no
+  // `default_team` at all, where a current one sends null for none: the team
+  // list has it then, as before. Remove once every server sends it.
+  const teams = await fetchMemberTeams(org.id);
+  if (!teams.ok) return teams;
+  const team = teams.value.find((member) => member.isDefault) ?? null;
+  return { ok: true, value: { org, defaultTeam: team } };
+}
+
+function toPersonalWorkspace(body: DefaultOrgResponse) {
+  return {
+    org: normalizeOrg(body),
+    defaultTeam: toDefaultTeam(body.default_team),
+  };
+}
+
+// Undefined when the answer has no `default_team` at all.
+function toDefaultTeam(team: DefaultOrgResponse["default_team"]) {
+  if (team === undefined) return undefined;
+  return team?.is_member ? normalizeTeam(team) : null;
 }
 
 /** Every organization the caller belongs to (`GET /api/orgs`). */

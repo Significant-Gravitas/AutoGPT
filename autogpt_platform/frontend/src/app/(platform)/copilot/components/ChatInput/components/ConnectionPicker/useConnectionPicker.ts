@@ -27,6 +27,7 @@ export function useConnectionPicker() {
     request: connectionsScope.request,
     query: {
       queryKey: connectionsScope.queryKey,
+      enabled: connectionsScope.ready,
       refetchOnWindowFocus: true,
       staleTime: 0,
     },

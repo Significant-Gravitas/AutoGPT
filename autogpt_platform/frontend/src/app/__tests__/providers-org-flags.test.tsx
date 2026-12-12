@@ -88,7 +88,18 @@ it.each(["enabled", "disabled", "timeout"])(
                 },
               ]
             : url.endsWith("/default")
-              ? org
+              ? {
+                  ...org,
+                  default_team: {
+                    id: "default-team",
+                    name: "General",
+                    slug: "team",
+                    is_default: true,
+                    join_policy: "OPEN",
+                    org_id: org.id,
+                    is_member: true,
+                  },
+                }
               : [org],
         }),
       });
