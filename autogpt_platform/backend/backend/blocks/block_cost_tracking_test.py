@@ -463,9 +463,8 @@ class TestUnrealTextToSpeechBlockCostTracking:
 
 
 class TestGoogleMapsSearchBlockCostTracking:
-    @pytest.mark.asyncio
-    async def test_merge_stats_called_with_request_count(self):
-        """provider_cost is the number of Text Search requests, type 'items'."""
+    @staticmethod
+    async def _run(pages: list[dict], max_results: int) -> list[NodeExecutionStats]:
         from backend.blocks.google_maps import TEST_CREDENTIALS as MAPS_CREDS
         from backend.blocks.google_maps import (
             TEST_CREDENTIALS_INPUT as MAPS_CREDS_INPUT,
@@ -473,15 +472,13 @@ class TestGoogleMapsSearchBlockCostTracking:
         from backend.blocks.google_maps import GoogleMapsSearchBlock
 
         block = GoogleMapsSearchBlock()
-
-        fake_places = [{"name": f"Place{i}", "address": f"Addr{i}"} for i in range(4)]
         accumulated: list[NodeExecutionStats] = []
-
         with (
             patch.object(
                 GoogleMapsSearchBlock,
-                "search_places",
-                return_value=(fake_places, 2),
+                "_search_page",
+                new_callable=AsyncMock,
+                side_effect=pages,
             ),
             patch.object(
                 block, "merge_stats", side_effect=lambda s: accumulated.append(s)
@@ -489,46 +486,31 @@ class TestGoogleMapsSearchBlockCostTracking:
         ):
             input_data = GoogleMapsSearchBlock.Input(
                 query="coffee shops",
+                max_results=max_results,
                 credentials=MAPS_CREDS_INPUT,  # type: ignore[arg-type]
             )
             async for _ in block.run(input_data, credentials=MAPS_CREDS):
                 pass
+        return accumulated
 
-        assert len(accumulated) == 1
-        assert accumulated[0].provider_cost == 2.0
-        assert accumulated[0].provider_cost_type == "items"
+    @pytest.mark.asyncio
+    async def test_merge_stats_called_once_per_request(self):
+        """Each Text Search request is one item, type == 'items'."""
+        pages = [
+            {"places": [{"id": f"p{i}"} for i in range(20)], "nextPageToken": "t"},
+            {"places": [{"id": "p20"}]},
+        ]
+        accumulated = await self._run(pages, max_results=25)
+
+        assert [s.provider_cost for s in accumulated] == [1.0, 1.0]
+        assert {s.provider_cost_type for s in accumulated} == {"items"}
 
     @pytest.mark.asyncio
     async def test_empty_results_still_track_the_request(self):
         """A search that finds no places is still one billed request."""
-        from backend.blocks.google_maps import TEST_CREDENTIALS as MAPS_CREDS
-        from backend.blocks.google_maps import (
-            TEST_CREDENTIALS_INPUT as MAPS_CREDS_INPUT,
-        )
-        from backend.blocks.google_maps import GoogleMapsSearchBlock
+        accumulated = await self._run([{}], max_results=20)
 
-        block = GoogleMapsSearchBlock()
-        accumulated: list[NodeExecutionStats] = []
-
-        with (
-            patch.object(
-                GoogleMapsSearchBlock,
-                "search_places",
-                return_value=([], 1),
-            ),
-            patch.object(
-                block, "merge_stats", side_effect=lambda s: accumulated.append(s)
-            ),
-        ):
-            input_data = GoogleMapsSearchBlock.Input(
-                query="nothing here",
-                credentials=MAPS_CREDS_INPUT,  # type: ignore[arg-type]
-            )
-            async for _ in block.run(input_data, credentials=MAPS_CREDS):
-                pass
-
-        assert len(accumulated) == 1
-        assert accumulated[0].provider_cost == 1.0
+        assert [s.provider_cost for s in accumulated] == [1.0]
         assert accumulated[0].provider_cost_type == "items"
 
 

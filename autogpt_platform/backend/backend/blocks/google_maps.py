@@ -180,27 +180,22 @@ class GoogleMapsSearchBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
-        try:
-            places, request_count = await self.search_places(
-                credentials.api_key,
-                input_data.query,
-                input_data.radius,
-                input_data.max_results,
-            )
-        except UnreadableSearchPage as error:
-            self._charge_requests(error.request_count)
-            raise
-        self._charge_requests(request_count)
+        places, _ = await self.search_places(
+            credentials.api_key,
+            input_data.query,
+            input_data.radius,
+            input_data.max_results,
+        )
         for place in places:
             yield "place", place
 
-    def _charge_requests(self, request_count: int) -> None:
-        # Google bills each Text Search request that succeeds, even one that
-        # finds no places, so the run is charged per request.
+    def _charge_request(self) -> None:
+        # Google bills each Text Search request it answers, even one that
+        # finds no places, so the run is charged per request. Each is recorded
+        # as it comes back, so a run that fails or is stopped later is still
+        # charged for the pages before it.
         self.merge_stats(
-            NodeExecutionStats(
-                provider_cost=float(request_count), provider_cost_type="items"
-            )
+            NodeExecutionStats(provider_cost=1.0, provider_cost_type="items")
         )
 
     async def search_places(
@@ -208,7 +203,8 @@ class GoogleMapsSearchBlock(Block):
     ) -> tuple[list[Place], int]:
         """Search Places API (New), a page of up to 20 places at a time.
 
-        Returns the places found and the number of requests Google answered.
+        Returns the places found and the number of requests Google answered,
+        and records each answered request in the block's stats for billing.
         If a later page fails, the places from the earlier pages are kept.
 
         `radius` is accepted for existing workflows, but a radius needs a centre
@@ -231,7 +227,7 @@ class GoogleMapsSearchBlock(Block):
                 if isinstance(error, UnreadableSearchPage):
                     # Google answered, and billed, the request.
                     request_count += 1
-                    error.request_count = request_count
+                    self._charge_request()
                 if first_page:
                     raise
                 logger.warning(
@@ -241,6 +237,7 @@ class GoogleMapsSearchBlock(Block):
                 )
                 break
             request_count += 1
+            self._charge_request()
             places.extend(to_place(place) for place in response.get("places") or [])
             page_token = response.get("nextPageToken", "")
             if not page_token:
@@ -285,8 +282,6 @@ class GoogleMapsSearchBlock(Block):
 
 class UnreadableSearchPage(ValueError):
     """Google answered a search page, and billed it, with a body we can't read."""
-
-    request_count: int = 0
 
 
 def to_place(place: dict[str, Any]) -> Place:

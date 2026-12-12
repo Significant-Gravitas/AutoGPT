@@ -4,6 +4,7 @@ The block's own test_input/test_mock case mocks the search away; these cover
 the request, paging, parsing, error messages and pricing.
 """
 
+import asyncio
 import json
 from typing import Any
 from unittest.mock import MagicMock
@@ -319,3 +320,21 @@ def test_error_details_that_arent_objects_are_skipped():
 def test_a_location_without_coordinates_has_none():
     place = to_place({"id": "ChIJ123", "location": {"latitude": 40.1}})
     assert (place.latitude, place.longitude) == (40.1, None)
+
+
+@pytest.mark.asyncio
+async def test_a_run_stopped_on_a_later_page_is_charged_for_the_earlier_ones(
+    monkeypatch,
+):
+    fake = _FakeRequests(_page(20, "page-2"), asyncio.CancelledError())
+    monkeypatch.setattr(google_maps, "Requests", fake)
+    block = GoogleMapsSearchBlock()
+    input_data = GoogleMapsSearchBlock.Input(
+        credentials=google_maps.TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
+        query="cafes in Paris",
+        max_results=45,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        async for _ in block.run(input_data, credentials=google_maps.TEST_CREDENTIALS):
+            pass
+    assert block.execution_stats.provider_cost == 1
