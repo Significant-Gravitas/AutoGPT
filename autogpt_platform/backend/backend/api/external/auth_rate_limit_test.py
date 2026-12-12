@@ -17,6 +17,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from backend.api.external import auth_rate_limit as rate_limit
 from backend.api.external import middleware
+from backend.api.org_rollout import CredentialScope
 from backend.data.auth import api_key
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.util.trusted_proxies import uvicorn_forwarded_allow_ips
@@ -265,8 +266,12 @@ async def test_success_refunds_after_the_owner_check(
     # is read from the database, as is the owner's membership there.
     mocker.patch.object(
         middleware,
-        "credential_scope",
-        return_value=("personal-org", "personal-team"),
+        "resolve_credential_scope",
+        return_value=CredentialScope(
+            organization_id="personal-org",
+            team_id="personal-team",
+            in_owners_personal_scope=True,
+        ),
     )
     mocker.patch.object(middleware, "holds_membership", return_value=True)
 

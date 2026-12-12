@@ -9,6 +9,7 @@ from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import FastAPI, HTTPException, Request, Security, status
 from fastapi.params import Depends as DependsParameter
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
+from prisma import Prisma
 from prisma.enums import APIKeyPermission, APIKeyStatus
 from prisma.models import APIKey as PrismaAPIKey
 from prisma.models import OAuthAccessToken as PrismaOAuthAccessToken
@@ -23,7 +24,7 @@ from backend.api.external.auth_rate_limit import (
 )
 from backend.api.features.orgs.db import get_user_default_team, is_active_member
 from backend.api.live_auth import live_dependency
-from backend.api.org_rollout import credential_scope
+from backend.api.org_rollout import resolve_credential_scope
 from backend.data.api_activity import record_api_request
 from backend.data.auth.api_key import APIKeyInfo, validate_api_key
 from backend.data.auth.base import APIAuthorizationInfo
@@ -36,6 +37,7 @@ from backend.data.auth.oauth import (
     validate_access_token,
 )
 from backend.data.db import prisma
+from backend.data.lease_policy import scope_needs_locks
 from backend.data.tenancy import (
     ResourceAccess,
     has_live_resource_access,
@@ -81,78 +83,27 @@ async def _live_authorization_principal(
     hold_until_return: bool = True,
     bounded_wait: bool = False,
 ) -> AsyncIterator[None]:
-    """*bounded_wait* for the check that admits the request: refused with 503
-    rather than queued when every request slot stays taken."""
+    """Check that the credential is still live, with the permissions asked
+    for, as the web app's requests check a member's live role, under the
+    rule that decides which of those take locks
+    (`backend.data.lease_policy.scope_needs_locks`).
+
+    A credential acting in its owner's own personal scope is read once, with
+    no row lock and no transaction, under ``off`` and ``team_orgs``: no change
+    can end the owner's access there, so nothing waits on its requests, and a
+    revocation is refused from its next request on. Any other takes the shared
+    lock on its rows in the request's transaction, which a revocation waits
+    for, held while the route acts. *bounded_wait* for the check that admits
+    the request: refused with 503 rather than queued when every request slot
+    stays taken."""
+    if not scope_needs_locks(auth.in_owners_personal_scope):
+        await _check_live_principal(prisma, auth, permissions, lock=False)
+        yield
+        if not hold_until_return:
+            await _check_live_principal(prisma, auth, permissions, lock=False)
+        return
     async with live_request_transaction(prisma, bounded_wait=bounded_wait) as tx:
-        if isinstance(auth, APIKeyInfo):
-            locked = await tx.query_raw(
-                'SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE',
-                auth.id,
-            )
-            if not locked:
-                raise _auth_error("API key no longer exists")
-            key = await PrismaAPIKey.prisma(tx).find_unique(where={"id": auth.id})
-            if key is None or key.status != APIKeyStatus.ACTIVE:
-                raise _auth_error("API key is no longer active")
-            if key.userId != auth.user_id:
-                raise _auth_error("API key owner changed")
-            live_permissions = {APIKeyPermission(value) for value in key.permissions}
-            missing = [
-                permission
-                for permission in permissions
-                if permission not in live_permissions
-            ]
-            if missing:
-                raise _auth_error(
-                    "API key permissions changed",
-                    status.HTTP_403_FORBIDDEN,
-                )
-        elif isinstance(auth, OAuthAccessTokenInfo):
-            app_locked = await tx.query_raw(
-                'SELECT "id" FROM "OAuthApplication" WHERE "id" = $1 FOR SHARE',
-                auth.application_id,
-            )
-            if not app_locked:
-                raise _auth_error("OAuth application no longer exists")
-            token_locked = await tx.query_raw(
-                'SELECT "id" FROM "OAuthAccessToken" WHERE "id" = $1 FOR SHARE',
-                auth.id,
-            )
-            if not token_locked:
-                raise _auth_error("OAuth access token no longer exists")
-            application = await PrismaOAuthApplication.prisma(tx).find_unique(
-                where={"id": auth.application_id}
-            )
-            token = await PrismaOAuthAccessToken.prisma(tx).find_unique(
-                where={"id": auth.id}
-            )
-            if application is None or not application.isActive:
-                raise _auth_error("OAuth application is no longer active")
-            if (
-                token is None
-                or token.applicationId != auth.application_id
-                or token.userId != auth.user_id
-                or token.revokedAt is not None
-                or token.expiresAt <= datetime.now(timezone.utc)
-            ):
-                raise _auth_error("OAuth access token is no longer active")
-            live_token_permissions = {APIKeyPermission(value) for value in token.scopes}
-            live_app_permissions = {
-                APIKeyPermission(value) for value in application.scopes
-            }
-            missing = [
-                permission
-                for permission in permissions
-                if permission not in live_token_permissions
-                or permission not in live_app_permissions
-            ]
-            if missing:
-                raise _auth_error(
-                    "OAuth permissions changed",
-                    status.HTTP_403_FORBIDDEN,
-                )
-        else:
-            raise _auth_error("Unsupported authorization principal")
+        await _check_live_principal(tx, auth, permissions, lock=True)
         if hold_until_return:
             yield
             return
@@ -163,6 +114,104 @@ async def _live_authorization_principal(
     yield
     async with _live_authorization_principal(auth, permissions):
         pass
+
+
+async def _check_live_principal(
+    db: Prisma,
+    auth: APIAuthorizationInfo,
+    permissions: tuple[APIKeyPermission, ...],
+    *,
+    lock: bool,
+) -> None:
+    """Refuse a credential that is no longer live or no longer has
+    *permissions*. With *lock*, its rows are first locked ``FOR SHARE`` in
+    *db*, the request's transaction; without, it is one read."""
+    if isinstance(auth, APIKeyInfo):
+        if lock and not await db.query_raw(
+            'SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE', auth.id
+        ):
+            raise _auth_error("API key no longer exists")
+        key = await PrismaAPIKey.prisma(db).find_unique(where={"id": auth.id})
+        if key is None:
+            raise _auth_error("API key no longer exists")
+        _check_api_key(key, auth, permissions)
+    elif isinstance(auth, OAuthAccessTokenInfo):
+        if lock:
+            application, token = await _locked_oauth_rows(db, auth)
+        else:
+            token = await PrismaOAuthAccessToken.prisma(db).find_unique(
+                where={"id": auth.id}, include={"Application": True}
+            )
+            if token is None:
+                raise _auth_error("OAuth access token no longer exists")
+            application = token.Application
+            if application is None:
+                raise _auth_error("OAuth application no longer exists")
+        _check_oauth_token(application, token, auth, permissions)
+    else:
+        raise _auth_error("Unsupported authorization principal")
+
+
+async def _locked_oauth_rows(
+    tx: Prisma, auth: OAuthAccessTokenInfo
+) -> tuple[PrismaOAuthApplication | None, PrismaOAuthAccessToken | None]:
+    app_locked = await tx.query_raw(
+        'SELECT "id" FROM "OAuthApplication" WHERE "id" = $1 FOR SHARE',
+        auth.application_id,
+    )
+    if not app_locked:
+        raise _auth_error("OAuth application no longer exists")
+    token_locked = await tx.query_raw(
+        'SELECT "id" FROM "OAuthAccessToken" WHERE "id" = $1 FOR SHARE',
+        auth.id,
+    )
+    if not token_locked:
+        raise _auth_error("OAuth access token no longer exists")
+    application = await PrismaOAuthApplication.prisma(tx).find_unique(
+        where={"id": auth.application_id}
+    )
+    token = await PrismaOAuthAccessToken.prisma(tx).find_unique(where={"id": auth.id})
+    return application, token
+
+
+def _check_api_key(
+    key: PrismaAPIKey,
+    auth: APIKeyInfo,
+    permissions: tuple[APIKeyPermission, ...],
+) -> None:
+    if key.status != APIKeyStatus.ACTIVE:
+        raise _auth_error("API key is no longer active")
+    if key.userId != auth.user_id:
+        raise _auth_error("API key owner changed")
+    live_permissions = {APIKeyPermission(value) for value in key.permissions}
+    if any(permission not in live_permissions for permission in permissions):
+        raise _auth_error("API key permissions changed", status.HTTP_403_FORBIDDEN)
+
+
+def _check_oauth_token(
+    application: PrismaOAuthApplication | None,
+    token: PrismaOAuthAccessToken | None,
+    auth: OAuthAccessTokenInfo,
+    permissions: tuple[APIKeyPermission, ...],
+) -> None:
+    if application is None or not application.isActive:
+        raise _auth_error("OAuth application is no longer active")
+    if (
+        token is None
+        or token.applicationId != auth.application_id
+        or token.userId != auth.user_id
+        or token.revokedAt is not None
+        or token.expiresAt <= datetime.now(timezone.utc)
+    ):
+        raise _auth_error("OAuth access token is no longer active")
+    live_token_permissions = {APIKeyPermission(value) for value in token.scopes}
+    live_app_permissions = {APIKeyPermission(value) for value in application.scopes}
+    if any(
+        permission not in live_token_permissions
+        or permission not in live_app_permissions
+        for permission in permissions
+    ):
+        raise _auth_error("OAuth permissions changed", status.HTTP_403_FORBIDDEN)
 
 
 async def _scope_api_key(api_key: APIAuthorizationInfo) -> APIAuthorizationInfo:
@@ -195,15 +244,16 @@ async def _scope_oauth_token(
 async def _in_credential_scope(
     auth: APIAuthorizationInfo, organization_id: str | None, team_id: str | None
 ) -> APIAuthorizationInfo:
-    """Bind a credential to the scope it acts in (`credential_scope`): where
-    it was issued, or its owner's personal default team for one issued in no
-    organization. `require_auth` then refuses it unless its owner is still an
-    active member there."""
-    organization_id, team_id = await credential_scope(
-        auth.user_id, organization_id, team_id
-    )
-    return auth.model_copy(
-        update={"organization_id": organization_id, "team_id_restriction": team_id}
+    """Bind a credential to the scope it acts in (`resolve_credential_scope`):
+    where it was issued, or its owner's personal default team for one issued
+    in no organization, and whether that is its owner's own personal scope.
+    `require_auth` then refuses it unless its owner is still an active member
+    there."""
+    scope = await resolve_credential_scope(auth.user_id, organization_id, team_id)
+    return auth.bound_to(
+        scope.organization_id,
+        scope.team_id,
+        owners_personal_scope=scope.in_owners_personal_scope,
     )
 
 
