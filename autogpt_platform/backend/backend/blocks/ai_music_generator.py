@@ -2,10 +2,10 @@ import asyncio
 import logging
 import os
 import re
+import shutil
 from enum import Enum
 from typing import Literal
 
-import imageio_ffmpeg
 from pydantic import SecretStr
 
 from backend.api.features.store.exceptions import VirusDetectedError
@@ -390,11 +390,23 @@ async def _audio_length(path: str) -> float | None:
     return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
+def ffmpeg_exe() -> str:
+    """The ffmpeg moviepy ships (imageio-ffmpeg's), else the one on the PATH."""
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        if exe := shutil.which("ffmpeg"):
+            return exe
+        raise RuntimeError("ffmpeg is not installed")
+
+
 async def _ffmpeg(*args: str) -> tuple[int | None, str]:
     """Run ffmpeg with `args`; its exit code and what it wrote to stderr. A
     cancelled run kills it."""
     process = await asyncio.create_subprocess_exec(
-        imageio_ffmpeg.get_ffmpeg_exe(),
+        ffmpeg_exe(),
         "-hide_banner",
         "-nostdin",
         *args,

@@ -5,14 +5,13 @@ gives the track from the user's workspace. A node saved on a MusicGen version
 runs on Lyria 3.5, at its price.
 """
 
-import asyncio
+import base64
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
-import imageio_ffmpeg
 import pytest
 from prisma.models import AgentNode
 
@@ -23,6 +22,7 @@ from backend.blocks.ai_music_generator import (
     TEST_CREDENTIALS_INPUT,
     AIMusicGeneratorBlock,
     cut_to_length,
+    ffmpeg_exe,
 )
 from backend.blocks.replicate._helper import ReplicatePredictionError
 from backend.blocks.replicate.replicate_official_models_test import (  # noqa: F401
@@ -33,6 +33,7 @@ from backend.data.execution import ExecutionContext
 from backend.data.graph import Node, NodeModel
 from backend.executor.utils import block_usage_cost, validate_exec
 from backend.integrations.credentials_store import replicate_credentials
+from backend.util import file as file_util
 from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 
 LYRIA = "Google Lyria 3.5"
@@ -354,7 +355,7 @@ async def test_track_the_virus_scanner_flags_fails_the_run(
 def _tone(path: Path, seconds: float) -> Path:
     subprocess.run(
         [
-            imageio_ffmpeg.get_ffmpeg_exe(),
+            ffmpeg_exe(),
             "-y",
             "-f",
             "lavfi",
@@ -368,34 +369,56 @@ def _tone(path: Path, seconds: float) -> Path:
     return path
 
 
-def _length(path: Path) -> float | None:
-    return asyncio.run(ai_music_generator._audio_length(str(path)))
-
-
+@pytest.mark.asyncio
 @pytest.mark.parametrize("extension", ["mp3", "wav"])
-def test_a_longer_track_is_cut_to_the_length_asked(tmp_path: Path, extension: str):
+async def test_a_longer_track_is_cut_to_the_length_asked(
+    tmp_path: Path, extension: str
+):
     track = _tone(tmp_path / f"out.{extension}", 12)
 
-    asyncio.run(cut_to_length(str(track), 5))
+    await cut_to_length(str(track), 5)
 
-    assert _length(track) == pytest.approx(5, abs=0.1)
+    length = await ai_music_generator._audio_length(str(track))
+    assert length == pytest.approx(5, abs=0.1)
     assert [p.name for p in tmp_path.iterdir()] == [f"out.{extension}"]
 
 
-def test_a_track_near_the_length_asked_is_left_whole(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_a_track_near_the_length_asked_is_left_whole(tmp_path: Path):
     track = _tone(tmp_path / "out.mp3", 5.5)
     before = track.read_bytes()
 
-    asyncio.run(cut_to_length(str(track), 5))
+    await cut_to_length(str(track), 5)
 
     assert track.read_bytes() == before
 
 
-def test_a_file_that_is_not_audio_is_not_cut(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_a_file_that_is_not_audio_is_not_cut(tmp_path: Path):
     track = tmp_path / "out.mp3"
     track.write_text("not audio")
 
     with pytest.raises(RuntimeError, match="length"):
-        asyncio.run(cut_to_length(str(track), 5))
+        await cut_to_length(str(track), 5)
 
     assert track.read_text() == "not audio"
+
+
+@pytest.mark.asyncio
+async def test_a_lyria_track_is_saved_cut_to_length(tmp_path: Path, monkeypatch):
+    """The real save, cut and save again, with only the download and the
+    virus scan faked."""
+    tone = _tone(tmp_path / "tone.mp3", 12).read_bytes()
+    download = AsyncMock(return_value=MagicMock(content=tone, headers={}))
+    monkeypatch.setattr(file_util, "Requests", lambda *a, **k: MagicMock(get=download))
+    monkeypatch.setattr(file_util, "scan_content_safe", AsyncMock())
+    monkeypatch.setattr(file_util, "TEMP_DIR", tmp_path / "temp")
+    context = ExecutionContext(user_id="user-1", graph_exec_id="exec-cut")
+
+    saved = await AIMusicGeneratorBlock()._save_track(TRACK_URL, context, cut_at=5)
+
+    assert saved.startswith("data:audio/mpeg;base64,")
+    track = tmp_path / "saved.mp3"
+    track.write_bytes(base64.b64decode(saved.split(",", 1)[1]))
+    length = await ai_music_generator._audio_length(str(track))
+    assert length == pytest.approx(5, abs=0.1)
