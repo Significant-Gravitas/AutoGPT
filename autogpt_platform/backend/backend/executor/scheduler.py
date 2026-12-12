@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -129,7 +129,6 @@ from backend.copilot.scheduled_chats.notices import (
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
-from backend.data.api_activity import no_plan_report_enabled
 from backend.data.db_accessors import experts_db, orgs_db
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
 from backend.data.memory_schedule import ScopeRunKind
@@ -203,7 +202,14 @@ from backend.util.service import (
     expose,
 )
 from backend.util.settings import Config
-from backend.util.system_jobs import Jobstores, SystemJob, every
+from backend.util.system_jobs import (
+    SCHEDULER_OPERATION_TIMEOUT_SECONDS,
+    Jobstores,
+    SystemJob,
+    SystemJobSource,
+    every,
+    lend_event_loop,
+)
 from backend.util.timezone_utils import check_timezone_length
 
 if TYPE_CHECKING:
@@ -237,7 +243,6 @@ apscheduler_logger.addFilter(PrefixFilter("[Scheduler] [APScheduler]"))
 config = Config()
 
 # Timeout constants
-SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
 _RUNS_SKIPPED_WRITE_ATTEMPTS = 3
@@ -1752,7 +1757,6 @@ def _morning_briefing_crontab(user_id: str) -> str:
 
 
 _POSTHOG_LIFECYCLE_JOB_ID = "sync_posthog_lifecycles"
-_NO_PLAN_ACTIVITY_REPORT_JOB_ID = "report_no_plan_api_activity"
 RECORDING_PURGE_JOB_ID = "purge_expired_brain_dump_recordings"
 
 
@@ -2400,11 +2404,6 @@ def cleanup_auth_ip_events():
     run_async(_cleanup())
 
 
-def no_plan_api_activity_report():
-    """Post the daily report of API activity by accounts without a plan."""
-    return run_async(report_no_plan_api_activity())
-
-
 def cleanup_failed_push_subscriptions():
     """Delete push subscriptions that have exceeded the failure threshold."""
 
@@ -2484,35 +2483,6 @@ def erase_closed_accounts():
 def execution_accuracy_alerts():
     """Check execution accuracy and send alerts if drops are detected."""
     return report_execution_accuracy_alerts()
-
-
-# The dream modules import the batch executor, whose package imports this
-# module, so the dream jobs below import them where they run, as the other
-# dream job bodies in this module do.
-
-
-def execute_dream_pass_reaper() -> None:
-    """Close the dream passes of every user that outlived their lease
-    (``copilot/dream/reaper.py``). The run bounds itself, and that budget is
-    what stops it: ``run_async``'s timeout frees the job thread should the
-    event loop stall, but does not cancel the run."""
-    from backend.copilot.dream.reaper import REAPER_BUDGET_SECONDS, reap_expired_passes
-
-    run_async(reap_expired_passes(), timeout=REAPER_BUDGET_SECONDS + 30)
-
-
-def execute_dream_pass_retention() -> None:
-    """Delete the closed dream passes past their retention
-    (``copilot/dream/retention.py``), bounded the same way."""
-    from backend.copilot.dream.retention import (
-        RETENTION_BUDGET_SECONDS,
-        delete_expired_records,
-    )
-
-    run_async(
-        delete_expired_records(config.dream_pass_retention_days),
-        timeout=RETENTION_BUDGET_SECONDS + 60,
-    )
 
 
 class _KeptScheduleJobs:
@@ -3098,9 +3068,18 @@ class Scheduler(AppService):
     _block_load_error: Exception | None = None
 
     def __init__(
-        self, register_system_tasks: bool = True, throwaway_jobstores: bool = False
+        self,
+        register_system_tasks: bool = True,
+        throwaway_jobstores: bool = False,
+        system_jobs: Sequence[SystemJobSource] | None = None,
     ):
+        if register_system_tasks and system_jobs is None:
+            raise TypeError(
+                "A scheduler that registers system jobs is given them: "
+                "backend.scheduler_service.SYSTEM_JOBS"
+            )
         self.register_system_tasks = register_system_tasks
+        self.system_jobs = system_jobs or ()
         # Test servers: jobs a real scheduler saved in the platform database
         # must not run in them, and their tests' schedules must not land there.
         self.throwaway_jobstores = throwaway_jobstores
@@ -3155,6 +3134,7 @@ class Scheduler(AppService):
             target=_event_loop.run_forever, daemon=True, name="SchedulerEventLoop"
         )
         _event_loop_thread.start()
+        lend_event_loop(run_async)
 
         db_schema, db_url = self._jobstore_database()
         # Configure executors to limit concurrency without skipping jobs
@@ -3227,7 +3207,12 @@ class Scheduler(AppService):
         )
 
         system_jobs = (
-            [job for job in scheduler_system_jobs(config) if job.enabled]
+            [
+                job
+                for source in self.system_jobs
+                for job in source(config)
+                if job.enabled
+            ]
             if self.register_system_tasks
             else []
         )
@@ -3305,7 +3290,14 @@ class Scheduler(AppService):
         """After start: until then get_job only sees pending jobs, not the
         jobstore, so the "leave an unchanged job alone" check can't work."""
         if job.keep_if_unchanged:
-            stored = self.scheduler.get_job(job.id, jobstore=job.jobstore.value)
+            try:
+                stored = self.scheduler.get_job(job.id, jobstore=job.jobstore.value)
+            except Exception as e:
+                # A row whose function has since moved can't be rebuilt: replace it.
+                logger.warning(
+                    f"Stored job {job.id} unreadable, scheduling it afresh: {e}"
+                )
+                stored = None
             if stored is not None and _same_trigger(stored, job.trigger):
                 return
         self.scheduler.add_job(job.func, **_add_job_options(job))
@@ -4911,7 +4903,7 @@ class Scheduler(AppService):
     @expose
     def execute_report_no_plan_api_activity(self):
         """Manually post yesterday's report of no-plan API activity."""
-        return no_plan_api_activity_report()
+        return run_async(report_no_plan_api_activity())
 
     @expose
     def execute_report_stalled_account_erasures(self):
@@ -5559,11 +5551,8 @@ def _stored_size(data: Any) -> int:
 
 
 def scheduler_system_jobs(config: Config) -> list[SystemJob]:
-    """The system jobs declared here, in the order a start registers them."""
-    # The dream modules import the batch executor, whose package imports this
-    # module, so the reaper's interval is read here, at registration.
-    from backend.copilot.dream.reaper import REAPER_INTERVAL_MINUTES
-
+    """The scheduler's own system jobs, and those of features not yet moved
+    beside their code, in the order a start registers them."""
     return [
         # ALERTS — empty the ten-minute debounce window. Runs every minute so a
         # condition raised at :01 goes out at :11, not at the next quarter hour.
@@ -5701,20 +5690,6 @@ def scheduler_system_jobs(config: Config) -> list[SystemJob]:
             trigger=every(seconds=5),
             max_instances=1,
         ),
-        # The passes of every user that outlived their lease, closed.
-        SystemJob(
-            id="dream_pass_reaper",
-            func=execute_dream_pass_reaper,
-            trigger=every(minutes=REAPER_INTERVAL_MINUTES),
-            max_instances=1,
-        ),
-        # The closed passes past their retention, deleted, weekly.
-        SystemJob(
-            id="dream_pass_retention",
-            func=execute_dream_pass_retention,
-            trigger=CronTrigger(day_of_week="sun", hour=5, minute=30, timezone="UTC"),
-            max_instances=1,
-        ),
         # Safety net for the best-effort index writes: re-adds rows a failed
         # write missed and clears rows for jobs APScheduler auto-removed (fired
         # one-shots) outside our delete path.
@@ -5739,17 +5714,6 @@ def scheduler_system_jobs(config: Config) -> list[SystemJob]:
             id=_POSTHOG_LIFECYCLE_JOB_ID,
             func=sync_posthog_lifecycles,
             trigger=CronTrigger.from_crontab("15 4 * * *"),
-            max_instances=1,
-            after_start=True,
-            keep_if_unchanged=True,
-        ),
-        # Just after the UTC day it reports ends, and only where an account can be
-        # without a plan; kept like the PostHog sweep, so a late restart still runs it.
-        SystemJob(
-            id=_NO_PLAN_ACTIVITY_REPORT_JOB_ID,
-            func=no_plan_api_activity_report,
-            trigger=CronTrigger(hour=0, minute=5, timezone=ZoneInfo("UTC")),
-            enabled=no_plan_report_enabled(),
             max_instances=1,
             after_start=True,
             keep_if_unchanged=True,
