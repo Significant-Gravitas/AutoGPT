@@ -119,10 +119,9 @@ describe("applyNodeExecutionEvent", () => {
     expect(counter.writes).toEqual({ nodes: 0, edges: 0 });
   });
 
-  it("updates only the status when the payload is unchanged", () => {
+  it("updates the execution status without rebuilding unchanged payloads", () => {
     useNodeStore.getState().applyNodeExecutionEvent("1", createEvent());
-    const [firstResult] = useNodeStore.getState().getNodeExecutionResults("1");
-    const otherNode = useNodeStore.getState().nodes[0];
+    const before = useNodeStore.getState();
 
     useNodeStore
       .getState()
@@ -130,9 +129,16 @@ describe("applyNodeExecutionEvent", () => {
 
     const state = useNodeStore.getState();
     expect(state.getNodeStatus("1")).toBe("COMPLETED");
-    expect(state.getNodeExecutionResults("1")).toEqual([firstResult]);
-    expect(state.getNodeExecutionResults("1")[0]).toBe(firstResult);
-    expect(state.nodes[0]).toBe(otherNode);
+    expect(state.getNodeExecutionResults("1")).toMatchObject([
+      { status: "COMPLETED" },
+    ]);
+    expect(state.accumulatedNodeInputData).toBe(
+      before.accumulatedNodeInputData,
+    );
+    expect(state.accumulatedNodeOutputData).toBe(
+      before.accumulatedNodeOutputData,
+    );
+    expect(state.nodes[0]).toBe(before.nodes[0]);
   });
 
   it("replaces a result whose output changed and rebuilds its accumulated data", () => {
