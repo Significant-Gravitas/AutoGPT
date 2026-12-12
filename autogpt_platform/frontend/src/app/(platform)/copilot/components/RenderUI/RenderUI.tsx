@@ -10,6 +10,7 @@ import { TableBlockView } from "./components/TableBlockView";
 import { TimelineBlockView } from "./components/TimelineBlockView";
 import { WorkflowDiagramBlockView } from "./components/WorkflowDiagramBlockView";
 import { parseUIBlocks, type UIBlock } from "./helpers";
+import { KeepTable } from "@/app/(platform)/collections/components/KeepTable/KeepTable";
 
 interface Props {
   part: ToolUIPart;
@@ -75,6 +76,18 @@ function BlockView({ block, canAct, fileUrlBuilder }: BlockViewProps) {
     case "options":
       return <OptionsBlockView block={block} canAct={canAct} />;
     case "table":
-      return <TableBlockView block={block} />;
+      return (
+        <div className="flex min-w-0 flex-col gap-1">
+          <TableBlockView block={block} />
+          <KeepTable
+            source={{
+              kind: "shown",
+              title: block.title,
+              columns: block.columns,
+              rows: block.rows,
+            }}
+          />
+        </div>
+      );
   }
 }

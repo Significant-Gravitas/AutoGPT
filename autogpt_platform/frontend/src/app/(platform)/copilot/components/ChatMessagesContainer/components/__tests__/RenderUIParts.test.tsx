@@ -13,6 +13,15 @@ vi.mock("@/services/analytics/posthog-capture", () => ({
   capturePostHogEvent: vi.fn(),
 }));
 
+// A table's "Keep as a collection" reads a flag through React Query, which these
+// cards render without; it stays off here.
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/feature-flags/use-get-flag")
+  >()),
+  useGetFlag: () => false,
+}));
+
 function toolPart(overrides: Record<string, unknown>) {
   return {
     type: "tool-render_ui",

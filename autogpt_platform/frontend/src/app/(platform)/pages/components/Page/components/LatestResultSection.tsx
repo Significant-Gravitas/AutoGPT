@@ -10,14 +10,16 @@ import { trackPageRunStarted } from "@/services/pages/pages-analytics";
 import { useState } from "react";
 import { isRunActive } from "../helpers";
 import type { PageLive } from "../Page";
+import { KeepTable } from "@/app/(platform)/collections/components/KeepTable/KeepTable";
 import { BlockView } from "./CardsSection";
 
 interface Props {
   section: PageLatestResult;
   live?: PageLive;
+  pageID?: string;
 }
 
-export function LatestResultSection({ section, live }: Props) {
+export function LatestResultSection({ section, live, pageID }: Props) {
   const rowRun = useRowRun(live);
   if (!section.run_id) {
     return (
@@ -44,22 +46,37 @@ export function LatestResultSection({ section, live }: Props) {
       ) : null}
       {(section.blocks ?? []).map((block, index) => {
         const action = rowRuns.find((r) => r.block_index === index);
+        const keep =
+          block.type === "table" && pageID && live && section.run_id ? (
+            <KeepTable
+              source={{
+                kind: "page",
+                title: block.title ?? section.workflow_name,
+                pageID,
+                index: section.index,
+                block: index,
+                runID: section.run_id,
+              }}
+            />
+          ) : null;
         return (
-          <BlockView
-            key={index}
-            block={block}
-            rowAction={
-              action && live
-                ? {
-                    label: action.label,
-                    pendingRow: rowRun.pending?.startsWith(`${index}:`)
-                      ? Number(rowRun.pending.split(":")[1])
-                      : null,
-                    onRun: (row) => rowRun.start(action, index, row),
-                  }
-                : undefined
-            }
-          />
+          <div key={index} className="flex min-w-0 flex-col gap-1">
+            <BlockView
+              block={block}
+              rowAction={
+                action && live
+                  ? {
+                      label: action.label,
+                      pendingRow: rowRun.pending?.startsWith(`${index}:`)
+                        ? Number(rowRun.pending.split(":")[1])
+                        : null,
+                      onRun: (row) => rowRun.start(action, index, row),
+                    }
+                  : undefined
+              }
+            />
+            {keep}
+          </div>
         );
       })}
       {Object.keys(otherOutputs).length ? (

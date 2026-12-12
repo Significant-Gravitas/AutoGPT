@@ -45,6 +45,7 @@ export function Page({ page, live, editing, headerSlot }: Props) {
           key={`${section.index}-${section.kind}`}
           section={section}
           live={live}
+          pageID={page.id ?? undefined}
           editing={editing}
           isFirst={position === 0}
           isLast={position === last}

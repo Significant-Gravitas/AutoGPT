@@ -14,12 +14,12 @@ from backend.data.db import query_raw_with_schema
 
 from . import history, paging
 from .fields import FieldSet, stored_fields
-from .model import OTTO, OWNER, RowChange, Writer
+from .model import IMPORTED, OTTO, OWNER, RowChange, Writer
 from .undo import still_held
 from .undo_model import MAX_HISTORY_PAGE, HistoryPage, WriterName
 from .writers import writer_names
 
-WRITER_KINDS = ("user", "otto", "expert", "workflow", "rule")
+WRITER_KINDS = ("user", "import", "otto", "expert", "workflow", "rule")
 # Writers named in the filter are read from this many newest changes.
 WRITERS_SCANNED = 5_000
 
@@ -103,7 +103,7 @@ async def writers(user_id: str, collection_id: str) -> list[WriterName]:
 
 
 def _writer_filter(writer: str) -> Any:
-    if writer in (OWNER, OTTO):
+    if writer in (OWNER, IMPORTED, OTTO):
         return writer
     if writer in WRITER_KINDS:
         return {"startswith": f"{writer}:"}
