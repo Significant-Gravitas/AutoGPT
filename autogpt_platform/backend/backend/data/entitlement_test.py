@@ -244,7 +244,8 @@ async def test_a_team_orgs_plan_covers_an_active_member_without_a_plan(
         (_team(None), True, True),
         (_team(None), True, False),
         (_team(_plan(), is_live=False), True, True),
-        (OrgPlanSnapshot(org_id="team-org", exists=False), True, True),
+        # With a plan, so the missing organization is what refuses it.
+        (OrgPlanSnapshot(org_id="team-org", exists=False, plan=_plan()), True, True),
         (_team(_plan()), False, True),
         (PERSONAL.model_copy(update={"plan": _plan()}), True, True),
     ],

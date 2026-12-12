@@ -585,7 +585,6 @@ test.describe("organizations journey: a new employee's onboarding", () => {
             message: "Home should load in the company's organization",
           })
           .toContain(team.id);
-        expect([...homeScopes]).toEqual([team.id]);
 
         // The company's plan covers them in its organization only: they have
         // no plan of their own, and their personal organization still asks
@@ -608,6 +607,12 @@ test.describe("organizations journey: a new employee's onboarding", () => {
           saved.status(),
           "saving a workflow in their personal organization should ask for a plan of their own",
         ).toBe(402);
+        // Checked last, so it covers what Home asked for meanwhile too. The
+        // calls above are the test's own, not the page's.
+        expect(
+          [...homeScopes],
+          "Home's requests should all be in the company's organization",
+        ).toEqual([team.id]);
       },
     );
   });
