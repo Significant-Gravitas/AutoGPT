@@ -86,6 +86,9 @@ RESTARTED_VARIABLE = "VELOPACK_RESTART"
 # first after an install, and where the sign-in of each address the program
 # was started for is kept and revoked.
 FIRST_START = "first-start"
+# The note that the app's first window was answered on this account, where
+# no installer says which start is the first (started_before).
+STARTED = "started"
 SIGN_INS = "sign-ins.json"
 # What a list that holds something else than a list is set aside as, its
 # name with this after it (remember).
@@ -192,6 +195,24 @@ def take_first_start(own: Path, environ: Any = None) -> bool:
         logger.warning("The note of a first start could not be removed: %s", exc)
         return by_setup
     return True
+
+
+def started_before(own: Path) -> bool:
+    """Whether the window that says the app is here was answered on this
+    account before, by the note that leaves (note_started). For a Mac,
+    where no installer leaves a note of an install (note_first_start): the
+    app is opened from wherever it was put, and it says that it is here
+    until a person has seen it say so."""
+    return (own / STARTED).exists()
+
+
+def note_started(own: Path) -> None:
+    """Note that the window that says the app is here was answered: the
+    next start is no first one. OSError where the note can't be written,
+    and the window then comes again."""
+    from .. import local_state
+
+    local_state.write_file(own / STARTED, b"")
 
 
 def take_restarted(environ: Any = None) -> bool:
@@ -584,13 +605,16 @@ __all__ = [
     "RESTARTED_VARIABLE",
     "SIGN_INS",
     "SIGN_OUT_SECONDS",
+    "STARTED",
     "UNREADABLE",
     "answer",
     "note_first_start",
+    "note_started",
     "remember",
     "remembered",
     "remove_from_this_account",
     "sign_out",
+    "started_before",
     "state_folders",
     "take_first_start",
     "take_restarted",

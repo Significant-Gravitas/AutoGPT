@@ -1,7 +1,8 @@
 """The tray program in the standalone download: a second, windowed
-program in the Windows build's folder, and none in the others. The build's
-description, the script that makes it and the script that proves it are
-held to one name and to what the tray program really shows."""
+program in the Windows build's folder, and none in the others' folders. The
+build's description, the script that makes it and the script that proves
+it are held to one name and to what the tray program really shows. (The
+Mac's app, which is made beside the folder, is in test_tray_macos.py.)"""
 
 from __future__ import annotations
 
@@ -61,7 +62,12 @@ def test_the_tray_program_is_windowed_and_the_shim_a_console_program() -> None:
     started: the reason there are two files."""
     programs = re.findall(r'name="([\w-]+)",.*?console=(True|False)', SPEC, re.DOTALL)
 
-    assert programs == [("autogpt-shim", "True"), (packaged.TRAY_NAME, "False")]
+    assert programs == [
+        ("autogpt-shim", "True"),
+        (packaged.TRAY_NAME, "False"),
+        # The Mac app's own program, which is no part of the folder.
+        (packaged.MAC_APP_PROGRAM, "False"),
+    ]
     assert "COLLECT(  # noqa: F821\n    *programs,\n    *files," in SPEC, "one folder for both"
 
 
