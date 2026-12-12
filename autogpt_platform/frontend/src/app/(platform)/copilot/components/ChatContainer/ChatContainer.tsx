@@ -61,6 +61,7 @@ import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSele
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { ChatPeopleButton } from "../../sharing/ChatPeopleButton/ChatPeopleButton";
 import { useChatAuthors } from "../../sharing/useChatAuthors";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
   getKickoffAttemptToken,
@@ -267,8 +268,14 @@ export const ChatContainer = ({
   const isUsageExhausted = useIsUsageLimitReached(chatAuthProvider);
   const isLimitReached = isUsageExhausted || isUsageRefused;
   const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
+  // An organization whose plan has ended is read-only: the chat stays open to
+  // read, and the composer says why it takes nothing new.
+  const { readOnlyReason } = useOrgPlanStatus();
   const isInputDisabled =
-    isSessionUnavailable || !!isResolvingExpertIdentity || !!isKickoffStarting;
+    isSessionUnavailable ||
+    !!isResolvingExpertIdentity ||
+    !!isKickoffStarting ||
+    readOnlyReason !== null;
   // A fired (archived) expert's threads stay as read-only history — the
   // composer is replaced by a quiet notice so no new turns can be sent.
   const archivedExpertIdentity = expertIdentity?.isArchived
@@ -688,8 +695,9 @@ export const ChatContainer = ({
                             onStop={handleStop}
                             onEnqueue={onEnqueue ? handleEnqueue : undefined}
                             placeholder={
-                              (atReset && composer.placeholder) ||
-                              "What else can I help with?"
+                              readOnlyReason ??
+                              ((atReset && composer.placeholder) ||
+                                "What else can I help with?")
                             }
                             droppedFiles={droppedFiles}
                             onDroppedFilesConsumed={

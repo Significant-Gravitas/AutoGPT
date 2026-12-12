@@ -86,6 +86,38 @@ export async function setTeamPlan(admin: Page, org: Org, seats: number) {
   expect(plan?.in_effect, `${org.name}'s plan should be in effect`).toBe(true);
 }
 
+/** Moves a team organization's plan end date, as an admin does when sales
+ * says it has ended (a date in the past: the organization turns read-only)
+ * or has been renewed (a date ahead: everything works again at once).
+ * Answers whether the plan is in effect afterwards. */
+export async function setTeamPlanEnd(
+  admin: Page,
+  org: Org,
+  seats: number,
+  endsAt: Date,
+) {
+  const response = await admin.request.put(
+    `/api/proxy/api/admin/org-plans/orgs/${org.id}`,
+    {
+      data: {
+        tier: "BUSINESS",
+        seats,
+        status: "active",
+        ends_at: endsAt.toISOString(),
+        note: "Organizations journey",
+      },
+    },
+  );
+  expect(
+    response.ok(),
+    `ending ${org.name}'s plan on ${endsAt.toISOString()}: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+  const { plan } = (await response.json()) as {
+    plan: { in_effect: boolean } | null;
+  };
+  return plan?.in_effect === true;
+}
+
 /** Whether the backend has organizations on for the signed-in user, as its
  * flags answer says: through an admin's grant, or for every account on the
  * stack. The browser of a Playwright build doesn't read that answer. */

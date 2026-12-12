@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth/hooks/useAuth";
 import dynamic from "next/dynamic";
 import { parseAsString, useQueryState } from "nuqs";
 import { useState } from "react";
+import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { CopilotChatHost } from "./CopilotChatHost";
 import { ContextPanelAutoOpen } from "./components/ContextPanel/ContextPanelAutoOpen";
 import { CopilotModals } from "./components/CopilotModals/CopilotModals";
@@ -102,6 +103,7 @@ function MainArea({
               toggle + workspace-files trigger) that overlay the top-left
               corner. */}
           <div className="flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
+            <OrgPlanBanner />
             <LowCreditBanner />
             <NotificationBanner />
           </div>

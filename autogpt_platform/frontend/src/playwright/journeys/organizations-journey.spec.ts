@@ -1,4 +1,5 @@
-import type { Page } from "@playwright/test";
+import type { Page, Response } from "@playwright/test";
+import { waitForAgentPageLoad } from "../pages/library.page";
 import {
   adminGrantUnavailable,
   grantAdminRole,
@@ -65,6 +66,7 @@ import {
   removeMember,
   revokeOrgAccess,
   setTeamPlan,
+  setTeamPlanEnd,
   trackOrgRequests,
   type Org,
 } from "./organizations";
@@ -123,6 +125,17 @@ const PLAIN_MEMBERS_WALLET: ExpectedResponse = {
   method: "GET",
   url: /\/api\/proxy\/api\/credits(\?.*)?$/,
 };
+// Once a team plan has ended its organization is read-only, so the app's
+// paid requests there are refused by design, with the plan-ended message
+// (backend/data/org_plan_status.py).
+const PLAN_ENDED_REFUSAL: ExpectedResponse = {
+  status: 402,
+  url: /\/api\/proxy\/api\//,
+};
+// What the organization's read-only banner, Run and Otto's chat input say.
+const PLAN_ENDED_REASON =
+  /'s plan ended on .+\. Workflows and chats are read-only until it's renewed\./;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 interface TeamOrgs {
   /** A team organization the journey user owns, with an active plan,
@@ -515,6 +528,100 @@ test.describe("organizations journey: links", () => {
   });
 });
 
+test.describe("organizations journey: a plan that ends", () => {
+  test.skip(Boolean(noAdmin), noAdmin);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+  test.use({
+    expectedResponses: [PLAN_ENDED_REFUSAL],
+    flagOverrides: ORGANIZATIONS_ON,
+  });
+
+  test("once staff end its plan, a member still opens the organization's workflow, but Run and Otto's chat input say why they're off and the server refuses the run; once staff extend the plan, the member runs it", async ({
+    page,
+    journeyUser: _owner,
+    teamOrgs,
+    admin,
+    member,
+  }) => {
+    const stamp = uniqueStamp();
+    const team = await teamOrgs.create(stamp);
+    const owner = await inOrg(page, team);
+    const workflow = await createWorkflowIn(owner, `Plan end ${stamp}`);
+    await addMember(owner, member);
+
+    const ended = await setTeamPlanEnd(
+      admin.page,
+      team,
+      TEAM_SEATS,
+      new Date(Date.now() - DAY_MS),
+    );
+    expect(ended, "a plan whose end date has passed is not in effect").toBe(
+      false,
+    );
+
+    await openLibrary(member.page);
+    await switchOrganization(member.page, await openOrgMenu(member.page), team);
+    const chatInput = member.page.getByRole("textbox", {
+      name: "Chat message input",
+    });
+    // Polled: the input is also off for a moment while the workspace loads,
+    // before it knows the plan has ended.
+    await expect
+      .poll(
+        () =>
+          chatInput.evaluate(
+            (input) =>
+              input.getAttribute("placeholder") ??
+              input.getAttribute("data-placeholder"),
+          ),
+        { message: "Otto's chat input should say why it takes nothing new" },
+      )
+      .toMatch(PLAN_ENDED_REASON);
+    await expect(chatInput).toBeDisabled();
+
+    const readOnly = await openRunDialog(member.page, workflow.libraryAgentID);
+    await readOnly.getByTestId("agent-input-note").fill("Read-only");
+    await expect(
+      readOnly.getByText(PLAN_ENDED_REASON),
+      "the run dialog should say why it can't run",
+    ).toBeVisible();
+    await expect(
+      readOnly.getByRole("button", { name: "Start Task", exact: true }),
+    ).toBeDisabled();
+    const refused = await (
+      await inOrg(member.page, team)
+    ).post(`/graphs/${workflow.graphID}/execute/${workflow.graphVersion}`, {
+      inputs: { note: "Read-only" },
+      credentials_inputs: {},
+    });
+    expect(refused.status(), "the server should refuse the run too").toBe(402);
+    expect(
+      ((await refused.json()) as { detail: string }).detail,
+      "the refusal should say the plan has ended",
+    ).toContain("This organization's plan has ended");
+
+    const renewed = await setTeamPlanEnd(
+      admin.page,
+      team,
+      TEAM_SEATS,
+      new Date(Date.now() + 30 * DAY_MS),
+    );
+    expect(renewed, "an extended plan is in effect again").toBe(true);
+
+    const dialog = await openRunDialog(member.page, workflow.libraryAgentID);
+    await dialog.getByTestId("agent-input-note").fill("Renewed");
+    await expect(dialog.getByText(PLAN_ENDED_REASON)).toHaveCount(0);
+    const started = member.page.waitForResponse(isRunStart(workflow.graphID));
+    await dialog
+      .getByRole("button", { name: "Start Task", exact: true })
+      .click();
+    expect(
+      (await started).status(),
+      "the member's run should start once the plan is renewed",
+    ).toBe(200);
+  });
+});
+
 test.describe("organizations journey: making one", () => {
   test.skip(Boolean(noAdmin), noAdmin);
   test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
@@ -665,6 +772,27 @@ function whose(ids: string[], personal: Workflow, team: Workflow) {
 
 /** The journey user's personal organization and a team one they own, with a
  * workflow made in each. */
+// The workflow's page in the active organization, settled, with its run
+// dialog open: a workflow that has never run shows "Setup your task".
+async function openRunDialog(page: Page, libraryAgentID: string) {
+  await page.goto(`/library/agents/${libraryAgentID}`);
+  await waitForAgentPageLoad(page);
+  const setUp = page.getByRole("button", { name: "Setup your task" });
+  await expect(setUp).toBeVisible();
+  await setUp.click();
+  const dialog = page.getByRole("dialog", { name: "Run Workflow" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+function isRunStart(graphID: string) {
+  return (response: Response) =>
+    response.request().method() === "POST" &&
+    new URL(response.url()).pathname.includes(
+      `/api/graphs/${graphID}/execute/`,
+    );
+}
+
 async function twoOrganizations(page: Page, teamOrgs: TeamOrgs) {
   const stamp = uniqueStamp();
   const personal = await personalOrg(page);

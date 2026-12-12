@@ -8,6 +8,7 @@ import { humanizeCronExpression } from "@/lib/cron-expression-utils";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import {
   formatInTimezone,
   getTimezoneDisplayName,
@@ -18,6 +19,7 @@ import { LoadingSelectedContent } from "../LoadingSelectedContent";
 import { RunDetailCard } from "../RunDetailCard/RunDetailCard";
 import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { SelectedViewLayout } from "../SelectedViewLayout";
+import { PausedScheduleNotice } from "./components/PausedScheduleNotice/PausedScheduleNotice";
 import { SelectedScheduleActions } from "./components/SelectedScheduleActions/SelectedScheduleActions";
 import { SkippedRunsNotice } from "./components/SkippedRunsNotice/SkippedRunsNotice";
 import { useSelectedScheduleView } from "./useSelectedScheduleView";
@@ -47,6 +49,7 @@ export function SelectedScheduleView({
   const viewerTimezone = getViewerTimezone(useUserTimezone());
   const scheduleTimezone = schedule?.timezone || "UTC";
   const { user } = useAuth();
+  const { readOnlyReason } = useOrgPlanStatus();
 
   const breakpoint = useBreakpoint();
   const isLgScreenUp = isLargeScreen(breakpoint);
@@ -116,6 +119,10 @@ export function SelectedScheduleView({
               ) : null}
             </div>
 
+            {readOnlyReason ? (
+              <PausedScheduleNotice reason={readOnlyReason} />
+            ) : null}
+
             {schedule.skipped_runs ? (
               <SkippedRunsNotice
                 skippedRuns={schedule.skipped_runs}
@@ -154,28 +161,34 @@ export function SelectedScheduleView({
                     <Text variant="large" weight="medium">
                       Next run
                     </Text>
-                    <div className="flex items-center gap-3">
-                      <Text variant="body" as="span">
-                        {formatInTimezone(
-                          schedule.next_run_time,
-                          viewerTimezone,
-                          {
-                            year: "numeric",
-                            month: "long",
-                            day: "numeric",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                            hour12: false,
-                          },
-                        )}
-                      </Text>{" "}
-                      <Text variant="body" as="span" tone="muted">
-                        •
-                      </Text>{" "}
-                      <Text variant="body" as="span" tone="muted">
-                        {getTimezoneDisplayName(viewerTimezone)}
+                    {readOnlyReason ? (
+                      <Text variant="body">
+                        Paused until the plan is renewed
                       </Text>
-                    </div>
+                    ) : (
+                      <div className="flex items-center gap-3">
+                        <Text variant="body" as="span">
+                          {formatInTimezone(
+                            schedule.next_run_time,
+                            viewerTimezone,
+                            {
+                              year: "numeric",
+                              month: "long",
+                              day: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              hour12: false,
+                            },
+                          )}
+                        </Text>{" "}
+                        <Text variant="body" as="span" tone="muted">
+                          •
+                        </Text>{" "}
+                        <Text variant="body" as="span" tone="muted">
+                          {getTimezoneDisplayName(viewerTimezone)}
+                        </Text>
+                      </div>
+                    )}
                   </div>
                 </div>
               </RunDetailCard>

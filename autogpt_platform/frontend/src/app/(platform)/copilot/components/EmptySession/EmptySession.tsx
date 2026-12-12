@@ -32,6 +32,7 @@ import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
 import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { duration } from "@/components/styles/motion";
 
 interface Props {
@@ -116,8 +117,13 @@ export function EmptySession({
     isLoadingRecipient,
     selectRecipient,
   } = useRecipientPicker();
+  // An organization whose plan has ended is read-only: no new chats start.
+  const { readOnlyReason } = useOrgPlanStatus();
   const isComposerDisabled =
-    isCreatingSession || !!isInteractionLocked || !isTeamContextReady;
+    isCreatingSession ||
+    !!isInteractionLocked ||
+    !isTeamContextReady ||
+    readOnlyReason !== null;
   const suggestions = useSuggestedTasks({
     surface: intro.isVisible ? "intro" : "home",
     onSend: onStartTask ?? onSend,
@@ -240,11 +246,12 @@ export function EmptySession({
                   atReset={atReset}
                   isUploadingFiles={isUploadingFiles}
                   placeholder={
-                    atReset
+                    readOnlyReason ??
+                    (atReset
                       ? SEND_AT_RESET_PLACEHOLDER
                       : selectedExpert
                         ? getExpertInputPlaceholder(selectedExpert.name)
-                        : inputPlaceholder
+                        : inputPlaceholder)
                   }
                   className={cn(
                     "w-full max-md:[&_[data-slot=input-group-control]]:min-h-16",

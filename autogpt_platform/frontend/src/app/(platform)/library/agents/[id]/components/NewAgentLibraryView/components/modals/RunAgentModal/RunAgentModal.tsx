@@ -11,7 +11,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
+import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useEffect, useRef, useState } from "react";
 import { ScheduleAgentModal } from "../ScheduleAgentModal/ScheduleAgentModal";
 import { AIAgentSafetyPopup } from "./components/AIAgentSafetyPopup/AIAgentSafetyPopup";
@@ -127,6 +129,8 @@ export function RunAgentModal({
     keepsSkippedCredentials,
   });
 
+  const { readOnlyReason } = useOrgPlanStatus();
+  const isBlocked = readOnlyReason !== null;
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);
   const [isSafetyPopupOpen, setIsSafetyPopupOpen] = useState(false);
@@ -293,6 +297,16 @@ export function RunAgentModal({
                   : ""
               }`}
             >
+              {readOnlyReason ? (
+                <Text
+                  variant="small"
+                  tone="secondary"
+                  className="mb-3"
+                  data-testid="run-blocked-reason"
+                >
+                  {readOnlyReason}
+                </Text>
+              ) : null}
               <div className="flex items-center justify-end gap-3">
                 <RunActions
                   defaultRunType={defaultRunType}
@@ -301,6 +315,7 @@ export function RunAgentModal({
                   isExecuting={isExecuting}
                   isSettingUpTrigger={isSettingUpTrigger}
                   isRunReady={allRequiredInputsAreSet}
+                  isBlocked={isBlocked}
                   scheduleButton={
                     isTriggerRunType ? undefined : !allRequiredInputsAreSet ? (
                       <TooltipProvider>
@@ -332,7 +347,9 @@ export function RunAgentModal({
                       <Button
                         variant="secondary"
                         onClick={handleOpenScheduleModal}
-                        disabled={isExecuting || isSettingUpTrigger}
+                        disabled={
+                          isExecuting || isSettingUpTrigger || isBlocked
+                        }
                       >
                         Schedule Task
                       </Button>
