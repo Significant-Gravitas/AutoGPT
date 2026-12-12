@@ -630,14 +630,12 @@ def _scheduled_turn_permissions(
     )
 
 
-def _copilot_turn_job_is_paused(schedule_id: str) -> bool:
-    """Whether this process's job store holds *schedule_id* as paused.
-
-    APScheduler persists a pause as ``next_run_time = NULL``. A job that is
-    gone, or a read that fails, is not a pause: only a paused job says so.
-    """
+def _copilot_turn_job_status(
+    schedule_id: str,
+) -> Literal["active", "paused", "missing", "unavailable"]:
+    """APScheduler keeps paused jobs with ``next_run_time = NULL``."""
     if _scheduler_instance is None:
-        return False
+        return "unavailable"
     try:
         job = _scheduler_instance.scheduler.get_job(
             schedule_id, jobstore=Jobstores.EXECUTION.value
@@ -648,8 +646,10 @@ def _copilot_turn_job_is_paused(schedule_id: str) -> bool:
             schedule_id,
             exc_info=True,
         )
-        return False
-    return job is not None and job.next_run_time is None
+        return "unavailable"
+    if job is None:
+        return "missing"
+    return "paused" if job.next_run_time is None else "active"
 
 
 async def _routine_stopped_since_fire(args: "CopilotTurnJobArgs") -> bool:
@@ -663,15 +663,27 @@ async def _routine_stopped_since_fire(args: "CopilotTurnJobArgs") -> bool:
     """
     if args.routine_id is None:
         return False
-    # disable_routine switches the routine off before removing its jobs.
-    # Read the routine last so a job removed during the lookup can't hide
-    # the switch-off. A spent one-shot has already left the job store.
-    paused = (
-        args.cron is not None
-        and args.schedule_id is not None
-        and await asyncio.to_thread(_copilot_turn_job_is_paused, args.schedule_id)
-    )
     routine = await _routine_for_turn(args)
+    # A failure streak can pause the job while the routine is being read.
+    # Only recurring jobs remain in the store after firing.
+    if (
+        (routine is None or routine.enabled)
+        and args.cron is not None
+        and args.schedule_id is not None
+    ):
+        status = await asyncio.to_thread(_copilot_turn_job_status, args.schedule_id)
+        if status == "paused":
+            logger.info(
+                "Copilot turn schedule %s skipped — routine %s was paused while "
+                "it was firing",
+                args.schedule_id,
+                args.routine_id[:12],
+            )
+            return True
+        if status == "missing":
+            # disable_routine switches the routine off before removing its
+            # jobs. Check whether that happened during the job lookup.
+            routine = await _routine_for_turn(args)
     if routine is not None and not routine.enabled:
         logger.info(
             "Copilot turn schedule %s skipped — routine %s was switched off "
@@ -680,15 +692,6 @@ async def _routine_stopped_since_fire(args: "CopilotTurnJobArgs") -> bool:
             routine.id[:12],
         )
         await _self_delete_copilot_turn_schedule(args)
-        return True
-    # A pause is reversible. Keep the job unless the routine was switched off.
-    if paused:
-        logger.info(
-            "Copilot turn schedule %s skipped — routine %s was paused while "
-            "it was firing",
-            args.schedule_id,
-            args.routine_id[:12],
-        )
         return True
     return False
 

@@ -3107,6 +3107,47 @@ async def test_a_routine_switched_off_during_the_job_lookup_does_not_fire():
 
 
 @pytest.mark.asyncio
+async def test_a_routine_paused_during_the_routine_lookup_does_not_fire():
+    """A failure streak can pause the job while the final routine read is
+    in flight. The routine itself stays enabled, and the job can be resumed."""
+    db = MagicMock(record_routine_fired=AsyncMock())
+    db.get_routine = AsyncMock(return_value=_routine())
+    store = _JobStore()
+
+    def _pause_during_read(routine_id: str) -> ExpertRoutine:
+        store.pause()
+        return _routine()
+
+    def _pause_on_next_read() -> None:
+        db.get_routine.side_effect = _pause_during_read
+
+    args = _args(routine_id="routine-1", run_at=None, cron="0 9 * * *")
+    mocks = await _fire_while(args, db, _pause_on_next_read, store=store)
+
+    mocks["schedule_turn"].assert_not_awaited()
+    mocks["self_delete"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [None, RuntimeError("job store unavailable")],
+    ids=["missing", "unavailable"],
+)
+async def test_an_enabled_routine_still_fires_without_a_readable_job(error):
+    db = MagicMock(record_routine_fired=AsyncMock())
+    db.get_routine = AsyncMock(return_value=_routine())
+    store = _JobStore()
+    args = _args(routine_id="routine-1", run_at=None, cron="0 9 * * *")
+
+    with patch.object(store, "get_job", return_value=None, side_effect=error):
+        mocks = await _fire_while(args, db, lambda: None, store=store)
+
+    mocks["schedule_turn"].assert_awaited_once()
+    mocks["self_delete"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["switch_off", "pause"])
 async def test_a_routine_stopped_while_its_chat_is_created_does_not_start_its_run(
     stop,
