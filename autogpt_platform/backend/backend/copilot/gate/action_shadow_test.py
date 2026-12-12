@@ -534,23 +534,25 @@ async def test_shadow_never_reads_the_spend_ceiling(stores, events):
     assert (event["verdict"], event["reason_code"]) == ("run", "mode_run")
 
 
-async def test_a_card_approval_is_looked_at_and_left_for_the_confirm(stores, events):
-    approved = AsyncMock(return_value=True)
+async def test_a_confirm_runs_unjudged_and_its_card_is_left_unread(stores, events):
+    """Its card's Approve is the one answer, which the confirm itself takes."""
+    cards = MagicMock()
     with (
         _flags("shadow"),
-        _judges("ask_on_q1", "ask\nreason: x"),
-        patch(f"{_GATE}.approved_on_card", approved),
+        _judges("ask_on_q1", "ask\nreason: x") as models,
+        patch(f"{_GATE}.card_approval.get_redis_async", AsyncMock(return_value=cards)),
     ):
         await _call(_Action("confirm_expert_change"), confirmation_id="c-1")
         await _settled()
 
-    assert approved.await_args.kwargs == {"spend": False}
     (event,) = _recorded(events)
     assert (event["verdict"], event["decided_by"], event["reason_code"]) == (
         "run",
-        "approval",
-        "card_approved",
+        "policy",
+        "not_gated",
     )
+    assert cards.mock_calls == []
+    models.jev.assert_not_awaited()
 
 
 async def test_a_failed_whole_chat_reask_is_recorded_as_a_jev_error(stores, events):
@@ -599,61 +601,34 @@ class _StableWorkspaceWrite(_Action):
 
 
 @pytest.mark.parametrize(
-    "tool_name, rule, approved, enforced",
+    "tool_name, rule, enforced",
     [
-        pytest.param("browser_act", "allow", False, True, id="a rule allows it"),
-        pytest.param("bash_exec", "ask", False, False, id="a rule asks"),
-        pytest.param(None, None, False, True, id="its subject decides"),
-        pytest.param("bash_exec", None, True, True, id="a card approved it"),
-        pytest.param("bash_exec", None, False, False, id="the supervisor asks"),
+        pytest.param("browser_act", "allow", True, id="a rule allows it"),
+        pytest.param("bash_exec", "ask", False, id="a rule asks"),
+        pytest.param(None, None, True, id="its subject decides"),
+        pytest.param("confirm_expert_change", None, True, id="a confirm is not gated"),
+        pytest.param("bash_exec", None, False, id="the supervisor asks"),
     ],
 )
 async def test_shadow_records_what_enforce_does_beyond_the_plain_call(
-    stores, events, tool_name, rule, approved, enforced
+    stores, events, tool_name, rule, enforced
 ):
     """Shadow walks check_action's steps by hand, so each step is checked
     against the enforcing gate on the same call."""
     tool = _Action(tool_name) if tool_name else _StableWorkspaceWrite()
     if rule:
         stores.rule_for.return_value = RuleHit(rule=rule)
-    card = patch(f"{_GATE}.approved_on_card", AsyncMock(return_value=approved))
     with _flags(False):
         ungated = await _call(tool)
-    with card, _flags("enforce"), _judges("ask_on_q1", f"ask\nreason: {_REASON}"):
+    with _flags("enforce"), _judges("ask_on_q1", f"ask\nreason: {_REASON}"):
         ran = await _call(tool) == ungated
-    with card, _flags("shadow"), _judges("ask_on_q1", f"ask\nreason: {_REASON}"):
+    with _flags("shadow"), _judges("ask_on_q1", f"ask\nreason: {_REASON}"):
         await _call(tool)
         await _settled()
 
     assert ran is enforced
     (event,) = _recorded(events)
     assert (event["verdict"] == "run") is enforced
-
-
-class _DeclinedWhileRunning(_Action):
-    """The card's approval is gone by the time the call has run."""
-
-    def __init__(self, approval: AsyncMock):
-        super().__init__("confirm_expert_change")
-        self.approval = approval
-
-    async def _execute(self, user_id, session, **kwargs):
-        self.approval.return_value = False
-        return await super()._execute(user_id, session, **kwargs)
-
-
-async def test_a_card_approval_is_read_before_the_call_runs(stores, events):
-    approval = AsyncMock(return_value=True)
-    with (
-        _flags("shadow"),
-        _judges("ask_on_q1", "ask\nreason: x"),
-        patch(f"{_GATE}.approved_on_card", approval),
-    ):
-        await _call(_DeclinedWhileRunning(approval), confirmation_id="c-1")
-        await _settled()
-
-    (event,) = _recorded(events)
-    assert (event["verdict"], event["reason_code"]) == ("run", "card_approved")
 
 
 class _RewritesItsScript(_Action):

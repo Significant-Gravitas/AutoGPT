@@ -37,7 +37,7 @@ from .subject import Subject
 logger = logging.getLogger(__name__)
 config = ChatConfig()
 
-DecidedBy = Literal["policy", "rule", "approval", "jev", "llm"]
+DecidedBy = Literal["policy", "rule", "jev", "llm"]
 MODES: tuple[AutopilotMode, ...] = get_args(AutopilotMode)
 
 # Past this many judgements in flight a new one is dropped: a slow supervisor
@@ -97,8 +97,6 @@ class Inputs(BaseModel):
 
     # What the user had typed when the call was made, as the supervisor reads it.
     user_messages: list[str]
-    # A proposal card approved the call; nothing more is read for it.
-    approved: bool = False
     subject: Subject | None = None
     # The files the call runs, as ``gate_context`` read them; None when it
     # runs none.
@@ -171,15 +169,9 @@ def sampled(session_id: str) -> bool:
     return int.from_bytes(digest[:8], "big") / 2**64 < config.gate_shadow_sample_rate
 
 
-def unjudged(
-    effect: Effect, subject: Subject | None, *, approved: bool = False
-) -> Finding:
-    """A call every mode runs: it is not gated, or its card was approved."""
-    verdict = ModeVerdict(
-        verdict="run",
-        decided_by="approval" if approved else "policy",
-        reason_code="card_approved" if approved else "not_gated",
-    )
+def unjudged(effect: Effect, subject: Subject | None) -> Finding:
+    """A call every mode runs, because no mode gates it."""
+    verdict = ModeVerdict(verdict="run", decided_by="policy", reason_code="not_gated")
     return Finding(
         effect=effect,
         subject_kind=_subject_kind(subject),

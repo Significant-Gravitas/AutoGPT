@@ -24,7 +24,8 @@ from backend.copilot.tools import TOOL_REGISTRY
 
 # The mode table each policy version decided with. Shadow decisions are counted
 # by version, so a new table is a new policy: raise POLICY_VERSION and add it.
-_TABLE_OF_POLICY_VERSION = {1: "4aebe009aea2"}
+# 2: the confirms left the gate (their card's Approve applies them); same table.
+_TABLE_OF_POLICY_VERSION = {1: "4aebe009aea2", 2: "4aebe009aea2"}
 
 
 def test_every_registry_tool_has_an_effect():
