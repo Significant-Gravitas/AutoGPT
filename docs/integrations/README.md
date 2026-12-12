@@ -666,6 +666,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Search Google Developer Docs](block-integrations/google/developer_docs.md#search-google-developer-docs) | Search Google's developer documentation and return the best-matching passages with links to their pages |
 | [Search Google Maps Platform Docs](block-integrations/google/maps_platform_docs.md#search-google-maps-platform-docs) | Search Google Maps Platform documentation and code samples and return the best-matching passages with their source links |
 | [Slant3D Order Webhook](block-integrations/slant3d/webhook.md#slant3d-order-webhook) | This block triggers on Slant3D order status updates and outputs the event details, including tracking information when orders are shipped |
+| [Tenki Run Code](block-integrations/tenki/code_execution.md#tenki-run-code) | Run a shell command in a fresh Luxor cloud sandbox |
 | [Treg Call Tool](block-integrations/treg/call_tool.md#treg-call-tool) | Call any of Treg's 4,000+ tools by id (SEO, social, ads, people and company data, scraping, generation), or a tool your Treg team registered |
 | [Treg Get Tool](block-integrations/treg/catalog.md#treg-get-tool) | Look up one Treg tool before calling it: the inputs it takes, its price, and every other provider of the same job |
 | [Treg Search Catalog](block-integrations/treg/catalog.md#treg-search-catalog) | Search Treg's catalog of 4,000+ tools by the job you need done, with each tool's price and success rate |
