@@ -335,6 +335,156 @@ async def test_asking_for_a_slot_while_the_request_holds_one_is_counted(
     assert second.tx.call_count == int(not fail)
 
 
+def _transactions_recording_ends(mocker, order: list[str]) -> None:
+    """A client whose every ``tx()`` is a new transaction, and whose end is
+    appended to *order*, however it ends."""
+
+    @asynccontextmanager
+    async def transaction(**_kwargs):
+        try:
+            yield MagicMock()
+        finally:
+            order.append("transaction ends")
+
+    fake_prisma = MagicMock()
+    fake_prisma.tx.side_effect = transaction
+    mocker.patch.object(tenancy, "prisma", fake_prisma)
+
+
+_SCOPE = ("user-1", "org-1", "team-1")
+# How a task the request started is inside a barrier on its transaction: a
+# barrier that joined the transaction, or one that reuses locks a barrier
+# around it took in it.
+_INSIDE = {
+    "joined": lambda: tenancy.live_request_transaction(),
+    "joined by a workflow barrier": lambda: tenancy._request_or_direct_transaction(),
+    "reusing the scope's read": lambda: tenancy._live_context_barrier(*_SCOPE),
+    "reusing the actor's lock": lambda: tenancy._live_actor_context(*_SCOPE[:2]),
+    "reusing workflow locks": lambda: tenancy.agent_graph_attachment_barriers(
+        ["graph-1"]
+    ),
+}
+
+
+@asynccontextmanager
+async def _locks_held_around(inside: str):
+    """What a barrier around the task holds, for the barriers that reuse it."""
+    if inside == "reusing the scope's read":
+        with tenancy._holding_read(_SCOPE, None):
+            yield
+        return
+    if inside == "reusing the actor's lock":
+        token = tenancy._active_actor_scopes.set(frozenset({_SCOPE[:2]}))
+    elif inside == "reusing workflow locks":
+        token = tenancy._active_graph_scopes.set(frozenset({"graph-1"}))
+    else:
+        yield
+        return
+    try:
+        yield
+    finally:
+        if inside == "reusing the actor's lock":
+            tenancy._active_actor_scopes.reset(token)
+        else:
+            tenancy._active_graph_scopes.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inside", list(_INSIDE))
+async def test_the_request_ends_a_task_still_inside_a_barrier_on_it_first(
+    mocker, inside: str
+):
+    """A task the request started, still inside a barrier on the request's
+    transaction when the request ends it, relies on locks that go with the
+    transaction. The request cancels it and waits for it before the
+    transaction ends, and counts it with the tasks that outlived it."""
+    order: list[str] = []
+    _transactions_recording_ends(mocker, order)
+    in_barrier = asyncio.Event()
+    outlived = "autogpt_live_request_transactions_outlived_total"
+    before = REGISTRY.get_sample_value(outlived) or 0.0
+    task: asyncio.Task | None = None
+
+    async def stay_inside() -> None:
+        try:
+            async with _INSIDE[inside]():
+                in_barrier.set()
+                await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            order.append("task cancelled")
+            raise
+
+    try:
+        async with asyncio.timeout(10):
+            async with tenancy.live_request_transaction():
+                async with _locks_held_around(inside):
+                    task = asyncio.create_task(stay_inside())
+                    await in_barrier.wait()
+    finally:
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert order == ["task cancelled", "transaction ends"]
+    assert REGISTRY.get_sample_value(outlived) == before + 1
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_doesnt_end_the_transaction_before_a_turn_under_way(
+    mocker,
+):
+    """Cancelled again while it waits for a turn under way, the request still
+    ends its transaction only once the turn has ended, and then is cancelled."""
+    order: list[str] = []
+    _transactions_recording_ends(mocker, order)
+    in_turn, finish = asyncio.Event(), asyncio.Event()
+
+    async def turn(tx) -> None:
+        async with tenancy._one_at_a_time(tx):
+            in_turn.set()
+            await finish.wait()
+            order.append("turn ends")
+
+    turns: list[asyncio.Task] = []
+
+    async def request() -> None:
+        async with tenancy.live_request_transaction() as tx:
+            turns.append(asyncio.create_task(turn(tx)))
+            await in_turn.wait()
+
+    requesting = asyncio.create_task(request())
+    async with asyncio.timeout(10):
+        await in_turn.wait()
+        # The request reaches the end of its barrier and waits for the turn.
+        for _ in range(5):
+            await asyncio.sleep(0)
+        requesting.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert order == []
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await requesting
+        await turns[0]
+
+    assert order == ["turn ends", "transaction ends"]
+
+
+@pytest.mark.asyncio
+async def test_a_task_asking_for_a_turn_it_holds_is_refused(mocker):
+    """Turns don't nest: the lock isn't reentrant, so a second turn would wait
+    for the task's own first one for good. Bounded, so it fails rather than
+    hangs."""
+    _transactions_recording_ends(mocker, [])
+
+    async with asyncio.timeout(10):
+        async with tenancy.live_request_transaction() as tx:
+            async with tenancy._one_at_a_time(tx):
+                with pytest.raises(RuntimeError, match="turns don't nest"):
+                    async with tenancy._one_at_a_time(tx):
+                        pass
+
+
 def test_no_org_degrades_to_personal_ownership():
     assert visibility_filter("u1", None, []) == {"userId": "u1"}
 

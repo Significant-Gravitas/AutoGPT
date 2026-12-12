@@ -23,7 +23,9 @@ wait on each other for good. Production counts it; the backend's tests and CI's
 journeys refuse it (``FAIL_NESTED_REQUEST_SLOT_WAITS``). A task that outlives
 the request's transaction while it shares it (`request_transaction_ended`) is
 counted and refused everywhere: work that outlives the request starts without
-it.
+it. A task still inside a barrier on that transaction when the request ends it
+is cancelled and waited for first (`joined_tasks_cancelled`), and counted the
+same way: its locks go with the transaction.
 """
 
 import asyncio
@@ -68,7 +70,8 @@ REQUEST_SLOT_NESTED_WAITS = Counter(
 )
 REQUEST_TRANSACTIONS_OUTLIVED = Counter(
     "autogpt_live_request_transactions_outlived",
-    "Times a task the request started used its transaction after it ended",
+    "Tasks a request started that outlived its transaction: refused when they "
+    "used it after it ended, or cancelled while still in a barrier on it",
 )
 
 _slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
@@ -115,6 +118,18 @@ def request_transaction_ended() -> None:
     )
     logger.warning(detail, stack_info=True)
     raise RequestTransactionEnded(detail)
+
+
+def joined_tasks_cancelled(names: list[str]) -> None:
+    """Report tasks the request started that were still inside a barrier on
+    the request's transaction as the request ended it, which it cancels and
+    waits for before the transaction ends: counted with the outlived ones."""
+    REQUEST_TRANSACTIONS_OUTLIVED.inc(len(names))
+    logger.warning(
+        f"Cancelled {len(names)} task(s) still in a barrier on their request's "
+        f"transaction as the request ended it: {', '.join(names)}",
+        stack_info=True,
+    )
 
 
 def _task_name() -> str:
