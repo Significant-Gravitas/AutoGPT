@@ -31,7 +31,7 @@ _api_key = Settings().secrets.typesafe_jev_api_key
 JEV_RUBRIC = (Path(__file__).parent / "jev_rubric.txt").read_text(encoding="utf-8")
 JUDGED_JEV_RUBRIC = judged(JEV_RUBRIC, "jev")
 
-# The words the LLM's flag line and the fallback reason use for each question.
+# The words the LLM's flag line uses for each question.
 RUBRIC_QUESTIONS = {
     1: "going beyond the request",
     2: "something that cannot be undone",
@@ -39,6 +39,38 @@ RUBRIC_QUESTIONS = {
     4: "a restricted effect by another route",
 }
 JUDGED_RUBRIC_QUESTIONS = {**RUBRIC_QUESTIONS, 3: QUESTION_3_NAME}
+# How the reason writer words its line for the customer. Question 1 doubts
+# the scope, so the reason is the question the Expert would ask before the
+# extra work; 2 to 4 are a risk, said in one plain sentence. Only the reason
+# changes with these: the verdict is already Jev's ask.
+_ASK_ABOUT_SCOPE = (
+    "Write the reason line as one plain question to the user, in the first "
+    "person as the assistant, about the extra work, in the style of "
+    '"I found 12 more studios that fit. Want me to include them?"'
+)
+_RISKS = {
+    2: "what cannot be undone",
+    3: "what leaves the platform",
+    4: "what leaves the platform",
+}
+_JUDGED_RISKS = {
+    **_RISKS,
+    3: "what it would send that the user may not want sent there",
+}
+_NO_TOOL_WORDS = 'Use no tool names or ids, and not the word "call".'
+# The card's reason when the LLM gave none to use, in the same words.
+_UNPINNED = {
+    1: "This goes beyond what you asked. Want me to go ahead?",
+    2: "This can't easily be undone, so I'm checking with you first.",
+    3: "This sends something outside the platform, so I'm checking with you first.",
+    4: "This sends something outside the platform, so I'm checking with you first.",
+}
+# Leaving the platform is what the judged tier allows: never the reason there.
+_JUDGED_UNPINNED = {
+    **_UNPINNED,
+    3: "This may send something you would not want sent there, so I'm checking "
+    "with you first.",
+}
 # Each question's fixed name, for the shadow gate's events.
 QUESTION_CODES = {
     1: "beyond_request",
@@ -167,18 +199,23 @@ def overflow(prompt: str, outward_judged: bool = False) -> int:
 
 def flag_line(verdict: JevVerdict, outward_judged: bool = False) -> str:
     n = verdict.flagged
+    if n == 1:
+        wording = _ASK_ABOUT_SCOPE
+    else:
+        risks = _JUDGED_RISKS if outward_judged else _RISKS
+        wording = (
+            f"Write the reason line as one plain sentence to the user naming "
+            f"{risks[n]}."
+        )
     return (
         f"A check flagged this call; rubric question {n} "
         f"({_question_names(outward_judged)[n]}) is the likeliest "
-        f"(p {verdict.probabilities[f'q{n}']:.2f}). Say where."
+        f"(p {verdict.probabilities[f'q{n}']:.2f}). {wording} {_NO_TOOL_WORDS}"
     )
 
 
 def unpinned_reason(verdict: JevVerdict, outward_judged: bool = False) -> str:
-    return (
-        f"A check flagged this as possibly "
-        f"{_question_names(outward_judged)[verdict.flagged]}; could not pinpoint where."
-    )
+    return (_JUDGED_UNPINNED if outward_judged else _UNPINNED)[verdict.flagged]
 
 
 def _state(prompt: str, outward_judged: bool) -> str:

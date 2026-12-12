@@ -7,6 +7,9 @@ import {
 import { Button } from "@/components/atoms/Button/Button";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
+import { useContext } from "react";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
+import { stopSubWorkWords } from "./cardWords";
 
 interface Props {
   sessionId: string;
@@ -14,6 +17,7 @@ interface Props {
 
 export function BackgroundSubtaskStop({ sessionId }: Props) {
   const queryClient = useQueryClient();
+  const words = stopSubWorkWords(useContext(ChatCopyContext).tasksOn);
   const { mutate, isPending } = usePostV2CancelSessionTask({
     mutation: {
       onSuccess: (response) => {
@@ -33,7 +37,7 @@ export function BackgroundSubtaskStop({ sessionId }: Props) {
 
   function showStopError() {
     toast({
-      title: "Could not stop subtask",
+      title: words.failed,
       description: "Please try again.",
       variant: "destructive",
     });
@@ -45,7 +49,7 @@ export function BackgroundSubtaskStop({ sessionId }: Props) {
       size="small"
       disabled={isPending}
       onClick={stop}
-      aria-label="Stop background subtask"
+      aria-label={words.label}
     >
       {isPending ? "Stopping…" : "Stop"}
     </Button>

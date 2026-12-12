@@ -13,6 +13,7 @@ import {
   reasonLine,
   ruleSubjectName,
 } from "../../helpers";
+import { approveOneLabel, rejectOneLabel } from "../../actionWords";
 import { ApprovalHeadline } from "../ApprovalHeadline";
 import { ApproveSplitButton } from "./ApproveSplitButton";
 import { ChangePreview } from "./ChangePreview";
@@ -34,6 +35,10 @@ interface Props {
   note?: string | null;
   // Home's dialog pins them in its own footer.
   hideActions?: boolean;
+  // The action its buttons name; null says Approve and Reject.
+  verb?: string | null;
+  // Inside a task card, whose title is an h3, the headline is an h4.
+  headingLevel?: "h3" | "h4";
 }
 
 export function ApprovalCard({
@@ -45,6 +50,8 @@ export function ApprovalCard({
   onReject,
   note = null,
   hideActions = false,
+  verb = null,
+  headingLevel = "h3",
 }: Props) {
   const fields = useApprovalFields(item);
   const reason = reasonLine(item) ?? note;
@@ -56,6 +63,7 @@ export function ApprovalCard({
       item={item}
       status={status}
       expertName={expertName}
+      verb={verb}
       onApprove={onApprove}
       onReject={onReject}
     />
@@ -69,7 +77,7 @@ export function ApprovalCard({
         className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-3"
       >
         <div className="min-w-0 flex-1">
-          <ApprovalHeadline item={item} />
+          <ApprovalHeadline item={item} headingLevel={headingLevel} />
         </div>
         {actions}
       </article>
@@ -78,7 +86,7 @@ export function ApprovalCard({
 
   return (
     <article aria-busy={busy} className="flex flex-col gap-2 px-4 py-3">
-      <ApprovalHeadline item={item} />
+      <ApprovalHeadline item={item} headingLevel={headingLevel} />
       <div
         // oxlint-disable-next-line design-system/no-arbitrary-values -- aligns the body with the headline text after its 38px icon column
         className="flex flex-col gap-3 sm:pl-[38px]"
@@ -106,6 +114,7 @@ export function ApprovalCard({
             idsWhenAlone={!item.headline.object}
             references={item.blockId ? [] : item.references}
             referenceTotals={item.referenceTotals}
+            shown={item.shown}
           />
         )}
         {actions}
@@ -121,6 +130,7 @@ interface ActionsProps {
   onApprove: (rule?: ChatRule, scope?: RuleScope) => void;
   onReject: () => void;
   aside?: ReactNode;
+  verb?: string | null;
 }
 
 export function ApprovalActions({
@@ -130,13 +140,14 @@ export function ApprovalActions({
   onApprove,
   onReject,
   aside = null,
+  verb = null,
 }: ActionsProps) {
   const read = isHeldRead(item);
   const busy = status !== "idle";
   return (
     <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:flex-wrap">
       <ApproveSplitButton
-        label={read ? `Release to ${item.reader}` : "Approve"}
+        label={read ? `Release to ${item.reader}` : approveOneLabel(verb)}
         subjectName={ruleSubjectName(item.subject)}
         expertName={expertName}
         rules={read || item.spend ? [] : item.chatRulesAllowed}
@@ -156,7 +167,7 @@ export function ApprovalActions({
           ? "Rejecting…"
           : read
             ? "Keep it out"
-            : "Reject"}
+            : rejectOneLabel(verb)}
       </Button>
       {aside && (
         <div className="col-span-2 flex justify-end sm:ml-auto sm:self-center">

@@ -216,6 +216,17 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     done: "Checked your team",
     empty: "no one yet",
   },
+  list_team_tasks: {
+    category: "team",
+    running: "Checking the team's tasks",
+    done: "Checked the team's tasks",
+    empty: "none yet",
+  },
+  offer_next_step: {
+    category: "team",
+    running: "Offering a next step",
+    done: "Offered a next step",
+  },
   list_expert_chats: {
     category: "team",
     running: "Looking through expert chats",

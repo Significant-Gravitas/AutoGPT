@@ -6,9 +6,11 @@ Handles all database operations for pending human reviews.
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Awaitable, Optional
+from typing import Optional
 
+from prisma import Prisma
 from prisma.enums import ReviewStatus
+from prisma.errors import UniqueViolationError
 from prisma.models import (
     AgentGraphExecution,
     AgentNodeExecution,
@@ -16,7 +18,11 @@ from prisma.models import (
     LibraryAgent,
     PendingHumanReview,
 )
-from prisma.types import PendingHumanReviewUpdateInput, PendingHumanReviewWhereInput
+from prisma.types import (
+    PendingHumanReviewCreateInput,
+    PendingHumanReviewUpdateManyMutationInput,
+    PendingHumanReviewWhereInput,
+)
 from pydantic import BaseModel, ValidationError
 
 from backend.api.features.graph_executions.review.model import (
@@ -32,6 +38,7 @@ from backend.copilot.constants import (
     parse_node_id_from_exec_id,
     step_card_id,
 )
+from backend.data.db import transaction
 from backend.data.execution import get_graph_execution_meta
 from backend.notifications.review_alerts import sync_awaiting_review
 from backend.util.json import SafeJson
@@ -220,7 +227,8 @@ async def get_or_create_human_review(
     """
     Get existing review or create a new pending review entry.
 
-    Uses upsert with empty update to get existing or create new review in a single operation.
+    An existing review is kept as it is, also when an identical call opens it
+    at the same moment.
 
     Args:
         user_id: ID of the user who owns this review
@@ -241,24 +249,20 @@ async def get_or_create_human_review(
     try:
         logger.debug(f"Getting or creating review for node {node_exec_id}")
 
-        # Upsert - get existing or create new review
-        review = await PendingHumanReview.prisma().upsert(
-            where={"nodeExecId": node_exec_id},
-            data={
-                "create": {
-                    "userId": user_id,
-                    "nodeExecId": node_exec_id,
-                    **_scope_columns(
-                        graph_exec_id, graph_id, graph_version, chat_session_id
-                    ),
-                    "payload": SafeJson(input_data),
-                    "instructions": message,
-                    "editable": editable,
-                    "status": ReviewStatus.WAITING,
-                    **({"organizationId": organization_id} if organization_id else {}),
-                    **({"teamId": team_id} if team_id else {}),
-                },
-                "update": {},  # Do nothing on update - keep existing review as is
+        review = await _get_or_create_review(
+            node_exec_id,
+            {
+                "userId": user_id,
+                "nodeExecId": node_exec_id,
+                **_scope_columns(
+                    graph_exec_id, graph_id, graph_version, chat_session_id
+                ),
+                "payload": SafeJson(input_data),
+                "instructions": message,
+                "editable": editable,
+                "status": ReviewStatus.WAITING,
+                **({"organizationId": organization_id} if organization_id else {}),
+                **({"teamId": team_id} if team_id else {}),
             },
         )
 
@@ -290,6 +294,30 @@ async def get_or_create_human_review(
             processed=review.processed,
             node_exec_id=review.nodeExecId,
         )
+
+
+async def _get_or_create_review(
+    node_exec_id: str, create: PendingHumanReviewCreateInput
+) -> PendingHumanReview:
+    """The review under the id, made from ``create`` when there is none.
+
+    The upsert reads, then creates, so an identical call opening the same
+    review at the same moment (two of one parallel tool batch share a review
+    id) can create it in between. This one's create then fails on the id, and
+    it reads back the row the other made, as the upsert would a moment later.
+    """
+    try:
+        return await PendingHumanReview.prisma().upsert(
+            where={"nodeExecId": node_exec_id},
+            data={"create": create, "update": {}},
+        )
+    except UniqueViolationError:
+        raced = await PendingHumanReview.prisma().find_unique(
+            where={"nodeExecId": node_exec_id}
+        )
+        if raced is None:
+            raise
+        return raced
 
 
 async def record_gate_approval(
@@ -749,6 +777,8 @@ def _names_its_node(node_exec_id: str) -> bool:
 async def process_all_reviews_for_execution(
     user_id: str,
     review_decisions: dict[str, tuple[ReviewStatus, SafeJsonData | None, str | None]],
+    *,
+    answered_elsewhere: set[str] | None = None,
 ) -> dict[str, PendingHumanReviewModel]:
     """Process all pending reviews for an execution with approve/reject decisions.
 
@@ -758,6 +788,9 @@ async def process_all_reviews_for_execution(
     Args:
         user_id: User ID for ownership validation
         review_decisions: Map of node_exec_id -> (status, reviewed_data, message)
+        answered_elsewhere: When given, gets the node_exec_ids another request
+            had already answered the same way, before this call or racing it:
+            returned, but not written by this call
 
     Returns:
         Dict of node_exec_id -> updated review model (includes already-processed reviews)
@@ -802,6 +835,9 @@ async def process_all_reviews_for_execution(
                 f"{review.status}, cannot change to {requested_status}"
             )
 
+    if answered_elsewhere is not None:
+        answered_elsewhere.update(r.nodeExecId for r in already_processed)
+
     # Log if we're handling a race condition (some reviews already processed)
     if already_processed:
         already_processed_ids = [r.nodeExecId for r in already_processed]
@@ -810,9 +846,7 @@ async def process_all_reviews_for_execution(
             f"processed by concurrent request: {already_processed_ids}"
         )
 
-    # Create parallel update tasks for reviews that still need processing
-    update_tasks: list[Awaitable[PendingHumanReview | None]] = []
-
+    answers: list[_Answer] = []
     for review in reviews_to_process:
         new_status, reviewed_data, message = review_decisions[review.nodeExecId]
         has_data_changes = reviewed_data is not None and reviewed_data != review.payload
@@ -821,7 +855,7 @@ async def process_all_reviews_for_execution(
         if has_data_changes and not review.editable:
             raise ValueError(f"Review {review.nodeExecId} is not editable")
 
-        update_data: PendingHumanReviewUpdateInput = {
+        update_data: PendingHumanReviewUpdateManyMutationInput = {
             "status": new_status,
             "reviewMessage": message,
             "wasEdited": has_data_changes,
@@ -831,14 +865,11 @@ async def process_all_reviews_for_execution(
         if has_data_changes:
             update_data["payload"] = SafeJson(reviewed_data)
 
-        task = PendingHumanReview.prisma().update(
-            where={"nodeExecId": review.nodeExecId},
-            data=update_data,
-        )
-        update_tasks.append(task)
+        answers.append((review.nodeExecId, update_data, new_status))
 
-    # Execute all updates in parallel and get updated reviews
-    updated_reviews = await asyncio.gather(*update_tasks) if update_tasks else []
+    updated_reviews = (
+        await _answer_all(user_id, answers, lost=answered_elsewhere) if answers else []
+    )
 
     # Re-derive the "waiting on your review" alert from the live queue, so
     # clearing the last item resolves it rather than leaving a stale alert.
@@ -877,6 +908,59 @@ async def process_all_reviews_for_execution(
         )
 
     return result
+
+
+# One card's answer: its node_exec_id, the columns to write, the decision.
+_Answer = tuple[str, PendingHumanReviewUpdateManyMutationInput, ReviewStatus]
+
+
+async def _answer_all(
+    user_id: str, answers: list[_Answer], *, lost: set[str] | None = None
+) -> list[PendingHumanReview]:
+    """Write a request's answers all or none, as the read before them refuses
+    it whole: a card another answer took first rolls the rest back, so a
+    grouped answer never half lands. In one order, so two grouped answers
+    sharing cards never deadlock. *lost* gets each card another answer wrote
+    the same way first."""
+    async with transaction() as tx:
+        return [
+            await _answer_if_waiting(tx, user_id, node_exec_id, data, status, lost=lost)
+            for node_exec_id, data, status in sorted(answers, key=lambda a: a[0])
+        ]
+
+
+async def _answer_if_waiting(
+    client: Prisma,
+    user_id: str,
+    node_exec_id: str,
+    data: PendingHumanReviewUpdateManyMutationInput,
+    status: ReviewStatus,
+    *,
+    lost: set[str] | None = None,
+) -> PendingHumanReview:
+    """Write an answer only while the card still waits. When a concurrent
+    answer landed between the read and this write, that one stands: the same
+    decision reads as this one's (and the card goes in *lost*), and a
+    different one is refused, so two answers racing never both land."""
+    written = await PendingHumanReview.prisma(client).update_many(
+        where={
+            "nodeExecId": node_exec_id,
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+        },
+        data=data,
+    )
+    row = await PendingHumanReview.prisma(client).find_first(
+        where={"nodeExecId": node_exec_id, "userId": user_id}
+    )
+    if row is None or (written == 0 and row.status != status):
+        raise ValueError(
+            f"Review {node_exec_id} was already processed with status "
+            f"{row.status if row else 'and is gone'}, cannot change to {status}"
+        )
+    if written == 0 and lost is not None:
+        lost.add(node_exec_id)
+    return row
 
 
 async def update_review_processed_status(node_exec_id: str, processed: bool) -> None:

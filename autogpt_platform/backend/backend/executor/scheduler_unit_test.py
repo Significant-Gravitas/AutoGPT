@@ -22,6 +22,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from pydantic import ValidationError
 
 from backend.api.features.experts.models import ExpertRoutine
 from backend.api.features.onboarding_dump.storage import RECORDING_PURGE_INTERVAL
@@ -3740,3 +3741,33 @@ def _wait_until(condition, timeout: float = 5.0) -> None:
     while not condition():
         assert time.monotonic() < deadline, "timed out"
         time.sleep(0.01)
+
+
+def test_ottos_task_email_pass_runs_on_its_configured_interval(monkeypatch):
+    monkeypatch.setattr(f"{_SCHEDULER_PATH}.config.task_email_check_interval_secs", 120)
+
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    [call] = [
+        call
+        for call in calls
+        if call.args and call.args[0] is scheduler_module.send_due_task_updates
+    ]
+    assert call.kwargs["id"] == "send_due_task_updates"
+    assert (call.kwargs["trigger"], call.kwargs["seconds"]) == ("interval", 120)
+    assert call.kwargs["max_instances"] == 1
+    assert (
+        call.kwargs["jobstore"]
+        == scheduler_module.Jobstores.BATCHED_NOTIFICATIONS.value
+    )
+
+
+@pytest.mark.parametrize("seconds, allowed", [(5, True), (4, False)])
+def test_a_test_stack_may_look_for_task_email_every_five_seconds(seconds, allowed):
+    """The journeys stack looks every 5 s, so a journey waits seconds for its
+    email rather than the five minutes production waits."""
+    if allowed:
+        assert Config(task_email_check_interval_secs=seconds)
+    else:
+        with pytest.raises(ValidationError):
+            Config(task_email_check_interval_secs=seconds)

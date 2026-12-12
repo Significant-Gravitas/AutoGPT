@@ -144,6 +144,8 @@ export interface RuntimeHandlers {
   /** `expired`: the stream went away before the turn's finish or error, so
    *  the stored view stood in for it. */
   onTurnEnd?: (turn: { expired: boolean }) => void;
+  /** With tasks on, a turn's checkpoint gives the rows before it back to history. */
+  tasksOn?: boolean;
 }
 
 export type SendInput =
@@ -782,6 +784,7 @@ export class TurnRuntime {
     else this.reveal.clear();
     const key = seg.key;
     this.updateTurn(key, (s) => ({ ...s, log: next }));
+    this.fitTailToTurnStart(key, next.checkpoints[0]?.sequence);
     this.onChunk(key, entry.chunk);
     this.checkProtocol(key);
     void this.verifyCheckpoints(key);
@@ -1257,6 +1260,7 @@ export class TurnRuntime {
       ...s,
       log: { ...seeded, rows: keepIdentity(s.log.rows, seeded.rows) },
     }));
+    this.fitTailToTurnStart(key, at?.sequence);
     const next = this.segmentByKey(key);
     if (next?.kind === "turn") this.resume(next);
   }
@@ -1518,6 +1522,20 @@ export class TurnRuntime {
 
   private claimTail(from: number) {
     if (this.ownedFrom === null || from < this.ownedFrom) this.ownedFrom = from;
+  }
+
+  /**
+   * A turn attached from a view read before its prompt row was written (a
+   * chat another chat opens gets its prompt as the turn starts) claims the
+   * tail from the prompt's own sequence. A checkpoint names where the turn's
+   * rows begin: the rows before it, the prompt among them, are history the
+   * view draws, so the tail gives them back.
+   */
+  private fitTailToTurnStart(key: string, start: number | undefined) {
+    if (!this.handlers.tasksOn) return;
+    if (start === undefined || this.ownedFrom === null) return;
+    if (this.segments[0]?.key !== key || start <= this.ownedFrom) return;
+    this.ownedFrom = start;
   }
 
   private nextSequence() {

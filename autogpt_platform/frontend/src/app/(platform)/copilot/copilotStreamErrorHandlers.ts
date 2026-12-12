@@ -96,6 +96,52 @@ const GENERIC_BACKEND_TOAST = {
     "The assistant stopped unexpectedly. Press Try Again to retry.",
 };
 
+/** With tasks on, a limit on running work is a limit on tasks: its server
+ *  message names sandboxes and how many may run, so the toast says its own. */
+const TASKS_ON_TOAST_BY_BACKEND_CODE: Record<
+  string,
+  { title: string; fallbackDescription: string; ownDescription: true }
+> = {
+  sandbox_limit_reached: {
+    title: "Too many tasks are running",
+    fallbackDescription:
+      "Wait for one of your tasks to finish, then try again.",
+    ownDescription: true,
+  },
+};
+
+/** With tasks on, the same code refused by the platform's own limit, or
+ *  because the count could not be read: the person's tasks are not why, so
+ *  waiting for one of them would not help. */
+const TASKS_ON_BUSY_TOAST = {
+  title: "Couldn't start this right now",
+  fallbackDescription: "Please try again in a few minutes.",
+  ownDescription: true,
+} as const;
+
+// The account's own cap, as `backend/util/sandbox_limits.py` words it. A
+// refusal worded otherwise gets the busy toast, which is true for every one.
+const ACCOUNT_CAP_WORDS = /on your account/i;
+
+export function backendToastCopy(
+  code: string,
+  tasksOn: boolean,
+  serverMessage?: string,
+): { title: string; fallbackDescription: string; ownDescription?: true } {
+  if (
+    tasksOn &&
+    code === "sandbox_limit_reached" &&
+    serverMessage &&
+    !ACCOUNT_CAP_WORDS.test(serverMessage)
+  )
+    return TASKS_ON_BUSY_TOAST;
+  return (
+    (tasksOn ? TASKS_ON_TOAST_BY_BACKEND_CODE[code] : undefined) ??
+    TOAST_BY_BACKEND_CODE[code] ??
+    GENERIC_BACKEND_TOAST
+  );
+}
+
 /**
  * Extract the human-readable error detail. FastAPI typically wraps 4xx
  * responses in `{"detail": "..."}` — if the SDK surfaced that as JSON in
@@ -173,6 +219,8 @@ interface HandleStreamErrorArgs {
    */
   onPaywall?: () => void;
   isUserStoppingRef: React.MutableRefObject<boolean>;
+  /** Tasks are on for the account: a few toasts name the outcome instead. */
+  tasksOn?: boolean;
   /**
    * The typed envelope, when this turn sent one. It is the only source here
    * that actually knows what happened; every branch below it is inference
@@ -202,6 +250,7 @@ export function handleStreamError({
   onReconnect,
   onPaywall,
   isUserStoppingRef,
+  tasksOn = false,
   providerFailure: streamedProviderFailure,
 }: HandleStreamErrorArgs): void {
   if ((error as { status?: unknown }).status === 402) {
@@ -250,11 +299,12 @@ export function handleStreamError({
   const { code: backendCode, message: backendMessage } =
     parseBackendErrorCode(errorDetail);
   if (backendCode) {
-    const userToast =
-      TOAST_BY_BACKEND_CODE[backendCode] ?? GENERIC_BACKEND_TOAST;
+    const userToast = backendToastCopy(backendCode, tasksOn, backendMessage);
     toast({
       title: userToast.title,
-      description: backendMessage || userToast.fallbackDescription,
+      description:
+        (!userToast.ownDescription && backendMessage) ||
+        userToast.fallbackDescription,
       variant: "destructive",
     });
     return;

@@ -1,4 +1,5 @@
 import { useContext, useState } from "react";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import {
   type AutopilotMode,
   DEFAULT_AUTOPILOT_MODE,
@@ -6,7 +7,7 @@ import {
   useAutopilotModeStore,
 } from "../../../../autopilotModeStore";
 import { CopilotChatActionsContext } from "../../../CopilotChatActionsProvider/useCopilotChatActions";
-import { isAutopilotMode } from "./helpers";
+import { isAutopilotMode, modeOptions } from "./helpers";
 
 interface Args {
   sessionId: string | null;
@@ -17,6 +18,7 @@ export function useAutopilotModeSelector({ sessionId, persistedMode }: Args) {
   const choice = useAutopilotModeChoice(sessionId);
   const choose = useAutopilotModeStore((state) => state.choose);
   const actions = useContext(CopilotChatActionsContext);
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const mode = choice ?? persistedMode ?? DEFAULT_AUTOPILOT_MODE;
 
@@ -40,6 +42,7 @@ export function useAutopilotModeSelector({ sessionId, persistedMode }: Args) {
 
   return {
     mode,
+    options: modeOptions(tasksOn),
     isDefault: mode === DEFAULT_AUTOPILOT_MODE,
     selectMode,
     isConfirmOpen,

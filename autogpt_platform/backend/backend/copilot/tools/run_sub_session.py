@@ -103,6 +103,23 @@ class RunSubSessionTool(BaseTool):
                     "description": "Task to run.",
                     "title": "Task",
                 },
+                "title": {
+                    "type": "string",
+                    "description": (
+                        "Up to 8 words, what this part does, written for the "
+                        "customer."
+                    ),
+                },
+                "summary": {
+                    "type": "string",
+                    "description": (
+                        "One or two plain sentences for the customer: what this "
+                        "part will do and what it works from; no ids, no tool "
+                        "names."
+                    ),
+                    "title": "What it does",
+                    "entity": None,
+                },
                 "system_context": {
                     "type": "string",
                     "description": "Context prepended to prompt.",
@@ -140,7 +157,7 @@ class RunSubSessionTool(BaseTool):
                     "title": "Run in background",
                 },
             },
-            "required": ["prompt"],
+            "required": ["prompt", "title"],
         }
 
     async def _execute(
@@ -149,6 +166,11 @@ class RunSubSessionTool(BaseTool):
         session: ChatSession,
         *,
         prompt: str = "",
+        # Read by the approval card only (``gate.plain_words.sub_work_title``
+        # and ``gate.card_fields``), never here: a call without them runs the
+        # same.
+        title: str = "",
+        summary: str = "",
         system_context: str = "",
         sub_autopilot_session_id: str = "",
         wait_for_result: int = 60,

@@ -51,6 +51,11 @@ export const ExpertsFunnelEvent = {
   // is written to the tasks.
   HOME_SUGGESTIONS_COLLAPSED: "home_suggestions_collapsed",
   HOME_SUGGESTIONS_EXPANDED: "home_suggestions_expanded",
+  // Tasks on Home (SECRT-3924): a task's card came to the front, once per
+  // card a visit, and Skip on it. Only Home with tasks on renders them.
+  // Answers are the server's `expert_task_answered` with `surface: home`.
+  HOME_TASK_CARD_SHOWN: "home_task_card_shown",
+  HOME_TASK_CARD_SKIPPED: "home_task_card_skipped",
 } as const;
 
 export const HireFlowEvent = {

@@ -40,6 +40,8 @@ const defaultFlags = {
   [Flag.ONBOARDING_INTERVIEW_VOICE]: false,
   // Empty keeps the default onboarding order (`resolveStepOrder`).
   [Flag.ONBOARDING_STEP_ORDER]: [] as string[],
+  // Tasks and the new Home: off keeps chat and Home exactly as before.
+  [Flag.EXPERT_TASKS]: false,
 } satisfies Record<Flag, unknown>;
 
 type FlagValues = typeof defaultFlags;
@@ -99,6 +101,8 @@ function readEnvOverride(flag: Flag): string | undefined {
       return process.env.NEXT_PUBLIC_FORCE_FLAG_ONBOARDING_INTERVIEW;
     case Flag.ONBOARDING_INTERVIEW_VOICE:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_ONBOARDING_INTERVIEW_VOICE;
+    case Flag.EXPERT_TASKS:
+      return process.env.NEXT_PUBLIC_FORCE_FLAG_EXPERT_TASKS;
     case Flag.COPILOT_BOT_PLATFORMS:
     case Flag.COPILOT_STREAM_SHADOW:
     case Flag.ONBOARDING_STEP_ORDER:

@@ -1,3 +1,4 @@
+import type { QueryKey } from "@tanstack/react-query";
 import { useState } from "react";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { useAttentionDecisions } from "./useAttentionDecisions";
@@ -6,6 +7,9 @@ import { useReviewCarousel } from "./useReviewCarousel";
 
 interface Args {
   items: HomeAttentionItem[];
+  /** The query that serves `items`, read again after a decision. Home's
+   *  dashboard unless the rows come from somewhere else. */
+  refreshKey?: QueryKey;
 }
 
 type AttentionFilter = "all" | HomeAttentionItem["kind"];
@@ -19,9 +23,9 @@ const FILTER_LABELS: Partial<Record<AttentionFilter, string>> = {
   question: "Questions",
 };
 
-export function useNeedsYou({ items }: Args) {
-  const { pendingIDs, decide } = useAttentionDecisions();
-  const held = useHeldReview({ items });
+export function useNeedsYou({ items, refreshKey }: Args) {
+  const { pendingIDs, decide } = useAttentionDecisions({ refreshKey });
+  const held = useHeldReview({ items, refreshKey });
   const carousel = useReviewCarousel({ rows: held.rows, held });
   const [activeKind, setActiveKind] = useState<AttentionFilter>("all");
   const filterKinds = Array.from(new Set(items.map((item) => item.kind)));

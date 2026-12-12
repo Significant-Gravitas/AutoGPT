@@ -24,6 +24,8 @@ from backend.data.notifications import (
     SubscriptionPlan,
     SubscriptionResumedData,
     SubscriptionWelcomeData,
+    TaskUpdateData,
+    TaskUpdateItem,
     TrialUpdateData,
     VerdictData,
 )
@@ -68,6 +70,7 @@ def scenarios() -> list[EmailScenario]:
         *_alerts(),
         *_verdicts(),
         *_ops(),
+        *_task_updates(),
         EmailScenario(
             name="welcome-experts-enabled",
             notification_type=NotificationType.SUBSCRIPTION_WELCOME,
@@ -345,4 +348,41 @@ def _ops() -> list[EmailScenario]:
             ),
         )
         for kind in ("request", "processed")
+    ]
+
+
+def _task_updates() -> list[EmailScenario]:
+    needs_you = TaskUpdateItem(
+        kind="needs_you",
+        title="Quote follow-ups",
+        expert="Max",
+        waiting_on="Your OK on the first email to the 10 customers.",
+        url="https://platform.example/copilot?sessionId=c1#task-t1",
+    )
+    ready = TaskUpdateItem(
+        kind="ready",
+        title="December newsletter",
+        expert="Jules",
+        summary="The draft is written, with three subject lines to pick from.",
+        files=["december-newsletter.docx"],
+        url="https://platform.example/copilot?sessionId=c2#task-t2",
+    )
+    connect = TaskUpdateItem(
+        kind="needs_you",
+        title="Monthly invoices",
+        waiting_on="Connect QuickBooks so I can read last month's invoices.",
+        url="https://platform.example/copilot?sessionId=c3#task-t3",
+    )
+    variants = {
+        "needs-you": [needs_you],
+        "ready-with-file": [ready],
+        "three-at-once": [needs_you, connect, ready],
+    }
+    return [
+        EmailScenario(
+            name=f"task-update-{name}",
+            notification_type=NotificationType.TASK_UPDATE,
+            data=TaskUpdateData(tasks=tasks),
+        )
+        for name, tasks in variants.items()
     ]

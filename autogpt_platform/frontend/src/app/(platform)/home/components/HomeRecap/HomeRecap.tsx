@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useTrackFunnelViewOnce } from "@/services/experts/use-track-funnel-view-once";
@@ -14,13 +15,20 @@ const SHELL_CLASS = "relative mt-10 px-4 pb-8 pt-6 text-left sm:px-6";
 const CONTENT_CLASS = "relative mx-auto w-full max-w-[1120px]";
 const GRID_CLASS = "grid grid-cols-1 items-start gap-4 xl:grid-cols-12";
 
-export function HomeRecap() {
-  const { dashboard, isLoading, isError, isFetching, refetch } = useHomePage();
+interface HomeRecapProps {
+  /** Called once Home has counted its view, so a Home that takes this one's
+   *  place in the same visit does not count it again. */
+  onViewed?: () => void;
+}
 
-  useTrackFunnelViewOnce(
-    "home_viewed",
-    !isLoading && !isError && Boolean(dashboard),
-  );
+export function HomeRecap({ onViewed }: HomeRecapProps) {
+  const { dashboard, isLoading, isError, isFetching, refetch } = useHomePage();
+  const isViewed = !isLoading && !isError && Boolean(dashboard);
+
+  useTrackFunnelViewOnce("home_viewed", isViewed);
+  useEffect(() => {
+    if (isViewed) onViewed?.();
+  }, [isViewed, onViewed]);
 
   if (isLoading) {
     return <HomeSkeleton />;

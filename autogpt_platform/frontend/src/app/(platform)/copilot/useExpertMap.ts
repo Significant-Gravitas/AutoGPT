@@ -30,7 +30,7 @@ const EMPTY_MAP: ExpertIdentityMap = new Map();
 const EMPTY_EXPERTS: ExpertIdentity[] = [];
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 
-const FALLBACK_ARCHIVED_NAME = "This expert";
+export const FALLBACK_ARCHIVED_NAME = "This expert";
 
 /**
  * Resolve the identity a chat session should render for `activeExpertId`.

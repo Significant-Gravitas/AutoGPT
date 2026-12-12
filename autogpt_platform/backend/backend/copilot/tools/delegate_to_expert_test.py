@@ -695,6 +695,145 @@ class TestDelegation:
         assert mock_turn.await_args.kwargs["session_id"] == "inner-1"
 
 
+class TestTheThreadsTask:
+    """With tasks on, the work given to a new thread is its Expert's task
+    from the moment it is sent: started off the turn's path and never
+    awaited, so the start can neither hold nor fail the delegation."""
+
+    @pytest.fixture
+    async def given(self, monkeypatch):
+        """The task start, as a coroutine that never finishes: the order it
+        was started in, and its arguments."""
+        seen: dict[str, list] = {"order": [], "calls": []}
+        never = asyncio.Event()
+
+        async def never_ends() -> None:
+            await never.wait()
+
+        def start(user_id, **kwargs):
+            seen["order"].append("start")
+            seen["calls"].append({"user_id": user_id, **kwargs})
+            return never_ends()
+
+        monkeypatch.setattr(
+            "backend.copilot.tools.delegate_to_expert.start_given_work_soon", start
+        )
+        monkeypatch.setattr(
+            "backend.copilot.tools.delegate_to_expert.tasks_may_be_on", lambda: True
+        )
+        yield seen
+        pending = [
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith("given-work")
+        ]
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_the_task_starts_before_the_work_is_sent_and_is_never_awaited(
+        self, roster, mock_turn, mock_sessions, given
+    ):
+        async def dispatch(**_kwargs):
+            given["order"].append("dispatch")
+            return "running", SessionResult()
+
+        mock_turn.side_effect = dispatch
+
+        r = await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=_session(session_id="s1", expert_id=None),
+            expert_id="expert-b",
+            prompt="Write the weekly report",
+            wait_for_result=0,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert given["order"] == ["start", "dispatch"]
+        assert given["calls"] == [
+            {
+                "user_id": "alice",
+                "from_session_id": "s1",
+                "child_session_id": "inner-1",
+                "prompt": "Write the weekly report",
+                "turn_id": None,
+            }
+        ]
+        [spawned] = [
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith("given-work")
+        ]
+        assert not spawned.done(), "the tool returned without awaiting the start"
+
+    @pytest.mark.asyncio
+    async def test_where_tasks_cannot_be_on_nothing_is_started(
+        self, monkeypatch, roster, mock_turn, mock_sessions, given
+    ):
+        monkeypatch.setattr(
+            "backend.copilot.tools.delegate_to_expert.tasks_may_be_on", lambda: False
+        )
+
+        r = await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=_session(),
+            expert_id="expert-b",
+            prompt="hi",
+            wait_for_result=0,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert given["calls"] == []
+
+    @pytest.mark.asyncio
+    async def test_work_sent_to_a_thread_opened_before_is_left_to_the_thread(
+        self, roster, mock_turn, mock_sessions, given
+    ):
+        """Only the thread knows which of its rows the new work is; the tool
+        starts nothing that a refused send would leave with no work."""
+        parent = _session(session_id="s1")
+        await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="first",
+            wait_for_result=0,
+        )
+        await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="follow up",
+            delegated_session_id="inner-1",
+            wait_for_result=0,
+        )
+
+        assert [call["prompt"] for call in given["calls"]] == ["first"]
+
+    @pytest.mark.asyncio
+    async def test_a_start_that_cannot_be_spawned_never_fails_the_delegation(
+        self, monkeypatch, roster, mock_turn, mock_sessions, given
+    ):
+        def refuse(coro, *, name):
+            raise RuntimeError("no loop")
+
+        monkeypatch.setattr(
+            "backend.copilot.tools.delegate_to_expert.spawn_background_task", refuse
+        )
+
+        r = await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=_session(),
+            expert_id="expert-b",
+            prompt="hi",
+            wait_for_result=0,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert mock_turn.await_count == 1
+
+
 class TestHandoffReentry:
     @pytest.mark.asyncio
     async def test_resume_rejects_handed_off_session(

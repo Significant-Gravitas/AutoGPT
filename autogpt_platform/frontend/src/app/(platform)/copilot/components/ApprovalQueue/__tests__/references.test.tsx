@@ -30,31 +30,41 @@ test("a held delete names its folder in the headline, not as a raw id", async ()
 
   const view = await card();
   expect(
-    view.getByRole("heading", { name: /Delete library folder Q3 reports/ }),
+    view.getByRole("heading", { name: /Delete a library folder Q3 reports/ }),
   ).toBeDefined();
   expect(view.queryByText("f-q3")).toBeNull();
   const folder = view.getByRole("link", { name: "Q3 reports" });
   expect(folder.getAttribute("href")).toBe("/library?folder=f-q3");
 });
 
-test("a list of ids reads as linked names, the unresolved one as its id", async () => {
+test("a list of ids reads as linked names, one that resolved to nothing counted, never shown", async () => {
   renderCard(referenceCard("Move agents"));
 
   const view = await card();
   const digest = view.getByRole("link", { name: "Morning digest" });
   expect(digest.getAttribute("href")).toBe("/library/agents/lib-digest");
-  expect(view.getByText("lib-gone")).toBeDefined();
-  expect(view.queryByRole("link", { name: "lib-gone" })).toBeNull();
-  expect(view.getByText(/\+2 more/)).toBeDefined();
+  expect(view.queryByText(/lib-gone/)).toBeNull();
+  expect(view.getByText(/\+3 more/)).toBeDefined();
 });
 
-test("an id nothing resolved stays the raw id with no link", async () => {
+test("an id nothing resolved is never shown", async () => {
   renderCard(referenceCard("Unresolved id"));
 
   const view = await card();
   expect(view.getByRole("heading", { name: "Delete a preset" })).toBeDefined();
-  expect(view.getByText("3f0c9a2e-preset-gone")).toBeDefined();
+  expect(view.queryByText(/3f0c9a2e-preset-gone/)).toBeNull();
   expect(view.queryAllByRole("link")).toHaveLength(0);
+});
+
+test("a row written before the allowlist keeps every argument it stored", async () => {
+  const review = referenceCard("Unresolved id");
+  const payload = review.payload as Record<string, unknown>;
+  delete payload.shown;
+  payload.fields = [{ key: "preset_id", label: "Preset", format: null }];
+  renderCard(review);
+
+  const view = await card();
+  expect(view.getByText("3f0c9a2e-preset-gone")).toBeDefined();
 });
 
 test("a stored link that leaves the app is dropped, the name kept", async () => {
@@ -243,10 +253,11 @@ test("a list the server clipped still counts every ID it held", async () => {
 
   const view = await card();
   expect(view.getByRole("link", { name: "Morning digest" })).toBeDefined();
-  expect(view.getByText(/\+115 more/)).toBeDefined();
+  // Four of the five it looked up have names; the rest are counted.
+  expect(view.getByText(/\+116 more/)).toBeDefined();
 });
 
-test("unresolved agent IDs stay listed beside a resolved folder headline", async () => {
+test("agent IDs that resolved to nothing are left out beside a resolved folder headline", async () => {
   const review = referenceCard("Move agents");
   const payload = review.payload as {
     arguments: Record<string, unknown>;
@@ -271,17 +282,15 @@ test("unresolved agent IDs stay listed beside a resolved folder headline", async
   const view = await card();
   expect(
     view.getByRole("heading", {
-      name: /Move workflows into library folder Archive/,
+      name: /Move workflows into a library folder Archive/,
     }),
   ).toBeDefined();
-  expect(view.getByText(/lib-lost-1/)).toBeDefined();
-  expect(view.getByText(/lib-lost-2/)).toBeDefined();
+  expect(view.queryByText(/lib-lost/)).toBeNull();
 });
 
 test.each([
   ["Follow-up in two days", "Runs in", "2 days 3 hours", "183420"],
   ["Weekly follow-up", "Repeats", "Every Monday at 09:00", "0 9 * * 1"],
-  ["Delegate and wait", "Waits up to", "3 minutes", "180"],
 ])(
   "%s: the argument reads as its schema labels and words it",
   async (story, label, text, raw) => {
@@ -293,3 +302,23 @@ test.each([
     expect(view.queryByText(raw)).toBeNull();
   },
 );
+
+test("Delegate and wait: the card names the Expert, never the wait or the prompt", async () => {
+  renderCard(referenceCard("Delegate and wait"));
+
+  const article = await screen.findByRole("article");
+  expect(
+    within(article).getByRole("heading", { name: /Give a task to Ada/ }),
+  ).toBeDefined();
+  expect(article.textContent).not.toMatch(/Waits up to|3 minutes|dossiers/);
+});
+
+test("a schedule its words cannot name is left out, never shown raw", async () => {
+  const review = referenceCard("Weekly follow-up");
+  (review.payload as { arguments: Record<string, unknown> }).arguments.cron =
+    "*/7 9-17 * * 1-5";
+  renderCard(review);
+
+  const article = await screen.findByRole("article");
+  expect(article.textContent).not.toMatch(/\*\/7|Cron Expression|Repeats/);
+});

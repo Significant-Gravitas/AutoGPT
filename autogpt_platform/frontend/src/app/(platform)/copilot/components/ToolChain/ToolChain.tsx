@@ -40,9 +40,11 @@ import {
 } from "./chainActions";
 import { useCredentialFailureCounters } from "./useCredentialFailureCounters";
 import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContext";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { ChainRowView } from "./ChainRowView";
 import { useNoteRunningSteps } from "./StepClock";
 import { applyHeldOutcome } from "./heldRow";
+import { hasNoStepsBody, inStepsWords } from "./stepsWords";
 import { useHeldAnswersStore } from "../ApprovalQueue/heldAnswersStore";
 import {
   type ChainRow,
@@ -120,6 +122,7 @@ export function ToolChain({
   const pendingQuestions = useContext(PendingQuestionsContext);
   const answeredQuestions = useContext(AnsweredQuestionsContext);
   const heldOutcomes = useContext(HeldOutcomesContext);
+  const { tasksOn } = useContext(ChatCopyContext);
   const heldAnswers = useHeldAnswersStore((state) => state.answers);
   const { onSend } = useCopilotChatActions();
   // The ref latches against a double effect run; the state re-renders Proceed.
@@ -260,9 +263,12 @@ export function ToolChain({
     () =>
       markSupersededSubSessionRows(
         parts
-          .map((part, i) => toChainRow(part, i))
+          .map((part, i) => toChainRow(part, i, tasksOn))
           .filter((row): row is ChainRow => row !== null)
-          .map((row) => applyHeldOutcome(row, heldOutcomes, heldAnswers))
+          .map((row) =>
+            applyHeldOutcome(row, heldOutcomes, heldAnswers, tasksOn),
+          )
+          .map((row) => inStepsWords(row, tasksOn))
           // Unanswered clarifying questions and setup cards render their work
           // in the card below the chain — their rows are lifted out of view.
           .map((row) =>
@@ -273,7 +279,7 @@ export function ToolChain({
                 : row,
           ),
       ),
-    [parts, pendingQuestions, heldOutcomes, heldAnswers],
+    [parts, pendingQuestions, heldOutcomes, heldAnswers, tasksOn],
   );
   useNoteRunningSteps(rows);
   if (rows.length === 0) return null;
@@ -293,14 +299,18 @@ export function ToolChain({
       },
     ];
   });
+  // With tasks on, the to-do list's row is left out: the task card is the
+  // chat's one place its steps show, and the heading still names it.
   const shownRows = rows.filter(
     (row) =>
-      !row.lifted && !askedRecords.some((record) => record.key === row.key),
+      !row.lifted &&
+      !askedRecords.some((record) => record.key === row.key) &&
+      !hasNoStepsBody(row, tasksOn),
   );
   const liftedRows = rows.filter((row) => row.lifted);
 
   const expanded = manualExpanded === true;
-  const heading = getChainHeading(rows, isStreaming && !expanded);
+  const heading = getChainHeading(rows, isStreaming && !expanded, tasksOn);
   const hasError = rows.some((row) => row.state === "error");
   const hasRequiredAction = shownRows.some((row) => row.requiresAction);
   // Auto-open only while streaming; once the chain finishes (or on reload)

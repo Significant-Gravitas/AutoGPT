@@ -1,0 +1,53 @@
+{
+  "description": "Asked to plan an offsite, the expert writes its three-step to-do list before anything else, then holds the rest of its first reply open after three words until the journey releases it. The task starts during that first reply; expert-tasks-journey.spec.ts follows it (journey 17).",
+  "title": "The team offsite",
+  "turns": [
+    {
+      "expect_tools_offered": ["TodoWrite"],
+      "expect_system_text": "write the to-do list with `TodoWrite` first, before any other tool",
+      "text": "Here is my plan for the offsite.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Pick the dates",
+                "status": "in_progress",
+                "activeForm": "Picking the dates"
+              },
+              {
+                "content": "Shortlist the venues",
+                "status": "pending",
+                "activeForm": "Shortlisting the venues"
+              },
+              {
+                "content": "Draft the agenda",
+                "status": "pending",
+                "activeForm": "Drafting the agenda"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3200,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "Working through the dates first. I will shortlist the venues and draft the agenda next.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 25000,
+        "cache_creation_input_tokens": 0
+      },
+      "stream": {
+        "hold_after_words": 3
+      }
+    }
+  ]
+}

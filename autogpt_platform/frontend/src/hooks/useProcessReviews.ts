@@ -6,6 +6,7 @@ import {
 } from "@/app/api/__generated__/endpoints/executions/executions";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import type { ReviewItem } from "@/app/api/__generated__/models/reviewItem";
+import type { ReviewRequestSurface } from "@/app/api/__generated__/models/reviewRequestSurface";
 import { useQueryClient } from "@tanstack/react-query";
 
 type ReviewScope = Pick<
@@ -22,13 +23,21 @@ export function useProcessReviews({
   async function processReviews(
     items: ReviewItem[],
     scopes: ReviewScope[],
-    { waitForOtherCards = false }: { waitForOtherCards?: boolean } = {},
+    {
+      waitForOtherCards = false,
+      surface,
+    }: {
+      waitForOtherCards?: boolean;
+      /** Where the answer was given, for analytics only. */
+      surface?: ReviewRequestSurface;
+    } = {},
   ) {
     try {
       return await mutateAsync({
         data: {
           reviews: items,
           ...(waitForOtherCards ? { wait_for_other_cards: true } : {}),
+          ...(surface ? { surface } : {}),
         },
       });
     } finally {

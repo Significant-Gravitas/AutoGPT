@@ -292,14 +292,14 @@ describe("toChainRow", () => {
           type: "approval_required",
           tool_name: "bash_exec",
           reason: "why",
-          ask: "Run a command in the sandbox",
+          ask: "Run a command",
         },
       ),
       0,
     );
 
     expect(row?.requiresAction).toBe(true);
-    expect(row?.text).toBe("Run a command in the sandbox");
+    expect(row?.text).toBe("Run a command");
   });
 
   it.each([
@@ -512,6 +512,31 @@ describe("getChainHeading", () => {
     ];
 
     expect(getChainHeading(rows, true)).toBe("Ran commands");
+  });
+
+  // Every finished task offers one next step, so with tasks on nearly every
+  // finishing reply ends with this call. It changes no one on the team.
+  it("with tasks on, a next step offered reads as offered, never as a change to the team", () => {
+    const rows: ChainRow[] = [
+      {
+        key: "1",
+        category: "todo",
+        text: "Updated tasks",
+        state: "done",
+        tool: "TodoWrite",
+      },
+      {
+        key: "2",
+        category: "team",
+        text: "Offered a next step",
+        state: "done",
+        tool: "offer_next_step",
+      },
+    ];
+
+    expect(getChainHeading(rows, false, true)).toBe(
+      "Updated the steps, offered a next step",
+    );
   });
 
   it("caps the settled summary at three distinct categories", () => {

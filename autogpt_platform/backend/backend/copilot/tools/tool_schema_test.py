@@ -349,8 +349,37 @@ from ._test_data import make_session
 # Re-measured with both on one tree: end_interview beside desktop_browser.
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
+# Raised for the task tools (SECRT-3912), offer_next_step and list_team_tasks.
+# Both are declared only while tasks are on, so no session's wire budget moves
+# while they are off. Measured on this branch:
+#     branch before the tools                     85,307
+#     + offer_next_step, list_team_tasks +1,263   86,570
+#     + headroom                         +300     86,870
+# Re-measured on the task tools merged with dev 645d0d9e6b, where they meet
+# end_interview:
+#     merged tree                                 87,037
+#     + headroom                         +300     87,337
+# Raised for run_sub_session's title argument (SECRT-4061): the approval card
+# names each part of a task by it. Declared for every account, since a tool's
+# parameters cannot follow a flag. Measured on this branch at a00561ccc5:
+#     branch before the argument                  87,037
+#     + run_sub_session.title           +118      87,155
+#     + headroom                        +300      87,455
+# Raised for run_sub_session's optional summary argument (SECRT-4061): a
+# part's row on the approval card opens to show it. Declared for every
+# account, as the title is. Measured on this branch at a162cf6f76:
+#     branch before the argument                  87,155
+#     + run_sub_session.summary         +164      87,319
+#     + headroom                        +300      87,619
+# Raised for offer_next_step's optional found and points arguments
+# (SECRT-4062): a finished task's result leads with what the Expert found.
+# Declared only while tasks are on, so no session's wire budget moves while
+# they are off. Measured on this branch at 8adf8dbe9f:
+#     branch before the arguments                 87,319
+#     + offer_next_step.found, .points  +316      87,635
+#     + headroom                        +300      87,935
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_074
+_CHAR_BUDGET = 87_935
 
 
 @pytest.fixture(scope="module")
@@ -602,8 +631,17 @@ def test_total_schema_char_budget() -> None:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
+# run_sub_session's title argument, the same as ``_CHAR_BUDGET`` above, is in
+# the largest session. Measured on this branch at a00561ccc5:
+#     branch before the argument                  77,130
+#     + run_sub_session.title           +104      77,234
+#     + headroom                        +300      77,534
+# And its summary argument, measured on this branch at a162cf6f76:
+#     branch before the argument                  77,234
+#     + run_sub_session.summary         +159      77,393
+#     + headroom                        +300      77,693
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+_SESSION_WIRE_BUDGET = 77_693
 
 
 def test_largest_declared_session_wire_budget() -> None:

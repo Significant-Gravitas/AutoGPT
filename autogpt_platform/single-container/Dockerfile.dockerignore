@@ -38,6 +38,7 @@
 
 # Frontend tests, stories and their configs; keep in sync with /.dockerignore.
 autogpt_platform/frontend/**/__tests__/
+autogpt_platform/frontend/**/__fixtures__/
 autogpt_platform/frontend/**/*.test.*
 autogpt_platform/frontend/**/*.spec.*
 autogpt_platform/frontend/**/*.stories.*

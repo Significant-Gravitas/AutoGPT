@@ -1,0 +1,23 @@
+{
+  "review": {
+    "node_exec_id": "copilot-node-gate-post_to_chat_platform:digest",
+    "payload": {
+      "tool": "post_to_chat_platform",
+      "tool_call_id": "toolu_01SdkCardShipIt"
+    }
+  },
+  "task": {
+    "status": "NEEDS_YOU",
+    "waiting_on": "Your OK on 1 action",
+    "approvals": [
+      {
+        "review_id": "copilot-node-gate-post_to_chat_platform:digest",
+        "tool_call_id": "toolu_01SdkCardShipIt",
+        "tool": "post_to_chat_platform",
+        "headline": "Post a message",
+        "state": "waiting",
+        "waiting": true
+      }
+    ]
+  }
+}

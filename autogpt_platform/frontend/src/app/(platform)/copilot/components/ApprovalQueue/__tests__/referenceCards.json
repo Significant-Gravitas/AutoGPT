@@ -15,13 +15,8 @@
           "folder_id": "f-q3"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "folder_id",
-            "label": "Folder",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "folder_id",
@@ -66,7 +61,7 @@
         "subject": {
           "kind": "tool",
           "key": "delete_folder",
-          "name": "Delete library folder",
+          "name": "Delete a library folder",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -74,9 +69,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Delete library folder",
+          "ask": "Delete a library folder",
           "object": "Q3 reports",
           "object_key": "folder_id"
         },
@@ -114,15 +110,11 @@
           "folder_id": "f-archive"
         },
         "clipped": [],
+        "shown": ["agent_ids"],
         "fields": [
           {
             "key": "agent_ids",
             "label": "Workflows",
-            "format": null
-          },
-          {
-            "key": "folder_id",
-            "label": "Folder",
             "format": null
           }
         ],
@@ -311,7 +303,7 @@
         "subject": {
           "kind": "tool",
           "key": "move_agents_to_folder",
-          "name": "Move workflows into library folder",
+          "name": "Move workflows into a library folder",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -319,9 +311,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Move workflows into library folder",
+          "ask": "Move workflows into a library folder",
           "object": "Archive",
           "object_key": "folder_id"
         },
@@ -350,13 +343,8 @@
           "schedule_id": "sch-digest"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "schedule_id",
-            "label": "Schedule",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "schedule_id",
@@ -368,7 +356,7 @@
             "description": null,
             "meta": [
               {
-                "text": "Runs 0 7 * * *",
+                "text": "Runs every day at 7:00 AM",
                 "cron": "0 7 * * *",
                 "label": null,
                 "at": null
@@ -389,7 +377,7 @@
             "avatar_url": null,
             "avatar_color": null,
             "skills": [],
-            "summary": "Runs 0 7 * * * · Next run 2026-09-25 · Workflow: Morning digest"
+            "summary": "Runs every day at 7:00 AM · Next run 2026-09-25 · Workflow: Morning digest"
           }
         ],
         "reference_totals": {
@@ -409,6 +397,7 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Pause a schedule",
@@ -441,18 +430,8 @@
           "message": "Done?"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "session_id",
-            "label": "Chat",
-            "format": null
-          },
-          {
-            "key": "message",
-            "label": "Message",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "session_id",
@@ -491,7 +470,7 @@
         "subject": {
           "kind": "tool",
           "key": "message_session",
-          "name": "Message another chat",
+          "name": "Send a message to another chat",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -499,9 +478,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Message another chat",
+          "ask": "Send a message to",
           "object": "Q3 planning",
           "object_key": "session_id"
         },
@@ -531,15 +511,11 @@
           "credential_id": "[redacted]"
         },
         "clipped": [],
+        "shown": ["expert_id"],
         "fields": [
           {
             "key": "expert_id",
             "label": "Expert",
-            "format": null
-          },
-          {
-            "key": "credential_id",
-            "label": "Credential",
             "format": null
           }
         ],
@@ -603,7 +579,7 @@
         "subject": {
           "kind": "tool",
           "key": "grant_expert_credential",
-          "name": "Give a teammate an account",
+          "name": "Give an Expert an account",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -611,9 +587,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Give a teammate an account",
+          "ask": "Give an Expert an account",
           "object": "GitHub (work)",
           "object_key": "credential_id"
         },
@@ -642,13 +619,8 @@
           "agent_id": "g-digest"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "agent_id",
-            "label": "Workflow",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "agent_id",
@@ -701,6 +673,7 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Edit a workflow",
@@ -732,13 +705,8 @@
           "preset_id": "pre-weekly"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "preset_id",
-            "label": "Preset",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "preset_id",
@@ -771,7 +739,7 @@
         "subject": {
           "kind": "tool",
           "key": "update_preset",
-          "name": "Update preset",
+          "name": "Update a preset",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -779,9 +747,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Update preset",
+          "ask": "Update a preset",
           "object": "Weekly digest",
           "object_key": "preset_id"
         },
@@ -810,13 +779,8 @@
           "preset_id": "pre-inbox"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "preset_id",
-            "label": "Preset",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "preset_id",
@@ -857,6 +821,7 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Delete a preset",
@@ -888,13 +853,8 @@
           "routine_id": "rt-close"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "routine_id",
-            "label": "Routine",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "routine_id",
@@ -906,7 +866,7 @@
             "description": "Reconcile every account against the bank feed, flag anything over $500 that has no receipt, and draft the close summary for review.",
             "meta": [
               {
-                "text": "Runs 0 9 1 * *",
+                "text": "Runs on day 1 of each month at 9:00 AM",
                 "cron": "0 9 1 * *",
                 "label": null,
                 "at": null
@@ -915,7 +875,7 @@
             "avatar_url": null,
             "avatar_color": null,
             "skills": [],
-            "summary": "Runs 0 9 1 * *"
+            "summary": "Runs on day 1 of each month at 9:00 AM"
           }
         ],
         "reference_totals": {
@@ -935,6 +895,7 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Schedule a routine",
@@ -967,6 +928,7 @@
           "store_listing_version_id": "slv-receipts"
         },
         "clipped": [],
+        "shown": ["store_listing_version_id", "expert_id"],
         "fields": [
           {
             "key": "store_listing_version_id",
@@ -1045,7 +1007,7 @@
         "subject": {
           "kind": "tool",
           "key": "install_expert_workflow",
-          "name": "Give a teammate a workflow",
+          "name": "Give an Expert a workflow",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -1053,9 +1015,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Give a teammate a workflow",
+          "ask": "Give an Expert a workflow",
           "object": null,
           "object_key": null
         },
@@ -1084,13 +1047,8 @@
           "workflow_id": "wf-receipts"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "workflow_id",
-            "label": "Workflow",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "workflow_id",
@@ -1116,7 +1074,7 @@
         "subject": {
           "kind": "tool",
           "key": "remove_expert_workflow",
-          "name": "Take a workflow from a teammate",
+          "name": "Take a workflow from an Expert",
           "effect": "platform",
           "irreversible": false,
           "block_id": null
@@ -1124,9 +1082,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Take a workflow from a teammate",
+          "ask": "Take a workflow from an Expert",
           "object": "Receipt matcher",
           "object_key": "workflow_id"
         },
@@ -1155,13 +1114,8 @@
           "confirmation_id": "cf-1"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "confirmation_id",
-            "label": "Confirmation",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "confirmation_id",
@@ -1213,6 +1167,7 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Confirm the team change",
@@ -1245,15 +1200,11 @@
           "path": "/reports/q3-report.pdf"
         },
         "clipped": [],
+        "shown": ["file_id"],
         "fields": [
           {
             "key": "file_id",
             "label": "File",
-            "format": null
-          },
-          {
-            "key": "path",
-            "label": "Path",
             "format": null
           }
         ],
@@ -1307,7 +1258,7 @@
         "subject": {
           "kind": "tool",
           "key": "delete_workspace_file",
-          "name": "Delete workspace file",
+          "name": "Delete a file",
           "effect": "platform",
           "irreversible": true,
           "block_id": null
@@ -1315,9 +1266,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Delete workspace file",
+          "ask": "Delete a file",
           "object": "/reports/q3-report.pdf",
           "object_key": "path"
         },
@@ -1346,13 +1298,8 @@
           "preset_id": "3f0c9a2e-preset-gone"
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "preset_id",
-            "label": "Preset",
-            "format": null
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "preset_id",
@@ -1386,6 +1333,7 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Delete a preset",
@@ -1419,12 +1367,8 @@
           "session_id": "s-q3"
         },
         "clipped": [],
+        "shown": ["delay_seconds", "session_id"],
         "fields": [
-          {
-            "key": "message",
-            "label": "Message",
-            "format": null
-          },
           {
             "key": "delay_seconds",
             "label": "Runs in",
@@ -1482,6 +1426,7 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Schedule a follow-up",
@@ -1514,12 +1459,8 @@
           "cron": "0 9 * * 1"
         },
         "clipped": [],
+        "shown": ["cron"],
         "fields": [
-          {
-            "key": "message",
-            "label": "Message",
-            "format": null
-          },
           {
             "key": "cron",
             "label": "Repeats",
@@ -1542,6 +1483,7 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Schedule a follow-up",
@@ -1575,23 +1517,8 @@
           "wait_for_result": 180
         },
         "clipped": [],
-        "fields": [
-          {
-            "key": "expert_id",
-            "label": "Expert",
-            "format": null
-          },
-          {
-            "key": "prompt",
-            "label": "Task",
-            "format": null
-          },
-          {
-            "key": "wait_for_result",
-            "label": "Waits up to",
-            "format": "seconds"
-          }
-        ],
+        "shown": [],
+        "fields": [],
         "references": [
           {
             "key": "expert_id",
@@ -1624,7 +1551,7 @@
         "subject": {
           "kind": "tool",
           "key": "delegate_to_expert",
-          "name": "Hand a task to a teammate",
+          "name": "Give a task to an Expert",
           "effect": "team",
           "irreversible": false,
           "block_id": null
@@ -1632,9 +1559,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "doubt": null,
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
-          "ask": "Hand a task to a teammate",
+          "ask": "Give a task to",
           "object": "Ada",
           "object_key": "expert_id"
         },
@@ -1643,6 +1571,322 @@
         "preview": null
       },
       "instructions": "delegate_to_expert",
+      "editable": false,
+      "status": "WAITING"
+    }
+  },
+  {
+    "story": "Part of the task: people",
+    "review": {
+      "node_exec_id": "copilot-node-gate-run_sub_session:4882cb8cd99ee430",
+      "node_id": "copilot-node-gate-run_sub_session",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "run_sub_session",
+        "arguments": {
+          "prompt": "Use block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 via run_capability to find the head of partnerships at Brightwave Studios, Kettle Lane and Lumen Works. Return a table with a source for each.",
+          "title": "Find the right person at each studio",
+          "wait_for_result": 280,
+          "summary": "Finds the head of partnerships at each of the three studios, from their own sites and public profiles."
+        },
+        "clipped": [],
+        "shown": ["summary"],
+        "fields": [
+          {
+            "key": "summary",
+            "label": "What it does",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-run_sub_session",
+        "turn": 1,
+        "mode": "ask_first",
+        "subject": {
+          "kind": "tool",
+          "key": "run_sub_session",
+          "name": "Start a part of the task",
+          "effect": "platform",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Ask First is on for this chat, so this action needs your approval.",
+        "reason_kind": "mode",
+        "decided_by": null,
+        "doubt": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Start",
+          "object": "Find the right person at each studio",
+          "object_key": "title"
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "run_sub_session",
+      "editable": false,
+      "status": "WAITING"
+    }
+  },
+  {
+    "story": "Part of the task: intros",
+    "review": {
+      "node_exec_id": "copilot-node-gate-run_sub_session:f6212b894d7c454d",
+      "node_id": "copilot-node-gate-run_sub_session",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "run_sub_session",
+        "arguments": {
+          "prompt": "Write a three-sentence intro email to each person in the table, naming one recent project of their studio. Do not send anything.",
+          "title": "Draft a short intro to each of them",
+          "wait_for_result": 280,
+          "summary": "Writes a three-sentence intro to each person found, naming one recent project of their studio. Nothing is sent."
+        },
+        "clipped": [],
+        "shown": ["summary"],
+        "fields": [
+          {
+            "key": "summary",
+            "label": "What it does",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-run_sub_session",
+        "turn": 1,
+        "mode": "ask_first",
+        "subject": {
+          "kind": "tool",
+          "key": "run_sub_session",
+          "name": "Start a part of the task",
+          "effect": "platform",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Ask First is on for this chat, so this action needs your approval.",
+        "reason_kind": "mode",
+        "decided_by": null,
+        "doubt": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Start",
+          "object": "Draft a short intro to each of them",
+          "object_key": "title"
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "run_sub_session",
+      "editable": false,
+      "status": "WAITING"
+    }
+  },
+  {
+    "story": "Part of the task: recent work",
+    "review": {
+      "node_exec_id": "copilot-node-gate-run_sub_session:550c2edd76bf974b",
+      "node_id": "copilot-node-gate-run_sub_session",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "run_sub_session",
+        "arguments": {
+          "prompt": "List the projects each of the three studios launched this year, with a link to each, so the intros can name one of them.",
+          "title": "Check what each studio shipped this year",
+          "wait_for_result": 280
+        },
+        "clipped": [],
+        "shown": [],
+        "fields": [],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-run_sub_session",
+        "turn": 1,
+        "mode": "ask_first",
+        "subject": {
+          "kind": "tool",
+          "key": "run_sub_session",
+          "name": "Start a part of the task",
+          "effect": "platform",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Ask First is on for this chat, so this action needs your approval.",
+        "reason_kind": "mode",
+        "decided_by": null,
+        "doubt": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Start",
+          "object": "Check what each studio shipped this year",
+          "object_key": "title"
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "run_sub_session",
+      "editable": false,
+      "status": "WAITING"
+    }
+  },
+  {
+    "story": "Weekly routine",
+    "review": {
+      "node_exec_id": "copilot-node-gate-schedule_routine:ccfc6d6f5a313d6d",
+      "node_id": "copilot-node-gate-schedule_routine",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "schedule_routine",
+        "arguments": {
+          "title": "Monday digest",
+          "prompt": "Every Monday, run block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 via run_capability and post what moved in churn and trial-to-paid.",
+          "crons": ["0 8 * * 1"],
+          "expert_id": "exp-ada"
+        },
+        "clipped": [],
+        "shown": ["crons", "expert_id"],
+        "fields": [
+          {
+            "key": "crons",
+            "label": "Repeats",
+            "format": "cron"
+          },
+          {
+            "key": "expert_id",
+            "label": "Expert",
+            "format": null
+          }
+        ],
+        "references": [
+          {
+            "key": "expert_id",
+            "entity": "expert",
+            "id": "exp-ada",
+            "name": "Ada",
+            "href": "/team/exp-ada",
+            "kind": "Expert",
+            "description": null,
+            "meta": [
+              {
+                "text": "Bookkeeper",
+                "cron": null,
+                "label": null,
+                "at": null
+              }
+            ],
+            "avatar_url": null,
+            "avatar_color": "#0ea5e9",
+            "skills": [],
+            "summary": "Bookkeeper"
+          }
+        ],
+        "reference_totals": {
+          "expert_id": 1
+        },
+        "tool_call_id": "call-schedule_routine",
+        "turn": 1,
+        "mode": "ask_first",
+        "subject": {
+          "kind": "tool",
+          "key": "schedule_routine",
+          "name": "Schedule a routine",
+          "effect": "platform",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Ask First is on for this chat, so this action needs your approval.",
+        "reason_kind": "mode",
+        "decided_by": null,
+        "doubt": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Schedule a routine",
+          "object": "Monday digest",
+          "object_key": "title"
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "schedule_routine",
+      "editable": false,
+      "status": "WAITING"
+    }
+  },
+  {
+    "story": "Routine in two hours",
+    "review": {
+      "node_exec_id": "copilot-node-gate-schedule_routine:1b5ff4db1a5ad772",
+      "node_id": "copilot-node-gate-schedule_routine",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "schedule_routine",
+        "arguments": {
+          "title": "Check the invoices",
+          "prompt": "Check which invoices are still missing a PO number.",
+          "delay_seconds": 7200
+        },
+        "clipped": [],
+        "shown": ["delay_seconds"],
+        "fields": [
+          {
+            "key": "delay_seconds",
+            "label": "Runs in",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-schedule_routine",
+        "turn": 1,
+        "mode": "ask_first",
+        "subject": {
+          "kind": "tool",
+          "key": "schedule_routine",
+          "name": "Schedule a routine",
+          "effect": "platform",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Ask First is on for this chat, so this action needs your approval.",
+        "reason_kind": "mode",
+        "decided_by": null,
+        "doubt": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Schedule a routine",
+          "object": "Check the invoices",
+          "object_key": "title"
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "schedule_routine",
       "editable": false,
       "status": "WAITING"
     }

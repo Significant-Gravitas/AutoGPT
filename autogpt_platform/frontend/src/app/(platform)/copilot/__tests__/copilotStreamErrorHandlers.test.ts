@@ -208,6 +208,62 @@ describe("handleStreamError", () => {
     expect(onReconnect).not.toHaveBeenCalled();
   });
 
+  it("with tasks on, says too many tasks are running and never names a sandbox", () => {
+    const onRateLimit = vi.fn();
+    const onReconnect = vi.fn();
+    handleStreamError({
+      error: new Error(
+        "[code:sandbox_limit_reached] Too many sandboxes are running on your account: 10 at once is the most. Wait for one of your tasks to finish, then try again.",
+      ),
+      onRateLimit,
+      onReconnect,
+      isUserStoppingRef: makeRef(false),
+      tasksOn: true,
+    });
+
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Too many tasks are running",
+        description: "Wait for one of your tasks to finish, then try again.",
+      }),
+    );
+    expect(JSON.stringify(mockToast.mock.calls)).not.toMatch(/sandbox/i);
+    expect(onRateLimit).not.toHaveBeenCalled();
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "the platform's own limit",
+      "Too many sandboxes are running right now. Please try again in a few minutes.",
+    ],
+    [
+      "a count that could not be read",
+      "Couldn't check how many sandboxes are running, so none was started. Please try again in a minute.",
+    ],
+  ])(
+    "with tasks on, %s never blames the person's own tasks",
+    (_, serverMessage) => {
+      handleStreamError({
+        error: new Error(`[code:sandbox_limit_reached] ${serverMessage}`),
+        onRateLimit: vi.fn(),
+        onReconnect: vi.fn(),
+        isUserStoppingRef: makeRef(false),
+        tasksOn: true,
+      });
+
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Couldn't start this right now",
+          description: "Please try again in a few minutes.",
+        }),
+      );
+      expect(JSON.stringify(mockToast.mock.calls)).not.toMatch(
+        /sandbox|your tasks|too many tasks/i,
+      );
+    },
+  );
+
   it("says a Local PC chat's folder has changed, not that Otto ran into a problem", () => {
     const onRateLimit = vi.fn();
     const onReconnect = vi.fn();

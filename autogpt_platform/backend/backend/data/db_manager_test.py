@@ -1,11 +1,13 @@
 import inspect
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from prisma.enums import (
     DreamPassPhase,
     DreamPassRoute,
     DreamPassStatus,
     DreamPassTrigger,
+    ExpertTaskOrigin,
+    ExpertTaskStatus,
     ReviewStatus,
 )
 from pydantic import TypeAdapter
@@ -35,6 +37,15 @@ from .dream_pass_models import (
     DreamPassRecord,
     DreamPassUpdate,
     DreamPhaseOutputs,
+)
+from .expert_task_emails import TaskEmailDue, TaskEmailWindow
+from .expert_task_models import (
+    ExpertTask,
+    ExpertTaskChanges,
+    ExpertTaskEventDraft,
+    ExpertTaskNextStep,
+    ExpertTaskResult,
+    ExpertTaskStep,
 )
 
 
@@ -99,6 +110,105 @@ def test_every_exposed_method_has_a_constructible_rpc_schema() -> None:
             failures.append(f"{name}: {type(error).__name__}: {error}")
 
     assert not failures, "\n".join(failures)
+
+
+def test_experiment_assignment_read_is_registered() -> None:
+    assert hasattr(DatabaseManager, "get_experiment_assignment")
+    assert hasattr(DatabaseManagerAsyncClient, "get_experiment_assignment")
+    assert hasattr(DatabaseManager, "assign")
+    assert hasattr(DatabaseManagerAsyncClient, "assign")
+    # A test account's arm for a flag (``util/feature_flag/account_arms.py``).
+    assert hasattr(DatabaseManager, "get_stored_arm")
+    assert hasattr(DatabaseManagerAsyncClient, "get_stored_arm")
+
+
+_EXPERT_TASK_METHODS = (
+    "create_expert_task",
+    "get_expert_task",
+    "list_expert_tasks",
+    "list_chat_tasks",
+    "list_pointer_tasks",
+    "chat_task_watermark",
+    "update_expert_task",
+    "list_task_events",
+    "cancel_chat_tasks",
+    "link_task",
+    "update_task_link_state",
+    "list_task_links",
+    "find_task_by_link",
+    "find_tasks_by_approvals",
+    "read_task_asks",
+    "list_task_email_users",
+    "list_due_task_emails",
+    "record_task_emails_sent",
+    "sent_chat_message_since",
+    "sync_chat_review_alert",
+)
+
+
+def test_expert_task_methods_registered() -> None:
+    for method in _EXPERT_TASK_METHODS:
+        assert hasattr(DatabaseManager, method)
+        assert hasattr(DatabaseManagerAsyncClient, method)
+
+
+def test_expert_task_models_survive_the_rpc_round_trip() -> None:
+    """The keeper in the copilot executor writes tasks over this RPC: a change
+    must arrive as it left, clears included, and a record come back whole."""
+    now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    changes = ExpertTaskChanges(
+        status=ExpertTaskStatus.NEEDS_YOU,
+        steps=[ExpertTaskStep(name="Send the invites", state="doing")],
+        result=ExpertTaskResult(summary="2 sent", sent=2),
+        finished_at=now,
+        clear=frozenset({"standing", "next_step"}),
+    )
+    events = [ExpertTaskEventDraft(kind="needs_you", level=1, data={"n": 1})]
+    manager = DatabaseManager()
+    endpoint = manager._create_fastapi_endpoint(manager.update_expert_task)
+    body = inspect.signature(endpoint).parameters["body"].annotation
+    sent = body.model_validate(
+        to_dict(
+            {
+                "task_id": "t1",
+                "user_id": "u1",
+                "expected_version": 3,
+                "changes": changes,
+                "events": events,
+            }
+        )
+    )
+    assert (sent.changes, sent.events) == (changes, events)
+
+    record = ExpertTask(
+        id="t1",
+        user_id="u1",
+        expert_id=None,
+        session_id="s1",
+        from_session_id=None,
+        start_message_id="m1",
+        start_sequence=4,
+        origin_ref="call-1",
+        title="Plan the trip",
+        status=ExpertTaskStatus.NEEDS_YOU,
+        origin=ExpertTaskOrigin.TODO_LIST,
+        steps=changes.steps or [],
+        standing=None,
+        waiting_on="Your answer",
+        result=changes.result,
+        next_step=ExpertTaskNextStep(
+            ask="Repeat it weekly?", button="Repeat weekly", title="Trip", prompt="Go"
+        ),
+        last_sequence=9,
+        skipped_at=None,
+        seen_at=None,
+        finished_at=now,
+        last_turn_at=now,
+        version=4,
+        created_at=now,
+        updated_at=now,
+    )
+    assert ExpertTask.model_validate(to_dict(record)) == record
 
 
 _DREAM_PASS_METHODS = (
@@ -365,3 +475,37 @@ def test_an_older_database_manager_reads_an_executors_sub_graph_check() -> None:
         "graph_version": 1,
         "is_sub_graph": True,
     }
+
+
+def test_task_email_records_survive_the_rpc_round_trip() -> None:
+    """The notification service reads due task states and writes the record
+    that they were emailed over this RPC: both must arrive as they left."""
+    due = TaskEmailDue(
+        task_id="t1",
+        user_id="u1",
+        session_id="s1",
+        title="Plan the trip",
+        status=ExpertTaskStatus.DONE,
+        expert_name=None,
+        waiting_on=None,
+        result=ExpertTaskResult(summary="Booked", files=[]),
+        untold_at=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        items=["done:e1"],
+        state_key="abc",
+    )
+    assert TaskEmailDue.model_validate(to_dict(due)) == due
+
+    now = datetime(2026, 12, 4, 12, 30, tzinfo=timezone.utc)
+    window = TaskEmailWindow.at(
+        now,
+        quiet=timedelta(minutes=10),
+        max_wait=timedelta(minutes=30),
+        lookback=timedelta(hours=48),
+    )
+    manager = DatabaseManager()
+    endpoint = manager._create_fastapi_endpoint(manager.record_task_emails_sent)
+    body = inspect.signature(endpoint).parameters["body"].annotation
+    sent = body.model_validate(
+        to_dict({"user_id": "u1", "sent": [due.sent()], "window": window})
+    )
+    assert (sent.sent, sent.window) == ([due.sent()], window)

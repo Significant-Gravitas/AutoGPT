@@ -1,11 +1,13 @@
 """Shared fixtures for the onboarding brain dump tests."""
 
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
 
-from backend.api.features.onboarding_dump import otto_reply, plan
+from backend.api.features.onboarding_dump import idea_asks, otto_reply, plan
+from backend.copilot.tasks import gating
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +44,19 @@ def no_jev_key(mocker: MockerFixture) -> None:
 
 
 @pytest.fixture(autouse=True)
+def tasks_off(mocker: MockerFixture) -> AsyncMock:
+    """Tasks are off unless a test says so, as they are for most users.
+
+    Starting a suggested task asks the tasks switch first, and the switch
+    reads the user's stored test arm through a DatabaseManager these tests
+    don't run. The switch itself is tested in ``copilot/tasks/gating_test.py``.
+    """
+    return mocker.patch.object(
+        gating, "tasks_enabled", new=AsyncMock(return_value=False)
+    )
+
+
+@pytest.fixture(autouse=True)
 def memory(mocker: MockerFixture) -> AsyncMock:
     """An interview take's memory job, stubbed for every test in the package.
 
@@ -66,6 +81,23 @@ def interview_context(mocker: MockerFixture) -> AsyncMock:
         "backend.api.features.onboarding_dump.plan_context.read_plan_context",
         new=AsyncMock(return_value=None),
     )
+
+
+@pytest.fixture(autouse=True)
+def idea_asks_not_run(mocker: MockerFixture) -> MagicMock:
+    """The plan job's background asks write, dropped unstarted.
+
+    Run, it would outlive the test that started the plan job, and read the
+    tasks switch after that test's stubs are gone; a test that awaits it
+    patches ``idea_asks.spawn_background_task`` itself
+    (``idea_asks_db_test.py``).
+    """
+
+    def drop(coro: Any, *, name: str) -> MagicMock:
+        coro.close()
+        return MagicMock()
+
+    return mocker.patch.object(idea_asks, "spawn_background_task", side_effect=drop)
 
 
 @pytest.fixture(autouse=True)

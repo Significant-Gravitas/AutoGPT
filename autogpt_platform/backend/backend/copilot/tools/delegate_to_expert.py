@@ -35,7 +35,7 @@ from typing import Any
 from backend.api.features.experts.models import Expert
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
-from backend.copilot.context import get_current_permissions
+from backend.copilot.context import get_current_permissions, get_current_turn_id
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
@@ -48,8 +48,11 @@ from backend.copilot.sdk.session_waiter import (
     TurnNotDispatched,
     run_copilot_turn_via_queue,
 )
+from backend.copilot.tasks.early import start_given_work_soon
+from backend.copilot.tasks.gating import tasks_may_be_on
 from backend.copilot.tree import SpawnRequest
 from backend.data.db_accessors import experts_db
+from backend.util.background import spawn_background_task
 
 from .base import BaseTool
 from .expert_delegation import (
@@ -304,8 +307,13 @@ async def run_delegated_turn(
     drops a thread this call opened when its turn never reached it
     (``TurnNotDispatched`` is re-raised after). ``first_task`` marks the
     expert's first turn ever, in any chat (see ``_FIRST_TASK_NOTE``).
+
+    With tasks on, the work sent to a thread this call opened is that
+    Expert's task from the moment it is sent (``_start_the_threads_task``).
     """
     caller = await _caller_name(user_id, session.expert_id)
+    if opened_here:
+        _start_the_threads_task(user_id, session, inner_session_id, prompt)
     started_at = time.monotonic()
     try:
         outcome, result = await run_copilot_turn_via_queue(
@@ -372,6 +380,32 @@ async def run_delegated_turn(
             color=target.color,
         ),
     )
+
+
+def _start_the_threads_task(
+    user_id: str, session: ChatSession, thread_id: str, prompt: str
+) -> None:
+    """Start the task of the work sent to a new thread, in that thread, with a
+    pointer in *session*'s chat: off the turn's path, never awaited, with a
+    time limit of its own (``early.start_given_work_soon``), so the start can
+    neither hold nor fail the delegation. Only where tasks may be on for
+    anyone; the start reads the account's flag before any task. A thread
+    opened before is left to start its own: only it knows which row is the
+    new work, and a refused send must leave no task behind."""
+    if not tasks_may_be_on():
+        return
+    start = start_given_work_soon(
+        user_id,
+        from_session_id=session.session_id,
+        child_session_id=thread_id,
+        prompt=prompt,
+        turn_id=get_current_turn_id(),
+    )
+    try:
+        spawn_background_task(start, name=f"given-work-{thread_id[:8]}")
+    except Exception:
+        start.close()
+        logger.warning("Could not start the delegated work's task", exc_info=True)
 
 
 async def _spawn_note() -> str:

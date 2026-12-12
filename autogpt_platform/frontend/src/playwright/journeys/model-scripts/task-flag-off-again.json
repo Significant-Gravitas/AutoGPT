@@ -1,0 +1,22 @@
+{
+  "description": "The second message in journey 14's chat, after Otto's to-do list, with tasks off. With tasks on, that list starts a task and this message carries its <expert_task> block (task-todo-finish.json checks it); with tasks off the request carries no block, no tasks prompt and no tasks tools. expert-tasks-flag-off-journey.spec.ts follows it (journey 14).",
+  "title": "The weekly report",
+  "turns": [
+    {
+      "expect_system_text_absent": "### Tasks",
+      "expect_user_text_absent": "<expert_task>",
+      "expect_tools_not_offered": [
+        "offer_next_step",
+        "list_team_tasks",
+        "handoff_to_expert"
+      ],
+      "text": "The numbers are in, and I am writing the report now.",
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 14,
+        "cache_read_input_tokens": 26000,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

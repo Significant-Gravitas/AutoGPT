@@ -2,7 +2,7 @@ import { useCostReplyMoment } from "@/app/(platform)/components/ContextualTips/u
 import { parseSpecialMarkers } from "../../helpers/messageMarkers";
 import { CredentialMentionText } from "../CredentialMention/CredentialMentionText";
 import { cn } from "@/lib/utils";
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import {
   Conversation,
   ConversationContent,
@@ -25,6 +25,7 @@ import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages"
 import { hideKickoffMessages } from "../../expertKickoff";
 import { Text } from "@/components/atoms/Text/Text";
 import { answeredLabel, getHeldCallRowKind } from "./heldCallRows";
+import { ChatCopyContext, chatAnswerer } from "./ChatCopyContext";
 import { extractReviewTargets, getLatestCompactionPhase } from "./helpers";
 import { reviewRefetchKey } from "./reviewRefetchKey";
 import {
@@ -62,6 +63,11 @@ import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { ChatTasksProvider } from "../ChatTasks/ChatTasksProvider";
+import { InterviewSurfaceContext } from "./InterviewSurfaceContext";
+import { ChatTasksTrailer } from "../ChatTasks/components/ChatTasksTrailer/ChatTasksTrailer";
+import { TaskRowFrame } from "../ChatTasks/components/TaskRowFrame/TaskRowFrame";
 
 type ChatMessage = UIMessage<unknown, UIDataTypes, UITools>;
 
@@ -303,6 +309,23 @@ export function ChatMessagesContainer({
   showThreadHeader = true,
 }: Props) {
   const isCompact = variant === "compact";
+  // Tasks are the owner's: a shared copy and a chat with no id show none,
+  // and the onboarding interview, which is never a task, shows none either.
+  const isInterview = useContext(InterviewSurfaceContext);
+  const tasksOn =
+    useGetFlag(Flag.EXPERT_TASKS) === true &&
+    !readOnly &&
+    !!sessionID &&
+    !isInterview;
+  // With tasks on, answers go to this chat's own Expert; off, to Otto as on dev.
+  const chatCopy = {
+    answerer: chatAnswerer({
+      tasksOn,
+      expertIdentity,
+      isResolvingExpertIdentity,
+    }),
+    tasksOn,
+  };
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),
     [allMessages],
@@ -477,7 +500,7 @@ export function ChatMessagesContainer({
     if (getRowHeldCallKind(message) === "answered") {
       return (
         <Text tone="muted" variant="small" className="py-1 text-center">
-          {answeredLabel(renderRows, rowIndex)}
+          {answeredLabel(renderRows, rowIndex, chatCopy.answerer)}
         </Text>
       );
     }
@@ -501,7 +524,7 @@ export function ChatMessagesContainer({
       (!nextRow || nextRow.role === "user");
     const showsTurnStats = isLastInTurn && !isCurrentlyStreaming;
 
-    return (
+    const row = (
       <MessageRow
         message={message}
         isLastAssistant={isLastAssistant}
@@ -527,6 +550,7 @@ export function ChatMessagesContainer({
         }
         sessionID={sessionID}
         readOnly={readOnly}
+        notesFromSender={tasksOn}
         compact={isCompact}
         filePattern={filePattern}
         fileUrlBuilder={fileUrlBuilder}
@@ -534,6 +558,8 @@ export function ChatMessagesContainer({
         expert={isLastAssistant ? expertIdentity : undefined}
       />
     );
+    // Renders the row alone while tasks are off.
+    return <TaskRowFrame rowId={message.id}>{row}</TaskRowFrame>;
   }
 
   const thread = (
@@ -599,6 +625,7 @@ export function ChatMessagesContainer({
               jumpRef={jumpRef}
             />
           )}
+          <ChatTasksTrailer />
           {showPendingSend && pendingSend && (
             <PendingUploadMessage
               pendingSend={pendingSend}
@@ -696,7 +723,26 @@ export function ChatMessagesContainer({
   // instead of in each host. Read-only viewers receive saved answers only.
   return (
     <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
-      {thread}
+      <ChatTasksProvider
+        enabled={tasksOn}
+        sessionId={sessionID ?? ""}
+        rows={renderRows}
+        lastMessage={lastMessage}
+        turnStats={turnStats}
+        chatRunning={
+          isTurnBusy ||
+          sessionChatStatus === "running" ||
+          sessionChatStatus === "queued"
+        }
+        settled={settled}
+        jumpRef={jumpRef}
+        hasMore={!!hasMoreMessages}
+        isLoadingMore={!!isLoadingMore}
+        onLoadMore={onLoadMore}
+        compact={isCompact}
+      >
+        <ChatCopyContext value={chatCopy}>{thread}</ChatCopyContext>
+      </ChatTasksProvider>
     </PendingAnswerContexts>
   );
 }

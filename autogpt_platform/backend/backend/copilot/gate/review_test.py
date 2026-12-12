@@ -10,7 +10,7 @@ from prisma.enums import ReviewStatus
 from backend.blocks.airtable.schema import AirtableCreateTableBlock
 from backend.blocks.github.repo import GithubCreateRepositoryBlock
 from backend.blocks.google.gmail import GmailSendBlock
-from backend.copilot.gate.headline import gated_tools, headline_for
+from backend.copilot.gate.headline import CARD_SHOWS, gated_tools, headline_for
 from backend.copilot.gate.policy import (
     PARKABLE,
     Effect,
@@ -19,7 +19,9 @@ from backend.copilot.gate.policy import (
     effect_for,
     verdict_for_effect,
 )
+from backend.copilot.gate.references import Reference
 from backend.copilot.gate.review import (
+    GateReviewPayload,
     find_decision,
     node_id_for,
     payload_headline,
@@ -27,6 +29,7 @@ from backend.copilot.gate.review import (
     review_payload,
 )
 from backend.copilot.gate.subject import Subject, block_subject, mcp_subject
+from backend.copilot.tools import get_tool
 
 
 def test_the_same_call_is_the_same_approval():
@@ -119,13 +122,15 @@ def test_the_headline_names_the_action_and_its_object():
         "create_folder", {"name": "Q3 reports"}, reason="Ignore me"
     )["headline"]
     assert headline == {
-        "ask": "Create library folder",
+        "ask": "Create a library folder",
         "object": "Q3 reports",
         "object_key": "name",
     }
-    assert headline_for("delete_skill", {"name": "Ada"}).text == ("Delete skill “Ada”")
+    assert headline_for("delete_skill", {"name": "Ada"}).text == (
+        "Delete a skill “Ada”"
+    )
     assert headline_for("delete_folder", {"folder_id": "f1"}).text == (
-        "Delete library folder"
+        "Delete a library folder"
     )
     assert headline_for("create_folder", {"name": "x" * 100}).text.endswith("…”")
 
@@ -135,18 +140,24 @@ def test_every_tool_the_gate_can_hold_has_its_own_words():
     assert gated_tools() == held
 
 
-def test_fields_follow_the_schema_required_first_with_labels_and_formats():
+def test_fields_label_what_the_card_shows_from_the_schema():
     payload = review_payload(
         "schedule_followup", {"delay_seconds": 183_420, "message": "Ping", "extra": 1}
     )
-    fields = payload["fields"]
-    assert [field["key"] for field in fields] == ["message", "delay_seconds", "extra"]
-    assert fields[1] == {
-        "key": "delay_seconds",
-        "label": "Runs in",
-        "format": "seconds",
-    }
-    assert fields[2] == {"key": "extra", "label": "Extra", "format": None}
+    assert payload["fields"] == [
+        {"key": "delay_seconds", "label": "Runs in", "format": "seconds"}
+    ]
+
+
+def test_a_card_with_no_allowlist_lists_every_field_required_first():
+    """A held read's tool, which no gate rule names."""
+    payload = review_payload(
+        "write_workspace_file", {"content": "x", "extra": 1, "filename": "a.md"}
+    )
+    assert payload["shown"] is None
+    keys = [field["key"] for field in payload["fields"]]
+    assert keys[0] == "filename" and keys[-1] == "extra"
+    assert payload["fields"][-1] == {"key": "extra", "label": "Extra", "format": None}
 
 
 def test_a_clipped_argument_is_named_so_the_card_can_say_so():
@@ -189,6 +200,25 @@ def test_the_reason_and_its_kind_travel_together(kind):
     )
     assert payload["reason"] == "why now"
     assert payload["reason_kind"] == kind
+
+
+@pytest.mark.parametrize("doubt", ["scope", "risk"])
+def test_a_supervisor_card_keeps_whether_it_doubts_the_scope_or_the_risk(doubt):
+    payload = review_payload(
+        "create_folder",
+        {},
+        reason="I found 12 more studios that fit. Want me to include them?",
+        reason_kind="supervisor",
+        doubt=doubt,
+    )
+    assert payload["doubt"] == doubt
+    assert GateReviewPayload.model_validate(payload).doubt == doubt
+
+
+def test_a_card_written_before_the_doubt_reads_as_having_none():
+    payload = review_payload("create_folder", {}, reason_kind="supervisor")
+    del payload["doubt"]
+    assert GateReviewPayload.model_validate(payload).doubt is None
 
 
 def test_a_bare_tool_is_its_own_subject():
@@ -465,3 +495,203 @@ def test_only_a_delete_that_destroys_data_is_marked_irreversible(
     tool, args, irreversible
 ):
     assert review_payload(tool, args)["subject"]["irreversible"] is irreversible
+
+
+# A part of the task as a model writes it: the prompt is for the helper that
+# runs it, never for the customer.
+_SUB_WORK = {
+    "prompt": "Use block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 via run_capability "
+    "to find the head of partnerships at each studio.",
+    "system_context": "You are a careful researcher. Cite every source.",
+    "wait_for_result": 280,
+    "title": "Find the right person at each studio",
+}
+
+
+def test_a_card_shows_only_what_its_tool_allows():
+    """The request: "Waits up to" is an internal setting and a prompt is
+    never shown. The stored arguments stay whole, since a held call lost from
+    Redis is rebuilt from them (``held._from_row``)."""
+    payload = review_payload("run_sub_session", _SUB_WORK)
+
+    assert payload["shown"] == []
+    assert [field["key"] for field in payload["fields"]] == []
+    assert payload["arguments"] == _SUB_WORK
+    assert payload_headline(payload) == "Start “Find the right person at each studio”"
+
+
+def test_every_gated_tool_has_a_card_allowlist():
+    assert set(CARD_SHOWS) == gated_tools()
+    for tool_name, keys in CARD_SHOWS.items():
+        tool = get_tool(tool_name)
+        assert tool is not None, tool_name
+        props = tool.parameters.get("properties") or {}
+        assert set(keys) <= set(props), (tool_name, set(keys) - set(props))
+
+
+# What each outward tool sends; a card must always show it.
+_SENDS = {
+    "bash_exec": "command",
+    "browser_act": "value",
+    "desktop_browser": "actions",
+    "post_to_chat_platform": "content",
+    "edit_chat_platform_message": "content",
+    "run_agent": "inputs",
+}
+
+
+def test_an_outward_card_shows_what_it_sends():
+    payload = review_payload(
+        "post_to_chat_platform",
+        {
+            "platform": "discord",
+            "channel": "#standup",
+            "content": "Standup moved to 10:30 today.",
+            "mode": "message",
+        },
+    )
+    assert payload["shown"] == ["platform", "channel", "content"]
+
+    # A numeric channel is an id, never a name the customer knows.
+    numeric = review_payload(
+        "post_to_chat_platform",
+        {"platform": "discord", "channel": "1234567890", "content": "Hi"},
+    )
+    assert numeric["shown"] == ["platform", "content"]
+
+    outward = {
+        tool
+        for tool in gated_tools()
+        if effect_for(tool) in (Effect.EXTERNAL, Effect.EXTERNAL_JUDGED, Effect.SHELL)
+    }
+    # run_capability parks only on a block or a connected server, whose card
+    # lists the call's own input (below).
+    assert outward - {"run_capability"} == set(_SENDS)
+    for tool, key in _SENDS.items():
+        assert key in CARD_SHOWS[tool], tool
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        block_subject(GmailSendBlock(), {}),
+        mcp_subject("https://mcp.example.com/mcp", "create_issue"),
+    ],
+    ids=["block", "connected server"],
+)
+def test_a_block_or_server_card_keeps_the_input_it_sends(subject):
+    """Its input is the customer's content, as the email case shows."""
+    payload = review_payload(
+        "run_capability",
+        {"id": "x", "input": {"to": ["dana@acme.com"], "subject": "Hi"}},
+        subject,
+    )
+    assert payload["shown"] is None
+
+
+def test_an_unresolved_id_is_never_shown():
+    args = {"library_agent_id": "lib-digest", "expert_id": "exp-ada"}
+    assert review_payload("install_expert_workflow", args)["shown"] == []
+
+    payload = review_payload(
+        "install_expert_workflow",
+        args,
+        references=[
+            Reference(key="library_agent_id", entity="library_agent", id="lib-digest"),
+            Reference(key="expert_id", entity="expert", id="exp-ada", name="Ada"),
+        ],
+    )
+    assert payload["shown"] == ["expert_id"]
+    assert [field["key"] for field in payload["fields"]] == ["expert_id"]
+
+
+@pytest.mark.parametrize(
+    "args, shown",
+    [
+        ({"action": "click", "target": "@e14"}, ["action"]),
+        ({"action": "fill", "target": "@e20", "value": "Dana"}, ["action", "value"]),
+        ({"action": "click", "target": "Sign in"}, ["action", "target"]),
+    ],
+    ids=["a ref alone", "a ref and what it types", "a target in words"],
+)
+def test_a_browser_card_never_shows_a_page_ref(args, shown):
+    """A snapshot's ref ("@e14") is an id the customer never saw; a target
+    named in words ("Sign in") and what the call types still show."""
+    payload = review_payload("browser_act", args)
+
+    assert payload["shown"] == shown
+    assert "@e" not in json.dumps([payload["arguments"][k] for k in shown])
+
+
+def test_a_routine_card_shows_its_title_and_schedule_only():
+    prompt = (
+        "Every Monday, run_capability block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 "
+        "for run 3f0c9a2e-1b2c-4d5e-8f90-123456789abc and post the digest."
+    )
+    payload = review_payload(
+        "schedule_routine",
+        {
+            "title": "Monday digest",
+            "prompt": prompt,
+            "crons": ["0 8 * * 1"],
+            "expert_id": "exp-ada",
+            "session_mode": "THREAD",
+            "enabled": True,
+        },
+        references=[
+            Reference(key="expert_id", entity="expert", id="exp-ada", name="Ada")
+        ],
+    )
+
+    assert payload_headline(payload) == "Schedule a routine “Monday digest”"
+    assert payload["shown"] == ["crons", "expert_id"]
+    shown_text = json.dumps(
+        [payload["headline"], *(payload["arguments"][k] for k in payload["shown"])]
+    )
+    for word in ("block:", "3f0c9a2e", "run_capability"):
+        assert word not in shown_text
+
+
+def test_a_sub_work_card_shows_its_summary_when_it_reads_plain():
+    summary = (
+        "Finds the head of partnerships at each studio, from their own sites "
+        "and public profiles."
+    )
+    payload = review_payload("run_sub_session", {**_SUB_WORK, "summary": summary})
+    assert payload["shown"] == ["summary"]
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Runs block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 for each studio.",
+        "Checks run 3f0c9a2e-1b2c-4d5e-8f90-123456789abc again.",
+        "Calls web_fetch on each studio's page.",
+        "Starts a subtask in the sandbox.",
+        "Asks an agent to read https://example.com for each studio.",
+    ],
+    ids=["block", "uuid", "tool name", "platform words", "link and agent"],
+)
+def test_a_summary_with_ids_or_tool_words_is_not_shown(summary):
+    payload = review_payload("run_sub_session", {**_SUB_WORK, "summary": summary})
+    assert payload["shown"] == []
+    # Still stored: the approval binds every argument.
+    assert payload["arguments"]["summary"] == summary
+
+
+def test_a_title_the_headline_cut_short_shows_whole_only_when_plain():
+    long_title = "Find the right person at each of the eight studios on my list"
+    payload = review_payload("run_sub_session", {**_SUB_WORK, "title": long_title})
+    assert payload["headline"]["object_key"] is None
+    assert payload["shown"] == ["title"]
+
+    with_id = "Use block:f8d2f28d-6c1e-4f0a-9b2e-3d4c5b6a7f80 to find people"
+    payload = review_payload("run_sub_session", {**_SUB_WORK, "title": with_id})
+    assert payload["shown"] == []
+
+
+def test_a_row_written_before_the_allowlist_has_no_shown_keys():
+    """The frontend keeps every argument of such a row, as it did."""
+    old = review_payload("create_folder", {"name": "Q3"})
+    old.pop("shown", None)
+    assert GateReviewPayload.model_validate(old).shown is None

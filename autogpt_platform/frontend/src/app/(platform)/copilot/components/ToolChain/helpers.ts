@@ -15,6 +15,7 @@ import { capabilityTargetRow, capabilityTargetToolName } from "./capabilityRow";
 import { type ChainCategory, getCatalogLabel } from "./toolCatalog";
 import type { HeldRowInfo } from "./heldRow";
 import { heldAskText, heldToolName } from "./heldRow";
+import { summaryWords } from "./stepsWords";
 import { asObject, integrationIconSrc } from "./resultHelpers";
 
 export type ChainRowState = "running" | "done" | "error";
@@ -228,19 +229,25 @@ function narrationText(part: MessagePart): string | null {
 function getRowCatalogLabel(
   row: ChainRow,
   context: { displayName: unknown; output: unknown },
+  tasksOn: boolean,
 ) {
   const target = capabilityTargetRow(row);
   const viaDispatch =
     target.tool && target !== row && asObject(target.input)?.connect !== true
-      ? getCatalogLabel(target.tool, target.input, row.state, context)
+      ? getCatalogLabel(target.tool, target.input, row.state, context, tasksOn)
       : null;
   return (
     viaDispatch ??
-    getCatalogLabel(row.tool ?? "", row.input, row.state, context)
+    getCatalogLabel(row.tool ?? "", row.input, row.state, context, tasksOn)
   );
 }
 
-export function toChainRow(part: MessagePart, index: number): ChainRow | null {
+/** With tasks on, the row names the outcome (see `toolCatalog.tasksOn.ts`). */
+export function toChainRow(
+  part: MessagePart,
+  index: number,
+  tasksOn = false,
+): ChainRow | null {
   const narration = narrationText(part);
   if (narration !== null) {
     return {
@@ -299,6 +306,7 @@ export function toChainRow(part: MessagePart, index: number): ChainRow | null {
     const catalogLabel = getRowCatalogLabel(
       { key: tool.toolCallId, category: "other", text: "", state, ...data },
       { displayName: tool.title, output: tool.output },
+      tasksOn,
     );
     if (catalogLabel) {
       return {
@@ -317,7 +325,7 @@ export function toChainRow(part: MessagePart, index: number): ChainRow | null {
     return {
       key: tool.toolCallId,
       category,
-      text: getAnimationText(stableTool, category),
+      text: getAnimationText(stableTool, category, tasksOn),
       state,
       detail,
       providerIconSrc,
@@ -364,10 +372,12 @@ const CATEGORY_SUMMARY: Record<ChainRow["category"], string> = {
 };
 
 // Streaming → live label of the running row; settled → verb-chain like
-// "Updated tasks, searched the web, ran commands".
+// "Updated tasks, searched the web, ran commands" ("updated the steps" with
+// tasks on).
 export function getChainHeading(
   rows: ChainRow[],
   isStreaming: boolean,
+  tasksOn = false,
 ): string {
   if (isStreaming) {
     const running = rows.findLast((r) => r.state === "running");
@@ -384,7 +394,7 @@ export function getChainHeading(
   const seenPhrases = new Set<string>();
   for (const row of rows) {
     if (row.category === "narration") continue;
-    const phrase = CATEGORY_SUMMARY[row.category];
+    const phrase = summaryWords(row, tasksOn, CATEGORY_SUMMARY[row.category]);
     if (!seenPhrases.has(phrase)) {
       seenPhrases.add(phrase);
       phrases.push(phrase);

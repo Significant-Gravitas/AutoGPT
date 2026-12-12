@@ -1,0 +1,85 @@
+{
+  "description": "Otto is asked to give the weekly update to an expert named by id in the message, and hands it over with handoff_to_expert: the prompt it passes on carries the expert's own script marker (task-handoff-expert.json), so the expert's chat plays that script. With tasks on, Otto's chat shows a pointer to the task in the expert's chat. Once that task has finished, asked in Otto's chat what comes next, Otto offers a one-time next step with offer_next_step: Otto's chat has no task of its own, so the step goes on the task it handed out, and its pointer card offers it. expert-tasks-journey.spec.ts follows it (journey 9).",
+  "title": "The weekly update",
+  "turns": [
+    {
+      "expect_tools_offered": ["handoff_to_expert"],
+      "text": "I will hand this to your expert.",
+      "tool_calls": [
+        {
+          "name": "handoff_to_expert",
+          "input": {
+            "expert_id": {
+              "$from_user_text": {
+                "pattern": "Give this to ([0-9a-f-]{36})"
+              }
+            },
+            "prompt": {
+              "$from_user_text": {
+                "pattern": ": (Draft the weekly update \\[\\[script:task-handoff-expert#[A-Za-z0-9]+\\]\\])"
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3100,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "handoff_to_expert",
+          "contains": "owns this now"
+        }
+      ],
+      "text": "Your expert has the weekly update now and will report to you.",
+      "usage": {
+        "input_tokens": 500,
+        "output_tokens": 15,
+        "cache_read_input_tokens": 25100,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_user_text": "What comes next for the weekly update?",
+      "expect_tools_offered": ["offer_next_step"],
+      "text": "I will put the next step on the update's card.",
+      "tool_calls": [
+        {
+          "name": "offer_next_step",
+          "input": {
+            "ask": "Want a short post made from the weekly update?",
+            "button": "Yes, write the post",
+            "title": "A post from the weekly update",
+            "prompt": "Write a short post from the weekly update."
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 25600,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "offer_next_step",
+          "contains": "Offered"
+        }
+      ],
+      "text": "The update's card above has the next step.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 26300,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

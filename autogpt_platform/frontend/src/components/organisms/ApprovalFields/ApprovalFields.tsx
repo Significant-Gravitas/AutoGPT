@@ -6,7 +6,9 @@ import { FieldValue } from "./components/FieldValue";
 import { ReferenceValue } from "./components/ReferenceValue";
 import {
   type FieldSpec,
+  formattedText,
   humanize,
+  isScheduleFormat,
   MAX_FIELDS,
   type Reference,
   visibleKeys,
@@ -25,6 +27,8 @@ interface Props {
   references?: Reference[];
   // Ids per argument before clipping; a clipped list no longer counts itself.
   referenceTotals?: Record<string, number>;
+  // The arguments the server says the card shows; null on older rows.
+  shown?: string[] | null;
 }
 
 export function ApprovalFields({
@@ -35,6 +39,7 @@ export function ApprovalFields({
   idsWhenAlone = false,
   references = [],
   referenceTotals = {},
+  shown = null,
 }: Props) {
   const [showAll, setShowAll] = useState(false);
   const specs = new Map(fields.map((f) => [f.key, f]));
@@ -44,15 +49,22 @@ export function ApprovalFields({
     hiddenKeys,
     idsWhenAlone,
     references,
-  }).map((key) => ({
-    key,
-    label: specs.get(key)?.label ?? humanize(key),
-    format: specs.get(key)?.format,
-  }));
+    shown,
+  })
+    .map((key) => ({
+      key,
+      label: specs.get(key)?.label ?? humanize(key),
+      format: specs.get(key)?.format,
+    }))
+    .filter(
+      (field) =>
+        !isScheduleFormat(field.format) ||
+        formattedText(field.format, values[field.key]),
+    );
 
   if (ordered.length === 0) return null;
-  const shown = showAll ? ordered : ordered.slice(0, MAX_FIELDS);
-  const more = ordered.length - shown.length;
+  const visible = showAll ? ordered : ordered.slice(0, MAX_FIELDS);
+  const more = ordered.length - visible.length;
 
   return (
     <div data-slot="approval-fields" className="flex flex-col gap-2">
@@ -60,7 +72,7 @@ export function ApprovalFields({
         data-slot="approval-fields-list"
         className="grid grid-cols-1 gap-x-4 gap-y-1.5 text-body sm:grid-cols-[minmax(5rem,9rem)_minmax(0,1fr)] sm:gap-y-2"
       >
-        {shown.map((field) => (
+        {visible.map((field) => (
           <div
             key={field.key}
             data-slot="approval-fields-row"
@@ -120,12 +132,14 @@ function FieldOrReference({
   total,
 }: FieldOrReferenceProps) {
   const refs = references.filter((ref) => ref.key === name);
-  if (!refs.some((ref) => ref.name))
+  // An id that resolved to no name is counted in "+N more", never shown.
+  const named = refs.filter((ref) => ref.name);
+  if (!named.length)
     return (
       <FieldValue name={name} value={value} format={format} clipped={clipped} />
     );
   const counted = Array.isArray(value)
     ? value.filter((v) => typeof v === "string" && v.trim()).length
     : refs.length;
-  return <ReferenceValue refs={refs} total={total ?? counted} />;
+  return <ReferenceValue refs={named} total={total ?? counted} />;
 }

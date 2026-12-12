@@ -1,0 +1,205 @@
+"""Every finished task offers one next step: when the Expert offered none,
+the keeper's words call writes a one-time step (against the real Postgres,
+the small model stubbed)."""
+
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import pytest_asyncio
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
+
+from backend.copilot.tasks import facts, keeper
+from backend.copilot.tasks.chat_rows_fixtures import (
+    BASE_TIME,
+    TURN_ENDED,
+    assistant_row,
+    save_rows,
+    todo_call,
+    user_row,
+)
+from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
+from backend.copilot.tasks.keeper_fixtures import words_reply
+from backend.data import expert_tasks
+from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
+from backend.data.expert_task_models import (
+    ExpertTask,
+    ExpertTaskChanges,
+    ExpertTaskNextStep,
+)
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+S = ExpertTaskStatus
+
+STEP_WORDS = {
+    "next_ask": "Want me to draft a reply to each venue?",
+    "next_button": "Yes, draft the replies",
+    "next_title": "Replies to the venues",
+}
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def user_id() -> AsyncIterator[str]:
+    async with task_user() as created:
+        yield created
+
+
+@pytest.fixture(autouse=True)
+def tasks_on(mocker):
+    mocker.patch.object(keeper, "tasks_enabled", return_value=True)
+    reviews = MagicMock(get_pending_reviews_for_chat_session=AsyncMock(return_value=[]))
+    mocker.patch.object(keeper, "review_db", return_value=reviews)
+    experts = MagicMock(get_routine=AsyncMock(return_value=None))
+    mocker.patch.object(facts, "experts_db", return_value=experts)
+
+
+def _turn(user_id: str, chat_id: str, **changes: Any) -> TurnEnd:
+    base = {
+        "user_id": user_id,
+        "session_id": chat_id,
+        "turn_id": "turn-1",
+        "started_at": BASE_TIME,
+        "ended_at": TURN_ENDED,
+        "outcome": "completed",
+    }
+    return TurnEnd.model_validate(base | changes)
+
+
+async def _closing_turn(user_id: str) -> tuple[str, ExpertTask]:
+    """An open task with one step, and a turn that ticks it: level 1 closes
+    the task, so the words call writes its result line."""
+    chat_id = await new_chat(user_id)
+    task = await expert_tasks.create_expert_task(
+        task_draft(
+            user_id,
+            chat_id,
+            origin_ref="tracked:0",
+            origin=ExpertTaskOrigin.TRACKED,
+            title="Email the venues",
+            steps=("Email them",),
+        )
+    )
+    await save_rows(
+        chat_id,
+        [
+            user_row(1, "Keep going"),
+            *todo_call(2, "t", ("Email them", "completed")),
+            assistant_row(4, "All three are emailed."),
+        ],
+    )
+    return chat_id, task
+
+
+async def _kept(task: ExpertTask) -> ExpertTask:
+    kept = await expert_tasks.get_expert_task(task.id, task.user_id)
+    assert kept is not None
+    return kept
+
+
+async def test_a_task_closed_with_no_step_is_stored_with_the_keeper_s_step(
+    user_id, small_model
+):
+    small_model.return_value = words_reply(result="Emailed the venues", **STEP_WORDS)
+    chat_id, task = await _closing_turn(user_id)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step == ExpertTaskNextStep(
+        ask="Want me to draft a reply to each venue?",
+        button="Yes, draft the replies",
+        title="Replies to the venues",
+        prompt="Yes, draft the replies",
+        cron=None,
+        state="offered",
+    )
+    events = await expert_tasks.list_task_events(task.id, user_id)
+    offered = [event for event in events if event.kind == "next_step_offered"]
+    assert [(event.level, event.data) for event in offered] == [
+        (3, {"repeats": False, "by": "keeper"})
+    ]
+
+
+async def test_the_expert_s_own_step_stays_and_no_step_is_asked(user_id, small_model):
+    small_model.return_value = words_reply(result="Emailed the venues", **STEP_WORDS)
+    chat_id, task = await _closing_turn(user_id)
+    own = ExpertTaskNextStep(
+        ask="Want me to do this every week?",
+        button="Yes, every Monday at 9:00 AM",
+        title="Venue emails",
+        prompt="Email the venues",
+        cron="0 9 * * 1",
+    )
+    await expert_tasks.update_expert_task(
+        task.id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(next_step=own),
+        events=[],
+    )
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step == own
+    assert "- next_step:" not in small_model.await_args.args[1][1]["content"]
+
+
+async def test_a_turn_a_schedule_fired_gets_no_step(user_id, small_model):
+    small_model.return_value = words_reply(result="Emailed the venues", **STEP_WORDS)
+    chat_id, task = await _closing_turn(user_id)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id, scheduled=True))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step is None
+
+
+async def test_with_the_small_model_off_no_step_is_written(user_id):
+    chat_id, task = await _closing_turn(user_id)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert kept.status == S.DONE
+    assert kept.next_step is None
+
+
+async def test_a_step_the_expert_offers_while_the_keeper_writes_is_kept(
+    user_id, small_model
+):
+    """The Expert's own step lands between the keeper's read and its write:
+    the keeper's write loses, and its second try writes level 1 alone, so
+    the Expert's step is never replaced by the keeper's."""
+    chat_id, task = await _closing_turn(user_id)
+    own = ExpertTaskNextStep(
+        ask="Want me to do this every week?",
+        button="Yes, every Monday at 9:00 AM",
+        title="Venue emails",
+        prompt="Email the venues",
+        cron="0 9 * * 1",
+    )
+
+    async def reply(*_args, **_kwargs):
+        fresh = await _kept(task)
+        await expert_tasks.update_expert_task(
+            task.id,
+            user_id,
+            expected_version=fresh.version,
+            changes=ExpertTaskChanges(next_step=own),
+            events=[],
+        )
+        return words_reply(result="Emailed the venues", **STEP_WORDS)
+
+    small_model.side_effect = reply
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    kept = await _kept(task)
+    assert small_model.await_count == 1
+    assert kept.status == S.DONE
+    assert kept.next_step == own

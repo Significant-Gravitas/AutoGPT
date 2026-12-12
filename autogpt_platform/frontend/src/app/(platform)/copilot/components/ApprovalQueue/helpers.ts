@@ -10,6 +10,7 @@ import {
 } from "@/components/organisms/ApprovalFields/helpers";
 import { beautifyString } from "@/lib/utils";
 import { asObject, str } from "../ToolChain/resultHelpers";
+import { type Doubt, supervisorLine, toDoubt } from "./supervisorLine";
 
 export type ReasonKind =
   | "mode"
@@ -52,6 +53,9 @@ export interface ApprovalItem {
   toolCallId: string;
   args: Record<string, unknown>;
   fields: FieldSpec[];
+  // The arguments the card shows (the tool's allowlist); null on a row
+  // written before the server said so, which shows every argument.
+  shown: string[] | null;
   references: Reference[];
   // Ids per argument before the server clipped it.
   referenceTotals: Record<string, number>;
@@ -60,6 +64,10 @@ export interface ApprovalItem {
   blockId: string | null;
   reason: string;
   reasonKind: ReasonKind;
+  // Null on the LLM's own verdict and on a row written before.
+  doubt: Doubt | null;
+  // Which supervisor judged ("llm", "jev+llm"); null when no model did.
+  decidedBy: string | null;
   mode: string | null;
   // A held read's flagged passage, which the card quotes.
   passage: string | null;
@@ -110,6 +118,8 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     blockId: str(subject, "block_id"),
     reason: str(payload, "reason") ?? "",
     reasonKind: (str(payload, "reason_kind") as ReasonKind | null) ?? "mode",
+    doubt: toDoubt(payload.doubt),
+    decidedBy: str(payload, "decided_by"),
     mode: str(payload, "mode"),
     passage: str(payload, "passage"),
     spend: toSpend(payload.spend),
@@ -170,6 +180,9 @@ export function cardArguments(payload: Record<string, unknown>) {
     clipped: asArray(payload.clipped).filter(
       (k): k is string => typeof k === "string",
     ),
+    shown: Array.isArray(payload.shown)
+      ? payload.shown.filter((k): k is string => typeof k === "string")
+      : null,
   };
 }
 
@@ -200,7 +213,7 @@ export function reasonLine(item: ApprovalItem): string | null {
     return `It contains instructions aimed at ${item.reader}, so it was held back. ${item.reader} hasn't seen it.`;
   if (!item.reason) return null;
   if (item.reasonKind === "supervisor")
-    return `Not sure this is safe: ${item.reason}`;
+    return supervisorLine(item.reason, item.doubt, item.decidedBy);
   if (item.reasonKind === "subject" || item.reasonKind === "rule")
     return item.reason;
   return null;
@@ -225,10 +238,13 @@ export function modeLabel(mode: string | null) {
   return null;
 }
 
-export function modeLine(mode: string | null) {
-  if (mode === "ask_first")
+// Who asks is Otto, unless an Expert's task card names its Expert.
+export function modeLine(mode: string | null, asker: string = AUTOPILOT_NAME) {
+  if (mode === "ask_first" && asker === AUTOPILOT_NAME)
     return `Ask First is on, so ${AUTOPILOT_NAME} asks before he changes anything outside his workspace.`;
-  return `${AUTOPILOT_NAME} asks before anything that reaches outside the platform.`;
+  if (mode === "ask_first")
+    return `Ask First is on, so ${asker} asks before changing anything outside the workspace.`;
+  return `${asker} asks before anything that reaches outside the platform.`;
 }
 
 export function shownFieldKeys(item: ApprovalItem) {
@@ -240,6 +256,7 @@ export function shownFieldKeys(item: ApprovalItem) {
     hiddenKeys: hiddenFieldKeys(item),
     idsWhenAlone: !item.headline.object,
     references: item.references,
+    shown: item.shown,
   });
 }
 

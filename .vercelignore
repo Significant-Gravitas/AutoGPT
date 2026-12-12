@@ -1,0 +1,11 @@
+# Vercel builds only the frontend (its Root Directory is
+# autogpt_platform/frontend), but a CLI deploy from the repository root
+# uploads the whole tree, and one deployment takes at most 15,000 files.
+# None of these paths is read by the frontend's install or build. Each is
+# anchored with a leading slash, so a folder of the same name elsewhere
+# (such as a frontend component's docs/) is still uploaded.
+/classic/
+/docs/
+/local_executor/
+/autogpt_platform/mobile-app/
+/autogpt_platform/frontend/pr-screenshots/

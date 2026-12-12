@@ -766,3 +766,155 @@ class TestSandboxLifetime:
         result = prompting.get_sdk_supplement(use_e2b=True)
         assert "only `~/workspace` carries over" in result
         assert "`<sandbox_status>`" in result
+
+
+class TestTaskNotes:
+    """Task rules ride the system prompt only while tasks are on, so with
+    them off the prompt is the one every user had before."""
+
+    def test_tasks_off_adds_nothing(self):
+        assert prompting.get_task_supplement(False) == ""
+
+    def test_tasks_on_asks_for_a_to_do_list_before_leaving_work_running(self):
+        notes = prompting.get_task_supplement(True)
+
+        assert notes == prompting.TASK_NOTES
+        assert "If you will keep working after this reply, start a to-do list" in notes
+
+    def test_the_shared_notes_do_not_carry_the_task_rules(self):
+        assert "keep working after this reply" not in prompting.SHARED_TOOL_NOTES
+
+    def test_task_notes_say_task_never_job(self):
+        for notes in (prompting.TASK_NOTES, prompting.OTTO_TASK_NOTES):
+            assert "job" not in notes.lower()
+
+    def test_tasks_off_adds_nothing_in_otto_chats_either(self):
+        assert prompting.get_task_supplement(False, otto=True) == ""
+
+    def test_the_notes_explain_the_task_block_and_the_next_step(self):
+        notes = prompting.get_task_supplement(True)
+
+        assert "`<expert_task>`" in notes
+        assert "`offer_next_step`" in notes
+        assert "never set or report a status yourself" in notes
+        assert "without asking them to repeat anything" in notes
+
+    def test_only_otto_is_told_to_hand_out_work_and_read_the_teams_tasks(self):
+        expert = prompting.get_task_supplement(True, otto=False)
+        otto = prompting.get_task_supplement(True, otto=True)
+
+        assert otto == prompting.TASK_NOTES + prompting.OTTO_TASK_NOTES
+        for line in ("`list_team_tasks`", "`handoff_to_expert`"):
+            assert line in otto and line not in expert
+
+    def test_the_task_block_tag_is_never_described_while_tasks_are_off(self):
+        assert "expert_task" not in prompting.SHARED_TOOL_NOTES
+
+    def test_a_declined_part_comes_off_the_to_do_list(self):
+        """TodoWrite has no "not done" state, so a declined item left on the
+        list, or renamed to say so, reads as work still to do."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "When the user declines a part, it is closed: take its item off "
+            "your to-do list (never tick it or rename it to say it was "
+            "declined), do not retry it, and finish the rest. The platform "
+            "counts what was not done." in notes
+        )
+
+    def test_the_notes_say_how_to_name_steps(self):
+        """Step names are what the customer reads on the task card, on Home
+        and in the email; the platform shows the waiting state itself."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "Step names are read by the customer: name each step's outcome in "
+            "plain words, with no tool names, no states such as (waiting on "
+            "your approval), no internal steps such as loading a procedure, "
+            "and never the words subtask, block or sandbox. The platform shows "
+            "when a step waits." in notes
+        )
+
+    def test_the_reply_that_finishes_a_task_says_what_was_found(self):
+        """Home and the chat card lead a result with the Expert's own
+        sentence on what was found and up to three points, given with the
+        next step."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "- In the reply that finishes a task, call `offer_next_step` once "
+            "before your last words: what you found in one sentence (`found`), "
+            "up to three short points (`points`), and the one next step" in notes
+        )
+        assert "When a task finishes, call" not in notes
+        # What the card shows: Home's result card leads with `found`.
+        assert (
+            "Write all of them for the customer, never with the words subtask, "
+            "block or sandbox." in notes
+        )
+
+    def test_every_finished_task_offers_one_next_step_never_in_text(self):
+        """No finished task offered a step in testing, and Otto wrote its
+        repeat as plain text: the finishing line says every finished task
+        offers exactly one, through the tool."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "Every finished task offers exactly one next step; never offer a "
+            "next step or a repeat in your text." in notes
+        )
+        assert "Never end your reply with an offer in text." not in notes
+
+    def test_otto_is_told_to_offer_a_repeat_through_the_tool(self):
+        line = "- Never offer a repeat in text: call `offer_next_step`."
+
+        assert line in prompting.get_task_supplement(True, otto=True)
+        assert line not in prompting.get_task_supplement(True, otto=False)
+
+    def test_the_next_step_lines_never_reach_a_prompt_with_tasks_off(self):
+        for prompt in (prompting.SHARED_TOOL_NOTES, CACHEABLE_SYSTEM_PROMPT):
+            assert "Every finished task offers" not in prompt
+            assert "Never offer a repeat in text" not in prompt
+        assert prompting.get_task_supplement(False) == ""
+        assert prompting.get_task_supplement(False, otto=True) == ""
+
+    def test_the_finishing_line_never_reaches_a_prompt_with_tasks_off(self):
+        assert "what you found" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False) == ""
+        assert prompting.get_task_supplement(False, otto=True) == ""
+
+    def test_the_step_name_rule_never_reaches_a_prompt_with_tasks_off(self):
+        assert "Step names are read" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False) == ""
+
+    def test_the_decline_rule_never_reaches_a_prompt_with_tasks_off(self):
+        assert "declines a part" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False, otto=True) == ""
+
+    def test_the_to_do_list_comes_before_any_other_tool(self):
+        """A task starts the moment the list is written, so Home shows the
+        work from the start of the reply, not only once it ends."""
+        notes = prompting.get_task_supplement(True)
+
+        assert (
+            "- For work with more than one step, write the to-do list with "
+            "`TodoWrite` first, before any other tool." in notes
+        )
+
+    def test_otto_carries_a_teammates_result_when_it_comes_back_in_time(self):
+        """Delegated work is the teammate's task, in their chat; Otto's reply
+        carries the result when the work came back within the wait."""
+        line = (
+            "- When a teammate's work comes back in time, give its result in "
+            "your reply; when it does not, say who has it."
+        )
+
+        assert line in prompting.get_task_supplement(True, otto=True)
+        assert line not in prompting.get_task_supplement(True, otto=False)
+        assert "comes back in time" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False, otto=True) == ""
+
+    def test_the_to_do_first_rule_never_reaches_a_prompt_with_tasks_off(self):
+        assert "before any other tool" not in prompting.SHARED_TOOL_NOTES
+        assert prompting.get_task_supplement(False) == ""
+        assert prompting.get_task_supplement(False, otto=True) == ""

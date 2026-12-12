@@ -10,7 +10,10 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StringConstraints,
+    ValidationError,
+    model_serializer,
 )
 
 from backend.copilot.onboarding_interview_details import InterviewDetails
@@ -168,6 +171,38 @@ class DumpStatusResponse(BaseModel):
     pipeline terminally fails)."""
 
 
+MAX_IDEA_GETS = 4
+
+
+class IdeaGet(BaseModel):
+    """One thing the customer will get from an idea's task: a short label and
+    what it is ("Who churned", "accounts that cancelled, with their plan"),
+    never a number or a sample value."""
+
+    label: str
+    detail: str
+
+
+def _stored_ask(value: object) -> str | None:
+    """A stored ask, or None when the row has none or it is not text."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _stored_gets(value: object) -> list[IdeaGet]:
+    """The stored lines that read as lines, at most ``MAX_IDEA_GETS``: a line
+    that does not is dropped, never the row it is on."""
+    if not isinstance(value, list):
+        return []
+    return [get for item in value if (get := _stored_get(item))][:MAX_IDEA_GETS]
+
+
+def _stored_get(item: object) -> IdeaGet | None:
+    try:
+        return IdeaGet.model_validate(item)
+    except ValidationError:
+        return None
+
+
 class SuggestedPrompt(BaseModel):
     """One pickable prompt under the greeting.
 
@@ -189,6 +224,23 @@ class SuggestedPrompt(BaseModel):
     expert_name: str | None = None
     """The owner's name when the plan was written, so a task whose expert has
     since left the team can still say whose it was; null for Otto's."""
+    ask: Annotated[str | None, BeforeValidator(_stored_ask)] = None
+    """The finished question offering this task on Home, written once the
+    plan lands while tasks are on (``idea_asks``); null for any other idea."""
+    gets: Annotated[list[IdeaGet], BeforeValidator(_stored_gets)] = []
+    """What the customer will get from it, written with ``ask``."""
+
+    # No return annotation, on purpose: one would replace the JSON schema
+    # the OpenAPI document and the frontend's types read. Without words, a
+    # row is stored and served exactly as it was before they existed.
+    @model_serializer(mode="wrap")
+    def _without_empty_words(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if self.ask is None:
+            data.pop("ask", None)
+        if not self.gets:
+            data.pop("gets", None)
+        return data
 
 
 MAX_WHY_CHARS = 60

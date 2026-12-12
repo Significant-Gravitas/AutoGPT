@@ -11,9 +11,12 @@ import { cn } from "@/lib/utils";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import type { ToolUIPart } from "ai";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { getAnimationText, getToolCategory } from "../GenericTool/helpers";
+import { plainTitle } from "../GenericTool/subWorkWords";
 import { useExpertMap } from "../../useExpertMap";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
+import { openSubWorkLabel, subWorkCardName } from "./cardWords";
 import { extractToolOutputsFromRaw } from "../../helpers/convertChatSessionToUiMessages";
 import type { ChainRow } from "./helpers";
 import { CARD, StatusPill } from "./ResultCards";
@@ -59,6 +62,7 @@ export function SubSessionLive({
   active,
   background = false,
 }: Props) {
+  const { tasksOn } = useContext(ChatCopyContext);
   const { session, isError, isPaused } = useLiveSubSession(
     subSessionId,
     active,
@@ -74,7 +78,7 @@ export function SubSessionLive({
 
   const isLive = !!session && isSessionLive(session) && !isPaused && !isError;
   const rows = recent.map((step, i) =>
-    toMiniRow(step, i, isLive && i === recent.length - 1),
+    toMiniRow(step, i, isLive && i === recent.length - 1, tasksOn),
   );
 
   return (
@@ -234,12 +238,20 @@ function collectCurrentTurn(session: SessionDetailResponse) {
 
 /** Dress a polled tool call as a ChainRow so the delegate's steps reuse the
  *  main chain's icons and labels instead of raw tool names. */
-function toMiniRow(step: LiveStep, index: number, running: boolean): ChainRow {
+function toMiniRow(
+  step: LiveStep,
+  index: number,
+  running: boolean,
+  tasksOn: boolean,
+): ChainRow {
   const state = running ? "running" : "done";
-  const catalog = getCatalogLabel(step.name, step.input, state, {
-    displayName: step.displayName,
-    output: step.output,
-  });
+  const catalog = getCatalogLabel(
+    step.name,
+    step.input,
+    state,
+    { displayName: step.displayName, output: step.output },
+    tasksOn,
+  );
   const category = catalog?.category ?? getToolCategory(step.name);
   const text =
     catalog?.text ??
@@ -251,6 +263,7 @@ function toMiniRow(step: LiveStep, index: number, running: boolean): ChainRow {
         toolCallId: `live-${index}`,
       } as ToolUIPart,
       getToolCategory(step.name),
+      tasksOn,
     );
   return {
     key: `live-${step.name}-${index}`,
@@ -280,9 +293,11 @@ export function SubSessionPendingCard({
   minimal = false,
 }: PendingCardProps) {
   const { expertsById } = useExpertMap();
+  const { tasksOn } = useContext(ChatCopyContext);
   const args = asObject(input) ?? {};
   const inputExpertId = str(args, "expert_id");
-  const prompt = str(args, "prompt");
+  // With tasks on, a part of the task shows its title, never its prompt.
+  const preview = tasksOn ? plainTitle(args.title) : str(args, "prompt");
   const inputSessionId = str(args, "sub_session_id") ?? str(args, "session_id");
   const discoveredId = useDelegatedSessionId(
     inputSessionId ? null : inputExpertId,
@@ -296,12 +311,15 @@ export function SubSessionPendingCard({
   } = useLiveSubSession(liveSessionId ?? "", !!liveSessionId);
   const expertId = inputExpertId ?? liveSession?.expert_id ?? null;
   const expert = expertId ? expertsById.get(expertId) : undefined;
+  // Otto's own run names no Expert: with tasks on it is a part of the task.
+  const name =
+    expert?.name ?? subWorkCardName(false, tasksOn, Boolean(inputExpertId));
 
   return (
     <div className={cn(CARD, "w-full rounded-2xl p-2.5")}>
       <div className="flex items-center gap-2.5">
         <ExpertAvatar
-          name={expert?.name ?? "Expert"}
+          name={name}
           avatarUrl={expert?.avatarUrl ?? null}
           color={expert?.color}
           size={28}
@@ -313,7 +331,7 @@ export function SubSessionPendingCard({
           tone="emphasis"
           className="min-w-0 flex-1 truncate"
         >
-          {expert?.name ?? "Expert"}
+          {name}
           {expert?.role && (
             <span className="ml-1.5 font-normal text-foreground-subtle">
               {expert.role}
@@ -329,16 +347,16 @@ export function SubSessionPendingCard({
         {liveSessionId && (
           <Link
             href={`/copilot?sessionId=${liveSessionId}`}
-            aria-label="Open sub-session"
+            aria-label={openSubWorkLabel(tasksOn)}
             className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
           >
             <Icon icon={LinkSquare01Icon} size={14} />
           </Link>
         )}
       </div>
-      {!minimal && prompt && (
+      {!minimal && preview && (
         <p className="mt-1.5 line-clamp-2 pl-9 text-body text-foreground-tertiary">
-          {prompt}
+          {preview}
         </p>
       )}
       {!minimal && liveSessionId && (

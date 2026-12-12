@@ -1,0 +1,283 @@
+"""A task started during the reply is the one the keeper keeps after it, and
+the two never make two (against the real Postgres)."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
+from prisma.models import ChatSession as PrismaChatSession
+from pytest_mock import MockerFixture
+
+from backend.copilot.executor.utils import CoPilotExecutionEntry
+from backend.copilot.model import ChatSession
+from backend.copilot.response_model import (
+    StreamToolInputAvailable,
+    StreamToolOutputAvailable,
+)
+from backend.copilot.tasks import early, keeper
+from backend.copilot.tasks.approval_links_db_test import _park
+from backend.copilot.tasks.chat_rows_fixtures import save_rows, todo_call, user_row
+from backend.copilot.tasks.early import EarlyTaskStart
+from backend.copilot.tasks.keeper import keep_tasks_after_turn
+from backend.copilot.tasks.keeper_db_test import _ended, _turn
+from backend.data import expert_tasks
+from backend.data.db_accessors import chat_db
+from backend.data.expert_task_fixtures import (
+    new_chat,
+    new_expert,
+    new_task,
+    task_draft,
+    task_user,
+)
+from backend.data.expert_task_models import ExpertTaskStep
+from backend.util.json import SafeJson
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+_ASK = "Plan my trip and book the hotel"
+_TODOS = {
+    "todos": [
+        {"content": "Find flights", "status": "in_progress", "activeForm": "Finding"},
+        {"content": "Book the hotel", "status": "pending", "activeForm": "Booking"},
+    ]
+}
+# A race of two writers is let through together, or fails after this long.
+_RACE_LIMIT_S = 30
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def user_id() -> AsyncIterator[str]:
+    async with task_user() as created:
+        yield created
+
+
+@pytest.fixture(autouse=True)
+def tasks_on(mocker: MockerFixture) -> None:
+    mocker.patch.object(keeper, "tasks_enabled", AsyncMock(return_value=True))
+    mocker.patch.object(early, "tasks_enabled", AsyncMock(return_value=True))
+    mocker.patch.object(early, "tasks_may_be_on", return_value=True)
+
+
+@pytest.fixture
+def spawned(mocker: MockerFixture) -> list[asyncio.Task]:
+    tasks: list[asyncio.Task] = []
+
+    def spawn(coro: Any, *, name: str) -> asyncio.Task:
+        task = asyncio.ensure_future(coro)
+        tasks.append(task)
+        return task
+
+    mocker.patch.object(early, "spawn_background_task", side_effect=spawn)
+    return tasks
+
+
+async def _loaded(chat_id: str, user_id: str) -> ChatSession:
+    """The chat as the processor loads it when the turn starts."""
+    info = await chat_db().get_chat_session_metadata(chat_id)
+    page = await chat_db().get_chat_messages_paginated(
+        chat_id, limit=50, user_id=user_id
+    )
+    assert info is not None and page is not None
+    return ChatSession(**info.model_dump(), messages=page.messages)
+
+
+async def _watch(chat_id: str, user_id: str) -> EarlyTaskStart:
+    entry = CoPilotExecutionEntry(
+        session_id=chat_id, turn_id="turn-1", user_id=user_id, message=_ASK
+    )
+    watch = EarlyTaskStart.for_turn(entry, await _loaded(chat_id, user_id))
+    assert watch is not None
+    return watch
+
+
+def _todo_streamed(watch: EarlyTaskStart) -> None:
+    watch.observe(
+        StreamToolInputAvailable(
+            toolCallId="call-todo", toolName="TodoWrite", input=_TODOS
+        )
+    )
+    watch.observe(
+        StreamToolOutputAvailable(
+            toolCallId="call-todo",
+            toolName="TodoWrite",
+            output='{"type": "todo_write", "message": "Task list updated."}',
+        )
+    )
+
+
+async def test_the_task_started_in_the_reply_is_the_one_the_keeper_keeps(
+    user_id, spawned
+):
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    watch = await _watch(chat_id, user_id)
+
+    _todo_streamed(watch)
+    await asyncio.gather(*spawned)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert (task.origin, task.origin_ref, task.status) == (
+        ExpertTaskOrigin.TODO_LIST,
+        "turn:turn-1",
+        ExpertTaskStatus.WORKING,
+    )
+    assert (task.title, task.start_message_id, task.start_sequence) == (
+        _ASK,
+        f"{chat_id}:msg-0",
+        0,
+    )
+    # The turn's own rows are still to be read by the keeper.
+    assert task.last_sequence == 0
+    assert [step.name for step in task.steps] == ["Find flights", "Book the hotel"]
+    assert await expert_tasks.list_task_links(task.id, user_id) == []
+
+    # The turn's rows land, then the keeper runs after it.
+    await save_rows(
+        chat_id,
+        [
+            *todo_call(1, "call-todo", ("Find flights", "completed")),
+            *await _park(user_id, chat_id, 3, "Hotel"),
+        ],
+    )
+    await keep_tasks_after_turn(_turn(user_id, chat_id, ended_at=_ended(4)))
+
+    [kept] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert kept.id == task.id
+    [link] = await expert_tasks.list_task_links(task.id, user_id)
+    assert (link.kind, link.ref_id, link.data["turn"], link.data["sequence"]) == (
+        "approval",
+        "review-Hotel",
+        "turn-1",
+        3,
+    )
+    assert kept.steps == [ExpertTaskStep(name="Find flights", state="done")]
+    assert kept.status == ExpertTaskStatus.NEEDS_YOU
+    assert kept.last_sequence == 4
+
+
+async def test_a_chat_with_an_open_task_starts_nothing_new(user_id, spawned):
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    await new_task(task_draft(user_id, chat_id, origin_ref="call-earlier"))
+    watch = await _watch(chat_id, user_id)
+
+    _todo_streamed(watch)
+    await asyncio.gather(*spawned)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert task.origin_ref == "call-earlier"
+
+
+async def test_a_subtask_thread_starts_nothing(user_id, spawned):
+    parent_id = await new_chat(user_id)
+    row = await PrismaChatSession.prisma().create(
+        data={
+            "userId": user_id,
+            "metadata": SafeJson({"delegated_by_session_id": parent_id}),
+        }
+    )
+    await save_rows(row.id, [user_row(0, _ASK)])
+    watch = await _watch(row.id, user_id)
+
+    _todo_streamed(watch)
+    await asyncio.gather(*spawned)
+
+    assert await expert_tasks.list_chat_tasks(row.id, user_id) == []
+
+
+async def test_a_handoff_in_the_reply_starts_the_task_in_the_experts_chat(
+    user_id, spawned
+):
+    expert_id = await new_expert(user_id)
+    parent_id = await new_chat(user_id)
+    child = await PrismaChatSession.prisma().create(
+        data={
+            "userId": user_id,
+            "expertId": expert_id,
+            "metadata": SafeJson(
+                {
+                    "delegated_by_session_id": parent_id,
+                    "handed_off_from_expert_id": "otto",
+                }
+            ),
+        }
+    )
+    await save_rows(parent_id, [user_row(0, "Get Scout to write the report")])
+    watch = await _watch(parent_id, user_id)
+
+    watch.observe(
+        StreamToolInputAvailable(
+            toolCallId="call-h",
+            toolName="handoff_to_expert",
+            input={"prompt": "Write the report"},
+        )
+    )
+    watch.observe(
+        StreamToolOutputAvailable(
+            toolCallId="call-h",
+            toolName="handoff_to_expert",
+            output=(
+                '{"type": "mcp_tool_output", "status": "transferred", '
+                f'"sub_session_id": "{child.id}"}}'
+            ),
+        )
+    )
+    await asyncio.gather(*spawned)
+
+    assert await expert_tasks.list_chat_tasks(parent_id, user_id) == []
+    [task] = await expert_tasks.list_chat_tasks(child.id, user_id)
+    assert (task.origin, task.from_session_id, task.title) == (
+        ExpertTaskOrigin.HANDOFF,
+        parent_id,
+        "Write the report",
+    )
+
+
+async def test_the_early_start_and_the_keeper_racing_leave_one_task(
+    user_id, spawned, mocker: MockerFixture
+):
+    """Both read "no open task" before either writes, and the stream gave the
+    approval's answer before the to-do list's while the rows hold the list
+    first: the turn's key makes the second writer find the first's task."""
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    watch = await _watch(chat_id, user_id)
+    parked = await _park(user_id, chat_id, 3, "Hotel")
+    await save_rows(
+        chat_id, [*todo_call(1, "call-todo", ("Find flights", "doing")), *parked]
+    )
+    both_read = asyncio.Barrier(2)
+    read_open = expert_tasks.list_chat_tasks
+    reads = 0
+
+    async def read_then_wait(*args: Any, **kwargs: Any):
+        nonlocal reads
+        found = await read_open(*args, **kwargs)
+        reads += 1
+        if reads <= 2:
+            async with asyncio.timeout(_RACE_LIMIT_S):
+                await both_read.wait()
+        return found
+
+    mocker.patch.object(expert_tasks, "list_chat_tasks", side_effect=read_then_wait)
+
+    watch.observe(
+        StreamToolOutputAvailable(
+            toolCallId="call-Hotel",
+            toolName="send_email",
+            output=parked[1].content or "",
+        )
+    )
+    await asyncio.gather(
+        *spawned, keep_tasks_after_turn(_turn(user_id, chat_id, ended_at=_ended(4)))
+    )
+
+    assert reads >= 2
+    [task] = await read_open(chat_id, user_id)
+    assert task.origin_ref == "turn:turn-1"
+    [link] = await expert_tasks.list_task_links(task.id, user_id)
+    assert link.ref_id == "review-Hotel"

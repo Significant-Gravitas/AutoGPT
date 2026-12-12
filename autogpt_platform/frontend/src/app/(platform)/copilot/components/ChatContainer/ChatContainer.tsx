@@ -27,6 +27,7 @@ import { ScheduledSendChip } from "../SendAtReset/ScheduledSendChip";
 import { SESSION_COMPOSER_ID, sessionDraftKey } from "../SendAtReset/helpers";
 import { useComposerBudget } from "./useComposerBudget";
 import type { UsageSnapshot } from "@/services/usageExperience/useUsageExperience";
+import { TaskChip } from "../ChatTasks/components/TaskChip/TaskChip";
 import { TaskProgressBar } from "../TaskProgressBar/TaskProgressBar";
 import { getLatestTaskList } from "../TaskProgressBar/helpers";
 import { ContextPanelToggle } from "../ContextPanel/ContextPanelToggle";
@@ -207,6 +208,9 @@ export const ChatContainer = ({
   isLocalSession = false,
 }: ChatContainerProps) => {
   const isTaskBarEnabled = useGetFlag(Flag.TASK_PROGRESS_BAR);
+  // With tasks on, the task card is the chat's one progress surface: the
+  // bar gives way to a chip naming the task, whatever the bar's flag says.
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
   useAutoOpenArtifacts({
     sessionId,
     messages,
@@ -593,8 +597,11 @@ export const ChatContainer = ({
                   }
                 >
                   <SharedChatNotice sessionId={sessionId} />
+                  {tasksOn ? (
+                    <TaskChip sessionId={sessionId} withTab={hasComposerTab} />
+                  ) : null}
                   {hasComposerTab && <ComposerPanelTab expert={chatExpert} />}
-                  {isTaskBarEnabled && (
+                  {!tasksOn && isTaskBarEnabled && (
                     <div className="relative z-raised">
                       <TaskProgressBar
                         todos={getLatestTaskList(messages)}
