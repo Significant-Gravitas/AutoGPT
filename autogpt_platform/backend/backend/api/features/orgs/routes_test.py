@@ -4525,6 +4525,40 @@ class TestPersonalOrgBootstrapOnDemand:
         self.create_org.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_personal_context_says_when_the_caller_is_not_in_the_default_team(
+        self,
+    ):
+        """The web app opens the workspace only from a team the caller is in,
+        so `is_member` has to come from the team's members."""
+        from backend.api.features.orgs.db import get_personal_org_context
+
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=self._personal_member("org-existing", ["someone-else"])
+        )
+
+        context = await get_personal_org_context("old-user")
+
+        assert context is not None
+        _, team = context
+        assert team is not None
+        assert (team.is_member, team.member_count) == (False, 1)
+
+    @pytest.mark.asyncio
+    async def test_personal_context_without_a_default_team_has_no_team(self):
+        from backend.api.features.orgs.db import get_personal_org_context
+
+        member = self._personal_member("org-existing", ["old-user"])
+        member.Org.Teams = []
+        self.prisma.orgmember.find_first = AsyncMock(return_value=member)
+
+        context = await get_personal_org_context("old-user")
+
+        assert context is not None
+        org, team = context
+        assert org.id == "org-existing"
+        assert team is None
+
+    @pytest.mark.asyncio
     async def test_personal_context_bootstraps_a_new_users_org_first(self):
         from backend.api.features.orgs.db import get_personal_org_context
 

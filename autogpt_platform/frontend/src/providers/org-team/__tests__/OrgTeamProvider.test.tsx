@@ -372,7 +372,10 @@ describe("OrgTeamProvider", () => {
   );
 
   it.each([
-    { answer: "no default team", body: PERSONAL_ORG_API },
+    {
+      answer: "no default team",
+      body: { ...PERSONAL_ORG_API, default_team: null },
+    },
     {
       answer: "a default team the caller isn't in",
       body: {
@@ -388,14 +391,12 @@ describe("OrgTeamProvider", () => {
     async ({ body }) => {
       process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
       mockLoggedIn();
-      vi.stubGlobal(
-        "fetch",
-        vi
-          .fn()
-          .mockImplementation(() =>
-            Promise.resolve(jsonResponse(200, { data: body })),
-          ),
-      );
+      const fetchMock = vi
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(jsonResponse(200, { data: body })),
+        );
+      vi.stubGlobal("fetch", fetchMock);
 
       render(
         <OrgTeamProvider>
@@ -405,8 +406,55 @@ describe("OrgTeamProvider", () => {
 
       await screen.findByText("We couldn't load your workspace.");
       expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
+      // The answer settles it: the team list isn't asked.
+      expect(
+        fetchMock.mock.calls
+          .map(([url]) => url)
+          .filter((url) => url.startsWith("/api/proxy/api/orgs")),
+      ).toEqual(["/api/proxy/api/orgs/default"]);
     },
   );
+
+  it("asks the team list for the default team when the answer has no default_team at all, as an older server's hasn't", async () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
+    mockLoggedIn();
+    const fetchMock = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve(
+        jsonResponse(200, {
+          data: url.endsWith("/default")
+            ? PERSONAL_ORG_API
+            : [
+                {
+                  id: "team-from-the-list",
+                  name: "General",
+                  slug: "general",
+                  is_default: true,
+                  join_policy: "OPEN",
+                  org_id: PERSONAL_ORG.id,
+                  is_member: true,
+                },
+              ],
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderProvider();
+    await waitForOrgs();
+
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      activeOrgID: PERSONAL_ORG.id,
+      activeTeamID: "team-from-the-list",
+    });
+    expect(
+      fetchMock.mock.calls
+        .map(([url]) => url)
+        .filter((url) => url.startsWith("/api/proxy/api/orgs")),
+    ).toEqual([
+      "/api/proxy/api/orgs/default",
+      `/api/proxy/api/orgs/${PERSONAL_ORG.id}/workspaces`,
+    ]);
+  });
 
   it("keeps the workspace error for a refusal that isn't about the account", async () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";

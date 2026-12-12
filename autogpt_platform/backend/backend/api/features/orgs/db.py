@@ -322,6 +322,22 @@ async def get_user_default_team(
     return org_id, ws_id
 
 
+# A personal org with its default team and that team's active members, which
+# give the team's member count and whether the caller is one of them.
+_WITH_DEFAULT_TEAM: OrgMemberInclude = {
+    "Org": {
+        "include": {
+            "Teams": {
+                "where": {"isDefault": True, "archivedAt": None},
+                "order_by": {"createdAt": "asc"},
+                "take": 1,
+                "include": {"Members": {"where": {"status": OrgMemberStatus.ACTIVE}}},
+            }
+        }
+    }
+}
+
+
 async def get_personal_org_context(
     user_id: str,
 ) -> tuple[OrgResponse, TeamResponse | None] | None:
@@ -354,22 +370,6 @@ async def get_personal_org_context(
         member_count=len(members),
         is_member=any(row.userId == user_id for row in members),
     )
-
-
-# A personal org with its default team and that team's active members, which
-# give the team's member count and whether the caller is one of them.
-_WITH_DEFAULT_TEAM: OrgMemberInclude = {
-    "Org": {
-        "include": {
-            "Teams": {
-                "where": {"isDefault": True, "archivedAt": None},
-                "order_by": {"createdAt": "asc"},
-                "take": 1,
-                "include": {"Members": {"where": {"status": OrgMemberStatus.ACTIVE}}},
-            }
-        }
-    }
-}
 
 
 async def resolve_default_tenancy(user_id: str) -> tuple[str | None, str | None]:
