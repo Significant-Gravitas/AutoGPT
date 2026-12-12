@@ -69,6 +69,7 @@ async def test_a_video_with_chapters_gets_its_narration(
 
 RACHEL = "21m00Tcm4TlvDq8ikWAM"
 SARAH, TALIA = "EXAVITQu4vr4xnSDxMaL", "OZ0L6eISlOejga3XjDFt"
+CALLUM, LIBRARY_CALLUM = "N2lVS1w4EtoT3dr4eOWO", "5OSluWlAJntR1KG2pWaB"
 
 
 @pytest.mark.parametrize(
@@ -77,6 +78,9 @@ SARAH, TALIA = "EXAVITQu4vr4xnSDxMaL", "OZ0L6eISlOejga3XjDFt"
         pytest.param(date(2026, 12, 30), SARAH, SARAH, id="a day before it expires"),
         pytest.param(date(2026, 12, 31), SARAH, TALIA, id="the day it expires"),
         pytest.param(date(2027, 6, 1), SARAH, TALIA, id="after it expires"),
+        pytest.param(
+            date(2026, 12, 31), CALLUM, LIBRARY_CALLUM, id="Callum, the day it expires"
+        ),
         pytest.param(date(2027, 6, 1), RACHEL, RACHEL, id="the default voice"),
         pytest.param(
             date(2027, 6, 1), "my-clone", "my-clone", id="a voice of one's own"
