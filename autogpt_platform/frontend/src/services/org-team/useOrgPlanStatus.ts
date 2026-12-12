@@ -1,20 +1,35 @@
 import { useGetV2GetOrganizationPlanStatus } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
-import { readOnlyReason } from "./plan-status";
-import { useActiveOrgWallet } from "./useActiveOrgWallet";
+import { msUntilPlanStatusChanges, readOnlyReason } from "./plan-status";
+import { useOrgTeamStore } from "./store";
 
-// Where the active team organization's plan stands against its end date. A
-// personal organization, or an install with payments off, has no plan to end
-// and never asks.
-export function useOrgPlanStatus() {
-  const { organizationID, isTeamOrg } = useActiveOrgWallet();
+// Where a team organization's plan stands against its end date: the active
+// organization's, or `organizationOverride`'s, such as the organization a
+// chat belongs to. A personal organization, or an install with payments
+// off, has no plan to end and never asks. Asked again at the plan's next
+// boundary, and every few minutes for a change staff make.
+export function useOrgPlanStatus(organizationOverride?: string | null) {
+  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
+  const organizationID =
+    organizationOverride === undefined ? activeOrgID : organizationOverride;
+  const isTeamOrg = useOrgTeamStore((state) =>
+    state.orgs.some((org) => org.id === organizationID && !org.isPersonal),
+  );
   const { isPaymentEnabled } = usePlatformPayment();
   const isAsked = Boolean(organizationID) && isTeamOrg && isPaymentEnabled;
   const { data } = useGetV2GetOrganizationPlanStatus(organizationID ?? "", {
+    request: getTenantRequestInit(organizationID, null),
     query: {
       enabled: isAsked,
       select: (response) => (response.status === 200 ? response.data : null),
       staleTime: 60_000,
+      refetchInterval: (query) => {
+        const response = query.state.data;
+        return msUntilPlanStatusChanges(
+          response?.status === 200 ? response.data : null,
+        );
+      },
     },
   });
   const status = isAsked && data ? data : null;

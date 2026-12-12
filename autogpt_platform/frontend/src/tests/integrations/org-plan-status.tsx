@@ -17,7 +17,16 @@ export const ACME = {
   memberCount: 4,
 };
 const PLAN_ENDS_AT = new Date("2027-01-16T00:00:00Z");
-const TODAY = new Date("2027-01-05T12:00:00Z");
+export const TODAY = new Date("2027-01-05T12:00:00Z");
+// The same person's own personal organization.
+export const PERSONAL = {
+  ...ACME,
+  id: "org-personal",
+  name: "Personal",
+  slug: "personal",
+  isPersonal: true,
+  memberCount: 1,
+};
 
 export function planStatus(overrides: Partial<OrgPlanStatus>): OrgPlanStatus {
   return {
@@ -32,14 +41,18 @@ export function planStatus(overrides: Partial<OrgPlanStatus>): OrgPlanStatus {
   };
 }
 
-// Payments on, Acme open, and its plan where *status* says. Only Date is
+// Payments on, Acme's plan where *status* says (or answered by a function),
+// and Acme open unless `active` names the other organization. Only Date is
 // faked, so timers, React Query and MSW run as usual.
-export function workInAcme(status: OrgPlanStatus) {
+export function workInAcme(
+  status: OrgPlanStatus | (() => OrgPlanStatus),
+  active: typeof ACME = ACME,
+) {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(TODAY);
   useOrgTeamStore.setState({
-    activeOrgID: ACME.id,
-    orgs: [ACME],
+    activeOrgID: active.id,
+    orgs: [PERSONAL, ACME],
     isLoaded: true,
   });
   server.use(

@@ -1,6 +1,8 @@
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
 import {
+  ACME,
+  PERSONAL,
   PlanStateProbe,
   planStatus,
   READ_ONLY_REASON,
@@ -11,6 +13,7 @@ import { http, HttpResponse } from "msw";
 import { withNuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { CopilotTenantScopeProvider } from "../../../CopilotTenantScopeContext";
 import { EmptySession } from "../EmptySession";
 
 // Otto's chat input in an organization whose plan has ended: read-only, and
@@ -44,19 +47,33 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function renderEmptySession() {
+// `chatOrganizationId`: the organization the new chat would be made in, as
+// the chat page gives it, when it isn't the one open in the navigation.
+function renderEmptySession(chatOrganizationId?: string) {
   const Wrapper = withNuqsTestingAdapter({ searchParams: "" });
+  const session = (
+    <EmptySession
+      createTeamId={null}
+      onCreateTeamChange={() => {}}
+      isTeamContextReady
+      canSelectCreateTeam={false}
+      isCreatingSession={false}
+      onCreateSession={() => {}}
+      onSend={vi.fn()}
+    />
+  );
   return render(
     <Wrapper>
-      <EmptySession
-        createTeamId={null}
-        onCreateTeamChange={() => {}}
-        isTeamContextReady
-        canSelectCreateTeam={false}
-        isCreatingSession={false}
-        onCreateSession={() => {}}
-        onSend={vi.fn()}
-      />
+      {chatOrganizationId ? (
+        <CopilotTenantScopeProvider
+          organizationId={chatOrganizationId}
+          teamId={null}
+        >
+          {session}
+        </CopilotTenantScopeProvider>
+      ) : (
+        session
+      )}
       <PlanStateProbe />
     </Wrapper>,
   );
@@ -77,6 +94,27 @@ describe("Otto's chat input", () => {
 
     await waitFor(() =>
       expect(screen.getByTestId("plan-state").textContent).toBe("ending"),
+    );
+    const input = await screen.findByPlaceholderText(/What's your role/);
+    expect((input as HTMLTextAreaElement).disabled).toBe(false);
+  });
+});
+
+describe("Otto's chat input follows the chat's own organization", () => {
+  it("is off for a chat made in an organization whose plan ended, while another is open", async () => {
+    workInAcme(planStatus({ state: "ended" }), PERSONAL);
+    renderEmptySession(ACME.id);
+
+    const input = await screen.findByPlaceholderText(READ_ONLY_REASON);
+    expect((input as HTMLTextAreaElement).disabled).toBe(true);
+  });
+
+  it("takes messages for a chat made elsewhere while that organization is open", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    renderEmptySession(PERSONAL.id);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
     );
     const input = await screen.findByPlaceholderText(/What's your role/);
     expect((input as HTMLTextAreaElement).disabled).toBe(false);

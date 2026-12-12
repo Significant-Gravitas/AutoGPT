@@ -33,6 +33,7 @@ import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { duration } from "@/components/styles/motion";
 
 interface Props {
@@ -118,7 +119,9 @@ export function EmptySession({
     selectRecipient,
   } = useRecipientPicker();
   // An organization whose plan has ended is read-only: no new chats start.
-  const { readOnlyReason } = useOrgPlanStatus();
+  // The organization the new chat would be made in decides.
+  const { organizationId } = useCopilotTenantScope();
+  const { readOnlyReason } = useOrgPlanStatus(organizationId);
   const isComposerDisabled =
     isCreatingSession ||
     !!isInteractionLocked ||

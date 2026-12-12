@@ -269,8 +269,9 @@ export const ChatContainer = ({
   const isLimitReached = isUsageExhausted || isUsageRefused;
   const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
   // An organization whose plan has ended is read-only: the chat stays open to
-  // read, and the composer says why it takes nothing new.
-  const { readOnlyReason } = useOrgPlanStatus();
+  // read, and the composer says why it takes nothing new. The chat's own
+  // organization decides, not the one open in the navigation.
+  const { readOnlyReason } = useOrgPlanStatus(sessionOrganizationId);
   const isInputDisabled =
     isSessionUnavailable ||
     !!isResolvingExpertIdentity ||

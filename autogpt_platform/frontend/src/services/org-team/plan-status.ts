@@ -23,6 +23,29 @@ export function formatPlanDay(timestamp: Date | string, now = new Date()) {
   });
 }
 
+// Staff can extend or end a plan at any time, so a page left open asks again
+// this often; it asks right after the plan's own next boundary too.
+const PLAN_STATUS_POLL_MS = 5 * 60_000;
+const BOUNDARY_GRACE_MS = 1_000;
+
+// How long until the status should be asked again: just after the end date
+// or the end of the grace days, whichever comes next, and never later than
+// the poll.
+export function msUntilPlanStatusChanges(
+  status: OrgPlanStatus | null,
+  now = Date.now(),
+) {
+  const boundaries = [status?.ends_at, status?.full_access_until]
+    .filter((at): at is Date => at != null)
+    .map((at) => new Date(at).getTime() - now)
+    .filter((untilBoundary) => untilBoundary > 0);
+  if (boundaries.length === 0) return PLAN_STATUS_POLL_MS;
+  return Math.min(
+    PLAN_STATUS_POLL_MS,
+    Math.min(...boundaries) + BOUNDARY_GRACE_MS,
+  );
+}
+
 // Why Run, Schedule and Otto's chat are off while the organization is
 // read-only: the same words its banner starts with.
 export function readOnlyReason(status: OrgPlanStatus) {

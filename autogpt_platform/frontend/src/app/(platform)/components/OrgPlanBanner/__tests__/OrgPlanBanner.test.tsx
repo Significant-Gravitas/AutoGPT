@@ -7,6 +7,7 @@ import {
   PlanStateProbe,
   planStatus,
   READ_ONLY_REASON,
+  TODAY,
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
 import {
@@ -91,6 +92,31 @@ describe("the plan's end, as Acme's people see it", () => {
     expect(await bannerText()).toBe(
       "The plan ended on Jan 15. Full access until Jan 22.",
     );
+  });
+});
+
+describe("a banner left open", () => {
+  test("moves from the warning to read-only at the end date, without a reload", async () => {
+    // The plan ends a second after the page opened; staff don't renew it.
+    const endsSoon = new Date(TODAY.getTime() + 1_000);
+    let asked = 0;
+    workInAcme(() => {
+      asked += 1;
+      return asked === 1
+        ? planStatus({
+            state: "ending",
+            ends_at: endsSoon,
+            full_access_until: endsSoon,
+            can_renew: true,
+          })
+        : planStatus({ state: "ended", can_renew: true });
+    });
+    renderBanner();
+
+    expect(await bannerText()).toMatch(/^Acme's plan ends on /);
+    expect(
+      await screen.findByText(READ_ONLY_REASON, undefined, { timeout: 8_000 }),
+    ).toBeDefined();
   });
 });
 
