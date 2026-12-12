@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, call
 from uuid import uuid4
 
 import pytest
+from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 
 from backend.data import request_slots, tenancy
@@ -1129,34 +1130,62 @@ def test_organization_filter_matches_untagged_rows_only_when_asked():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("barrier", ["scope", "workflow"])
 async def test_a_task_that_outlives_its_barrier_takes_the_locks_and_reads_again(
-    mocker,
+    mocker, barrier: str
 ):
     """A barrier nested in another on the same scope reuses the read made
     under its locks. A task started inside the barrier inherits that read
     too, but once the barrier has let go of the locks the task's own barrier
     takes them and reads again, rather than reusing a read nothing holds."""
+    context = RequestContext(
+        user_id="u1",
+        org_id="org-1",
+        team_id="team-1",
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     locked = mocker.patch.object(tenancy, "_lock_live_scope", AsyncMock())
     read = mocker.patch.object(
-        tenancy, "_get_live_context", AsyncMock(return_value=object())
+        tenancy, "_get_live_context", AsyncMock(return_value=context)
     )
+    mocker.patch.object(tenancy, "_lock_advisory_scope", AsyncMock())
+    tx = MagicMock()
+    tx.agentgraph.find_first = AsyncMock(return_value=object())
 
     @asynccontextmanager
     async def transaction(*_args, **_kwargs):
-        yield object()
+        yield tx
 
     mocker.patch.object(tenancy, "_live_context_transaction", transaction)
+    mocker.patch.object(tenancy, "_request_or_direct_transaction", transaction)
+
+    def enter():
+        if barrier == "scope":
+            return tenancy._live_context_barrier("u1", "org-1", "team-1")
+        return tenancy.live_agent_graph_access_barrier(
+            "u1", "org-1", "team-1", "view", "graph-1", 1
+        )
+
     barrier_over = asyncio.Event()
 
     async def outlive_the_barrier() -> None:
         await barrier_over.wait()
-        async with tenancy._live_context_barrier("u1", "org-1", "team-1"):
+        async with enter():
             pass
 
-    async with tenancy._live_context_barrier("u1", "org-1", "team-1"):
-        async with tenancy._live_context_barrier("u1", "org-1", "team-1"):
+    async with enter() as outer:
+        async with enter() as inner:
             pass
         assert (locked.await_count, read.await_count) == (1, 1)
+        if barrier == "scope":
+            assert inner is outer
+        else:
+            assert outer is True and inner is True
         outliving = asyncio.create_task(outlive_the_barrier())
     barrier_over.set()
     async with asyncio.timeout(10):

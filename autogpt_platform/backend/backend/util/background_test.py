@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Mapping
+from types import MappingProxyType
 
 import pytest
 
@@ -73,7 +74,9 @@ async def test_spawn_background_task_does_not_log_cancellation():
 async def test_spawn_background_task_drops_inherited_live_tenancy_scopes():
     from backend.data import db_accessors, tenancy
 
-    live_token = tenancy._active_live_scopes.set({("user", "org", "team"): None})
+    live_token = tenancy._active_live_scopes.set(
+        MappingProxyType({("user", "org", "team"): tenancy._HeldRead(None)})
+    )
     actor_token = tenancy._active_actor_scopes.set(frozenset({("user", "org")}))
     graph_token = tenancy._active_graph_scopes.set(frozenset({"graph"}))
     remote_token = db_accessors._active_live_resource_leases.set(("stale",))  # type: ignore[arg-type]

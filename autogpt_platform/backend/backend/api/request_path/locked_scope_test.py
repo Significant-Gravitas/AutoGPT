@@ -19,6 +19,7 @@ import pytest
 from prisma.enums import OrgMemberStatus
 
 from backend.api.request_path.conftest import Account, Accounts
+from backend.data import tenancy
 from backend.data.db import prisma
 from backend.data.round_trip_count import RoundTrips
 
@@ -239,9 +240,8 @@ async def test_an_org_level_read_locks_and_reads_the_membership_with_no_team(
     assert response.status_code == 200, response.text
     made = str(counted)
     assert counted.lock_statements_on("tenancy") == 1, made
+    membership_read = "queryRaw " + " ".join(tenancy._LIVE_MEMBERSHIP.split())[:40]
     membership_reads = [
-        call
-        for call in counted.calls
-        if call.startswith("queryRaw") and 'SELECT om."isOwner"' in call
+        call for call in counted.calls if call.startswith(membership_read)
     ]
     assert len(membership_reads) == 1, made

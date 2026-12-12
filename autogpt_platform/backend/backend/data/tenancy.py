@@ -24,8 +24,8 @@ does not re-verify org membership.
 
 import asyncio
 import logging
-from collections.abc import Collection, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from datetime import timedelta
 from types import MappingProxyType
@@ -261,10 +261,11 @@ class _HeldRead:
 
 # The scopes whose locks a barrier in this task took, each with the context
 # it read under them: no membership change can commit while they are held,
-# so a barrier inside it on the same scope reuses that read. Each barrier
-# sets a new read-only mapping, and marks its read released when it lets go
-# of the locks, so work that inherited the mapping and outlives the barrier
-# takes the locks and reads again (`_held_read`).
+# so a barrier entered inside it on the same scope reuses that read. Each
+# barrier sets a new read-only mapping, and marks its read released when it
+# lets go of the locks (`_holding_read`), so a barrier entered after that by
+# work that inherited the mapping takes the locks and reads again
+# (`_held_read`). A barrier already entered keeps what it read.
 _active_live_scopes: ContextVar[Mapping[tuple[str, str, str | None], _HeldRead]] = (
     ContextVar("active_live_tenancy_scopes", default=MappingProxyType({}))
 )
@@ -410,15 +411,12 @@ async def _lock_live_scope(
     The caller reads the membership in a later statement: under READ
     COMMITTED a statement sees what had committed when it began, so a read in
     this one would miss a change it waited for."""
-    keys = [
-        *(
-            []
-            if actor_scope_locked
-            else [f"tenancy:org-user:{organization_id}:{user_id}"]
-        ),
-        f"tenancy:org:{organization_id}",
-        *([f"tenancy:team:{team_id}"] if team_id is not None else []),
-    ]
+    keys: list[str] = []
+    if not actor_scope_locked:
+        keys.append(f"tenancy:org-user:{organization_id}:{user_id}")
+    keys.append(f"tenancy:org:{organization_id}")
+    if team_id is not None:
+        keys.append(f"tenancy:team:{team_id}")
     if len(keys) > len(_SHARED_LOCKS):
         raise RuntimeError(f"No lock column for {keys[len(_SHARED_LOCKS)]}")
     locks = ", ".join(_SHARED_LOCKS[: len(keys)])
@@ -582,20 +580,32 @@ async def _live_context_barrier(
             actor_scope_locked=actor_scope in active_actor_scopes,
         )
         ctx = await _get_live_context(user_id, organization_id, team_id, tx)
-        read = _HeldRead(ctx)
-        live_token = _active_live_scopes.set(
-            MappingProxyType({**active_scopes, scope: read})
-        )
         actor_token = None
         if actor_scope not in active_actor_scopes:
             actor_token = _active_actor_scopes.set(active_actor_scopes | {actor_scope})
         try:
-            yield ctx
+            with _holding_read(scope, ctx):
+                yield ctx
         finally:
-            read.held = False
             if actor_token is not None:
                 _active_actor_scopes.reset(actor_token)
-            _active_live_scopes.reset(live_token)
+
+
+@contextmanager
+def _holding_read(
+    scope: tuple[str, str, str | None], ctx: RequestContext | None
+) -> Iterator[None]:
+    """Hold *ctx* as what this barrier read under *scope*'s locks, for the
+    barriers entered inside it, until it lets go of them."""
+    read = _HeldRead(ctx)
+    token = _active_live_scopes.set(
+        MappingProxyType({**_active_live_scopes.get(), scope: read})
+    )
+    try:
+        yield
+    finally:
+        read.held = False
+        _active_live_scopes.reset(token)
 
 
 def _held_read(
@@ -1145,25 +1155,22 @@ async def live_agent_graph_access_barrier(
                 "teamId": team_id,
             }
         )
-        tenancy_token = None
         graph_token = None
-        read = None
-        if unlocked is None and held is None:
-            read = _HeldRead(ctx)
-            tenancy_token = _active_live_scopes.set(
-                MappingProxyType({**active_scopes, scope: read})
-            )
         if graph_id not in active_graphs:
             graph_token = _active_graph_scopes.set(active_graphs | {graph_id})
+        holding = (
+            _holding_read(scope, ctx)
+            if unlocked is None and held is None
+            else nullcontext()
+        )
         try:
-            yield graph is not None and _allows_resource_access(ctx, team_id, access)
+            with holding:
+                yield graph is not None and _allows_resource_access(
+                    ctx, team_id, access
+                )
         finally:
-            if read is not None:
-                read.held = False
             if graph_token is not None:
                 _active_graph_scopes.reset(graph_token)
-            if tenancy_token is not None:
-                _active_live_scopes.reset(tenancy_token)
 
 
 def visibility_filter(
