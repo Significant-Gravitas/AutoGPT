@@ -197,6 +197,7 @@ User                    Shim                         AutoGPT Platform
  |                       |      redirect_uri=http://localhost:41899/callback
  |                       |      code_challenge=...        |
  |                       |      scope=CONNECT_LOCAL_EXECUTOR
+ |                       |      computer_name=alices-laptop
  |                       |                                |
  |     [Browser opens]   |                                |
  |<====================================================-->|
@@ -216,6 +217,63 @@ User                    Shim                         AutoGPT Platform
  |    Auth complete       |                                |
  |<----------------------|                                |
 ```
+
+### The computer's name on the approval page
+
+The address the shim opens also carries `computer_name`: the label HELLO
+sends as `display_name`, which is the hostname unless the person set
+another, so the approval page and the folder dialog call the computer the
+same. `auth`, `connect` and the apps all sign in this way.
+
+**Which names are shown.** One rule decides, and the shim and the page both
+apply it. A name is shown if it is:
+
+- 1 to 128 characters, not counting space around it;
+- written only with letters of any script and the marks that belong to
+  them, digits, the plain space, an apostrophe (`'` or `’`), and
+  `- _ . ( ) & + , #`;
+- with nothing in it that shows as nothing or changes the order of what is
+  shown: no control or format character, no zero-width character, no
+  direction mark, no filler or variation selector;
+- with nothing in it that could pass for a closing quotation mark, two
+  apostrophes side by side included.
+
+So a hostname, "Nick's PC", "R&D-laptop #2" and a name in Japanese, Arabic
+or Hindi are shown. A name with a tick, an arrow, an emoji, a slash, a
+quotation mark or markup in it is not shown at all, and is not cleaned up
+into one that is.
+
+The shim leaves a name the page would not show out of the address, so such
+a name reaches no server (`computer_name.py`). The page is the one that
+decides, since anyone can write an address: it applies the rule again to
+what it is given (`plainComputerName` in the frontend's
+`src/lib/computer-name.ts`). The two copies of the rule are held to the
+same answers by one list of sample names that a test on each side reads
+(`autogpt_platform/frontend/src/lib/__tests__/computer-name-samples.json`).
+Python and a browser know different versions of Unicode, so a letter newer
+than one of them can be sent and not shown, or the other way round.
+
+**What the platform does with the name.** It is the asker's own word:
+
+- Before the page loads, the platform sends the browser to the same address
+  without `computer_name` and keeps the name in a cookie that only the
+  approval page is given, for ten minutes and for that one request (it is
+  kept beside the request's PKCE challenge). A hostname often carries a
+  person's name, and a page's address is what analytics records of it; this
+  way the address the page loads at never has the name. The first request
+  does reach the server that serves the page, as every address does.
+- The page shows the name in a tag of its own under "AutoGPT wants to use
+  this computer", never inside a sentence, and only on the page for
+  AutoGPT's own app. It writes it in quotation marks, on one line, whole up
+  to 32 characters and cut with an ellipsis past that: room for a name, and
+  not for a message.
+- The page still says to continue only for a sign-in the person just
+  started on this computer. A name proves nothing about who is asking.
+
+A platform older than this ignores `computer_name`, and a shim older than
+this sends none: either way the page is the one that names no computer. An
+older platform also leaves the name in the address its page loads at, so
+it is recorded wherever that deployment records addresses.
 
 ---
 

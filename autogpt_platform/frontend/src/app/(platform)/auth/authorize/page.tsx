@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { AuthCard } from "@/components/auth/AuthCard";
 import { Text } from "@/components/atoms/Text/Text";
@@ -18,6 +18,7 @@ import { CheckmarkBadge01Icon, Image01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { computerNameFor } from "@/lib/computer-name";
 import { ImpersonationState } from "@/lib/impersonation";
 import { ClientIdentity } from "./components/ClientIdentity";
 import { ConnectThisComputer } from "./components/ConnectThisComputer";
@@ -84,6 +85,13 @@ export default function AuthorizePage() {
   // rather than the wrong account.
   const signedInAs = useAuthStore((store) => store.user?.email ?? null);
   const account = ImpersonationState.get() ? null : signedInAs;
+  // The middleware took the computer's name out of the address and left it
+  // in a cookie, which the server's render of this page does not read.
+  const computerName = useSyncExternalStore(
+    subscribeToNothing,
+    () => computerNameFor(codeChallenge, document.cookie),
+    () => null,
+  );
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [authorizeError, setAuthorizeError] = useState<string | null>(null);
 
@@ -245,6 +253,7 @@ export default function AuthorizePage() {
       <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
         <ConnectThisComputer
           account={account}
+          computerName={computerName}
           isWorking={isAuthorizing}
           error={authorizeError}
           onConnect={handleApprove}
@@ -357,4 +366,9 @@ export default function AuthorizePage() {
       </AuthCard>
     </div>
   );
+}
+
+// The cookie is written before the page loads and never by the page.
+function subscribeToNothing() {
+  return () => {};
 }

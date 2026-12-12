@@ -38,6 +38,7 @@ import keyring
 
 from . import sign_in_pages
 from .audit import _fallback_path
+from .computer_name import name_for_the_approval_page
 from .config import ShimConfig, _canonical_endpoint
 
 logger = logging.getLogger(__name__)
@@ -917,6 +918,13 @@ def _oauth_error_text(params: dict[str, list[str]]) -> str:
     return "".join(char for char in text if char.isprintable())[:_OAUTH_ERROR_CHARS]
 
 
+# What the approval page's address calls the computer's label. The page shows
+# it beside "this computer", takes it out of the address before anything on
+# the page reads one, and goes without it where a platform is older than that.
+# Only a name the page would show is sent (computer_name.py).
+COMPUTER_NAME_PARAMETER = "computer_name"
+
+
 class OAuthFlow:
     """
     Runs the Authorization Code + PKCE flow against the AutoGPT OAuth provider.
@@ -1124,6 +1132,9 @@ class OAuthFlow:
             "code_challenge_method": "S256",
             "state": state or secrets.token_urlsafe(32),
         }
+        name = name_for_the_approval_page(self.config.display_name)
+        if name is not None:
+            params[COMPUTER_NAME_PARAMETER] = name
         return self._scope.authorize_url + "?" + urllib.parse.urlencode(params)
 
     def _bind_callback_server(
