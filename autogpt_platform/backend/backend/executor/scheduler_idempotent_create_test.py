@@ -49,16 +49,17 @@ from backend.util.test import SpinTestServer
 INPUTS = {"input_1": "Hello", "input_2": "World"}
 
 
+@pytest.mark.parametrize("cron", ["0 9 * * *", "@every 45m"])
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_retried_create_returns_the_schedule_the_first_attempt_made(
-    server: SpinTestServer,
+    server: SpinTestServer, cron: str
 ):
     owner = await create_test_user()
     graph = await _new_graph(server, owner)
     key = uuid.uuid4()
     try:
-        first = await _create(owner, graph, key)
-        retried = await _create(owner, graph, key)
+        first = await _create(owner, graph, key, cron=cron)
+        retried = await _create(owner, graph, key, cron=cron)
 
         assert await _schedule_ids(owner, graph) == [str(key)]
         assert first.id == retried.id == str(key)

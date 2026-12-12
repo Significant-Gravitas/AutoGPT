@@ -3,24 +3,19 @@
 import React from "react";
 import { Select } from "@/components/atoms/Select/Select";
 
-type CronFrequency =
-  | "hourly"
-  | "daily"
-  | "weekly"
-  | "monthly"
-  | "yearly"
-  | "custom"
-  | "every minute";
+import type { CronFrequency } from "@/lib/cron-expression-utils";
 
 export function FrequencySelect({
   value,
   onChange,
   selectedMinute,
+  savedLabel,
   onMinuteChange,
 }: {
   value: CronFrequency;
   onChange: (v: CronFrequency) => void;
   selectedMinute: string;
+  savedLabel: string;
   onMinuteChange: (v: string) => void;
 }) {
   return (
@@ -32,6 +27,7 @@ export function FrequencySelect({
         value={value}
         onValueChange={(v) => onChange(v as CronFrequency)}
         options={[
+          ...(value === "saved" ? [{ label: savedLabel, value }] : []),
           { label: "Every Hour", value: "hourly" },
           { label: "Daily", value: "daily" },
           { label: "Weekly", value: "weekly" },

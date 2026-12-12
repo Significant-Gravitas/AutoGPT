@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -5,6 +6,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from backend.util.cron import (
     MAX_CRON_LENGTH,
+    graph_schedule_trigger,
     normalize_cron_day_of_week,
     spell_out_cron_day_of_week,
     validate_cron,
@@ -109,3 +111,40 @@ def test_spell_out_cron_day_of_week_lists_the_unix_days_the_scheduler_fires(
     """What the scheduled-chat cadence counter hands croniter, which reads
     ``1-1`` as every day and ``6/2`` as ``*/2``."""
     assert spell_out_cron_day_of_week(f"0 9 * * {raw}") == f"0 9 * * {expected}"
+
+
+@pytest.mark.parametrize(
+    "expression,expected",
+    [
+        ("@every 45m", ["09:00", "09:45", "10:30", "11:15"]),
+        ("*/45 * * * *", ["09:00", "09:45", "10:00", "10:45"]),
+    ],
+)
+def test_graph_schedule_across_the_hour(expression: str, expected: list[str]):
+    trigger = graph_schedule_trigger(expression, "UTC")
+    now = datetime(2026, 12, 3, 9, tzinfo=timezone.utc)
+    fire = trigger.get_next_fire_time(None, now)
+    times = []
+    for _ in expected:
+        assert fire is not None
+        times.append(fire.strftime("%H:%M"))
+        fire = trigger.get_next_fire_time(fire, fire)
+    assert times == expected
+
+
+def test_minute_interval_across_dst_and_after_resume():
+    trigger = graph_schedule_trigger("@every 45m", "America/New_York")
+    now = datetime(2026, 11, 1, 5, 15, tzinfo=timezone.utc)
+    first = trigger.get_next_fire_time(None, now)
+    second = trigger.get_next_fire_time(first, first)
+    assert first.astimezone(timezone.utc) == now
+    assert second.astimezone(timezone.utc) == now + timedelta(minutes=45)
+    assert trigger.get_next_fire_time(None, now + timedelta(minutes=1)) == second
+
+
+@pytest.mark.parametrize(
+    "invalid", ["@every 0m", "@every 61m", "@every 1.5m", "@every 1s"]
+)
+def test_graph_schedule_rejects_invalid_minute_interval(invalid: str):
+    with pytest.raises(ValueError, match="1 to 60"):
+        graph_schedule_trigger(invalid, "UTC")
