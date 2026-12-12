@@ -45,7 +45,7 @@ from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
 from backend.data.lease_mode import unheld_lease_id
 from backend.data.lease_policy import holds_lease
 from backend.data.live_leases import LiveLeases
-from backend.data.request_slots import forget_wait_bound, request_slot
+from backend.data.request_slots import request_slot
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
 
@@ -134,7 +134,12 @@ async def _live_transaction_lease_slot(
 @asynccontextmanager
 async def live_request_transaction(
     client: Prisma | None = None,
+    *,
+    bounded_wait: bool = False,
 ) -> AsyncIterator[Prisma]:
+    """The request's transaction, on one of the process's request slots
+    (`backend.data.request_slots`); *bounded_wait* only for the check that
+    admits a request."""
     task = asyncio.current_task()
     request_client = client or prisma
     active = _active_live_request_transaction.get()
@@ -142,7 +147,7 @@ async def live_request_transaction(
         yield active[2]
         return
 
-    async with request_slot():
+    async with request_slot(bounded_wait=bounded_wait):
         async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
             token = _active_live_request_transaction.set((task, request_client, tx))
             try:
@@ -153,11 +158,16 @@ async def live_request_transaction(
 
 @asynccontextmanager
 async def _live_context_transaction(
-    request_limited: bool, client: Prisma | None = None
+    request_limited: bool,
+    client: Prisma | None = None,
+    *,
+    bounded_wait: bool = False,
 ) -> AsyncIterator[Prisma]:
     request_client = client or prisma
     if request_limited:
-        async with live_request_transaction(request_client) as tx:
+        async with live_request_transaction(
+            request_client, bounded_wait=bounded_wait
+        ) as tx:
             yield tx
         return
     async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
@@ -250,7 +260,6 @@ def context_without_live_tenancy_scopes() -> Context:
         _active_live_scopes.set(frozenset())
         _active_actor_scopes.set(frozenset())
         _active_graph_scopes.set(frozenset())
-        forget_wait_bound()
 
     context.run(clear)
     return context
@@ -462,6 +471,7 @@ async def _live_context_barrier(
     team_id: str | None,
     request_limited: bool = True,
     client: Prisma | None = None,
+    bounded_wait: bool = False,
 ) -> AsyncIterator[RequestContext | None]:
     scope = (user_id, organization_id, team_id)
     actor_scope = (user_id, organization_id)
@@ -471,7 +481,9 @@ async def _live_context_barrier(
         yield await _get_live_context(user_id, organization_id, team_id)
         return
 
-    async with _live_context_transaction(request_limited, client) as tx:
+    async with _live_context_transaction(
+        request_limited, client, bounded_wait=bounded_wait
+    ) as tx:
         await _lock_live_scope(
             tx,
             user_id,
@@ -494,7 +506,7 @@ async def _live_context_barrier(
 
 @asynccontextmanager
 async def _live_actor_context(
-    user_id: str, organization_id: str
+    user_id: str, organization_id: str, bounded_wait: bool = False
 ) -> AsyncIterator[Prisma]:
     scope = (user_id, organization_id)
     active_scopes = _active_actor_scopes.get()
@@ -502,7 +514,7 @@ async def _live_actor_context(
         yield prisma
         return
 
-    async with live_request_transaction() as tx:
+    async with live_request_transaction(bounded_wait=bounded_wait) as tx:
         await _lock_advisory_scope(
             tx,
             f"tenancy:org-user:{organization_id}:{user_id}",
@@ -821,8 +833,12 @@ async def live_org_permission_barrier(
     user_id: str,
     organization_id: str,
     action: OrgAction,
+    *,
+    bounded_wait: bool = False,
 ) -> AsyncIterator[bool]:
-    async with _live_context_barrier(user_id, organization_id, None) as ctx:
+    async with _live_context_barrier(
+        user_id, organization_id, None, bounded_wait=bounded_wait
+    ) as ctx:
         yield ctx is not None and check_org_permission(ctx, action)
 
 
@@ -839,8 +855,12 @@ async def live_org_context_barrier(
 async def live_actor_org_context_barrier(
     user_id: str,
     organization_id: str,
+    *,
+    bounded_wait: bool = False,
 ) -> AsyncIterator[RequestContext | None]:
-    async with _live_actor_context(user_id, organization_id) as client:
+    async with _live_actor_context(
+        user_id, organization_id, bounded_wait=bounded_wait
+    ) as client:
         yield await _get_live_context(user_id, organization_id, None, client)
 
 
@@ -849,8 +869,12 @@ async def live_actor_org_permission_barrier(
     user_id: str,
     organization_id: str,
     action: OrgAction,
+    *,
+    bounded_wait: bool = False,
 ) -> AsyncIterator[bool]:
-    async with live_actor_org_context_barrier(user_id, organization_id) as ctx:
+    async with live_actor_org_context_barrier(
+        user_id, organization_id, bounded_wait=bounded_wait
+    ) as ctx:
         yield ctx is not None and check_org_permission(ctx, action)
 
 
@@ -881,11 +905,17 @@ async def live_resource_permission_barrier(
     team_id: str | None,
     org_action: OrgAction,
     team_action: TeamAction,
+    *,
+    bounded_wait: bool = False,
 ) -> AsyncIterator[bool]:
+    """*bounded_wait*: refuse a request that waits too long for a slot here
+    (`backend.data.request_slots`); only for the check that admits it."""
     if organization_id is None:
         yield True
         return
-    async with _live_context_barrier(user_id, organization_id, team_id) as ctx:
+    async with _live_context_barrier(
+        user_id, organization_id, team_id, bounded_wait=bounded_wait
+    ) as ctx:
         yield (
             ctx is not None
             and check_org_permission(ctx, org_action)

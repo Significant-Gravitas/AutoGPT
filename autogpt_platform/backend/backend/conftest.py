@@ -406,6 +406,9 @@ def round_trips(monkeypatch: pytest.MonkeyPatch):
 
     from backend.data import round_trip_count
 
+    # The counter reads each call's body from its `content` keyword; a
+    # client that renamed it would leave every call unnamed.
+    assert "content" in inspect.signature(AsyncHTTPEngine.request).parameters
     monkeypatch.setattr(
         AsyncHTTPEngine,
         "request",

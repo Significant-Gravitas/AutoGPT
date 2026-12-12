@@ -31,6 +31,7 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.blocks import routes as block_routes
 from backend.api.features.library import _schedule_info
+from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.rest_api import app
 from backend.api.utils.exceptions import REQUEST_SLOT_RETRY_AFTER_SECONDS
 from backend.blocks.basic import StoreValueBlock
@@ -184,6 +185,9 @@ async def client(personal: Personal) -> AsyncIterator[httpx.AsyncClient]:
     # Restored, not cleared: a session's SpinTestServer keeps its own
     # get_user_id override on this app.
     previous = dict(app.dependency_overrides)
+    # The rollout check is itself an override, which another test may have
+    # cleared from this app.
+    install_org_rollout_boundary(app)
     app.dependency_overrides[get_unbanned_jwt_payload] = lambda: {
         "sub": personal.user_id,
         "role": "authenticated",
@@ -276,32 +280,43 @@ async def test_a_block_that_has_run_waits_for_its_access_check_instead_of_a_503(
         AsyncMock(),
     )
     slots = request_slots.loop_request_slots()
-    releases: list[asyncio.Task] = []
+    held = 0
 
-    async def release_after_the_bound() -> None:
+    async def give_them_back_after_the_bound() -> None:
+        nonlocal held
         await asyncio.sleep(0.3)
-        for _ in range(request_slots.LIVE_REQUEST_TRANSACTION_LIMIT):
+        while held:
             slots.release()
+            held -= 1
+
+    releasing: list[asyncio.Task] = []
 
     async def run_while_every_slot_is_taken(*_args, **_kwargs) -> bytes:
+        nonlocal held
         for _ in range(request_slots.LIVE_REQUEST_TRANSACTION_LIMIT):
             await slots.acquire()
-        releases.append(asyncio.create_task(release_after_the_bound()))
+            held += 1
+        releasing.append(asyncio.create_task(give_them_back_after_the_bound()))
         return b'{"output": ["ran"]}'
 
     mocker.patch.object(
         block_routes, "run_block_in_child", run_while_every_slot_is_taken
     )
 
-    response = await asyncio.wait_for(
-        client.post(
-            f"/api/blocks/{StoreValueBlock().id}/execute",
-            headers=personal.web_headers(),
-            json={},
-        ),
-        timeout=30,
-    )
-    await asyncio.gather(*releases)
+    try:
+        response = await asyncio.wait_for(
+            client.post(
+                f"/api/blocks/{StoreValueBlock().id}/execute",
+                headers=personal.web_headers(),
+                json={},
+            ),
+            timeout=30,
+        )
+    finally:
+        await asyncio.gather(*releasing)
+        while held:
+            slots.release()
+            held -= 1
 
     assert response.status_code == 200, response.text
     assert response.json() == {"output": ["ran"]}
