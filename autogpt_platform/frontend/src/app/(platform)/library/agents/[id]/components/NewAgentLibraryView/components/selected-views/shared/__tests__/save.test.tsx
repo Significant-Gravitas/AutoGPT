@@ -24,11 +24,11 @@ beforeEach(() => toastMock.mockClear());
 
 // Each save stores the name it is sent, trimmed, as a backend could.
 function storeSavedNames() {
-  const sent: Record<string, any>[] = [];
+  const sent: Record<string, unknown>[] = [];
   let stored: Record<string, unknown> = {};
   server.use(
     http.patch(PRESET_PATH, async ({ request, params }) => {
-      const body = (await request.json()) as Record<string, any>;
+      const body = (await request.json()) as Record<string, unknown>;
       sent.push(body);
       if (typeof body.name === "string") stored = { name: body.name.trim() };
       return HttpResponse.json(preset(String(params.presetId), stored));
@@ -57,7 +57,7 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
     await waitFor(() => expect(result.current.name).toBe("Saved"));
     await waitFor(() => expect(reads()).toBe(2));
 
-    // Before, a finished save made every later read rewrite the form.
+    // A re-read after a save must not rewrite later edits.
     act(() => result.current.setName("Edited after saving"));
     await act(() => client.refetchQueries());
     await waitFor(() =>
@@ -118,6 +118,34 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
     } finally {
       release();
     }
+  });
+
+  test("leaves out fields changed elsewhere after the form was filled", async () => {
+    const { sent } = storeSavedNames();
+    let stored: Record<string, unknown> = {};
+    respondWithPresets({ stored: () => stored });
+    const { result, client } = renderView(useView, { presetId: "preset-1" });
+    await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+
+    // The backend replaces inputs and credentials whole, so sending the
+    // form's unchanged ones would undo these.
+    stored = {
+      description: "Changed elsewhere",
+      inputs: { topic: "news" },
+      credentials: {
+        github: { id: "cred-2", provider: "github", type: "api_key" },
+      },
+    };
+    await act(() => client.refetchQueries());
+    await waitFor(() =>
+      expect(readUpdatedAt(result.current)).toBe("2026-12-01T00:00:02.000Z"),
+    );
+
+    act(() => result.current.setName("Renamed"));
+    act(() => result.current.handleSaveChanges());
+    await waitFor(() => expect(sent).toHaveLength(1));
+
+    expect(sent[0]).toEqual({ name: "Renamed" });
   });
 
   test("sends a name changed back before the refetch on the next save", async () => {
