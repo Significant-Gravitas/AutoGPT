@@ -20,6 +20,7 @@ from backend.blocks.replicate._auth import (
 from backend.blocks.replicate._helper import (
     ReplicateModelNotRunnableError,
     extract_result,
+    model_makes_files,
     run_prediction,
     save_output_files,
 )
@@ -116,8 +117,7 @@ class ReplicateModelBlock(Block):
         result: str = SchemaField(
             description=(
                 "The output from the Replicate model. A file comes as a link "
-                "that stops working after an hour; use `files` for the copy "
-                "that lasts"
+                "that soon stops working; use `files` for the copy that lasts"
             )
         )
         files: list[MediaFileType] = SchemaField(
@@ -138,7 +138,7 @@ class ReplicateModelBlock(Block):
             description=(
                 "Run Replicate models synchronously. Files a model makes are "
                 "saved to your Files and given in `files`, which lasts; a file "
-                "link in `result` stops working after an hour."
+                "link in `result` soon stops working."
             ),
             categories={BlockCategory.AI},
             input_schema=ReplicateModelBlock.Input,
@@ -195,7 +195,13 @@ class ReplicateModelBlock(Block):
             logger.debug(f"Running Replicate model: {model_ref}")
             model_inputs = await self._build_model_inputs(input_data, execution_context)
             output = await self.run_model(model_ref, model_inputs, credentials.api_key)
-            files = await save_output_files(output, execution_context)
+            files = await save_output_files(
+                output,
+                execution_context,
+                makes_files=lambda: model_makes_files(
+                    credentials.api_key, input_data.model_name, input_data.version
+                ),
+            )
             yield "result", extract_result(output)
             if files:
                 yield "files", files

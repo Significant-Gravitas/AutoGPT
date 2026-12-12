@@ -1,10 +1,11 @@
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from pydantic import BaseModel, Field, SecretStr
@@ -33,7 +34,10 @@ _RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 _RETRY_MAX_ATTEMPTS = 5
 _RETRY_BACKOFF_SECONDS = 0.5
 _RETRY_MAX_WAIT_SECONDS = 30
+# Where Replicate serves its own files. Models it runs through a partner give
+# files on other hosts, so this can't be the only test.
 _FILE_HOST = "replicate.delivery"
+_SCHEMA_TIMEOUT_SECONDS = 10
 # Otto's run of a block ends, with nothing to show, after MAX_TOOL_WAIT_SECONDS:
 # leave the model most of that.
 _SAVE_TIMEOUT_SECONDS = 60
@@ -289,11 +293,80 @@ async def _cancel(headers: dict[str, str], prediction_id: str) -> None:
         )
 
 
+async def model_makes_files(
+    api_key: SecretStr, model_name: str, version: str | None = None
+) -> bool:
+    """Whether the model's output is files, going by the schema Replicate
+    publishes for it: a file is a string of the format "uri", and text a
+    string without one. If we can't find out, we take it to be files, as
+    Replicate's own client does with any link a model gives."""
+    headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
+    try:
+        async with asyncio.timeout(_SCHEMA_TIMEOUT_SECONDS):
+            async with _client(headers) as http:
+                return _has_file(await _output_schemas(http, model_name, version))
+    except Exception:
+        logger.warning(
+            "Could not read the output schema of Replicate model %s",
+            _shorten(model_name),
+            exc_info=True,
+        )
+        return True
+
+
+async def _output_schemas(
+    http: httpx.AsyncClient, model_name: str, version: str | None
+) -> dict:
+    """The schemas Replicate publishes for a model, of which "Output" is the
+    one its output follows."""
+    if not _MODEL_NAME.fullmatch(model_name):
+        raise ValueError("not a model name")
+    path = f"/models/{model_name}"
+    if version:
+        published = await _request_json(
+            http, "GET", f"{path}/versions/{quote(version, safe='')}"
+        )
+    else:
+        published = (await _request_json(http, "GET", path))["latest_version"]
+    schemas = published["openapi_schema"]["components"]["schemas"]
+    if not isinstance(schemas["Output"], dict):
+        raise ValueError("the model has no output schema")
+    return schemas
+
+
+def _has_file(schemas: dict) -> bool:
+    """Whether a file is anywhere in the "Output" schema, or in the ones it
+    refers to, each read once."""
+    unread: list[Any] = [schemas["Output"]]
+    followed: set[str] = set()
+    while unread:
+        schema = unread.pop()
+        if isinstance(schema, list):
+            unread.extend(schema)
+        if not isinstance(schema, dict):
+            continue
+        if schema.get("format") == "uri":
+            return True
+        unread.extend(schema.values())
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref not in followed:
+            followed.add(ref)
+            unread.append(schemas.get(ref.rpartition("/")[2]))
+    return False
+
+
 async def save_output_files(
-    output: Any, execution_context: ExecutionContext
+    output: Any,
+    execution_context: ExecutionContext,
+    *,
+    makes_files: Callable[[], Awaitable[bool]] | None = None,
 ) -> list[MediaFileType]:
     """Save the files in a prediction's output to the user's workspace, since
-    Replicate deletes its own copies after an hour.
+    Replicate soon deletes its own copies.
+
+    A link in the output is a file if the model makes files. A caller that
+    runs any model passes ``makes_files`` to find that out: a text model can
+    answer with a link too. It isn't asked about links we know are files.
 
     The prediction is already paid for by now, and the block still gives
     Replicate's URLs, so a file that can't be saved is left out rather than
@@ -304,7 +377,7 @@ async def save_output_files(
         return saved
     try:
         async with asyncio.timeout(_SAVE_TIMEOUT_SECONDS):
-            for url in _file_urls(output):
+            for url in await _file_urls(output, makes_files):
                 try:
                     file = await store_media_file(
                         file=MediaFileType(url),
@@ -325,25 +398,44 @@ async def save_output_files(
     return saved
 
 
-def _file_urls(output: Any) -> list[str]:
-    """The URLs of the files in a prediction's output: text, JSON, one file
-    or a list of files."""
+async def _file_urls(
+    output: Any, makes_files: Callable[[], Awaitable[bool]] | None
+) -> list[str]:
+    hosts = _links(output)
+    unknown = {url: host for url, host in hosts.items() if not _is_file_host(host)}
+    if makes_files and unknown and not await makes_files():
+        # Only the hosts: a link can carry a signature.
+        logger.warning(
+            "Not saving links on %s: the Replicate model declares no files",
+            ", ".join(sorted(set(unknown.values()))),
+        )
+        return [url for url in hosts if url not in unknown]
+    return list(hosts)
+
+
+def _links(output: Any) -> dict[str, str]:
+    """The links in a prediction's output (text, JSON, one file or a list of
+    files) that stand on their own, not within text, and their hosts."""
     if isinstance(output, str):
-        return [output] if _is_file_url(output) else []
+        host = _link_host(output)
+        return {output: host} if host else {}
     if isinstance(output, dict):
         output = list(output.values())
     if not isinstance(output, list):
-        return []
-    return list(dict.fromkeys(url for item in output for url in _file_urls(item)))
+        return {}
+    return {url: host for item in output for url, host in _links(item).items()}
 
 
-def _is_file_url(text: str) -> bool:
+def _link_host(text: str) -> str | None:
     if not text.startswith("https://") or any(c.isspace() for c in text):
-        return False
+        return None
     try:
-        host = urlsplit(text).hostname or ""
+        return urlsplit(text).hostname
     except ValueError:
-        return False
+        return None
+
+
+def _is_file_host(host: str) -> bool:
     return host == _FILE_HOST or host.endswith(f".{_FILE_HOST}")
 
 
