@@ -510,13 +510,19 @@ async def get_library_agent_refs_by_graph_ids(
         where["isDeleted"] = False
     agents = await prisma.models.LibraryAgent.prisma().find_many(
         where=where,
+        include={"AgentGraph": True},
         order=[{"isDeleted": "desc"}, {"agentGraphVersion": "asc"}],
     )
     newest_by_graph = {
         agent.agentGraphId: library_model.LibraryAgentRef(
             id=agent.id,
             graph_id=agent.agentGraphId,
-            name=agent.name or "",
+            # Match LibraryAgent.from_db: only a missing snapshot uses the graph.
+            name=(
+                agent.name
+                if agent.name is not None
+                else (agent.AgentGraph and agent.AgentGraph.name) or ""
+            ),
             image_url=agent.imageUrl,
             is_deleted=agent.isDeleted,
         )

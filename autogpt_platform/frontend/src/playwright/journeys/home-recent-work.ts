@@ -38,10 +38,6 @@ const HOME_READ_TIMEOUT_MS = 15_000;
 // A read still in flight: nothing it found counts until it answers.
 const NO_ANSWER = "got no answer";
 
-/** What Home calls a workflow it can't name (DEFAULT_AGENT_NAME in
- * backend/copilot/briefing/outcome.py). */
-export const UNNAMED_WORKFLOW = "Workflow task";
-
 export interface Workflow extends Agent {
   name: string;
 }
