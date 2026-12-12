@@ -3,6 +3,7 @@
 import type { HomeExpert } from "@/app/api/__generated__/models/homeExpert";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { HeldReviewDialog } from "@/app/(platform)/home/components/NeedsYou/components/HeldReviewDialog";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { cn } from "@/lib/utils";
 import { ApprovalCard } from "./components/ApprovalCard/ApprovalCard";
 import { CompactApprovalLine } from "./components/CompactApprovalLine";
@@ -29,7 +30,7 @@ interface Props {
   // The chat's Expert, or null in a chat with Otto.
   expertName?: string | null;
   expert?: HomeExpert | null;
-  onAnswered: (turnFollows: boolean) => void;
+  onAnswered: (turnFollows: boolean, said: string | null) => void;
   onContinued?: () => void;
 }
 
@@ -111,7 +112,7 @@ export function ApprovalQueue({
       />
       {showModeLine && pending.length > 0 && (
         <p className="border-b border-separator px-4 py-2 text-body text-foreground-tertiary">
-          {modeLine(mode)}
+          {modeLine(mode, expertName)}
         </p>
       )}
       <ol className="divide-y divide-separator">
@@ -124,7 +125,9 @@ export function ApprovalQueue({
           >
             {compact &&
             queue.openId !== item.reviewId &&
-            !queue.hasFailed(item.reviewId) ? (
+            !queue.hasFailed(item.reviewId) &&
+            // A line answers in place, which would send a note unseen.
+            !queue.noteOf(item.reviewId) ? (
               <CompactApprovalLine
                 item={item}
                 bare={isBare(item)}
@@ -143,6 +146,8 @@ export function ApprovalQueue({
                   queue.answer([item], true, rule, scope)
                 }
                 onReject={() => queue.answer([item], false)}
+                answerNote={queue.noteOf(item.reviewId)}
+                onAnswerNote={(text) => queue.setNote(item.reviewId, text)}
               />
             )}
           </li>
@@ -155,6 +160,7 @@ export function ApprovalQueue({
       </ul>
       {(pending.length >= 2 || queue.canContinue) && (
         <QueueFooter
+          who={expertName ?? AUTOPILOT_NAME}
           rejectAll={
             pending.length >= 2
               ? {

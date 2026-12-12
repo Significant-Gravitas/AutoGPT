@@ -140,10 +140,10 @@ test("a decision advances to the next undecided item, wrapping, and moves focus 
   expect(requests).toEqual([[a1.review!.node_exec_id]]);
   expect(
     within(dialog).getByRole("button", {
-      name: /Create library folder Beta\s*, Approved · Otto is on it$/,
+      name: /Create library folder Beta\s*, Approved · Ada is on it$/,
     }),
   ).toBeDefined();
-  expect(screen.getByText("· Approved · Otto is on it")).toBeDefined();
+  expect(screen.getByText("· Approved · Ada is on it")).toBeDefined();
   await waitFor(() =>
     expect(document.activeElement?.textContent).toBe(
       "Create library folder Alpha",
@@ -346,4 +346,44 @@ test("a rule scope picked on one call does not carry to the next", async () => {
       await screen.findByRole("menuitemradio", { name: "Ada, every chat" })
     ).getAttribute("aria-checked"),
   ).toBe("true");
+});
+
+test("the dialog's note goes with the answer, and its arrows never change the card", async () => {
+  const sent: Record<string, unknown>[] = [];
+  server.use(
+    http.post("*/api/review/action", async ({ request }) => {
+      const body = (await request.json()) as {
+        reviews: Record<string, unknown>[];
+      };
+      sent.push(...body.reviews);
+      return HttpResponse.json({
+        approved_count: 1,
+        rejected_count: 0,
+        failed_count: 0,
+      });
+    }),
+  );
+  const [a0, l0, a1] = queue();
+  renderTile([a0, l0, a1]);
+  const dialog = await openAt(l0);
+
+  const field = within(dialog).getByRole("textbox", { name: "Note for Leo" });
+  await userEvent.type(field, "Use the shared drive{ArrowLeft}{ArrowRight}");
+  expect(paneHeading(dialog)).toContain("Leads");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Reject" }));
+
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toMatchObject({
+    approved: false,
+    message: "Use the shared drive",
+  });
+  // The next card starts with a note of its own.
+  await waitFor(() => expect(paneHeading(dialog)).toContain("Beta"));
+  expect(
+    (
+      within(dialog).getByRole("textbox", {
+        name: "Note for Ada",
+      }) as HTMLInputElement
+    ).value,
+  ).toBe("");
 });

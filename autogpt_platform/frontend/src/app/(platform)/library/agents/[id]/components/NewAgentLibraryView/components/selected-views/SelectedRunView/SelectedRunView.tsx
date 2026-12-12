@@ -156,7 +156,7 @@ export function SelectedRunView({
                         ) : pendingReviews.length > 0 ? (
                           <PendingReviewsList
                             reviews={pendingReviews}
-                            onReviewComplete={refetchReviews}
+                            onReviewComplete={() => void refetchReviews()}
                             emptyMessage="No pending reviews for this execution"
                           />
                         ) : (

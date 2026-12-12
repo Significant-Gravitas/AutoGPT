@@ -151,7 +151,7 @@ test("a decided row stays as a receipt after the refetch drops it, and the count
   await userEvent.click(
     screen.getByRole("button", { name: `Approve: ${decided.title}` }),
   );
-  expect(await screen.findByText("· Approved · Otto is on it")).toBeDefined();
+  expect(await screen.findByText("· Approved · Ada is on it")).toBeDefined();
   expect(badge().textContent).toBe("1");
 
   refetch([next]);
@@ -160,7 +160,7 @@ test("a decided row stays as a receipt after the refetch drops it, and the count
     .getAllByText(/^(Q3 reports|Invoices)$/)
     .map((el) => el.textContent);
   expect(objects).toEqual(["Q3 reports", "Invoices"]);
-  expect(screen.getByText("· Approved · Otto is on it")).toBeDefined();
+  expect(screen.getByText("· Approved · Ada is on it")).toBeDefined();
   await waitFor(() => expect(document.activeElement?.id).toContain("f2"));
 });
 
@@ -253,12 +253,10 @@ test.each([
       await userEvent.click(
         screen.getByRole("button", { name: `Approve: ${item.title}` }),
       );
-      await screen.findByText("· Approved · Otto is on it");
+      await screen.findByText("· Approved · Ada is on it");
     }
     refetch([]);
-    await screen.findByText(
-      /^· (Approved · Otto is on it|Answered elsewhere)$/,
-    );
+    await screen.findByText(/^· (Approved · Ada is on it|Answered elsewhere)$/);
 
     // The gate deletes a decided row; the same call recreates it under the same id.
     refetch([item]);
@@ -267,7 +265,7 @@ test.each([
       await screen.findByRole("button", { name: `Approve: ${item.title}` }),
     ).toBeDefined();
     expect(
-      screen.queryByText(/^· (Approved · Otto is on it|Answered elsewhere)$/),
+      screen.queryByText(/^· (Approved · Ada is on it|Answered elsewhere)$/),
     ).toBeNull();
     expect(badge().textContent).toBe("1");
   },
@@ -335,7 +333,7 @@ test("a burst of decisions refetches the dashboard once", async () => {
     );
 
   await waitFor(() =>
-    expect(screen.getAllByText("· Approved · Otto is on it")).toHaveLength(3),
+    expect(screen.getAllByText("· Approved · Ada is on it")).toHaveLength(3),
   );
   await waitFor(() => expect(refetches()).toBe(1));
   await new Promise((resolve) => setTimeout(resolve, 600));
@@ -353,4 +351,45 @@ test("a lone decision refetches the dashboard within a second", async () => {
   );
 
   await waitFor(() => expect(refetches()).toBe(1), { timeout: 1000 });
+});
+
+test("a row's note goes with its answer and stays on its receipt", async () => {
+  const requests = serveAnswers();
+  const item = homeHeldItem(folder("f1", "Q3 reports"));
+  renderTile([item]);
+
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Note for Ada" }),
+    " Put it under Finance ",
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: `Approve: ${item.title}` }),
+  );
+
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0].reviews).toEqual([
+    {
+      node_exec_id: item.review!.node_exec_id,
+      approved: true,
+      chat_rule: null,
+      message: "Put it under Finance",
+    },
+  ]);
+  expect(await screen.findByText("“Put it under Finance”")).toBeDefined();
+});
+
+test("a note Otto reads is for Otto, and a workflow step has none here", () => {
+  renderTile([
+    homeHeldItem(folder("f1", "Q3 reports"), { expert: null }),
+    homeHeldItem(
+      heldReview({
+        id: "step",
+        tool: "workflow_step",
+        headline: { ask: "Run", object: "Gmail Send" },
+      }),
+    ),
+  ]);
+
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  expect(screen.getByRole("textbox", { name: "Note for Otto" })).toBeDefined();
 });

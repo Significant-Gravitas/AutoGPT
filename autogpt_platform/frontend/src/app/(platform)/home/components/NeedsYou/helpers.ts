@@ -29,14 +29,16 @@ export function isInformed(item: ApprovalItem) {
   return isBare(item);
 }
 
-export function receiptText(item: ApprovalItem, approved: boolean) {
+export function receiptText(
+  item: ApprovalItem,
+  approved: boolean,
+  who: string = AUTOPILOT_NAME,
+) {
   if (isHeldRead(item))
     return approved
       ? `Released · ${item.reader} is reading it`
       : `Kept out · ${item.reader} was told`;
-  return approved
-    ? `Approved · ${AUTOPILOT_NAME} is on it`
-    : `Rejected · ${AUTOPILOT_NAME} was told`;
+  return approved ? `Approved · ${who} is on it` : `Rejected · ${who} was told`;
 }
 
 // "3h", "40m": narrow enough for a column of twenty rows.

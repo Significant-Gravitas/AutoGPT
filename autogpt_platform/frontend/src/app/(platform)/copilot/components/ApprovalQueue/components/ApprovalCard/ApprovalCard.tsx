@@ -2,6 +2,8 @@
 
 import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
+import { ApprovalNoteField } from "@/components/molecules/ApprovalNoteField/ApprovalNoteField";
 import { ApprovalFields } from "@/components/organisms/ApprovalFields/ApprovalFields";
 import {
   type ApprovalItem,
@@ -30,6 +32,9 @@ interface Props {
   expertName: string | null;
   onApprove: (rule?: ChatRule, scope?: RuleScope) => void;
   onReject: () => void;
+  // The note sent with the answer. Without a handler the card has no field.
+  answerNote?: string;
+  onAnswerNote?: (text: string) => void;
   // Outside the chat: why a mode-held call asks.
   note?: string | null;
   // Home's dialog pins them in its own footer.
@@ -45,11 +50,14 @@ export function ApprovalCard({
   onReject,
   note = null,
   hideActions = false,
+  answerNote = "",
+  onAnswerNote,
 }: Props) {
   const fields = useApprovalFields(item);
   const reason = reasonLine(item) ?? note;
   const read = isHeldRead(item);
   const busy = status !== "idle";
+  const reader = expertName ?? AUTOPILOT_NAME;
 
   const actions = hideActions ? null : (
     <ApprovalActions
@@ -62,7 +70,8 @@ export function ApprovalCard({
   );
 
   // Nothing to read beyond the headline: the card is one row, as a list line is.
-  if (isBare(item) && !failed && !reason) {
+  // The note field needs a line of its own.
+  if (isBare(item) && !failed && !reason && !onAnswerNote) {
     return (
       <article
         aria-busy={busy}
@@ -106,6 +115,14 @@ export function ApprovalCard({
             idsWhenAlone={!item.headline.object}
             references={item.blockId ? [] : item.references}
             referenceTotals={item.referenceTotals}
+          />
+        )}
+        {onAnswerNote && (
+          <ApprovalNoteField
+            reader={reader}
+            value={answerNote}
+            disabled={busy}
+            onChange={onAnswerNote}
           />
         )}
         {actions}

@@ -36,9 +36,11 @@ export function countHeldCalls(
 
 // What a wake row says: the cards its turn delivered, by their own headlines,
 // and what each answer sent on, from the result row's recorded outcome.
+// `who` hears the answers: the chat's Expert, or Otto.
 export function answeredLabel(
   messages: UIMessage<unknown, UIDataTypes, UITools>[],
   wakeIndex: number,
+  who: string = AUTOPILOT_NAME,
 ): string {
   const asks = new Map<string, string>();
   for (const message of messages.slice(0, wakeIndex)) {
@@ -50,7 +52,10 @@ export function answeredLabel(
       asks.set(reviewId, heldAskText(card, heldToolName(card, partTool(part))));
     }
   }
-  const byOutcome = new Map<AnswerKind | null, string[]>();
+  const byOutcome = new Map<
+    AnswerKind | null,
+    { names: string[]; notes: number }
+  >();
   for (const message of messages.slice(wakeIndex + 1)) {
     if (getHeldCallRowKind(message.metadata) !== "result") break;
     const held = (message.metadata as { held_call: Record<string, unknown> })
@@ -67,30 +72,107 @@ export function answeredLabel(
       recorded === "closed" && isHeldReadId(str(held?.review_id))
         ? "closed-read"
         : recorded;
-    byOutcome.set(kind, [...(byOutcome.get(kind) ?? []), name]);
+    const group = byOutcome.get(kind) ?? { names: [], notes: 0 };
+    byOutcome.set(kind, {
+      names: [...group.names, name],
+      notes: group.notes + (str(held?.note) !== null ? 1 : 0),
+    });
   }
   if (!byOutcome.size) return "Approval answered";
-  const clauses = [...byOutcome].map(([outcome, names]) =>
-    [`${names.join(", ")}.`, outcome && sentOn(outcome, names.length > 1)]
+  const clauses = [...byOutcome].map(([outcome, { names, notes }]) =>
+    [
+      `${names.join(", ")}.`,
+      outcome && sentOn(outcome, names.length > 1, notes, who),
+    ]
       .filter(Boolean)
       .join(" "),
   );
   return `Approval answered: ${clauses.join(" ")}`;
 }
 
-// Every answer writes a result row, but only an approval's carries a result.
-function sentOn(outcome: AnswerKind, several: boolean): string {
+// The note a person sent with their answer, as their own message reads it:
+// "Rejected: use the shared drive instead". Null when they wrote none.
+export function heldNoteText(metadata: unknown): string | null {
+  if (getHeldCallRowKind(metadata) !== "result") return null;
+  const held = (metadata as { held_call: Record<string, unknown> }).held_call;
+  const note = str(held?.note);
+  if (!note) return null;
+  const read = isHeldReadId(str(held?.review_id));
+  const outcome = str(held?.outcome);
+  if (outcome === "approved")
+    return `${read ? "Released" : "Approved"}: ${note}`;
+  if (outcome === "rejected")
+    return `${read ? "Kept out" : "Rejected"}: ${note}`;
+  return note;
+}
+
+// A live chat can hold one result row twice, under two ids. Only a repeat
+// within the same answer is dropped: the same call proposed again later is
+// held under the same review id, and its answer is a new one.
+export function withoutRepeatedResults<Row extends { metadata?: unknown }>(
+  rows: Row[],
+): Row[] {
+  let seen = new Set<string>();
+  const kept = rows.filter((row) => {
+    if (getHeldCallRowKind(row.metadata) !== "result") {
+      seen = new Set();
+      return true;
+    }
+    const held = (row.metadata as { held_call: Record<string, unknown> })
+      .held_call;
+    const reviewId = str(held?.review_id);
+    if (!reviewId) return true;
+    if (seen.has(reviewId)) return false;
+    seen.add(reviewId);
+    return true;
+  });
+  // Same array back when nothing was dropped, so memos keyed on it hold.
+  return kept.length === rows.length ? rows : kept;
+}
+
+// Every answer writes a result row, but only an approval's carries a result;
+// a note written with the answer goes with it whatever came of the card.
+function sentOn(
+  outcome: AnswerKind,
+  several: boolean,
+  notes: number,
+  who: string,
+): string {
+  const clause = outcomeClause(outcome, several, notes, who);
+  if (!notes || ["approved", "rejected", "expired"].includes(outcome))
+    return clause;
+  return `${clause} ${yourNotes(notes, true)} ${wasSent(notes)} to ${who}.`;
+}
+
+function yourNotes(notes: number, capital: boolean) {
+  return `${capital ? "Your" : "your"} ${notes > 1 ? "notes" : "note"}`;
+}
+
+function wasSent(notes: number) {
+  return notes > 1 ? "were sent" : "was sent";
+}
+
+function outcomeClause(
+  outcome: AnswerKind,
+  several: boolean,
+  notes: number,
+  who: string,
+): string {
   switch (outcome) {
     case "approved":
-      return `${several ? "Results" : "Result"} sent to ${AUTOPILOT_NAME}.`;
+      return `${several ? "Results" : "Result"} sent to ${who}${notes ? `, with ${yourNotes(notes, false)}` : ""}.`;
     case "rejected":
-      return `Declined; nothing was sent to ${AUTOPILOT_NAME}.`;
+      return notes
+        ? `Declined; ${yourNotes(notes, false)} ${wasSent(notes)} to ${who}.`
+        : `Declined; nothing was sent to ${who}.`;
     case "expired":
-      return `Expired; nothing was sent to ${AUTOPILOT_NAME}.`;
+      return notes
+        ? `Expired; only ${yourNotes(notes, false)} ${wasSent(notes)} to ${who}.`
+        : `Expired; nothing was sent to ${who}.`;
     case "closed":
       return "Closed; nothing ran.";
     case "closed-read":
-      return `Closed; nothing was released, or ${AUTOPILOT_NAME} already had it.`;
+      return `Closed; nothing was released, or ${who} already had it.`;
     case "unknown":
       return "Unclear; check before relying on it.";
   }

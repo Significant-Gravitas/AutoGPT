@@ -10,6 +10,7 @@ from backend.blocks.basic import StoreValueBlock
 from backend.blocks.discord.bot_blocks import SendDiscordMessageBlock
 from backend.blocks.google.docs import GoogleDocsShareBlock
 from backend.blocks.helpers.review import SAFE_MODE_OFF_MESSAGE, HITLReviewHelper
+from backend.blocks.human_in_the_loop import HumanInTheLoopBlock
 from backend.blocks.medium import PublishToMediumBlock
 from backend.copilot.gate import Ruling
 from backend.data.execution import ExecutionContext, ExecutionStatus
@@ -644,3 +645,37 @@ async def test_a_block_test_in_progress_does_not_hide_another_steps_rejection():
         release.set()
         await asyncio.wait_for(block_test, timeout=30)
     assert "is_block_exec_need_review" not in vars(tested), "the stub outlived its test"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, pin",
+    [
+        (ReviewStatus.APPROVED, "approved_data"),
+        (ReviewStatus.REJECTED, "rejected_data"),
+    ],
+)
+async def test_a_reviewers_note_leaves_the_human_review_step(status, pin):
+    """The note written on the review card reaches the workflow either way."""
+    answered = SimpleNamespace(
+        payload=_INPUT,
+        status=status,
+        review_message="Wrong customer",
+        processed=True,
+    )
+    block = HumanInTheLoopBlock()
+    with _stored_reviews({"ne-1": answered}):
+        outputs = [
+            output
+            async for output in block.run(
+                HumanInTheLoopBlock.Input(data=_INPUT, name="Check", editable=True),
+                user_id="u1",
+                node_id="n-1",
+                node_exec_id="ne-1",
+                graph_exec_id="ge-1",
+                graph_id="g-1",
+                graph_version=1,
+                execution_context=ExecutionContext(user_id="u1", graph_exec_id="ge-1"),
+            )
+        ]
+    assert outputs == [(pin, _INPUT), ("review_message", "Wrong customer")]

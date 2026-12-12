@@ -21,10 +21,16 @@ import { isToolCallPending } from "../ToolChain/helpers";
 import { TurnEndAnnouncer } from "../JobStatsBar/TurnEndAnnouncer";
 import { useElapsedAnchor } from "../JobStatsBar/useElapsedTimer";
 import { CopilotPendingReviews } from "../CopilotPendingReviews/CopilotPendingReviews";
+import { personsWords } from "../CopilotPendingReviews/helpers";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import { hideKickoffMessages } from "../../expertKickoff";
 import { Text } from "@/components/atoms/Text/Text";
-import { answeredLabel, getHeldCallRowKind } from "./heldCallRows";
+import {
+  answeredLabel,
+  getHeldCallRowKind,
+  heldNoteText,
+  withoutRepeatedResults,
+} from "./heldCallRows";
 import { extractReviewTargets, getLatestCompactionPhase } from "./helpers";
 import { reviewRefetchKey } from "./reviewRefetchKey";
 import {
@@ -331,7 +337,7 @@ export function ChatMessagesContainer({
   // the windowed transcript's hooks, which the compiler skips and which key
   // their row measurements on the rows' identity.
   const renderRows = useMemo(
-    () => splitMessagesAtDrainHints(messages),
+    () => withoutRepeatedResults(splitMessagesAtDrainHints(messages)),
     [messages],
   );
   const messageIndexById = buildMessageIndexById(messages);
@@ -477,10 +483,11 @@ export function ChatMessagesContainer({
     if (getRowHeldCallKind(message) === "answered") {
       return (
         <Text tone="muted" variant="small" className="py-1 text-center">
-          {answeredLabel(renderRows, rowIndex)}
+          {answeredLabel(renderRows, rowIndex, expertIdentity?.name)}
         </Text>
       );
     }
+    const shown = asPersonsWords(message);
 
     const isLastRow = rowIndex === renderRows.length - 1;
     const isAssistant = message.role === "assistant";
@@ -503,7 +510,7 @@ export function ChatMessagesContainer({
 
     return (
       <MessageRow
-        message={message}
+        message={shown}
         isLastAssistant={isLastAssistant}
         isLatestAnswer={isLatestAnswer}
         isCurrentlyStreaming={isCurrentlyStreaming}
@@ -656,7 +663,7 @@ export function ChatMessagesContainer({
                   )}
                 >
                   <span>
-                    <CredentialMentionText text={msg} />
+                    <CredentialMentionText text={personsWords(msg)} />
                   </span>
                   <Text
                     variant="small"
@@ -710,15 +717,49 @@ function getRowHeldCallKind(message: ChatMessage) {
 }
 
 // A held call's result row renders nothing, so it stays out of the list: an
-// empty row would still take a gap.
+// empty row would still take a gap. One that carries the person's note shows
+// the note as their own message.
 function toTranscriptRows(renderRows: ChatMessage[]): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
   renderRows.forEach((message, rowIndex) => {
-    if (getRowHeldCallKind(message) !== "result") {
+    if (
+      getRowHeldCallKind(message) !== "result" ||
+      heldNoteText(message.metadata) !== null
+    ) {
       rows.push({ message, rowIndex });
     }
   });
   return rows;
+}
+
+// Kept per message, so a row whose message has not changed is not redrawn.
+const personsWordsCache = new WeakMap<ChatMessage, ChatMessage>();
+
+// A user row as the person said it: a result row as the note it carries, and
+// an answered review's message without what the app told Otto to do next.
+function asPersonsWords(message: ChatMessage): ChatMessage {
+  if (message.role !== "user") return message;
+  const cached = personsWordsCache.get(message);
+  if (cached) return cached;
+  const shown = drawPersonsWords(message);
+  personsWordsCache.set(message, shown);
+  return shown;
+}
+
+function drawPersonsWords(message: ChatMessage): ChatMessage {
+  if (getRowHeldCallKind(message) === "result") {
+    const text = heldNoteText(message.metadata);
+    if (text === null) return message;
+    return { ...message, parts: [{ type: "text", text }], metadata: undefined };
+  }
+  const parts = message.parts.map((part) => {
+    if (part.type !== "text") return part;
+    const text = personsWords(part.text);
+    return text === part.text ? part : { ...part, text };
+  });
+  return parts.every((part, i) => part === message.parts[i])
+    ? message
+    : { ...message, parts };
 }
 
 /** Whether the last assistant message's last text part is a persisted error

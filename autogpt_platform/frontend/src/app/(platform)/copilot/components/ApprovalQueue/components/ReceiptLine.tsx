@@ -25,6 +25,11 @@ export function ReceiptLine({ receipt }: Props) {
         <HeadlineText item={receipt.item} />
       </span>
       <span className="shrink-0 text-foreground-subtle">· {receipt.text}</span>
+      {receipt.note && (
+        <span className="min-w-0 truncate text-foreground-subtle">
+          “{receipt.note}”
+        </span>
+      )}
     </li>
   );
 }

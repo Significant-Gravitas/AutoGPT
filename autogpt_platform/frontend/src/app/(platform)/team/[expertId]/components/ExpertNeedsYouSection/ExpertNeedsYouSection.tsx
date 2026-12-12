@@ -43,6 +43,8 @@ export function ExpertNeedsYouSection({ expert }: Props) {
                 avatarSize={32}
                 onOpen={() => carousel.openAt(item.id)}
                 onDecide={(approved) => held.decide([item], approved)}
+                note={held.noteOf(item.id)}
+                onNote={(text) => held.setNote(item.id, text)}
               />
             </div>
           ) : (
