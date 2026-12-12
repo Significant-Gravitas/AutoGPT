@@ -1163,4 +1163,3 @@ async def test_a_task_that_outlives_its_barrier_takes_the_locks_and_reads_again(
         await outliving
 
     assert (locked.await_count, read.await_count) == (2, 2)
-

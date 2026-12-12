@@ -247,6 +247,7 @@ async def has_live_tenancy(
 
 ResourceAccess = Literal["view", "create", "execute", "delete"]
 
+
 class _HeldRead:
     """The context a barrier read under its scope's locks, and whether it
     still holds them."""

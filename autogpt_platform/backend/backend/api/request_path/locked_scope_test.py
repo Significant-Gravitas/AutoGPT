@@ -239,5 +239,9 @@ async def test_an_org_level_read_locks_and_reads_the_membership_with_no_team(
     assert response.status_code == 200, response.text
     made = str(counted)
     assert counted.lock_statements_on("tenancy") == 1, made
-    assert any(call.startswith("queryRaw SELECT om.") for call in counted.calls), made
-
+    membership_reads = [
+        call
+        for call in counted.calls
+        if call.startswith("queryRaw") and 'SELECT om."isOwner"' in call
+    ]
+    assert len(membership_reads) == 1, made
