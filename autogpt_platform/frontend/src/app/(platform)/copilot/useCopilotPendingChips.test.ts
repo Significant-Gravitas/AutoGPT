@@ -161,6 +161,67 @@ describe("useCopilotPendingChips", () => {
   });
   afterEach(cleanup);
 
+  it("remembers how many rows were already drained when a follow-up was queued", async () => {
+    const appendLocalUserRows = vi.fn();
+    const view = renderHook(
+      (drainedCount: number) =>
+        useCopilotPendingChips({
+          sessionId: "s1",
+          status: "streaming",
+          messages: [],
+          drainedCount,
+          appendLocalUserRows,
+        }),
+      { initialProps: 1 },
+    );
+
+    act(() => {
+      view.result.current.queueMessage("mike");
+    });
+    view.rerender(2);
+    await waitFor(() =>
+      expect(appendLocalUserRows).toHaveBeenCalledWith([
+        expect.objectContaining({ text: "mike", drainedBefore: 1 }),
+      ]),
+    );
+  });
+
+  it("uses the row count at the peek when restoring a queued follow-up", async () => {
+    mockGetPending.mockResolvedValueOnce({
+      status: 200,
+      data: { count: 1, messages: ["mike"] },
+      headers: new Headers(),
+    } as Awaited<ReturnType<typeof getV2GetPendingMessages>>);
+    const appendLocalUserRows = vi.fn();
+    const view = renderHook(
+      ({
+        status,
+        drainedCount,
+      }: {
+        status: ChatStatus;
+        drainedCount: number;
+      }) =>
+        useCopilotPendingChips({
+          sessionId: "s1",
+          status,
+          messages: [],
+          drainedCount,
+          appendLocalUserRows,
+        }),
+      { initialProps: { status: "ready" as ChatStatus, drainedCount: 1 } },
+    );
+    await waitFor(() =>
+      expect(view.result.current.queuedMessages).toEqual(["mike"]),
+    );
+    view.rerender({ status: "submitted", drainedCount: 1 });
+    view.rerender({ status: "streaming", drainedCount: 2 });
+    await waitFor(() =>
+      expect(appendLocalUserRows).toHaveBeenCalledWith([
+        expect.objectContaining({ text: "mike", drainedBefore: 1 }),
+      ]),
+    );
+  });
+
   it("queues a message on a plain-HTTP LAN origin, where crypto.randomUUID is missing", () => {
     const originalCrypto = globalThis.crypto;
     vi.stubGlobal("crypto", {

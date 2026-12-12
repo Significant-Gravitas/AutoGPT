@@ -408,15 +408,18 @@ export class TurnRuntime {
   }
 
   /** Promoted follow-ups; a drained row in the turn with the same text stands in for one. */
-  appendLocalUserRows(entries: readonly { id: string; text: string }[]) {
+  appendLocalUserRows(
+    entries: readonly { id: string; text: string; drainedBefore?: number }[],
+  ) {
     if (entries.length === 0) return;
     this.claimTail(this.nextSequence());
     for (const entry of entries) {
       const key = chipKey(entry.id);
       if (this.segments.some((s) => s.key === key)) continue;
-      this.segments.push(
-        userSegment(userMessage(key, { text: entry.text }), "chip"),
-      );
+      this.segments.push({
+        ...userSegment(userMessage(key, { text: entry.text }), "chip"),
+        drainedBefore: entry.drainedBefore,
+      });
     }
     this.emit();
   }

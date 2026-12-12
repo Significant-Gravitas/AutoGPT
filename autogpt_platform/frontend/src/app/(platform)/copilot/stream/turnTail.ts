@@ -25,6 +25,8 @@ export interface UserSegment {
   sequence: number | null;
   /** `sent` is the turn's own prompt; `chip` a promoted follow-up. */
   origin: "sent" | "chip";
+  /** Number of drained user rows visible before this follow-up was queued. */
+  drainedBefore?: number;
   rawId: string | null;
   createdAt: string | null;
   /** The id of the row the backend writes for a send: null for a chip, a
@@ -353,26 +355,32 @@ export function drainedChips(segments: readonly Segment[]) {
   }
   if (!chips.size) return drained;
 
-  function take(text: string) {
-    const chip = chips.get(text)?.pop();
-    if (chip) drained.add(chip);
-    return chip;
+  function take(text: string, rowIndex: number) {
+    const group = chips.get(text);
+    if (!group?.length) return false;
+    const chip = group[group.length - 1];
+    if ((chip.drainedBefore ?? 0) > rowIndex) return false;
+    group.pop();
+    drained.add(chip);
+    return true;
   }
 
-  // pending_message_text appends page context that the pending peek omits.
-  // Give exact matches first choice, then try the original text once per row.
-  const contextual: string[] = [];
+  // Count the same user rows as drainedRowCount. A row already on screen
+  // when a chip was queued cannot stand in for that chip.
+  let count = 0;
   for (const seg of segments) {
     if (seg.kind !== "turn") continue;
     for (const row of seg.log.rows) {
-      if (row.role !== "user" || take(row.content)) continue;
-      const context = row.content.search(
-        /\n\n\[(?:Page URL: [^\n]+\](?=$|\n\n\[)|Page content\]\n)/,
+      if (row.role !== "user") continue;
+      const index = count++;
+      if (take(row.content, index)) continue;
+      // pending_message_text adds page or file context that the peek omits.
+      const suffix = row.content.search(
+        /\n\n\[(?:Page URL: [^\n]+\](?=$|\n\n\[)|Page content\]\n|Attached files\]\n- file_id=)/,
       );
-      if (context >= 0) contextual.push(row.content.slice(0, context));
+      if (suffix >= 0) take(row.content.slice(0, suffix), index);
     }
   }
-  for (const text of contextual) take(text);
   return drained;
 }
 

@@ -23,7 +23,8 @@ import {
   type RuntimeDeps,
   type RuntimeSnapshot,
 } from "../turnRuntime";
-import { tailEndSequence } from "../turnTail";
+import { appendDrainedUserRows, emptyTurnLog } from "../turnLog";
+import { chipKey, newTurnSegment, tailEndSequence } from "../turnTail";
 import { fakeBackend, type FakeBackend } from "./fakeBackend";
 import { loadRecordedTurn } from "./recordedTurns";
 
@@ -69,6 +70,32 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   setVisibility("visible");
+});
+
+it("shows a repeated chip until its own drained row replaces it", async () => {
+  runtime.appendLocalUserRows([{ id: "new", text: "mike", drainedBefore: 1 }]);
+  await vi.advanceTimersToNextTimerAsync();
+  const current = snapshot();
+  const render = createTailRenderer("session-1");
+  const saved = (id: string) =>
+    newTurnSegment(
+      id,
+      appendDrainedUserRows(emptyTurnLog(), [
+        { id, content: "mike\n\n[Page URL: https://example.com]" },
+      ]),
+    );
+  const segments = [saved("older"), ...current.segments];
+
+  const waiting = render({ ...current, segments }).messages;
+  expect(waiting).toHaveLength(2);
+  expect(waiting[1].id).toBe(chipKey("new"));
+
+  const after = render({
+    ...current,
+    segments: [...segments, saved("later")],
+  }).messages;
+  expect(after).toHaveLength(2);
+  expect(after.some((message) => message.id === chipKey("new"))).toBe(false);
 });
 
 describe("§1.7 — every disconnect cause is expected but one", () => {

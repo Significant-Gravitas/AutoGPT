@@ -208,8 +208,9 @@ describe("gapBeforePrompt", () => {
   it.each([
     "\n\n[Page URL: https://example.com]",
     "\n\n[Page content]\nSome text",
+    "\n\n[Attached files]\n- file_id=abc\nUse read_workspace_file with the file_id to access file contents.",
     "\n\n[Page URL: https://example.com]\n\n[Page content]\nSome text",
-  ])("matches a follow-up saved with page context %j", (context) => {
+  ])("matches a follow-up saved with page or file context %j", (context) => {
     const tail = [
       sent("lima", 0),
       newTurnSegment("turn-1", {
@@ -246,6 +247,27 @@ describe("gapBeforePrompt", () => {
     expect(drainedChips([turn, userSegment(prompt("mi"), "chip")]).size).toBe(
       0,
     );
+  });
+
+  it("keeps a new chip visible when only an older run has the same follow-up", () => {
+    const chip = { ...userSegment(prompt("mike"), "chip"), drainedBefore: 1 };
+    const saved = {
+      ...row("old", "mike\n\n[Page URL: https://example.com]", 2),
+      role: "user" as const,
+    };
+    const earlier = newTurnSegment("turn-1", {
+      ...emptyTurnLog(),
+      rows: [saved, row("reply", "Mike.", 3)],
+    });
+
+    expect(drainedChips([earlier, chip]).has(chip)).toBe(false);
+    expect(gapSegment([earlier, chip], Infinity, ROWS)).toBeNull();
+
+    const later = newTurnSegment("turn-2", {
+      ...emptyTurnLog(),
+      rows: [{ ...saved, key: "new", sequence: 5 }],
+    });
+    expect(drainedChips([earlier, chip, later]).has(chip)).toBe(true);
   });
 
   it("places the gap before a prompt whose turn takes the queued follow-up", () => {
