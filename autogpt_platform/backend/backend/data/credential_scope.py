@@ -66,9 +66,14 @@ SCOPE_RULES: dict[str, ServerScope] = {
         example_host="db.example.com",
         example_port=5432,
     ),
+    "zendesk": ServerScope(
+        schemes=frozenset({"https"}),
+        example_host="yourcompany.zendesk.com",
+        example_port=443,
+    ),
 }
-"""Providers whose logins a block sends to a server named by the graph. A new
-login for one of them has to say which server it is for."""
+"""Providers whose logins are for one server, named by the graph or, for
+Zendesk, by the login itself. A new login for one has to say which server."""
 
 
 def scope_rule(provider: str) -> ServerScope | None:
