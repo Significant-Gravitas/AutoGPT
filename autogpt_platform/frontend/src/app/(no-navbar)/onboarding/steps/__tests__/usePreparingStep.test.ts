@@ -289,6 +289,7 @@ const PLAN_MAX_WAIT_MS = 30_000;
 const PLAN_POLL_MS = 1_000;
 const HIRE_RETRY_MS = 2_000;
 const HIRE_TRY_MS = 7_000;
+const WORKSPACE_MAX_WAIT_MS = 10_000;
 const HIRE_STARTED_KEY = "autogpt:onboarding-plan-hire:u1";
 
 function teamPlan(names: string[]): PlanResponse {
@@ -329,6 +330,21 @@ function reloadMidHire() {
     HIRE_STARTED_KEY,
     String(Date.now() - START_DELAY_MS),
   );
+}
+
+// The organization each hire request names, answered at once.
+function recordHireOrgs() {
+  const orgs: (string | null)[] = [];
+  server.use(
+    http.post(HIRE_URL, ({ request }) => {
+      orgs.push(request.headers.get("X-Org-Id"));
+      return HttpResponse.json({
+        hired: [],
+        failed: [],
+      } satisfies PlanHireResponse);
+    }),
+  );
+  return orgs;
 }
 
 // Counts every hire request; `respond` decides each answer.
@@ -448,16 +464,7 @@ describe("usePreparingStep — hiring the plan's team", () => {
   });
 
   it("waits for the workspace to open, holding the bar, then hires in the organization it opened", async () => {
-    const hiredIn: (string | null)[] = [];
-    server.use(
-      http.post(HIRE_URL, ({ request }) => {
-        hiredIn.push(request.headers.get("X-Org-Id"));
-        return HttpResponse.json({
-          hired: [],
-          failed: [],
-        } satisfies PlanHireResponse);
-      }),
-    );
+    const hiredIn = recordHireOrgs();
     // A device with nothing saved: the page is up before the workspace, which
     // for a company's member is the company's organization.
     useOrgTeamStore.setState({ activeOrgID: null, isLoaded: false });
@@ -474,6 +481,70 @@ describe("usePreparingStep — hiring the plan's team", () => {
     );
     await advance(200);
     expect(hiredIn).toEqual(["company-org"]);
+    await advance(200);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("hires anyway once the wait for the workspace runs out, so the screen never hangs on it", async () => {
+    const hires = mockHire(() =>
+      HttpResponse.json({ hired: [], failed: [] } satisfies PlanHireResponse),
+    );
+    useOrgTeamStore.setState({ activeOrgID: null, isLoaded: false });
+    const onComplete = vi.fn();
+    renderPreparing({ onComplete, canHire: true });
+
+    await advance(START_DELAY_MS);
+    await advance(WORKSPACE_MAX_WAIT_MS - 1_000);
+    expect(hires.count).toBe(0);
+    expect(onComplete).not.toHaveBeenCalled();
+
+    await advance(1_500);
+    expect(hires.count).toBe(1);
+    await advance(200);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("after a refresh, asks how the hire went only once the workspace opens, in its organization", async () => {
+    const askedIn = recordHireOrgs();
+    // The first call has a second left of its time.
+    useOnboardingWizardStore.setState({ userID: "u1" });
+    window.sessionStorage.setItem(
+      HIRE_STARTED_KEY,
+      String(Date.now() - (HIRE_MAX_WAIT_MS - 1_000)),
+    );
+    useOrgTeamStore.setState({ activeOrgID: null, isLoaded: false });
+    renderPreparing({ canHire: true });
+
+    await advance(3_000);
+    expect(askedIn).toEqual([]);
+
+    act(() =>
+      useOrgTeamStore.setState({ activeOrgID: "company-org", isLoaded: true }),
+    );
+    await advance(1_500);
+    expect(askedIn).toEqual(["company-org"]);
+  });
+
+  it("after a refresh, holds the bar for the re-ask from when the workspace opens, not from the reload", async () => {
+    const askedIn = recordHireOrgs();
+    reloadMidHire();
+    useOrgTeamStore.setState({ activeOrgID: null, isLoaded: false });
+    const onComplete = vi.fn();
+    renderPreparing({ onComplete, canHire: true });
+
+    // The bar starts at once; the workspace opens five seconds in.
+    await advance(START_DELAY_MS);
+    await advance(5_000 - START_DELAY_MS);
+    act(() =>
+      useOrgTeamStore.setState({ activeOrgID: "company-org", isLoaded: true }),
+    );
+    // Past the hire's time counted from the reload, before its re-ask.
+    await advance(HIRE_MAX_WAIT_MS - 4_500);
+    expect(askedIn).toEqual([]);
+    expect(onComplete).not.toHaveBeenCalled();
+
+    await advance(5_000);
+    expect(askedIn).toEqual(["company-org"]);
     await advance(200);
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
