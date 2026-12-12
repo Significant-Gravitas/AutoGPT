@@ -17,6 +17,7 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useVersionAgent } from "../shared/useVersionAgent";
 import {
   emptyRequiredNumbers,
   missingInputsToast,
@@ -38,7 +39,7 @@ type Args = {
   graphId: string;
   // The schemas the form shows, so a stored date is read as the day it shows.
   inputSchema?: LibraryAgent["input_schema"];
-  credentialsSchema?: LibraryAgent["credentials_input_schema"];
+  agent?: LibraryAgent;
   triggerConfigSchema?: TriggerConfigSchema;
   onRunCreated?: (execution: GraphExecutionMeta) => void;
 };
@@ -46,7 +47,7 @@ type Args = {
 export function useSelectedTemplateView({
   templateId,
   graphId,
-  credentialsSchema,
+  agent,
   inputSchema,
   triggerConfigSchema,
   onRunCreated,
@@ -81,6 +82,13 @@ export function useSelectedTemplateView({
         entry[1] !== undefined,
     ),
   );
+  // A preset stays on the workflow version it was saved against.
+  const version = useVersionAgent({
+    agent,
+    source: query.data,
+    enabled: !!query.data,
+  });
+  const credentialsSchema = version.versionAgent?.credentials_input_schema;
   const fields = credentialsSchema?.properties as
     | Record<
         string,
@@ -91,17 +99,34 @@ export function useSelectedTemplateView({
       >
     | undefined;
   const required = (credentialsSchema?.required as string[] | undefined) ?? [];
-  const canStart = required.every((key) => {
-    const field = fields?.[key];
-    const keyValue = Object.hasOwn(credentialDraft, key)
-      ? credentialDraft[key]
-      : field?.default;
-    return (
-      !!keyValue?.id &&
-      (!field?.credentials_provider?.length ||
-        field.credentials_provider.includes(keyValue.provider))
-    );
-  });
+  // Single-provider fields retain the server's removed-key validation.
+  function hasProviderChoice(key: string) {
+    return (fields?.[key]?.credentials_provider?.length ?? 0) > 1;
+  }
+
+  // Execution merges overrides into the stored preset. Omitting a cleared
+  // optional key would silently reuse it until the clear is saved.
+  const needsCredentialSave = Object.entries(credentialDraft).some(
+    ([key, value]) =>
+      value === undefined &&
+      hasProviderChoice(key) &&
+      !!query.data?.credentials?.[key] &&
+      !required.includes(key),
+  );
+  const canStart =
+    (!agent || !!version.versionAgent) &&
+    !needsCredentialSave &&
+    required.filter(hasProviderChoice).every((key) => {
+      const field = fields?.[key];
+      const keyValue = Object.hasOwn(credentialDraft, key)
+        ? credentialDraft[key]
+        : field?.default;
+      return (
+        !!keyValue?.id &&
+        (!field?.credentials_provider?.length ||
+          field.credentials_provider.includes(keyValue.provider))
+      );
+    });
 
   function seedForm(preset: LibraryAgentPreset) {
     setName(preset.name || "");
@@ -288,8 +313,15 @@ export function useSelectedTemplateView({
 
   return {
     template: query.data,
-    isLoading: query.isLoading,
-    error: query.error || httpError,
+    versionAgent: version.versionAgent,
+    needsCredentialSave,
+    isLoading: query.isLoading || version.isLoading,
+    error:
+      query.error ||
+      httpError ||
+      (version.hasError
+        ? new Error("Failed to load the template’s workflow version")
+        : undefined),
     name,
     setName,
     description,

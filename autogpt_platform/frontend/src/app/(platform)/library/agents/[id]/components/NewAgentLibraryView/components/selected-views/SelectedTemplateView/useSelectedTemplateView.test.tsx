@@ -1,3 +1,4 @@
+import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { server } from "@/mocks/mock-server";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -178,6 +179,7 @@ test("a template requires a matching key after a provider switch", async () => {
       HttpResponse.json({
         id: "preset-1",
         name: "Watcher",
+        graph_version: 2,
         inputs: {},
         credentials: { llm: key },
       }),
@@ -192,13 +194,16 @@ test("a template requires a matching key after a provider switch", async () => {
       useSelectedTemplateView({
         templateId: "preset-1",
         graphId: "graph-1",
-        credentialsSchema: {
-          required: ["llm"],
-          properties: {
-            llm: { credentials_provider: ["openai", "anthropic"] },
-            optional: { credentials_provider: ["other"] },
+        agent: getGetV2GetLibraryAgentResponseMock({
+          graph_version: 2,
+          credentials_input_schema: {
+            required: ["llm"],
+            properties: {
+              llm: { credentials_provider: ["openai", "anthropic"] },
+              optional: { credentials_provider: ["other"] },
+            },
           },
-        },
+        }),
       }),
     { wrapper },
   );
@@ -218,4 +223,109 @@ test("a template requires a matching key after a provider switch", async () => {
   await waitFor(() =>
     expect(calls).toEqual([{ credential_inputs: { llm: replacement } }]),
   );
+});
+
+test.each([true, false])(
+  "uses the preset's credential schema with required = %s",
+  async (required) => {
+    const stored = {
+      id: "stored",
+      provider: "openai",
+      type: "api_key",
+    } as const;
+    const schema = {
+      required: required ? ["llm"] : [],
+      properties: { llm: { credentials_provider: ["openai", "anthropic"] } },
+    };
+    const agent = getGetV2GetLibraryAgentResponseMock({
+      graph_id: "graph-1",
+      graph_version: 2,
+      credentials_input_schema: {
+        required: ["new"],
+        properties: { new: { credentials_provider: ["other"] } },
+      },
+    });
+    server.use(
+      http.get(PRESET_PATH, () =>
+        HttpResponse.json({
+          id: "preset-1",
+          name: "Pinned",
+          graph_id: "graph-1",
+          graph_version: 1,
+          inputs: {},
+          credentials: { llm: stored },
+        }),
+      ),
+      http.get("*/api/graphs/graph-1", ({ request }) =>
+        new URL(request.url).searchParams.get("version") === "1"
+          ? HttpResponse.json({ version: 1, credentials_input_schema: schema })
+          : new HttpResponse(null, { status: 404 }),
+      ),
+      http.patch(PRESET_PATH, () =>
+        HttpResponse.json({
+          id: "preset-1",
+          name: "Saved",
+          graph_id: "graph-1",
+          graph_version: 1,
+          inputs: {},
+          credentials: {},
+        }),
+      ),
+    );
+    const { result } = renderHook(
+      () =>
+        useSelectedTemplateView({
+          templateId: "preset-1",
+          graphId: "graph-1",
+          agent,
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.name).toBe("Pinned"));
+    await waitFor(() =>
+      expect(result.current.versionAgent?.credentials_input_schema).toEqual(
+        schema,
+      ),
+    );
+    expect(result.current.canStart).toBe(true);
+    act(() => result.current.setCredentialValue("llm", undefined));
+    expect(result.current.canStart).toBe(false);
+    act(() => result.current.handleSaveChanges());
+    await waitFor(() => expect(result.current.name).toBe("Saved"));
+    expect(result.current.canStart).toBe(!required);
+  },
+);
+
+test("leaves a missing single-provider key to the existing server validation", async () => {
+  const agent = getGetV2GetLibraryAgentResponseMock({
+    graph_id: "graph-1",
+    graph_version: 1,
+    credentials_input_schema: {
+      required: ["scrape"],
+      properties: { scrape: { credentials_provider: ["firecrawl"] } },
+    },
+  });
+  server.use(
+    http.get(PRESET_PATH, () =>
+      HttpResponse.json({
+        id: "preset-1",
+        name: "Removed",
+        graph_id: "graph-1",
+        graph_version: 1,
+        inputs: {},
+        credentials: {},
+      }),
+    ),
+  );
+  const { result } = renderHook(
+    () =>
+      useSelectedTemplateView({
+        templateId: "preset-1",
+        graphId: "graph-1",
+        agent,
+      }),
+    { wrapper },
+  );
+  await waitFor(() => expect(result.current.name).toBe("Removed"));
+  expect(result.current.canStart).toBe(true);
 });

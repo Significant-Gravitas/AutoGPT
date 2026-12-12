@@ -54,19 +54,23 @@ export function SelectedTemplateView({
     handleSaveChanges,
     handleStartTask,
     canStart,
+    versionAgent,
+    needsCredentialSave,
     isSaving,
     isStarting,
   } = useSelectedTemplateView({
     templateId,
     graphId: agent.graph_id,
     inputSchema: agent.input_schema,
-    credentialsSchema: agent.credentials_input_schema,
+    agent,
     triggerConfigSchema: agent.trigger_setup_info?.config_schema,
     onRunCreated,
   });
 
   const agentInputFields = getAgentInputFields(agent);
-  const agentCredentialsFields = getAgentCredentialsFields(agent);
+  const agentCredentialsFields = versionAgent
+    ? getAgentCredentialsFields(versionAgent)
+    : {};
   const inputFields = Object.entries(agentInputFields);
   const credentialFields = Object.entries(agentCredentialsFields);
   const triggerConfigFields = hasTriggerConfig
@@ -99,7 +103,7 @@ export function SelectedTemplateView({
     );
   }
 
-  if (isLoading && !template) {
+  if (isLoading) {
     return <LoadingSelectedContent agent={agent} />;
   }
 
@@ -180,6 +184,12 @@ export function SelectedTemplateView({
 
             {credentialFields.length > 0 && (
               <RunDetailCard title="Task Credentials">
+                {needsCredentialSave && (
+                  <p role="status">
+                    Save changes to remove the stored key or choose a
+                    replacement before starting.
+                  </p>
+                )}
                 <div className="flex flex-col gap-6">
                   {credentialFields.map(([key, inputSubSchema]) => (
                     <RunCredentialField
