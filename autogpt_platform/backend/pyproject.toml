@@ -122,6 +122,7 @@ numpy = "^2.4.2"
 livekit = "1.1.21"
 livekit-api = "1.2.2"
 livekit-protocol = "1.1.27"
+webrouter = ">=0.17.0,<1.0.0"
 
 [tool.poetry.group.dev.dependencies]
 aiohappyeyeballs = "^2.6.1"
