@@ -2,7 +2,7 @@
 
 import asyncio
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, omit
 from pydantic import BaseModel
 
 from backend.api.features.onboarding_dump.parsing import parse_response_json
@@ -33,8 +33,13 @@ async def request_json(
     temperature: float,
     max_tokens: int,
     timeout: float,
+    schema: dict[str, object] | None = None,
 ) -> StructuredReply:
     """One JSON-only completion, with reasoning off.
+
+    Given a ``schema``, the provider holds the reply to it, so the model
+    can't answer in prose; OpenRouter then routes only to providers that
+    enforce one.
 
     Raises whatever the client or the timeout raises, so each caller keeps
     its own degradation.
@@ -46,6 +51,14 @@ async def request_json(
             temperature=temperature,
             max_tokens=max_tokens,
             extra_body=NO_REASONING,
+            response_format=(
+                {
+                    "type": "json_schema",
+                    "json_schema": {"name": "reply", "strict": True, "schema": schema},
+                }
+                if schema is not None
+                else omit
+            ),
         ),
         timeout=timeout,
     )
