@@ -375,6 +375,7 @@ async def test_a_building_mode_restart_rebuilds_the_same_prompt(kind: str) -> No
             oversight_supplement="",
             team_building_supplement="",
             graphiti_supplement="",
+            role_charter="",
             auto_mode_supplement="",
             use_e2b=False,
             session_id=session.session_id,
@@ -414,7 +415,7 @@ async def test_an_interview_turn_reads_and_writes_no_memory(
         sent = await _run_turn(_session(kind))
 
     system = _prompt_text(sent["options"].system_prompt)
-    assert (get_graphiti_supplement().strip() in system) is memory_on
+    assert (get_graphiti_supplement("autopilot").strip() in system) is memory_on
     assert follow_up_gate == [memory_on]
     assert ingest_allowed == [memory_on]
 
