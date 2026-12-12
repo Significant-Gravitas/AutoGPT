@@ -136,14 +136,16 @@ export function useOrgTeamProvider() {
         return;
       }
       store.setOrgs(list.value);
+      const saved = readSavedOrg();
       const covering = await coveringOrgToOpen(
         list.value,
         store.activeOrgID,
+        saved,
         () => lookUpPersonalWorkspace(lookupKey),
       );
       if (cancelled) return;
       const current = useOrgTeamStore.getState().activeOrgID;
-      const target = chooseOrg(list.value, current, readSavedOrg(), covering);
+      const target = chooseOrg(list.value, current, saved, covering);
       if (target === current) return;
       store.setActiveOrg(target);
       // What loaded before any workspace opened is the personal workspace's.

@@ -146,9 +146,10 @@ export function chooseOrg(
 export async function coveringOrgToOpen(
   orgs: Org[],
   current: string | null,
+  saved: string | null,
   lookUpPersonal: () => Promise<Lookup<PersonalWorkspace>>,
 ) {
-  if (isListed(orgs, current) || isListed(orgs, readSavedOrg())) return null;
+  if (isListed(orgs, current) || isListed(orgs, saved)) return null;
   const workspace = await lookUpPersonal();
   return workspace.ok ? workspace.value.coveringOrgID : null;
 }

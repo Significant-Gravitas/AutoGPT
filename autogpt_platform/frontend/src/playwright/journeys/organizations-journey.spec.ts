@@ -603,10 +603,16 @@ test.describe("organizations journey: a new employee's onboarding", () => {
           "the company's plan should let onboarding's hire through",
         ).toBe(200);
         const personal = await personalOrg(theirs);
+        const inCompany = await inOrg(theirs, team);
+        const planned = await planTeam(inCompany);
         expect(
-          (await expertNames(await inOrg(theirs, team))).length,
-          "the team onboarding hired should be in the company's organization",
+          planned.length,
+          "onboarding's plan should have a team",
         ).toBeGreaterThan(0);
+        expect(
+          await expertNames(inCompany),
+          "the team onboarding hired should be in the company's organization",
+        ).toEqual(planned);
         expect(
           await expertNames(await inOrg(theirs, personal)),
           "none of it should land in their personal organization",
@@ -856,6 +862,15 @@ async function lastPlanHire(statuses: number[]) {
     })
     .toBeGreaterThan(0);
   return statuses[statuses.length - 1];
+}
+
+/** The team onboarding's plan hires, by name, as the plan says. */
+async function planTeam(api: OrgAPI) {
+  const response = await api.get("/onboarding/brain-dump/plan");
+  expect(response.ok(), `reading the plan: ${response.status()}`).toBe(true);
+  return ((await response.json()) as { team: { name: string }[] }).team
+    .map((expert) => expert.name)
+    .sort();
 }
 
 /** The person's experts in `api`'s organization, by name. */
