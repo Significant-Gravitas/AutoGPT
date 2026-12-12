@@ -123,6 +123,19 @@ async def test_an_empty_folder_id_is_refused_rather_than_listing_everything(db):
     db.list_workspace_files.assert_not_awaited()
 
 
+async def test_a_folder_id_that_names_no_folder_is_an_error(db):
+    """It read as an empty folder ("Found 0 file(s) in folder <id>"); an
+    unknown id is an error in every tool."""
+    result = await ListWorkspaceFilesTool()._execute(
+        "user-1", _session(), folder_id="no-such-folder"
+    )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "folder_not_found"
+    assert "no-such-folder" in result.message
+    db.list_workspace_files.assert_not_awaited()
+
+
 async def test_a_current_chat_listing_points_to_the_users_other_files(db):
     """A routine or a new chat has no files of its own, so a bare listing comes
     back empty while the user's upload sits in another chat or on the Files

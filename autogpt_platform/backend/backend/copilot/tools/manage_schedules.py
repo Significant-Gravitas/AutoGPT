@@ -18,7 +18,7 @@ from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from .base import BaseTool
-from .external_scope import external_tenant, in_tenant
+from .external_scope import external_tenant, graph_in_reach, in_tenant
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -207,6 +207,14 @@ class ListSchedulesTool(BaseTool):
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
+        elif graph_id and not await graph_in_reach(user_id, graph_id, session):
+            # Filtered by a workflow that isn't there, the list would read as
+            # one with no schedules.
+            return ErrorResponse(
+                message=f"No workflow with graph_id '{graph_id}' in your library",
+                error="graph_not_found",
+                session_id=session_id,
+            )
 
         # include_paused: a paused schedule must stay listable so its id can
         # be handed to resume_schedule or delete_schedule later.

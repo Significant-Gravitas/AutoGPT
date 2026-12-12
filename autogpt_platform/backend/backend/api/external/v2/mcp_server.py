@@ -52,7 +52,7 @@ from backend.api.external.v2.mcp_calls import (
     missing_scopes,
 )
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.external.v2.mcp_tenancy import check_ids_in_tenant
+from backend.api.external.v2.mcp_tenancy import NotInTenant, check_ids_in_tenant
 from backend.api.external.v2.mcp_tool_hints import tool_hints
 from backend.api.external.v2.tenancy import (
     RESOURCE_PERMISSIONS,
@@ -64,6 +64,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sdk.tool_adapter import _execute_tool_sync
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.models import answering_external_caller
 from backend.data.auth.api_key import validate_api_key
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.auth.oauth import (
@@ -497,9 +498,16 @@ def _create_tool_handler(
             raise ToolError(access_token.role_refusal)
 
         user_id = access_token.client_id
-        await check_ids_in_tenant(
-            tool.name, kwargs, user_id, access_token.organization_id
-        )
+        try:
+            await check_ids_in_tenant(
+                tool.name, kwargs, user_id, access_token.organization_id
+            )
+        except NotInTenant as e:
+            with answering_external_caller(True):
+                text = e.reply.model_dump_json(exclude_none=True)
+            return CallToolResult(
+                content=[TextContent(type="text", text=text)], isError=True
+            )
         await check_tool_limits(tool, kwargs, user_id, access_token.organization_id)
         await check_plan(user_id)
         if tool.spends_platform_money:

@@ -17,6 +17,7 @@ from typing import Any
 from mcp.server.fastmcp.exceptions import ToolError
 
 from backend.copilot.tools.external_scope import in_tenant
+from backend.copilot.tools.models import ErrorResponse
 from backend.data.db_accessors import execution_db, graph_db, library_db
 from backend.util.exceptions import NotFoundError
 
@@ -24,10 +25,35 @@ logger = logging.getLogger(__name__)
 
 
 class IdKind(Enum):
-    LIBRARY_AGENT = "Library agent"
+    LIBRARY_AGENT = "Library workflow"
     FOLDER = "Folder"
     RUN = "Run"
     PRESET = "Preset"
+
+
+# Each kind's not-found message and code, as the tools word a miss: the
+# library's folder lookup ("Folder #x"), view_agent_output's run and workflow
+# lookups, and the preset tools.
+_NOT_FOUND = {
+    IdKind.LIBRARY_AGENT: ("Library workflow '{}' not found", "agent_not_found"),
+    IdKind.FOLDER: ("Folder #{} not found", "folder_not_found"),
+    IdKind.RUN: ("Execution '{}' not found", "execution_not_found"),
+    IdKind.PRESET: ("Preset '{}' not found.", "preset_not_found"),
+}
+
+
+class NotInTenant(Exception):
+    """An id the call named belongs to another organization.
+
+    Answered as an id that names nothing is, a not-found error worded as the
+    tools word a miss, so the reply doesn't tell the caller the id exists
+    elsewhere.
+    """
+
+    def __init__(self, kind: IdKind, value: str) -> None:
+        message, code = _NOT_FOUND[kind]
+        super().__init__(message.format(value))
+        self.reply = ErrorResponse(message=str(self), error=code, session_id=None)
 
 
 AGENT = IdKind.LIBRARY_AGENT
@@ -77,7 +103,8 @@ UNTENANTED_ARGS: dict[str, dict[str, str]] = {
 async def check_ids_in_tenant(
     tool_name: str, args: dict[str, Any], user_id: str, organization_id: str
 ) -> None:
-    """Refuse a call naming a row tagged with another organization.
+    """Refuse a call naming a row tagged with another organization, with
+    `NotInTenant`.
 
     An id that names nothing passes; the tool says it wasn't found.
     """
@@ -89,7 +116,7 @@ async def check_ids_in_tenant(
                 logger.exception(f"MCP tenancy check failed on {tool_name}.{arg}")
                 raise ToolError("Couldn't check access; retry shortly") from exc
             if not allowed:
-                raise ToolError(f"{kind.value} '{value}' not found")
+                raise NotInTenant(kind, value)
 
 
 def _ids(value: Any) -> list[str]:

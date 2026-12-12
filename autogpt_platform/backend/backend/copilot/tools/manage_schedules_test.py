@@ -227,6 +227,38 @@ async def test_list_schedules_library_agent_not_found(list_tool, session):
     assert result.error == "library_agent_not_found"
 
 
+@pytest.mark.parametrize(("in_library", "listed"), [(True, True), (False, False)])
+@pytest.mark.asyncio
+async def test_list_schedules_by_a_graph_id_not_in_the_library_is_an_error(
+    list_tool, session, in_library, listed
+):
+    """Filtered by a workflow that isn't there, the list read as one with no
+    schedules; an unknown id is an error."""
+    mock_client = AsyncMock()
+    mock_client.get_execution_schedules = AsyncMock(return_value=[])
+    with (
+        patch(
+            "backend.copilot.tools.external_scope.library_db",
+            return_value=MagicMock(
+                get_library_agent_by_graph_id=AsyncMock(
+                    return_value=MagicMock() if in_library else None
+                )
+            ),
+        ),
+        patch(f"{_SCHEDULES_PATH}.get_scheduler_client", return_value=mock_client),
+    ):
+        result = await list_tool._execute(
+            user_id=_USER, session=session, graph_id="graph-9"
+        )
+
+    if listed:
+        assert isinstance(result, ScheduleListResponse)
+    else:
+        assert isinstance(result, ErrorResponse)
+        assert result.error == "graph_not_found"
+        mock_client.get_execution_schedules.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     ("session_expert_id", "expected_ids"),
     [

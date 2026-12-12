@@ -26,6 +26,7 @@ from backend.copilot.tools.create_agent import CreateAgentTool
 from backend.copilot.tools.external_scope import (
     external_tenancy,
     external_tenant,
+    graph_in_reach,
     in_tenant,
 )
 from backend.copilot.tools.helpers import require_guide_read, require_library_check
@@ -75,6 +76,40 @@ def test_only_an_external_call_is_confined():
 )
 def test_in_tenant(organization_id: str | None, tenant: str | None, visible: bool):
     assert in_tenant(organization_id, tenant) is visible
+
+
+@pytest.mark.parametrize(
+    "session, organization_id, in_reach",
+    [
+        (_external(), "org-1", True),
+        (_external(), "org-2", False),
+        (_external(), None, True),
+        (_chat(), "org-2", True),
+    ],
+    ids=["own organization", "another organization", "untagged", "chat"],
+)
+async def test_a_graph_filter_reaches_archived_workflows_in_the_organization(
+    session: ChatSession, organization_id: str | None, in_reach: bool
+):
+    """Archiving keeps a workflow's schedules and presets, so a graph id filter
+    still finds it; an MCP call doesn't reach another organization's."""
+    lookup = AsyncMock(return_value=SimpleNamespace(organization_id=organization_id))
+    with patch(
+        "backend.copilot.tools.external_scope.library_db",
+        return_value=MagicMock(get_library_agent_by_graph_id=lookup),
+    ):
+        assert await graph_in_reach(USER, "graph-1", session) is in_reach
+
+    lookup.assert_awaited_once_with(USER, "graph-1", include_archived=True)
+
+
+async def test_a_graph_id_not_in_the_library_is_out_of_reach():
+    lookup = AsyncMock(return_value=None)
+    with patch(
+        "backend.copilot.tools.external_scope.library_db",
+        return_value=MagicMock(get_library_agent_by_graph_id=lookup),
+    ):
+        assert not await graph_in_reach(USER, "graph-9", _chat())
 
 
 def test_an_external_call_needs_no_earlier_call_in_its_session():
@@ -208,7 +243,7 @@ async def test_run_outputs_of_an_agent_in_another_organization_are_not_found():
     )
 
     with patch("backend.copilot.tools.agent_output.library_db", return_value=lib):
-        agent, error = await AgentOutputTool()._resolve_agent(
+        agent, miss = await AgentOutputTool()._resolve_agent(
             user_id=USER,
             agent_name=None,
             library_agent_id="agent-1",
@@ -217,7 +252,9 @@ async def test_run_outputs_of_an_agent_in_another_organization_are_not_found():
         )
 
     assert agent is None
-    assert error == "Library workflow 'agent-1' not found"
+    assert miss is not None
+    assert miss.message == "Library workflow 'agent-1' not found"
+    assert miss.error == "agent_not_found"
 
 
 @pytest.mark.parametrize("external_caller", [True, False])
@@ -230,7 +267,7 @@ async def test_a_failed_agent_name_search_tells_an_external_caller_no_internals(
     )
 
     with patch("backend.copilot.tools.agent_output.library_db", return_value=lib):
-        agent, error = await AgentOutputTool()._resolve_agent(
+        agent, miss = await AgentOutputTool()._resolve_agent(
             user_id=USER,
             agent_name="Mailer",
             library_agent_id=None,
@@ -240,8 +277,8 @@ async def test_a_failed_agent_name_search_tells_an_external_caller_no_internals(
         )
 
     assert agent is None
-    assert error is not None
-    assert ("LibraryAgent" in error) is not external_caller
+    assert miss is not None
+    assert ("LibraryAgent" in miss.message) is not external_caller
 
 
 @pytest.mark.parametrize(

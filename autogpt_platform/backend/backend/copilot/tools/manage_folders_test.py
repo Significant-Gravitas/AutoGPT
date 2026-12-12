@@ -58,11 +58,13 @@ def _make_tree(
     id: str = "folder-1",
     name: str = "Root",
     children: list[library_model.LibraryFolderTree] | None = None,
+    parent_id: str | None = None,
 ) -> library_model.LibraryFolderTree:
     return library_model.LibraryFolderTree(
         id=id,
         user_id=_TEST_USER_ID,
         name=name,
+        parent_id=parent_id,
         created_at=_NOW,
         updated_at=_NOW,
         children=children or [],
@@ -145,6 +147,9 @@ def list_tool():
 async def test_list_folders_by_parent(list_tool, session):
     folders = [_make_folder(id="f1", name="A"), _make_folder(id="f2", name="B")]
     with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
+        mock_lib.return_value.get_folder = AsyncMock(
+            return_value=_make_folder(id="parent-1")
+        )
         mock_lib.return_value.list_folders = AsyncMock(return_value=folders)
         result = await list_tool._execute(
             user_id=_TEST_USER_ID, session=session, parent_id="parent-1"
@@ -156,9 +161,33 @@ async def test_list_folders_by_parent(list_tool, session):
 
 
 @pytest.mark.asyncio
+async def test_listing_a_folder_that_isnt_there_is_an_error(list_tool, session):
+    """Listed, it would read as an empty folder; an unknown id is an error."""
+    with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
+        mock_lib.return_value.get_folder = AsyncMock(
+            side_effect=NotFoundError("Folder #parent-9 not found")
+        )
+        mock_lib.return_value.list_folders = AsyncMock(return_value=[])
+        result = await list_tool._execute(
+            user_id=_TEST_USER_ID, session=session, parent_id="parent-9"
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "folder_not_found"
+    assert "parent-9" in result.message
+    mock_lib.return_value.list_folders.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_list_folders_tree(list_tool, session):
+    """The tree comes with every folder flat too, where the chat's folder card
+    and a client reading `folders` look."""
     tree = [
-        _make_tree(id="r1", name="Root", children=[_make_tree(id="c1", name="Child")])
+        _make_tree(
+            id="r1",
+            name="Root",
+            children=[_make_tree(id="c1", name="Child", parent_id="r1")],
+        )
     ]
     with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
         mock_lib.return_value.get_folder_tree = AsyncMock(return_value=tree)
@@ -168,6 +197,10 @@ async def test_list_folders_tree(list_tool, session):
     assert result.count == 2  # root + child
     assert result.tree is not None
     assert len(result.tree) == 1
+    assert [(f.id, f.name, f.parent_id) for f in result.folders] == [
+        ("r1", "Root", None),
+        ("c1", "Child", "r1"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -549,3 +582,32 @@ async def test_move_agents_keeps_an_external_call_in_its_organization(
         user_id=_TEST_USER_ID,
         organization_id=organization_id,
     )
+
+
+@pytest.mark.parametrize(
+    ("tool", "method", "args"),
+    [
+        (UpdateFolderTool(), "update_folder", {"name": "X"}),
+        (MoveFolderTool(), "move_folder", {"target_parent_id": None}),
+        (DeleteFolderTool(), "delete_folder", {}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_folder_that_isnt_there_is_named_not_an_internal_error(
+    tool, method, args, session
+):
+    """A missing folder is named as folder_not_found, even to an MCP caller."""
+    session.external_caller = True
+    with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
+        setattr(
+            mock_lib.return_value,
+            method,
+            AsyncMock(side_effect=NotFoundError("Folder #folder-9 not found")),
+        )
+        result = await tool._execute(
+            user_id=_TEST_USER_ID, session=session, folder_id="folder-9", **args
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "folder_not_found"
+    assert result.message == "Folder #folder-9 not found"

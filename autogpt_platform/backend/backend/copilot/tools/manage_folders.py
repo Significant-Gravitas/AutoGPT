@@ -62,6 +62,26 @@ def _tree_to_info(
     )
 
 
+def _flat_folders(tree: list[FolderTreeInfo]) -> list[FolderInfo]:
+    """Every folder in a tree on its own, parents first, each with its
+    `parent_id`; their workflows stay in the tree, so a listing doesn't carry
+    them twice."""
+    flat: list[FolderInfo] = []
+    for node in tree:
+        flat.append(FolderInfo(**node.model_dump(exclude={"children", "agents"})))
+        flat.extend(_flat_folders(node.children))
+    return flat
+
+
+def _folder_not_found(error: NotFoundError, session_id: str | None) -> ErrorResponse:
+    """A folder the call named that doesn't exist, named in the reply. The
+    generic failure below would hide it behind "an internal error" for an MCP
+    caller, and an unknown id is an error in every tool."""
+    return ErrorResponse(
+        message=str(error), error="folder_not_found", session_id=session_id
+    )
+
+
 def _to_agent_summaries(
     raw: list[dict[str, str | None]],
 ) -> list[FolderAgentSummary]:
@@ -232,6 +252,9 @@ class ListFoldersTool(BaseTool):
 
         try:
             if parent_id:
+                # Raises NotFoundError: listing a folder that isn't there
+                # would otherwise read as an empty one.
+                await library_db().get_folder(parent_id, user_id)
                 folders = await library_db().list_folders(
                     user_id=user_id, parent_id=parent_id, organization_id=tenant
                 )
@@ -267,13 +290,17 @@ class ListFoldersTool(BaseTool):
                     root_agents = _to_agent_summaries(
                         await library_db().get_root_agent_summaries(user_id, tenant)
                     )
+                tree_info = [_tree_to_info(t, agents_map) for t in tree]
                 return FolderListResponse(
                     message=f"Found {len(all_ids)} folder(s) in your library.",
-                    tree=[_tree_to_info(t, agents_map) for t in tree],
+                    folders=_flat_folders(tree_info),
+                    tree=tree_info,
                     root_agents=root_agents,
                     count=len(all_ids),
                     session_id=session_id,
                 )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
         except Exception as e:
             return ErrorResponse(
                 message=f"Failed to list folders: {error_detail(e, session)}",
@@ -358,6 +385,8 @@ class UpdateFolderTool(BaseTool):
                 icon=icon,
                 color=color,
             )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
         except Exception as e:
             return ErrorResponse(
                 message=f"Failed to update folder: {error_detail(e, session)}",
@@ -437,6 +466,8 @@ class MoveFolderTool(BaseTool):
                 user_id=user_id,
                 target_parent_id=target_parent_id,
             )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
         except Exception as e:
             return ErrorResponse(
                 message=f"Failed to move folder: {error_detail(e, session)}",
@@ -511,6 +542,8 @@ class DeleteFolderTool(BaseTool):
                 user_id=user_id,
                 soft_delete=True,
             )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
         except Exception as e:
             return ErrorResponse(
                 message=f"Failed to delete folder: {error_detail(e, session)}",
