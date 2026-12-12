@@ -259,6 +259,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [AI Video Generator](block-integrations/fal/ai_video_generator.md#ai-video-generator) | Generate videos using FAL AI models |
 | [Ask Google Developer Docs](block-integrations/google/developer_docs.md#ask-google-developer-docs) | Answer a question about Google developer products with an answer Google writes from its official documentation, plus the passages it used |
 | [Bannerbear Text Overlay](block-integrations/bannerbear/text_overlay.md#bannerbear-text-overlay) | Add text overlay to images using Bannerbear templates |
+| [Cajal Scientific Paper Generator](block-integrations/llm.md#cajal-scientific-paper-generator) | Generates a citation-grounded scientific paper draft using verified arXiv references and a local Ollama model |
 | [Claude Code](block-integrations/llm.md#claude-code) | Execute tasks using Claude Code in an E2B sandbox |
 | [Code Generation](block-integrations/llm.md#code-generation) | Generate or refactor code using an OpenAI API key or a connected ChatGPT plan through Codex App Server |
 | [Create HeyGen Avatar Video](block-integrations/heygen/avatar_video.md#create-heygen-avatar-video) | Creates a video of a HeyGen avatar speaking your script |
