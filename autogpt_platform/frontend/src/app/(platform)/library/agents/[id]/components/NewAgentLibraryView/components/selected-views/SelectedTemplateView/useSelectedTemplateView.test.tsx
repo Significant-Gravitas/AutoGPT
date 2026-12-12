@@ -1,3 +1,4 @@
+import { getGetV1GetSpecificGraphQueryKey } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import {
   CredentialsProvidersContext,
@@ -408,6 +409,9 @@ function setupStepTemplate() {
       });
     }),
   );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   const render = () =>
     renderHook(
       () =>
@@ -417,17 +421,16 @@ function setupStepTemplate() {
           agent,
         }),
       {
-        wrapper: ({ children }) =>
-          wrapper({
-            children: (
-              <CredentialsProvidersContext.Provider value={providers}>
-                {children}
-              </CredentialsProvidersContext.Provider>
-            ),
-          }),
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <CredentialsProvidersContext.Provider value={providers}>
+              {children}
+            </CredentialsProvidersContext.Provider>
+          </QueryClientProvider>
+        ),
       },
     );
-  return { render, executions, saves, key };
+  return { render, executions, saves, key, client };
 }
 
 test("a step key covers the run but stays out of preset saves", async () => {
@@ -476,7 +479,12 @@ test("a failed step lookup can be retried and an empty response is not an error"
 });
 
 test("a provider edit while a step key loads keeps the field empty", async () => {
-  const { render, key } = setupStepTemplate();
+  const { render, key, client } = setupStepTemplate();
+  const graphKey = getGetV1GetSpecificGraphQueryKey("graph-1", { version: 1 });
+  const graph = {
+    version: 1,
+    nodes: [{ input_default: { model_credentials: key } }],
+  };
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
     release = resolve;
@@ -484,13 +492,10 @@ test("a provider edit while a step key loads keeps the field empty", async () =>
   server.use(
     http.get("*/api/graphs/graph-1", async () => {
       await pending;
-      return HttpResponse.json({
-        version: 1,
-        nodes: [{ input_default: { model_credentials: key } }],
-      });
+      return HttpResponse.json(graph);
     }),
   );
-  const { result } = render();
+  const { result, rerender } = render();
   try {
     await waitFor(() =>
       expect(result.current.isLoadingNodeCredentials).toBe(true),
@@ -516,9 +521,12 @@ test("a provider edit while a step key loads keeps the field empty", async () =>
   } finally {
     release();
   }
+  // The edit disables the lookup before the response arrives. Wait for the
+  // actual graph and render with that cached response before checking the field.
   await waitFor(() =>
-    expect(result.current.isLoadingNodeCredentials).toBe(false),
+    expect(client.getQueryData(graphKey)).toMatchObject({ data: graph }),
   );
+  rerender();
   expect(result.current.credentials.llm).toBeUndefined();
   expect(result.current.canStart).toBe(false);
 });
