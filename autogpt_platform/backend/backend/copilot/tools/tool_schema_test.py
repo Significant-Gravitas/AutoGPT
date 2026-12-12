@@ -349,8 +349,13 @@ from ._test_data import make_session
 # Re-measured with both on one tree: end_interview beside desktop_browser.
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
-# On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_074
+# Raised for design_page (SECRT-3755). Measured on that PR merged with dev
+# 35891b7b78c (95 tools):
+#     merged tree                                 86,893
+#     + headroom                       +300       87,193
+# On conflict, re-measure the merged tree and add the headroom: the higher value
+# alone fails when both sides add tools.
+_CHAR_BUDGET = 87_193
 
 
 @pytest.fixture(scope="module")
@@ -597,13 +602,14 @@ def test_total_schema_char_budget() -> None:
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 75,382
 #     + headroom                       +300       75,682
-# desktop_browser, the same tool as ``_CHAR_BUDGET`` above, is in the largest
-# session (an Otto chat on E2B). Measured on this branch, dev 40072102bf:
-#     dev 40072102bf                              75,370
-#     + desktop_browser                +1,509     76,879
-#     + headroom                         +300     77,179
-# On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+# design_page (SECRT-3755) and desktop_browser (SECRT-2652) both ride the
+# largest session (an Otto chat on E2B). Measured on SECRT-3755's PR merged
+# with dev 9bc5fb01023:
+#     merged tree                                 78,197
+#     + headroom                       +300       78,497
+# On conflict, re-measure the merged tree and add the headroom: the higher value
+# alone fails when both sides add tools.
+_SESSION_WIRE_BUDGET = 78_497
 
 
 def test_largest_declared_session_wire_budget() -> None:

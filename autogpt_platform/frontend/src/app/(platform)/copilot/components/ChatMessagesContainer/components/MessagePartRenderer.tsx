@@ -5,6 +5,8 @@ import { StoppedTaskCard } from "./StoppedTaskCard";
 import { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
 import { useContext, useMemo } from "react";
 import { ArtifactCard } from "../../ArtifactCard/ArtifactCard";
+import { DesignPage } from "../../DesignPage/DesignPage";
+import { DESIGN_PAGE_PART_TYPE } from "../../DesignPage/helpers";
 import { RenderUI } from "../../RenderUI/RenderUI";
 import { RENDER_UI_PART_TYPE } from "../../RenderUI/helpers";
 import { CompactionCard } from "../../CompactionCard/CompactionCard";
@@ -271,6 +273,15 @@ export function MessagePartRenderer({
           canAct={Boolean(canActOnCards && !isCurrentlyStreaming && !readOnly)}
           isCurrentlyStreaming={isCurrentlyStreaming}
           fileUrlBuilder={fileUrlBuilder}
+        />
+      );
+    case DESIGN_PAGE_PART_TYPE:
+      return (
+        <DesignPage
+          key={key}
+          part={part as ToolUIPart}
+          canAct={Boolean(canActOnCards && !isCurrentlyStreaming && !readOnly)}
+          isCurrentlyStreaming={isCurrentlyStreaming}
         />
       );
     case "tool-expert_onboarding":

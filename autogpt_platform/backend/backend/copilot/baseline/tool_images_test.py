@@ -176,6 +176,7 @@ async def test_context_and_attachments_survive_a_pending_image(
         "build_turn_budget_block": "Live budget: 10.\n",
         "build_builder_context_turn_prefix": "<builder_context>Live workflow</builder_context>",
         "build_skills_update_notice": "<skills_update>New skill</skills_update>",
+        "build_page_suggestion_notice": "<page_suggestion>Show a page</page_suggestion>",
     }
     for name, value in {
         **hints,

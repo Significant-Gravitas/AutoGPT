@@ -14,6 +14,7 @@ import { getGetV1ListExecutionSchedulesForAGraphMockHandler } from "@/app/api/__
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
+import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import {
@@ -21,9 +22,9 @@ import {
   QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-import { HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import AgentLibraryPage from "../page";
 
 vi.mock("next/navigation", async (importOriginal) => ({
@@ -42,13 +43,52 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 
-vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/services/feature-flags/use-get-flag")
-  >()),
-  useGetFlag: () => false,
-  useFlagStatus: () => ({ enabled: false, ready: true }),
+const flags = vi.hoisted(() => ({
+  // Undefined: the flags answer leaves the Pages flag out.
+  pages: false as boolean | undefined,
+  // The flags request answers once this settles.
+  answer: Promise.resolve(),
 }));
+
+// Flags are mocked at their one seam, so the real hooks decide when they are
+// known. Every flag but Pages answers with its default.
+vi.mock("@/services/feature-flags/flag-source", async () => {
+  const { useQuery } = await import("@tanstack/react-query");
+  return {
+    useFlagSource(key: string) {
+      const answer = useQuery({
+        queryKey: ["test-flags-answer"],
+        queryFn: () => flags.answer.then(() => true),
+      });
+      if (!answer.isSuccess) {
+        return { value: undefined, resolved: false, arrived: false };
+      }
+      if (key !== "pages") {
+        return { value: undefined, resolved: true, arrived: true };
+      }
+      return {
+        value: flags.pages,
+        resolved: flags.pages !== undefined,
+        arrived: true,
+      };
+    },
+  };
+});
+
+beforeEach(() => {
+  flags.pages = false;
+  flags.answer = Promise.resolve();
+});
+
+// Holds the flags answer until the test releases it.
+function holdFlags() {
+  let release = () => {};
+  flags.answer = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  onTestFinished(() => release());
+  return release;
+}
 
 const GRAPH_ID = "graph-1";
 
@@ -94,12 +134,22 @@ function outputOf(runID: string) {
   return `Output of ${runID}`;
 }
 
+const PINNED_PAGE: ResolvedPage = {
+  id: "page-1",
+  title: "Morning digest",
+  revision: 1,
+  pinned_library_agent_id: "library-agent",
+  chat_session_id: "chat-1",
+  has_previous: false,
+  sections: [{ kind: "text", index: 0, heading: null, body: "Your digest." }],
+};
+
 // Serves a workflow with one schedule, holding the answer of `held` until
 // the test releases it.
 function serveWorkflow(
   runs: GraphExecutionMeta[],
   held?: List,
-  { failTasks = false } = {},
+  { failTasks = false, pinnedPage = false } = {},
 ) {
   let release = () => {};
   const heldAnswer = new Promise<void>((resolve) => {
@@ -164,6 +214,11 @@ function serveWorkflow(
       },
     }),
     getGetV2GetSpecificBlocksMockHandler([]),
+    http.get("/api/proxy/api/pages/pinned/:libraryAgentId", () =>
+      pinnedPage
+        ? HttpResponse.json(PINNED_PAGE)
+        : HttpResponse.json({ detail: "Not found" }, { status: 404 }),
+    ),
   );
 
   return release;
@@ -265,4 +320,53 @@ test("a workflow whose task list fails shows the error and doesn't open its sche
   await page.waitForAnswer("schedules");
   expect(screen.queryByText("Next run")).toBeNull();
   expect(page.openedInURL().item).not.toBe(schedule.id);
+});
+
+test.each(ORDERS)(
+  "a workflow with a page, a schedule and no tasks stays on its page when %s",
+  async (_, first, held) => {
+    flags.pages = true;
+    const release = serveWorkflow([], held, { pinnedPage: true });
+    const page = renderWorkflowPage();
+
+    await page.waitForAnswer(first);
+    expect(page.openedInURL().item).toBeFalsy();
+    release();
+    await page.waitForAnswer(held);
+
+    expect(await screen.findByTestId("page")).toBeDefined();
+    expect(screen.queryByText("Next run")).toBeNull();
+    expect(page.openedInURL().item).toBeFalsy();
+  },
+);
+
+test("a cold load whose tasks answer before the flags opens on the pinned page once the flag is on", async () => {
+  flags.pages = true;
+  const answerFlags = holdFlags();
+  serveWorkflow([makeRun("run-new", 1)], undefined, { pinnedPage: true });
+  const page = renderWorkflowPage();
+
+  await page.waitForAnswer("tasks");
+  expect(page.openedInURL().item).toBeFalsy();
+  answerFlags();
+
+  expect(await screen.findByTestId("page")).toBeDefined();
+  expect(page.openedInURL().item).toBeFalsy();
+});
+
+test("a cold load whose flags answer without the Pages flag opens on the latest task as soon as they land", async () => {
+  flags.pages = undefined;
+  const answerFlags = holdFlags();
+  serveWorkflow([makeRun("run-new", 1)], undefined, { pinnedPage: true });
+  const page = renderWorkflowPage();
+
+  await page.waitForAnswer("tasks");
+  expect(page.openedInURL().item).toBeFalsy();
+  answerFlags();
+
+  // Well inside the 5 s a flag that never answers would cost.
+  await waitFor(
+    () => expect(page.openedInURL()).toEqual({ tab: "runs", item: "run-new" }),
+    { timeout: 1_000 },
+  );
 });

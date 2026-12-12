@@ -24,6 +24,7 @@ import {
 } from "@/components/molecules/ExpertAvatar/colors";
 import { ThinkingIndicator } from "../components/ChatMessagesContainer/components/ThinkingIndicator";
 import { ReasoningCollapse } from "../components/ChatMessagesContainer/components/ReasoningCollapse";
+import { PageSamples } from "./PageSamples";
 import { RenderUISamples } from "./RenderUISamples";
 import { ChainDemo } from "./ChainDemo";
 
@@ -1366,6 +1367,10 @@ export default function StyleguidePage() {
               <SubSection label="Every block type">
                 <RenderUISamples />
               </SubSection>
+            </Section>
+
+            <Section title="Tool: Pages">
+              <PageSamples />
             </Section>
 
             <Section title="Tool: View Agent Output">

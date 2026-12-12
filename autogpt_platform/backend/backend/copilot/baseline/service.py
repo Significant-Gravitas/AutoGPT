@@ -185,6 +185,7 @@ from backend.copilot.tools import (
     ToolGroup,
     execute_tool,
     expert_tool_disabled_groups,
+    flag_disabled_tools,
     get_available_tools,
     interview_disabled_tools,
     kickoff_turn_disabled_tools,
@@ -199,11 +200,8 @@ from backend.copilot.tools.e2b_sandbox import (
     pause_sandbox_direct,
 )
 from backend.copilot.tools.end_interview import END_INTERVIEW_TOOL
-from backend.copilot.tools.render_ui import (
-    RENDER_UI_TOOL,
-    render_ui_disabled_tools,
-    shows_cards,
-)
+from backend.copilot.tools.page_suggestion import build_page_suggestion_notice
+from backend.copilot.tools.render_ui import RENDER_UI_TOOL, shows_cards
 from backend.copilot.tools.seen_capabilities import build_seen_capabilities_notice
 from backend.copilot.tools.session_context import build_session_context
 from backend.copilot.tools.skill_matching import build_matched_skills_notice
@@ -2765,6 +2763,9 @@ async def stream_chat_completion_baseline(
         _prepend_skills_notice_to_current_message(
             openai_messages, build_seen_capabilities_notice(session)
         )
+        _prepend_skills_notice_to_current_message(
+            openai_messages, await build_page_suggestion_notice(user_id, session)
+        )
 
     # Append user message to transcript.
     # Always append when the message is present and is from the user,
@@ -2880,7 +2881,7 @@ async def stream_chat_completion_baseline(
         kickoff_turn_disabled_tools()
         if is_expert_kickoff_turn(session)
         else origin_disabled_tools(session.metadata.origin)
-        | render_ui_disabled_tools(session)
+        | await flag_disabled_tools(session)
     ) | interview_disabled_tools(session.metadata.kind)
     tools = get_available_tools(
         disabled_groups=disabled_tool_groups, disabled_tools=disabled_tools
