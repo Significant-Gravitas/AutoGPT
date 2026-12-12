@@ -3777,6 +3777,7 @@ model Organization {
   Credentials        IntegrationCredential[]
   Profile            OrganizationProfile?
   Subscription       OrganizationSubscription?
+  Access             OrganizationAccess?
   SeatAssignments    OrganizationSeatAssignment[]
   TransfersFrom      TransferRequest[]            @relation("TransferSource")
   TransfersTo        TransferRequest[]            @relation("TransferTarget")
@@ -4293,8 +4294,9 @@ model LlmModelMigration {
   @@index([sourceModelSlug, isReverted])
 }
 
-// An admin's grant of organizations to one account. The account's team
-// organizations pass the access on to their members and invitees; see
+// An admin's grant of organizations to one account: the account may use them
+// and create team organizations. Each team organization it creates or converts
+// is switched on (OrganizationAccess) and stays on whoever owns it later; see
 // backend/data/org_access.py.
 model OrgAccessGrant {
   userId          String   @id
@@ -4303,6 +4305,21 @@ model OrgAccessGrant {
   grantedByUserId String
   note            String?
   createdAt       DateTime @default(now())
+}
+
+// A team organization an admin has switched on: its active members and
+// invitees may use organizations. Written when a granted account creates or
+// converts the organization, and by the admin switches; see
+// backend/data/organization_access.py.
+model OrganizationAccess {
+  organizationId  String       @id
+  Organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // The admin whose grant switched it on; kept when that account goes away.
+  grantedByUserId String
+  // The account whose grant it came through, if any. A record only.
+  viaUserId       String?
+  note            String?
+  createdAt       DateTime     @default(now())
 }
 
 model PersonalMemoryOrganization {

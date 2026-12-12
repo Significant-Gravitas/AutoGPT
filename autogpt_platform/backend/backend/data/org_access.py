@@ -1,12 +1,17 @@
 """Which accounts may use organizations.
 
-An admin grants organizations to an account. That account's team organizations
-pass the access on to their active members and to the people they have invited,
-so a customer's whole team can join without an admin enabling each person.
-A grant or revoke reaches the account itself at once and its organizations'
-members and invitees within ``ACCESS_CACHE_SECONDS``; it never removes
-memberships, invitations or data. An invitation reaches the account it is
-sent to at once.
+An admin grants organizations to an account: it may use them and create team
+organizations. Each team organization it creates or converts is switched on
+(``organization_access``), and passes the access on to its active members and
+to the people it has invited, whoever owns it later, so a customer's whole team
+can join without an admin enabling each person and a transfer of ownership
+changes nobody's access.
+
+The account switch also reaches the team organizations the account owns at
+that moment: a grant switches them on, a revoke off. It reaches the account
+itself and those organizations' members at once, and their invitees within
+``ACCESS_CACHE_SECONDS``; it never removes memberships, invitations or data.
+An invitation reaches the account it is sent to at once.
 """
 
 import asyncio
@@ -19,6 +24,7 @@ from prisma import Prisma
 from prisma.models import AuditLog, OrgAccessGrant, User
 from pydantic import BaseModel, computed_field
 
+from backend.data import organization_access
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.db_accessors import org_access_db
 from backend.util.cache import cached
@@ -51,11 +57,20 @@ class InheritedOrgAccess(BaseModel):
     via: Literal["membership", "invitation"]
 
 
+class OwnedOrganizationAccess(BaseModel):
+    """A team organization the account owns now, which its switch reaches."""
+
+    org_id: str
+    org_name: str
+    enabled: bool
+
+
 class OrgAccessStatus(BaseModel):
     user_id: str
     email: str
     grant: OrgAccessGrantInfo | None
     inherited_from: list[InheritedOrgAccess]
+    owned_organizations: list[OwnedOrganizationAccess]
 
     @computed_field
     @property
@@ -72,8 +87,8 @@ class OrgAccessGrantPage(BaseModel):
 
 @cached(maxsize=4096, ttl_seconds=ACCESS_CACHE_SECONDS, shared_cache=True)
 async def has_org_access(user_id: str) -> bool:
-    """Whether *user_id* may use organizations through a grant: its own, or one
-    held by an owner of a team organization it belongs to or is invited to.
+    """Whether *user_id* may use organizations: through its own grant, or a
+    switched-on team organization it belongs to or is invited to.
 
     Works in any process; the shared cache is read before the DatabaseManager is.
     """
@@ -136,12 +151,14 @@ async def get_org_access_status(user_id: str) -> OrgAccessStatus:
         raise NotFoundError(f"User #{user_id} not found")
     grant = await OrgAccessGrant.prisma().find_unique(where={"userId": user_id})
     inherited = await query_raw_with_schema(_INHERITED_QUERY, user_id)
+    owned = await organization_access.owned_organizations(user_id)
     grants = await _grant_infos([(grant, user)] if grant else [])
     return OrgAccessStatus(
         user_id=user.id,
         email=user.email,
         grant=grants[0] if grants else None,
         inherited_from=[InheritedOrgAccess(**row) for row in inherited],
+        owned_organizations=[OwnedOrganizationAccess(**row) for row in owned],
     )
 
 
@@ -176,12 +193,14 @@ async def list_org_access_grants(
 async def grant_org_access(
     user_id: str, admin_user_id: str, note: str | None
 ) -> OrgAccessStatus:
-    """Give *user_id* organizations. An account that already has a grant keeps
-    the original one and its note."""
+    """Give *user_id* organizations and switch on the team organizations it
+    owns now. An account that already has a grant keeps the original one and
+    its note."""
     if await User.prisma().find_unique(where={"id": user_id}) is None:
         raise NotFoundError(f"User #{user_id} not found")
     clean_note = (note or "").strip() or None
     async with transaction() as tx:
+        await organization_access.lock_account_orgs(tx, user_id)
         existing = await OrgAccessGrant.prisma(tx).find_unique(
             where={"userId": user_id}
         )
@@ -194,19 +213,29 @@ async def grant_org_access(
                 }
             )
             await _audit(tx, admin_user_id, user_id, "grant", clean_note)
+        switched = await organization_access.set_owned_orgs(
+            tx, user_id, admin_user_id, True, clean_note
+        )
     forget_org_access(user_id)
+    await organization_access.forget_members_best_effort(switched)
     logger.info(f"Admin {admin_user_id} enabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
 
 
 async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus:
-    """Take back *user_id*'s grant. Its team organizations stop passing access
+    """Take back *user_id*'s grant and switch off the team organizations it owns
+    now. Organizations it only belongs to, or has handed to someone else, stay
     on; memberships and data stay as they are."""
     async with transaction() as tx:
+        await organization_access.lock_account_orgs(tx, user_id)
         deleted = await OrgAccessGrant.prisma(tx).delete_many(where={"userId": user_id})
         if deleted:
             await _audit(tx, admin_user_id, user_id, "revoke", None)
+        switched = await organization_access.set_owned_orgs(
+            tx, user_id, admin_user_id, False, None
+        )
     forget_org_access(user_id)
+    await organization_access.forget_members_best_effort(switched)
     logger.info(f"Admin {admin_user_id} disabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
 
@@ -256,19 +285,16 @@ async def _audit(
     await AuditLog.prisma(tx).create(data=data)
 
 
-# A team organization passes access on when one of its active owners holds a
-# grant. Personal, archived and deleted organizations never do.
+# A team organization passes access on while it is switched on
+# (`OrganizationAccess`), whoever owns it. Personal, archived and deleted
+# organizations never do.
 _ENTITLED_ORG = """
     o."isPersonal" = false
     AND o."archivedAt" IS NULL
     AND o."deletedAt" IS NULL
     AND EXISTS (
-        SELECT 1
-        FROM {schema_prefix}"OrgMember" owner
-        JOIN {schema_prefix}"OrgAccessGrant" og ON og."userId" = owner."userId"
-        WHERE owner."orgId" = o."id"
-          AND owner."isOwner" = true
-          AND owner."status" = 'ACTIVE'
+        SELECT 1 FROM {schema_prefix}"OrganizationAccess" oa
+        WHERE oa."organizationId" = o."id"
     )
 """
 
