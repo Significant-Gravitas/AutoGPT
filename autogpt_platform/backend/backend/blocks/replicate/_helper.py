@@ -38,10 +38,11 @@ _FILE_HOST = "replicate.delivery"
 # leave the model most of that.
 _SAVE_TIMEOUT_SECONDS = 60
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+_VERSION = re.compile(r"[A-Za-z0-9]+")
 
 
 class ReplicateModelNotRunnableError(ValueError):
-    """The model has no version we can run: it doesn't exist or has none."""
+    """The block can't run this model or version, so no prediction was made."""
 
 
 class ReplicateAPIError(RuntimeError):
@@ -71,6 +72,28 @@ class FinishedPrediction(BaseModel):
     # The output as Replicate sent it (URLs are plain strings).
     output: Any = None
     metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+async def runnable_version(
+    api_key: SecretStr, model_name: str, version: str | None, *, priced: bool
+) -> str | None:
+    """Check the block may run this model, and return the version to run.
+
+    A model the block has no price for runs only if it is a community model,
+    which Replicate bills by run time.
+    """
+    _require_model_name(model_name)
+    if priced and not version:
+        return None
+    headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
+    async with _client(headers) as http:
+        if not version:
+            model = await _require_community_model(http, model_name)
+            return _latest_version_id(model, model_name)
+        await _require_version_of(http, model_name, version)
+        if not priced:
+            await _require_community_model(http, model_name)
+        return version
 
 
 async def run_prediction(
@@ -134,11 +157,7 @@ async def _create(
             "/predictions",
             json={"version": version, "input": model_inputs},
         )
-    if not _MODEL_NAME.fullmatch(model_name):
-        raise ReplicateModelNotRunnableError(
-            f"Replicate model '{model_name}' is not a model name. Use "
-            "'owner/model-name', as shown on the model's page on Replicate."
-        )
+    _require_model_name(model_name)
     try:
         return await _request_json(
             http,
@@ -156,8 +175,56 @@ async def _create(
 
 
 async def _resolve_latest_version(http: httpx.AsyncClient, model_name: str) -> str:
+    return _latest_version_id(await _get_model(http, model_name), model_name)
+
+
+def _require_model_name(model_name: str) -> None:
+    if not _MODEL_NAME.fullmatch(model_name):
+        raise ReplicateModelNotRunnableError(
+            f"Replicate model '{model_name}' is not a model name. Use "
+            "'owner/model-name', as shown on the model's page on Replicate."
+        )
+
+
+async def _require_community_model(http: httpx.AsyncClient, model_name: str) -> dict:
+    model = await _get_model(http, model_name)
+    is_official = model.get("is_official")
+    if not isinstance(is_official, bool):
+        raise RuntimeError(
+            f"Replicate returned an unexpected listing for model '{model_name}'"
+        )
+    if is_official:
+        raise ReplicateModelNotRunnableError(
+            f"Replicate model '{model_name}' is an official model with its own "
+            "price, and the Replicate block can't run it yet. Use another model, "
+            "or a block made for this one."
+        )
+    return model
+
+
+async def _require_version_of(
+    http: httpx.AsyncClient, model_name: str, version: str
+) -> None:
+    """Replicate runs a version by its hash alone, so check it is the named model's."""
+    if not _VERSION.fullmatch(version):
+        raise ReplicateModelNotRunnableError(
+            f"Version '{version}' is not a Replicate version hash."
+        )
     try:
-        model = await _request_json(http, "GET", f"/models/{model_name}")
+        await _request_json(http, "GET", f"/models/{model_name}/versions/{version}")
+    except ReplicateAPIError as e:
+        if e.status != 404:
+            raise
+        raise ReplicateModelNotRunnableError(
+            f"Version '{version}' was not found for Replicate model "
+            f"'{model_name}'. Leave 'version' empty to run the model's latest "
+            "version."
+        ) from e
+
+
+async def _get_model(http: httpx.AsyncClient, model_name: str) -> dict:
+    try:
+        return await _request_json(http, "GET", f"/models/{model_name}")
     except ReplicateAPIError as e:
         if e.status != 404:
             raise
@@ -166,6 +233,8 @@ async def _resolve_latest_version(http: httpx.AsyncClient, model_name: str) -> s
             "is 'owner/model-name' and that your API key can access it."
         ) from e
 
+
+def _latest_version_id(model: dict, model_name: str) -> str:
     latest_version = model.get("latest_version")
     if not isinstance(latest_version, dict) or not latest_version.get("id"):
         raise ReplicateModelNotRunnableError(

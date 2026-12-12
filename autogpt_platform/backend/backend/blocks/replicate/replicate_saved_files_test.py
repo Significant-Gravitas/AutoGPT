@@ -36,6 +36,11 @@ def store(monkeypatch):
 
 @pytest.fixture
 def run_generic(monkeypatch):
+    # Which models may run is replicate_block_version_test's; this one runs as given.
+    monkeypatch.setattr(
+        replicate_block, "runnable_version", AsyncMock(return_value=None)
+    )
+
     async def run(output, context=CONTEXT) -> list[tuple]:
         _answer(monkeypatch, replicate_block, output)
         return await _outputs(

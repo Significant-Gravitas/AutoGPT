@@ -18,10 +18,19 @@ from backend.blocks.replicate._auth import (
     ReplicateCredentialsInput,
 )
 from backend.blocks.replicate._helper import (
+    FinishedPrediction,
     ReplicateModelNotRunnableError,
     extract_result,
     run_prediction,
+    runnable_version,
     save_output_files,
+)
+from backend.blocks.replicate._pricing import (
+    OFFICIAL_MODEL_PRICES,
+    OFFICIAL_PRICES,
+    OfficialModelPrice,
+    official_run_cost_usd,
+    run_refusal,
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
@@ -35,9 +44,10 @@ from backend.util.file import MediaFileType, check_total_file_size, store_media_
 
 logger = logging.getLogger(__name__)
 
-# Replicate $/sec varies by hardware tier (CPU $0.000100 → 8×H100 $0.005600).
-# The API doesn't return which tier ran the prediction, so we pick a single
-# rate that covers up to A100-80GB ($0.001875/sec) without under-billing.
+# Community models are billed by run time, at a $/sec that varies by hardware
+# tier (CPU $0.000100 → 8×H100 $0.005600). The API doesn't return which tier
+# ran the prediction, so we pick a single rate that covers up to A100-80GB
+# ($0.001875/sec) without under-billing.
 # Cheaper hardware (L40S/L4/T4) is over-billed slightly; multi-GPU configs
 # are still under-billed but are rare in user-facing community models.
 _REPLICATE_USD_PER_SEC = 0.002000
@@ -265,10 +275,9 @@ class ReplicateModelBlock(Block):
         """
         Run the Replicate model. This method can be mocked for testing.
 
-        Waits for the prediction to finish so we can read
-        ``metrics.predict_time`` and emit it as ``provider_cost`` for the
-        COST_USD resolver. A failed or canceled prediction raises before
-        anything is billed.
+        Waits for the prediction to finish so we can read its metrics and
+        emit the run's price as ``provider_cost`` for the COST_USD resolver.
+        A failed or canceled prediction raises before anything is billed.
 
         Args:
             model_ref: The model reference (e.g., "owner/model-name:version")
@@ -279,19 +288,40 @@ class ReplicateModelBlock(Block):
             The model's output as Replicate sent it
         """
         model_name, _, version = model_ref.partition(":")
+        price = OFFICIAL_MODEL_PRICES.get(model_name)
+        refusal = OFFICIAL_PRICES.unpriced.get(model_name) or (
+            run_refusal(price, model_inputs) if price else None
+        )
+        if refusal:
+            raise ReplicateModelNotRunnableError(
+                f"The Replicate block can't run '{model_name}': {refusal}."
+            )
+        run_version = await runnable_version(
+            api_key, model_name, version or None, priced=price is not None
+        )
         prediction = await run_prediction(
-            api_key, model_name, model_inputs, version=version or None
+            api_key, model_name, model_inputs, version=run_version
         )
 
-        predict_time = prediction.metrics.get("predict_time")
-        if predict_time:
+        cost_usd = _run_cost_usd(price, model_inputs, prediction)
+        if cost_usd > 0:
             self.merge_stats(
                 NodeExecutionStats(
-                    provider_cost=float(predict_time) * _REPLICATE_USD_PER_SEC,
-                    provider_cost_type="cost_usd",
+                    provider_cost=cost_usd, provider_cost_type="cost_usd"
                 )
             )
 
         if prediction.output is None:
             raise RuntimeError("Replicate prediction returned no output")
         return prediction.output
+
+
+def _run_cost_usd(
+    price: OfficialModelPrice | None,
+    model_inputs: dict,
+    prediction: FinishedPrediction,
+) -> float:
+    metrics = prediction.metrics
+    if price is not None:
+        return official_run_cost_usd(price, model_inputs, metrics, prediction.output)
+    return float(metrics.get("predict_time") or 0) * _REPLICATE_USD_PER_SEC
