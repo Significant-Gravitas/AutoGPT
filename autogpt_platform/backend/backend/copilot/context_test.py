@@ -16,6 +16,7 @@ from backend.copilot.context import (
     get_current_sandbox,
     get_execution_context,
     get_sdk_cwd,
+    get_tool_args_as_written,
     is_allowed_local_path,
     is_sdk_tool_path,
     is_unattended_turn,
@@ -24,6 +25,7 @@ from backend.copilot.context import (
     sdk_tool_result_redirect_hint,
     set_execution_context,
     set_turn_unattended,
+    tool_args_as_written,
 )
 from backend.copilot.model import ChatSessionMetadata
 from backend.copilot.permissions import CopilotPermissions
@@ -446,3 +448,13 @@ def test_set_turn_unattended(origin, scheduled, unattended):
 
 def test_a_turn_is_watched_until_the_executor_says_otherwise():
     assert contextvars.copy_context().run(is_unattended_turn) is False
+
+
+def test_the_arguments_as_written_belong_to_the_tool_they_were_set_for():
+    """A tool a call dispatches in turn ran on arguments that call resolved,
+    so it vouches for none of its own: an empty dict, never the outer call's
+    and never None, which would mean nothing had resolved anything."""
+    with tool_args_as_written("run_capability", {"input": "@@agptfile:/p"}):
+        assert get_tool_args_as_written("run_capability") == {"input": "@@agptfile:/p"}
+        assert get_tool_args_as_written("run_block") == {}
+    assert get_tool_args_as_written("run_capability") is None

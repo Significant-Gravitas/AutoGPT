@@ -15,7 +15,7 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from typing_extensions import TypeIs
 
@@ -455,6 +455,34 @@ def bash_command_as_written(command: str | None) -> Iterator[None]:
 
 def get_bash_command_as_written() -> str | None:
     return _bash_command_as_written.get()
+
+
+# A call's arguments as the model wrote them, set by the SDK adapter before it
+# inlines ``@@agptfile:``: a file the chat never read is not its own words.
+_tool_args_as_written: ContextVar[tuple[str, dict[str, Any]] | None] = ContextVar(
+    "_tool_args_as_written", default=None
+)
+
+
+@contextmanager
+def tool_args_as_written(tool_name: str, args: dict[str, Any]) -> Iterator[None]:
+    token = _tool_args_as_written.set((tool_name, args))
+    try:
+        yield
+    finally:
+        _tool_args_as_written.reset(token)
+
+
+def get_tool_args_as_written(tool_name: str) -> dict[str, Any] | None:
+    """What the model wrote for ``tool_name``'s call. An empty dict where a
+    layer above resolved another call's arguments, since this call's cannot be
+    vouched for either — a tool it dispatched in turn, or a replay. None where
+    nothing in this scope resolved anything, so the dispatched arguments are
+    what the model wrote."""
+    written = _tool_args_as_written.get()
+    if written is None:
+        return None
+    return written[1] if written[0] == tool_name else {}
 
 
 def looks_like_sdk_tool_result_path(text: str) -> bool:

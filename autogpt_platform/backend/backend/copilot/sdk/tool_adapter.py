@@ -33,6 +33,7 @@ from backend.copilot.context import (
     get_execution_context,
     is_sdk_tool_path,
     reset_consult_budget,
+    tool_args_as_written,
 )
 from backend.copilot.gate.mcp_seam import (
     gate_non_registry_tool,
@@ -897,7 +898,11 @@ def _make_truncating_wrapper(
         as_written = (
             text_outside_file_refs(command) if isinstance(command, str) else None
         )
-        with bash_command_as_written(as_written), running_under(verdict):
+        with (
+            bash_command_as_written(as_written),
+            tool_args_as_written(name, original_args),
+            running_under(verdict),
+        ):
             result = await run(args)
         truncated = truncate_mcp_result(result, _MCP_MAX_CHARS)
         remember_cut_google_output(
