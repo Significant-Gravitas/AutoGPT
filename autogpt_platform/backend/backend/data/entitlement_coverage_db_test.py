@@ -16,7 +16,7 @@ from prisma.enums import OrgMemberStatus
 from prisma.types import OrganizationSubscriptionUpdateInput, OrganizationUpdateInput
 
 from backend.api.features.orgs import db as orgs_db
-from backend.copilot.rate_limit import SubscriptionTier
+from backend.copilot.rate_limit import SubscriptionTier, set_user_tier
 from backend.data import entitlement
 from backend.data.org_plan import forget_org_plan
 from backend.data.org_plan_admin import OrgPlanInput, set_org_plan
@@ -144,12 +144,84 @@ async def test_someone_whose_membership_isnt_active_is_not_covered(
     assert not await entitlement.is_covered_by_org_plan(employee)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_of_several_companies_that_cover_someone_theirs_is_the_one_joined_last(
+    server: SpinTestServer, users: list[str]
+):
+    """Where a device with no workspace saved opens them: the company they
+    joined most recently, while that membership is active."""
+    first, employee = await _company_with_an_employee(users)
+    second = await _company_joined_by(employee, users)
+    await _joined_at(first, employee, NOW - timedelta(days=2))
+    await _joined_at(second, employee, NOW - timedelta(days=1))
+
+    assert await entitlement.covering_org_id(employee) == second
+
+    await prisma.models.OrgMember.prisma().update(
+        where={"orgId_userId": {"orgId": second, "userId": employee}},
+        data={"status": OrgMemberStatus.SUSPENDED},
+    )
+    assert await entitlement.covering_org_id(employee) == first
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_company_joined_later_without_a_plan_leaves_the_one_that_covers_them(
+    server: SpinTestServer, users: list[str]
+):
+    covering, employee = await _company_with_an_employee(users)
+    unpaid = await _company_joined_by(employee, users)
+    await prisma.models.OrganizationSubscription.prisma().delete(
+        where={"organizationId": unpaid}
+    )
+    forget_org_plan(unpaid)
+    await _joined_at(covering, employee, NOW - timedelta(days=2))
+    await _joined_at(unpaid, employee, NOW - timedelta(days=1))
+
+    assert await entitlement.covering_org_id(employee) == covering
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_device_opens_the_company_only_for_someone_their_personal_org_would_refuse(
+    server: SpinTestServer, users: list[str], set_platform_payment
+):
+    """With payments on, a covered employee with no plan of their own would
+    meet their personal organization's paywall, so a device with nothing
+    saved opens the company's organization; once they have a plan of their
+    own, it opens their personal one, as before."""
+    set_platform_payment(True)
+    company, employee = await _company_with_an_employee(users)
+    personal, _ = await orgs_db.get_user_default_team(employee)
+    assert personal is not None
+
+    assert await entitlement.covering_org_to_open(employee, personal) == company
+
+    await set_user_tier(employee, SubscriptionTier.PRO)
+    assert await entitlement.covering_org_to_open(employee, personal) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_someone_in_no_company_has_no_covering_organization(
+    server: SpinTestServer, users: list[str]
+):
+    loner = await _user(users)
+    await orgs_db.get_user_default_team(loner)
+
+    assert await entitlement.covering_org_id(loner) is None
+
+
 async def _company_with_an_employee(users: list[str]) -> tuple[str, str]:
     """A team organization with the plan an admin sets for the company that
     bought it, and a brand-new employee, with a personal organization of their
     own, who has joined it."""
-    owner, employee = await _user(users), await _user(users)
+    employee = await _user(users)
     await orgs_db.get_user_default_team(employee)
+    return await _company_joined_by(employee, users), employee
+
+
+async def _company_joined_by(employee: str, users: list[str]) -> str:
+    """A company's team organization on a plan an admin set, which
+    *employee* has joined."""
+    owner = await _user(users)
     org = await orgs_db.create_org(
         "Coverage Co", f"coverage-{uuid.uuid4().hex[:12]}", owner
     )
@@ -157,7 +229,14 @@ async def _company_with_an_employee(users: list[str]) -> tuple[str, str]:
         org.id, owner, OrgPlanInput(tier=SubscriptionTier.BUSINESS, seats=3)
     )
     await orgs_db.add_org_member(org.id, employee, invited_by=owner)
-    return org.id, employee
+    return org.id
+
+
+async def _joined_at(org_id: str, user_id: str, when: datetime) -> None:
+    await prisma.models.OrgMember.prisma().update(
+        where={"orgId_userId": {"orgId": org_id, "userId": user_id}},
+        data={"joinedAt": when},
+    )
 
 
 async def _user(users: list[str]) -> str:

@@ -1,0 +1,305 @@
+"""Who may share a workflow with another team, end to end, against the real
+schema.
+
+A workflow a team owns can be shared, its shares seen and stopped, by that
+team's admins, who may already delete it, as well as by the organization's
+owner and admins. A person's workflow stays its owner's to share, and the
+organization's owner's and admins'. Every request goes through the grant
+routes with the context their own dependency, `get_request_context`, gives
+it, naming the team the person works in. Roles are read as they are when the
+grant code runs, so an admin removed from the team, or from its admins, is
+refused on their next attempt.
+
+Outside `orgs/`, whose conftest replaces the live checks and the database.
+"""
+
+import uuid
+from collections.abc import Awaitable, Callable
+
+import fastapi
+import prisma.models
+import pytest
+import pytest_asyncio
+from autogpt_libs.auth.dependencies import get_request_context
+from autogpt_libs.auth.models import RequestContext
+from fastapi import HTTPException
+from prisma.enums import OwnerType
+from pydantic import BaseModel
+
+from backend.api.features.orgs import db as orgs_db
+from backend.api.features.orgs import grant_routes, member_removal, team_db
+from backend.api.features.orgs.grant_model import CreateGrantRequest, GrantResponse
+from backend.data.graph import Graph, create_graph
+from backend.data.user import get_or_create_user
+from backend.util.test import SpinTestServer
+
+TEAM_ADMINS = (
+    "an admin of the team this workflow belongs to, or an organization owner or "
+    "admin,"
+)
+ITS_OWNER = "the workflow's owner, or an organization owner or admin,"
+ORG_ADMINS = "an organization owner or admin"
+
+
+class Org(BaseModel):
+    """A team organization: Research owns `teams` and holds `persons`, a
+    workflow its maker owns from before new work belonged to its team; Design
+    owns `others`; the organization owns `orgs`, in its home."""
+
+    id: str
+    research: str
+    design: str
+    owner: str
+    org_admin: str
+    maker: str
+    research_admin: str
+    researcher: str
+    design_admin: str
+    teams: str
+    persons: str
+    others: str
+    orgs: str
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_owning_teams_admin_shares_it_sees_its_shares_and_stops_one(
+    org: Org,
+):
+    as_admin = await _as(org.research_admin, org, org.research)
+
+    grant = await _share(as_admin, org.teams, org.design)
+
+    assert (grant.principal_id, grant.created_by_user_id) == (
+        org.design,
+        org.research_admin,
+    )
+    assert await _shares(as_admin, org.teams) == [grant.id]
+    await _stop(as_admin, org.teams, grant.id)
+    assert await _shares(as_admin, org.teams) == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_plain_member_of_the_owning_team_may_not_where_its_admin_may(
+    org: Org,
+):
+    grant = await _share(
+        await _as(org.research_admin, org, org.research), org.teams, org.design
+    )
+
+    await _assert_refused(
+        await _as(org.researcher, org, org.research), grant, TEAM_ADMINS
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_admin_of_another_team_may_not_share_the_teams_workflow(org: Org):
+    grant = await _share(
+        await _as(org.research_admin, org, org.research), org.teams, org.design
+    )
+
+    await _assert_refused(
+        await _as(org.design_admin, org, org.design), grant, TEAM_ADMINS
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_team_admin_may_not_share_a_workflow_their_team_does_not_own(
+    org: Org,
+):
+    as_admin = await _as(org.research_admin, org, org.research)
+    await _share(as_admin, org.teams, org.design)
+    others = await _share(
+        await _as(org.design_admin, org, org.design), org.others, org.research
+    )
+    # A person's workflow in their team is its owner's, not the team's.
+    persons = await _share(
+        await _as(org.maker, org, org.research), org.persons, org.design
+    )
+    orgs = await _share(await _as(org.owner, org), org.orgs, org.design)
+
+    await _assert_refused(as_admin, others, TEAM_ADMINS)
+    await _assert_refused(as_admin, persons, ITS_OWNER)
+    await _assert_refused(as_admin, orgs, ORG_ADMINS)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_maker_and_the_organizations_owner_and_admins_still_may(
+    org: Org,
+):
+    as_maker = await _as(org.maker, org, org.research)
+    grant = await _share(as_maker, org.persons, org.design)
+    assert await _shares(as_maker, org.persons) == [grant.id]
+    await _stop(as_maker, org.persons, grant.id)
+
+    for user_id in (org.owner, org.org_admin):
+        ctx = await _as(user_id, org)
+        for graph_id in (org.persons, org.teams, org.orgs):
+            grant = await _share(ctx, graph_id, org.design)
+            assert await _shares(ctx, graph_id) == [grant.id]
+            await _stop(ctx, graph_id, grant.id)
+            assert await _shares(ctx, graph_id) == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_team_admin_is_refused_once_removed_from_the_team_or_its_admins(
+    org: Org,
+):
+    """Each next attempt carries the context its request read while they were
+    still an admin; the grant code reads the membership as it is now."""
+    as_admin = await _as(org.research_admin, org, org.research)
+    assert as_admin.is_team_admin
+    grant = await _share(as_admin, org.teams, org.design)
+
+    await member_removal.remove_team_member(
+        org.research, org.research_admin, org_id=org.id, requesting_user_id=org.owner
+    )
+
+    await _assert_refused(as_admin, grant, TEAM_ADMINS)
+
+    await team_db.update_team_member(
+        org.research,
+        org.researcher,
+        is_admin=True,
+        is_billing_manager=None,
+        org_id=org.id,
+        requesting_user_id=org.owner,
+    )
+    as_promoted = await _as(org.researcher, org, org.research)
+    assert as_promoted.is_team_admin
+    grant = await _share(as_promoted, org.teams, org.design)
+    await team_db.update_team_member(
+        org.research,
+        org.researcher,
+        is_admin=False,
+        is_billing_manager=None,
+        org_id=org.id,
+        requesting_user_id=org.owner,
+    )
+
+    await _assert_refused(as_promoted, grant, TEAM_ADMINS)
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def org(server: SpinTestServer, monkeypatch: pytest.MonkeyPatch) -> Org:
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    owner, org_admin, maker = [await _user() for _ in range(3)]
+    research_admin, researcher, design_admin = [await _user() for _ in range(3)]
+    created = await orgs_db.create_org("Sharing org", f"sharing-{_hex()}", owner)
+    for user_id in (org_admin, maker, research_admin, researcher, design_admin):
+        await orgs_db.add_org_member(created.id, user_id, is_admin=user_id == org_admin)
+    research = await team_db.create_team(created.id, "Research", owner)
+    design = await team_db.create_team(created.id, "Design", owner)
+    await team_db.add_team_member(
+        research.id, research_admin, created.id, is_admin=True
+    )
+    for user_id in (maker, researcher):
+        await team_db.add_team_member(research.id, user_id, created.id)
+    await team_db.add_team_member(design.id, design_admin, created.id, is_admin=True)
+    persons = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "name": "A person's workflow",
+            "userId": maker,
+            "ownerType": OwnerType.USER,
+            "organizationId": created.id,
+            "teamId": research.id,
+        }
+    )
+    layout = Org(
+        id=created.id,
+        research=research.id,
+        design=design.id,
+        owner=owner,
+        org_admin=org_admin,
+        maker=maker,
+        research_admin=research_admin,
+        researcher=researcher,
+        design_admin=design_admin,
+        teams=await _workflow(researcher, created.id, research.id),
+        persons=persons.id,
+        others=await _workflow(design_admin, created.id, design.id),
+        orgs=await _workflow(maker, created.id, None),
+    )
+    assert await _owners(layout) == {
+        layout.teams: (OwnerType.TEAM, None, research.id),
+        layout.persons: (OwnerType.USER, maker, research.id),
+        layout.others: (OwnerType.TEAM, None, design.id),
+        layout.orgs: (OwnerType.ORG, None, None),
+    }
+    return layout
+
+
+async def _assert_refused(ctx: RequestContext, grant: GrantResponse, who: str) -> None:
+    """*ctx* may neither share *grant*'s workflow again, nor see its shares,
+    nor stop *grant*: each is refused saying who may, and *grant* stays."""
+    graph_id = grant.agent_graph_id
+    attempts: tuple[tuple[str, Callable[[], Awaitable[object]]], ...] = (
+        ("share it", lambda: _share(ctx, graph_id, grant.principal_id)),
+        ("see who it's shared with", lambda: _shares(ctx, graph_id)),
+        ("stop sharing it", lambda: _stop(ctx, graph_id, grant.id)),
+    )
+    for action, attempt in attempts:
+        with pytest.raises(HTTPException) as refused:
+            await attempt()
+        assert (refused.value.status_code, refused.value.detail) == (
+            403,
+            f"Only {who} can {action}",
+        )
+    assert await prisma.models.AgentGraphGrant.prisma().count(where={"id": grant.id})
+
+
+async def _share(ctx: RequestContext, graph_id: str, team_id: str) -> GrantResponse:
+    return await grant_routes.create_grant(
+        ctx.org_id, graph_id, CreateGrantRequest(principal_id=team_id), ctx
+    )
+
+
+async def _shares(ctx: RequestContext, graph_id: str) -> list[str]:
+    grants = await grant_routes.list_grants(ctx.org_id, graph_id, ctx)
+    return [grant.id for grant in grants]
+
+
+async def _stop(ctx: RequestContext, graph_id: str, grant_id: str) -> None:
+    await grant_routes.revoke_grant(ctx.org_id, graph_id, grant_id, ctx)
+
+
+async def _as(user_id: str, org: Org, team_id: str | None = None) -> RequestContext:
+    """The context the routes' dependency gives a request from *user_id* in
+    the organization, naming *team_id* as the team they work in, if any."""
+    headers = [(b"x-org-id", org.id.encode())]
+    if team_id is not None:
+        headers.append((b"x-team-id", team_id.encode()))
+    request = fastapi.Request(
+        {"type": "http", "method": "GET", "path": "/", "headers": headers}
+    )
+    return await get_request_context(request, {"sub": user_id})
+
+
+async def _workflow(user_id: str, org_id: str, team_id: str | None) -> str:
+    graph = await create_graph(
+        Graph(name="Shared workflow", description="", nodes=[], links=[]),
+        user_id,
+        organization_id=org_id,
+        team_id=team_id,
+    )
+    return graph.id
+
+
+async def _owners(
+    org: Org,
+) -> dict[str, tuple[OwnerType, str | None, str | None]]:
+    """(ownerType, userId, teamId) of each workflow in the organization."""
+    graphs = await prisma.models.AgentGraph.prisma().find_many(
+        where={"organizationId": org.id}
+    )
+    return {graph.id: (graph.ownerType, graph.userId, graph.teamId) for graph in graphs}
+
+
+async def _user() -> str:
+    user = await get_or_create_user(
+        {"sub": str(uuid.uuid4()), "email": f"sharing-{_hex()}@example.com"}
+    )
+    return user.id
+
+
+def _hex() -> str:
+    return uuid.uuid4().hex[:12]

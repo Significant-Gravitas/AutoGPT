@@ -282,3 +282,38 @@ async def test_one_team_org_whose_plan_covers_them_is_enough(world, memberships)
 @pytest.mark.asyncio
 async def test_someone_in_no_organization_is_not_covered(world, memberships):
     assert not await entitlement.is_covered_by_org_plan("u")
+    assert await entitlement.covering_org_id("u") is None
+
+
+@pytest.mark.asyncio
+async def test_the_covering_org_is_the_first_that_covers_them_in_the_order_joined(
+    world, memberships
+):
+    """The membership read lists the one joined most recently first; of the
+    organizations that cover them, that one is where they work now."""
+    _belong(memberships, "left-org", _team(_plan()), active=False)
+    _belong(memberships, "unpaid-org", _team(None))
+    _belong(memberships, "newer-org", _team(_plan()))
+    _belong(memberships, "older-org", _team(_plan()))
+    _belong(memberships, "personal-org", PERSONAL)
+
+    assert await entitlement.covering_org_id("u") == "newer-org"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "own_plan_lets_them_in, opens",
+    [(False, "team-org"), (True, None)],
+    ids=["personal-paywall", "own-plan"],
+)
+async def test_a_device_opens_the_covering_org_only_instead_of_a_personal_paywall(
+    world, memberships, own_plan_lets_them_in, opens
+):
+    """Someone their own plan lets into their personal organization opens
+    there, as before; only someone it would ask for a plan opens in the
+    company's organization instead."""
+    world.own_paywalled = not own_plan_lets_them_in
+    _belong(memberships, "personal-org", PERSONAL)
+    _belong(memberships, "team-org", _team(_plan()))
+
+    assert await entitlement.covering_org_to_open("u", "personal-org") == opens

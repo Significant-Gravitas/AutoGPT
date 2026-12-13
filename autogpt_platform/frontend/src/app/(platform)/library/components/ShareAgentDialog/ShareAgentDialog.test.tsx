@@ -81,6 +81,13 @@ const AGENT = {
 const GRANTS_URL =
   "http://localhost:3000/api/proxy/api/orgs/org-1/graphs/graph-1/grants";
 
+const TEAM_ADMINS_MAY_SHARE =
+  "Only an admin of the team this workflow belongs to, or an organization owner or admin, can share it.";
+const ORG_ADMINS_MAY_SHARE =
+  "Only an organization owner or admin can share a workflow that belongs to the organization.";
+const ITS_OWNER_MAY_SHARE =
+  "Only this workflow's owner, or an organization owner or admin, can share it.";
+
 const GRANT = {
   id: "grant-1",
   agent_graph_id: "graph-1",
@@ -255,12 +262,12 @@ describe("ShareAgentDialog", () => {
   });
 
   it.each([
-    ["a team", "TEAM", true],
-    ["the organization", "ORG", true],
-    ["a person", "USER", false],
+    ["a team", "TEAM", TEAM_ADMINS_MAY_SHARE],
+    ["the organization", "ORG", ORG_ADMINS_MAY_SHARE],
+    ["a person", "USER", null],
   ] as const)(
     "says who can share a workflow that belongs to %s before anyone tries",
-    async (_owner, ownerType, restricted) => {
+    async (_owner, ownerType, restriction) => {
       server.use(
         http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
       );
@@ -269,10 +276,8 @@ describe("ShareAgentDialog", () => {
 
       await screen.findByTestId("share-agent-dialog");
       expect(
-        screen.queryByText(
-          "Only an organization owner or admin can share a workflow that belongs to a team or the organization.",
-        ) !== null,
-      ).toBe(restricted);
+        screen.queryByTestId("share-restriction")?.textContent ?? null,
+      ).toBe(restriction);
     },
   );
 
@@ -292,31 +297,36 @@ describe("ShareAgentDialog", () => {
     await waitFor(() => expect(screen.queryByText(note)).toBeNull());
   });
 
-  it("says who can share, and offers no sharing or revoking, to someone the server won't let share", async () => {
-    server.use(
-      http.get(GRANTS_URL, () =>
-        HttpResponse.json(
-          {
-            detail:
-              "Only the workflow's owner or an organization admin can see who it's shared with",
-          },
-          { status: 403 },
+  it.each([
+    ["a team", "TEAM", TEAM_ADMINS_MAY_SHARE],
+    ["the organization", "ORG", ORG_ADMINS_MAY_SHARE],
+    ["a person", "USER", ITS_OWNER_MAY_SHARE],
+  ] as const)(
+    "says who can share a workflow that belongs to %s, and offers no sharing or revoking, to someone the server won't let share",
+    async (_owner, ownerType, expected) => {
+      server.use(
+        http.get(GRANTS_URL, () =>
+          HttpResponse.json(
+            {
+              detail:
+                "Only an organization owner or admin can see who it's shared with",
+            },
+            { status: 403 },
+          ),
         ),
-      ),
-    );
+      );
 
-    renderDialog();
+      renderDialog({ ...AGENT, owner_type: ownerType });
 
-    expect(
-      await screen.findByText(
-        "Only this workflow's owner, or an organization owner or admin, can share it.",
-      ),
-    ).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
-    expect(screen.queryByText(/Couldn.t load existing shares/)).toBeNull();
-  });
+      expect((await screen.findByTestId("share-not-allowed")).textContent).toBe(
+        expected,
+      );
+      expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Revoke" })).toBeNull();
+      expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+      expect(screen.queryByText(/Couldn.t load existing shares/)).toBeNull();
+    },
+  );
 
   it("lists existing grants and revokes one", async () => {
     let deleted = false;

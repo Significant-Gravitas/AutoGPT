@@ -374,19 +374,23 @@ async def _request_or_direct_transaction(
 
 
 async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
-    """Resource-capable ACTIVE teams for a user in an organization."""
-    org_member = await prisma.orgmember.find_first(
-        where={
-            "userId": user_id,
-            "orgId": organization_id,
-            "status": "ACTIVE",
-            "Org": {"is": {"deletedAt": None}},
-        }
-    )
-    if org_member is None or not (
-        org_member.isOwner or org_member.isAdmin or not org_member.isBillingManager
-    ):
-        return []
+    """Resource-capable ACTIVE teams for a user in an organization.
+
+    Their org membership comes from what the request verified when the org's
+    home takes no locks (`_unlocked_context`): a personal org's owner's, which
+    no change can end. Everyone else's is read. Their teams are always read:
+    another workspace of a personal org can be archived or left."""
+    if _unlocked_context(user_id, organization_id, None) is None:
+        org_member = await prisma.orgmember.find_first(
+            where={
+                "userId": user_id,
+                "orgId": organization_id,
+                "status": "ACTIVE",
+                "Org": {"is": {"deletedAt": None}},
+            }
+        )
+        if org_member is None or not org_role_grants_resources(org_member):
+            return []
 
     memberships = await prisma.teammember.find_many(
         where={
@@ -1271,6 +1275,43 @@ async def live_resource_permission_barrier(
 @asynccontextmanager
 async def agent_graph_attachment_barrier(graph_id: str) -> AsyncIterator[None]:
     async with agent_graph_attachment_barriers([graph_id]):
+        yield
+
+
+def view_takes_workflow_locks(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> bool:
+    """Whether a view of a workflow checked in this scope takes the workflow's
+    attachment lock: the shared side of ``agent-graph:{id}``
+    (`agent_graph_attachment_barriers`), whose exclusive side deleting one of
+    its runs or connections, a workflow grant and a transfer take.
+
+    Not where the scope takes no live-tenancy locks either (`_unlocked_context`):
+    the request's own context verified it, and it is a personal org's owner's,
+    at the org's home or in its default team, outside ``all``. Such a view
+    that overlaps one of those changes returns the workflow as it was just
+    before the change or just after. Every other view takes the lock, one in
+    another workspace of a personal org or under ``all`` included, and so does
+    every write, everywhere."""
+    return (
+        organization_id is None
+        or _unlocked_context(user_id, organization_id, team_id) is None
+    )
+
+
+@asynccontextmanager
+async def agent_graph_view_barrier(
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> AsyncIterator[None]:
+    """`agent_graph_attachment_barrier` for a view of *graph_id* checked in
+    the scope, where the view takes it (`view_takes_workflow_locks`)."""
+    if not view_takes_workflow_locks(user_id, organization_id, team_id):
+        yield
+        return
+    async with agent_graph_attachment_barrier(graph_id):
         yield
 
 
