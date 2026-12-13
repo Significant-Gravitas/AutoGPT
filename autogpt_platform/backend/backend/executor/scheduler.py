@@ -2743,6 +2743,12 @@ _PARKED_SCAN_LIMIT = 1000
 _SCHEDULE_INDEX_SETTLE_S = 600
 
 
+def get_blocks(*args: Any, **kwargs: Any) -> Any:
+    from backend.blocks import get_blocks as _impl
+
+    return _impl(*args, **kwargs)
+
+
 async def rebuild_due_communities(*args: Any, **kwargs: Any) -> Any:
     from backend.copilot.dream.community_sweep import rebuild_due_communities as _impl
 
@@ -3418,8 +3424,6 @@ class Scheduler(AppService):
             sleep(0.1)
         load_started = time.monotonic()
         try:
-            from backend.blocks import get_blocks
-
             block_count = len(get_blocks())
         except Exception as e:
             # Unhealthy, so the pod restarts as it did when this ran before serving.
