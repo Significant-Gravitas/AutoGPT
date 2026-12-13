@@ -56,19 +56,16 @@ async def get_credit_history(
     position = decode_cursor(cursor, scope, version) if cursor is not None else None
     snapshot = position.snapshot_at if position else datetime.now(timezone.utc)
     ceiling = as_utc(transaction_time_ceiling) if transaction_time_ceiling else None
-    query, reader_arguments = history_query(view)
-    rows = await query_raw_with_schema(
-        query,
-        view.organization_id if view is not None else user_id,
-        snapshot,
-        transaction_type,
-        position.transaction_time if position else None,
-        position.group_id if position else None,
-        ceiling,
-        limit + 1,
-        *reader_arguments,
-        model=_HistoryRow,
+    query, arguments = history_query(
+        view,
+        owner=view.organization_id if view is not None else user_id,
+        snapshot=snapshot,
+        limit=limit + 1,
+        transaction_type=transaction_type,
+        after=(position.transaction_time, position.group_id) if position else None,
+        before=ceiling,
     )
+    rows = await query_raw_with_schema(query, *arguments, model=_HistoryRow)
     page = rows[:limit]
     transactions = await _detailed(
         page,
@@ -140,13 +137,15 @@ async def _detailed(
         names_everywhere=names_everywhere,
         opens_workflows=opens_workflows,
     )
-    enriched = iter(shown)
+    # Each enriched item back to its own row, by id: enrichment answers for the
+    # charges it was given, in whatever order.
+    enriched = {item.id: item for item in shown}
     result: list[CreditTransactionItem] = []
     for item, row in zip(items, rows):
         if not row.has_details:
             result.append(_without_details(item, row.page_key))
             continue
-        item = next(enriched)
+        item = enriched.get(item.id, item)
         if item.activity_type == "agent_run":
             item.description = item.agent_name or "Workflow unavailable"
         result.append(item)
@@ -184,7 +183,8 @@ class _HistoryRow(CreditTransactionItem):
     usage_has_block: bool = False
     usage_is_daily_reset: bool = False
     page_key: str = ""
-    has_details: bool = True
+    # Withheld unless the query says the reader sees what it was for.
+    has_details: bool = False
 
     @field_validator("charges", mode="before")
     @classmethod

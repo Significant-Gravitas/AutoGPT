@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import TypeVar, cast
 
 import autogpt_libs.auth as autogpt_auth_lib
@@ -16,6 +17,10 @@ from backend.data.tenancy import (
 from backend.integrations.credential_scope import credential_scope
 
 _T = TypeVar("_T")
+
+# A caller who isn't (or no longer is) an active member of the organization
+# the request names.
+INACTIVE_ORGANIZATION_ACCESS = "Organization access is inactive"
 
 
 def live_dependency(
@@ -67,12 +72,12 @@ def requires_live_org_permission(
         ),
     ) -> AsyncIterator[autogpt_auth_lib.RequestContext]:
         if ctx.org_id is None:
-            raise HTTPException(403, detail="Organization access is inactive")
+            raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
         async with live_org_permission_barrier(
             ctx.user_id, ctx.org_id, action, bounded_wait=True
         ) as allowed:
             if not allowed:
-                raise HTTPException(403, detail="Organization access is inactive")
+                raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
             with credential_scope(ctx.org_id):
                 yield ctx
 
@@ -92,15 +97,28 @@ def requires_live_spend_view() -> SpendView:
             )
         ),
     ) -> AsyncIterator[SpendView]:
-        if ctx.org_id is None:
-            raise HTTPException(403, detail="Organization access is inactive")
-        async with live_spend_view(ctx.user_id, ctx.org_id, bounded_wait=True) as view:
-            if view is None:
-                raise HTTPException(403, detail="Organization access is inactive")
-            with credential_scope(ctx.org_id):
+        async with held_spend_view(ctx.user_id, ctx.org_id) as view:
+            with credential_scope(view.organization_id):
                 yield view
 
     return cast(SpendView, live_dependency(spend_view_dependency))
+
+
+@asynccontextmanager
+async def held_spend_view(
+    user_id: str, organization_id: str | None
+) -> AsyncIterator[SpendView]:
+    """*user_id*'s view of *organization_id*'s charges, from their roles read
+    under its live-tenancy locks, which stay held while the caller reads
+    (`backend.data.spend_view.live_spend_view`); refused with 403 when they
+    aren't an active member there. The app's routes and the External API
+    refuse alike through it."""
+    if organization_id is None:
+        raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
+    async with live_spend_view(user_id, organization_id, bounded_wait=True) as view:
+        if view is None:
+            raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
+        yield view
 
 
 def requires_live_actor_org_permission(
@@ -112,12 +130,12 @@ def requires_live_actor_org_permission(
         ),
     ) -> AsyncIterator[autogpt_auth_lib.RequestContext]:
         if ctx.org_id is None:
-            raise HTTPException(403, detail="Organization access is inactive")
+            raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
         async with live_actor_org_permission_barrier(
             ctx.user_id, ctx.org_id, action, bounded_wait=True
         ) as allowed:
             if not allowed:
-                raise HTTPException(403, detail="Organization access is inactive")
+                raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
             with credential_scope(ctx.org_id):
                 yield ctx
 

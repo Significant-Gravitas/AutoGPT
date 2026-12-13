@@ -1,0 +1,18 @@
+-- CreateIndex
+-- Every member reads an organization's charges now, most of them only their
+-- own (`credit_history/queries.py`, `org_spend.py`), so a member's charges are
+-- found by person within the organization instead of by scanning its whole
+-- ledger.
+--
+-- Built CONCURRENTLY, so charges are written during the build; a plain
+-- CREATE INDEX would hold a SHARE lock and block every charge for the whole
+-- scan. Postgres refuses CONCURRENTLY inside a transaction block, so this is
+-- the only statement in the file: Prisma sends a migration's statements
+-- together, and a second one would put both in an implicit transaction.
+--
+-- A concurrent build that is interrupted leaves an INVALID index of this
+-- name, which IF NOT EXISTS then skips. To recover: DROP INDEX CONCURRENTLY
+-- "OrgCreditTransaction_orgId_initiatedByUserId_createdAt_idx", mark this
+-- migration rolled back (prisma migrate resolve --rolled-back
+-- 20261213130000_org_credit_transaction_reader_index) and deploy again.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "OrgCreditTransaction_orgId_initiatedByUserId_createdAt_idx" ON "OrgCreditTransaction"("orgId", "initiatedByUserId", "createdAt");

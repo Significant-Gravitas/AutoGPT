@@ -73,7 +73,7 @@ def credit_model(mocker: pytest_mock.MockFixture) -> Mock:
         assert (user_id, organization_id) == ("user-1", "org-1")
         yield BILLING_VIEW
 
-    mocker.patch("backend.api.external.v2.credits.live_spend_view", billing_view)
+    mocker.patch("backend.api.live_auth.live_spend_view", billing_view)
     return model
 
 
@@ -105,7 +105,7 @@ async def test_a_caller_no_longer_in_the_org_reads_no_transactions(
     async def no_view(*_args, **_kwargs):
         yield None
 
-    mocker.patch("backend.api.external.v2.credits.live_spend_view", no_view)
+    mocker.patch("backend.api.live_auth.live_spend_view", no_view)
 
     with pytest.raises(HTTPException) as refused:
         await get_transactions(
@@ -113,6 +113,7 @@ async def test_a_caller_no_longer_in_the_org_reads_no_transactions(
         )
 
     assert refused.value.status_code == 403
+    assert refused.value.detail == "Organization access is inactive"
     credit_model.get_transaction_history.assert_not_awaited()
 
 

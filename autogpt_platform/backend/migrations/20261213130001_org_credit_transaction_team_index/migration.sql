@@ -1,0 +1,11 @@
+-- CreateIndex
+-- A team's admins and billing managers read the charges for work in their
+-- teams (`credit_history/queries.py`, `org_spend.py`), found by team within
+-- the organization. In its own migration, CONCURRENTLY, for the reasons
+-- 20261213130000_org_credit_transaction_reader_index gives.
+--
+-- To recover from an interrupted build: DROP INDEX CONCURRENTLY
+-- "OrgCreditTransaction_orgId_teamId_createdAt_idx", mark this migration
+-- rolled back (prisma migrate resolve --rolled-back
+-- 20261213130001_org_credit_transaction_team_index) and deploy again.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "OrgCreditTransaction_orgId_teamId_createdAt_idx" ON "OrgCreditTransaction"("orgId", "teamId", "createdAt");

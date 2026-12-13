@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
 from prisma.enums import APIKeyPermission, SubscriptionTier
 from starlette.concurrency import run_in_threadpool
 
+from backend.api.live_auth import held_spend_view
 from backend.copilot.rate_limit import get_tier_multipliers
 from backend.data.credit import (
     PendingChangeUnknown,
@@ -26,7 +27,6 @@ from backend.data.credit import (
     get_user_billing_cycle,
 )
 from backend.data.execution_cost_summary import get_user_cost_summary
-from backend.data.spend_view import live_spend_view
 from backend.data.user import get_user_by_id
 from backend.util.cache import cached
 
@@ -95,13 +95,7 @@ async def get_transactions(
     # alone skipped the groups that tied on time at a page boundary. A team
     # organization's charges are read through what the caller's role shows
     # them: a billing manager gets their money, not what they were for.
-    async with live_spend_view(
-        auth.user_id, auth.organization_id, bounded_wait=True
-    ) as view:
-        if view is None:
-            raise HTTPException(
-                status_code=403, detail="Organization access is inactive"
-            )
+    async with held_spend_view(auth.user_id, auth.organization_id) as view:
         history = await user_credit_model.get_transaction_history(
             user_id=auth.user_id,
             transaction_count_limit=page.limit,
