@@ -14,6 +14,7 @@ from backend.api.external.middleware import require_auth
 from backend.api.external.v1.routes import v1_router
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+from backend.blocks.llm import AITextGeneratorBlock, LLMModel
 from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError
@@ -408,6 +409,102 @@ def test_execute_block_context_carries_the_personal_organization(
     assert response.status_code == 200, f"got {response.status_code}: {response.text}"
     ctx = captured["execution_context"]
     assert (ctx.organization_id, ctx.team_id) == ("personal-org", None)
+
+
+@pytest.mark.parametrize(
+    "data, refusal",
+    [
+        pytest.param(
+            {"prompt": "hi"},
+            "needs credentials in field 'credentials'",
+            id="none-given",
+        ),
+        pytest.param(
+            {
+                "prompt": "hi",
+                "credentials": {
+                    "id": "cred-1",
+                    "provider": "openai",
+                    "type": "api_key",
+                    "title": "Mine",
+                },
+            },
+            "field 'credentials'",
+            id="not-the-callers",
+        ),
+    ],
+)
+def test_block_needing_credentials_is_refused_before_charging(
+    monkeypatch: pytest.MonkeyPatch, data: dict, refusal: str
+):
+    """A block left without a credential it needs, or given one the caller
+    doesn't hold, is refused before the run slot and the charge."""
+    ran, charge, slot = _serve_text_generator(monkeypatch)
+
+    with _client_with_handlers() as handled:
+        response = handled.post(
+            f"/blocks/{AITextGeneratorBlock().id}/execute", json=data
+        )
+
+    assert response.status_code == 400, f"got {response.status_code}: {response.text}"
+    assert refusal in response.json()["detail"]
+    slot.assert_not_called()
+    charge.assert_not_awaited()
+    assert ran == []
+
+
+def test_block_with_a_credential_free_selection_charges_and_runs(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """An Ollama model needs no credential, so the LLM block still runs."""
+    ran, charge, slot = _serve_text_generator(monkeypatch)
+
+    response = client.post(
+        f"/blocks/{AITextGeneratorBlock().id}/execute",
+        json={"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
+    )
+
+    assert response.status_code == 200, f"got {response.status_code}: {response.text}"
+    slot.assert_called_once()
+    charge.assert_awaited_once()
+    assert len(ran) == 1
+
+
+def _serve_text_generator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list, AsyncMock, MagicMock]:
+    """Serve the real AI Text Generator, whose run records its input instead of
+    calling a model, from an empty credential store."""
+    ran: list = []
+    block = AITextGeneratorBlock()
+
+    async def _execute(input_data, **_kwargs):
+        ran.append(input_data)
+        yield "response", "ok"
+
+    monkeypatch.setattr(block, "execute", _execute)
+    monkeypatch.setattr("backend.blocks.get_block", lambda _: block)
+    store = MagicMock()
+    store.get = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        "backend.executor.block_credentials.IntegrationCredentialsManager",
+        lambda: store,
+    )
+    charge = AsyncMock()
+    monkeypatch.setattr(routes_mod, "charge_for_direct_block_execution", charge)
+    slot = MagicMock(wraps=routes_mod.claim_direct_block_execution_slot)
+    monkeypatch.setattr(routes_mod, "claim_direct_block_execution_slot", slot)
+    return ran, charge, slot
+
+
+def _client_with_handlers() -> fastapi.testclient.TestClient:
+    """A client whose app answers errors as the real one does, so a refusal the
+    global handlers turn into a 400 reads as one."""
+    handled = fastapi.FastAPI()
+    handled.include_router(v1_router)
+    handled.dependency_overrides.update(app.dependency_overrides)
+    add_exception_handlers(handled, server_error_detail=False)
+    return fastapi.testclient.TestClient(handled, raise_server_exceptions=False)
 
 
 def test_unknown_block_returns_404(monkeypatch: pytest.MonkeyPatch):

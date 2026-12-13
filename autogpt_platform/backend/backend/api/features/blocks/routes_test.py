@@ -16,10 +16,10 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features.blocks.routes import router, upload_file
 from backend.api.rest_api import app as real_app
-from backend.blocks._base import (
-    DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS,
-    BlockSchemaInput,
-)
+from backend.api.utils.exceptions import add_exception_handlers
+from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS, BlockSchemaInput
+from backend.blocks.llm import AITextGeneratorBlock, LLMModel
+from backend.executor.direct_block_execution import claim_direct_block_execution_slot
 from backend.util.exceptions import InsufficientBalanceError
 
 
@@ -490,6 +490,108 @@ def test_execute_graph_block_not_found(
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "data, refusal",
+    [
+        pytest.param(
+            {"prompt": "hi"},
+            "needs credentials in field 'credentials'",
+            id="none-given",
+        ),
+        pytest.param(
+            {
+                "prompt": "hi",
+                "credentials": {
+                    "id": "cred-1",
+                    "provider": "openai",
+                    "type": "api_key",
+                    "title": "Mine",
+                },
+            },
+            "field 'credentials'",
+            id="not-the-callers",
+        ),
+    ],
+)
+def test_execute_block_needing_credentials_is_refused_before_charging(
+    mocker: pytest_mock.MockFixture, data: dict, refusal: str
+) -> None:
+    """A block left without a credential it needs, or given one the caller
+    doesn't hold, is refused before the run slot and the charge."""
+    ran, charge, slot = _serve_text_generator(mocker)
+
+    with _client_with_handlers() as handled:
+        response = handled.post(
+            f"/blocks/{AITextGeneratorBlock().id}/execute", json=data
+        )
+
+    assert response.status_code == 400, response.text
+    assert refusal in response.json()["detail"]
+    assert "agent" not in response.json()["detail"].lower()
+    slot.assert_not_called()
+    charge.assert_not_awaited()
+    assert ran == []
+
+
+def test_execute_block_with_a_credential_free_selection_charges_and_runs(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """An Ollama model needs no credential, so the LLM block still runs."""
+    ran, charge, slot = _serve_text_generator(mocker)
+
+    response = client.post(
+        f"/blocks/{AITextGeneratorBlock().id}/execute",
+        json={"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
+    )
+
+    assert response.status_code == 200, response.text
+    slot.assert_called_once()
+    charge.assert_awaited_once()
+    assert len(ran) == 1
+
+
+def _serve_text_generator(
+    mocker: pytest_mock.MockFixture,
+) -> tuple[list[dict], AsyncMock, Mock]:
+    """Serve the real AI Text Generator, whose run records its input instead of
+    calling a model, from an empty credential store."""
+    ran: list[dict] = []
+    block = AITextGeneratorBlock()
+
+    async def _execute(input_data, **_kwargs):
+        ran.append(input_data)
+        yield "response", "ok"
+
+    mocker.patch.object(block, "execute", _execute)
+    mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
+    user = Mock()
+    user.timezone = "UTC"
+    mocker.patch("backend.api.features.blocks.routes.get_user_by_id", return_value=user)
+    store = mocker.patch(
+        "backend.executor.block_credentials.IntegrationCredentialsManager"
+    ).return_value
+    store.get = AsyncMock(return_value=None)
+    charge = mocker.patch(
+        "backend.executor.utils.charge_for_direct_block_execution",
+        new_callable=AsyncMock,
+    )
+    slot = mocker.patch(
+        "backend.api.features.blocks.routes.claim_direct_block_execution_slot",
+        wraps=claim_direct_block_execution_slot,
+    )
+    return ran, charge, slot
+
+
+def _client_with_handlers() -> fastapi.testclient.TestClient:
+    """A client whose app answers errors as the real one does, so a refusal the
+    global handlers turn into a 400 reads as one."""
+    handled = fastapi.FastAPI()
+    handled.include_router(router)
+    handled.dependency_overrides.update(app.dependency_overrides)
+    add_exception_handlers(handled, server_error_detail=False)
+    return fastapi.testclient.TestClient(handled, raise_server_exceptions=False)
 
 
 @pytest.mark.asyncio

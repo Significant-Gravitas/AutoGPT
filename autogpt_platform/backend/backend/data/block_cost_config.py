@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 from backend.blocks.ai_condition import AIConditionBlock
 from backend.blocks.ai_image_customizer import AIImageCustomizerBlock, GeminiImageModel
 from backend.blocks.ai_image_generator_block import AIImageGeneratorBlock, ImageGenModel
-from backend.blocks.ai_music_generator import AIMusicGeneratorBlock
+from backend.blocks.ai_music_generator import AIMusicGeneratorBlock, MusicModel
 from backend.blocks.apollo.organization import SearchOrganizationsBlock
 from backend.blocks.apollo.people import SearchPeopleBlock
 from backend.blocks.apollo.person import GetPersonDetailBlock
@@ -33,6 +33,7 @@ from backend.blocks.enrichlayer.linkedin import (
 )
 from backend.blocks.fal.ai_video_generator import AIVideoGeneratorBlock
 from backend.blocks.flux_kontext import AIImageEditorBlock, FluxKontextModelName
+from backend.blocks.google_maps import GoogleMapsSearchBlock
 from backend.blocks.jina.chunking import JinaChunkingBlock
 from backend.blocks.jina.embeddings import JinaEmbeddingBlock
 from backend.blocks.jina.fact_checker import FactCheckerBlock
@@ -82,6 +83,7 @@ from backend.integrations.credentials_store import (
     elevenlabs_credentials,
     enrichlayer_credentials,
     fal_credentials,
+    google_maps_credentials,
     groq_credentials,
     jina_credentials,
     llama_api_credentials,
@@ -531,18 +533,45 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                 },
             },
         ),
-    ],
-    AIMusicGeneratorBlock: [
         BlockCost(
-            cost_amount=11,
+            # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=6,
             cost_filter={
+                "model": FluxKontextModelName.NANO_BANANA_3,
                 "credentials": {
                     "id": replicate_credentials.id,
                     "provider": replicate_credentials.provider,
                     "type": replicate_credentials.type,
-                }
+                },
             },
-        )
+        ),
+    ],
+    # Replicate bills each model per track; credits at 1.5x. A node saved on
+    # a MusicGen version runs on, and is priced as, Lyria 3.5.
+    AIMusicGeneratorBlock: [
+        BlockCost(
+            cost_amount=12,  # Lyria 3.5: $0.08 per track
+            cost_filter={
+                "music_gen_model_version": MusicModel.LYRIA_3_5,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
+        BlockCost(
+            cost_amount=30,  # Stable Audio 2.5: $0.20 per track
+            cost_filter={
+                "music_gen_model_version": MusicModel.STABLE_AUDIO_2_5,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
     ],
     JinaEmbeddingBlock: [
         BlockCost(
@@ -746,6 +775,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                 },
             },
         ),
+        BlockCost(
+            # Nano Banana 3: $0.0504/image at 2K x 1.5 = 7.56, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=8,
+            cost_filter={
+                "model": ImageGenModel.NANO_BANANA_3,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
     ],
     AIImageCustomizerBlock: [
         BlockCost(
@@ -774,6 +816,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
             cost_amount=21,  # Nano Banana 2: same pricing tier as Pro
             cost_filter={
                 "model": GeminiImageModel.NANO_BANANA_2,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
+        BlockCost(
+            # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=6,
+            cost_filter={
+                "model": GeminiImageModel.NANO_BANANA_3,
                 "credentials": {
                     "id": replicate_credentials.id,
                     "provider": replicate_credentials.provider,
@@ -1110,6 +1165,26 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                     "id": jina_credentials.id,
                     "provider": jina_credentials.provider,
                     "type": jina_credentials.type,
+                }
+            },
+        )
+    ],
+    # Google Maps Search, when the platform's Maps key is used. Each page of up
+    # to 20 places is one Places API (New) Text Search request, billed at the
+    # Enterprise rate ($0.035) because the phone, website and rating fields
+    # are requested. x1.5 at 1 credit = $0.01 rounds up to 6 credits a
+    # request, billed after the run from the number of requests Google
+    # answered (a search that finds nothing is still one request). People who
+    # bring their own key pay Google directly.
+    GoogleMapsSearchBlock: [
+        BlockCost(
+            cost_amount=6,
+            cost_type=BlockCostType.ITEMS,
+            cost_filter={
+                "credentials": {
+                    "id": google_maps_credentials.id,
+                    "provider": google_maps_credentials.provider,
+                    "type": google_maps_credentials.type,
                 }
             },
         )

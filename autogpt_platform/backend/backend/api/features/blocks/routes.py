@@ -42,6 +42,7 @@ from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
     DirectBlockExecutionTimeoutError,
+    check_direct_block_credentials,
     claim_direct_block_execution_slot,
     run_block_in_child,
 )
@@ -167,6 +168,7 @@ async def execute_graph_block(
         obj, data, user_id, get_user_timezone_or_utc(user.timezone)
     )
     try:
+        check_direct_block_credentials(obj, data, provided=credentials.exec_kwargs)
         try:
             slot = claim_direct_block_execution_slot(user_id)
         except DirectBlockExecutionBusyError as e:
