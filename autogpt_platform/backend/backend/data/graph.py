@@ -1792,6 +1792,7 @@ async def get_graph(
     skip_access_check: bool = False,
     team_id: str | None = None,
     organization_id: str | None = None,
+    caller_team_ids: list[str] | None = None,
 ) -> GraphModel | None:
     """
     Retrieves a graph from the DB.
@@ -1806,6 +1807,9 @@ async def get_graph(
     With ``organization_id`` (from a membership-verified RequestContext),
     org/team visibility rules apply — a member can open any graph the
     list endpoints show them (own + org-home + member-team graphs).
+    ``caller_team_ids``: the caller's teams there (`get_user_team_ids`), for
+    a caller that read them already and knows they can't have changed since;
+    read here otherwise.
 
     ``skip_access_check=True`` is for callers that authorized the read
     themselves: the executor, and the marketplace install/download paths,
@@ -1830,7 +1834,11 @@ async def get_graph(
         # adds to the predicate when set.
         if not skip_access_check:
             if organization_id is not None and user_id is not None:
-                team_ids = await get_user_team_ids(user_id, organization_id)
+                team_ids = (
+                    await get_user_team_ids(user_id, organization_id)
+                    if caller_team_ids is None
+                    else caller_team_ids
+                )
                 graph_where_clause["AND"] = [
                     cast(
                         AgentGraphWhereInput,

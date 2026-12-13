@@ -10,7 +10,9 @@ so they connect Prisma themselves, as ``workflow_org_scope_db_test.py`` does.
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -32,9 +34,10 @@ from backend.data.org_migration import create_personal_org
 from backend.util.settings import LiveLeaseMode
 
 USER_HEADER = "X-Test-User"
-# A bound far above anything a test here waits for, so a wrong answer fails
-# rather than hangs; nothing is asserted against it.
+# Bounds far above anything a test here waits for, so a wrong answer fails
+# rather than hangs; nothing is asserted against them.
 LOCK_WAIT = 30
+LOCK_HOLD = timedelta(seconds=120)
 
 
 async def waiting_on(keys: list[str]) -> str:
@@ -61,6 +64,37 @@ async def waiting_on(keys: list[str]) -> str:
                 assert len(rows) == 1, rows
                 return rows[0]["key"]
             await asyncio.sleep(0.05)
+
+
+@asynccontextmanager
+async def held_exclusively(
+    key: str,
+) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+    """Hold the exclusive side of *key* in a transaction of its own, as a
+    membership change, or a workflow's run being deleted, does, until the
+    yielded call commits it."""
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        async with prisma.tx(timeout=LOCK_HOLD) as tx:
+            await tx.execute_raw(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key
+            )
+            held.set()
+            await release.wait()
+
+    holding = asyncio.create_task(hold())
+
+    async def commit() -> None:
+        release.set()
+        await holding
+
+    try:
+        async with asyncio.timeout(LOCK_WAIT):
+            await held.wait()
+        yield commit
+    finally:
+        await commit()
 
 
 class Account(BaseModel):

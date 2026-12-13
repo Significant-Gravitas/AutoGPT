@@ -10,15 +10,20 @@ reads.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractContextManager, asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
 from prisma.enums import OrgMemberStatus
 
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.conftest import (
+    Account,
+    Accounts,
+    held_exclusively,
+    waiting_on,
+)
 from backend.data import tenancy
 from backend.data.db import prisma
 from backend.data.round_trip_count import RoundTrips
@@ -44,61 +49,6 @@ async def _team_member(
     return me, org_id, team_id
 
 
-async def _waiting_on(keys: list[str]) -> str:
-    """The one of *keys* a session is waiting to lock, once one is."""
-    values = ", ".join(f"(${n}::text)" for n in range(1, len(keys) + 1))
-    async with asyncio.timeout(WAIT):
-        while True:
-            rows = await prisma.query_raw(
-                f"""
-                SELECT k.key
-                FROM (VALUES {values}) AS k(key)
-                JOIN pg_locks l
-                  ON l.locktype = 'advisory'
-                 AND NOT l.granted
-                 AND l.objsubid = 1
-                 AND l.classid::bigint
-                     = (hashtextextended(k.key, 0) >> 32) & 4294967295
-                 AND l.objid::bigint = hashtextextended(k.key, 0) & 4294967295
-                """,
-                *keys,
-            )
-            if rows:
-                assert len(rows) == 1, rows
-                return rows[0]["key"]
-            await asyncio.sleep(0.05)
-
-
-@asynccontextmanager
-async def _held_exclusively(
-    key: str,
-) -> AsyncIterator[Callable[[], Awaitable[None]]]:
-    """Hold the exclusive side of *key* in a transaction of its own, as a
-    membership change does, until the yielded call commits it."""
-    held, release = asyncio.Event(), asyncio.Event()
-
-    async def hold() -> None:
-        async with prisma.tx(timeout=HOLD) as tx:
-            await tx.execute_raw(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key
-            )
-            held.set()
-            await release.wait()
-
-    holding = asyncio.create_task(hold())
-
-    async def commit() -> None:
-        release.set()
-        await holding
-
-    try:
-        async with asyncio.timeout(WAIT):
-            await held.wait()
-        yield commit
-    finally:
-        await commit()
-
-
 async def test_the_locks_are_taken_org_user_then_org_then_team(
     api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
@@ -115,14 +65,14 @@ async def test_the_locks_are_taken_org_user_then_org_then_team(
     waited: list[str] = []
 
     async with (
-        _held_exclusively(keys[0]) as commit_org_user,
-        _held_exclusively(keys[1]) as commit_org,
-        _held_exclusively(keys[2]) as commit_team,
+        held_exclusively(keys[0]) as commit_org_user,
+        held_exclusively(keys[1]) as commit_org,
+        held_exclusively(keys[2]) as commit_team,
     ):
         reading = asyncio.create_task(api.get(LIBRARY, headers=headers))
         try:
             for commit in (commit_org_user, commit_org, commit_team):
-                waited.append(await _waiting_on(keys))
+                waited.append(await waiting_on(keys))
                 # Once it has committed, the request holds that lock and
                 # asks for the next.
                 await commit()
@@ -174,7 +124,7 @@ async def test_a_read_waits_for_a_removal_under_way_and_then_sees_it(
         reading = asyncio.create_task(api.get(LIBRARY, headers=headers))
         try:
             # Returns once the read is waiting for the removal's lock.
-            await _waiting_on([f"tenancy:org-user:{org_id}:{me.user_id}"])
+            await waiting_on([f"tenancy:org-user:{org_id}:{me.user_id}"])
         finally:
             commit.set()
             await removal
@@ -201,10 +151,10 @@ async def test_a_change_made_while_a_read_waits_is_what_it_reads(
     org_user = f"tenancy:org-user:{org_id}:{me.user_id}"
     now = datetime.now(timezone.utc)
 
-    async with _held_exclusively(org_user) as commit:
+    async with held_exclusively(org_user) as commit:
         reading = asyncio.create_task(api.get(LIBRARY, headers=headers))
         try:
-            await _waiting_on([org_user])
+            await waiting_on([org_user])
             if change == "team archived":
                 await prisma.team.update(
                     where={"id": team_id}, data={"archivedAt": now}
