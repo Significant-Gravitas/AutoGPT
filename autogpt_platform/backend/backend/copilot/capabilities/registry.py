@@ -36,10 +36,18 @@ MERGED_IMPLEMENTATIONS: dict[str, str] = {
     "tool:bash_exec": "ExecuteCodeBlock",
 }
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 _registry: CapabilityIndex | None = None
 _tools: "Mapping[str, BaseTool] | None" = None
 _groups: Mapping[str, str] = {}
+
+
+def _ensure_tools_configured() -> None:
+    if _tools is not None:
+        return
+    from backend.copilot.tools import ensure_tools_loaded
+
+    ensure_tools_loaded()
 
 
 def configure_tools(tools: "Mapping[str, BaseTool]", groups: Mapping[str, str]) -> None:
@@ -52,6 +60,7 @@ def configure_tools(tools: "Mapping[str, BaseTool]", groups: Mapping[str, str]) 
 
 def configured_tool(name: str) -> "BaseTool | None":
     """The platform tool behind a ``tool:`` entry, or None."""
+    _ensure_tools_configured()
     return None if _tools is None else _tools.get(name)
 
 
@@ -61,6 +70,7 @@ def get_registry() -> CapabilityIndex:
     if _registry is None:
         with _lock:
             if _registry is None:
+                _ensure_tools_configured()
                 if _tools is None:
                     raise RuntimeError(
                         "Capability registry used before configure_tools()"

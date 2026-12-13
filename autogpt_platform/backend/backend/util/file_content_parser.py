@@ -37,6 +37,7 @@ import csv
 import io
 import json
 import logging
+import sys
 import tomllib
 import zipfile
 from collections.abc import Callable
@@ -179,9 +180,9 @@ def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) 
         if strict:
             raise ValueError(f"{fmt} content is nested too deeply to parse") from exc
         # Default mode falls through to the raw-text fallback below.
-    except PARSE_EXCEPTIONS as exc:
+    except Exception as exc:
         # PyArrow's memory error is also an ArrowException.
-        if strict or isinstance(exc, MemoryError):
+        if not is_parse_exception(exc) or strict or isinstance(exc, MemoryError):
             raise
 
     logger.debug("Structured parsing failed for format=%s, falling back", fmt)
@@ -189,61 +190,47 @@ def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) 
 
 
 # ---------------------------------------------------------------------------
-# Exception loading helpers
+# Exception matching helpers
 # ---------------------------------------------------------------------------
-
-
-def _load_openpyxl_exception() -> type[Exception]:
-    """Return openpyxl's InvalidFileException, raising ImportError if absent."""
-    from openpyxl.utils.exceptions import InvalidFileException  # noqa: PLC0415
-
-    return InvalidFileException
-
-
-def _load_arrow_exception() -> type[Exception]:
-    """Return pyarrow's ArrowException, raising ImportError if absent."""
-    from pyarrow import ArrowException  # noqa: PLC0415
-
-    return ArrowException
-
-
-def _optional_exc(loader: "Callable[[], type[Exception]]") -> "type[Exception] | None":
-    """Return the exception class from *loader*, or ``None`` if the dep is absent."""
-    try:
-        return loader()
-    except ImportError:
-        return None
-
 
 # Exception types that can be raised during file content parsing.
 # Shared between ``parse_file_content`` (which catches them in non-strict mode)
 # and ``file_ref._expand_bare_ref`` (which re-raises them as FileRefExpansionError).
 #
-# Optional-dependency exception types are loaded via a helper that raises
-# ``ImportError`` at *parse time* rather than silently becoming ``None`` here.
-# This ensures mypy sees clean types and missing deps surface as real errors.
-PARSE_EXCEPTIONS: tuple[type[BaseException], ...] = tuple(
-    exc
-    for exc in (
-        json.JSONDecodeError,
-        csv.Error,
-        yaml.YAMLError,
-        tomllib.TOMLDecodeError,
-        ValueError,
-        UnicodeDecodeError,
-        ImportError,
-        OSError,
-        KeyError,
-        TypeError,
-        zipfile.BadZipFile,
-        _optional_exc(_load_openpyxl_exception),
-        # ArrowException covers ArrowIOError and ArrowCapacityError which
-        # do not inherit from standard exceptions; ArrowInvalid/ArrowTypeError
-        # already map to ValueError/TypeError but this catches the rest.
-        _optional_exc(_load_arrow_exception),
-    )
-    if exc is not None
+# Optional-dependency exception types (``pyarrow.ArrowException`` and
+# ``openpyxl.utils.exceptions.InvalidFileException``) are matched via
+# ``is_parse_exception`` only when those modules are already loaded in
+# ``sys.modules``, avoiding ~30 MiB of eager startup imports per process.
+PARSE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    json.JSONDecodeError,
+    csv.Error,
+    yaml.YAMLError,
+    tomllib.TOMLDecodeError,
+    ValueError,
+    UnicodeDecodeError,
+    ImportError,
+    OSError,
+    KeyError,
+    TypeError,
+    zipfile.BadZipFile,
 )
+
+
+def is_parse_exception(exc: BaseException) -> bool:
+    """Return True if *exc* is a structured-file parsing error."""
+    if isinstance(exc, PARSE_EXCEPTIONS):
+        return True
+    pyarrow_mod = sys.modules.get("pyarrow")
+    if pyarrow_mod is not None:
+        arrow_exc = getattr(pyarrow_mod, "ArrowException", None)
+        if isinstance(arrow_exc, type) and isinstance(exc, arrow_exc):
+            return True
+    openpyxl_exc_mod = sys.modules.get("openpyxl.utils.exceptions")
+    if openpyxl_exc_mod is not None:
+        invalid_file_exc = getattr(openpyxl_exc_mod, "InvalidFileException", None)
+        if isinstance(invalid_file_exc, type) and isinstance(exc, invalid_file_exc):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
