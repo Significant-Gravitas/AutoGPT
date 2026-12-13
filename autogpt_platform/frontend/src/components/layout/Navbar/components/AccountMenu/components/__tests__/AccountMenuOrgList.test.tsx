@@ -74,6 +74,12 @@ async function flagsAnswered(queryClient: QueryClient) {
   );
 }
 
+// React's generated element ids (`_r_1_`) number every id made before them,
+// so an unrelated provider's id would move them.
+function stableIDs(html: string) {
+  return html.replace(/_r_[0-9a-z]+_/g, "_r_id_");
+}
+
 function seedStore(overrides = {}) {
   useOrgTeamStore.setState({
     activeOrgID: COMPANY_ORG.id,
@@ -136,6 +142,30 @@ describe("AccountMenuOrgList", () => {
       ).toBeNull();
     },
   );
+
+  // A personal account's menu, as the org list answers it: its one personal
+  // organization. Taken from dev's menu and kept unchanged: organizations
+  // reach it only through that answer, so the menu of an account with them
+  // off must not change at all.
+  it("renders a personal account's organization as it always has", async () => {
+    serveOrgCreation(false);
+    seedStore({
+      activeOrgID: PERSONAL_ORG.id,
+      activeTeamID: null,
+      orgs: [PERSONAL_ORG],
+      teams: [],
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { container } = render(<AccountMenuOrgList />, { queryClient });
+
+    await flagsAnswered(queryClient);
+    expect(stableIDs(container.innerHTML)).toMatchInlineSnapshot(
+      `"<div class="flex flex-col gap-2 p-2"><div class="flex flex-col gap-0.5"><span class="px-2 py-1 text-caption font-medium text-foreground-subtle uppercase">Organizations</span><button type="button" aria-current="true" class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-body text-foreground-body hover:bg-surface-hover"><div data-slot="avatar" class="relative flex shrink-0 overflow-hidden rounded-full h-5 w-5"><span data-slot="avatar-fallback" aria-hidden="true" class="absolute inset-0 flex items-center justify-center rounded-full bg-transparent text-foreground-secondary [&amp;>svg]:h-full [&amp;>svg]:w-full text-caption"><svg viewBox="0 0 80 80" fill="none" role="img" xmlns="http://www.w3.org/2000/svg" width="40" height="40"><mask id="_r_id_" maskUnits="userSpaceOnUse" x="0" y="0" width="80" height="80"><rect width="80" height="80" rx="160" fill="#FFFFFF"></rect></mask><g mask="url(#_r_id_)"><rect width="80" height="80" fill="#C20D90"></rect><path filter="url(#filter__r_id_)" d="M32.414 59.35L50.376 70.5H72.5v-71H33.728L26.5 13.381l19.057 27.08L32.414 59.35z" fill="#92A1C6" transform="translate(-4 4) rotate(-148 40 40) scale(1.4)"></path><path filter="url(#filter__r_id_)" style="mix-blend-mode: overlay;" d="M22.216 24L0 46.75l14.108 38.129L78 86l-3.081-59.276-22.378 4.005 12.972 20.186-23.35 27.395L22.215 24z" fill="#146A7C" transform="translate(-6 -6) rotate(-222 40 40) scale(1.4)"></path></g><defs><filter id="filter__r_id_" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur stdDeviation="7" result="effect1_foregroundBlur"></feGaussianBlur></filter></defs></svg></span></div><span class="flex-1 truncate text-left">Jane's Org</span><span data-slot="text" class="font-sans text-caption font-normal text-foreground-subtle leading-4">Personal</span><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" color="currentColor" class="text-success" stroke-width="2" stroke="currentColor" data-slot="icon"><path d="M5 14L8.5 17.5L19 6.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></svg></button></div></div>"`,
+    );
+  });
 
   it("lists every org with a Personal badge and marks the active org", () => {
     seedStore();
