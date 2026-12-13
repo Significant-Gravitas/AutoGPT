@@ -43,7 +43,12 @@ def _invitation(**changes) -> MagicMock:
 def invitee(mocker, monkeypatch):
     """Organizations off for the invitee, by any cached answer; the fresh read
     of the database answers what a test sets on the returned mock."""
-    for name in ("FORCE_FLAG_SHOW_ORG_SETTINGS", "FORCE_ALL_FLAGS"):
+    for name in (
+        "FORCE_FLAG_SHOW_ORG_SETTINGS",
+        "NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS",
+        "FORCE_ALL_FLAGS",
+        "NEXT_PUBLIC_FORCE_ALL_FLAGS",
+    ):
         monkeypatch.delenv(name, raising=False)
     mocker.patch(
         "backend.util.feature_flag._evaluate_flag_value",

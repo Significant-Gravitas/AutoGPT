@@ -2,8 +2,9 @@
 organizations off unless an admin's grant turns them on.
 
 - The org list hides a team organization from a member who has them off.
-- A request naming a team organization is refused; one naming none reads
-  nothing about organizations.
+- A request naming a team organization is refused, and so is one naming a
+  team outside the personal organization; one naming none reads nothing
+  about organizations.
 - The clean-up routes stay open, so someone whose organizations were switched
   off can still leave and tidy up.
 
@@ -23,7 +24,11 @@ from prisma.models import OrgInvitation
 
 from backend.api import org_rollout
 from backend.api.features.orgs import team_db
-from backend.api.features.orgs.db import add_org_member, create_org
+from backend.api.features.orgs.db import (
+    add_org_member,
+    create_org,
+    get_user_default_team,
+)
 from backend.api.rest_api import app
 from backend.data import org_access
 from backend.data.user import get_or_create_user
@@ -53,13 +58,23 @@ async def _team_org(owner: _Account) -> str:
 
 
 @pytest.fixture
-def orgs_off(monkeypatch):
+def orgs_off(monkeypatch, mocker):
+    """No install-wide override, and the flag off for every account as PostHog
+    answers it in production: only an admin's grant turns organizations on,
+    whatever the local settings say."""
     for name in (
         "FORCE_FLAG_SHOW_ORG_SETTINGS",
         "NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS",
         "FORCE_ALL_FLAGS",
+        "NEXT_PUBLIC_FORCE_ALL_FLAGS",
     ):
         monkeypatch.delenv(name, raising=False)
+    mocker.patch(
+        "backend.util.feature_flag._evaluate_flag_value",
+        side_effect=lambda key, user_id, default=None, **_: (
+            (False, True) if key == "SHOW_ORG_SETTINGS" else (default, False)
+        ),
+    )
 
 
 @pytest.fixture
@@ -125,6 +140,36 @@ async def test_an_org_header_is_refused_with_orgs_off(
     assert library.status_code == 200, library.text
     credits = await _as(client, member, "GET", "/api/credits", headers=in_org)
     assert credits.json()["detail"] == "Missing org permission: MANAGE_BILLING"
+
+
+async def test_a_named_team_the_resolver_would_drop_is_refused_with_orgs_off(
+    server: SpinTestServer, client: httpx.AsyncClient
+):
+    """The resolver runs a request at the organization's home when the team it
+    names isn't in that organization. With organizations off, such a request
+    is refused like any other that names a shared scope, not run in the
+    personal organization instead."""
+    owner, member, admin = [await _account(n) for n in ("owner", "member", "admin")]
+    org_id = await _team_org(owner)
+    await add_org_member(org_id, member.user_id)
+    team = await team_db.create_team(
+        org_id=org_id, name="Projects", user_id=owner.user_id, join_policy="OPEN"
+    )
+    await team_db.join_team(team.id, member.user_id, org_id)
+    _, default_team = await get_user_default_team(member.user_id)
+    assert default_team is not None
+    library = "/api/library/agents"
+
+    own = await _as(client, member, "GET", library, headers={"X-Team-Id": default_team})
+    assert own.status_code == 200, own.text
+    shared = {"X-Team-Id": team.id}
+    refused = await _as(client, member, "GET", library, headers=shared)
+    assert (refused.status_code, refused.json()["detail"]) == (403, REFUSED)
+
+    # With organizations on, the resolver's own rule answers again.
+    await org_access.grant_org_access(member.user_id, admin.user_id, None)
+    allowed = await _as(client, member, "GET", library, headers=shared)
+    assert allowed.status_code == 200, allowed.text
 
 
 async def test_no_header_reads_nothing(

@@ -47,11 +47,13 @@ async def get_rollout_request_context(
     jwt_payload: dict = Security(get_unbanned_jwt_payload),
 ) -> RequestContext:
     ctx = await resolve_request_context(request, jwt_payload)
-    if request.scope.get("endpoint") not in _cleanup_endpoints and any(
-        request.headers.get(header, "").strip() for header in _SCOPE_HEADERS
-    ):
+    named = {header: request.headers.get(header, "").strip() for header in _SCOPE_HEADERS}
+    if request.scope.get("endpoint") not in _cleanup_endpoints and any(named.values()):
+        # The team as the request names it: the resolver drops a team that
+        # isn't usable in the organization, and a named scope is refused,
+        # never rewritten.
         await require_personal_scope_without_collaboration(
-            ctx.user_id, ctx.org_id, ctx.team_id
+            ctx.user_id, ctx.org_id, named["X-Team-Id"] or None
         )
     return ctx
 
