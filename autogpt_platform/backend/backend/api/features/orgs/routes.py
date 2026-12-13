@@ -27,7 +27,11 @@ from .model import (
     UpdateOrgData,
     UpdateOrgRequest,
 )
-from .rollout import org_collaboration_enabled, require_org_creation
+from .rollout import (
+    org_collaboration_enabled,
+    require_org_collaboration,
+    require_org_creation,
+)
 
 router = APIRouter()
 
@@ -91,6 +95,7 @@ async def get_org(
     org_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> OrgResponse:
+    await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
     return await org_db.get_org(org_id)
@@ -109,6 +114,7 @@ async def update_org(
         Security(requires_org_permission(OrgAction.RENAME_ORG)),
     ],
 ) -> OrgResponse:
+    await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     return await org_db.update_org(
         org_id,
@@ -153,6 +159,7 @@ async def list_members(
     org_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> list[OrgMemberResponse]:
+    await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
     return await org_db.list_org_members(org_id)
@@ -172,6 +179,7 @@ async def update_member(
         Security(requires_org_permission(OrgAction.MANAGE_MEMBERS)),
     ],
 ) -> OrgMemberResponse:
+    await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     if request.is_billing_manager is not None and not check_org_permission(
         ctx, OrgAction.MANAGE_BILLING
@@ -220,6 +228,7 @@ async def transfer_ownership(
         Security(requires_org_permission(OrgAction.DELETE_ORG)),
     ],
 ) -> None:
+    await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     await org_db.transfer_ownership(org_id, ctx.user_id, request.new_owner_id)
 
@@ -236,6 +245,7 @@ async def list_aliases(
     org_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> list[OrgAliasResponse]:
+    await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
     return await org_db.list_org_aliases(org_id)
@@ -254,5 +264,6 @@ async def create_alias(
         Security(requires_org_permission(OrgAction.RENAME_ORG)),
     ],
 ) -> OrgAliasResponse:
+    await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     return await org_db.create_org_alias(org_id, request.alias_slug, ctx.user_id)
