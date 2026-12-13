@@ -1,5 +1,6 @@
 import { Cancel01Icon, Share08Icon } from "@hugeicons/core-free-icons";
 import { ActivityIndicator, Modal, Platform, StyleSheet, Text, View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IconButton } from "@/components/IconButton";
@@ -35,7 +36,8 @@ export function FileViewer({ file, onClose }: Props) {
       presentationStyle="pageSheet"
       onRequestClose={onClose}
     >
-      <View style={[styles.screen, { paddingTop: topInset }]}>
+      {/* A modal is a root of its own: a table's sideways scroll needs this one. */}
+      <GestureHandlerRootView style={[styles.screen, { paddingTop: topInset }]}>
         <View style={styles.header}>
           <View style={styles.titles}>
             <Text accessibilityRole="header" numberOfLines={1} style={styles.title}>
@@ -55,7 +57,7 @@ export function FileViewer({ file, onClose }: Props) {
         {file ? (
           <FileContent key={file.id} file={file} isSharing={isSharing} onOpenIn={handleShare} />
         ) : null}
-      </View>
+      </GestureHandlerRootView>
     </Modal>
   );
 }

@@ -68,7 +68,7 @@ import {
   noteSignUp,
 } from "./sign-in-code-emails";
 import { signInCode } from "./sign-in-code-plugin";
-import { JWKS_ALG } from "./service-token";
+import { SIGNING_KEY_OPTIONS } from "./signing-keys";
 import {
   isSignupAllowed,
   readSignupGateConfig,
@@ -76,6 +76,7 @@ import {
 } from "./signup-gate";
 import { supabaseBridge } from "./supabase-bridge";
 import { getMicrosoftLoginProvider } from "./microsoft-login";
+import { nativeMicrosoftIdToken } from "./microsoft-native-sign-in";
 import {
   assertSignInScopes,
   withoutProviderTokens,
@@ -110,9 +111,14 @@ function getSocialProviders() {
   if (apple) providers.apple = apple;
 
   const microsoft = getMicrosoftLoginProvider();
-  return microsoft
-    ? { ...providers, microsoft: microsoftLoginProvider(microsoft) }
-    : providers;
+  if (!microsoft) return providers;
+  return {
+    ...providers,
+    microsoft: {
+      ...microsoftLoginProvider(microsoft),
+      ...nativeMicrosoftIdToken(microsoft),
+    },
+  };
 }
 
 async function findAppleAccountUser(
@@ -527,12 +533,13 @@ export const auth = betterAuth({
       // confirmation link sent to their CURRENT address. That's the
       // anti-takeover protection Supabase's secure-email-change gave us, so
       // the backend mailer (Postmark) must be configured for it to work in
-      // production. Unverified users (email verification is off) have the
-      // change applied immediately with no email. `sendChangeEmailVerification`
-      // is NOT a Better Auth key; the real ones are `sendChangeEmailConfirmation`
-      // (verified path) + `updateEmailWithoutVerification` (unverified path).
+      // production. An unverified user's change applies at once only with
+      // email verification off; with it on, it waits for the link Better Auth
+      // mails the new address. `sendChangeEmailVerification` is NOT a Better
+      // Auth key; the real ones are `sendChangeEmailConfirmation` (verified
+      // path) + `updateEmailWithoutVerification` (unverified path).
       enabled: true,
-      updateEmailWithoutVerification: true,
+      updateEmailWithoutVerification: !requireEmailVerification,
       sendChangeEmailConfirmation: async ({
         user,
         newEmail,
@@ -561,11 +568,8 @@ export const auth = betterAuth({
       schema: {
         jwks: { modelName: "UserAuthJwks" },
       },
-      jwks: {
-        // Shared with mintServiceToken — whichever signs first creates the
-        // JWKS keypair, so the two must never disagree.
-        keyPairConfig: { alg: JWKS_ALG },
-      },
+      // Shared with mintServiceToken, so the two never disagree on the key.
+      ...SIGNING_KEY_OPTIONS,
       jwt: {
         issuer: baseURL,
         // The Python backend validates `aud == "authenticated"` — the same

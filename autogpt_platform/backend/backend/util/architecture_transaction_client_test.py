@@ -14,7 +14,12 @@ import functools
 import pathlib
 from collections.abc import Iterator
 
-BACKEND_ROOT = pathlib.Path(__file__).resolve().parents[1]
+from backend.util.architecture_test import (
+    BACKEND_ROOT,
+    _iter_backend_py_files,
+    _parsed,
+)
+
 PACKAGE_ROOT = BACKEND_ROOT.parent
 _TRANSACTION_OPENERS = frozenset({"transaction", "tx"})
 _RAW_HELPERS = frozenset({"query_raw_with_schema", "execute_raw_with_schema"})
@@ -37,7 +42,7 @@ Function = ast.AsyncFunctionDef | ast.FunctionDef
 def test_transactions_query_only_through_their_own_client():
     offences = [
         offence
-        for path in sorted(BACKEND_ROOT.rglob("*.py"))
+        for path in _iter_backend_py_files()
         if not path.name.endswith("_test.py")
         for offence in transaction_scope_offences(path)
     ]
@@ -121,7 +126,7 @@ def transaction_scope_offences(
 ) -> list[str]:
     module = _module_name(path, root)
     offences: dict[int, str] = {}
-    for body, bound in _transaction_scopes(_parse(path)):
+    for body, bound in _transaction_scopes(_parsed(path)):
         for line, reason in _scan(module, body, bound, frozenset(), root):
             offences.setdefault(line, f"{path.relative_to(root)}:{line} {reason}")
     return [offences[line] for line in sorted(offences)]
@@ -368,7 +373,7 @@ def _module_functions(module: str, root: pathlib.Path) -> dict[str, Function]:
         return {}
     return {
         node.name: node
-        for node in _parse(path).body
+        for node in _parsed(path).body
         if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
     }
 
@@ -384,7 +389,7 @@ def _imports(module: str, root: pathlib.Path) -> dict[str, str]:
     if path.name != "__init__.py":
         package = package[:-1]
     names: dict[str, str] = {}
-    for node in _parse(path).body:
+    for node in _parsed(path).body:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.startswith("backend") and alias.asname:
@@ -408,11 +413,6 @@ def _module_path(module: str, root: pathlib.Path) -> pathlib.Path | None:
         if candidate.is_file():
             return candidate
     return None
-
-
-@functools.cache
-def _parse(path: pathlib.Path) -> ast.Module:
-    return ast.parse(path.read_text())
 
 
 def _module_name(path: pathlib.Path, root: pathlib.Path) -> str:

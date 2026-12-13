@@ -42,10 +42,6 @@ async def test_command_persistence_failure_completes_the_turn_with_stream_error(
     with (
         patch.object(module, entrypoint, new=capture),
         patch(
-            "backend.copilot.skill_invocation.is_skills_feature_enabled",
-            AsyncMock(return_value=True),
-        ),
-        patch(
             "backend.copilot.skill_invocation.resolve_invocable_skill",
             AsyncMock(return_value=found),
         ),
