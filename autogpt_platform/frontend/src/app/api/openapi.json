@@ -26213,7 +26213,7 @@
         "type": "string",
         "enum": ["join_team", "team_role", "team_deleted", "not_allowed"],
         "title": "CannotShareReason",
-        "description": "Why someone may not share a workflow, or change a share of it. The\nteam reasons arise only there; seeing or stopping its shares is refused\nonly as NOT_ALLOWED."
+        "description": "Why someone may not share a workflow, or change a share of it, as the\nlist of its shares reports in `cannot_share_reason`. Seeing or stopping\nits shares is refused only as NOT_ALLOWED."
       },
       "ChangeSessionConnectionRequest": {
         "properties": {

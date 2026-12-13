@@ -138,6 +138,8 @@ def _no_access_reason(team: Team | None) -> CannotShareReason:
     if team is not None and team.archivedAt is not None:
         return CannotShareReason.TEAM_DELETED
     if team is not None and team.Members:
+        # `ownership._team_standing` reads only the caller's own active
+        # membership into `Members`, so an entry there is theirs.
         return CannotShareReason.TEAM_ROLE
     return CannotShareReason.NOT_ALLOWED
 
