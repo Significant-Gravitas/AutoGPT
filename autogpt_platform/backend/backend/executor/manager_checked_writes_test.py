@@ -128,7 +128,7 @@ async def test_each_output_is_written_for_the_runs_scope():
 async def test_a_refused_output_stops_the_node_and_writes_nothing_more():
     """The database manager refused the first output: the run's user has no
     access where it runs any more. The block's next output is never written,
-    and the refusal ends the node as a lost lease did."""
+    and the node ends with the refusal, a `LiveResourceAccessRevoked`."""
     db_client = MagicMock(spec=["upsert_execution_output", "get_node_execution"])
     db_client.upsert_execution_output = AsyncMock(
         side_effect=ScopedWriteRefused("workspace_access_revoked")

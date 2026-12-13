@@ -103,6 +103,11 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
                     name, "checked" if scope.organization_id else "no_org"
                 ).inc()
                 written = await write(*args, **kwargs)
+        # Run here, on the write's own task, once `checking_in_call` has
+        # closed: work run inside it would run as a checked write. A task the
+        # write started shares this list, so work it puts off after this loop
+        # would never run; such a task starts in
+        # `context_without_live_tenancy_scopes`, where it runs its work at once.
         for work in after:
             try:
                 await work()

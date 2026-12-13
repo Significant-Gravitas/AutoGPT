@@ -30,7 +30,8 @@ _after_the_check: ContextVar[AfterTheCheck | None] = ContextVar(
 def checking_in_call() -> Iterator[AfterTheCheck]:
     """While open, the barriers this call opens follow the rule's own
     behaviour (`in_a_checked_call`). Yields the work the call put off until
-    its barrier has let go (`after_the_check`), for the caller to run then."""
+    its barrier has let go (`after_the_check`), for the caller to run then,
+    on the write's own task, once this has closed."""
     after: AfterTheCheck = []
     token = _checked_call.set(True)
     after_token = _after_the_check.set(after)

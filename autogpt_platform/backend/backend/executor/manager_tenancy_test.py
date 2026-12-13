@@ -14,6 +14,7 @@ from backend.data.execution import (
 from backend.data.model import GraphExecutionStats
 from backend.data.scoped_writes import ScopedWriteRefused
 from backend.executor.manager import (
+    LOCKS_HELD_AT_BILLING,
     ExecutionProcessor,
     _generate_execution_activity,
     _handle_completion_communications,
@@ -21,6 +22,7 @@ from backend.executor.manager import (
     _moderate_execution_inputs,
     _moderate_execution_outputs,
 )
+from backend.util.exceptions import ScopeLocksBusyError
 
 
 def _graph_execution():
@@ -329,6 +331,49 @@ def test_a_refused_charge_ends_the_node_terminated_and_starts_nothing():
         status=ExecutionStatus.TERMINATED,
     )
     processor.on_node_execution.assert_not_called()
+
+
+def test_a_charge_whose_locks_stay_held_fails_the_node_and_pages_nobody():
+    """A change kept the scope's locks held through every try of the node's
+    pre-flight charge. The node fails, saying to run the workflow again, the
+    run ends FAILED with that message, the node never starts, and no
+    unknown-error alert is sent."""
+    db_client = MagicMock()
+    queued = MagicMock()
+    queued.to_node_execution_entry.return_value = _queued_node_execution()
+    db_client.get_node_executions.return_value = [queued]
+    db_client.has_live_resource_access.return_value = True
+    processor = ExecutionProcessor()
+    processor.node_evaluation_loop = MagicMock()
+    processor.node_execution_loop = MagicMock()
+    processor.on_node_execution = MagicMock()
+    status = MagicMock()
+
+    with (
+        patch(
+            "backend.executor.manager.billing.charge_usage",
+            side_effect=ScopeLocksBusyError("A lock this call needs stayed held"),
+        ),
+        patch("backend.executor.manager.send_rate_limited_discord_alert") as alert,
+    ):
+        ended = _run_dispatch(
+            processor, db_client, _graph_execution(), node_status=status
+        )
+
+    assert ended == ExecutionStatus.FAILED
+    assert processor.execution_stats.error == LOCKS_HELD_AT_BILLING
+    db_client.upsert_execution_output.assert_called_once_with(
+        node_exec_id="node-exec-1",
+        output_name="error",
+        output_data=LOCKS_HELD_AT_BILLING,
+    )
+    status.assert_any_call(
+        db_client=db_client,
+        exec_id="node-exec-1",
+        status=ExecutionStatus.FAILED,
+    )
+    processor.on_node_execution.assert_not_called()
+    alert.assert_not_called()
 
 
 @pytest.mark.parametrize("redispatched", [False, True], ids=["charge", "resumed hold"])

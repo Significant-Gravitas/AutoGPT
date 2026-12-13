@@ -15,7 +15,6 @@ it again.
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from typing import Any, cast
 
 import httpx
@@ -25,8 +24,9 @@ from prisma.enums import CreditTransactionType, OrgMemberStatus
 from prisma.models import CreditTransaction, OrgBalance, OrgCreditTransaction
 
 from backend.api.request_path.conftest import Accounts
-from backend.data import credit, tenancy
+from backend.data import credit
 from backend.data.acting_for import acting_for
+from backend.data.checked_calls import in_a_checked_call
 from backend.data.credit import UsageTransactionMetadata, UserCredit
 from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
@@ -44,10 +44,6 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 SPEND = UsageTransactionMetadata(
     graph_exec_id="graph-exec-1", graph_id="graph-1", node_exec_id="node-exec-1"
 )
-# The bound on a checked write's transaction, shortened, and a card charge
-# that answers well after it: three times as long.
-BOUND = timedelta(seconds=1)
-CARD_ANSWERS_AFTER_SECONDS = 3
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -150,15 +146,19 @@ async def test_a_charge_after_a_removal_is_refused_and_its_refund_still_lands(
         await OrgBalance.prisma().delete_many(where={"orgId": org_id})
 
 
-async def test_a_spend_whose_top_up_charges_a_card_slowly_is_debited_once(
+async def test_a_spend_charges_the_card_for_its_top_up_after_its_check(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
     """A personal org's owner, in another workspace of it, so the charge's
     check takes the scope's locks in a bounded transaction. The spend leaves
-    the balance under the owner's top-up threshold, and the card charge that
-    tops it up answers after the bound: the debit is made once, the call
-    answers at once with its balance, and the top-up runs after the check."""
-    monkeypatch.setattr(tenancy, "TRANSACTION_TIMEOUT", BOUND)
+    the balance under the owner's top-up threshold: the debit is made once,
+    in one call, and the card is charged for the top-up after the check has
+    let go, before the call answers.
+
+    The fake card charge records whether it ran inside the check, rather than
+    taking longer than the check's bound, so the test doesn't depend on how
+    fast the runner is. Inside the check, a slow card charge would outlast the
+    bound and fail a debit already made, and the client would debit again."""
     me = await accounts.personal()
     workspace = await accounts.team(me.org_id, me)
     await prisma.user.update(
@@ -176,13 +176,12 @@ async def test_a_spend_whose_top_up_charges_a_card_slowly_is_debited_once(
             "update": {"balance": 1000},
         },
     )
-    topped_up: list[int] = []
+    card_charges: list[dict[str, Any]] = []
 
-    async def card_charged_slowly(_self: UserCredit, *, amount: int, **_: Any) -> None:
-        await asyncio.sleep(CARD_ANSWERS_AFTER_SECONDS)
-        topped_up.append(amount)
+    async def card_charged(_self: UserCredit, *, amount: int, **_: Any) -> None:
+        card_charges.append({"amount": amount, "inside the check": in_a_checked_call()})
 
-    monkeypatch.setattr(UserCredit, "_top_up_credits", card_charged_slowly)
+    monkeypatch.setattr(UserCredit, "_top_up_credits", card_charged)
     try:
         async with _database_manager(monkeypatch) as (client, transport):
             with acting_for(me.user_id, me.org_id, workspace, "execute"):
@@ -201,12 +200,12 @@ async def test_a_spend_whose_top_up_charges_a_card_slowly_is_debited_once(
             "returned": returned,
             "answers": transport.statuses,
             "usage": [row.amount for row in usage],
-            "topped up": topped_up,
+            "card charges": card_charges,
         } == {
             "returned": 400,
             "answers": [200],
             "usage": [-600],
-            "topped up": [1000],
+            "card charges": [{"amount": 1000, "inside the check": False}],
         }
     finally:
         await CreditTransaction.prisma().delete_many(where={"userId": me.user_id})

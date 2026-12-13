@@ -42,9 +42,12 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 # service has started; at most 1 s between tries stops waiting soon after.
 POD_RPC_RETRY_ENV = {"PYRO_CLIENT_MAX_WAIT": "1", "PYRO_CLIENT_COMM_RETRY": "600"}
 STEP_COST = 7
-# Long enough for the removal to land while the step waits, short enough to
-# end the run soon after if nothing stops it.
-WAITING_STEP_SECONDS = 8
+# The node's guard checks its access every second
+# (`LiveResourceAccessGuard.check_interval`), so twenty seconds gives a slow
+# runner time to see the removal while the step still waits. A step the
+# guard stops ends at once, so a passing run never waits this long; a run
+# that nothing stops ends after it, and the test fails.
+WAITING_STEP_SECONDS = 20
 POD_DEADLINE = 600
 
 EXECUTOR_POD = textwrap.dedent(

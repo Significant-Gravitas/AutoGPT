@@ -111,6 +111,7 @@ from backend.util.exceptions import (
     InsufficientBalanceError,
     ModerationError,
     NotFoundError,
+    ScopeLocksBusyError,
     UserPaywalledError,
     get_execution_failure_reason,
 )
@@ -464,6 +465,14 @@ KNOWN_GRAPH_EXECUTION_ERRORS = (
     InsufficientBalanceError,
     ModerationError,
     UserPaywalledError,
+)
+
+# What a node says when a change kept its scope's locks held through every try
+# of its pre-flight charge (`SCOPE_LOCKS_BUSY_ATTEMPTS` in backend.util.service).
+# The spend held up never happens, so the run can simply be started again.
+LOCKS_HELD_AT_BILLING = (
+    "This step didn't start because a change to this workspace was still being "
+    "saved. Run the workflow again."
 )
 
 # The statuses a node skipped for missing optional credentials goes through.
@@ -2254,6 +2263,23 @@ class ExecutionProcessor:
                         status=ExecutionStatus.TERMINATED,
                     )
                     cancel.set()
+                    break
+                except ScopeLocksBusyError as busy:
+                    # A change held the scope's locks through every try of the
+                    # charge. The node fails, and the run with it, as an outcome
+                    # the platform knows: nothing pages.
+                    log_metadata.warning(f"Failing at node billing: {busy}")
+                    error = ScopeLocksBusyError(LOCKS_HELD_AT_BILLING)
+                    db_client.upsert_execution_output(
+                        node_exec_id=queued_node_exec.node_exec_id,
+                        output_name="error",
+                        output_data=LOCKS_HELD_AT_BILLING,
+                    )
+                    update_node_execution_status(
+                        db_client=db_client,
+                        exec_id=queued_node_exec.node_exec_id,
+                        status=ExecutionStatus.FAILED,
+                    )
                     break
                 except InsufficientBalanceError as balance_error:
                     error = balance_error
