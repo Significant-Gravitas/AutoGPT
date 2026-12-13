@@ -63,6 +63,7 @@ from backend.executor.scheduler import (
     _execute_copilot_turn,
     _execute_graph,
     _expert_scope_status,
+    _hold_one_shot_until_plan_renewed,
     _job_to_info,
     _next_run_time_iso,
     _reschedule_one_shot_after_cap,
@@ -3808,6 +3809,79 @@ async def test_a_scheduled_chat_in_an_org_whose_plan_ended_pauses_until_renewed(
     renewed = await _fire_hourly(session_id, "platform")
 
     renewed["schedule_turn"].assert_awaited_once()
+
+
+_RETRY_COUNTS = (
+    "cap_retry_count",
+    "expert_lookup_retry_count",
+    "plan_lookup_retry_count",
+    "limits_retry_count",
+    "usage_wait_count",
+)
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_held_for_its_plan_is_recorded_as_created_once():
+    """Each hourly re-check puts the held one-shot back as a new job. The
+    feed and the schedule metrics count the follow-up its owner set, once,
+    not once an hour for 90 days."""
+    service = Scheduler(register_system_tasks=False)
+    job = MagicMock(id="job", next_run_time=None)
+    job.name = "job"
+    client = MagicMock(
+        add_copilot_turn_schedule=AsyncMock(
+            side_effect=lambda **kwargs: service.add_copilot_turn_schedule(**kwargs)
+        )
+    )
+    with (
+        patch.object(service, "_persist_schedule", return_value=job) as persist,
+        patch("backend.executor.schedule_events.record_schedule_created") as record,
+        patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client),
+    ):
+        service.add_copilot_turn_schedule(
+            user_id="user-1",
+            session_id="session-1",
+            message="check CI",
+            run_at=datetime.now(tz=timezone.utc) + timedelta(hours=1),
+            user_timezone="UTC",
+        )
+        for _ in range(3):
+            held = persist.call_args.kwargs["job_args"]
+            assert await _hold_one_shot_until_plan_renewed(held)
+
+    assert persist.call_count == 4
+    record.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_each_hourly_recheck_of_a_held_one_shot_starts_its_retries_over():
+    """An unreadable plan an hour into the hold and another a month later are
+    two outages. Carried across the hold, the second would drop the one-shot,
+    and switch its routine off, so it would never run after the renewal."""
+    client = AsyncMock()
+    held = _args(
+        plan_ended_wait_count=5,
+        cap_retry_count=_MAX_CAP_RETRIES,
+        expert_lookup_retry_count=_MAX_EXPERT_LOOKUP_RETRIES,
+        plan_lookup_retry_count=_MAX_PLAN_LOOKUP_RETRIES,
+        limits_retry_count=_MAX_LIMITS_RETRIES,
+        usage_wait_count=_MAX_USAGE_WAITS,
+    )
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client):
+        assert await _hold_one_shot_until_plan_renewed(held)
+        put_back = client.add_copilot_turn_schedule.await_args.kwargs
+        next_check = held.model_copy(
+            update={
+                count: put_back[count]
+                for count in (*_RETRY_COUNTS, "plan_ended_wait_count")
+            }
+        )
+
+        # The next check can't read the plan: tried again, not dropped.
+        assert await _reschedule_one_shot_after_plan_unreadable(next_check)
+
+    assert [put_back[count] for count in _RETRY_COUNTS] == [0] * len(_RETRY_COUNTS)
+    assert put_back["plan_ended_wait_count"] == 6
 
 
 @pytest.mark.asyncio

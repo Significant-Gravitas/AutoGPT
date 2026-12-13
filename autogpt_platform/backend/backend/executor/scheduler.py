@@ -1246,6 +1246,15 @@ _USAGE_WAIT_SPREAD_SECONDS = 300
 # runs within the hour of the renewal; it gives up after 90 days.
 _PLAN_ENDED_RECHECK = timedelta(hours=1)
 _MAX_PLAN_ENDED_WAITS = 24 * 90
+# Every retry count but the plan's own, which each hourly re-check starts
+# over: only the re-checks count toward the hold's 90 days.
+_RETRIES_EACH_PLAN_RECHECK_STARTS_OVER = {
+    "cap_retry_count": 0,
+    "expert_lookup_retry_count": 0,
+    "plan_lookup_retry_count": 0,
+    "limits_retry_count": 0,
+    "usage_wait_count": 0,
+}
 _RetryKind = Literal[
     "cap", "expert_lookup", "plan_lookup", "limits", "usage", "plan_ended"
 ]
@@ -1323,9 +1332,13 @@ async def _reschedule_one_shot_after_usage(
 
 async def _hold_one_shot_until_plan_renewed(args: "CopilotTurnJobArgs") -> bool:
     """Keep a one-shot whose organization's plan has ended, checking again
-    hourly, so it runs once the plan is renewed instead of being dropped."""
+    hourly, so it runs once the plan is renewed instead of being dropped.
+
+    Each re-check starts the job's other retries over: an unreadable plan an
+    hour into the hold and another a month later are two outages, not one
+    job spending its retries, and must not add up to dropping it."""
     return await _reschedule_one_shot(
-        args,
+        args.model_copy(update=_RETRIES_EACH_PLAN_RECHECK_STARTS_OVER),
         reason="ended organization plan",
         name_suffix="plan-wait",
         retry_kind="plan_ended",
@@ -1531,6 +1544,12 @@ async def _execute_at_reset_turn(args: "CopilotTurnJobArgs", kind: AtResetKind) 
         chat = await _at_reset_chat(args)
         if chat is None:
             return
+        # Before the verdict, which would fire a chat on the person's own
+        # connection into a read-only organization, or drop one on the
+        # platform's for the allowance an ended plan leaves.
+        if await org_plan_has_ended(args.organization_id):
+            await _hold_at_reset_turn_until_plan_renewed(args)
+            return
         verdict = await fire_verdict(kind, chat, args.created_at)
         if await _cancelled_after_set(args):
             logger.info(
@@ -1655,6 +1674,30 @@ async def _dispatch_at_reset_turn(
     )
 
 
+async def _hold_at_reset_turn_until_plan_renewed(args: "CopilotTurnJobArgs") -> None:
+    """Keep an at-reset turn whose organization's plan has ended, checking
+    again hourly, so it fires within the hour of the renewal; as a held
+    follow-up does, it gives up after 90 days. Each re-check starts its own
+    retries over."""
+    label = _session_id_label(args)
+    waits = args.plan_ended_wait_count
+    if waits >= _MAX_PLAN_ENDED_WAITS:
+        logger.info(
+            f"Dropping {args.purpose}-at-reset turn for session {label}: its "
+            f"organization's plan was not renewed in {waits} hourly checks"
+        )
+        return
+    logger.info(
+        f"{args.purpose}-at-reset turn for session {label} waits: its "
+        "organization's plan has ended; checking again in an hour"
+    )
+    await _readd_at_reset_turn(
+        args.model_copy(update={"plan_ended_wait_count": waits + 1}),
+        run_at=datetime.now(tz=timezone.utc) + _PLAN_ENDED_RECHECK,
+        retries=0,
+    )
+
+
 async def _rearm_at_reset_turn(args: "CopilotTurnJobArgs", *, reason: str) -> None:
     """Try an at-reset turn again in five minutes, a bounded number of times."""
     label = _session_id_label(args)
@@ -1715,6 +1758,7 @@ async def _put_back_at_reset_turn(
             run_at=run_at,
             user_timezone=args.user_timezone,
             cap_retry_count=retries,
+            plan_ended_wait_count=args.plan_ended_wait_count,
             organization_id=args.organization_id,
             team_id=args.team_id,
             expert_id=args.expert_id,
@@ -4342,10 +4386,22 @@ class Scheduler(AppService):
             f"Added copilot-turn job {job.id} ({trigger.__class__.__name__}) "
             f"for session {session_label} in timezone {user_timezone}"
         )
-        # An at-reset turn is put back under its own id every time it can't
-        # fire yet, so the feed and the schedule metrics would count it again
-        # each time; only follow-ups are recorded.
-        if purpose == "followup":
+        # The feed and the schedule metrics count a follow-up once, when its
+        # owner sets it. An at-reset turn is put back under its own id every
+        # time it can't fire yet, and a follow-up the scheduler puts back
+        # after a refused fire carries a retry count (a held one, every
+        # hour): neither is recorded again.
+        put_back = any(
+            (
+                cap_retry_count,
+                expert_lookup_retry_count,
+                plan_lookup_retry_count,
+                limits_retry_count,
+                usage_wait_count,
+                plan_ended_wait_count,
+            )
+        )
+        if purpose == "followup" and not put_back:
             _record_copilot_turn_schedule_created(
                 job_args, job, title=name or message[:80] or "Follow-up"
             )

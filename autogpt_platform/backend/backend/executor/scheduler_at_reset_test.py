@@ -275,6 +275,42 @@ def test_cancel_removes_only_the_owners_job_and_is_idempotent(live_scheduler):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["platform", "codex"])
+@pytest.mark.parametrize("kind", ["send", "resume"])
+async def test_one_in_an_org_whose_plan_ended_waits_for_the_renewal(
+    fire_env, kind, route
+):
+    """Neither fired into the read-only organization (a chat on the person's
+    own connection) nor dropped for the allowance the ended plan leaves (one
+    on the platform's): put back under its own id an hour on, it fires at the
+    first check after an admin renews the plan."""
+    chat = _chat()
+    chat.session.organization_id = "team-org"
+    chat.session.team_id = "team-1"
+    chat.session.metadata.llm_auth_provider = route
+    fire_env.load.return_value = chat
+    held = _args(kind, organization_id="team-org", team_id="team-1")
+    ended = AsyncMock(return_value=True)
+
+    with patch(f"{_SCHEDULER}.org_plan_has_ended", ended):
+        await _fire(held)
+
+        fire_env.dispatch.assert_not_awaited()
+        ended.assert_awaited_once_with("team-org")
+        put_back = fire_env.client.add_copilot_turn_schedule.await_args.kwargs
+        assert (put_back["schedule_id"], put_back["purpose"]) == (held.schedule_id, kind)
+        assert put_back["created_at"] == SET_AT
+        assert put_back["plan_ended_wait_count"] == 1
+        wait = put_back["run_at"] - datetime.now(UTC)
+        assert timedelta(minutes=55) < wait <= timedelta(hours=1)
+
+        ended.return_value = False  # the plan is renewed
+        await _fire(held.model_copy(update={"plan_ended_wait_count": 1}))
+
+    fire_env.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_a_resume_the_user_already_picked_up_is_dropped(fire_env):
     newer = ChatMessage(
         role="user", content="do this instead", created_at=SET_AT + timedelta(minutes=5)
