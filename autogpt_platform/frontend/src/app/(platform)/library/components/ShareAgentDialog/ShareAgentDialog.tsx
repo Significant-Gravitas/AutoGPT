@@ -13,9 +13,9 @@ import {
   capabilityLabel,
   capabilityOptions,
   GrantCapability,
-  SHARING_NOT_ALLOWED,
   sharingRestriction,
   teamName,
+  whoMayShare,
 } from "./helpers";
 import { useShareAgentDialog } from "./useShareAgentDialog";
 
@@ -65,7 +65,7 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
               Share “{agent.name}” with a team in your organization.
             </Text>
             <Text variant="small" tone="muted" data-testid="share-not-allowed">
-              {SHARING_NOT_ALLOWED}
+              {whoMayShare(agent.owner_type)}
             </Text>
           </div>
         </Dialog.Content>

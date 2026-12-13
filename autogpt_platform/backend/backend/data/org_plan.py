@@ -122,9 +122,10 @@ async def query_active_membership(org_id: str, user_id: str) -> bool:
 
 async def query_member_org_ids(user_id: str) -> list[str]:
     """Every organization *user_id* has a membership row in, whatever its
-    status, read live. The entitlement check decides which of them counts."""
+    status, read live, the one they joined most recently first. The
+    entitlement check decides which of them counts."""
     members = await OrgMember.prisma().find_many(
-        where={"userId": user_id}, order={"orgId": "asc"}
+        where={"userId": user_id}, order=[{"joinedAt": "desc"}, {"id": "desc"}]
     )
     return [member.orgId for member in members]
 

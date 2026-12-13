@@ -5,10 +5,12 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from prisma.enums import GrantPrincipalType
+from prisma.enums import GrantPrincipalType, OwnerType
 
 from backend.api.features.orgs import grant_db
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
+
+OWNER_MAY_SHARE = "Only the workflow's owner, or an organization owner or admin"
 
 
 def _graph(*, graph_id="g1", version=3, user_id="owner-1"):
@@ -16,6 +18,8 @@ def _graph(*, graph_id="g1", version=3, user_id="owner-1"):
     graph.id = graph_id
     graph.version = version
     graph.userId = user_id
+    graph.ownerType = OwnerType.USER
+    graph.teamId = None
     graph.Nodes = []
     return graph
 
@@ -99,7 +103,7 @@ class TestUpsertGrant:
     @pytest.mark.asyncio
     async def test_non_owner_non_admin_cannot_share(self, mock_prisma):
         # NotAuthorizedError (not a plain ValueError) so the route maps it to 403.
-        with pytest.raises(NotAuthorizedError, match="owner or an organization admin"):
+        with pytest.raises(NotAuthorizedError, match=re.escape(OWNER_MAY_SHARE)):
             await grant_db.upsert_grant(
                 "org-1", "g1", **_upsert_kwargs(created_by_user_id="someone-else")
             )
@@ -172,7 +176,7 @@ class TestRevokeGrant:
 
     @pytest.mark.asyncio
     async def test_non_owner_non_admin_cannot_revoke(self, mock_prisma):
-        with pytest.raises(NotAuthorizedError, match="owner or an organization admin"):
+        with pytest.raises(NotAuthorizedError, match=re.escape(OWNER_MAY_SHARE)):
             await grant_db.revoke_grant(
                 "org-1",
                 "g1",
