@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, cast
 from backend.blocks._base import Block, BlockSchema
 from backend.blocks.llm import LLM_PROVIDER_NAMES
 from backend.data.activity_event import ActivityEventDraft
+from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.execution import (
     ExecutionStatus,
     GraphExecutionEntry,
@@ -76,7 +77,9 @@ def handle_run_completed(
     exec_meta: GraphExecutionMeta,
     exec_stats: GraphExecutionStats,
 ) -> None:
-    """Record the run's terminal event, carrying the AI summary when present."""
+    """Record the run's terminal event, carrying the AI summary when present.
+    Best effort, except for a refusal (`LiveResourceAccessRevoked`: the run's
+    user lost access where it ran), which is passed on to the caller."""
     try:
         if exec_meta.status not in (ExecutionStatus.COMPLETED, ExecutionStatus.FAILED):
             return
@@ -95,6 +98,8 @@ def handle_run_completed(
                 data={"graph_id": graph_exec.graph_id},
             ),
         )
+    except LiveResourceAccessRevoked:
+        raise
     except Exception:
         logger.warning(
             "Failed to log run completion for %s",

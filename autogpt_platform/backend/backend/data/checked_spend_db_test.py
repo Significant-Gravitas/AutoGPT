@@ -9,12 +9,15 @@ sent without a scope and lands whatever that access is by then. A spend that
 tops a balance up by charging a card does that once its check has let go
 (`backend.data.checked_calls.after_the_check`): inside the check's bounds a
 slow card charge would fail a debit already made, and the client would debit
-it again.
+it again. A spend whose write outlives the check's bound is debited once all
+the same: the debit has committed, so ending the check failing after it is
+logged, not answered.
 """
 
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any, cast
 
 import httpx
@@ -22,9 +25,10 @@ import pytest
 import pytest_asyncio
 from prisma.enums import CreditTransactionType, OrgMemberStatus
 from prisma.models import CreditTransaction, OrgBalance, OrgCreditTransaction
+from prometheus_client import REGISTRY
 
 from backend.api.request_path.conftest import Accounts
-from backend.data import credit
+from backend.data import credit, tenancy
 from backend.data.acting_for import acting_for
 from backend.data.checked_calls import in_a_checked_call
 from backend.data.credit import UsageTransactionMetadata, UserCredit
@@ -44,6 +48,10 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 SPEND = UsageTransactionMetadata(
     graph_exec_id="graph-exec-1", graph_id="graph-1", node_exec_id="node-exec-1"
 )
+# The check's transaction bound, shortened so a write can outlive it here. What
+# runs before the write in it, the scope's lock and a membership read, takes a
+# small fraction of it even on a slow runner.
+SHORT_BOUND = timedelta(seconds=5)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -210,3 +218,69 @@ async def test_a_spend_charges_the_card_for_its_top_up_after_its_check(
     finally:
         await CreditTransaction.prisma().delete_many(where={"userId": me.user_id})
         await prisma.userbalance.delete_many(where={"userId": me.user_id})
+
+
+async def test_a_spend_that_outlives_its_checks_bound_is_debited_once(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """A personal org's owner, in another workspace of it, so the spend's
+    check holds the scope's locks in a bounded transaction. The debit commits,
+    on its own connection, then the write runs on past the bound, which rolls
+    the check's transaction back under it, so ending the check fails. The call
+    answers with the balance all the same and isn't sent again: the owner is
+    debited once, and the overrun is counted. Answered as an error, the call
+    would be sent again and the balance, enough for two, debited twice."""
+    monkeypatch.setattr(tenancy, "TRANSACTION_TIMEOUT", SHORT_BOUND)
+    me = await accounts.personal()
+    workspace = await accounts.team(me.org_id, me)
+    await prisma.userbalance.upsert(
+        where={"userId": me.user_id},
+        data={
+            "create": {"userId": me.user_id, "balance": 1200},
+            "update": {"balance": 1200},
+        },
+    )
+    debit = UserCredit._add_transaction
+
+    async def debit_then_outlive_the_bound(
+        self: UserCredit, *args: Any, **kwargs: Any
+    ) -> tuple[int, str]:
+        debited = await debit(self, *args, **kwargs)
+        await asyncio.sleep(SHORT_BOUND.total_seconds() + 1)
+        return debited
+
+    monkeypatch.setattr(UserCredit, "_add_transaction", debit_then_outlive_the_bound)
+    overran_before = _overran("spend_org_credits")
+    try:
+        async with _database_manager(monkeypatch) as (client, transport):
+            with acting_for(me.user_id, me.org_id, workspace, "execute"):
+                returned = await client.spend_org_credits(
+                    org_id=me.org_id,
+                    user_id=me.user_id,
+                    cost=600,
+                    metadata=SPEND,
+                    team_id=workspace,
+                )
+
+        usage = await CreditTransaction.prisma().find_many(
+            where={"userId": me.user_id, "type": CreditTransactionType.USAGE}
+        )
+        assert {
+            "returned": returned,
+            "answers": transport.statuses,
+            "usage": [row.amount for row in usage],
+            "overran": _overran("spend_org_credits") - overran_before,
+        } == {"returned": 600, "answers": [200], "usage": [-600], "overran": 1}
+    finally:
+        await CreditTransaction.prisma().delete_many(where={"userId": me.user_id})
+        await prisma.userbalance.delete_many(where={"userId": me.user_id})
+
+
+def _overran(method: str) -> float:
+    return (
+        REGISTRY.get_sample_value(
+            "autogpt_scoped_write_calls_total",
+            {"method": method, "outcome": "overran"},
+        )
+        or 0.0
+    )

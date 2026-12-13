@@ -20,7 +20,7 @@ from typing import Any
 import psutil
 import pytest
 import pytest_asyncio
-from prisma.enums import CreditTransactionType, OrgMemberStatus
+from prisma.enums import CreditTransactionType
 from prisma.models import AgentGraphExecution, CreditTransaction
 
 from backend.api.request_path.conftest import Account, Accounts
@@ -239,10 +239,19 @@ async def test_a_member_removed_mid_run_stops_it_and_nothing_it_writes_comes_aft
     pod = asyncio.create_task(_run_on_an_executor_pod(entry, credits=False))
     try:
         await _step_running(entry.graph_exec_id, CountdownTimerBlock().id)
-        (removal,) = await prisma.query_raw("SELECT now()::text AS at")
-        await prisma.orgmember.update(
-            where={"orgId_userId": {"orgId": org_id, "userId": member.user_id}},
-            data={"status": OrgMemberStatus.SUSPENDED},
+        # Both sides of the comparison below are the database's clock: the
+        # removal's time is read in the statement that removes, and an
+        # output's `time` is its column's default (`CURRENT_TIMESTAMP`), the
+        # start of the statement that inserts it, not a time the pod sends.
+        (removal,) = await prisma.query_raw(
+            """
+            UPDATE "OrgMember"
+            SET "status" = 'SUSPENDED', "updatedAt" = now()
+            WHERE "orgId" = $1 AND "userId" = $2
+            RETURNING now()::text AS at
+            """,
+            org_id,
+            member.user_id,
         )
         returncode, output = await asyncio.wait_for(pod, POD_DEADLINE)
     finally:
