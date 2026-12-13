@@ -2,9 +2,9 @@
 
 A chat that passes no paywall, on the person's own AI connection or an
 onboarding interview, is still refused once its organization's plan has
-ended. Each entry point once had to remember that for itself; the chat routes
-now admit a turn only through ``admit_chat_turn``, and the last test holds
-them to it.
+ended. Each entry point once had to remember that for itself; every chat
+module now admits a turn only through ``admit_chat_turn``, and the tests
+below hold them to it.
 """
 
 import ast
@@ -73,21 +73,68 @@ async def test_each_chat_passes_the_paywall_or_the_plan_ended_gate(
         plan_ended.assert_not_awaited()
 
 
-@pytest.mark.parametrize("module", ["routes.py", "continuation.py"])
-def test_the_chat_routes_admit_a_turn_only_through_admit_chat_turn(module: str):
-    """So a new entry point can't leave the plan out: one that gated a turn
-    itself could call the paywall alone, which a chat on the person's own
-    connection never reaches."""
+# Chat modules that call a gate themselves, each with why: what they gate is
+# not a chat turn. Anything that starts a turn goes through admit_chat_turn.
+_GATES_OF_THEIR_OWN = {
+    "speech.py": (
+        "voice transcription is a paid feature, not a chat turn; its paywall "
+        "refuses an ended plan itself"
+    ),
+}
+
+
+def _chat_modules() -> list[str]:
+    """Every chat module but the helper itself and the tests."""
+    return sorted(
+        path.name
+        for path in _CHAT.glob("*.py")
+        if path.name != "admission.py"
+        and not path.name.endswith("_test.py")
+        and not path.name.startswith("test_")
+        and path.name != "conftest.py"
+    )
+
+
+def _called(module: str) -> set[str]:
     tree = ast.parse((_CHAT / module).read_text(encoding="utf-8"))
-    called = {
+    return {
         node.func.id if isinstance(node.func, ast.Name) else node.func.attr
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, (ast.Name, ast.Attribute))
     }
 
-    assert not called & _GATES, (
-        f"{module} calls {sorted(called & _GATES)} itself; "
-        "admit the turn with admission.admit_chat_turn instead"
+
+@pytest.mark.parametrize(
+    "module", [name for name in _chat_modules() if name not in _GATES_OF_THEIR_OWN]
+)
+def test_no_chat_module_gates_a_turn_itself(module: str):
+    """So a new entry point, in whichever chat module, can't leave the plan
+    out: one that gated a turn itself could call the paywall alone, which a
+    chat on the person's own connection never reaches."""
+    gated = _called(module) & _GATES
+
+    assert not gated, (
+        f"{module} calls {sorted(gated)} itself; admit a chat turn with "
+        "admission.admit_chat_turn, or say in _GATES_OF_THEIR_OWN why it is "
+        "no chat turn"
     )
-    assert "admit_chat_turn" in called
+
+
+@pytest.mark.parametrize("module", ["routes.py", "continuation.py"])
+def test_the_chat_entry_points_admit_their_turns_through_admit_chat_turn(
+    module: str,
+):
+    assert "admit_chat_turn" in _called(module)
+
+
+def test_each_module_with_gates_of_its_own_still_has_them():
+    """A module listed here that no longer gates anything comes off the list,
+    so the list can't hide a chat turn later."""
+    stale = [
+        name
+        for name in _GATES_OF_THEIR_OWN
+        if name not in _chat_modules() or not _called(name) & _GATES
+    ]
+
+    assert not stale, f"Drop these from _GATES_OF_THEIR_OWN: {stale}"

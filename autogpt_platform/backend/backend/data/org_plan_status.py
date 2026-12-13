@@ -16,10 +16,15 @@ installation with payments off have nothing to say (``none``).
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from prisma.models import Organization, OrgMember
+from prisma.models import Organization
 from pydantic import BaseModel
 
-from backend.data.org_plan import OrgPlan, OrgPlanSnapshot, get_org_plan_snapshot
+from backend.data.org_plan import (
+    OrgPlan,
+    OrgPlanSnapshot,
+    get_org_plan_snapshot,
+    query_owner_name,
+)
 from backend.util.exceptions import NotFoundError
 from backend.util.platform_payment import is_platform_payment_enabled
 
@@ -84,16 +89,6 @@ async def org_plan_status(org_id: str, *, can_renew: bool) -> OrgPlanStatus:
         **end.model_dump(),
         org_id=org_id,
         org_name=org.name,
-        owner_name=await _owner_name(org_id) if end.state != "none" else None,
+        owner_name=await query_owner_name(org_id) if end.state != "none" else None,
         can_renew=can_renew,
     )
-
-
-async def _owner_name(org_id: str) -> str | None:
-    owner = await OrgMember.prisma().find_first(
-        where={"orgId": org_id, "isOwner": True, "status": "ACTIVE"},
-        include={"User": True},
-    )
-    if owner is None or owner.User is None:
-        return None
-    return owner.User.name or owner.User.email

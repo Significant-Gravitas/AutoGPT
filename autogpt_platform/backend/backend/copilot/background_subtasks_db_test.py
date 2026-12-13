@@ -1430,7 +1430,9 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     monkeypatch.setattr(
         tree, "resolve_root_ceiling_microdollars", AsyncMock(return_value=1_000_000)
     )
-    monkeypatch.setattr(turn_queue, "turn_refusal", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        turn_queue, "turn_refusal", AsyncMock(return_value=turn_queue.TurnCheck())
+    )
     parent = await create_chat_session(
         user_id, dry_run=False, organization_id=organization_id, team_id=team_id
     )

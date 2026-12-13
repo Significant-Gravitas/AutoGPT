@@ -83,10 +83,10 @@ def org(mocker, mock_jwt_user):
         return_value=SimpleNamespace(name="Acme", deletedAt=None)
     )
     mocker.patch.object(org_plan_status, "Organization", organization)
-    owner = SimpleNamespace(User=SimpleNamespace(name="Dana", email="dana@acme.test"))
-    member = MagicMock()
-    member.prisma.return_value.find_first = AsyncMock(return_value=owner)
-    mocker.patch.object(org_plan_status, "OrgMember", member)
+    # The owner the banner names, by the lookup the refusal reads too.
+    mocker.patch.object(
+        org_plan_status, "query_owner_name", AsyncMock(return_value="Dana")
+    )
     yield
     app.dependency_overrides.clear()
 

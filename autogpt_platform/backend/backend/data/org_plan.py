@@ -181,6 +181,20 @@ async def query_member_can_renew(org_id: str, user_id: str) -> bool:
     )
 
 
+async def query_owner_name(org_id: str) -> str | None:
+    """Whom *org_id*'s members are asked to talk to about renewing its plan,
+    in the banner and in the refusal alike: its active owner's name, or their
+    email when they have none. Read live."""
+    owner = await OrgMember.prisma().find_first(
+        where={"orgId": org_id, "isOwner": True, "status": "ACTIVE"},
+        include={"User": True},
+        order={"joinedAt": "asc"},
+    )
+    if owner is None or owner.User is None:
+        return None
+    return owner.User.name or owner.User.email
+
+
 async def query_member_org_ids(user_id: str) -> list[str]:
     """Every organization *user_id* has a membership row in, whatever its
     status, read live, the one they joined most recently first. The

@@ -838,10 +838,12 @@ async def _execute_copilot_turn(**kwargs):
             llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
                 args.user_id, organization_id=args.organization_id
             )
-            if await _refuse_if_turn_may_not_start(
+            admitted = await _admit_scheduled_turn(
                 args, llm_auth_provider, routine, args.organization_id
-            ):
+            )
+            if admitted is None:
                 return
+            args = admitted
             new_session = await create_chat_session(
                 args.user_id,
                 dry_run=False,
@@ -967,13 +969,15 @@ async def _execute_copilot_turn(**kwargs):
                 if expert_status != "active":
                     await _skip_inactive_expert_scope(args, expert_status)
                     return
-            if await _refuse_if_turn_may_not_start(
+            admitted = await _admit_scheduled_turn(
                 args,
                 session.metadata.llm_auth_provider,
                 routine,
                 session.organization_id,
-            ):
+            )
+            if admitted is None:
                 return
+            args = admitted
             target_session_id = args.session_id
             target_session = session
             # The target may be the user's own interactive Otto chat,
@@ -1095,15 +1099,16 @@ async def _skip_fire_without_slot(args: "CopilotTurnJobArgs", e: Exception) -> N
         await _reschedule_one_shot_after_cap(args)
 
 
-async def _refuse_if_turn_may_not_start(
+async def _admit_scheduled_turn(
     job_args: "CopilotTurnJobArgs",
     llm_auth_provider: CopilotLlmAuthProvider,
     routine: ExpertRoutine | None,
     org_id: str | None,
-) -> bool:
-    """Refuse a fire that may not start, as ``dispatch_next_for_user`` refuses
-    a queued turn, and say whether it did: the owner has no access to the route
-    it bills to, or has used up their AutoPilot usage for the window.
+) -> "CopilotTurnJobArgs | None":
+    """The job to fire, or None when its turn may not start, refused as
+    ``dispatch_next_for_user`` refuses a queued turn: the owner has no access
+    to the route it bills to, or has used up their AutoPilot usage for the
+    window.
 
     A cron schedule stays registered and resumes once the owner has access or
     the window resets. APScheduler drops a one-shot once it fires, so one
@@ -1112,10 +1117,17 @@ async def _refuse_if_turn_may_not_start(
     other is dropped with its routine switched off rather than left pending for
     a time that has passed. Unless it was our outage, the chat says why
     (SECRT-2879).
+
+    A plan read as live, renewed or never ended, starts an earlier plan hold
+    over: the job returned, and any retry of this fire, carries no hold count.
+    A plan that couldn't be read lets the turn through but leaves the count.
     """
     retry = None
     try:
-        refusal = await turn_refusal(job_args.user_id, llm_auth_provider, org_id)
+        check = await turn_refusal(job_args.user_id, llm_auth_provider, org_id)
+        refusal = check.refusal
+        if check.plan_live:
+            job_args = job_args.model_copy(update={"plan_ended_wait_count": 0})
         if refusal is not None and refusal.transient:
             retry = _reschedule_one_shot_after_limits_unreadable
     except Exception as exc:
@@ -1127,7 +1139,7 @@ async def _refuse_if_turn_may_not_start(
         )
         retry = _reschedule_one_shot_after_plan_unreadable
     if refusal is None:
-        return False
+        return job_args
     waits = refusal.kind == "usage" and refusal.window in ("daily", "weekly")
     if waits:
         retry = functools.partial(
@@ -1166,7 +1178,7 @@ async def _refuse_if_turn_may_not_start(
     )
     if not refusal.transient:
         await _tell_owner_why_skipped(job_args, routine, refusal, run=run)
-    return True
+    return None
 
 
 async def _tell_owner_why_skipped(
@@ -1284,13 +1296,6 @@ _RETRY_COUNT_FIELDS: dict[_RetryKind, str] = {
 _RETRIES_EACH_PLAN_RECHECK_STARTS_OVER = {
     field: 0 for kind, field in _RETRY_COUNT_FIELDS.items() if kind != "plan_ended"
 }
-# The retries a one-shot reaches only after the plan check let its fire
-# through, so the plan was live: renewed, or never ended. A plan that ends
-# again starts its 90 days over. An expert or plan lookup can fail before
-# that check, so those carry the count on.
-_RETRIES_PAST_THE_PLAN_CHECK: frozenset[_RetryKind] = frozenset(
-    {"cap", "limits", "usage"}
-)
 _MAX_RETRIES: dict[_RetryKind, int] = {
     "cap": _MAX_CAP_RETRIES,
     "expert_lookup": _MAX_EXPERT_LOOKUP_RETRIES,
@@ -1397,8 +1402,6 @@ async def _reschedule_one_shot(
     The retry fires a few minutes out, or at *run_at* when given.
     """
     counts = args.model_dump(include=set(_RETRY_COUNT_FIELDS.values()))
-    if retry_kind in _RETRIES_PAST_THE_PLAN_CHECK:
-        counts[_RETRY_COUNT_FIELDS["plan_ended"]] = 0
     field = _RETRY_COUNT_FIELDS[retry_kind]
     retry_count = counts[field]
     max_retries = _MAX_RETRIES[retry_kind]

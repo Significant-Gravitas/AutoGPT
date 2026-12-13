@@ -93,7 +93,8 @@ The organization never disappears, and nothing in it is removed
   still open. Runs, Otto turns (on any AI connection, onboarding interview
   turns included) and scheduled runs are refused with the `org_plan_ended`
   message, which ends "Contact AutoGPT to renew it." for owners, admins and
-  billing managers and "Ask its owner to renew it." for everyone else. Run,
+  billing managers and "Ask {owner} to renew it." for everyone else, naming
+  the owner the banner names ("its owner" when there is none to name). Run,
   Simulate, Schedule, a schedule's Run now, Rerun and Otto's chat input are
   disabled with that reason, and everyone sees a banner; owners, admins and
   billing managers get a **Renew** action that emails sales. The builder shows
@@ -114,12 +115,15 @@ The organization never disappears, and nothing in it is removed
   note; a one-shot one, and a chat's "Send at reset" or "Resume at reset",
   checks again hourly instead of being dropped, for up to 90 days. Each check
   starts the job's outage retries over, and a renewal starts the 90 days
-  over. A held follow-up is recorded as created only once; its retries after
-  a refused fire are recorded as before.
+  over: a plan read as live, not one that couldn't be read. A held follow-up
+  is recorded as created only once; its retries after a refused fire are
+  recorded as before.
 - **Renewal:** when an admin extends or replaces the plan, everything works
   again at once, with nothing for the organization to do: chat turns queued
   while it had ended start then, in the background of the admin's change,
-  and held schedules within the hour.
+  and held schedules within the hour. A plan change while that resume runs
+  asks it for one more pass, so a turn the earlier pass refused still
+  starts.
 - Otto's usage limits and workspace storage use the plan's tier for each member:
   every seat gets that tier's whole allowance, nothing is pooled. Each person's
   usage counters are their own in every organization.

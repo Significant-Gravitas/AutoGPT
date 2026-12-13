@@ -2,7 +2,7 @@
 they accept. ``org_plan_e2e_test.py`` drives them against the database."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import fastapi.testclient
@@ -12,6 +12,7 @@ import pytest_mock
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
 from backend.api.utils.exceptions import add_exception_handlers
+from backend.copilot import turn_queue
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.org_plan_admin import OrgCreditGrantResult
 from backend.util.background import spawn_background_task
@@ -39,7 +40,10 @@ def as_admin(mock_jwt_admin):
 @pytest.fixture(autouse=True)
 def resumed(mocker: pytest_mock.MockerFixture) -> AsyncMock:
     """The queued turns a plan change gives another look, which
-    ``turn_queue_test.py`` runs for real."""
+    ``turn_queue_test.py`` runs for real. No resume is under way, or asked
+    for again, at the start of a test, whatever another test left."""
+    mocker.patch.dict(org_plan_admin_routes._resuming, clear=True)
+    mocker.patch.object(org_plan_admin_routes, "_changed_while_resuming", set())
     return mocker.patch(f"{_ROUTES}.resume_queued_turns", AsyncMock())
 
 
@@ -129,6 +133,123 @@ async def test_setting_a_plan_gives_the_orgs_queued_turns_another_look_unwaited(
         return 0
 
     resumed.side_effect = resume
+    spawned = _record_spawns(mocker)
+
+    try:
+        async with _api() as api:
+            async with asyncio.timeout(_HANG_SECONDS):
+                response = await api.put("/admin/org-plans/orgs/org-1", json=_PLAN)
+                await resuming.wait()
+
+        assert response.status_code == 200, response.text
+        resumed.assert_awaited_once_with("org-1")
+    finally:
+        await _finish(done, spawned)
+
+
+@pytest.mark.asyncio
+async def test_a_plan_change_while_a_resume_runs_asks_it_for_one_more_pass(
+    mocker: pytest_mock.MockerFixture, resumed: AsyncMock
+):
+    """Repeated PUTs for one organization share the resume under way, which
+    makes one more pass once its current one ends; after it has ended, the
+    next PUT starts another."""
+    mocker.patch(f"{_ROUTES}.set_org_plan", AsyncMock(return_value=_SUMMARY))
+    done = asyncio.Event()
+
+    async def resume(_org_id: str) -> int:
+        await done.wait()
+        return 0
+
+    resumed.side_effect = resume
+    spawned = _record_spawns(mocker)
+
+    try:
+        async with _api() as api:
+            async with asyncio.timeout(_HANG_SECONDS):
+                for _ in range(3):
+                    answer = await api.put("/admin/org-plans/orgs/org-1", json=_PLAN)
+                    assert answer.status_code == 200, answer.text
+                assert len(spawned) == 1
+
+                done.set()
+                await spawned[0]
+                assert resumed.await_count == 2
+                answer = await api.put("/admin/org-plans/orgs/org-1", json=_PLAN)
+                assert answer.status_code == 200, answer.text
+
+        assert len(spawned) == 2
+    finally:
+        await _finish(done, spawned)
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_during_a_pass_that_refused_a_turn_still_starts_it(
+    mocker: pytest_mock.MockerFixture,
+):
+    """A pass that began while the plan was still ended refuses A's queued
+    turn and moves on. The renewal arrives while it is still on B: dropped
+    for the pass under way, it would leave A queued with nothing left to
+    start it. Each user here has one queued turn."""
+    mocker.patch(f"{_ROUTES}.set_org_plan", AsyncMock(return_value=_SUMMARY))
+    mocker.patch(f"{_ROUTES}.resume_queued_turns", turn_queue.resume_queued_turns)
+    queues = MagicMock()
+    queues.list_chat_session_users_by_status = AsyncMock(
+        return_value=["user-a", "user-b"]
+    )
+    mocker.patch.object(turn_queue, "chat_db", return_value=queues)
+    plan_ended = True
+    started: list[str] = []
+    on_b, renewed = asyncio.Event(), asyncio.Event()
+
+    async def dispatch_next_for_user(user_id: str) -> bool:
+        if user_id == "user-b" and not renewed.is_set():
+            on_b.set()
+            await renewed.wait()
+            return False
+        if plan_ended or user_id in started:
+            return False
+        started.append(user_id)
+        return True
+
+    mocker.patch.object(
+        turn_queue,
+        "dispatch_next_for_user",
+        new=AsyncMock(side_effect=dispatch_next_for_user),
+    )
+    spawned = _record_spawns(mocker)
+
+    try:
+        async with _api() as api:
+            async with asyncio.timeout(_HANG_SECONDS):
+                # Set while the end date is still past: the pass refuses A
+                # and is held on B.
+                await api.put("/admin/org-plans/orgs/org-1", json=_PLAN)
+                await on_b.wait()
+
+                plan_ended = False  # the admin corrects the end date
+                await api.put("/admin/org-plans/orgs/org-1", json=_PLAN)
+                renewed.set()
+                await asyncio.gather(*spawned)
+
+        assert started == ["user-a", "user-b"]
+    finally:
+        await _finish(renewed, spawned)
+
+
+_PLAN = {"tier": "BUSINESS", "seats": 5}
+
+
+def _api() -> httpx.AsyncClient:
+    """The routes on this test's own loop, so a resume they start in the
+    background runs there too."""
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+
+
+def _record_spawns(mocker: pytest_mock.MockerFixture) -> list[asyncio.Task]:
+    """The resumes the route starts, so a test can await each one."""
     spawned: list[asyncio.Task] = []
 
     def spawn(coro, *, name: str) -> asyncio.Task:
@@ -136,20 +257,15 @@ async def test_setting_a_plan_gives_the_orgs_queued_turns_another_look_unwaited(
         return spawned[-1]
 
     mocker.patch(f"{_ROUTES}.spawn_background_task", side_effect=spawn)
-    transport = httpx.ASGITransport(app=app)
+    return spawned
 
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
-        async with asyncio.timeout(_HANG_SECONDS):
-            response = await api.put(
-                "/admin/org-plans/orgs/org-1", json={"tier": "BUSINESS", "seats": 5}
-            )
-            await resuming.wait()
 
-    assert response.status_code == 200, response.text
-    resumed.assert_awaited_once_with("org-1")
+async def _finish(done: asyncio.Event, spawned: list[asyncio.Task]) -> None:
+    """Let every resume end and wait for it, whether the test passed or not,
+    so none outlives it."""
     done.set()
     async with asyncio.timeout(_HANG_SECONDS):
-        await spawned[0]
+        await asyncio.gather(*spawned)
 
 
 def test_credits_carry_their_reference(

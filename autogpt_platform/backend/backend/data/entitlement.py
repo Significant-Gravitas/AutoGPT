@@ -59,15 +59,18 @@ _REFUSALS: dict[PaywallReason, str] = {
     "not_member": "You aren't an active member of this organization.",
     "org_inactive": "This organization is no longer active.",
 }
-# Whom an ended plan's refusal sends its reader to: those who can renew it
-# (its owners, admins and billing managers, as the banner offers them Renew)
-# contact AutoGPT, everyone else asks its owner. A reader whose role can't be
-# read gets words that fit both.
-_RENEWAL: dict[bool | None, str] = {
-    True: "Contact AutoGPT to renew it.",
-    False: "Ask its owner to renew it.",
-    None: "Contact AutoGPT, or ask its owner, to renew it.",
-}
+# Whom an ended plan's refusal sends its reader to, as the banner does: those
+# who can renew it (its owners, admins and billing managers, whom the banner
+# offers Renew) contact AutoGPT, and everyone else asks its owner, named as
+# the banner names them. A reader whose role can't be read gets words that fit
+# both.
+RENEW_IT_YOURSELF = "Contact AutoGPT to renew it."
+RENEWER_UNKNOWN = "Contact AutoGPT, or ask its owner, to renew it."
+
+
+def ask_the_owner(owner_name: str | None) -> str:
+    """The last words for a reader who can't renew the plan themselves."""
+    return f"Ask {owner_name or 'its owner'} to renew it."
 
 
 class Entitlement(BaseModel):
@@ -87,12 +90,12 @@ def paywall_message(
     reason: PaywallReason,
     action: str = "use this feature",
     *,
-    can_renew: bool | None = None,
+    renewal: str = RENEWER_UNKNOWN,
 ) -> str:
     """What a refused person reads, in the 402 or the background refusal.
-    *can_renew* says whether they can renew an ended plan themselves, when
-    known: :func:`refusal_message` looks it up."""
-    return _REFUSALS[reason].format(action=action, renewal=_RENEWAL[can_renew])
+    *renewal* ends an ended plan's refusal by whom to ask, which
+    :func:`refusal_message` works out for the reader."""
+    return _REFUSALS[reason].format(action=action, renewal=renewal)
 
 
 async def refusal_message(
@@ -106,19 +109,27 @@ async def refusal_message(
     they can renew it themselves."""
     if reason != "org_plan_ended" or not org_id:
         return paywall_message(reason, action)
-    can_renew = await _can_renew_plan(user_id, org_id)
-    return paywall_message(reason, action, can_renew=can_renew)
+    return paywall_message(reason, action, renewal=await _whom_to_ask(user_id, org_id))
 
 
-async def _can_renew_plan(user_id: str, org_id: str) -> bool | None:
-    """Whether *user_id* can renew *org_id*'s plan themselves, or None when
-    their role can't be read: the refusal stands either way, and only its
-    last words depend on this."""
+async def _whom_to_ask(user_id: str, org_id: str) -> str:
+    """The ended plan's last words for *user_id*. The refusal stands whatever
+    these reads find: a role that can't be read gets words that fit both, and
+    an owner that can't be read is "its owner"."""
+    members = org_plan_db()
     try:
-        return await org_plan_db().query_member_can_renew(org_id, user_id)
+        can_renew = await members.query_member_can_renew(org_id, user_id)
     except Exception as exc:
         logger.warning(f"Could not read who may renew the plan of org {org_id}: {exc}")
-        return None
+        return RENEWER_UNKNOWN
+    if can_renew:
+        return RENEW_IT_YOURSELF
+    try:
+        owner_name = await members.query_owner_name(org_id)
+    except Exception as exc:
+        logger.warning(f"Could not read the owner of org {org_id}: {exc}")
+        owner_name = None
+    return ask_the_owner(owner_name)
 
 
 async def get_entitlement(user_id: str, org_id: str | None = None) -> Entitlement:

@@ -1,10 +1,8 @@
 "use client";
 
-import { Button } from "@/components/atoms/Button/Button";
-import { Link } from "@/components/atoms/Link/Link";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
-import { RENEW_PLAN_URL } from "@/services/org-team/plan-status";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { PlanRenewalAction } from "./components/PlanRenewalAction/PlanRenewalAction";
 import { getBannerCopy } from "./helpers";
 
 interface Props {
@@ -26,24 +24,11 @@ export function OrgPlanBanner({ className, organizationId }: Props) {
           <AlertDescription className="min-w-[12rem] flex-1">
             {copy.message}
             {copy.action === "contact" ? (
-              <>
-                {" "}
-                <Link href={RENEW_PLAN_URL} variant="secondary">
-                  Contact us
-                </Link>{" "}
-                to renew.
-              </>
+              <PlanRenewalAction action="contact" />
             ) : null}
           </AlertDescription>
           {copy.action === "renew" ? (
-            <Button
-              as="NextLink"
-              href={RENEW_PLAN_URL}
-              variant="primary"
-              size="small"
-            >
-              Renew
-            </Button>
+            <PlanRenewalAction action="renew" renewAs="button" />
           ) : null}
         </div>
       </Alert>

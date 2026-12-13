@@ -8153,7 +8153,7 @@ def test_an_interview_turn_is_refused_once_its_org_plan_ended(
         client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
 
     assert str(refused.value) == paywall_message(
-        "org_plan_ended", "send messages", can_renew=False
+        "org_plan_ended", "send messages", renewal="Ask its owner to renew it."
     )
     mocks.taken.assert_not_awaited()
 

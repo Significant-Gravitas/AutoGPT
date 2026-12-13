@@ -3739,9 +3739,12 @@ async def test_a_one_shot_still_over_its_limit_after_waiting_is_dropped(
     ]
 
 
-async def _fire(args: CopilotTurnJobArgs) -> dict[str, AsyncMock]:
-    """Fire *args* into its existing chat, with the dispatch mocked."""
-    mocks = {"schedule_turn": AsyncMock()}
+async def _fire(
+    args: CopilotTurnJobArgs, *, schedule_turn: AsyncMock | None = None
+) -> dict[str, AsyncMock]:
+    """Fire *args* into its existing chat, with the dispatch mocked (or
+    *schedule_turn*, such as one a busy slot refuses)."""
+    mocks = {"schedule_turn": schedule_turn or AsyncMock()}
     # The chat is in the job's own scope, or the fire refuses it as moved.
     session = MagicMock(
         archived_at=None,
@@ -3914,8 +3917,10 @@ async def test_a_follow_up_held_for_its_plan_is_recorded_as_created_once():
             _reschedule_one_shot_after_usage,
             resets_at=datetime.now(tz=timezone.utc) + timedelta(hours=3),
         ),
+        _reschedule_one_shot_after_limits_unreadable,
+        _reschedule_one_shot_after_plan_unreadable,
     ],
-    ids=["busy-slot", "used-up-limit"],
+    ids=["busy-slot", "used-up-limit", "unreadable-limits", "unreadable-plan"],
 )
 async def test_a_follow_up_retried_after_a_refused_fire_is_recorded_again(retry):
     """Each retry is a new job, which the feed and the schedule metrics count
@@ -3975,6 +3980,45 @@ async def test_a_follow_up_whose_plan_ends_again_after_its_renewal_is_held_from_
 
     held = client.add_copilot_turn_schedule.await_args.kwargs
     assert held["plan_ended_wait_count"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused_by", ["used-up-limit", "busy-slot"])
+@pytest.mark.parametrize("plan, hold_count_after", [("renewed", 0), ("unreadable", 40)])
+async def test_only_a_plan_read_as_live_starts_a_held_follow_ups_hold_over(
+    owner_gate,
+    post_notice,
+    chat_blocked_events,
+    refused_by,
+    plan,
+    hold_count_after,
+):
+    """A fire 40 checks into a hold finds the plan renewed, or can't read it
+    and lets the turn through; either way a used-up daily limit or a busy slot
+    then refuses the turn, and it is retried. Only a plan read as live starts
+    the hold over: after an outage the retry keeps the hold's checks, so its
+    90 days still end on time."""
+    client = AsyncMock()
+    if plan == "unreadable":
+        owner_gate.org_plan_has_ended.side_effect = ConnectionError(
+            "database unavailable"
+        )
+    dispatch = AsyncMock()
+    if refused_by == "used-up-limit":
+        owner_gate.check_rate_limit.side_effect = RateLimitExceeded(
+            "daily", datetime.now(tz=timezone.utc) + timedelta(hours=3)
+        )
+    else:
+        dispatch.side_effect = ConcurrentTurnLimitError("busy")
+
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client):
+        await _fire(
+            _args(run_at=_ONE_SHOT["run_at"], plan_ended_wait_count=40),
+            schedule_turn=dispatch,
+        )
+
+    retried = client.add_copilot_turn_schedule.await_args.kwargs
+    assert retried["plan_ended_wait_count"] == hold_count_after
 
 
 @pytest.mark.asyncio
