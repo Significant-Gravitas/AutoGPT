@@ -104,7 +104,7 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => {
 });
 
 async function goToTab(
-  name: "General" | "Members" | "Invitations" | "Teams" | "Billing",
+  name: "General" | "Members" | "Invitations" | "Teams" | "Spend",
 ) {
   await userEvent.click(await screen.findByRole("tab", { name }));
 }
@@ -154,7 +154,7 @@ describe("OrganizationSettingsPage", () => {
       "Members",
       "Invitations",
       "Teams",
-      "Billing",
+      "Spend",
     ]);
   });
 
@@ -183,9 +183,9 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.queryByText("Save changes")).toBeNull();
 
     expect(screen.queryByRole("tab", { name: "Invitations" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "Billing" })).toBeNull();
-    // Every member sees the organization's teams.
+    // Every member sees the organization's teams, and their own spend.
     expect(screen.getByRole("tab", { name: "Teams" })).toBeDefined();
+    expect(screen.getByRole("tab", { name: "Spend" })).toBeDefined();
 
     await goToTab("Members");
     await screen.findByTestId("org-members-section");
@@ -948,7 +948,7 @@ describe("OrganizationSettingsPage", () => {
     expect(screen.getByTestId("my-invitations-section")).toBeDefined();
     await goToTab("Invitations");
     expect(screen.getByTestId("my-invitations-section")).toBeDefined();
-    await goToTab("Billing");
+    await goToTab("Spend");
     expect(screen.getByTestId("my-invitations-section")).toBeDefined();
   });
 

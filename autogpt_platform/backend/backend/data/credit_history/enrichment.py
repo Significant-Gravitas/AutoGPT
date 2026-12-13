@@ -13,6 +13,7 @@ from prisma.types import (
     AgentGraphExecutionWhereInput,
     AgentGraphWhereInput,
     ChatSessionWhereInput,
+    LibraryAgentWhereInput,
 )
 from pydantic import BaseModel
 
@@ -31,7 +32,15 @@ async def enrich_credit_history(
     items: list[CreditTransactionItem],
     user_id: str,
     organization_id: str | None = None,
+    names_everywhere: bool = False,
+    opens_workflows: bool = True,
 ) -> list[CreditTransactionItem]:
+    """*items* with what each charge was for, as *user_id* may see it: the
+    workflow's name where they see it placed, or anywhere in the organization
+    with *names_everywhere* (its owner and admins, who see every charge in
+    detail); a link to a run only they may open. A reader whose role opens
+    none of the organization's workflows, runs or chats (not
+    *opens_workflows*: a billing manager) gets the names, and no links."""
     if not any(
         item.usage_execution_id or item.usage_graph_id or item.usage_chat_session_id
         for item in items
@@ -41,17 +50,43 @@ async def enrich_credit_history(
         await get_user_team_ids(user_id, organization_id) if organization_id else []
     )
     scope = visibility_filter(user_id, organization_id, team_ids)
+    name_scope = (
+        {"organizationId": organization_id}
+        if names_everywhere and organization_id
+        else scope
+    )
+    if not opens_workflows:
+        return await _named_only(items, cast(AgentGraphWhereInput, name_scope))
     execution_data, sessions = await asyncio.gather(
         _load_executions(items, user_id, cast(AgentGraphExecutionWhereInput, scope)),
         _load_sessions(items, user_id, organization_id),
     )
     executions, child_counts = execution_data
     refs, fallback = await _load_agent_refs(
-        items, executions, user_id, cast(AgentGraphWhereInput, scope)
+        items,
+        executions,
+        user_id,
+        cast(AgentGraphWhereInput, scope),
+        cast(AgentGraphWhereInput, name_scope),
     )
     execution_map = {execution.id: execution for execution in executions}
     return [
         _enrich_item(item, execution_map, refs, fallback, sessions, child_counts)
+        for item in items
+    ]
+
+
+async def _named_only(
+    items: list[CreditTransactionItem], name_scope: AgentGraphWhereInput
+) -> list[CreditTransactionItem]:
+    """*items* with the names of the workflows their reader sees placed, and
+    nothing to open."""
+    names = await _placed_graph_names(
+        sorted({item.usage_graph_id for item in items if item.usage_graph_id}),
+        name_scope,
+    )
+    return [
+        item.model_copy(update={"agent_name": names.get(item.usage_graph_id or "")})
         for item in items
     ]
 
@@ -145,6 +180,7 @@ async def _load_agent_refs(
     executions: list[AgentGraphExecution],
     user_id: str,
     scope: AgentGraphWhereInput,
+    name_scope: AgentGraphWhereInput,
 ) -> tuple[dict[tuple[str, int], _AgentRef], dict[str, _AgentRef]]:
     graph_ids = sorted(
         {e.agentGraphId for e in executions}
@@ -152,16 +188,24 @@ async def _load_agent_refs(
     )
     if not graph_ids:
         return {}, {}
+    # The Library entries the reader opens, by the Library's own placement rule:
+    # in an organization a team's workflow has the team's entry, which no one
+    # person owns. The entry for the latest version wins, and of two for the
+    # same version, the reader's own.
     libraries = await LibraryAgent.prisma().find_many(
         where={
-            "userId": user_id,
-            "agentGraphId": {"in": graph_ids},
-            "isDeleted": False,
+            "AND": [
+                cast(LibraryAgentWhereInput, scope),
+                {"agentGraphId": {"in": graph_ids}, "isDeleted": False},
+            ]
         },
         include={"AgentGraph": True},
         order=[{"agentGraphVersion": "asc"}, {"id": "asc"}],
     )
-    libraries = [library for library in libraries if library.AgentGraph]
+    libraries = sorted(
+        (library for library in libraries if library.AgentGraph),
+        key=lambda library: (library.agentGraphVersion, library.userId == user_id),
+    )
     graphs = await _load_accessible_graphs(executions, libraries, scope)
     current = {library.agentGraphId: library for library in libraries}
     exact = {
@@ -172,7 +216,7 @@ async def _load_agent_refs(
         graph_id: _library_ref(library) for graph_id, library in current.items()
     }
     # A charge whose run the reader can't open, another member's, keeps the
-    # name of a workflow the reader sees where it is placed.
+    # name of a workflow the reader sees where it is placed (`name_scope`).
     loaded = {execution.id for execution in executions}
     unnamed = sorted(
         {
@@ -183,7 +227,7 @@ async def _load_agent_refs(
             and item.usage_graph_id not in fallback
         }
     )
-    for graph_id, name in (await _placed_graph_names(unnamed, scope)).items():
+    for graph_id, name in (await _placed_graph_names(unnamed, name_scope)).items():
         fallback[graph_id] = _AgentRef(name=name)
     return {
         (execution.agentGraphId, execution.agentGraphVersion): _execution_ref(

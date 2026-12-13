@@ -40,6 +40,7 @@ from backend.data.model import User as AppUser
 from backend.data.model import UserCreditTransactionAdminView
 from backend.data.notifications import NotificationEventModel, OpsData
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
+from backend.data.spend_view import SpendView
 from backend.data.stripe_authentication import requires_authentication
 from backend.data.stripe_client import (
     api_base_override,
@@ -74,7 +75,11 @@ from backend.data.wallet_payment_state import invoice_paid_from_wallet
 from backend.notifications.queue import queue_notification_async
 from backend.util import posthog_client
 from backend.util.cache import cached
-from backend.util.exceptions import InsufficientBalanceError, NotFoundError
+from backend.util.exceptions import (
+    InsufficientBalanceError,
+    NotAuthorizedError,
+    NotFoundError,
+)
 from backend.util.feature_flag import Flag, get_feature_flag_value
 from backend.util.json import SafeJson, dumps
 from backend.util.metrics import DiscordChannel, discord_send_alert
@@ -210,6 +215,7 @@ class UserCreditBase(ABC):
         transaction_type: str | None = None,
         cursor: str | None = None,
         viewer_organization_id: str | None = None,
+        spend_view: SpendView | None = None,
     ) -> TransactionHistory:
         """
         Get the credit transactions for the user.
@@ -219,6 +225,8 @@ class UserCreditBase(ABC):
             transaction_count_limit (int): The transaction count limit.
             transaction_time_ceiling (datetime): The upper bound of the transaction time.
             transaction_type (str): The transaction type filter.
+            spend_view (SpendView): Which of an organization's charges the
+                reader sees; an organization's wallet needs it.
 
         Returns:
             TransactionHistory: The credit transactions for the user.
@@ -1612,10 +1620,17 @@ class UserCredit(UserCreditBase):
         transaction_type: str | None = None,
         cursor: str | None = None,
         viewer_organization_id: str | None = None,
+        spend_view: SpendView | None = None,
     ) -> TransactionHistory:
-        user_id = self._billing_user(user_id)
+        # A personal wallet is its owner's alone: no view applies to it, and no
+        # one else reads it, whatever an organization's membership says or
+        # however long ago the cached owner lookup ran.
+        owner = self._billing_user(user_id)
+        reader = spend_view.user_id if spend_view is not None else user_id
+        if user_id != owner or reader != owner:
+            raise NotAuthorizedError("Only its owner reads a personal wallet's history")
         return await get_credit_history(
-            user_id=user_id,
+            user_id=owner,
             transaction_count_limit=transaction_count_limit,
             transaction_time_ceiling=transaction_time_ceiling,
             transaction_type=transaction_type,

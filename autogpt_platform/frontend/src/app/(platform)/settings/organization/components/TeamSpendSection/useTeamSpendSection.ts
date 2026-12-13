@@ -1,18 +1,18 @@
 "use client";
 
-import { useGetV2PerTeamSpendBreakdown } from "@/app/api/__generated__/endpoints/orgs/orgs";
-import type { OrgSpendResponse } from "@/app/api/__generated__/models/orgSpendResponse";
+import { useGetV2SpendByTeamAndPerson } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import type { OrgSpend } from "@/app/api/__generated__/models/orgSpend";
 
-export function useTeamSpendSection(orgId: string, enabled: boolean) {
-  const query = useGetV2PerTeamSpendBreakdown(orgId, undefined, {
+export function useTeamSpendSection(orgId: string) {
+  const query = useGetV2SpendByTeamAndPerson(orgId, undefined, {
     query: {
-      enabled: enabled && Boolean(orgId),
-      select: (res) => res.data as OrgSpendResponse,
+      enabled: Boolean(orgId),
+      select: (res) => res.data as OrgSpend,
     },
   });
 
   return {
-    buckets: query.data?.teams ?? [],
+    spend: query.data ?? null,
     isLoading: query.isLoading,
     isError: query.isError,
     refetch: query.refetch,

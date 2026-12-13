@@ -10,6 +10,7 @@ from backend.api.features.billing.client_country import ClientCountry
 from backend.api.live_auth import (
     requires_live_org_permission as requires_org_permission,
 )
+from backend.api.live_auth import requires_live_spend_view
 from backend.api.model import RequestTopUp
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.checkout_audience import schedule_checkout_opened
@@ -24,6 +25,7 @@ from backend.data.credit import (
     get_credit_model,
     set_auto_top_up,
 )
+from backend.data.spend_view import SpendView
 from backend.util.product_analytics import track_checkout_started
 
 # All nine routes carry tags=["credits"] and only Security(requires_user), so
@@ -39,7 +41,8 @@ router = APIRouter(dependencies=[Security(requires_user)])
 # answer a plain member with 403 (SECRT-2449). The billing UI expects that: a
 # plain member's nav Wallet (GET /credits) and settings billing page say the
 # owner and billing managers manage the organization's credits, instead of
-# showing its balance and history.
+# showing its balance. The history is every member's, read through what their
+# role shows them (get_credit_history).
 BillingManagerContext = Annotated[
     RequestContext,
     requires_org_permission(OrgAction.MANAGE_BILLING),
@@ -249,23 +252,27 @@ async def get_user_auto_top_up(
 )
 async def get_credit_history(
     user_id: Annotated[str, Security(get_user_id)],
-    ctx: BillingManagerContext,
+    view: Annotated[SpendView, requires_live_spend_view()],
     transaction_time: datetime | None = None,
     transaction_type: str | None = None,
     transaction_count_limit: int = 100,
     cursor: str | None = None,
 ) -> TransactionHistory:
+    """The active wallet's history. In a team organization every member reads
+    it, each seeing the charges their role covers, unlike its balance; a
+    personal wallet's history is its owner's."""
     if transaction_count_limit < 1 or transaction_count_limit > 1000:
         raise ValueError("Transaction count limit must be between 1 and 1000")
 
-    credit_model = await get_credit_model(user_id, ctx.org_id)
+    credit_model = await get_credit_model(user_id, view.organization_id)
     return await credit_model.get_transaction_history(
         user_id=user_id,
         transaction_time_ceiling=transaction_time,
         transaction_count_limit=transaction_count_limit,
         transaction_type=transaction_type,
         cursor=cursor,
-        viewer_organization_id=ctx.org_id,
+        viewer_organization_id=view.organization_id,
+        spend_view=view,
     )
 
 

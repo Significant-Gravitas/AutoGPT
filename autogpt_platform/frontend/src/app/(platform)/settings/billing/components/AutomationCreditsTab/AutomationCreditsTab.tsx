@@ -11,8 +11,6 @@ export function AutomationCreditsTab() {
   const { isTeamOrg, isForbidden, balanceCents } =
     useAutomationCreditsBalance();
 
-  if (isForbidden) return <OrgCreditsManagedNotice />;
-
   if (!isTeamOrg) {
     return (
       <div className="flex flex-col gap-6">
@@ -25,12 +23,13 @@ export function AutomationCreditsTab() {
   }
 
   // A team organization's credits are added by AutoGPT, so there is no
-  // auto-refill; its usage and history load once the wallet answers, so a
-  // member without billing rights never fires their requests.
+  // auto-refill, and only its owner and billing managers see the balance.
+  // Everyone sees the charges their role covers, which load once the wallet
+  // has answered either way.
   return (
     <div className="flex flex-col gap-6">
-      <BalanceCard index={0} />
-      {balanceCents !== null ? (
+      {isForbidden ? <OrgCreditsManagedNotice /> : <BalanceCard index={0} />}
+      {balanceCents !== null || isForbidden ? (
         <>
           <UsageCard index={1} />
           <TransactionHistoryCard index={2} />

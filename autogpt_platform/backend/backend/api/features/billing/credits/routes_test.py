@@ -32,6 +32,7 @@ from backend.data.credit import (
 )
 from backend.data.model import TransactionHistory
 from backend.data.org_credit import OrgCreditModel
+from backend.data.spend_view import SpendView
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -71,6 +72,11 @@ async def _live_access_held(*_args, **_kwargs):
     yield True
 
 
+@asynccontextmanager
+async def _spend_view_held(user_id: str, organization_id: str, **_kwargs):
+    yield SpendView(user_id=user_id, organization_id=organization_id, kind="own")
+
+
 @pytest.fixture(autouse=True)
 def _live_access(monkeypatch):
     """The role check on the faked context still runs; only its live re-check
@@ -79,6 +85,7 @@ def _live_access(monkeypatch):
     monkeypatch.setattr(
         "backend.api.live_auth.live_org_permission_barrier", _live_access_held
     )
+    monkeypatch.setattr("backend.api.live_auth.live_spend_view", _spend_view_held)
 
 
 @pytest.fixture(autouse=True)
@@ -1057,8 +1064,9 @@ async def test_history_route_forwards_cursor_and_org_context(monkeypatch):
     monkeypatch.setattr(
         "backend.api.features.billing.credits.routes.get_credit_model", get_model
     )
+    view = SpendView(user_id="user", organization_id="org", kind="teams")
     result = await get_credit_history(
-        user_id="user", ctx=HISTORY_CONTEXT, cursor="cursor", transaction_count_limit=50
+        user_id="user", view=view, cursor="cursor", transaction_count_limit=50
     )
     get_model.assert_awaited_once_with("user", "org")
     model.get_transaction_history.assert_awaited_once_with(
@@ -1068,5 +1076,6 @@ async def test_history_route_forwards_cursor_and_org_context(monkeypatch):
         transaction_type=None,
         cursor="cursor",
         viewer_organization_id="org",
+        spend_view=view,
     )
     assert result.transactions == []

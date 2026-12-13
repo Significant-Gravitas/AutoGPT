@@ -46,6 +46,7 @@ from backend.api.rest_api import app
 from backend.data.credit import UserCreditBase, get_credit_model
 from backend.data.model import AutoTopUpConfig, TransactionHistory
 from backend.data.org_credit import OrgCreditModel
+from backend.data.spend_view import SpendView
 
 # The real application, not a locally-mounted subset: a private app carries only
 # the routers someone remembered to include, so a /credits route that moves to
@@ -147,12 +148,6 @@ GATED_ROUTES: list[GatedRoute] = [
         check_ok=lambda r: r.json() == "Auto top-up settings updated",
     ),
     GatedRoute(
-        name="get_credit_history",
-        method="GET",
-        path="/api/credits/transactions",
-        check_ok=lambda r: r.json()["transactions"] == [],
-    ),
-    GatedRoute(
         name="get_refund_requests",
         method="GET",
         path="/api/credits/refunds",
@@ -183,6 +178,11 @@ async def _live_access_held(*_args, **_kwargs):
     yield True
 
 
+@asynccontextmanager
+async def _spend_view_held(user_id: str, organization_id: str, **_kwargs):
+    yield SpendView(user_id=user_id, organization_id=organization_id, kind="own")
+
+
 @pytest.fixture(autouse=True)
 def _live_access(monkeypatch):
     """These tests check each route's permission rule; its live re-check of
@@ -194,6 +194,7 @@ def _live_access(monkeypatch):
         "live_resource_permission_barrier",
     ):
         monkeypatch.setattr(f"backend.api.live_auth.{name}", _live_access_held)
+    monkeypatch.setattr("backend.api.live_auth.live_spend_view", _spend_view_held)
 
 
 @pytest.fixture(autouse=True)
@@ -289,6 +290,25 @@ def test_credits_route_requires_manage_billing(
         # The gate rejects during dependency resolution, before the route body
         # ever reaches the org-pooled balance.
         credit_stubs.get_credit_model.assert_not_awaited()
+
+
+@pytest.mark.parametrize("role", list(ROLE_CASES))
+def test_every_member_reads_the_history_through_their_own_view(
+    role: str, test_user_id: str, credit_stubs: CreditStubs
+):
+    """The history holds charges, read by role (`backend.data.spend_view`),
+    not the balance: every member of the organization reads it, and the
+    model is handed the view the caller's live roles give them."""
+    _use_role(role, test_user_id)
+
+    resp = client.get("/api/credits/transactions")
+
+    assert resp.status_code == 200, resp.text
+    assert credit_stubs.get_credit_model.await_args.args[1] == ORG_ID
+    kwargs = credit_stubs.model.get_transaction_history.await_args.kwargs
+    assert kwargs["spend_view"] == SpendView(
+        user_id=test_user_id, organization_id=ORG_ID, kind="own"
+    )
 
 
 @pytest.mark.parametrize(
@@ -397,6 +417,10 @@ TRIAL_CREDITS_ROUTES = {
     "resume_trial",
     "start_trial_checkout",
 }
+# Routes that read an organization's charges, each through the caller's view of
+# them (`backend.data.spend_view`): every member has one, and none holds the
+# balance.
+CHARGES_BY_ROLE_ROUTES = {"get_credit_history"}
 PERSONAL_ACTIVATION_ROUTES = {
     "confirm_pro_activation",
     "get_current_pro_activation",
@@ -457,6 +481,13 @@ def test_every_credits_route_is_gated_or_explicitly_exempt():
             assert "get_request_context" not in _dependency_names(route.dependant), (
                 f"{route.name} now resolves an org context; it can reach pooled "
                 "credit and needs gating or its own documented reason"
+            )
+        elif route.name in CHARGES_BY_ROLE_ROUTES:
+            # Safe because its reader gets only the charges their role covers:
+            # the route reads them through the live spend view.
+            assert "spend_view_dependency" in _dependency_names(route.dependant), (
+                f"{route.name} no longer reads the charges through the caller's "
+                "spend view; it now needs MANAGE_BILLING or its own reason"
             )
         elif route.name in PERSONAL_ACTIVATION_ROUTES:
             # These act only on the authenticated user's subscription and
@@ -519,6 +550,11 @@ ORG_BALANCE_UNGATED: dict[str, str] = {
     "manage_payment_method": (
         "opens the caller's own Stripe portal; OrgCreditModel does not override "
         "create_billing_portal_session"
+    ),
+    "get_credit_history": (
+        "reads only the charges the caller's role covers, through the live "
+        "spend view every member has (backend.data.spend_view), never the "
+        "balance"
     ),
     "get_home_dashboard": (
         "SECRT-2648 withholds /home's pooled balance from a member without "

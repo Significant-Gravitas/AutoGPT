@@ -1,4 +1,5 @@
 import { useId } from "react";
+import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -13,6 +14,7 @@ import { cn } from "@/lib/utils";
 import {
   activityDescription,
   activityName,
+  chargedTo,
   formatActivityDate,
   isRunActive,
   libraryHref,
@@ -24,6 +26,7 @@ import { TransactionReceipt } from "./TransactionReceipt";
 
 type Props = {
   transaction: Transaction;
+  view: TransactionHistoryView;
   open: boolean;
   onToggle: (id: string) => void;
   loadedTransactions: Transaction[];
@@ -32,6 +35,7 @@ type Props = {
 
 export function TransactionRow({
   transaction,
+  view,
   open,
   onToggle,
   loadedTransactions,
@@ -86,6 +90,7 @@ export function TransactionRow({
           <td colSpan={4} className="p-0">
             <TransactionReceipt
               transaction={transaction}
+              view={view}
               receiptID={receiptID}
               loadedTransactions={loadedTransactions}
               onSelectRelated={onSelectRelated}
@@ -102,6 +107,14 @@ function TransactionActivity({ transaction }: { transaction: Transaction }) {
   const name = activityName(transaction);
   const posted = formatActivityDate(transaction.transaction_time);
   const agent = transaction.activity_type === "agent_run";
+  const detail = [
+    isRunActive(transaction)
+      ? statusLabel(transaction.execution_status || "")
+      : activityDescription(transaction),
+    chargedTo(transaction),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <div className="flex items-center gap-3">
       <span
@@ -129,9 +142,7 @@ function TransactionActivity({ transaction }: { transaction: Transaction }) {
           </Text>
         )}
         <Text variant="small" tone="secondary" className="mt-1">
-          {isRunActive(transaction)
-            ? statusLabel(transaction.execution_status || "")
-            : activityDescription(transaction)}
+          {detail}
         </Text>
         <Text
           variant="small"

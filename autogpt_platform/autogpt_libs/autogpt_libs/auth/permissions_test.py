@@ -165,6 +165,18 @@ _ORG_EXPECTED: dict[OrgAction, dict[str, bool]] = {
         "billing_manager": False,
         "member": False,
     },
+    OrgAction.VIEW_SPEND: {
+        "owner": True,
+        "admin": True,
+        "billing_manager": True,
+        "member": False,
+    },
+    OrgAction.VIEW_CHARGE_DETAILS: {
+        "owner": True,
+        "admin": True,
+        "billing_manager": False,
+        "member": False,
+    },
 }
 
 _ORG_ROLE_CTX = {
@@ -364,6 +376,15 @@ def test_at_the_org_home_a_viewer_views_no_team():
 
     assert (home.team_id, home.team_view_only) == (None, False)
     assert check_org_permission(home, OrgAction.MANAGE_MEMBERS) is True
+
+
+def test_in_a_team_they_belong_to_a_viewer_acts_by_their_team_role():
+    viewer = replace(_make_ctx(team_id="ws-1", is_org_admin=True), team_view_only=True)
+
+    member = viewer.in_team("ws-2", is_admin=True, is_billing_manager=False)
+
+    assert (member.team_id, member.team_view_only) == ("ws-2", False)
+    assert check_team_permission(member, TeamAction.VIEW_SPEND) is True
 
 
 # All 192 combinations. An owner or admin always has a role that covers
