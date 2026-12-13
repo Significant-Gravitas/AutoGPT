@@ -103,6 +103,9 @@ async def _stable_graph_view(
     if not for_export and not view_takes_workflow_locks(
         user_id, ctx.org_id, ctx.team_id
     ):
+        # Read without the lock, then served only if the graph lives where
+        # the request's scope decides: one in another workspace of the org
+        # takes the lock, so this read is dropped and made again under it.
         graph = await read()
         if graph is None or not view_takes_workflow_locks(
             user_id,
@@ -308,6 +311,8 @@ async def _graph_versions_view(
         include_subgraphs=True,  # needed to construct full credentials input schema
     )
     if not view_takes_workflow_locks(user_id, ctx.org_id, ctx.team_id):
+        # As in `_stable_graph_view`: dropped and read again under the lock
+        # when a version lives in another workspace of the org.
         graphs = await read()
         if not view_takes_workflow_locks(
             user_id,

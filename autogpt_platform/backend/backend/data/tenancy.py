@@ -846,7 +846,10 @@ def _checked_read(
     a team-org read lets go of them after its check (`backend.api.live_auth`),
     and the view barriers in its handler answer from that check instead of
     taking them again. A membership change that commits after the check doesn't
-    stop the view; the request's next check sees it.
+    stop the view; the request's next check sees it. Only a request that only
+    views keeps such reads (`request_scopes.answer_views_from_checks`): in any
+    other a view barrier takes the locks and holds them, so a write under it
+    holds them too.
 
     None for a barrier that creates, runs or deletes: it takes the locks
     again and holds them while it acts. None for a lease's barrier (a

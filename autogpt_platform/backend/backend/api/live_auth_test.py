@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from backend.api import live_auth
+from backend.data import request_scopes
 
 
 def _context() -> RequestContext:
@@ -81,16 +82,16 @@ def _viewer() -> RequestContext:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "org_action, team_action, hold_until_return, holds",
+    "org_action, team_action, hold_until_return, holds, keeps_checks",
     [
-        (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS, None, True),
-        (OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS, None, True),
-        (OrgAction.CREATE_RESOURCES, TeamAction.DELETE_AGENTS, None, True),
-        (OrgAction.SHARE_RESOURCES, TeamAction.VIEW_EXECUTIONS, None, True),
-        (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS, None, False),
-        (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_EXECUTIONS, None, False),
-        (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS, True, True),
-        (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS, False, False),
+        (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS, None, True, False),
+        (OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS, None, True, False),
+        (OrgAction.CREATE_RESOURCES, TeamAction.DELETE_AGENTS, None, True, False),
+        (OrgAction.SHARE_RESOURCES, TeamAction.VIEW_EXECUTIONS, None, True, False),
+        (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS, None, False, True),
+        (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_EXECUTIONS, None, False, True),
+        (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS, True, True, False),
+        (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS, False, False, False),
     ],
     ids=[
         "a write holds",
@@ -112,11 +113,14 @@ async def test_the_live_resource_dependency_holds_its_barrier_unless_it_only_vie
     team_action: TeamAction,
     hold_until_return: bool | None,
     holds: bool,
+    keeps_checks: bool,
     caller: Callable[[], RequestContext],
 ) -> None:
     """Held while the handler runs, or let go once checked: decided by the
     route's two actions (`tenancy.only_views`), or what it passes, never by
-    who is asking."""
+    who is asking. Only a route that only views and lets go keeps what its
+    barriers check, for its handler's view barriers to answer from; one that
+    writes and lets go checks again under a barrier of its own."""
     active = False
     bounded = None
 
@@ -138,14 +142,20 @@ async def test_the_live_resource_dependency_holds_its_barrier_unless_it_only_vie
             ),
         )
     )
-    iterator = dependency(user_id="user", ctx=caller())
+    ctx = caller()
+    with request_scopes.request_scope_record():
+        iterator = dependency(user_id="user", ctx=ctx)
 
-    assert await anext(iterator) == caller()
-    assert active is holds
-    # It admits the request, so a wait for a slot there is bounded.
-    assert bounded is True
-    await iterator.aclose()
+        assert await anext(iterator) == ctx
+        assert active is holds
+        # It admits the request, so a wait for a slot there is bounded.
+        assert bounded is True
+        scope = (ctx.user_id, ctx.org_id or "", ctx.team_id)
+        request_scopes.record_checked_read(scope, ctx)
+        kept = request_scopes.checked_context(*scope) is not None
+        await iterator.aclose()
     assert active is False
+    assert kept is keeps_checks
 
 
 @pytest.mark.asyncio

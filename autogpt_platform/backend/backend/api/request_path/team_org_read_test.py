@@ -11,22 +11,27 @@ runs waits for it, and one already under way when it starts stops it.
 
 Inside a read, a barrier that only views answers from the read's check
 (`backend.data.request_scopes.checked_context`); one that creates, runs or
-deletes takes the locks again, and a lease takes locks of its own.
+deletes takes the locks again, and a lease takes locks of its own. Only a
+read keeps such checks: in any other request a view barrier takes the locks
+and holds them, and a write sits under a barrier that creates, runs or
+deletes on the scope it writes into, as the External API's fork does.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from datetime import timedelta
-from unittest.mock import MagicMock
+from typing import Literal
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 from autogpt_libs.auth import OrgAction, RequestContext, TeamAction
 from prisma import Prisma
-from prisma.enums import OrgMemberStatus
+from prisma.enums import APIKeyPermission, OrgMemberStatus
 from pytest_mock import MockerFixture
 
+from backend.api.external.v2 import tenancy as v2_tenancy
 from backend.api.features.builder import db as builder_db
 from backend.api.features.library import _schedule_info
 from backend.api.features.library import db as library_db
@@ -37,12 +42,19 @@ from backend.api.request_path.conftest import (
     LOCK_WAIT,
     Account,
     Accounts,
+    held_exclusively,
     waiting_on,
 )
 from backend.api.rest_api import app
+from backend.data import graph as graph_db
 from backend.data import tenancy
+from backend.data.auth import api_key
 from backend.data.db import prisma
-from backend.data.request_scopes import record_checked_read, request_scope_record
+from backend.data.request_scopes import (
+    answer_views_from_checks,
+    record_checked_read,
+    request_scope_record,
+)
 from backend.data.round_trip_count import (
     TRANSACTION_COMMIT,
     TRANSACTION_START,
@@ -52,6 +64,7 @@ from backend.data.tenancy import (
     acquire_live_resource_lease,
     connect_live_transaction_lease_database,
     disconnect_live_transaction_lease_database,
+    live_agent_graph_access_barrier,
     live_resource_access_barrier,
     release_live_resource_lease,
 )
@@ -193,8 +206,14 @@ async def test_a_team_org_read_is_checked_once_under_the_locks_and_lets_go_first
     assert calls[check + 1].startswith("advisory lock tenancy"), made
     assert calls[check + 2].startswith(MEMBERSHIP_READ), made
     assert calls[check + 3] == TRANSACTION_COMMIT, made
-    # The handler's queries all come after the check's commit.
-    assert len(calls) > check + 4, made
+    # The handler's reads of its library entries and workflows all come
+    # after the check's commit.
+    handler = [
+        n
+        for n, call in enumerate(calls)
+        if "LibraryAgent" in call or "AgentGraph" in call
+    ]
+    assert handler and handler[0] > check + 3, made
     assert counted.most_open_transactions == 1, made
 
 
@@ -590,6 +609,17 @@ async def test_a_builder_search_records_the_search_under_its_locks(
     assert found and found[0] is not None, "the search landed after the removal"
 
 
+async def _let_go_within(key: str, seconds: float) -> bool:
+    """Whether no session holds *key* any more within *seconds*."""
+    try:
+        async with asyncio.timeout(seconds):
+            while await _lock_is_held(key):
+                await asyncio.sleep(0.05)
+    except TimeoutError:
+        return False
+    return True
+
+
 async def _lock_is_held(key: str) -> bool:
     """Whether some session holds *key*, either side."""
     rows = await prisma.query_raw(
@@ -652,11 +682,10 @@ async def test_a_team_org_library_view_lets_go_of_the_workflows_lock_before_the_
         async with asyncio.timeout(LOCK_WAIT):
             await paused.reached.wait()
         held_under_the_reads = await _lock_is_held(key)
+        asked_under_the_reads = asked.is_set()
         paused.go_on.set()
-        async with asyncio.timeout(LOCK_WAIT):
-            while await _lock_is_held(key):
-                await asyncio.sleep(0.05)
-        answered_by_then = answer.is_set()
+        # The scheduler is only answered below, once this has looked.
+        let_go_unanswered = await _let_go_within(key, LOCK_WAIT)
     finally:
         # The view, waiting on the scheduler or on its lock, goes on.
         paused.go_on.set()
@@ -665,8 +694,10 @@ async def test_a_team_org_library_view_lets_go_of_the_workflows_lock_before_the_
             response = await viewing
 
     assert held_under_the_reads
-    assert asked.is_set()
-    assert not answered_by_then
+    assert asked_under_the_reads, "the scheduler wasn't asked beside the lock"
+    assert (
+        let_go_unanswered
+    ), "the view held the workflow's lock until the scheduler answered"
     assert response.status_code == 200, response.text
 
 
@@ -676,7 +707,8 @@ async def test_someone_who_only_views_a_team_is_answered_from_their_check_only_t
 ):
     """An org admin who isn't in the team may only view it (`team_access`).
     No request builds their view-only context yet (the request gate is a
-    later change), so it is recorded here as a read's check records one. It
+    later change), so it is recorded here as a read's check records one, in
+    a request that opened its record as a read's check does. It
     answers a barrier that views, with no round trip, and never one that
     creates: that one takes the locks and reads the membership again, which
     has no place for them in the team, so it is refused."""
@@ -705,6 +737,7 @@ async def test_someone_who_only_views_a_team_is_answered_from_their_check_only_t
     )
     answers = {}
     with request_scope_record():
+        answer_views_from_checks()
         record_checked_read((admin.user_id, org_id, team_id), viewer)
         for access in ("view", "create"):
             with round_trips() as counted:
@@ -714,3 +747,179 @@ async def test_someone_who_only_views_a_team_is_answered_from_their_check_only_t
                     answers[access] = (allowed, counted.lock_statements_on("tenancy"))
 
     assert answers == {"view": (True, 0), "create": (False, 1)}
+
+
+async def _one_workflow_version(
+    graph_id: str,
+    access: Literal["view", "create"],
+    ctx: RequestContext = requires_live_resource_permission(
+        OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
+    ),
+) -> bool:
+    """A read whose handler, past its check, enters the barrier on one version
+    of a workflow in the request's scope, for *access*."""
+    async with live_agent_graph_access_barrier(
+        ctx.user_id, ctx.org_id, ctx.team_id, access, graph_id, 1
+    ) as allowed:
+        return allowed
+
+
+@pytest.fixture
+def one_workflow_version() -> Iterator[str]:
+    with _route(
+        "/api/request-path/one-workflow-version", _one_workflow_version, "GET"
+    ) as path:
+        yield path
+
+
+@pytest.mark.parametrize("access, checks", [("view", 1), ("create", 2)])
+async def test_past_a_reads_check_one_workflow_versions_barrier_views_from_it(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    round_trips: CountRoundTrips,
+    one_workflow_version: str,
+    access: str,
+    checks: int,
+):
+    """The barrier on one workflow version (`live_agent_graph_access_barrier`)
+    follows the scope barriers' rule. Viewing, it answers from the read's
+    check: no tenancy lock statement or membership read of its own, only the
+    workflow's lock. Creating, it takes the scope's locks and reads the
+    membership again, then the workflow's lock."""
+    me, org_id, team_id = await _team_member(accounts, monkeypatch)
+    workflow = await accounts.workflow(me, org_id, team_id)
+
+    with round_trips() as counted:
+        response = await api.get(
+            one_workflow_version,
+            params={"graph_id": workflow.graph_id, "access": access},
+            headers=me.headers(org_id=org_id, team_id=team_id),
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json() is True
+    made = str(counted)
+    # The read's own check, then the barrier's when it creates.
+    assert counted.lock_statements_on("tenancy") == checks, made
+    assert (
+        sum(call.startswith(MEMBERSHIP_READ) for call in counted.calls) == checks
+    ), made
+    assert counted.lock_statements_on("agent-graph") == 1, made
+
+
+async def _a_key(me: Account, org_id: str, team_id: str) -> str:
+    """A key of *me*'s with every permission, acting in *team_id*: its
+    plaintext."""
+    _, plaintext = await api_key.create_api_key(
+        name="request path",
+        user_id=me.user_id,
+        permissions=list(APIKeyPermission),
+        organization_id=org_id,
+        team_id_restriction=team_id,
+    )
+    return plaintext
+
+
+async def _forks_of(graph_id: str, db: Prisma = prisma) -> dict[str, bool]:
+    """Each copy of the workflow, and whether it has its library entry."""
+    copies = await db.agentgraph.find_many(where={"forkedFromId": graph_id})
+    entries = await db.libraryagent.find_many(
+        where={"agentGraphId": {"in": [copy.id for copy in copies]}}
+    )
+    listed = {entry.agentGraphId for entry in entries}
+    return {copy.id: copy.id in listed for copy in copies}
+
+
+async def test_a_removal_that_starts_while_an_external_api_fork_writes_waits_for_it(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    pause: _Pause,
+):
+    """The External API's fork views the workflow it copies, then writes the
+    copy where its key acts. Its route's check holds nothing, so the copy's
+    own check for creating holds the scope's locks while it writes. The fork
+    is paused before its first write: a removal of the member waits for it,
+    and finds the copy whole, its workflow and its library entry."""
+    me, org_id, team_id = await _team_member(accounts, monkeypatch)
+    workflow = await accounts.workflow(me, org_id, team_id)
+    plaintext = await _a_key(me, org_id, team_id)
+    # The plan isn't what this is about.
+    monkeypatch.setattr(v2_tenancy, "enforce_entitlement", AsyncMock())
+    fork_graph = graph_db.fork_graph
+
+    async def fork_after_a_pause(*args, **kwargs):
+        await pause.here()
+        return await fork_graph(*args, **kwargs)
+
+    monkeypatch.setattr(graph_db, "fork_graph", fork_after_a_pause)
+    found: list[dict[str, bool]] = []
+
+    async def look(tx: Prisma) -> None:
+        found.append(await _forks_of(workflow.graph_id, tx))
+
+    forking = asyncio.create_task(
+        api.post(
+            f"/api/v2/library/agents/{workflow.library_agent_id}/fork",
+            headers={"X-API-Key": plaintext},
+        )
+    )
+    removal: asyncio.Task | None = None
+    try:
+        async with asyncio.timeout(LOCK_WAIT):
+            await pause.reached.wait()
+        removal = asyncio.create_task(_suspend_in_team(me, team_id, look))
+        waited = await _waits(removal, _scope_locks(me, org_id, team_id))
+    finally:
+        # The fork is the lock holder: let it go before awaiting the removal.
+        pause.go_on.set()
+        async with asyncio.timeout(LOCK_WAIT):
+            response = await forking
+        if removal is not None:
+            async with asyncio.timeout(LOCK_WAIT):
+                await removal
+
+    assert waited, "the removal didn't wait for the fork's writes"
+    assert response.status_code == 201, response.text
+    assert found and list(found[0].values()) == [True], found
+    assert list((await _forks_of(workflow.graph_id)).values()) == [True]
+
+
+async def test_an_external_api_fork_into_another_team_holds_that_teams_lock(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The workflow lives in one team and the key acts in another, where the
+    copy goes. A change holding that team's lock, as archiving it does, is
+    under way: the fork waits for it before writing, though the source's
+    team is free, then writes the copy there."""
+    me, org_id, team_id = await _team_member(accounts, monkeypatch)
+    other_team = await accounts.team(org_id, me)
+    workflow = await accounts.workflow(me, org_id, team_id)
+    plaintext = await _a_key(me, org_id, other_team)
+    monkeypatch.setattr(v2_tenancy, "enforce_entitlement", AsyncMock())
+    team_lock = f"tenancy:team:{other_team}"
+
+    async with held_exclusively(team_lock) as commit:
+        forking = asyncio.create_task(
+            api.post(
+                f"/api/v2/library/agents/{workflow.library_agent_id}/fork",
+                headers={"X-API-Key": plaintext},
+            )
+        )
+        try:
+            waited = await _waits(forking, [team_lock])
+        finally:
+            # The change is the lock holder: commit it before awaiting the fork.
+            await commit()
+            async with asyncio.timeout(LOCK_WAIT):
+                response = await forking
+
+    assert waited, "the fork wrote into a team without holding its lock"
+    assert response.status_code == 201, response.text
+    copies = await prisma.agentgraph.find_many(
+        where={"forkedFromId": workflow.graph_id}
+    )
+    assert [copy.teamId for copy in copies] == [other_team]

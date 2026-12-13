@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import uuid
@@ -1712,6 +1713,57 @@ async def test_get_library_agent_rejects_missing_graph(mocker):
         await db.get_library_agent("library-id", "test-user")
 
     mock_from_db.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_library_agent_cancels_its_schedule_read_when_its_check_fails(
+    mocker,
+):
+    """The schedules are read from the scheduler beside the entry. When the
+    scope's check fails as it lets go, after the entry was read, that read is
+    cancelled, not left running."""
+    library_agent = MagicMock(
+        id="library-id",
+        userId="test-user",
+        isDeleted=False,
+        organizationId="org-1",
+        teamId="team-1",
+        agentGraphId="graph-1",
+    )
+    mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
+    mock_library_agent.return_value.find_unique = mocker.AsyncMock(
+        return_value=library_agent
+    )
+    asked, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def unanswered_schedules(*_args, **_kwargs):
+        asked.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def read_once_the_scheduler_is_asked(*_args, **_kwargs):
+        await asked.wait()
+        return MagicMock()
+
+    mocker.patch.object(db, "_fetch_schedule_info", unanswered_schedules)
+    mocker.patch.object(
+        db, "_get_checked_library_agent", read_once_the_scheduler_is_asked
+    )
+
+    @asynccontextmanager
+    async def fails_as_it_lets_go(*_args, **_kwargs):
+        yield True
+        raise RuntimeError("the check's transaction didn't commit")
+
+    mocker.patch.object(db, "live_resource_access_barrier", fails_as_it_lets_go)
+
+    with pytest.raises(RuntimeError, match="didn't commit"):
+        await db.get_library_agent("library-id", "test-user")
+    async with asyncio.timeout(10):
+        await cancelled.wait()
 
 
 @pytest.mark.asyncio

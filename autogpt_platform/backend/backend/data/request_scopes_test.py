@@ -129,20 +129,39 @@ def _checked(team_id: str | None, *, admin: bool = True) -> RequestContext:
     )
 
 
+def test_only_a_request_that_opened_the_record_keeps_its_checks():
+    """A request that writes, or one on the External API, never opens it: a
+    check its barriers make there answers no later barrier, so each of them
+    takes its scope's locks and holds them while a write runs under it."""
+    scope = ("user-1", "org-1", "team-1")
+    with request_scopes.request_scope_record():
+        request_scopes.record_checked_read(scope, _checked("team-1"))
+        before = request_scopes.checked_context(*scope)
+        request_scopes.answer_views_from_checks()
+        request_scopes.record_checked_read(scope, _checked("team-1"))
+        after = request_scopes.checked_context(*scope)
+
+    assert before is None
+    assert after is not None
+
+
 @pytest.mark.asyncio
 async def test_a_task_that_outlives_the_request_neither_records_nor_reads_checks():
     """Barriers record checks as the request runs, so emptying the record at
     its end isn't enough: a task made with a plain ``create_task`` could
-    record a fresh check afterwards and answer from it."""
+    record a fresh check afterwards and answer from it, or open the record
+    again first."""
     request_over = asyncio.Event()
     scope = ("user-1", "org-1", "team-1")
 
     async def outlive_the_request() -> RequestContext | None:
         await request_over.wait()
+        request_scopes.answer_views_from_checks()
         request_scopes.record_checked_read(scope, _checked("team-1"))
         return request_scopes.checked_context(*scope)
 
     with request_scopes.request_scope_record():
+        request_scopes.answer_views_from_checks()
         request_scopes.record_checked_read(scope, _checked("team-1"))
         assert request_scopes.checked_context(*scope) is not None
         outliving = asyncio.create_task(outlive_the_request())
@@ -152,11 +171,12 @@ async def test_a_task_that_outlives_the_request_neither_records_nor_reads_checks
         assert await outliving is None
 
 
-def test_a_check_that_finds_no_membership_forgets_every_check_of_the_org():
+def test_a_check_that_finds_them_out_of_the_scope_forgets_every_check_of_the_org():
     """Whichever part of the membership ended, nothing recorded for the org
     is proven any more; another org's checks stand."""
     other_org = ("user-1", "org-2", "team-9")
     with request_scopes.request_scope_record():
+        request_scopes.answer_views_from_checks()
         for team_id in ("team-1", "team-2"):
             request_scopes.record_checked_read(
                 ("user-1", "org-1", team_id), _checked(team_id)
@@ -181,6 +201,7 @@ def test_a_check_with_other_org_roles_forgets_the_checks_made_with_the_old_ones(
     again. Read with the same org roles, the team check stands; with other
     ones (no longer an admin), it is forgotten, so a view there checks again."""
     with request_scopes.request_scope_record():
+        request_scopes.answer_views_from_checks()
         request_scopes.record_checked_read(
             ("user-1", "org-1", "team-1"), _checked("team-1", admin=True)
         )
