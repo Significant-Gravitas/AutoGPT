@@ -4,7 +4,7 @@ Each platform release's highlights are posted to #announcements in the public Au
 
 - Publishing a release posts it.
 - Editing the notes edits the post.
-- Deleting the release removes the post.
+- Deleting the release removes the post. When a new release has already taken the same tag, that holds only for tags whose relay sends `release_id` (see How it runs).
 
 Nobody approves each post. A person writes the release notes, and the post copies their `## ✨ Highlights` section.
 
@@ -46,7 +46,9 @@ The code:
 
 ## How it runs
 
-- **`relay`** runs on each release event for an `autogpt-platform-*` tag. It holds no secret. It dispatches the same workflow on `master`.
+- **`relay`** runs on each release event for an `autogpt-platform-*` tag. It holds no secret. It dispatches the same workflow on `master` with the tag and the event. When the tag's own copy of the relay sends `release_id`, it passes the release's id too; older tags' relays don't send it.
+  - With the id, a `deleted` or `unpublished` run finds the post by it and removes only that release's post, even when a new release has taken the tag. The new release is posted by its own events.
+  - Without it, the run reads the release at the tag. If a new release has already taken the tag, the run doesn't find the old post.
 - **`check`** runs on a release's `released` and `edited` events, in the release's own run. It holds no secret and only reads. It checks the release notes and fails when they need a person, such as notes with no Highlights section. A passing check says nothing about the Discord post itself: the `post` run's summary says what happened there.
 - **`post`** runs on `master` only. It reads the release fresh from GitHub, renders the message, and posts, edits or removes it through the channel's webhook. Runs for the same release and target go one at a time; the others wait their turn.
 
@@ -101,7 +103,7 @@ A `sync` of a release with no Highlights section fails and says so. Releases old
 - **"Post state unknown":** look in #announcements. If a post for that release is there, delete it, then run a `sync`.
 - **A post a moderator deleted** stays deleted until someone runs a `sync`.
 - **A release moved back to draft** starts no run, so its post stays. Run a `remove` for its tag.
-- **A release deleted together with its tag** may not start the workflow. Run a `remove` for that tag.
+- **A release deleted together with its tag** may not start the workflow. Run a `remove` for that tag. Its record is still found after the release and the tag are both gone.
 
 ## The webhook secret
 
@@ -116,7 +118,7 @@ A release runs the workflow file from its own tag, so older tags start the curre
 
 - the workflow's file name;
 - the branch name `master`;
-- the input names `tag`, `target`, `action` and `event`;
+- the input names `tag`, `target`, `action`, `event` and `release_id`;
 - the script's path, and the variables its check mode reads: `ANNOUNCE_MODE=check`, `ANNOUNCE_TAG`, `ANNOUNCE_EVENT`, `ANNOUNCE_ENVIRONMENT` and `GH_TOKEN`. If the job is ever retired, leave a script at that path that exits 0.
 
 New inputs need defaults.

@@ -454,6 +454,7 @@ async def test_extraction_runs_on_gpt_6_luna_with_reasoning_off_in_the_cloud():
 
     mock_client = _extraction_client()
     cloud = ChatConfig(
+        use_local=False,
         use_openrouter=True,
         api_key="or-key",
         base_url="https://openrouter.ai/api/v1",

@@ -9,6 +9,7 @@ import asyncio
 import pickle
 import uuid
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from prisma.enums import SubscriptionTier
@@ -22,6 +23,7 @@ from backend.data.user import is_user_account_closed as _REAL_IS_USER_ACCOUNT_CL
 from backend.data.user import is_user_banned as _REAL_IS_USER_BANNED
 from backend.data.user import is_user_refused as _REAL_IS_USER_REFUSED
 from backend.executor import direct_block_execution, direct_block_run_parent
+from backend.util import posthog_client
 
 # Every module that imports the check by name.
 _PAYWALL_CHECK_SITES = (
@@ -97,6 +99,15 @@ def _fresh_limiters(
             window_seconds=limiter.window_seconds,
         )
         monkeypatch.setattr(module, name, fresh)
+
+
+@pytest.fixture
+def posthog_capture(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """A stub PostHog client's ``capture``, which records every event sent.
+    Read it with ``backend.util.posthog_test_helpers``."""
+    posthog = Mock()
+    monkeypatch.setattr(posthog_client, "get_posthog_client", lambda: posthog)
+    return posthog.capture
 
 
 @pytest.fixture

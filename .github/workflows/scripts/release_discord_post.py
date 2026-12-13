@@ -62,6 +62,9 @@ EVENTS = ("manual", "published", "released", "edited", "deleted", "unpublished")
 REPOST_EVENTS = ("published", "released")
 # Automatic runs whose post may ping.
 PING_EVENTS = ("published", "released", "edited")
+# Automatic runs for a release that went. Given its id, they remove only that
+# release's post.
+GONE_EVENTS = ("deleted", "unpublished")
 # An automatic run posts only a release published this recently.
 FRESH_WINDOW = datetime.timedelta(hours=24)
 STATUS_PAGES = 10
@@ -94,6 +97,7 @@ GITHUB_TRIES = 3
 
 TAG_RE = re.compile(r"autogpt-platform-(?:beta-)?v([0-9]+)\.([0-9]+)\.([0-9]+)")
 ID_RE = re.compile(r"[0-9]{17,20}")
+RELEASE_ID_RE = re.compile(r"[0-9]{1,20}")
 WEBHOOK_RE = re.compile(
     r"https://discord\.com/api/(?:v[0-9]{1,2}/)?webhooks/([0-9]{17,20})/([A-Za-z0-9_-]{20,100})"
 )
@@ -227,6 +231,17 @@ def check_inputs(env: Mapping[str, str], mode: str = "") -> tuple[str, tuple[int
     if mode != "check" and env.get("GITHUB_REF") != "refs/heads/master":
         raise AnnounceError("This job runs only on master.")
     return tag, version, action, event, environment
+
+
+def release_id_input(env: Mapping[str, str]) -> int | None:
+    """The id of the release the event was about, which the relay passes.
+    Empty from older tags' relays and from runs started by hand."""
+    value = env.get("ANNOUNCE_RELEASE_ID", "")
+    if not value:
+        return None
+    if not RELEASE_ID_RE.fullmatch(value):
+        raise AnnounceError("Unknown release id.")
+    return int(value)
 
 
 def ping_role_for(env: Mapping[str, str], environment: str) -> tuple[str | None, bool]:
@@ -970,6 +985,8 @@ class Context:
     outcome: str = "clean"
     failure: str | None = None
     release: dict | None = None
+    # The release the event was about, from the relay; None without one.
+    release_id: int | None = None
 
     def say(self, text: str) -> None:
         """Fixed text and validated values only: never anything from the notes."""
@@ -1142,6 +1159,19 @@ def remove(ctx: Context, record: Record) -> None:
     ctx.say(f"Removed message {record.message_id}.")
 
 
+def take_down(ctx: Context, release_id: int | None) -> None:
+    """Removes the post recorded for one release, or, without an id, every
+    post recorded on the tag."""
+    records = read_records(ctx.github, ctx.tag, ctx.record_environment, release_id)
+    if any(record.half_written for record in records):
+        raise AnnounceError(UNKNOWN_STATE)
+    posted = [record for record in records if record.state == "posted"]
+    for record in posted:
+        remove(ctx, record)
+    if not posted:
+        ctx.say("The release is not published, and no post is recorded: nothing to do.")
+
+
 def published_recently(release: dict, now: datetime.datetime) -> bool:
     published = str(release.get("published_at") or "")
     try:
@@ -1167,19 +1197,18 @@ def sync(ctx: Context) -> None:
             ctx.say("Nothing to remove: no post is recorded for this release.")
         return
 
+    if ctx.event in GONE_EVENTS and ctx.release_id is not None:
+        # The release the event named is gone. Its post is found by that id,
+        # never by what is at the tag now: a release published again on the
+        # same tag is posted by its own events.
+        take_down(ctx, ctx.release_id)
+        return
+
     release = ctx.github.release(ctx.tag)
     ctx.release = release
     live = release is not None and not release.get("draft") and not release.get("prerelease")
     if not live:
-        release_id = release.get("id") if release and isinstance(release.get("id"), int) else None
-        records = read_records(ctx.github, ctx.tag, ctx.record_environment, release_id)
-        if any(record.half_written for record in records):
-            raise AnnounceError(UNKNOWN_STATE)
-        posted = [record for record in records if record.state == "posted"]
-        for record in posted:
-            remove(ctx, record)
-        if not posted:
-            ctx.say("The release is not published, and no post is recorded: nothing to do.")
+        take_down(ctx, release.get("id") if release and isinstance(release.get("id"), int) else None)
         return
 
     if not isinstance(release.get("id"), int):
@@ -1357,7 +1386,9 @@ def notify(ctx: Context, notice_url: str, transport: Transport, sleep: Callable[
     else:
         return 0  # quiet: the team was told while the release was fresh
     release_id = (ctx.release or {}).get("id")
-    release_id = release_id if isinstance(release_id, int) else None
+    # Without a release read from GitHub, as when a gone release's run takes
+    # its post down by id, the ledger is the event's release's.
+    release_id = release_id if isinstance(release_id, int) else ctx.release_id
     if kind is None or ctx.event == "manual":
         # Manual runs never send. A clean run, manual or automatic, clears.
         if kind is None and release_id is not None:
@@ -1439,6 +1470,7 @@ def run(
     try:
         mode = check_mode(env)
         tag, version, action, event, environment = check_inputs(env, mode)
+        release_id = release_id_input(env)
         if mode == "check":
             # Read-only: no Discord client, and the webhook variable is never read.
             def say(text: str) -> None:
@@ -1494,6 +1526,7 @@ def run(
             out=out,
             summary=summary,
             now=now or datetime.datetime.now(datetime.timezone.utc),
+            release_id=release_id,
         )
         ctx.say(f"{tag}: {action} after {event}, in {environment}.")
         code = 0

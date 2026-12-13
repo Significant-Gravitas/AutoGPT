@@ -1,9 +1,10 @@
-import { applyTier, stripTierRoles, type ApplyOutcome } from "./apply";
+import { applyTier, restoreAfterAbortedMove, stripTierRoles, type ApplyOutcome } from "./apply";
 import { BADGE_METADATA_KEY } from "./badge";
 import { randomToken, sha256Base64Url } from "./crypto";
 import {
   currentUserId,
   exchangeCode,
+  getMember,
   joinGuild,
   revokeToken,
   writeRoleConnection,
@@ -184,13 +185,29 @@ export async function completeLink(
   // The link follows GitHub: another Discord account's link to this GitHub
   // account loses its tier roles, and the extra roles the bot gave it, right
   // before the link moves. If Discord won't take them off, the link stays
-  // where it is, so no account is left holding them without a link.
+  // where it is, so no account is left holding them without a link, and that
+  // account gets back what the move had already taken off.
   const tiers = await getTiers(env);
   const extras = await getExtraRoles(env);
   const previous = await getLinkByGitHub(env, github.id);
   if (previous !== null && previous.discord_id !== input.discordId) {
-    if (!(await stripTierRoles(env, deps, previous, tiers, extras, true))) {
+    const strip = await stripTierRoles(env, deps, previous, tiers, extras, true);
+    if (!strip.done) {
+      await restoreAfterAbortedMove(env, deps, previous, strip.removed, now);
       throw new Error("the previous account's tier roles couldn't be removed");
+    }
+  }
+
+  // On a relink to a different GitHub account, the roles this member holds
+  // now decide which extra-role records the new link keeps. The record is read
+  // first, so `saveLink` can tell whether a grant landed after the roles.
+  let heldRoles: string[] | null = null;
+  const current = await getLinkByDiscord(env, input.discordId);
+  if (current !== null && current.github_id !== github.id) {
+    try {
+      heldRoles = (await getMember(env, deps, input.discordId))?.roles ?? [];
+    } catch (error) {
+      log("relink_roles_unread", { error: String(error) });
     }
   }
 
@@ -202,6 +219,8 @@ export async function completeLink(
     merged: counts?.merged ?? 0,
     now,
     dirty: counts === null,
+    heldRoles,
+    expectedState: current?.extra_state ?? null,
   });
 
   let badgeWritten = false;
@@ -257,7 +276,7 @@ async function unlink(env: Env, deps: Deps, discordId: string, accessToken: stri
   const row = await getLinkByDiscord(env, discordId);
   let rolesRemoved = true;
   if (row !== null) {
-    rolesRemoved = await stripTierRoles(env, deps, row, await getTiers(env), await getExtraRoles(env), false);
+    rolesRemoved = (await stripTierRoles(env, deps, row, await getTiers(env), await getExtraRoles(env), false)).done;
     // The link goes even if a role couldn't be taken off: the member asked
     // for their data to be deleted, and the page tells them about the role.
     await deleteLink(env, discordId);
