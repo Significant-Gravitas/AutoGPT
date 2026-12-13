@@ -45,6 +45,12 @@ TEAM_ADMINS = (
     "an admin of the team this workflow belongs to, or an organization owner or "
     "admin,"
 )
+# Sharing a team's workflow, unlike seeing or stopping its shares, takes an
+# owner or admin into the team.
+TEAM_ADMINS_TO_SHARE = (
+    "an admin of the team this workflow belongs to, or an organization owner or "
+    "admin in that team,"
+)
 ITS_OWNER = "the workflow's owner, or an organization owner or admin,"
 ORG_ADMINS = "an organization owner or admin"
 JOIN_THE_TEAM = "Join this workflow's team to share it."
@@ -244,12 +250,32 @@ async def test_a_private_teams_workflow_offers_no_joining_it_yourself(org: Org):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_an_admin_in_the_team_in_a_role_without_its_workflows_is_named_no_team(
+    org: Org,
+):
+    """The organization's admin is in Research only as its billing manager,
+    a role that doesn't see its workflows. They may not share Research's
+    workflow, and since they're in Research already, the list doesn't tell
+    them to join it."""
+    await team_db.add_team_member(
+        org.research, org.org_admin, org.id, is_billing_manager=True
+    )
+    ctx = await _as(org.org_admin, org)
+
+    assert await _standing(ctx, org.teams) == (False, None)
+    with pytest.raises(HTTPException) as refused:
+        await _share(ctx, org.teams, org.design)
+    assert (refused.value.status_code, refused.value.detail) == (403, ROLE_REFUSES)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_an_admin_who_joined_is_refused_once_out_of_the_team_or_it_is_deleted(
     org: Org,
 ):
     """Their membership is read as it is when they share: removed from the
     team, they're told to join it again; once the team is deleted, nobody
-    joins it. They still see and stop its workflow's shares."""
+    joins it, and the list names no team. They still see and stop its
+    workflow's shares."""
     studio, workflow = await _studio(org)
     ctx = await _as(org.org_admin, org)
     await team_db.join_team(studio, org.org_admin, org.id)
@@ -267,6 +293,7 @@ async def test_an_admin_who_joined_is_refused_once_out_of_the_team_or_it_is_dele
     with pytest.raises(HTTPException) as refused:
         await _share(ctx, workflow, org.design)
     assert (refused.value.status_code, refused.value.detail) == (403, ROLE_REFUSES)
+    assert await _standing(ctx, workflow) == (False, None)
     assert await _shares(ctx, workflow) == [grant.id]
     await _stop(ctx, workflow, grant.id)
     assert await _shares(ctx, workflow) == []
@@ -364,17 +391,18 @@ async def _assert_refused(ctx: RequestContext, grant: GrantResponse, who: str) -
     """*ctx* may neither share *grant*'s workflow again, nor see its shares,
     nor stop *grant*: each is refused saying who may, and *grant* stays."""
     graph_id = grant.agent_graph_id
-    attempts: tuple[tuple[str, Callable[[], Awaitable[object]]], ...] = (
-        ("share it", lambda: _share(ctx, graph_id, grant.principal_id)),
-        ("see who it's shared with", lambda: _shares(ctx, graph_id)),
-        ("stop sharing it", lambda: _stop(ctx, graph_id, grant.id)),
+    who_shares = TEAM_ADMINS_TO_SHARE if who == TEAM_ADMINS else who
+    attempts: tuple[tuple[str, str, Callable[[], Awaitable[object]]], ...] = (
+        ("share it", who_shares, lambda: _share(ctx, graph_id, grant.principal_id)),
+        ("see who it's shared with", who, lambda: _shares(ctx, graph_id)),
+        ("stop sharing it", who, lambda: _stop(ctx, graph_id, grant.id)),
     )
-    for action, attempt in attempts:
+    for action, who_may, attempt in attempts:
         with pytest.raises(HTTPException) as refused:
             await attempt()
         assert (refused.value.status_code, refused.value.detail) == (
             403,
-            f"Only {who} can {action}",
+            f"Only {who_may} can {action}",
         )
     assert await prisma.models.AgentGraphGrant.prisma().count(where={"id": grant.id})
 

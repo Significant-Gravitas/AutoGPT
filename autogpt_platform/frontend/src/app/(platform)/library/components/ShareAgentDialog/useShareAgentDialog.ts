@@ -18,7 +18,7 @@ import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { GrantCapability, PRINCIPAL_TYPE_TEAM } from "./helpers";
+import { GrantCapability, PRINCIPAL_TYPE_TEAM, shareView } from "./helpers";
 
 export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
@@ -45,7 +45,6 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   // Seeing the shares, the server also says whether they may share it, and
   // the team to join first when that would let them.
   const listing = grantsQuery.data;
-  const mayNotShare = listing ? !listing.may_share : false;
   const teamsQuery = useGetV2ListWorkspaces(orgId ?? "", {
     query: {
       enabled: isEnabled && Boolean(orgId) && isOpen,
@@ -89,6 +88,9 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
           error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
+      // A refusal can mean their standing changed, such as leaving the
+      // workflow's team, so ask the server again what they may do.
+      invalidateGrants();
     }
   }
 
@@ -121,8 +123,8 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     isEnabled,
     orgId,
     teams: teamsQuery.data ?? [],
-    mayNotShare,
-    teamToJoin: mayNotShare ? (listing?.team_to_join ?? null) : null,
+    view: shareView({ isNotAllowed, isError: grantsQuery.isError, listing }),
+    teamToJoin: listing?.team_to_join ?? null,
     isLoadingTeams: teamsQuery.isLoading,
     teamId,
     setTeamId,
@@ -133,7 +135,6 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     grants: listing?.grants ?? [],
     isLoadingGrants: grantsQuery.isLoading,
     isGrantsError: grantsQuery.isError,
-    isNotAllowed,
     isSharing,
     canShare:
       isEnabled &&

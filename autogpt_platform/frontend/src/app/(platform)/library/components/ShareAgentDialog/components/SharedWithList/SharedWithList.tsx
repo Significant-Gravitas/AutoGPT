@@ -1,13 +1,14 @@
 import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { capabilityLabel, teamName } from "../helpers";
+import { capabilityLabel, teamName } from "../../helpers";
 
 interface Props {
   grants: GrantResponse[];
-  teams: { id: string; name: string }[];
+  teams: TeamResponse[];
   isLoading: boolean;
   isError: boolean;
   onRevoke: (grantId: string) => void;

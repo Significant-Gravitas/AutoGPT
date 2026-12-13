@@ -1,13 +1,14 @@
 "use client";
 
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useEffect } from "react";
 
 import { JoinTeamToShare } from "./components/JoinTeamToShare/JoinTeamToShare";
-import { ShareForm } from "./components/ShareForm";
-import { SharedWithList } from "./components/SharedWithList";
+import { ShareForm } from "./components/ShareForm/ShareForm";
+import { SharedWithList } from "./components/SharedWithList/SharedWithList";
 import { whoMayShare } from "./helpers";
 import { useShareAgentDialog } from "./useShareAgentDialog";
 
@@ -22,7 +23,7 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
     isEnabled,
     orgId,
     teams,
-    mayNotShare,
+    view,
     teamToJoin,
     isLoadingTeams,
     teamId,
@@ -34,7 +35,6 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
     grants,
     isLoadingGrants,
     isGrantsError,
-    isNotAllowed,
     isSharing,
     canShare,
     handleShare,
@@ -59,19 +59,26 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
           <Text variant="body" tone="secondary">
             Share “{agent.name}” with a team in your organization.
           </Text>
-          {isNotAllowed ? (
+          {view === "not-allowed" ? (
             <Text variant="small" tone="muted" data-testid="share-not-allowed">
               {whoMayShare(agent.owner_type)}
             </Text>
           ) : (
             <>
-              {teamToJoin ? (
+              {view === "loading" ? (
+                <Skeleton
+                  className="h-40 w-full"
+                  data-testid="share-form-loading"
+                />
+              ) : null}
+              {view === "join" && teamToJoin ? (
                 <JoinTeamToShare
                   orgId={orgId}
                   team={teamToJoin}
                   onJoined={handleJoined}
                 />
-              ) : mayNotShare ? (
+              ) : null}
+              {view === "cannot" ? (
                 <Text
                   variant="small"
                   tone="muted"
@@ -79,7 +86,8 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
                 >
                   You can’t share this workflow.
                 </Text>
-              ) : (
+              ) : null}
+              {view === "form" ? (
                 <ShareForm
                   agent={agent}
                   teams={teams}
@@ -94,7 +102,7 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
                   canShare={canShare}
                   onShare={handleShare}
                 />
-              )}
+              ) : null}
               <SharedWithList
                 grants={grants}
                 teams={teams}

@@ -2,10 +2,9 @@
 
 from autogpt_libs.auth.permissions import TeamAccess
 from prisma.enums import OwnerType, TeamJoinPolicy
-from prisma.models import AgentGraph
+from prisma.models import AgentGraph, Team
 
 from backend.data import ownership
-from backend.data.db import prisma
 from backend.util.exceptions import NotAuthorizedError
 
 from .grant_model import TeamToJoin
@@ -20,6 +19,12 @@ _WHO_MAY_SHARE = {
 }
 _OWNER_MAY_SHARE = (
     "Only the workflow's owner, or an organization owner or admin, can {action}"
+)
+# Sharing a team's workflow, unlike seeing or stopping its shares, also takes
+# an owner or admin of the organization into the team.
+_WHO_MAY_SHARE_TEAM_WORKFLOWS = (
+    "Only an admin of the team this workflow belongs to, or an organization "
+    "owner or admin in that team, can share it"
 )
 # To an owner or admin of the organization outside the team a workflow lives
 # in, who may see its shares and stop one, but not share it.
@@ -56,23 +61,29 @@ async def require_may_share(
         raise NotAuthorizedError(refusal)
 
 
-async def share_standing(
+async def require_may_see_shares(
     graph: AgentGraph, org_id: str, user_id: str, is_org_admin: bool
 ) -> tuple[bool, TeamToJoin | None]:
-    """Whether *user_id* may share *graph*, as `require_may_share` decides,
-    and, when all they lack is a membership of the team the workflow lives
-    in, that team. It is the workflow's own team, wherever a library entry
-    of it was added."""
-    refusal, outside_its_team = await _refusal(
+    """Refuse seeing *graph*'s shares as `require_may_share` does, and say
+    whether *user_id* may also share it and, when all they lack is a
+    membership of the team it lives in, that team: the workflow's own,
+    wherever a library entry of it was added. Only an owner or admin of the
+    organization may see shares they may not add to, so anyone else's answer
+    is the one they were let in on, and the team is read once.
+
+    Raises:
+        NotAuthorizedError: they may not see its shares.
+    """
+    await require_may_share(
+        graph, org_id, user_id, is_org_admin, "see who it's shared with", sharing=False
+    )
+    if not is_org_admin:
+        return True, None
+    refusal, team = await _refusal(
         graph, org_id, user_id, is_org_admin, "share it", sharing=True
     )
     if refusal is None:
         return True, None
-    if not outside_its_team or graph.teamId is None:
-        return False, None
-    team = await prisma.team.find_first(
-        where={"id": graph.teamId, "orgId": org_id, "archivedAt": None}
-    )
     if team is None:
         return False, None
     return False, TeamToJoin(
@@ -88,27 +99,32 @@ async def _refusal(
     action: str,
     *,
     sharing: bool,
-) -> tuple[str | None, bool]:
+) -> tuple[str | None, Team | None]:
     """Why *user_id* may not do *action* on *graph*'s shares, None when they
-    may, and whether that's an owner or admin of the organization outside the
-    team the workflow lives in."""
+    may, and, when they're an owner or admin of the organization outside the
+    live team the workflow lives in, that team, as the membership read found
+    it."""
     if graph.userId == user_id:
-        return None, False
+        return None, None
     if is_org_admin:
         if not sharing or graph.teamId is None:
-            return None, False
-        access = await ownership.shared_access(user_id, org_id, graph.teamId)
+            return None, None
+        access, team = await ownership.shared_access_in_team(
+            user_id, org_id, graph.teamId
+        )
         if access is TeamAccess.MEMBER:
-            return None, False
+            return None, None
         if access is TeamAccess.VIEW:
-            return JOIN_THE_TEAM_TO_SHARE, True
-        return ownership.ROLE_REFUSES, False
+            return JOIN_THE_TEAM_TO_SHARE, team
+        return ownership.ROLE_REFUSES, None
     if graph.ownerType == OwnerType.TEAM and (
         await ownership.shared_role_refusal(
             user_id, org_id, graph.teamId, ownership.SharedAction.SHARE
         )
         is None
     ):
-        return None, False
+        return None, None
+    if sharing and graph.ownerType == OwnerType.TEAM:
+        return _WHO_MAY_SHARE_TEAM_WORKFLOWS, None
     who_may = _WHO_MAY_SHARE.get(graph.ownerType, _OWNER_MAY_SHARE)
-    return who_may.format(action=action), False
+    return who_may.format(action=action), None

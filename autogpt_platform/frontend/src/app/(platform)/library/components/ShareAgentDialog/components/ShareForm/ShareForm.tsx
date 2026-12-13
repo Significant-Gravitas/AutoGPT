@@ -9,7 +9,7 @@ import {
   capabilityOptions,
   GrantCapability,
   sharingRestriction,
-} from "../helpers";
+} from "../../helpers";
 
 interface Props {
   agent: LibraryAgent;

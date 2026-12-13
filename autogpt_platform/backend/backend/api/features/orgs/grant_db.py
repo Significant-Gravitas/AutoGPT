@@ -8,7 +8,7 @@ from backend.data.db import prisma
 from backend.data.tenancy import agent_graph_attachment_mutation_barrier
 from backend.util.exceptions import NotFoundError
 
-from .grant_access import require_may_share, share_standing
+from .grant_access import require_may_see_shares, require_may_share
 from .grant_model import GrantListResponse, GrantResponse, ReceivedGrantResponse
 
 logger = logging.getLogger(__name__)
@@ -162,20 +162,12 @@ async def list_grants_for_graph(
     )
     if graph is None:
         raise NotFoundError(f"Workflow #{graph_id} not found")
-    await require_may_share(
-        graph,
-        org_id,
-        requested_by_user_id,
-        requester_is_org_admin,
-        "see who it's shared with",
-        sharing=False,
+    may_share, team_to_join = await require_may_see_shares(
+        graph, org_id, requested_by_user_id, requester_is_org_admin
     )
     grants = await prisma.agentgraphgrant.find_many(
         where={"agentGraphId": graph_id, "organizationId": org_id},
         order={"createdAt": "asc"},
-    )
-    may_share, team_to_join = await share_standing(
-        graph, org_id, requested_by_user_id, requester_is_org_admin
     )
     return GrantListResponse(
         grants=[GrantResponse.from_db(g) for g in grants],

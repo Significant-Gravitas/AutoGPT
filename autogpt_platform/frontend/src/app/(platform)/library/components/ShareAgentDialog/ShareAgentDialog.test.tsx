@@ -85,7 +85,7 @@ const GRANTS_URL =
   "http://localhost:3000/api/proxy/api/orgs/org-1/graphs/graph-1/grants";
 
 const TEAM_ADMINS_MAY_SHARE =
-  "Only an admin of the team this workflow belongs to, or an organization owner or admin, can share it.";
+  "Only an admin of the team this workflow belongs to, or an organization owner or admin in that team, can share it.";
 const ORG_ADMINS_MAY_SHARE =
   "Only an organization owner or admin can share a workflow that belongs to the organization.";
 const ITS_OWNER_MAY_SHARE =
@@ -318,7 +318,7 @@ describe("ShareAgentDialog", () => {
 
       renderDialog({ ...AGENT, owner_type: ownerType });
 
-      await screen.findByTestId("share-agent-dialog");
+      await screen.findByRole("combobox", { name: "Team" });
       expect(
         screen.queryByTestId("share-restriction")?.textContent ?? null,
       ).toBe(restriction);
@@ -548,5 +548,79 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
       }),
     );
     await waitFor(() => expect(deleted).toBe(true));
+  });
+
+  it("shows a placeholder, not the form, until the server says whether they may share", async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      http.get(GRANTS_URL, async () => {
+        await answered;
+        return HttpResponse.json(listing([]), { status: 200 });
+      }),
+    );
+
+    renderDialog(GROWTHS_AGENT_IN_PLATFORM);
+
+    expect(await screen.findByTestId("share-form-loading")).toBeDefined();
+    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+
+    answer();
+
+    expect(await screen.findByRole("combobox", { name: "Team" })).toBeDefined();
+    expect(screen.queryByTestId("share-form-loading")).toBeNull();
+  });
+
+  it("shows the error, not the form, when the shares can't be loaded", async () => {
+    server.use(
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json({ detail: "Database unavailable" }, { status: 500 }),
+      ),
+    );
+
+    renderDialog(GROWTHS_AGENT_IN_PLATFORM);
+
+    expect(
+      await screen.findByText(/Couldn.t load existing shares/),
+    ).toBeDefined();
+    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(screen.queryByTestId("share-form-loading")).toBeNull();
+  });
+
+  it("asks the server again after a refused share, and shows the team it now says to join", async () => {
+    let refused = false;
+    server.use(
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(
+          refused
+            ? listing([], { may_share: false, team_to_join: GROWTH_TO_JOIN })
+            : listing([]),
+          { status: 200 },
+        ),
+      ),
+      http.post(GRANTS_URL, () => {
+        refused = true;
+        return HttpResponse.json(
+          { detail: "Join this workflow's team to share it." },
+          { status: 403 },
+        );
+      }),
+    );
+
+    renderDialog(GROWTHS_AGENT_IN_PLATFORM);
+
+    await openTeamSelect();
+    fireEvent.click(await screen.findByRole("option", { name: "Platform" }));
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+
+    const joinFirst = await screen.findByTestId("share-join-first");
+    expect(
+      within(joinFirst).getByText("Join Growth to share its workflows."),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
   });
 });
