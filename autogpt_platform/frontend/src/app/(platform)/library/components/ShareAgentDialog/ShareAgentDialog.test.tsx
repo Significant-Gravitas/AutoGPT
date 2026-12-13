@@ -105,12 +105,26 @@ const GRANT = {
   created_at: new Date("2026-07-01T00:00:00Z").toISOString(),
 };
 
-// A workflow of Growth's, opened by an organization owner or admin who isn't
-// in Growth: the server shows them its shares, and they're Platform's.
-const GROWTHS_AGENT = {
+// What the server says with a workflow's shares: whether the person may share
+// it, and the team to join first when joining it would let them.
+const GROWTH_TO_JOIN = { id: TEAM_A.id, name: TEAM_A.name, can_join: true };
+
+function listing(
+  grants: (typeof GRANT)[],
+  standing: {
+    may_share?: boolean;
+    team_to_join?: typeof GROWTH_TO_JOIN | null;
+  } = {},
+) {
+  return { grants, may_share: true, team_to_join: null, ...standing };
+}
+
+// A workflow of Growth's, opened from a library entry in Platform, a team
+// the person is in.
+const GROWTHS_AGENT_IN_PLATFORM = {
   ...AGENT,
   owner_type: "TEAM",
-  team_id: "team-a",
+  team_id: TEAM_B.id,
 } as unknown as LibraryAgent;
 const SHARED_WITH_PLATFORM = { ...GRANT, principal_id: "team-b" };
 
@@ -174,7 +188,9 @@ describe("ShareAgentDialog", () => {
 
   it("closes an already open populated dialog when the flag turns off", async () => {
     server.use(
-      http.get(GRANTS_URL, () => HttpResponse.json([GRANT], { status: 200 })),
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(listing([GRANT]), { status: 200 }),
+      ),
     );
     const setIsOpen = vi.fn();
     const view = render(
@@ -195,7 +211,9 @@ describe("ShareAgentDialog", () => {
   it("creates a grant pinned to the current version with the chosen team and capability", async () => {
     let body: Record<string, unknown> | null = null;
     server.use(
-      http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(listing([]), { status: 200 }),
+      ),
       http.post(GRANTS_URL, async (info) => {
         body = (await info.request.json()) as Record<string, unknown>;
         return HttpResponse.json(GRANT, { status: 200 });
@@ -222,7 +240,9 @@ describe("ShareAgentDialog", () => {
   it("shares the latest version with view access when toggled", async () => {
     let body: Record<string, unknown> | null = null;
     server.use(
-      http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(listing([]), { status: 200 }),
+      ),
       http.post(GRANTS_URL, async (info) => {
         body = (await info.request.json()) as Record<string, unknown>;
         return HttpResponse.json(GRANT, { status: 200 });
@@ -255,7 +275,9 @@ describe("ShareAgentDialog", () => {
   it("never offers to run the workflow on the sharer's connections", async () => {
     let body: Record<string, unknown> | null = null;
     server.use(
-      http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(listing([]), { status: 200 }),
+      ),
       http.post(GRANTS_URL, async (info) => {
         body = (await info.request.json()) as Record<string, unknown>;
         return HttpResponse.json(GRANT, { status: 200 });
@@ -289,7 +311,9 @@ describe("ShareAgentDialog", () => {
     "says who can share a workflow that belongs to %s before anyone tries",
     async (_owner, ownerType, restriction) => {
       server.use(
-        http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+        http.get(GRANTS_URL, () =>
+          HttpResponse.json(listing([]), { status: 200 }),
+        ),
       );
 
       renderDialog({ ...AGENT, owner_type: ownerType });
@@ -303,7 +327,9 @@ describe("ShareAgentDialog", () => {
 
   it("explains whose connections a run uses only when the team may run it", async () => {
     server.use(
-      http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(listing([]), { status: 200 }),
+      ),
     );
     const note =
       "They run it with their own connections, or ones their team or organization lets them use.";
@@ -351,7 +377,9 @@ describe("ShareAgentDialog", () => {
   it("lists existing grants and revokes one", async () => {
     let deleted = false;
     server.use(
-      http.get(GRANTS_URL, () => HttpResponse.json([GRANT], { status: 200 })),
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(listing([GRANT]), { status: 200 }),
+      ),
       http.delete(`${GRANTS_URL}/grant-1`, () => {
         deleted = true;
         return new HttpResponse(null, { status: 204 });
@@ -370,13 +398,18 @@ describe("ShareAgentDialog", () => {
   });
 });
 
-describe("ShareAgentDialog, from outside the workflow's team", () => {
-  it("asks an owner or admin to join the team first, and still lists and revokes its shares", async () => {
+describe("ShareAgentDialog, as the server says whether they may share", () => {
+  it("asks them to join the workflow's own team, even from an entry in a team they're in, and still lists and revokes its shares", async () => {
     let deleted = false;
     server.use(
-      getGetV2ListWorkspacesMockHandler(workspacesOutsideGrowth("OPEN")),
       http.get(GRANTS_URL, () =>
-        HttpResponse.json([SHARED_WITH_PLATFORM], { status: 200 }),
+        HttpResponse.json(
+          listing([SHARED_WITH_PLATFORM], {
+            may_share: false,
+            team_to_join: GROWTH_TO_JOIN,
+          }),
+          { status: 200 },
+        ),
       ),
       http.delete(`${GRANTS_URL}/grant-1`, () => {
         deleted = true;
@@ -384,7 +417,7 @@ describe("ShareAgentDialog, from outside the workflow's team", () => {
       }),
     );
 
-    renderDialog(GROWTHS_AGENT);
+    renderDialog(GROWTHS_AGENT_IN_PLATFORM);
 
     const joinFirst = await screen.findByTestId("share-join-first");
     expect(
@@ -395,7 +428,7 @@ describe("ShareAgentDialog, from outside the workflow's team", () => {
     expect(screen.queryByTestId("share-restriction")).toBeNull();
 
     const row = screen.getByTestId("share-grant-row");
-    expect(within(row).getByText("Platform")).toBeDefined();
+    expect(await within(row).findByText("Platform")).toBeDefined();
     await userEvent.click(within(row).getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(deleted).toBe(true));
   });
@@ -411,10 +444,17 @@ describe("ShareAgentDialog, from outside the workflow's team", () => {
         joined = info.params.wsId === TEAM_A.id;
         return { ...WORKSPACES[0], is_member: true };
       }),
-      http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(
+          joined
+            ? listing([])
+            : listing([], { may_share: false, team_to_join: GROWTH_TO_JOIN }),
+          { status: 200 },
+        ),
+      ),
     );
 
-    renderDialog(GROWTHS_AGENT);
+    renderDialog(GROWTHS_AGENT_IN_PLATFORM);
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Join Growth" }),
@@ -423,19 +463,28 @@ describe("ShareAgentDialog, from outside the workflow's team", () => {
     expect(await screen.findByRole("combobox", { name: "Team" })).toBeDefined();
     expect(joined).toBe(true);
     expect(screen.queryByTestId("share-join-first")).toBeNull();
-    expect(useOrgTeamStore.getState().teams.map((team) => team.id)).toEqual([
-      TEAM_A.id,
-      TEAM_B.id,
-    ]);
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().teams.map((team) => team.id)).toEqual([
+        TEAM_A.id,
+        TEAM_B.id,
+      ]),
+    );
   });
 
   it("says one of a private team's admins needs to add them, and offers no join", async () => {
     server.use(
-      getGetV2ListWorkspacesMockHandler(workspacesOutsideGrowth("PRIVATE")),
-      http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(
+          listing([], {
+            may_share: false,
+            team_to_join: { ...GROWTH_TO_JOIN, can_join: false },
+          }),
+          { status: 200 },
+        ),
+      ),
     );
 
-    renderDialog(GROWTHS_AGENT);
+    renderDialog(GROWTHS_AGENT_IN_PLATFORM);
 
     const joinFirst = await screen.findByTestId("share-join-first");
     expect(
@@ -446,14 +495,19 @@ describe("ShareAgentDialog, from outside the workflow's team", () => {
     expect(within(joinFirst).queryByRole("button")).toBeNull();
   });
 
-  it("offers a member of the workflow's team the share form", async () => {
+  it("offers the share form when the server says they may share, whichever team the entry is in", async () => {
     server.use(
+      getGetV2ListWorkspacesMockHandler(workspacesOutsideGrowth("OPEN")),
       http.get(GRANTS_URL, () =>
-        HttpResponse.json([SHARED_WITH_PLATFORM], { status: 200 }),
+        HttpResponse.json(listing([SHARED_WITH_PLATFORM]), { status: 200 }),
       ),
     );
 
-    renderDialog(GROWTHS_AGENT);
+    renderDialog({
+      ...AGENT,
+      owner_type: "TEAM",
+      team_id: TEAM_A.id,
+    } as unknown as LibraryAgent);
 
     // The row names its team once both the shares and the teams have loaded.
     await waitFor(() =>
@@ -464,5 +518,35 @@ describe("ShareAgentDialog, from outside the workflow's team", () => {
     expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Share" })).toBeDefined();
     expect(screen.queryByTestId("share-join-first")).toBeNull();
+  });
+
+  it("says they can't share when the server names no team to join, and still lists and revokes its shares", async () => {
+    let deleted = false;
+    server.use(
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json(
+          listing([SHARED_WITH_PLATFORM], { may_share: false }),
+          { status: 200 },
+        ),
+      ),
+      http.delete(`${GRANTS_URL}/grant-1`, () => {
+        deleted = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderDialog(GROWTHS_AGENT_IN_PLATFORM);
+
+    expect((await screen.findByTestId("share-cannot-share")).textContent).toBe(
+      "You can’t share this workflow.",
+    );
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(screen.queryByTestId("share-join-first")).toBeNull();
+    await userEvent.click(
+      within(screen.getByTestId("share-grant-row")).getByRole("button", {
+        name: "Revoke",
+      }),
+    );
+    await waitFor(() => expect(deleted).toBe(true));
   });
 });

@@ -1,12 +1,12 @@
 "use client";
 
 import { usePostV2SelfJoinOpenWorkspace } from "@/app/api/__generated__/endpoints/orgs/orgs";
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 
 interface Args {
   orgId: string | null;
-  team: TeamResponse;
+  team: TeamToJoin;
   onJoined: () => Promise<void>;
 }
 
@@ -32,9 +32,5 @@ export function useJoinTeamToShare({ orgId, team, onJoined }: Args) {
     await onJoined();
   }
 
-  return {
-    canJoin: team.join_policy === "OPEN",
-    isJoining,
-    handleJoin,
-  };
+  return { isJoining, handleJoin };
 }

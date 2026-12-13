@@ -49,7 +49,7 @@ export function canShareWithATeam(state: OrgTeamScope): boolean {
 
 // A team's admins can share the team's workflows, and a person their own. An
 // organization owner or admin can share any workflow, once they're in the
-// team it lives in (see teamToJoinFirst).
+// team it lives in; the server says when they must join it first.
 export function whoMayShare(ownerType: string | null | undefined): string {
   if (ownerType === OwnerType.TEAM)
     return "Only an admin of the team this workflow belongs to, or an organization owner or admin, can share it.";
@@ -66,17 +66,6 @@ export function sharingRestriction(
   return ownerType === OwnerType.TEAM || ownerType === OwnerType.ORG
     ? whoMayShare(ownerType)
     : null;
-}
-
-// The team the workflow lives in, when the person isn't one of its members.
-// An organization owner or admin sees and stops that workflow's shares from
-// outside the team, but shares it only after joining, so the team sees who
-// shares its work.
-export function teamToJoinFirst<
-  Team extends { id: string; is_member: boolean },
->(teams: Team[], teamId: string | null | undefined): Team | null {
-  if (!teamId) return null;
-  return teams.find((team) => team.id === teamId && !team.is_member) ?? null;
 }
 
 export function teamName(

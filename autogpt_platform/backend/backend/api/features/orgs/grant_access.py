@@ -1,11 +1,14 @@
 """Who may share a workflow with another team, see its shares, or stop one."""
 
 from autogpt_libs.auth.permissions import TeamAccess
-from prisma.enums import OwnerType
+from prisma.enums import OwnerType, TeamJoinPolicy
 from prisma.models import AgentGraph
 
 from backend.data import ownership
+from backend.data.db import prisma
 from backend.util.exceptions import NotAuthorizedError
+
+from .grant_model import TeamToJoin
 
 # Who may share a workflow, by who owns it; {action} is what was refused.
 _WHO_MAY_SHARE = {
@@ -46,25 +49,66 @@ async def require_may_share(
         NotAuthorizedError: they may not; the message says who may, or that
             an owner or admin outside the team must join it first.
     """
+    refusal, _ = await _refusal(
+        graph, org_id, user_id, is_org_admin, action, sharing=sharing
+    )
+    if refusal is not None:
+        raise NotAuthorizedError(refusal)
+
+
+async def share_standing(
+    graph: AgentGraph, org_id: str, user_id: str, is_org_admin: bool
+) -> tuple[bool, TeamToJoin | None]:
+    """Whether *user_id* may share *graph*, as `require_may_share` decides,
+    and, when all they lack is a membership of the team the workflow lives
+    in, that team. It is the workflow's own team, wherever a library entry
+    of it was added."""
+    refusal, outside_its_team = await _refusal(
+        graph, org_id, user_id, is_org_admin, "share it", sharing=True
+    )
+    if refusal is None:
+        return True, None
+    if not outside_its_team or graph.teamId is None:
+        return False, None
+    team = await prisma.team.find_first(
+        where={"id": graph.teamId, "orgId": org_id, "archivedAt": None}
+    )
+    if team is None:
+        return False, None
+    return False, TeamToJoin(
+        id=team.id, name=team.name, can_join=team.joinPolicy == TeamJoinPolicy.OPEN
+    )
+
+
+async def _refusal(
+    graph: AgentGraph,
+    org_id: str,
+    user_id: str,
+    is_org_admin: bool,
+    action: str,
+    *,
+    sharing: bool,
+) -> tuple[str | None, bool]:
+    """Why *user_id* may not do *action* on *graph*'s shares, None when they
+    may, and whether that's an owner or admin of the organization outside the
+    team the workflow lives in."""
     if graph.userId == user_id:
-        return
+        return None, False
     if is_org_admin:
         if not sharing or graph.teamId is None:
-            return
+            return None, False
         access = await ownership.shared_access(user_id, org_id, graph.teamId)
         if access is TeamAccess.MEMBER:
-            return
-        raise NotAuthorizedError(
-            JOIN_THE_TEAM_TO_SHARE
-            if access is TeamAccess.VIEW
-            else ownership.ROLE_REFUSES
-        )
+            return None, False
+        if access is TeamAccess.VIEW:
+            return JOIN_THE_TEAM_TO_SHARE, True
+        return ownership.ROLE_REFUSES, False
     if graph.ownerType == OwnerType.TEAM and (
         await ownership.shared_role_refusal(
             user_id, org_id, graph.teamId, ownership.SharedAction.SHARE
         )
         is None
     ):
-        return
+        return None, False
     who_may = _WHO_MAY_SHARE.get(graph.ownerType, _OWNER_MAY_SHARE)
-    raise NotAuthorizedError(who_may.format(action=action))
+    return who_may.format(action=action), False

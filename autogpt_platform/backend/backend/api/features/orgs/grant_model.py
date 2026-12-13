@@ -55,6 +55,27 @@ class GrantResponse(BaseModel):
         )
 
 
+class TeamToJoin(BaseModel):
+    """The team a workflow lives in, which the caller joins to share it."""
+
+    id: str
+    name: str
+    can_join: bool = Field(description="Whether they may join it themselves")
+
+
+class GrantListResponse(BaseModel):
+    """A workflow's shares, and whether the caller may share it."""
+
+    grants: list[GrantResponse]
+    may_share: bool = Field(
+        description="Whether the caller may share the workflow, or change a share"
+    )
+    team_to_join: TeamToJoin | None = Field(
+        default=None,
+        description="The workflow's team, when joining it would let them share",
+    )
+
+
 class ReceivedGrantResponse(BaseModel):
     id: str
     agent_graph_id: str

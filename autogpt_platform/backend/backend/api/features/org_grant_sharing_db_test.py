@@ -6,7 +6,9 @@ team's admins, who may already delete it. A person's workflow stays its
 owner's to share. The organization's owner and admins see and stop any
 workflow's shares, but share one that lives in a team only once they've
 joined that team, in a role there that sees its workflows, so the team sees
-who shares its work; in the organization's home they share as before. Every
+who shares its work; in the organization's home they share as before. The
+list of a workflow's shares says whether the caller may share it, and names
+the workflow's own team when joining it would let them. Every
 request goes through the grant routes with the context their own dependency,
 `get_request_context`, gives it, naming the team the person works in. Roles
 are read as they are when the grant code runs, so an admin removed from the
@@ -30,7 +32,11 @@ from pydantic import BaseModel
 
 from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import grant_routes, member_removal, team_db
-from backend.api.features.orgs.grant_model import CreateGrantRequest, GrantResponse
+from backend.api.features.orgs.grant_model import (
+    CreateGrantRequest,
+    GrantResponse,
+    TeamToJoin,
+)
 from backend.data.graph import Graph, create_graph
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -195,6 +201,46 @@ async def test_a_persons_workflow_in_a_team_also_takes_joining_the_team(org: Org
     for graph_id in (org.persons, org.teams):
         grant = await _share(ctx, graph_id, org.design)
         assert await _shares(ctx, graph_id) == [grant.id]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_shares_name_the_workflows_own_team_not_where_it_was_added(
+    org: Org,
+):
+    """Research's workflow, added to Design's library: the organization's
+    admin, in Design but not Research, sees its shares, told they may not
+    share it until they join Research, and sharing it is refused. One of
+    Research's admins may share it, and so may the admin once in Research."""
+    await _add_to_library(org.teams, org, org.design)
+    await team_db.join_team(org.design, org.org_admin, org.id)
+    as_admin_in_design = await _as(org.org_admin, org, org.design)
+    research = TeamToJoin(id=org.research, name="Research", can_join=True)
+
+    assert await _standing(as_admin_in_design, org.teams) == (False, research)
+    await _assert_told_to_join(as_admin_in_design, org.teams, org.design)
+    as_research_admin = await _as(org.research_admin, org, org.research)
+    assert await _standing(as_research_admin, org.teams) == (True, None)
+
+    await team_db.join_team(org.research, org.org_admin, org.id)
+
+    assert await _standing(as_admin_in_design, org.teams) == (True, None)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_private_teams_workflow_offers_no_joining_it_yourself(org: Org):
+    """Research made private: the organization's admin outside it is still
+    told to join it, but not that they may join it themselves."""
+    await team_db.update_team(
+        org.research,
+        {"joinPolicy": "PRIVATE"},
+        org_id=org.id,
+        actor_user_id=org.owner,
+    )
+
+    assert await _standing(await _as(org.org_admin, org), org.teams) == (
+        False,
+        TeamToJoin(id=org.research, name="Research", can_join=False),
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -367,8 +413,31 @@ async def _share(ctx: RequestContext, graph_id: str, team_id: str) -> GrantRespo
 
 
 async def _shares(ctx: RequestContext, graph_id: str) -> list[str]:
-    grants = await grant_routes.list_grants(ctx.org_id, graph_id, ctx)
-    return [grant.id for grant in grants]
+    listing = await grant_routes.list_grants(ctx.org_id, graph_id, ctx)
+    return [grant.id for grant in listing.grants]
+
+
+async def _standing(
+    ctx: RequestContext, graph_id: str
+) -> tuple[bool, TeamToJoin | None]:
+    """What the list of *graph_id*'s shares tells *ctx*: whether they may
+    share it, and the team to join first, if any."""
+    listing = await grant_routes.list_grants(ctx.org_id, graph_id, ctx)
+    return listing.may_share, listing.team_to_join
+
+
+async def _add_to_library(graph_id: str, org: Org, team_id: str) -> None:
+    """A library entry of *graph_id* in *team_id*, as adding a workflow from
+    the marketplace to another team makes: the workflow keeps its own team."""
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "ownerType": OwnerType.TEAM,
+            "organizationId": org.id,
+            "teamId": team_id,
+        }
+    )
 
 
 async def _stop(ctx: RequestContext, graph_id: str, grant_id: str) -> None:

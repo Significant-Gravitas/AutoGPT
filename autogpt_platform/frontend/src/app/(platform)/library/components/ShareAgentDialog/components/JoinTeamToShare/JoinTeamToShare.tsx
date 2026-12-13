@@ -1,6 +1,6 @@
 "use client";
 
-import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
@@ -8,12 +8,12 @@ import { useJoinTeamToShare } from "./useJoinTeamToShare";
 
 interface Props {
   orgId: string | null;
-  team: TeamResponse;
+  team: TeamToJoin;
   onJoined: () => Promise<void>;
 }
 
 export function JoinTeamToShare({ orgId, team, onJoined }: Props) {
-  const { canJoin, isJoining, handleJoin } = useJoinTeamToShare({
+  const { isJoining, handleJoin } = useJoinTeamToShare({
     orgId,
     team,
     onJoined,
@@ -25,11 +25,11 @@ export function JoinTeamToShare({ orgId, team, onJoined }: Props) {
         Join {team.name} to share its workflows.
       </Text>
       <Text variant="small" tone="muted">
-        {canJoin
+        {team.can_join
           ? "You can still see who this workflow is shared with, and stop sharing it."
           : `${team.name} is private, so one of its admins needs to add you. You can still see who this workflow is shared with, and stop sharing it.`}
       </Text>
-      {canJoin ? (
+      {team.can_join ? (
         <div className="flex justify-end">
           <Button
             variant="secondary"
