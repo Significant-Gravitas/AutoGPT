@@ -120,10 +120,13 @@ function ReceiptDestination({ transaction, view }: Props) {
         {WITHHELD_NOTE}
       </Text>
     );
+  // Only a usage charge was a run or a conversation. A receipt for credits
+  // added, granted or refunded gets no note about opening one, whoever
+  // started it.
+  if (transaction.transaction_type !== "USAGE") return null;
   // A billing manager's own usage charge: their role opens none of the
-  // organization's workflows, runs or conversations. Credits added or
-  // adjusted were never anything to open.
-  if (view === "billing" && transaction.transaction_type === "USAGE")
+  // organization's workflows, runs or conversations.
+  if (view === "billing")
     return (
       <Text variant="small" tone="secondary">
         {transaction.activity_type === "copilot_tools"

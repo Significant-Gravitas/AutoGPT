@@ -150,7 +150,7 @@ describe("Automation credits in a team organization", () => {
 
   it.each([
     ["own", "forbidden", "Your usage"],
-    ["teams", "forbidden", "Usage in your teams"],
+    ["teams", "forbidden", "Your and your teams' usage"],
     ["org", { credits: 5000 }, "Organization usage"],
     ["billing", { credits: 5000 }, "Organization usage"],
   ] as const)(
