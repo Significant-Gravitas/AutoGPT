@@ -49,6 +49,8 @@ _checked: list[bool] = []
 async def probe_write(value: int) -> int:
     _events.append(f"write {value}")
     _checked.append(in_a_checked_call())
+    if value < 0:
+        raise ValueError("A probe write fails on a negative value")
     return value * 2
 
 
@@ -124,10 +126,12 @@ class AnotherProcess(httpx.AsyncBaseTransport):
 async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespace]:
     """The probe's retrying client, three quick attempts, and a barrier that
     answers each entry from ``answers``: True or False, or an error to
-    raise."""
+    raise. Once what ran inside it has finished, the barrier fails to end
+    with each error in ``exit_errors``."""
     _events.clear()
     _checked.clear()
     answers: list[bool | BaseException] = []
+    exit_errors: list[BaseException] = []
 
     @asynccontextmanager
     async def barrier(
@@ -142,6 +146,8 @@ async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespac
             yield answer
         finally:
             _events.append("barrier ends")
+        if exit_errors:
+            raise exit_errors.pop(0)
 
     monkeypatch.setattr(scoped_writes, "live_resource_access_barrier", barrier)
     monkeypatch.setattr(service_module, "instrument_fastapi", lambda *_a, **_k: None)
@@ -154,7 +160,9 @@ async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespac
         transport=transport, base_url=inner.base_url, headers=internal_auth_headers()
     )
     try:
-        yield SimpleNamespace(client=client, answers=answers, transport=transport)
+        yield SimpleNamespace(
+            client=client, answers=answers, exit_errors=exit_errors, transport=transport
+        )
     finally:
         await inner.aclose()
 
@@ -234,6 +242,41 @@ async def test_a_malformed_scope_fails_the_write_once(
 
     assert _events == []
     assert probe.transport.statuses == [400]
+
+
+async def test_a_write_whose_check_fails_to_end_answers_once_with_what_it_wrote(
+    probe,
+):
+    """The write has happened, then ending its barrier failed, as when the
+    barrier's transaction outlived its bound. The call answers with what the
+    write returned and isn't sent again, which for a spend would debit it
+    twice, and the failure is counted."""
+    probe.answers.append(True)
+    probe.exit_errors.append(RuntimeError("Transaction already closed"))
+    before = _calls("overran")
+
+    with acting_for("user-1", "org-1", "team-1", "execute"):
+        assert await probe.client.probe_write(8) == 16
+
+    assert probe.transport.statuses == [200]
+    assert _events.count("write 8") == 1
+    assert _calls("overran") == before + 1
+
+
+async def test_a_write_that_fails_inside_its_check_is_answered_as_failed(probe):
+    """Only a write that has returned is answered when its barrier fails to
+    end: one that raised is answered with its own error."""
+    probe.answers.append(True)
+    probe.exit_errors.append(RuntimeError("Transaction already closed"))
+    before = _calls("overran")
+
+    with pytest.raises(ValueError, match="negative value"):
+        with acting_for("user-1", "org-1", "team-1", "execute"):
+            await probe.client.probe_write(-1)
+
+    assert probe.transport.statuses == [400]
+    assert _events.count("write -1") == 1
+    assert _calls("overran") == before
 
 
 async def test_a_lock_still_held_is_asked_again_only_a_few_times(
