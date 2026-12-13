@@ -1,7 +1,7 @@
 """Tests for the shared org/team visibility predicate."""
 
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
@@ -10,9 +10,11 @@ from uuid import uuid4
 import pytest
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
+from prisma.errors import DataError, RawQueryError
 from prometheus_client import REGISTRY
 
 from backend.data import request_scopes, request_slots, tenancy
+from backend.data.checked_calls import checking_in_call, in_a_checked_call
 from backend.data.tenancy import (
     BILLING_ONLY_ORG_ROLE,
     BILLING_ONLY_TEAM_ROLE,
@@ -26,12 +28,21 @@ from backend.data.tenancy import (
     visibility_filter,
     writable_organization_ids,
 )
-from backend.util.exceptions import NotAuthorizedError
+from backend.util.exceptions import NotAuthorizedError, ScopeLocksBusyError
 from backend.util.settings import LiveLeaseMode
 
 
 def test_live_action_transaction_timeout_uses_real_minutes():
     assert tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT == timedelta(minutes=31)
+
+
+def _tx() -> MagicMock:
+    """A transaction that answers any statement: a checked write's first one
+    outside a request bounds its lock waits (`live_request_transaction`)."""
+    tx = MagicMock()
+    tx.query_raw = AsyncMock(return_value=[])
+    tx.execute_raw = AsyncMock(return_value=0)
+    return tx
 
 
 @pytest.mark.asyncio
@@ -82,7 +93,7 @@ async def test_live_request_transactions_leave_pool_headroom(mocker):
             entered.set()
         try:
             await release.wait()
-            yield MagicMock()
+            yield _tx()
         finally:
             active -= 1
 
@@ -124,13 +135,120 @@ async def test_live_request_transaction_reuses_the_current_task_transaction(mock
     )
 
 
+def _where(*, inside_a_request: bool, checked: bool) -> ExitStack:
+    """A request's record, a checked write (`backend.data.checked_calls`),
+    both, or neither: any other call outside a request."""
+    stack = ExitStack()
+    if inside_a_request:
+        stack.enter_context(request_scopes.request_scope_record())
+    if checked:
+        stack.enter_context(checking_in_call())
+    return stack
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inside_a_request, checked, bounded",
+    [
+        (False, True, True),
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+    ],
+    ids=[
+        "a checked write outside a request",
+        "any other call outside a request",
+        "a request",
+        "a checked write in a request",
+    ],
+)
+async def test_only_a_checked_write_outside_a_request_is_bounded(
+    mocker, inside_a_request: bool, checked: bool, bounded: bool
+):
+    """A checked write's transaction outside a request lasts 30 s, and its
+    first statement bounds every lock wait in it at 10 s. Every other
+    transaction, any barrier call that isn't a checked write included, keeps
+    its 31 minutes and waits for its locks as long as they take."""
+    transaction = MagicMock()
+    tx = _tx()
+    transaction.__aenter__ = AsyncMock(return_value=tx)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    fake_prisma = MagicMock()
+    fake_prisma.tx.return_value = transaction
+    mocker.patch.object(tenancy, "prisma", fake_prisma)
+
+    with _where(inside_a_request=inside_a_request, checked=checked):
+        async with tenancy.live_request_transaction():
+            pass
+
+    if bounded:
+        fake_prisma.tx.assert_called_once_with(timeout=timedelta(seconds=30))
+        tx.query_raw.assert_awaited_once_with(
+            "SELECT set_config('lock_timeout', $1, true)", "10000ms"
+        )
+    else:
+        fake_prisma.tx.assert_called_once_with(
+            timeout=tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT
+        )
+        tx.query_raw.assert_not_called()
+
+
+def _lock_timeout() -> DataError:
+    """What Prisma raises for a statement that waited past ``lock_timeout``."""
+    return RawQueryError(
+        {
+            "user_facing_error": {
+                "error_code": "P2010",
+                "message": "Raw query failed. Code: `55P03`. Message: `ERROR: "
+                "canceling statement due to lock timeout`",
+                "meta": {
+                    "code": "55P03",
+                    "message": "ERROR: canceling statement due to lock timeout",
+                },
+            }
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inside_a_request, checked, raised, expected",
+    [
+        (False, True, _lock_timeout, ScopeLocksBusyError),
+        (False, False, _lock_timeout, RawQueryError),
+        (True, True, _lock_timeout, RawQueryError),
+        (False, True, lambda: RawQueryError({"user_facing_error": {}}), RawQueryError),
+    ],
+    ids=[
+        "a checked write's lock wait",
+        "any other call's",
+        "in a request",
+        "another database error",
+    ],
+)
+async def test_a_checked_writes_lock_wait_past_the_bound_is_a_retryable_busy_error(
+    mocker, inside_a_request, checked, raised, expected
+):
+    """In a checked write outside a request, a statement that waited out
+    ``lock_timeout`` fails the write with an error its clients retry;
+    anything else, anywhere else, passes as it is."""
+    _fake_transactions(mocker)
+
+    with pytest.raises(expected) as caught:
+        with _where(inside_a_request=inside_a_request, checked=checked):
+            async with tenancy.live_request_transaction():
+                raise raised()
+
+    assert type(caught.value) is expected
+
+
 def _fake_transactions(mocker, ended: list[str] | None = None) -> MagicMock:
     """A client whose every ``tx()`` is a new transaction; each one's end is
     appended to *ended*."""
 
     @asynccontextmanager
     async def transaction(**_kwargs):
-        yield MagicMock()
+        yield _tx()
         if ended is not None:
             ended.append("transaction ends")
 
@@ -367,6 +485,50 @@ async def test_a_leases_own_client_never_takes_a_request_slot(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inside_a_request, checked, slots, timeout",
+    [
+        (True, False, 1, tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT),
+        (False, True, 1, timedelta(seconds=30)),
+        (False, False, 0, tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT),
+    ],
+    ids=["in a request", "a checked write", "any other call outside a request"],
+)
+async def test_a_first_workflow_lock_takes_a_slot_in_a_request_or_checked_write(
+    mocker,
+    monkeypatch,
+    inside_a_request: bool,
+    checked: bool,
+    slots: int,
+    timeout: timedelta,
+):
+    """A personal owner's request or checked write has no barrier transaction
+    open when it locks a workflow: that one holds a transaction while the
+    call goes on using other pooled connections, so it takes a slot. Any
+    other call outside a request takes a plain transaction of its own, as it
+    always has."""
+    fake_prisma = _fake_transactions(mocker)
+    slots_taken = 0
+    take_slot = tenancy.request_slot
+
+    @asynccontextmanager
+    async def counted_slot(*, bounded_wait: bool = False):
+        nonlocal slots_taken
+        slots_taken += 1
+        async with take_slot(bounded_wait=bounded_wait):
+            yield
+
+    monkeypatch.setattr(tenancy, "request_slot", counted_slot)
+
+    with _where(inside_a_request=inside_a_request, checked=checked):
+        async with tenancy.agent_graph_attachment_barriers(["graph-1"]):
+            pass
+
+    assert slots_taken == slots
+    fake_prisma.tx.assert_called_once_with(timeout=timeout)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fail", [True, False])
 async def test_asking_for_a_slot_while_the_request_holds_one_is_counted(
     monkeypatch, fail: bool
@@ -377,7 +539,7 @@ async def test_asking_for_a_slot_while_the_request_holds_one_is_counted(
     first, second = MagicMock(), MagicMock()
     for client in (first, second):
         transaction = MagicMock()
-        transaction.__aenter__ = AsyncMock(return_value=MagicMock())
+        transaction.__aenter__ = AsyncMock(return_value=_tx())
         transaction.__aexit__ = AsyncMock(return_value=False)
         client.tx.return_value = transaction
     before = (
@@ -405,7 +567,7 @@ def _transactions_recording_ends(mocker, order: list[str]) -> None:
     @asynccontextmanager
     async def transaction(**_kwargs):
         try:
-            yield MagicMock()
+            yield _tx()
         finally:
             order.append("transaction ends")
 
@@ -1246,7 +1408,9 @@ def _membership_row(*, org_billing=False, team_billing=False) -> dict:
         "isOwner": False,
         "isAdmin": False,
         "isBillingManager": org_billing,
+        "isPersonal": False,
         "inTeam": True,
+        "teamIsDefault": False,
         "teamIsAdmin": False,
         "teamIsBillingManager": team_billing,
     }
@@ -1771,3 +1935,173 @@ async def test_a_task_that_outlives_its_barrier_takes_the_locks_and_reads_again(
         await outliving
 
     assert (locked.await_count, read.await_count) == (2, 2)
+
+
+def _live_context(
+    *, personal: bool, owner: bool = True, team_is_default: bool = True
+) -> RequestContext:
+    """What the membership read returns for ``u1`` in ``org-1``'s
+    ``team-1``: by default the owner of a personal org, in its default
+    team."""
+    return RequestContext(
+        user_id="u1",
+        org_id="org-1",
+        team_id="team-1",
+        is_org_owner=owner,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+        org_is_personal=personal,
+        team_is_default=team_is_default,
+    )
+
+
+@pytest.fixture
+def barrier_statements(mocker):
+    """The barrier's membership reads, lock statements and transactions, each
+    counted, with the read's answer set by the test."""
+    read = mocker.patch.object(tenancy, "_get_live_context", AsyncMock())
+    locked = mocker.patch.object(tenancy, "_lock_live_scope", AsyncMock())
+    opened: list[str] = []
+
+    @asynccontextmanager
+    async def transaction(*_args, **_kwargs):
+        opened.append("transaction")
+        yield _tx()
+
+    mocker.patch.object(tenancy, "_live_context_transaction", transaction)
+    return SimpleNamespace(read=read, locked=locked, opened=opened)
+
+
+@pytest.mark.asyncio
+async def test_a_checked_write_in_its_callers_personal_scope_reads_once_unlocked(
+    barrier_statements,
+):
+    """Their own personal scope, read in this call: no transaction, no lock,
+    and the barriers inside it answer from that one read."""
+    barrier_statements.read.return_value = _live_context(personal=True)
+
+    with checking_in_call():
+        async with tenancy.live_resource_access_barrier(
+            "u1", "org-1", "team-1", "execute"
+        ) as allowed:
+            async with tenancy.live_resource_access_barrier(
+                "u1", "org-1", "team-1", "create"
+            ) as nested:
+                pass
+
+    assert (allowed, nested) == (True, True)
+    assert barrier_statements.read.await_count == 1
+    barrier_statements.locked.assert_not_awaited()
+    assert barrier_statements.opened == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "found",
+    [
+        _live_context(personal=False),
+        _live_context(personal=True, owner=False),
+        _live_context(personal=True, team_is_default=False),
+    ],
+    ids=["team org owner", "personal org, not its owner", "non-default team"],
+)
+async def test_a_checked_write_anywhere_else_takes_the_locks_and_reads_again(
+    barrier_statements, found: RequestContext
+):
+    """The first read only skips the locks for the caller's own personal
+    scope; any other membership is read again under them."""
+    barrier_statements.read.return_value = found
+
+    with checking_in_call():
+        async with tenancy.live_resource_access_barrier(
+            "u1", "org-1", "team-1", "view"
+        ) as allowed:
+            pass
+
+    assert allowed is True
+    assert barrier_statements.read.await_count == 2
+    barrier_statements.locked.assert_awaited_once()
+    assert barrier_statements.opened == ["transaction"]
+
+
+@pytest.mark.asyncio
+async def test_a_checked_write_without_a_membership_is_refused_before_any_lock(
+    barrier_statements,
+):
+    barrier_statements.read.return_value = None
+
+    with checking_in_call():
+        async with tenancy.live_resource_access_barrier(
+            "u1", "org-1", "team-1", "execute"
+        ) as allowed:
+            pass
+
+    assert allowed is False
+    assert barrier_statements.read.await_count == 1
+    barrier_statements.locked.assert_not_awaited()
+    assert barrier_statements.opened == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inside_a_request",
+    [True, False],
+    ids=["in a request", "any other call outside a request"],
+)
+async def test_any_other_barrier_reads_only_under_its_locks(
+    barrier_statements, inside_a_request: bool
+):
+    """A request's own context already decided whether its scope needs locks
+    (`_unlocked_context`); a scope it didn't verify is read once, locked. A
+    barrier call outside a request that isn't a checked write takes the
+    locks and reads under them, in the caller's own personal scope too, as
+    it always has."""
+    barrier_statements.read.return_value = _live_context(personal=True)
+
+    with request_scopes.request_scope_record() if inside_a_request else nullcontext():
+        async with tenancy.live_resource_access_barrier(
+            "u1", "org-1", "team-1", "execute"
+        ) as allowed:
+            pass
+
+    assert allowed is True
+    assert barrier_statements.read.await_count == 1
+    barrier_statements.locked.assert_awaited_once()
+    assert barrier_statements.opened == ["transaction"]
+
+
+@pytest.mark.asyncio
+async def test_a_checked_writes_first_read_runs_on_the_transaction_it_holds(mocker):
+    """When the write already holds a transaction, as a workflow lock taken
+    first opens one, a barrier inside it reads the membership on that one,
+    in its turn, rather than on a second pooled connection."""
+    _fake_transactions(mocker)
+    read = mocker.patch.object(
+        tenancy,
+        "_get_live_context",
+        AsyncMock(return_value=_live_context(personal=True)),
+    )
+
+    with checking_in_call():
+        async with tenancy._request_or_direct_transaction() as held:
+            async with tenancy.live_resource_access_barrier(
+                "u1", "org-1", "team-1", "execute"
+            ) as allowed:
+                pass
+
+    assert allowed is True
+    read.assert_awaited_once_with("u1", "org-1", "team-1", held)
+
+
+def test_work_that_outlives_a_checked_write_is_not_one():
+    """Work a checked write starts and that outlives it, as background work
+    does (`context_without_live_tenancy_scopes`), keeps what any other call's
+    barriers keep."""
+    with checking_in_call():
+        outliving = tenancy.context_without_live_tenancy_scopes()
+        assert in_a_checked_call() is True
+
+    assert outliving.run(in_a_checked_call) is False

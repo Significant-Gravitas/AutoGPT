@@ -12,6 +12,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from backend.data import db
+from backend.data.acting_for import forget_acting_for
 from backend.data.lease_holder import (
     WrongLeaseHolder,
     drop_pin,
@@ -360,8 +361,14 @@ _active_live_resource_leases: ContextVar[tuple[_ActiveLiveResourceLease, ...]] =
 
 
 def context_without_live_leases() -> Context:
+    """This context for work that outlives what started it: without the
+    leases, the barriers and the request's record held around it
+    (`context_without_live_tenancy_scopes`), and without the scope its
+    writes were made for (`backend.data.acting_for`), so the work names its
+    own."""
     context = context_without_live_tenancy_scopes()
     context.run(_active_live_resource_leases.set, ())
+    context.run(forget_acting_for)
     return context
 
 

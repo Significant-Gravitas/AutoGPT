@@ -1,11 +1,12 @@
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from autogpt_libs.auth.models import RequestContext
 
 from backend.data import request_scopes, tenancy
+from backend.data.checked_calls import checking_in_call
 from backend.data.lease_policy import request_needs_locks
 from backend.util.settings import LiveLeaseMode
 
@@ -260,23 +261,44 @@ async def test_only_the_requests_own_barrier_answers_from_the_record(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("inside_a_request", [True, False])
-async def test_a_workflow_locks_transaction_is_shared_only_inside_a_request(
-    inside_a_request: bool, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "inside_a_request, checked, shared",
+    [(True, False, True), (False, True, True), (False, False, False)],
+    ids=["in a request", "a checked write", "any other call outside a request"],
+)
+async def test_a_workflow_locks_transaction_is_shared_in_a_request_or_checked_write(
+    inside_a_request: bool,
+    checked: bool,
+    shared: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    """Inside a request, a barrier nested in another reuses its transaction;
-    outside one (the executor, the database manager), each opens its own."""
+    """In a request or a checked write (`backend.data.checked_calls`), a
+    barrier nested in another reuses its transaction: one call holds one
+    transaction, on one slot. Any other call outside a request (the
+    executor, the database manager's other calls) opens its own for each,
+    as it always has."""
     client = MagicMock()
+    opened = 0
 
     @asynccontextmanager
     async def transaction(**_kwargs):
-        yield object()
+        nonlocal opened
+        opened += 1
+        tx = MagicMock()
+        tx.query_raw = AsyncMock(return_value=[])
+        yield tx
 
     client.tx = transaction
     # The request's own client: a lease's barrier passes one of its own.
     monkeypatch.setattr(tenancy, "prisma", client)
 
-    with request_scopes.request_scope_record() if inside_a_request else nullcontext():
+    with ExitStack() as where:
+        if inside_a_request:
+            where.enter_context(request_scopes.request_scope_record())
+        if checked:
+            where.enter_context(checking_in_call())
         async with tenancy._request_or_direct_transaction() as outer:
             async with tenancy._request_or_direct_transaction() as inner:
-                assert (inner is outer) is inside_a_request
+                assert (inner is outer) is shared
+
+    assert opened == (1 if shared else 2)

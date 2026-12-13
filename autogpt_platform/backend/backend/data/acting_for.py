@@ -1,0 +1,124 @@
+"""Who a call to the database manager writes for, carried with the call.
+
+Work outside a request wraps a write it makes for someone in
+`acting_for(user_id, organization_id, team_id, access)`. Each call the
+database manager's clients send inside carries that scope in one header
+(`acting_for_headers`), and the database manager checks a write on its list
+against it in the call that writes (`backend.data.scoped_writes`). A header,
+not a body field: a server without the check ignores it, so either side of a
+rollout can go first.
+
+A write sent without a scope is a close-out: a run's final status, its stats,
+a refund. Those land whatever the caller's access is by then.
+
+The database manager reads the header with `ActingForMiddleware` and
+`call_scope`, which never look at the caller's own `acting_for`: across
+processes there is none, and a test that serves the app in process mustn't
+see one either.
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from backend.data.tenancy import ResourceAccess
+
+ACTING_FOR_HEADER = "X-Acting-For"
+_HEADER_KEY = ACTING_FOR_HEADER.lower().encode("latin-1")
+
+
+class ActingFor(BaseModel):
+    """The scope a write is made for: whose access, where, and what kind."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    user_id: str
+    organization_id: str | None
+    team_id: str | None
+    access: ResourceAccess
+
+
+_acting_for: ContextVar[ActingFor | None] = ContextVar("acting_for", default=None)
+_call_scope_header: ContextVar[str | None] = ContextVar(
+    "call_scope_header", default=None
+)
+
+
+@contextmanager
+def acting_for(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
+) -> Iterator[None]:
+    """Send *user_id*'s scope with every database manager call made inside, so
+    a write on the database manager's list is checked against it in the call
+    that makes it, and refused (`LiveResourceAccessRevoked`) once that access
+    is gone."""
+    token = _acting_for.set(
+        ActingFor(
+            user_id=user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            access=access,
+        )
+    )
+    try:
+        yield
+    finally:
+        _acting_for.reset(token)
+
+
+def acting_for_headers() -> dict[str, str]:
+    """The header a database manager call made here carries: the scope it is
+    made for, if any."""
+    scope = _acting_for.get()
+    return {} if scope is None else {ACTING_FOR_HEADER: scope.model_dump_json()}
+
+
+def forget_acting_for() -> None:
+    """For work that outlives what started it: it starts without the scope
+    (`backend.data.db_accessors.context_without_live_leases`). Run it only in
+    a copied `Context` (`Context.run`): it keeps no token to undo, so in the
+    caller's own context it would drop the scope for the rest of the caller's
+    `acting_for` block."""
+    _acting_for.set(None)
+
+
+class ActingForMiddleware:
+    """Keeps the scope a call names, its ``X-Acting-For`` header as sent,
+    while the service answers the call (`call_scope`)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        sent = next(
+            (value for name, value in scope["headers"] if name == _HEADER_KEY), None
+        )
+        token = _call_scope_header.set(None if sent is None else sent.decode("latin-1"))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _call_scope_header.reset(token)
+
+
+def call_scope() -> ActingFor | None:
+    """The scope the call being answered names, or None when it names none.
+
+    Raises:
+        ValueError: the header is there but isn't a scope.
+    """
+    sent = _call_scope_header.get()
+    if sent is None:
+        return None
+    try:
+        return ActingFor.model_validate_json(sent)
+    except ValidationError as error:
+        raise ValueError(f"Malformed {ACTING_FOR_HEADER} header") from error

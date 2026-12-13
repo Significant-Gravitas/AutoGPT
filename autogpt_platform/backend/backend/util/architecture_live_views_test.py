@@ -155,6 +155,10 @@ VIEW_BARRIERS: dict[str, str] = {
         "renames a chat platform's thread, outside any request, so it holds "
         "its locks"
     ),
+    "data/scoped_writes.py::checked_in_call.checked": (
+        "passes the access a database manager call names for the write it "
+        "makes, outside any request, so it holds its locks while it writes"
+    ),
     "platform_linking/chat.py::list_user_chats.list_linked_chats": "reads chats",
 }
 

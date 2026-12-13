@@ -159,6 +159,8 @@ def _configure_team_removal_mocks(mocker, prisma):
     prisma.teammember.update = AsyncMock()
     prisma.teammember.update_many = AsyncMock(return_value=1)
     prisma.teammember.delete = AsyncMock()
+    # A team's archive reads its members before it locks them.
+    prisma.teammember.find_many = AsyncMock(return_value=[])
     prisma.teaminvite.update_many = AsyncMock(return_value=0)
     _configure_membership_lock(mocker)
     mocker.patch(
@@ -1579,6 +1581,7 @@ class TestWorkspaceDbDelete:
         for name in ("teammember", "teaminvite", "apikey", "integrationcredential"):
             getattr(self.prisma, name).delete_many = AsyncMock(return_value=0)
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
+        self.prisma.teammember.find_many = AsyncMock(return_value=[])
 
     @pytest.mark.asyncio
     async def test_delete_default_workspace_raises(self):

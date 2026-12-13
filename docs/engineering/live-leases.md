@@ -78,7 +78,10 @@ An HTTP request to the REST or External API takes no lease. Its live-tenancy bar
 | A personal org's owner, in another workspace of it | locks | locks |
 | Anyone else in a personal org | locks | locks |
 | A team-org member | locks | locks |
-| A scope the request's context didn't verify, or no request | locks | locks |
+| A scope the request's context didn't verify, or a call outside a request | locks | locks |
+| A database manager write checked in its call (below), by a personal org's owner at its home or in its default team | no locks | no locks |
+
+**A write the database manager checks in its call.** A write listed in `SCOPED_WRITES` (`backend/data/db_manager.py`) whose call names the scope it writes for (`acting_for` in `backend/data/acting_for.py`, sent as the `X-Acting-For` header) runs inside that scope's barrier, in the one call (`checked_in_call` in `backend/data/scoped_writes.py`). It holds no lease, so `LIVE_LEASES` doesn't reach it. It reads the caller's membership first: in the caller's own personal scope that read is the answer and it takes no lock, and anywhere else it takes the locks and reads again under them. Its transaction lasts at most 30 s and waits at most 10 s for a lock, past which the call fails with a 503 its clients retry. Only such a write does any of this (`backend/data/checked_calls.py`): every other call outside a request takes its locks and keeps its bounds as before.
 
 **Why a personal org's owner takes none at its home and in its default team.** The changes that take the exclusive side are member additions, removals and role changes, team changes, ownership transfers, deletion and conversion. None can end an owner's access to their own personal org or its default team: a personal org refuses invitations, transfer and deletion, its owner can't be removed, and its default team can't be archived or left. So nothing would wait on the owner's requests there, and the transaction, the locks, the second membership read and the request slot bought nothing. That is also the scope an account may act in with organizations off, and the rollout check and `request_needs_locks` answer from the same predicate (`RequestContext.in_own_personal_scope`).
 
