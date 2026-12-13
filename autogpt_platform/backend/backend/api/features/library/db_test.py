@@ -41,6 +41,7 @@ def allow_security_barriers(mocker):
 
     mocker.patch.object(db, "live_resource_access_barrier", allow)
     mocker.patch.object(db, "agent_graph_attachment_barrier", allow)
+    mocker.patch.object(db, "agent_graph_view_barrier", allow)
     mocker.patch(
         "backend.api.features.library._add_to_library.resolve_default_tenancy",
         new=AsyncMock(return_value=(None, None)),

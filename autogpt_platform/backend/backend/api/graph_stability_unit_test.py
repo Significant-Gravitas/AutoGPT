@@ -26,9 +26,18 @@ def _graph(graph_id: str, version: int, *children: object) -> object:
     return SimpleNamespace(id=graph_id, version=version, sub_graphs=list(children))
 
 
+@pytest.fixture(autouse=True)
+def callers_teams(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """A view that locks the workflow reads the caller's teams once, from the
+    database, for both of its reads; here they are one team."""
+    teams = AsyncMock(return_value=["team"])
+    monkeypatch.setattr(v1, "get_user_team_ids", teams)
+    return teams
+
+
 @pytest.mark.asyncio
 async def test_stable_graph_view_reloads_under_all_attachment_locks(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, callers_teams: AsyncMock
 ) -> None:
     active = False
     child = _graph("child", 1)
@@ -51,14 +60,21 @@ async def test_stable_graph_view_reloads_under_all_attachment_locks(
         return candidate
 
     get_graph.calls = 0
+    reads = AsyncMock(side_effect=get_graph)
     monkeypatch.setattr(v1, "agent_graph_attachment_barriers", barriers)
-    monkeypatch.setattr(v1.graph_db, "get_graph", AsyncMock(side_effect=get_graph))
+    monkeypatch.setattr(v1.graph_db, "get_graph", reads)
 
     async with v1._stable_graph_view("root", 2, "user", False, _context()) as graph:
         assert graph is candidate
         assert active is True
 
     assert active is False
+    # Both reads share the one read of the caller's teams.
+    callers_teams.assert_awaited_once_with("user", "org")
+    assert [call.kwargs["caller_team_ids"] for call in reads.await_args_list] == [
+        ["team"],
+        ["team"],
+    ]
 
 
 @pytest.mark.asyncio

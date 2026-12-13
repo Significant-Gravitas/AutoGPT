@@ -11,6 +11,7 @@ team's deletion wait.
 
 from uuid import uuid4
 
+from autogpt_libs.auth.permissions import TeamAccess
 from prisma import Prisma
 from prisma.enums import CredentialOwnerType
 from prisma.models import IntegrationCredential
@@ -84,18 +85,25 @@ async def get_manageable_shared_credential(
     user_id: str, organization_id: str, credential_id: str
 ) -> SharedCredential:
     """The team's or organization's connection *credential_id* if *user_id*
-    may manage it, checked before anything waits on it.
+    may remove it, checked before anything waits on it. The organization's
+    owner and admins may remove a team's without being in it, though they
+    may not use it.
 
     Raises:
-        NotFoundError: there's no such connection, or they may not use it.
-        NotAuthorizedError: they may use it but not manage it.
+        NotFoundError: there's no such connection, or they may neither use
+            nor remove it.
+        NotAuthorizedError: they may use it but not remove it.
     """
-    shared = await get_usable_shared_credential(user_id, organization_id, credential_id)
+    shared = await get_shared_credential(credential_id, organization_id)
     if shared is None:
         raise NotFoundError(NOT_FOUND)
-    await ownership.require_shared_role(
-        user_id, organization_id, shared.team_id, SharedAction.MANAGE_CONNECTIONS
+    refusal = await ownership.shared_role_refusal(
+        user_id, organization_id, shared.team_id, SharedAction.REMOVE_CONNECTION
     )
+    if refusal is not None:
+        if not await _may(user_id, organization_id, shared.team_id):
+            raise NotFoundError(NOT_FOUND)
+        raise NotAuthorizedError(refusal)
     return shared
 
 
@@ -221,12 +229,14 @@ async def remove_shared_credential(
     credential_id: str, *, user_id: str, organization_id: str
 ) -> SharedCredential:
     """Revoke a connection a team of *organization_id*, or the organization,
-    owns. Revoking its tokens at the provider is the caller's to do.
+    owns. Revoking its tokens at the provider is the caller's to do. The
+    audit row names who removed it, and says so when they weren't in its
+    team, as an owner or admin of the organization may be.
 
     Raises:
-        NotFoundError: there's no such connection, or *user_id* may not use
-            it.
-        NotAuthorizedError: they may use it but not manage it.
+        NotFoundError: there's no such connection, or *user_id* may neither
+            use nor remove it.
+        NotAuthorizedError: they may use it but not remove it.
         ConflictError: triggers use it.
     """
     async with transaction() as tx:
@@ -244,7 +254,7 @@ async def remove_shared_credential(
         # The route checked this before taking the lease; it's checked again
         # here, in the transaction that writes.
         refusal = await ownership.shared_role_refusal(
-            user_id, organization_id, row.teamId, SharedAction.MANAGE_CONNECTIONS, tx
+            user_id, organization_id, row.teamId, SharedAction.REMOVE_CONNECTION, tx
         )
         if refusal is not None:
             if not await _may(user_id, organization_id, row.teamId, tx):
@@ -257,7 +267,17 @@ async def remove_shared_credential(
         await tx.integrationcredential.update(
             where={"id": credential_id}, data={"status": "revoked"}
         )
-        await _audit(tx, row, user_id, "SHARED_CREDENTIAL_REMOVED")
+        from_outside = row.teamId is not None and (
+            await ownership.shared_access(user_id, organization_id, row.teamId, tx)
+            is TeamAccess.VIEW
+        )
+        await _audit(
+            tx,
+            row,
+            user_id,
+            "SHARED_CREDENTIAL_REMOVED",
+            removed_from_outside_the_team=from_outside,
+        )
     return removed
 
 
@@ -339,7 +359,17 @@ async def _audit(
     actor_user_id: str,
     action: str,
     previous_owner_user_id: str | None = None,
+    *,
+    removed_from_outside_the_team: bool = False,
 ) -> None:
+    after: dict[str, str | bool] = {
+        "ownerType": str(row.ownerType),
+        "provider": row.provider,
+    }
+    if removed_from_outside_the_team:
+        # An owner or admin of the organization removed a team's connection
+        # without being in the team.
+        after["removedFromOutsideTheTeam"] = True
     data: AuditLogCreateInput = {
         "organizationId": row.organizationId,
         "teamId": row.teamId,
@@ -348,9 +378,7 @@ async def _audit(
         "entityId": row.id,
         "action": action,
         # A row's enum column reads back as its plain string.
-        "afterJson": SafeJson(
-            {"ownerType": str(row.ownerType), "provider": row.provider}
-        ),
+        "afterJson": SafeJson(after),
     }
     if previous_owner_user_id is not None:
         data["beforeJson"] = SafeJson(

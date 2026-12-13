@@ -68,6 +68,7 @@ def mock_live_tenancy_boundaries(mocker, request):
     mocker.patch(
         "backend.api.features.library.db.agent_graph_attachment_barrier", allowed
     )
+    mocker.patch("backend.api.features.library.db.agent_graph_view_barrier", allowed)
     mocker.patch(
         "backend.api.features.store.db.agent_graph_attachment_barriers", allowed
     )

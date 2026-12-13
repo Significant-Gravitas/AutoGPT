@@ -16,6 +16,7 @@ from typing import (
     get_args,
 )
 
+from autogpt_libs.auth.permissions import TeamAccess
 from prisma import Prisma
 from prisma.enums import GrantCapability, OwnerType, SubmissionStatus
 from prisma.errors import ForeignKeyViolationError
@@ -1792,6 +1793,7 @@ async def get_graph(
     skip_access_check: bool = False,
     team_id: str | None = None,
     organization_id: str | None = None,
+    caller_team_ids: list[str] | None = None,
 ) -> GraphModel | None:
     """
     Retrieves a graph from the DB.
@@ -1806,6 +1808,9 @@ async def get_graph(
     With ``organization_id`` (from a membership-verified RequestContext),
     org/team visibility rules apply — a member can open any graph the
     list endpoints show them (own + org-home + member-team graphs).
+    ``caller_team_ids``: the caller's teams there (`get_user_team_ids`), for
+    a caller that read them already and knows they can't have changed since;
+    read here otherwise.
 
     ``skip_access_check=True`` is for callers that authorized the read
     themselves: the executor, and the marketplace install/download paths,
@@ -1830,7 +1835,11 @@ async def get_graph(
         # adds to the predicate when set.
         if not skip_access_check:
             if organization_id is not None and user_id is not None:
-                team_ids = await get_user_team_ids(user_id, organization_id)
+                team_ids = (
+                    await get_user_team_ids(user_id, organization_id)
+                    if caller_team_ids is None
+                    else caller_team_ids
+                )
                 graph_where_clause["AND"] = [
                     cast(
                         AgentGraphWhereInput,
@@ -3527,9 +3536,11 @@ async def reads_as_owner(
 ) -> bool:
     """Whether *user_id* reads a graph with this owner whole, as its owner
     does: it's theirs, or it's its team's or organization's and their role
-    there lets them see it. Anyone else gets `GraphModel.shared_copy`, without
-    its owner's ids, secrets and picked files. Plain arguments, so the
-    database manager can answer it for other processes.
+    there lets them see it as one of its own. Anyone else gets
+    `GraphModel.shared_copy`, without its owner's ids, secrets and picked
+    files, and so does someone who only views a team they aren't in
+    (`ownership.shared_access`). Plain arguments, so the database manager can
+    answer it for other processes.
 
     An export comes back with its owner and place blanked, so even an owner's
     own export reads as a shared copy. That is harmless only as long as
@@ -3537,10 +3548,8 @@ async def reads_as_owner(
     """
     if not ownership.is_shared(owner_type):
         return owner_user_id == user_id
-    refusal = await ownership.shared_role_refusal(
-        user_id, organization_id, team_id, ownership.SharedAction.VIEW
-    )
-    return refusal is None
+    access = await ownership.shared_access(user_id, organization_id, team_id)
+    return access is TeamAccess.MEMBER
 
 
 async def _owner_type_of_new_graph(

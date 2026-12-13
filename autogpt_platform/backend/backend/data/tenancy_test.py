@@ -27,6 +27,7 @@ from backend.data.tenancy import (
     writable_organization_ids,
 )
 from backend.util.exceptions import NotAuthorizedError
+from backend.util.settings import LiveLeaseMode
 
 
 def test_live_action_transaction_timeout_uses_real_minutes():
@@ -1367,6 +1368,59 @@ async def test_get_user_team_ids_follows_the_org_role(members, org_member, teams
     members.teammember.find_many.return_value = [_team_member("team-a")]
 
     assert await get_user_team_ids("u1", "org-1") == teams
+
+
+def _verified_personal_owner() -> RequestContext:
+    """What the request context verified for u1 in their own personal org's
+    default team."""
+    return RequestContext(
+        user_id="u1",
+        org_id="org-1",
+        team_id="team-default",
+        is_org_owner=True,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+        org_is_personal=True,
+        team_is_default=True,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "user_id, org_id, mode, reads_the_org_membership",
+    [
+        ("u1", "org-1", LiveLeaseMode.OFF, False),
+        ("u2", "org-1", LiveLeaseMode.OFF, True),
+        ("u1", "org-2", LiveLeaseMode.OFF, True),
+        ("u1", "org-1", LiveLeaseMode.ALL, True),
+    ],
+    ids=["the verified personal owner", "another user", "another org", "under all"],
+)
+async def test_get_user_team_ids_reads_the_org_membership_unless_the_request_verified_it(
+    members,
+    set_live_leases,
+    user_id: str,
+    org_id: str,
+    mode: LiveLeaseMode,
+    reads_the_org_membership: bool,
+):
+    """A personal org's owner's membership of that org, verified by the
+    request where it takes no locks, isn't read again; every other user's and
+    org's in the same request is, and so is the owner's under ``all``. Their
+    teams are read either way."""
+    set_live_leases(mode)
+    members.teammember.find_many.return_value = [_team_member("team-a")]
+
+    with request_scopes.request_scope_record():
+        request_scopes.record_request_context(_verified_personal_owner())
+        teams = await get_user_team_ids(user_id, org_id)
+
+    assert teams == ["team-a"]
+    assert members.orgmember.find_first.await_count == int(reads_the_org_membership)
+    members.teammember.find_many.assert_awaited_once()
 
 
 async def _require(team_id: str | None = "team-1", org_id: str | None = "org-1"):

@@ -11165,7 +11165,7 @@
       "post": {
         "tags": ["v1", "graphs"],
         "summary": "Give a graph to its team",
-        "description": "Give one of the caller's graphs in the request's organization to the\nteam it lives in, or to the organization for one in the org's home, with\nthe graphs it runs that they own there. It then stays when they leave,\nand members change it by their role there.",
+        "description": "Give one of the caller's graphs in the request's organization to the\nteam it lives in, or to the organization for one in the org's home, with\nthe graphs it runs that they own there. It then stays when they leave,\nand members change it by their role there. The answer is the graph as\nthe caller may read it (`_as_read_by`), as every graph read answers.",
         "operationId": "postV1Give a graph to its team",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [

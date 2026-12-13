@@ -6,15 +6,20 @@ combination is covered.  These are pure-function tests -- no mocking,
 no database, no I/O.
 """
 
+import itertools
+from dataclasses import replace
+
 import pytest
 
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import (
     _ORG_PERMISSIONS,
     OrgAction,
+    TeamAccess,
     TeamAction,
     check_org_permission,
     check_team_permission,
+    team_access,
 )
 
 # ---------------------------------------------------------------------------
@@ -317,3 +322,105 @@ class TestTeamPermissions:
 
 def test_a_billing_manager_cannot_create_teams():
     assert "billing_manager" not in _ORG_PERMISSIONS[OrgAction.CREATE_WORKSPACES]
+
+
+# ---------------------------------------------------------------------------
+# Someone looking at a team they aren't in
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "is_team_admin,is_team_billing_manager",
+    [(False, False), (True, False), (False, True)],
+    ids=["no-team-role", "team-admin-flag", "team-billing-flag"],
+)
+@pytest.mark.parametrize("org_role", ["owner", "admin", "member"])
+def test_a_viewer_may_see_a_teams_workflows_and_do_nothing_else(
+    org_role: str, is_team_admin: bool, is_team_billing_manager: bool
+):
+    """Whatever team flags a view-only context carries, its one team role is
+    the viewer's: without it, a context with a team and no flags reads as a
+    plain member's."""
+    viewer = replace(
+        _make_ctx(
+            team_id="ws-1",
+            is_org_owner=org_role == "owner",
+            is_org_admin=org_role in ("owner", "admin"),
+            is_team_admin=is_team_admin,
+            is_team_billing_manager=is_team_billing_manager,
+        ),
+        team_view_only=True,
+    )
+
+    allowed = {action for action in TeamAction if check_team_permission(viewer, action)}
+
+    assert allowed == {TeamAction.VIEW_AGENTS}
+
+
+def test_at_the_org_home_a_viewer_views_no_team():
+    viewer = replace(_make_ctx(team_id="ws-1", is_org_admin=True), team_view_only=True)
+
+    home = viewer.at_org_home()
+
+    assert (home.team_id, home.team_view_only) == (None, False)
+    assert check_org_permission(home, OrgAction.MANAGE_MEMBERS) is True
+
+
+# All 192 combinations. An owner or admin always has a role that covers
+# workflows, so the 72 that say otherwise can't occur; they're kept, and
+# answered as for an owner or admin.
+_TEAM_ACCESS_INPUTS = list(
+    itertools.product(
+        [False, True],  # is_org_owner
+        [False, True],  # is_org_admin
+        [False, True],  # org_role_grants_resources: False for billing alone
+        [False, True, None],  # org_is_personal; None: the caller didn't read it
+        [False, True],  # team_is_live
+        [False, True],  # team_is_open
+        [False, True],  # is_active_team_member
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "is_org_owner,is_org_admin,org_role_grants_resources,org_is_personal,"
+    "team_is_live,team_is_open,is_active_team_member",
+    _TEAM_ACCESS_INPUTS,
+)
+def test_team_access(
+    is_org_owner: bool,
+    is_org_admin: bool,
+    org_role_grants_resources: bool,
+    org_is_personal: bool | None,
+    team_is_live: bool,
+    team_is_open: bool,
+    is_active_team_member: bool,
+):
+    access = team_access(
+        is_org_owner=is_org_owner,
+        is_org_admin=is_org_admin,
+        org_role_grants_resources=org_role_grants_resources,
+        org_is_personal=org_is_personal,
+        team_is_live=team_is_live,
+        team_is_open=team_is_open,
+        is_active_team_member=is_active_team_member,
+    )
+
+    if not team_is_live:
+        # An archived team is nobody's, its members' included.
+        assert access is None
+    elif is_active_team_member:
+        assert access is TeamAccess.MEMBER
+    elif org_is_personal is not False:
+        # A personal org has no viewers, and a caller that didn't read
+        # whether the org is personal makes none.
+        assert access is None
+    elif is_org_owner or is_org_admin:
+        # Any team, open or private.
+        assert access is TeamAccess.VIEW
+    elif team_is_open and org_role_grants_resources:
+        # Anyone whose org role covers workflows, on an open team.
+        assert access is TeamAccess.VIEW
+    else:
+        # A private team, or a billing manager's role on an open one.
+        assert access is None
