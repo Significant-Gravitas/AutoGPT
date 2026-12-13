@@ -71,9 +71,9 @@ async def probe_write_and_follow_up(value: int) -> int:
 
 
 async def probe_write_through_the_barrier(value: int) -> int:
-    """A write handed the barrier's own transaction, as one whose code opens
-    a transaction on its task is: what it writes through it ends with that
-    transaction."""
+    """A write handed the barrier's own transaction for data, as code that
+    joins it without saying what it borrows it for is: what it writes through
+    it ends with that transaction."""
     async with tenancy._request_or_direct_transaction():
         _events.append(f"write {value} through the barrier")
     return value * 2
@@ -83,6 +83,16 @@ async def probe_write_in_a_nested_transaction(value: int) -> int:
     """The same, through a nested `live_request_transaction`."""
     async with tenancy.live_request_transaction():
         _events.append(f"write {value} through the barrier")
+    return value * 2
+
+
+async def probe_write_under_lock_only_borrows(value: int) -> int:
+    """A write under barriers that borrow the barrier's transaction only for
+    their locks, as a workflow's attachment barrier and a nested scope's check
+    do: what they guard commits on its own connection."""
+    async with tenancy._request_or_direct_transaction(borrow="locks"):
+        async with tenancy.live_request_transaction(borrow="locks"):
+            _events.append(f"write {value} under lock-only borrows")
     return value * 2
 
 
@@ -97,6 +107,9 @@ class _ProbeManager(DatabaseManager):
     )
     probe_write_in_a_nested_transaction = expose(
         checked_in_call(probe_write_in_a_nested_transaction)
+    )
+    probe_write_under_lock_only_borrows = expose(
+        checked_in_call(probe_write_under_lock_only_borrows)
     )
 
 
@@ -114,6 +127,9 @@ class _ProbeClient(AppServiceClient):
     probe_write_through_the_barrier = _ProbeManager.probe_write_through_the_barrier
     probe_write_in_a_nested_transaction = (
         _ProbeManager.probe_write_in_a_nested_transaction
+    )
+    probe_write_under_lock_only_borrows = (
+        _ProbeManager.probe_write_under_lock_only_borrows
     )
 
 
@@ -278,30 +294,44 @@ async def test_a_malformed_scope_fails_the_write_once(
     assert probe.transport.statuses == [400]
 
 
+@pytest.mark.parametrize(
+    ("method", "write", "made"),
+    [
+        (
+            "probe_write_and_follow_up",
+            lambda client: client.probe_write_and_follow_up,
+            ["write 8", "follow-up 8"],
+        ),
+        (
+            "probe_write_under_lock_only_borrows",
+            lambda client: client.probe_write_under_lock_only_borrows,
+            ["write 8 under lock-only borrows"],
+        ),
+    ],
+    ids=["with work it put off", "under barriers borrowing only for locks"],
+)
 async def test_a_write_whose_check_fails_to_end_answers_once_with_what_it_wrote(
-    probe,
+    probe, method: str, write, made: list[str]
 ):
     """The write has happened, on its own connection, then ending its barrier
     failed, as when the barrier's transaction outlived its bound. The call
     answers with what the write returned and isn't sent again, which for a
-    spend would debit it twice. The work it put off still runs, once, and
-    the call is counted as checked and as overran."""
+    spend would debit it twice. The work it put off still runs, once. Barriers
+    inside it that borrowed the transaction only for their locks leave it on
+    its own connection all the same. The call is counted as checked and as
+    overran."""
     probe.answers.append(True)
     probe.exit_errors.append(RuntimeError("Transaction already closed"))
-    method = "probe_write_and_follow_up"
     before = {outcome: _calls(outcome, method) for outcome in ("checked", "overran")}
 
     with acting_for("user-1", "org-1", "team-1", "execute"):
-        assert await probe.client.probe_write_and_follow_up(8) == 16
+        assert await write(probe.client)(8) == 16
 
     assert probe.transport.statuses == [200]
-    assert (_events.count("write 8"), _events.count("follow-up 8")) == (1, 1)
+    assert [_events.count(event) for event in made] == [1] * len(made)
     assert {
         outcome: _calls(outcome, method) - before[outcome] for outcome in before
-    } == {
-        "checked": 1,
-        "overran": 1,
-    }
+    } == {"checked": 1, "overran": 1}
 
 
 @pytest.mark.parametrize(
@@ -321,14 +351,14 @@ async def test_a_write_whose_check_fails_to_end_answers_once_with_what_it_wrote(
 async def test_a_write_through_the_barriers_transaction_fails_with_it(
     probe, monkeypatch: pytest.MonkeyPatch, method: str, write
 ):
-    """A write handed the barrier's own transaction may have written through
-    it, so when ending the barrier fails, what it wrote ended with the
+    """A write handed the barrier's own transaction for data may have written
+    through it, so when ending the barrier fails, what it wrote ended with the
     transaction. The call fails, rather than answering for a write that may
-    not be there, and isn't counted as an overrun; sending it again is safe."""
+    not be there: counted as checked, not as an overrun."""
     monkeypatch.setattr(service_module, "api_comm_retry", 1)
     probe.answers.append(True)
     probe.exit_errors.append(RuntimeError("Transaction already closed"))
-    before = _calls("overran", method)
+    before = {outcome: _calls(outcome, method) for outcome in ("checked", "overran")}
 
     with pytest.raises(RuntimeError, match="Transaction already closed"):
         with acting_for("user-1", "org-1", "team-1", "execute"):
@@ -336,7 +366,9 @@ async def test_a_write_through_the_barriers_transaction_fails_with_it(
 
     assert probe.transport.statuses == [500]
     assert _events.count("write 8 through the barrier") == 1
-    assert _calls("overran", method) == before
+    assert {
+        outcome: _calls(outcome, method) - before[outcome] for outcome in before
+    } == {"checked": 1, "overran": 0}
 
 
 async def test_a_write_that_fails_inside_its_check_is_answered_as_failed(probe):

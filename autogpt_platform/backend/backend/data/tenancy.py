@@ -90,6 +90,15 @@ _live_transaction_lease_slots: dict[
 ] = {}
 
 
+# What code handed the request's transaction runs on it
+# (`_RequestTransaction.hand_out`). "data": statements of its own, writes
+# among them, which end with the transaction, so a checked write that ran
+# while it was handed out fails with it (`backend.data.scoped_writes`).
+# "locks": only a barrier's locks and the reads it makes under them, in its
+# turns, while what the barrier guards writes on its own connection.
+Borrow = Literal["data", "locks"]
+
+
 class _RequestTransaction:
     """A request's transaction on its slot, shared while it is open by the
     task that opened it and every task that task starts
@@ -116,7 +125,7 @@ class _RequestTransaction:
         "is_open",
         "opener",
         "joined",
-        "handed_out",
+        "handed_out_for_data",
         "ended",
         "turn_holder",
     )
@@ -131,14 +140,28 @@ class _RequestTransaction:
         # one that joined it or reuses locks taken in it, with how many such
         # barriers it is in.
         self.joined: dict[asyncio.Task[object], int] = {}
-        # How many times code was handed the transaction itself to run its own
-        # statements on (`live_request_transaction`,
-        # `_request_or_direct_transaction`), the opener's task included: what
-        # such code wrote ends with the transaction (`transaction_handed_out`).
-        self.handed_out = 0
+        # How many times the transaction was handed out for data (`hand_out`),
+        # to code that may write through it: what it wrote ends with the
+        # transaction (`transaction_handed_out_for_data`). One count for the
+        # transaction, shared by every task on it, the opener's, the ones that
+        # joined it and the ones they started: a checked write that sees it
+        # move may be seeing another task's hand-out, and then fails when it
+        # needn't rather than answer for a write that may be gone.
+        self.handed_out_for_data = 0
         # The tasks `end_joined_tasks` cancelled, already counted.
         self.ended: set[asyncio.Task[object]] = set()
         self.turn_holder: asyncio.Task[object] | None = None
+
+    @contextmanager
+    def hand_out(self, borrow: Borrow) -> Iterator[Prisma]:
+        """The transaction, for code on the current task that joins it
+        (`live_request_transaction`, `_request_or_direct_transaction`), to
+        run on for *borrow*: a hand-out for "data" is counted, one for "locks"
+        isn't. Every hand-out of the transaction goes through here."""
+        if borrow == "data":
+            self.handed_out_for_data += 1
+        with self.joined_by_current_task():
+            yield self.tx
 
     @contextmanager
     def joined_by_current_task(self) -> Iterator[None]:
@@ -192,13 +215,15 @@ _active_live_request_transaction: ContextVar[_RequestTransaction | None] = Conte
 )
 
 
-def transaction_handed_out() -> int | None:
+def transaction_handed_out_for_data() -> int | None:
     """How many times the request transaction open on this task has been
-    handed to code to run its own statements on (`_RequestTransaction`), or
-    None with none open. A checked write handed it may have written through
-    it, so its changes end with that transaction (`backend.data.scoped_writes`)."""
+    handed out for data (`_RequestTransaction.hand_out`), or None with none
+    open. What a checked write wrote through it while it was handed out ends
+    with that transaction (`backend.data.scoped_writes`)."""
     active = _active_live_request_transaction.get()
-    return active.handed_out if active is not None and active.is_open else None
+    if active is None or not active.is_open:
+        return None
+    return active.handed_out_for_data
 
 
 live_transaction_lease_prisma = Prisma(
@@ -275,6 +300,7 @@ async def live_request_transaction(
     client: Prisma | None = None,
     *,
     bounded_wait: bool = False,
+    borrow: Borrow = "data",
 ) -> AsyncIterator[Prisma]:
     """The request's transaction, on one of the process's request slots
     (`backend.data.request_slots`); *bounded_wait* only for the check that
@@ -286,6 +312,11 @@ async def live_request_transaction(
     on it (`_one_at_a_time`). A child that asked for a slot of its own would
     wait for the request's, which waits for the child. Work that outlives the
     request starts without it (`context_without_live_tenancy_scopes`).
+
+    Code that joins the transaction is handed it for *borrow* (`Borrow`): a
+    barrier that only takes its locks and reads under them says "locks", and
+    anything else is counted as borrowing it for data, which a checked write
+    reads (`transaction_handed_out_for_data`).
 
     The request ends a child still inside a barrier it joined before it ends
     the transaction, and waits for a turn under way, even if cancelled again
@@ -302,9 +333,8 @@ async def live_request_transaction(
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open:
         if active.client is request_client:
-            active.handed_out += 1
-            with active.joined_by_current_task():
-                yield active.tx
+            with active.hand_out(borrow) as joined:
+                yield joined
             return
         nested_slot_wait()
 
@@ -394,8 +424,10 @@ async def _live_context_transaction(
 ) -> AsyncIterator[Prisma]:
     request_client = client or prisma
     if request_limited:
+        # Only the scope's locks and the caller's membership, read under them,
+        # run on it (`_live_context_barrier`).
         async with live_request_transaction(
-            request_client, bounded_wait=bounded_wait
+            request_client, bounded_wait=bounded_wait, borrow="locks"
         ) as tx:
             yield tx
         return
@@ -406,13 +438,16 @@ async def _live_context_transaction(
 @asynccontextmanager
 async def _request_or_direct_transaction(
     client: Prisma | None = None,
+    *,
+    borrow: Borrow = "data",
 ) -> AsyncIterator[Prisma]:
+    """The request's transaction while one is open on this task, joined for
+    *borrow* (`Borrow`); otherwise a transaction of the call's own."""
     request_client = client or prisma
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open and active.client is request_client:
-        active.handed_out += 1
-        with active.joined_by_current_task():
-            yield active.tx
+        with active.hand_out(borrow) as joined:
+            yield joined
         return
     # A lease's barrier passes its own client: its transaction is on the
     # lease pool's slots, never on a request's, even in a request. Any other
@@ -426,7 +461,7 @@ async def _request_or_direct_transaction(
         # at once than the slots allow take every connection; published, so
         # every barrier nested in it, scope barriers included, shares it; and,
         # for a checked write, bounded (`live_request_transaction`).
-        async with live_request_transaction(request_client) as tx:
+        async with live_request_transaction(request_client, borrow=borrow) as tx:
             yield tx
         return
     async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
@@ -1029,7 +1064,10 @@ async def _live_actor_context(
             yield prisma
         return
 
-    async with live_request_transaction(bounded_wait=bounded_wait) as tx:
+    # Only the actor's lock, and its callers' reads under it, run on it.
+    async with live_request_transaction(
+        bounded_wait=bounded_wait, borrow="locks"
+    ) as tx:
         async with _one_at_a_time(tx):
             await _lock_advisory_scope(
                 tx,
@@ -1558,7 +1596,7 @@ async def alert_condition_identity_mutation_barrier(
 async def agent_graph_attachment_mutation_barrier(
     graph_id: str,
 ) -> AsyncIterator[None]:
-    async with _request_or_direct_transaction() as tx:
+    async with _request_or_direct_transaction(borrow="locks") as tx:
         async with _one_at_a_time(tx):
             await _lock_advisory_scope(tx, f"agent-graph:{graph_id}")
         active_graphs = _active_graph_scopes.get()
@@ -1581,7 +1619,7 @@ async def agent_graph_attachment_barriers(
             yield
         return
 
-    async with _request_or_direct_transaction(client) as tx:
+    async with _request_or_direct_transaction(client, borrow="locks") as tx:
         async with _one_at_a_time(tx):
             for graph_id in graph_ids_to_lock:
                 await _lock_advisory_scope(tx, f"agent-graph:{graph_id}", shared=True)
@@ -1631,7 +1669,7 @@ async def live_agent_graph_access_barrier(
         if unlocked is None and held is None
         else None
     )
-    async with _request_or_direct_transaction() as tx:
+    async with _request_or_direct_transaction(borrow="locks") as tx:
         async with _one_at_a_time(tx):
             if unlocked is not None:
                 ctx = unlocked
