@@ -87,17 +87,17 @@ describe("An organization's history, by role", () => {
       await screen.findByRole("heading", { name: "Your charges" }),
     ).toBeDefined();
     expect(screen.getByText("Workflow run · You · Alpha")).toBeDefined();
-    await openReceipt(/details for Alpha notes/i);
+    await openReceipt(/^Open details for Alpha notes, /);
     const receipt = screen.getByRole("region", {
       name: "Alpha notes credit receipt",
     });
     expect(
       within(receipt)
-        .getByRole("link", { name: /View task/ })
+        .getByRole("link", { name: "View task" })
         .getAttribute("href"),
     ).toBe("/library/agents/alpha-entry?activeTab=runs&activeItem=own-run");
     fireEvent.click(
-      within(receipt).getByRole("button", { name: /Show charge entries/ }),
+      within(receipt).getByRole("button", { name: "Show charge entries" }),
     );
     expect(
       within(receipt).getByText("Block usage · AI Text Generator"),
@@ -113,20 +113,20 @@ describe("An organization's history, by role", () => {
     ).toBeDefined();
     expect(screen.getByText("Workflow run · Casey · Alpha")).toBeDefined();
     const [theirs] = screen.getAllByRole("button", {
-      name: /details for Alpha notes/i,
+      name: /^Open details for Alpha notes, /,
     });
     fireEvent.click(theirs);
     const receipt = screen.getByRole("region", {
       name: "Alpha notes credit receipt",
     });
     expect(
-      within(receipt).queryByRole("link", { name: /View task/ }),
+      within(receipt).queryByRole("link", { name: "View task" }),
     ).toBeNull();
     expect(
       within(receipt).getByText("Only the person who ran it can open the run"),
     ).toBeDefined();
     fireEvent.click(
-      within(receipt).getByRole("button", { name: /Show charge entries/ }),
+      within(receipt).getByRole("button", { name: "Show charge entries" }),
     );
     expect(
       within(receipt).getByText("Block usage · AI Text Generator"),
@@ -155,12 +155,12 @@ describe("An organization's history, by role", () => {
 
     expect(
       await screen.findByText(
-        /What each charge was for is visible to the owner/,
+        /^What each charge was for is visible to the owner/,
       ),
     ).toBeDefined();
     expect(screen.getByText("Bo · Beta")).toBeDefined();
     expect(screen.queryByRole("link")).toBeNull();
-    await openReceipt(/details for Workflow run/i);
+    await openReceipt(/^Open details for Workflow run, /);
     const receipt = screen.getByRole("region", {
       name: "Workflow run credit receipt",
     });
@@ -173,7 +173,7 @@ describe("An organization's history, by role", () => {
       within(receipt).queryByRole("button", { name: "Reference" }),
     ).toBeNull();
     fireEvent.click(
-      within(receipt).getByRole("button", { name: /Show charge entries/ }),
+      within(receipt).getByRole("button", { name: "Show charge entries" }),
     );
     const entries = within(receipt).getByRole("table", {
       name: "Recorded charge entries",
@@ -183,6 +183,15 @@ describe("An organization's history, by role", () => {
         .getAllByRole("cell")
         .map((cell) => cell.textContent),
     ).toContain("Block usage");
+  });
+
+  it("names a former member, who left no name, without naming who they were", async () => {
+    answer("org", [{ ...teammatesRun, initiated_by_name: null }]);
+    render(<TransactionHistoryCard />);
+
+    expect(
+      await screen.findByText("Workflow run · Former member · Alpha"),
+    ).toBeDefined();
   });
 
   it("keeps a personal wallet's history as it was", async () => {

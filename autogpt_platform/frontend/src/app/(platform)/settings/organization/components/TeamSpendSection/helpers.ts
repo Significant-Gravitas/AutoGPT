@@ -42,7 +42,7 @@ export function teamLabel(team: TeamSpend) {
 export function personLabel(person: PersonSpend) {
   if (person.is_you) return "You";
   if (person.name) return person.name;
-  return person.user_id ? "Deleted account" : "No one recorded";
+  return person.user_id ? "Former member" : "No one recorded";
 }
 
 export function chargeCount(count: number) {

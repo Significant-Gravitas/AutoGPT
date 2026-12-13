@@ -194,6 +194,31 @@ describe("TeamSpendSection", () => {
     },
   );
 
+  it("names a former member, who left no name, without naming who they were", async () => {
+    answer({
+      view: "org",
+      total_spent: 4000,
+      transaction_count: 4,
+      teams: [
+        {
+          ...BETA,
+          people: [{ ...BETA.people[0], name: null }],
+        },
+        {
+          ...HOME,
+          people: [{ ...HOME.people[0], user_id: null, name: null }],
+        },
+      ],
+    });
+    render(<TeamSpendSection orgId="org-1" />);
+
+    await screen.findByTestId("org-spend-total");
+    expect(rowTexts("person-spend-row")).toEqual([
+      "Former member | $40.00 | 4",
+      "No one recorded | $10.00 | 1",
+    ]);
+  });
+
   it.each([
     ["own", "Your work in this organization hasn't used any credits yet."],
     ["teams", "Nothing in your teams has used credits yet."],
@@ -221,7 +246,7 @@ describe("TeamSpendSection", () => {
     render(<TeamSpendSection orgId="org-1" />);
 
     expect(
-      await screen.findByRole("button", { name: /try again/i }),
+      await screen.findByRole("button", { name: "Try Again" }),
     ).toBeDefined();
   });
 });

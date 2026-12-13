@@ -137,7 +137,7 @@ export function chargedTo(transaction: Transaction) {
   if (!transaction.initiated_by_user_id) return null;
   const person = transaction.initiated_by_you
     ? "You"
-    : transaction.initiated_by_name || "Deleted account";
+    : transaction.initiated_by_name || "Former member";
   const team = transaction.team_id
     ? transaction.team_name || "Team"
     : "Organization";
