@@ -14,21 +14,15 @@ from backend.notifications.notifications import NotificationManager
 from backend.util.testing import DroppedCancel
 
 
-@pytest.fixture(scope="session")
-def server() -> None:
-    return None
-
-
 @pytest.mark.asyncio
 async def test_a_verdict_releases_its_leases_when_a_check_drops_the_cancel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The email goes out while the listing version's lease is mid-check, and
     that check drops the cancel that stops it, as a service RPC opening a
-    connection does. The delivery still ends and releases both leases. It used
-    to hang there with both lease transactions open, the workflow and the
-    listing version locked, until the consumer's five-minute limit cut it
-    off."""
+    connection does. The delivery still ends and releases both leases, so no
+    lease transaction is left open with the workflow and the listing version
+    locked."""
     monkeypatch.setattr(delivery.settings.config, "enable_user_notifications", True)
     monkeypatch.setattr(
         delivery,

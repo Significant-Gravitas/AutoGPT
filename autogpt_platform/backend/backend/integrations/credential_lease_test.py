@@ -8,6 +8,7 @@ from backend.integrations.credential_lease import (
     run_with_credential_lease_guard,
 )
 from backend.integrations.creds_manager_test import _provider_runtime_credentials
+from backend.util.testing import DroppedCancel
 
 
 @pytest.mark.asyncio
@@ -60,6 +61,30 @@ async def test_release_stops_heartbeat_before_unlocking():
     await lease.release()
 
     lock.extend.assert_awaited()
+    lock.release.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_release_unlocks_when_an_extension_drops_the_cancel():
+    """release stops the heartbeat, and waits for it, before unlocking. An
+    extension that drops that cancel, as redis-py's can on Python 3.11,
+    mustn't keep the heartbeat, and so the lock, going."""
+    credentials = _provider_runtime_credentials()
+    extension = DroppedCancel()
+    lock = AsyncMock()
+    lock.locked.return_value = True
+    lock.owned.return_value = True
+    lock.timeout = 0.03
+    lock.extend = extension.call
+    lease = CredentialLease(credentials, lock, AsyncMock())
+
+    lease.start_heartbeat()
+    await asyncio.wait_for(extension.in_flight.wait(), 10)
+    releasing = asyncio.create_task(lease.release())
+    done, _ = await asyncio.wait([releasing], timeout=10)
+
+    assert releasing in done
+    assert extension.dropped
     lock.release.assert_awaited_once()
 
 

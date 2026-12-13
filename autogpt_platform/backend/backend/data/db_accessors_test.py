@@ -17,7 +17,6 @@ from backend.data import dream_pass as dream_pass_module
 from backend.data import lease_holder
 from backend.data import shared_credential_access as shared_access_module
 from backend.data.lease_holder import LeaseHolder, WrongLeaseHolder
-from backend.platform_linking.chat import PlatformLinkLeaseGuard
 from backend.util.testing import DroppedCancel
 
 
@@ -356,20 +355,17 @@ def _watched_guard(kind: str, check: Callable[..., Awaitable[bool]]):
     lease_db = MagicMock(
         is_agent_graph_attachment_lease_active=check,
         is_store_listing_version_delivery_lease_active=check,
-        is_platform_link_lease_active=check,
     )
     guard_class = {
         "workflow attachment": db_accessors.AgentGraphAttachmentLeaseGuard,
         "store listing version": db_accessors.StoreListingVersionDeliveryLeaseGuard,
-        "platform link": PlatformLinkLeaseGuard,
     }[kind]
     return guard_class(lease_db, "lease-1")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "kind",
-    ["workflow attachment", "store listing version", "platform link", "access"],
+    "kind", ["workflow attachment", "store listing version", "access"]
 )
 async def test_a_guard_returns_when_its_watchers_check_drops_the_cancel(
     kind: str,

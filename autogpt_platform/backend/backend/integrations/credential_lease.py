@@ -5,6 +5,7 @@ from typing import TypeVar
 from redis.asyncio.lock import Lock as AsyncRedisLock
 
 from backend.data.model import Credentials
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 CheckpointCallback = Callable[[Credentials, AsyncRedisLock], Awaitable[None]]
 DeleteCallback = Callable[[Credentials, AsyncRedisLock], Awaitable[None]]
@@ -87,10 +88,14 @@ class CredentialLease:
             await self._lock.release()
 
     async def _heartbeat(self) -> None:
+        """Ends when an extension fails, or when it is cancelled, even by a
+        cancel an extension dropped: `release` waits for it to end before it
+        unlocks."""
         timeout = float(self._lock.timeout or 60)
         interval = max(timeout / 3, 0.01)
         try:
             while True:
+                raise_a_dropped_cancel()
                 await asyncio.sleep(interval)
                 extended = await self._lock.extend(timeout, replace_ttl=True)
                 if not extended:

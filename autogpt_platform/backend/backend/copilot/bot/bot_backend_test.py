@@ -37,6 +37,7 @@ from backend.util.exceptions import (
     LinkAlreadyExistsError,
     NotFoundError,
 )
+from backend.util.testing import DroppedCancel
 
 from .adapters.base import InboundAttachment
 from .bot_backend import (
@@ -263,6 +264,52 @@ class TestStreamChat:
             with pytest.raises(StopAsyncIteration):
                 await finish
 
+        api._client.release_platform_link_lease.assert_awaited_once_with(
+            lease_id="lease-1"
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_lease_is_released_when_its_watch_drops_the_cancel(
+        self, api: BotBackend
+    ):
+        """The watch on the link's lease is stopped, and waited for, before
+        the lease is released. A check that drops that cancel, as a service
+        RPC opening a connection does, mustn't keep the watch, and so the
+        lease, going."""
+        handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        check = DroppedCancel()
+        api._client.is_platform_link_lease_active = check.call
+        queue: asyncio.Queue = asyncio.Queue()
+        await queue.put((None, StreamFinish()))
+
+        async def on_finish() -> None:
+            await check.in_flight.wait()
+
+        with (
+            patch(
+                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
+                new=AsyncMock(return_value=queue),
+            ),
+            patch(
+                "backend.copilot.bot.bot_backend.stream_registry.unsubscribe_from_session",
+                new=AsyncMock(),
+            ),
+        ):
+            stream = api.stream_chat(
+                platform="discord",
+                platform_user_id="platform-u1",
+                platform_server_id="server-1",
+                message="hi",
+                on_finish=on_finish,
+            )
+            finish = asyncio.create_task(anext(stream))
+            done, _ = await asyncio.wait([finish], timeout=10)
+
+        assert finish in done
+        with pytest.raises(StopAsyncIteration):
+            finish.result()
+        assert check.dropped
         api._client.release_platform_link_lease.assert_awaited_once_with(
             lease_id="lease-1"
         )

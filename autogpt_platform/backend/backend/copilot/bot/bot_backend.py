@@ -49,6 +49,7 @@ from backend.platform_linking.models import (
     WorkspaceUploadResult,
 )
 from backend.util.clients import get_platform_linking_manager_client
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import (
     DuplicateChatMessageError,
     LinkAlreadyExistsError,
@@ -387,7 +388,11 @@ class BotBackend:
         lease_id: str,
         delivery_task: asyncio.Task,
     ) -> None:
+        """Ends when the link's lease is lost, or when it is cancelled, even
+        by a cancel a check dropped: `stream_turn` waits for it to end before
+        it releases the lease."""
         while True:
+            raise_a_dropped_cancel()
             await asyncio.sleep(0.1)
             try:
                 active = await self.is_platform_link_lease_active(lease_id)
