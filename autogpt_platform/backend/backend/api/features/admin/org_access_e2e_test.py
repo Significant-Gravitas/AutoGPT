@@ -47,6 +47,7 @@ def flag_off(monkeypatch: pytest.MonkeyPatch, mocker) -> None:
         "FORCE_FLAG_SHOW_ORG_SETTINGS",
         "NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS",
         "FORCE_ALL_FLAGS",
+        "NEXT_PUBLIC_FORCE_ALL_FLAGS",
     ):
         monkeypatch.delenv(name, raising=False)
     mocker.patch(
