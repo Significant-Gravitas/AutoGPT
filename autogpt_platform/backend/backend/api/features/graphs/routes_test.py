@@ -715,6 +715,51 @@ def test_update_graph_returns_400_and_persists_nothing_on_activation_error(
     update_lib_agent_mock.assert_not_awaited()
 
 
+@pytest.mark.parametrize("field_name", ["name", "description", "instructions"])
+def test_create_new_graph_rejects_a_nul_in_its_metadata(
+    mocker: pytest_mock.MockFixture, field_name: str
+) -> None:
+    """A NUL cannot be stored in a Postgres text column: creating a
+    workflow whose name, description or instructions carries one is a
+    422 validation error, not a 500 from the database write."""
+    create_graph_mock = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.create_graph", new=AsyncMock()
+    )
+    graph = {"name": "Test Graph", "description": "Test", "nodes": [], "links": []}
+    graph[field_name] = "night\x00shift"
+
+    response = client.post("/graphs", json={"graph": graph})
+
+    assert response.status_code == 422
+    assert "NUL" in response.text
+    create_graph_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field_name", ["name", "description", "instructions"])
+def test_update_graph_rejects_a_nul_in_its_metadata(
+    mocker: pytest_mock.MockFixture, field_name: str
+) -> None:
+    """Same on PUT /graphs/{id}: renaming to a NUL-carrying name is a 422,
+    and no new version is written."""
+    create_graph_mock = mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.create_graph", new=AsyncMock()
+    )
+    graph = {
+        "id": "graph-123",
+        "name": "Test Graph",
+        "description": "Test",
+        "nodes": [],
+        "links": [],
+    }
+    graph[field_name] = "Renamed\x00 x"
+
+    response = client.put("/graphs/graph-123", json=graph)
+
+    assert response.status_code == 422
+    assert "NUL" in response.text
+    create_graph_mock.assert_not_awaited()
+
+
 def test_create_new_graph_refuses_a_workflow_that_runs_itself(
     mocker: pytest_mock.MockFixture,
 ) -> None:

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 
 from backend.data import graph as graph_db
 from backend.data.graph import GRAPH_TEXT_MAX_LENGTHS, Graph, GraphModel
@@ -197,3 +198,38 @@ async def test_a_stored_invalid_schedule_does_not_block_a_fork_or_copy(
     with pytest.raises(_ReachedTheFirstQuery):
         await copy_with("graph-1", 1, "user-1")
     assert source.recommended_schedule_cron is None
+
+
+@pytest.mark.parametrize("field_name", sorted(GRAPH_TEXT_MAX_LENGTHS))
+def test_metadata_with_a_nul_is_refused_by_the_model(field_name: str):
+    """Postgres cannot store NUL in a text column, so a name, description
+    or instructions carrying one is a validation error (422 at the route),
+    not a database failure (500). No stored row can carry one, so unlike
+    the length bound this check is safe on the model itself."""
+    with pytest.raises(ValidationError, match="must not contain NUL"):
+        _graph(**{field_name: "night\x00shift"})
+
+
+def test_a_sub_graph_metadata_with_a_nul_is_refused_too():
+    sub = {"name": "sub\x00graph", "description": "", "nodes": [], "links": []}
+
+    with pytest.raises(ValidationError, match="must not contain NUL"):
+        _graph(sub_graphs=[sub])
+
+
+def test_other_control_characters_are_kept():
+    graph = _graph(name="bell\x07 esc\x1b[31m tab\t")
+
+    assert graph.name == "bell\x07 esc\x1b[31m tab\t"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field_name", sorted(GRAPH_TEXT_MAX_LENGTHS))
+async def test_a_save_refuses_a_nul_assigned_after_validation(field_name: str):
+    """Assignment does not re-run the model validator, so the save keeps a
+    backstop next to the length bound."""
+    graph = _graph()
+    setattr(graph, field_name, "night\x00shift")
+
+    with pytest.raises(ValueError, match=f"Graph {field_name} must not contain NUL"):
+        await _create_graph(None, graph, "user-1")

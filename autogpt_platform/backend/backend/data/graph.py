@@ -37,7 +37,7 @@ from prisma.types import (
     AgentNodeLinkCreateInput,
     LibraryAgentWhereInput,
 )
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, Field, ValidationInfo, field_validator
 from pydantic.fields import computed_field
 
 from backend.blocks import get_block, get_block_definition, get_blocks
@@ -330,6 +330,19 @@ class GraphBaseMeta(BaseDbModel):
     recommended_schedule_cron: str | None = None
     forked_from_id: str | None = None
     forked_from_version: int | None = None
+
+    # Unlike the length bound above, this can live on the model: Postgres
+    # text columns cannot store NUL, so no stored row read through
+    # `GraphMeta`/`GraphModel` can carry one. Rejecting it here turns a
+    # create/update into a 422 instead of a 500 from the database.
+    @field_validator("name", "description", "instructions")
+    @classmethod
+    def _text_must_not_contain_nul(
+        cls, value: str | None, info: ValidationInfo
+    ) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError(f"Graph {info.field_name} must not contain NUL characters")
+        return value
 
 
 class BaseGraph(GraphBaseMeta):
@@ -2883,7 +2896,12 @@ async def __create_graph(
     # (route, fork, copy, copilot) is covered by one check.
     for g in graphs:
         for field_name, max_length in GRAPH_TEXT_MAX_LENGTHS.items():
-            if len(getattr(g, field_name) or "") > max_length:
+            value = getattr(g, field_name) or ""
+            # Backstop for a value assigned after model validation, which
+            # the `GraphBaseMeta` validator never sees.
+            if "\x00" in value:
+                raise ValueError(f"Graph {field_name} must not contain NUL characters")
+            if len(value) > max_length:
                 raise ValueError(
                     f"Graph {field_name} is too long: "
                     f"at most {max_length} characters are allowed"
