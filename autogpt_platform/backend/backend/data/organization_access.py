@@ -138,9 +138,9 @@ async def lock_account_orgs(tx: Prisma, *user_ids: str) -> None:
     """The transaction's first call: holds the organizations of *user_ids*
     still until it ends, locking the accounts in id order. Creating or joining
     an organization takes the same lock first (``_check_membership_count`` in
-    ``orgs/db.py``), and so does the account switch, so neither can miss the
-    other's change. Under READ COMMITTED, the statements after it see what the
-    change before it committed."""
+    ``orgs/db.py``), and so do the account switch and a transfer of ownership,
+    so none of them can miss another's change. Under READ COMMITTED, the
+    statements after it see what the change before it committed."""
     await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
     for user_id in sorted(set(user_ids)):
         await tx.execute_raw(

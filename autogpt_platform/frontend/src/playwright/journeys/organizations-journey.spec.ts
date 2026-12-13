@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { grantAdminRole, revokeAdminRole } from "./admin-role";
 import {
   asAnotherPerson,
   expect,
@@ -6,6 +7,7 @@ import {
   type Person,
 } from "./fixtures";
 import type { ExpectedResponse } from "./guard";
+import type { JourneyUser } from "./journey-user";
 import { pinKnownFailure } from "./known-failure";
 import {
   createWorkflows,
@@ -42,23 +44,37 @@ import {
   createTeamOrg,
   createWorkflowIn,
   deleteTeamOrg,
+  grantOrgAccess,
   inOrg,
   listOrgs,
   personalOrg,
   removeMember,
+  revokeOrgAccess,
   teamOrgUnavailable,
   type Org,
 } from "./organizations";
 
 // The tests that need a team organization make it in the stack's database
-// (making one through the app is off); on a run that can't reach it, such as
-// a preview, they skip and the rest still run.
+// (making one through the app is off), and an admin's grant turns it on, which
+// takes an admin made there too; on a run that can't reach it, such as a
+// preview, they skip and the rest still run.
 const noTeamOrgs = teamOrgUnavailable();
+// Up to three people, one of them an admin, before the journey's own steps.
+const PEOPLE_TIMEOUT_MS = 180_000;
+const NOT_ENABLED =
+  "Organization collaboration is not enabled for this account";
 
 // A person in two organizations: the personal one every user has, and a team
 // one they made. The app lists both in the account menu and lets them switch.
 // What each organization holds is made through the API; switching, and what
 // the person then sees, go through the app.
+//
+// Organizations are off on the hosted stack, as in production, so the journey
+// turns them on for the team organization's owner the way an admin does for a
+// customer: a grant through the admin API (organizations.ts). The grant
+// switches on the organization the owner has made, and the people it invites
+// get organizations from it. Without a grant they stay off, which the
+// "organizations are off" tests check.
 
 const SWITCH_CHANGES_NOTHING = {
   issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17533",
@@ -93,26 +109,66 @@ interface TeamOrgs {
   create(stamp: string): Promise<Org>;
 }
 
-const test = journeyTest.extend<{ teamOrgs: TeamOrgs; member: Person }>({
-  teamOrgs: async ({ page }, provide) => {
-    const made: Org[] = [];
+interface OrgAccess {
+  /** Turns organizations on for `user` until the test ends, unless the
+   * account already had them, and switches on the team organizations it
+   * owns now. */
+  grant(user: JourneyUser): Promise<void>;
+}
+
+const test = journeyTest.extend<{
+  admin: Person;
+  orgAccess: OrgAccess;
+  teamOrgs: TeamOrgs;
+  offTeamOrgs: TeamOrgs;
+  member: Person;
+}>({
+  // A platform admin, who turns organizations on for the others, in a browser
+  // of their own.
+  admin: async ({ browser, baseURL, flagOverrides }, provide) => {
+    await asAnotherPerson(
+      browser,
+      { baseURL, flagOverrides, who: "the admin" },
+      async (person) => {
+        try {
+          await grantAdminRole(person.page, person.user);
+          await provide(person);
+        } finally {
+          await revokeAdminRole(person.user);
+        }
+      },
+    );
+  },
+  orgAccess: async ({ admin }, provide) => {
+    const granted: JourneyUser[] = [];
     await provide({
-      async create(stamp) {
-        const org = await createTeamOrg(page, stamp);
-        made.push(org);
-        return org;
+      async grant(user) {
+        // Only a grant this test made is taken back.
+        if (await grantOrgAccess(admin.page, user)) granted.push(user);
       },
     });
-    // Noted, not failed: a second error would make CI reject a test that is
-    // pinned to a known bug.
-    for (const org of made) {
-      const problem = await deleteTeamOrg(page, org);
+    // Noted, not failed, like the organizations' own clean-up.
+    for (const user of granted) {
+      const problem = await revokeOrgAccess(admin.page, user);
       if (problem) {
         journeyTest
           .info()
           .annotations.push({ type: "cleanup", description: problem });
       }
     }
+  },
+  // Each one switched on: the owner's grant comes after it is made, so it
+  // reaches the organization, and the people it invites get organizations.
+  teamOrgs: async ({ page, journeyUser, orgAccess }, provide) => {
+    await withTeamOrgs(page, provide, async (org) => {
+      await orgAccess.grant(journeyUser);
+      return org;
+    });
+  },
+  // With no grant: organizations stay off for the owner, and for its team
+  // organization.
+  offTeamOrgs: async ({ page }, provide) => {
+    await withTeamOrgs(page, provide, async (org) => org);
   },
   // Someone the journey's user invites to their team organization, in a
   // browser of their own.
@@ -130,6 +186,7 @@ const test = journeyTest.extend<{ teamOrgs: TeamOrgs; member: Person }>({
 
 test.describe("organizations journey: switching", () => {
   test.skip(Boolean(noTeamOrgs), noTeamOrgs);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
 
   test(
     "a person in two organizations sees only the active one's workflows in the Library, and the first one's again on switching back",
@@ -287,6 +344,7 @@ test.describe("organizations journey: switching", () => {
 
 test.describe("organizations journey: members", () => {
   test.skip(Boolean(noTeamOrgs), noTeamOrgs);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
   test.use({ expectedResponses: [REFUSED_WORKFLOW] });
 
   test(
@@ -380,6 +438,7 @@ test.describe("organizations journey: members", () => {
 
 test.describe("organizations journey: links", () => {
   test.skip(Boolean(noTeamOrgs), noTeamOrgs);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
   test.use({ expectedResponses: [REFUSED_WORKFLOW_OR_ENTRY] });
 
   test(
@@ -446,6 +505,44 @@ test.describe("organizations journey: making one while organizations are off", (
   });
 });
 
+test.describe("organizations journey: a team organization while organizations are off", () => {
+  test.skip(Boolean(noTeamOrgs), noTeamOrgs);
+
+  test("a team organization they belong to stays out of their menu, and the API refuses requests that name it", async ({
+    page,
+    journeyUser: _user,
+    offTeamOrgs,
+  }) => {
+    const personal = await personalOrg(page);
+    const before = await listOrgs(page);
+    const team = await offTeamOrgs.create(uniqueStamp());
+
+    expect(
+      await listOrgs(page),
+      "the team organization should stay out of the list",
+    ).toEqual(before);
+    await openLibrary(page);
+    const menu = await openOrgMenu(page);
+    await expect(orgRow(menu, personal)).toBeVisible();
+    await expect(orgRow(menu, team)).toHaveCount(0);
+    await expect(
+      menu.getByRole("button", { name: "Create organization" }),
+    ).toHaveCount(0);
+    await closeMenus(page);
+
+    const inTeam = await inOrg(page, team);
+    for (const path of [`/orgs/${team.id}/members`, "/library/agents"]) {
+      const refused = await inTeam.get(path);
+      expect(refused.status(), `${path}: ${await refused.text()}`).toBe(403);
+      expect(((await refused.json()) as { detail: string }).detail).toBe(
+        NOT_ENABLED,
+      );
+    }
+    const created = await askToCreateOrg(page, uniqueStamp());
+    expect(created.status(), await created.text()).toBe(403);
+  });
+});
+
 test.describe("organizations journey: making one", () => {
   // The menu's button, as it shows once organizations are on.
   test.use({ flagOverrides: { SHOW_ORG_SETTINGS: true } });
@@ -474,6 +571,33 @@ test.describe("organizations journey: making one", () => {
 // ── Set-up and reading only this journey does ──────────────────────────
 
 const TEAMS_LIST = "the team organization's";
+
+/** Provides `create`, which makes a team organization the journey user owns
+ * and passes it through `ready`; deletes them all when the test ends. */
+async function withTeamOrgs(
+  page: Page,
+  provide: (teamOrgs: TeamOrgs) => Promise<void>,
+  ready: (org: Org) => Promise<Org>,
+) {
+  const made: Org[] = [];
+  await provide({
+    async create(stamp) {
+      const org = await createTeamOrg(page, stamp);
+      made.push(org);
+      return ready(org);
+    },
+  });
+  // Noted, not failed: a second error would make CI reject a test that is
+  // pinned to a known bug.
+  for (const org of made) {
+    const problem = await deleteTeamOrg(page, org);
+    if (problem) {
+      journeyTest
+        .info()
+        .annotations.push({ type: "cleanup", description: problem });
+    }
+  }
+}
 
 /** Whose workflows a list the Library got holds. */
 function whose(ids: string[], personal: Workflow, team: Workflow) {

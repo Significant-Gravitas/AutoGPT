@@ -12,6 +12,8 @@ from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, HTTPException, Security
 
+from backend.api.org_rollout import org_rollout_cleanup
+
 from . import db as org_db
 from .member_runs import stop_member_runs
 from .model import (
@@ -25,7 +27,7 @@ from .model import (
     UpdateOrgData,
     UpdateOrgRequest,
 )
-from .rollout import require_org_creation
+from .rollout import org_collaboration_enabled, require_org_creation
 
 router = APIRouter()
 
@@ -70,7 +72,14 @@ async def create_org(
 async def list_orgs(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> list[OrgResponse]:
-    return await org_db.list_user_orgs(user_id)
+    orgs = await org_db.list_user_orgs(user_id)
+    # An account whose only organization is its personal one gets it as
+    # before, without the gate being asked.
+    if all(org.is_personal for org in orgs):
+        return orgs
+    if await org_collaboration_enabled(user_id):
+        return orgs
+    return [org for org in orgs if org.is_personal]
 
 
 @router.get(
@@ -118,6 +127,7 @@ async def update_org(
     tags=["orgs"],
     status_code=204,
 )
+@org_rollout_cleanup
 async def delete_org(
     org_id: str,
     ctx: Annotated[
@@ -183,6 +193,7 @@ async def update_member(
     tags=["orgs"],
     status_code=204,
 )
+@org_rollout_cleanup
 async def remove_member(
     org_id: str,
     uid: str,

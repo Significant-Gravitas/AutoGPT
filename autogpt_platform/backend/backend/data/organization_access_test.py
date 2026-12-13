@@ -392,6 +392,67 @@ async def test_a_revoke_while_the_owner_creates_an_organization_reaches_it(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_turning_the_new_owner_off_during_the_transfer_reaches_the_organization(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    buyer_id, _ = await _user("buyer")
+    new_owner_id, _ = await _user("new-owner")
+    admin_id, _ = await _user("admin")
+    await org_access.grant_org_access(buyer_id, admin_id, None)
+    org_id = await _team_org(buyer_id)
+    await _member(org_id, new_owner_id)
+    locked = asyncio.Event()
+    finish = asyncio.Event()
+    lock = orgs_db.lock_account_orgs
+
+    async def lock_then_wait(tx: Prisma, *user_ids: str) -> None:
+        await lock(tx, *user_ids)
+        locked.set()
+        async with asyncio.timeout(30):
+            await finish.wait()
+
+    monkeypatch.setattr(orgs_db, "lock_account_orgs", lock_then_wait)
+    transfer = asyncio.create_task(transfer_ownership(org_id, buyer_id, new_owner_id))
+    async with asyncio.timeout(10):
+        await locked.wait()
+    # The transfer holds its account locks and hasn't written yet when the
+    # admin turns the new owner's account off. The revoke waits for it;
+    # without the new owner's lock it would find no organization the new
+    # owner owns, and leave the company on.
+    revoke = asyncio.create_task(org_access.revoke_org_access(new_owner_id, admin_id))
+    await _waits_on_a_lock(revoke)
+    finish.set()
+    async with asyncio.timeout(30):
+        await transfer
+        await revoke
+
+    status = await organization_access.get_organization_access_status(org_id)
+    assert not status.enabled
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_old_owner_stays_in_the_organization_as_an_admin(
+    server: SpinTestServer,
+):
+    owner_id, _ = await _user("owner")
+    new_owner_id, _ = await _user("new-owner")
+    org_id = await _team_org(owner_id)
+    await _member(org_id, new_owner_id)
+    # Even an owner whose admin flag was cleared stays an admin after handing over.
+    await OrgMember.prisma().update_many(
+        where={"orgId": org_id, "userId": owner_id}, data={"isAdmin": False}
+    )
+
+    await transfer_ownership(org_id, owner_id, new_owner_id)
+
+    old = await OrgMember.prisma().find_unique(
+        where={"orgId_userId": {"orgId": org_id, "userId": owner_id}}
+    )
+    assert old is not None
+    assert (old.isOwner, old.isAdmin, old.status) == (False, True, "ACTIVE")
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_switch_stands_when_its_members_can_t_be_read(
     server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
 ):
