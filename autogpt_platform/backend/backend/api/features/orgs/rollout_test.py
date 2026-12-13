@@ -1,5 +1,6 @@
-"""Creating or converting an organization needs SHOW_ORG_SETTINGS for the
-caller; every other organization route is left as it was."""
+"""Creating an organization needs organizations on for the caller's own
+account, and the org list shows a team org only to an account that has them
+on. A personal account's list is answered without asking either."""
 
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
@@ -11,6 +12,7 @@ from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from autogpt_libs.auth.models import RequestContext
 
+from backend.api.features.orgs import rollout
 from backend.api.features.orgs.model import OrgResponse
 from backend.api.features.orgs.routes import router as org_router
 from backend.util.feature_flag import Flag
@@ -56,7 +58,6 @@ def app(mocker, mock_jwt_user) -> fastapi.FastAPI:
 def org_db(mocker):
     db = mocker.patch("backend.api.features.orgs.routes.org_db")
     db.create_org = AsyncMock(return_value=CREATED)
-    db.convert_personal_org = AsyncMock(return_value=CREATED)
     return db
 
 
@@ -91,33 +92,21 @@ def _create(app: fastapi.FastAPI):
     )
 
 
-def _convert(app: fastapi.FastAPI):
-    return fastapi.testclient.TestClient(app).post(f"/orgs/{ORG_ID}/convert")
-
-
-ROUTES = pytest.mark.parametrize(
-    "call, db_call",
-    [(_create, "create_org"), (_convert, "convert_personal_org")],
-    ids=["create", "convert"],
-)
-
-
-@ROUTES
 @pytest.mark.parametrize(
     "posthog, authoritative",
     [(False, True), (None, True), (True, False)],
     ids=["off", "unanswered", "on-without-the-accounts-details"],
 )
 def test_refused_unless_the_flag_is_on_for_the_account(
-    app, org_db, posthog_answers, mock_jwt_user, call, db_call, posthog, authoritative
+    app, org_db, posthog_answers, mock_jwt_user, posthog, authoritative
 ):
     read = posthog_answers(posthog, authoritative)
 
-    response = call(app)
+    response = _create(app)
 
     assert response.status_code == 403
     assert response.json()["detail"] == REFUSED
-    getattr(org_db, db_call).assert_not_awaited()
+    org_db.create_org.assert_not_awaited()
     read.assert_called_once()
     assert read.call_args.args[:2] == (
         Flag.SHOW_ORG_SETTINGS.value,
@@ -125,45 +114,70 @@ def test_refused_unless_the_flag_is_on_for_the_account(
     )
 
 
-@ROUTES
-def test_allowed_when_the_flag_is_on_for_the_account(
-    app, org_db, posthog_answers, call, db_call
-):
+def test_allowed_when_the_flag_is_on_for_the_account(app, org_db, posthog_answers):
     posthog_answers(True)
 
-    response = call(app)
+    response = _create(app)
 
     assert response.status_code == 200
     assert response.json()["id"] == CREATED.id
-    getattr(org_db, db_call).assert_awaited_once()
+    org_db.create_org.assert_awaited_once()
 
 
-@ROUTES
 @pytest.mark.parametrize(
     "forced, posthog, status",
     [("true", False, 200), ("false", True, 403)],
     ids=["forced-on", "forced-off"],
 )
 def test_the_install_override_decides_over_posthog(
-    app, org_db, posthog_answers, monkeypatch, call, db_call, forced, posthog, status
+    app, org_db, posthog_answers, monkeypatch, forced, posthog, status
 ):
     read = posthog_answers(posthog)
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", forced)
 
-    response = call(app)
+    response = _create(app)
 
     assert response.status_code == status
-    assert getattr(org_db, db_call).await_count == (1 if status == 200 else 0)
+    assert org_db.create_org.await_count == (1 if status == 200 else 0)
     read.assert_not_called()
 
 
-def test_other_org_routes_ignore_the_flag(app, org_db, posthog_answers):
-    """Existing team organizations keep working with the flag off."""
+PERSONAL = CREATED.model_copy(update={"id": ORG_ID, "is_personal": True})
+
+
+@pytest.mark.real_org_access
+def test_a_personal_account_lists_its_org_without_asking_the_gate(
+    app, org_db, posthog_answers, mocker
+):
+    """The one org read every browser makes: an account whose only org is its
+    personal one gets today's answer, and nothing about organizations is
+    read for it."""
     read = posthog_answers(False)
-    org_db.list_user_orgs = AsyncMock(return_value=[CREATED])
-    org_db.delete_org = AsyncMock()
-    client = fastapi.testclient.TestClient(app)
+    read.side_effect = AssertionError("the flag was read")
+    for name in ("has_org_access", "has_own_org_access"):
+        mocker.patch.object(
+            rollout, name, AsyncMock(side_effect=AssertionError("a grant was read"))
+        )
+    org_db.list_user_orgs = AsyncMock(return_value=[PERSONAL])
 
-    assert client.get("/orgs").status_code == 200
-    assert client.delete(f"/orgs/{ORG_ID}").status_code == 204
-    read.assert_not_called()
+    response = fastapi.testclient.TestClient(app).get("/orgs")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == [PERSONAL.model_dump(mode="json")]
+
+
+@pytest.mark.parametrize(
+    "posthog, listed", [(False, [ORG_ID]), (True, [ORG_ID, "org-new"])]
+)
+def test_the_list_holds_team_orgs_only_with_organizations_on(
+    app, org_db, posthog_answers, posthog, listed
+):
+    """With organizations off, a member of a team org sees only its personal
+    org; with them on, both, in the order the data layer gave them."""
+    posthog_answers(posthog)
+    org_db.list_user_orgs = AsyncMock(return_value=[PERSONAL, CREATED])
+
+    response = fastapi.testclient.TestClient(app).get("/orgs")
+
+    assert response.status_code == 200, response.text
+    assert [org["id"] for org in response.json()] == listed
