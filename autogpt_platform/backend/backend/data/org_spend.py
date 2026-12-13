@@ -18,9 +18,9 @@ from prisma.enums import CreditTransactionType
 from prisma.types import OrgCreditTransactionWhereInput
 from pydantic import BaseModel
 
-from backend.data.credit_history.people import person_names, team_names
 from backend.data.db import prisma
 from backend.data.model import SpendViewKind
+from backend.data.org_people import person_names, team_names
 from backend.data.spend_view import SpendView
 
 

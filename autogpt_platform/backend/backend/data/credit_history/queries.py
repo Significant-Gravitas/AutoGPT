@@ -1,3 +1,5 @@
+import re
+
 from backend.data.spend_view import SpendView
 
 _HISTORY_QUERY = """
@@ -115,40 +117,51 @@ _PERSONAL = {
 }
 
 # An organization's wallet holds every member's charges, so its reader's view
-# (`backend.data.spend_view.SpendView`, the arguments after the first seven:
-# `organization_reader_arguments`) picks the rows they see, and which of those
-# they see in detail: their own always. Rows that aren't charges hold nothing
-# to withhold. Pages are keyed by a hash of each group's id, since a usage
-# group's id names its run or chat, which a reader without its details
-# doesn't get.
+# (`backend.data.spend_view.SpendView`) picks the rows they see, and which of
+# those they see in detail: their own always. Its arguments are named here
+# (`:reader` and the rest) and bound after the seven every wallet's query
+# takes (`history_query`). Rows that aren't charges hold nothing to withhold.
+# Pages are keyed by a hash of each group's id, since a usage group's id names
+# its run or chat, which a reader without its details doesn't get.
 _ORGANIZATION = {
     "__LEDGER__": '"OrgCreditTransaction"',
     "__OWNER__": '"orgId"',
     "__PEOPLE__": """"initiatedByUserId" AS initiated_by, "teamId" AS team_id,
-           COALESCE(type::text <> 'USAGE' OR $11::boolean
-                    OR "initiatedByUserId" = $9::text
-                    OR "teamId" = ANY($12::text[]), FALSE) AS detailed""",
+           COALESCE(type::text <> 'USAGE' OR :details_everywhere::boolean
+                    OR "initiatedByUserId" = :reader::text
+                    OR "teamId" = ANY(:detail_teams::text[]), FALSE) AS detailed""",
     "__READER__": """
-      AND ($8::boolean
+      AND (:every_charge::boolean
            OR (type::text = 'USAGE'
-               AND ("initiatedByUserId" = $9::text OR "teamId" = ANY($10::text[]))))""",
+               AND ("initiatedByUserId" = :reader::text
+                    OR "teamId" = ANY(:teams::text[]))))""",
     "__PAGE_KEY__": "md5(group_id)",
 }
 
+# A name in the query (`:reader`), never the second colon of a cast (`::text`).
+_NAME = re.compile(r"(?<!:):([a-z_]+)\b")
 
-def credit_history_query(*, organization: bool) -> str:
+
+def history_query(view: SpendView | None) -> tuple[str, list[object]]:
+    """The history query of a personal wallet (no *view*) or of an
+    organization's, read through *view*, and the arguments it binds after the
+    seven every wallet's query takes: each in the place its name holds."""
+    if view is None:
+        return _with(_PERSONAL), []
+    arguments: dict[str, object] = {
+        "every_charge": view.every_charge,
+        "reader": view.user_id,
+        "teams": view.team_ids,
+        "details_everywhere": view.details_everywhere,
+        "detail_teams": view.detail_team_ids,
+    }
+    places = {name: f"${number}" for number, name in enumerate(arguments, start=8)}
+    query = _NAME.sub(lambda name: places[name.group(1)], _with(_ORGANIZATION))
+    return query, list(arguments.values())
+
+
+def _with(parts: dict[str, str]) -> str:
     query = _HISTORY_QUERY
-    for placeholder, text in (_ORGANIZATION if organization else _PERSONAL).items():
+    for placeholder, text in parts.items():
         query = query.replace(placeholder, text)
     return query
-
-
-def organization_reader_arguments(view: SpendView) -> list[object]:
-    """The organization query's reader arguments, $8 to $12, in order."""
-    return [
-        view.every_charge,
-        view.user_id,
-        view.team_ids,
-        view.details_everywhere,
-        view.detail_team_ids,
-    ]

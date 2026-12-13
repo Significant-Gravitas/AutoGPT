@@ -109,12 +109,12 @@ async def test_page_cursor_preserves_snapshot_and_exact_position(monkeypatch):
 @pytest.mark.asyncio
 async def test_org_uses_same_query_contract_and_scope(monkeypatch):
     query = AsyncMock(return_value=[history_row("execution:run-1")])
+    enrichment = AsyncMock(side_effect=lambda items, **kwargs: items)
     monkeypatch.setattr(
         "backend.data.credit_history.service.query_raw_with_schema", query
     )
     monkeypatch.setattr(
-        "backend.data.credit_history.service.enrich_credit_history",
-        AsyncMock(side_effect=lambda items, **kwargs: items),
+        "backend.data.credit_history.service.enrich_credit_history", enrichment
     )
     ceiling = datetime(2026, 9, 5, 12, tzinfo=timezone(timedelta(hours=2)))
     result = await get_credit_history(
@@ -135,6 +135,8 @@ async def test_org_uses_same_query_contract_and_scope(monkeypatch):
     assert list(args[8:]) == [False, "viewer", ["team-a", "team-b"], False, ["team-a"]]
     assert result.transactions[0].user_id == "viewer"
     assert result.view == "teams"
+    # What each charge was for, as the reader sees it in the view's organization.
+    assert enrichment.call_args.kwargs["organization_id"] == "org-1"
 
 
 @pytest.mark.asyncio
@@ -147,6 +149,14 @@ async def test_an_orgs_history_is_refused_without_its_readers_view(monkeypatch):
     for view in (None, other_org):
         with pytest.raises(ValueError, match="reader's view"):
             await get_credit_history("viewer", organization_id="org-1", spend_view=view)
+    # Nor shown as seen from another organization than the view's.
+    with pytest.raises(ValueError, match="reader's view"):
+        await get_credit_history(
+            "viewer",
+            organization_id="org-1",
+            viewer_organization_id="org-2",
+            spend_view=TEAM_ADMIN,
+        )
     query.assert_not_awaited()
 
 
@@ -180,11 +190,11 @@ async def test_a_charge_without_details_keeps_its_money_and_nothing_it_was_for(
         "backend.data.credit_history.service.enrich_credit_history", enrichment
     )
     monkeypatch.setattr(
-        "backend.data.credit_history.people.person_names",
+        "backend.data.org_people.person_names",
         AsyncMock(return_value={"colleague": "Alex", "viewer": "Sam"}),
     )
     monkeypatch.setattr(
-        "backend.data.credit_history.people.team_names",
+        "backend.data.org_people.team_names",
         AsyncMock(return_value={"team-a": "Alpha"}),
     )
 

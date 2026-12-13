@@ -104,15 +104,10 @@ def spend_view_for(ctx: RequestContext, memberships: list[TeamMember]) -> SpendV
     managed = [
         team for team in teams if check_team_permission(team, TeamAction.VIEW_SPEND)
     ]
-    kind: SpendViewKind = (
-        "org"
-        if details_everywhere
-        else "billing" if every_charge else "teams" if managed else "own"
-    )
     return SpendView(
         user_id=ctx.user_id,
         organization_id=ctx.org_id,
-        kind=kind,
+        kind=_kind(details_everywhere, every_charge, bool(managed)),
         every_charge=every_charge,
         details_everywhere=details_everywhere,
         opens_workflows=opens_workflows,
@@ -125,3 +120,15 @@ def spend_view_for(ctx: RequestContext, memberships: list[TeamMember]) -> SpendV
             and check_team_permission(team, TeamAction.VIEW_EXECUTIONS)
         ),
     )
+
+
+def _kind(
+    details_everywhere: bool, every_charge: bool, manages_teams: bool
+) -> SpendViewKind:
+    if details_everywhere:
+        return "org"
+    if every_charge:
+        return "billing"
+    if manages_teams:
+        return "teams"
+    return "own"

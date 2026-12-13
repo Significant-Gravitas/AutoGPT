@@ -7,8 +7,8 @@ from pydantic import BaseModel, ConfigDict
 
 # What a cursor's ``group_id`` holds: a personal wallet's pages are keyed by
 # each group's id (1), an organization's by a hash of it (2,
-# `queries._ORGANIZATION`). An organization's cursor from before its pages
-# were keyed so would skip or repeat the charges sharing its time, so it is
+# `queries._ORGANIZATION`). A cursor of another version keys its position
+# differently, so it would skip or repeat the charges sharing its time; it is
 # refused.
 CursorVersion = Literal[1, 2]
 PERSONAL_CURSOR: CursorVersion = 1

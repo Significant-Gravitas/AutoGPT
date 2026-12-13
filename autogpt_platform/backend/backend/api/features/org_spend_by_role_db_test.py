@@ -15,6 +15,7 @@ credit history and spend routes, with its real organization checks:
   what any charge was for, except their own;
 - every page of the history holds charges no other page does;
 - a team role change waits for a request that read the role before it;
+- only its owner reads a personal organization's wallet;
 - a member removed from the organization is refused on their next request,
   and goes by a name they gave, never their email;
 - a charge links to a run only for a reader who may open that run.
@@ -46,6 +47,7 @@ from backend.api.rest_api import app
 from backend.data import credit
 from backend.data import execution as execution_db
 from backend.data import spend_view
+from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
@@ -393,8 +395,10 @@ async def test_a_team_role_change_waits_for_a_request_that_read_the_role(
 
     mocker.patch.object(spend_view, "live_team_memberships", read_then_hold)
     request = asyncio.create_task(_history(client, world, "alpha_admin"))
+    demotion: asyncio.Task[object] | None = None
     try:
-        await asyncio.wait_for(read.wait(), timeout=30)
+        async with asyncio.timeout(30):
+            await read.wait()
         demotion = asyncio.create_task(
             team_db.update_team_member(
                 world.alpha,
@@ -405,15 +409,18 @@ async def test_a_team_role_change_waits_for_a_request_that_read_the_role(
                 requesting_user_id=world.people["owner"].user_id,
             )
         )
-        done, _ = await asyncio.wait({demotion}, timeout=2)
-        demoted_meanwhile = bool(done)
+        waits = await _waits_for_an_exclusive_lock(demotion)
+        assert (
+            waits and not demotion.done()
+        ), "the role changed under a view read from it"
     finally:
-        # Before waiting on either: the request holds what the demotion waits
-        # for.
+        # The request first: it holds what the demotion waits for.
         release.set()
-    assert (await request)["view"] == "teams"
-    await demotion
-    assert not demoted_meanwhile, "the role changed under a view read from it"
+        await _settled(request)
+        if demotion is not None:
+            await _settled(demotion)
+    assert request.result()["view"] == "teams"
+    assert demotion.result()
     assert (await _history(client, world, "alpha_admin"))["view"] == "own"
 
 
@@ -475,6 +482,75 @@ async def test_a_charge_links_only_to_a_run_its_reader_may_open(
         role: ({world.charges[role].run} if role in world.charges else set())
         for role in world.people
     }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_only_its_owner_reads_a_personal_wallets_history(
+    client: httpx.AsyncClient, world: World
+):
+    """A personal organization has one member, its owner, and its wallet is
+    the owner's own. Someone else listed as a member there anyway is refused
+    its history, rather than reading the owner's."""
+    owner, other = world.people["alpha_member"], world.people["beta_member"]
+    home = await prisma.models.OrgMember.prisma().find_first(
+        where={
+            "userId": owner.user_id,
+            "isOwner": True,
+            "Org": {"is": {"isPersonal": True}},
+        }
+    )
+    assert home is not None
+    key = f"personal-{_hex()}"
+    await prisma.models.CreditTransaction.prisma().create(
+        data={
+            "userId": owner.user_id,
+            "transactionKey": key,
+            "amount": 77,
+            "type": CreditTransactionType.GRANT,
+        }
+    )
+    await prisma.models.OrgMember.prisma().create(
+        data={"orgId": home.orgId, "userId": other.user_id}
+    )
+
+    url = "/api/credits/transactions"
+    refused = await _as(client, world, "beta_member", "GET", url, org=home.orgId)
+    assert refused.status_code == 403, refused.text
+    assert key not in refused.text
+    mine = await _as(client, world, "alpha_member", "GET", url, org=home.orgId)
+    assert mine.status_code == 200, mine.text
+    assert key in mine.text
+
+
+async def _waits_for_an_exclusive_lock(task: asyncio.Task[object]) -> bool:
+    """True once a transaction in this database waits for the exclusive side
+    of an advisory lock while *task* runs; False if *task* finishes first."""
+    async with asyncio.timeout(30):
+        while not task.done():
+            rows = await query_raw_with_schema(
+                """
+                SELECT count(*)::int AS waiting
+                FROM pg_locks l
+                JOIN pg_database d ON d.oid = l.database
+                WHERE l.locktype = 'advisory' AND NOT l.granted
+                  AND l.mode = 'ExclusiveLock' AND d.datname = current_database()
+                """
+            )
+            if rows[0]["waiting"]:
+                return True
+            await asyncio.sleep(0.05)
+    return False
+
+
+async def _settled(task: asyncio.Task[object]) -> None:
+    """Wait for *task* to finish, and cancel it if it hasn't within 30 s, so
+    the test leaves nothing running. Its outcome stays on the task."""
+    try:
+        async with asyncio.timeout(30):
+            await asyncio.wait({task})
+    except TimeoutError:
+        task.cancel()
+        await asyncio.wait({task})
 
 
 def _assert_names_nothing_of(history: dict, charges: Collection[Charge]) -> None:
@@ -540,6 +616,7 @@ async def _as(
     role: str,
     method: str,
     url: str,
+    org: str | None = None,
     **kwargs,
 ) -> httpx.Response:
     person = world.people[role]
@@ -547,7 +624,8 @@ async def _as(
     app.dependency_overrides[get_jwt_payload] = lambda: payload
     app.dependency_overrides[get_user_id] = lambda: person.user_id
     app.dependency_overrides[get_optional_user_id] = lambda: person.user_id
-    return await client.request(method, url, headers={"X-Org-Id": world.org}, **kwargs)
+    headers = {"X-Org-Id": org or world.org}
+    return await client.request(method, url, headers=headers, **kwargs)
 
 
 async def _workflow(org: str, team: str | None, name: str) -> tuple[str, str]:
@@ -641,6 +719,9 @@ async def _clean_up(users: list[str], org: str) -> None:
     # people, the workflows and their entries with the organization.
     await prisma.models.OrgCreditTransaction.prisma().delete_many(
         where={"orgId": {"in": orgs}}
+    )
+    await prisma.models.CreditTransaction.prisma().delete_many(
+        where={"userId": {"in": users}}
     )
     await prisma.models.User.prisma().delete_many(where={"id": {"in": users}})
     await prisma.models.LibraryAgent.prisma().delete_many(

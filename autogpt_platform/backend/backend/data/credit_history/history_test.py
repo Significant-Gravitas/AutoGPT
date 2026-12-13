@@ -9,7 +9,7 @@ from prisma.models import CreditTransaction, Organization, OrgCreditTransaction,
 
 from backend.copilot.tools.helpers import _charge_block_credits
 from backend.data.credit_history import get_credit_history
-from backend.data.credit_history.queries import credit_history_query
+from backend.data.credit_history.queries import history_query
 from backend.data.db import get_database_schema, prisma
 from backend.data.spend_view import SpendView
 from backend.util.json import SafeJson
@@ -210,7 +210,7 @@ async def test_timestamp_comparisons_ignore_database_session_timezone(history_wa
     time = datetime(2026, 9, 5, 10, tzinfo=timezone.utc)
     await add_charge(history_wallet, "timezone-charge", -10, time)
     schema = get_database_schema()
-    query = credit_history_query(organization=False).format(
+    query = history_query(None)[0].format(
         schema_prefix=f'"{schema}".' if schema != "public" else "",
         schema=schema,
     )

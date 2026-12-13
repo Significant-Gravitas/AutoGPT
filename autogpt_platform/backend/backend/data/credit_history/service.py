@@ -13,17 +13,14 @@ from backend.data.credit_history.cursor import (
     encode_cursor,
 )
 from backend.data.credit_history.enrichment import enrich_credit_history
-from backend.data.credit_history.people import name_people_and_teams
-from backend.data.credit_history.queries import (
-    credit_history_query,
-    organization_reader_arguments,
-)
+from backend.data.credit_history.queries import history_query
 from backend.data.db import query_raw_with_schema
 from backend.data.model import (
     CreditHistoryCharge,
     CreditTransactionItem,
     TransactionHistory,
 )
+from backend.data.org_people import name_people_and_teams
 from backend.data.spend_view import SpendView
 
 
@@ -40,51 +37,43 @@ async def get_credit_history(
     """Read wallet history with separately scoped viewer enrichment.
 
     organization_id selects the authorized org wallet; None selects user_id's
-    personal wallet. viewer_organization_id scopes execution/chat visibility,
-    falling back to organization_id; it never changes the wallet being read.
+    personal wallet. viewer_organization_id scopes execution/chat visibility
+    for a personal wallet; it never changes the wallet being read.
 
     An org wallet is read through its reader's ``spend_view``: the charges
     their role shows them, each with what it was for only where the view
-    gives them that (`backend.data.spend_view`). A personal wallet is its
-    owner's alone.
+    gives them that (`backend.data.spend_view`), in the view's organization.
+    A personal wallet is its owner's alone.
     """
     limit = transaction_count_limit if transaction_count_limit is not None else 100
     if not 1 <= limit <= 1000:
         raise ValueError("Transaction count limit must be between 1 and 1000")
     if transaction_type is not None:
         CreditTransactionType(transaction_type)
-    if organization_id is not None and (
-        spend_view is None or spend_view.organization_id != organization_id
-    ):
-        raise ValueError("An organization's history is read through its reader's view")
-    # A personal wallet is its owner's alone: no view applies to it.
-    view = spend_view if organization_id is not None else None
+    view = _view_of(organization_id, viewer_organization_id, spend_view)
     scope = cursor_scope(user_id, organization_id, transaction_type)
     version = cursor_version(organization_id)
     position = decode_cursor(cursor, scope, version) if cursor is not None else None
     snapshot = position.snapshot_at if position else datetime.now(timezone.utc)
     ceiling = as_utc(transaction_time_ceiling) if transaction_time_ceiling else None
+    query, reader_arguments = history_query(view)
     rows = await query_raw_with_schema(
-        credit_history_query(organization=view is not None),
-        organization_id if organization_id is not None else user_id,
+        query,
+        view.organization_id if view is not None else user_id,
         snapshot,
         transaction_type,
         position.transaction_time if position else None,
         position.group_id if position else None,
         ceiling,
         limit + 1,
-        *(organization_reader_arguments(view) if view is not None else []),
+        *reader_arguments,
         model=_HistoryRow,
     )
     page = rows[:limit]
     transactions = await _detailed(
         page,
         user_id,
-        (
-            viewer_organization_id
-            if viewer_organization_id is not None
-            else organization_id
-        ),
+        view.organization_id if view is not None else viewer_organization_id,
         names_everywhere=view is not None and view.details_everywhere,
         opens_workflows=view is None or view.opens_workflows,
     )
@@ -113,6 +102,25 @@ async def get_credit_history(
         ),
         view=view.kind if view is not None else None,
     )
+
+
+def _view_of(
+    organization_id: str | None,
+    viewer_organization_id: str | None,
+    spend_view: SpendView | None,
+) -> SpendView | None:
+    """The view an organization's wallet is read through, whose organization
+    the history then reads and shows each charge in; None for a personal
+    wallet, its owner's alone. Every organization named must be the view's."""
+    if organization_id is None:
+        return None
+    if (
+        spend_view is None
+        or spend_view.organization_id != organization_id
+        or viewer_organization_id not in (None, organization_id)
+    ):
+        raise ValueError("An organization's history is read through its reader's view")
+    return spend_view
 
 
 async def _detailed(

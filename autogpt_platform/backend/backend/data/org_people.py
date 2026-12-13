@@ -1,4 +1,5 @@
-"""Who each of an organization's charges was for, and the team it was in."""
+"""The names an organization's charges and spend show: of its people, and of
+the teams their work was in."""
 
 import asyncio
 
