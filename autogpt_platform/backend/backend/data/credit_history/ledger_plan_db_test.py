@@ -10,7 +10,7 @@ also asked "or every charge?" couldn't be answered from those indexes.
 import json
 import re
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import cast
 from uuid import uuid4
 
@@ -34,6 +34,10 @@ TEAM_INDEX = "OrgCreditTransaction_orgId_teamId_createdAt_idx"
 CHARGES_EACH = 6000
 PEOPLE = 150
 TEAMS = 12
+# Room for a slow or paused CI runner. Prisma otherwise gives a transaction
+# 2 s to start and 5 s to finish, short for a plan read's dozen statements.
+START_WITHIN = timedelta(seconds=30)
+FINISH_WITHIN = timedelta(seconds=90)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -83,33 +87,31 @@ async def test_a_readers_charges_are_found_by_index_within_the_organization(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_plan_read_that_fails_leaves_its_connection_free_for_the_next(
-    server,
-):
-    """A prepared statement outlives a rollback. A plan read whose EXPLAIN
-    fails must still leave its connection able to prepare the next read, or
-    the next case to get that connection from the pool fails with "already
-    exists" and hides the real error."""
+async def test_a_plan_read_that_fails_leaves_nothing_on_its_connection(server):
+    """A prepared statement outlives a rollback, on a pooled connection that
+    a later read may get. A plan read whose EXPLAIN fails must still remove
+    its statement and leave its transaction usable, so the next read on that
+    connection starts clean."""
     query, literals = _history_read(_view("plan-check", ["team-0"]))
     unreadable = [
         "'not a time'::timestamptz" if "::timestamptz" in literal else literal
         for literal in literals
     ]
-    async with prisma.tx() as tx:  # both reads on one connection
-        await tx.execute_raw("SAVEPOINT before_the_failure")
-        with pytest.raises(RawQueryError):
-            await _explain_generic(tx, query, unreadable)
-        await tx.execute_raw("ROLLBACK TO SAVEPOINT before_the_failure")
+    # One connection throughout.
+    async with prisma.tx(max_wait=START_WITHIN, timeout=FINISH_WITHIN) as tx:
+        await tx.execute_raw("SAVEPOINT plan_check")
+        try:
+            with pytest.raises(RawQueryError):
+                await _explain_generic(tx, query, unreadable)
+            assert await _plan_statements(tx) == []
 
-        assert list(_nodes(await _explain_generic(tx, query, literals)))
-
-        # The failed read's statement is still there; this test made it, so
-        # it removes it.
-        for row in await tx.query_raw(
-            "SELECT name FROM pg_prepared_statements"
-            " WHERE from_sql AND name LIKE 'ledger_plan%'"
-        ):
-            await tx.execute_raw(f"DEALLOCATE {row['name']}")
+            assert list(_nodes(await _explain_generic(tx, query, literals)))
+            assert await _plan_statements(tx) == []
+        finally:
+            # Whatever failed above, no statement this test made stays.
+            await tx.execute_raw("ROLLBACK TO SAVEPOINT plan_check")
+            for name in await _plan_statements(tx):
+                await tx.execute_raw(f"DEALLOCATE {name}")
 
 
 def _view(org: str, teams: list[str]) -> SpendView:
@@ -127,7 +129,7 @@ def _view(org: str, teams: list[str]) -> SpendView:
 async def _generic_plan(view: SpendView) -> tuple[set[str], list[str]]:
     """The indexes the cached plan for *view*'s history reads the ledger by,
     and the ledger scans in it that read the organization's whole ledger."""
-    async with prisma.tx() as tx:
+    async with prisma.tx(max_wait=START_WITHIN, timeout=FINISH_WITHIN) as tx:
         plan = await _explain_generic(tx, *_history_read(view))
     nodes = list(_nodes(plan))
     on_ledger = [
@@ -158,18 +160,35 @@ def _history_read(view: SpendView) -> tuple[str, list[str]]:
 
 async def _explain_generic(tx: Prisma, query: str, literals: list[str]) -> object:
     """The plan the database caches for *query* run with any arguments, read
-    by running it with *literals*. A prepared statement outlives a rollback,
-    so each read prepares under a name of its own: one that a failed read
-    left on its connection can't collide with the next."""
+    by running it with *literals*.
+
+    A prepared statement outlives a rollback, so the read deallocates its own
+    whether EXPLAIN succeeds or fails. After a failure Postgres refuses every
+    command in the transaction, DEALLOCATE included, until it rolls back, so
+    the read first rolls back to a savepoint taken just before EXPLAIN. Each
+    statement also has a name of its own, should one stay anyway."""
     name = f"ledger_plan_{uuid4().hex}"
     await tx.execute_raw("SET LOCAL plan_cache_mode = force_generic_plan")
     await tx.execute_raw(f"PREPARE {name} AS {query}")
-    rows = await tx.query_raw(
-        f"EXPLAIN (FORMAT JSON) EXECUTE {name}({', '.join(literals)})"
-    )
-    await tx.execute_raw(f"DEALLOCATE {name}")
+    await tx.execute_raw("SAVEPOINT explained")
+    try:
+        rows = await tx.query_raw(
+            f"EXPLAIN (FORMAT JSON) EXECUTE {name}({', '.join(literals)})"
+        )
+    finally:
+        await tx.execute_raw("ROLLBACK TO SAVEPOINT explained")
+        await tx.execute_raw(f"DEALLOCATE {name}")
     plan = rows[0]["QUERY PLAN"]
     return json.loads(plan) if isinstance(plan, str) else plan
+
+
+async def _plan_statements(tx: Prisma) -> list[str]:
+    """The plan reads' prepared statements on *tx*'s connection."""
+    rows = await tx.query_raw(
+        "SELECT name FROM pg_prepared_statements"
+        " WHERE from_sql AND name LIKE 'ledger_plan%'"
+    )
+    return [row["name"] for row in rows]
 
 
 def _nodes(plan: object):
