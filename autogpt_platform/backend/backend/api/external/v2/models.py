@@ -173,7 +173,7 @@ class GraphCreateRequest(BaseModel):
     @classmethod
     def _text_must_not_contain_nul(cls, value: str, info: ValidationInfo) -> str:
         if "\x00" in value:
-            raise ValueError(f"Graph {info.field_name} must not contain NUL characters")
+            raise ValueError(f"Workflow {info.field_name} must not contain NUL characters")
         return value
 
     def to_internal(
