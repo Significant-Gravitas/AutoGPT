@@ -284,3 +284,9 @@ def scheduled_chats_db():
     from backend.copilot.scheduled_chats import forget as module
 
     return db_for(module)
+
+
+def org_access_db():
+    from backend.data import org_access as module
+
+    return db_for(module)

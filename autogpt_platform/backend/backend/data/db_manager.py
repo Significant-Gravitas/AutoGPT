@@ -53,6 +53,7 @@ from backend.data import (
     memory_schedule,
     mobile_push_device,
     onboarding,
+    org_access,
     org_credit,
     platform_cost,
     posthog_lifecycle_sync,
@@ -145,6 +146,7 @@ DB_ENDPOINT_MODULES: tuple[ModuleType, ...] = (
     memory_schedule,
     mobile_push_device,
     onboarding,
+    org_access,
     org_credit,
     platform_cost,
     posthog_lifecycle_sync,
@@ -693,6 +695,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Platform Linking ============ #
     find_server_link_owner = _(platform_linking_db.find_server_link_owner)
     get_user_default_team = _(orgs_db.get_user_default_team)
+    query_org_access = _(org_access.query_org_access)
+    query_own_org_access = _(org_access.query_own_org_access)
     is_active_member = _(orgs_db.is_active_member)
     resolve_default_tenancy = _(orgs_db.resolve_default_tenancy)
     resolve_member_tenancy = _(orgs_db.resolve_member_tenancy)
