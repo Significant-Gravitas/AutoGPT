@@ -755,14 +755,16 @@ async def _dispatch(
     adapter: SlackAdapter, event: dict, team_id: str | None = None
 ) -> MessageContext | None:
     """Dispatch one event; return the context the message callback got, if any."""
-    captured = {}
+    calls: list[MessageContext | None] = []
 
     async def cb(ctx, ad):
-        captured["ctx"] = ctx
+        calls.append(ctx)
 
     adapter.on_message(cb)
     await adapter._dispatch_event(event, team_id)
-    return captured.get("ctx")
+    # Checked here, not in cb: _dispatch_event swallows the callback's errors.
+    assert all(ctx is not None for ctx in calls)
+    return calls[-1] if calls else None
 
 
 def _thread_reply(text: str, **fields) -> dict:
