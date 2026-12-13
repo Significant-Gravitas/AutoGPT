@@ -1471,11 +1471,48 @@ async def test_a_banned_owner_is_refused_on_every_route(route) -> None:
             turn_queue, "is_user_paywalled", new=AsyncMock(return_value=False)
         ),
     ):
-        refusal = await turn_queue.turn_refusal("u1", route, None)
+        check = await turn_queue.turn_refusal("u1", route, None)
 
-    assert refusal == turn_queue.TurnRefusal(
+    assert check.refusal == turn_queue.TurnRefusal(
         reason="is banned or closed", kind="banned"
     )
+    assert check.plan_live is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["platform", "codex"])
+async def test_an_ended_plan_refuses_before_any_access_limit_or_usage_check(
+    route,
+) -> None:
+    """The plan comes first after a ban: an ended plan refuses even a turn
+    whose route, limits and usage would refuse it too, and none of them is
+    asked. The scheduler relies on the order: a limits or usage refusal comes
+    only after the plan was read."""
+    resets_at = datetime(2027, 1, 6, tzinfo=timezone.utc)
+    later_checks = {
+        "has_codex_access": AsyncMock(return_value=False),
+        "is_user_paywalled": AsyncMock(return_value=True),
+        "get_global_rate_limits": AsyncMock(
+            side_effect=turn_queue.RateLimitUnavailable()
+        ),
+        "check_rate_limit": AsyncMock(
+            side_effect=turn_queue.RateLimitExceeded("daily", resets_at)
+        ),
+    }
+    with (
+        patch.object(turn_queue, "is_user_refused", new=AsyncMock(return_value=False)),
+        patch.object(
+            turn_queue, "org_plan_has_ended", new=AsyncMock(return_value=True)
+        ),
+        patch.multiple(turn_queue, **later_checks),
+    ):
+        check = await turn_queue.turn_refusal("u1", route, "team-org")
+
+    assert check.refusal is not None
+    assert check.refusal.kind == "plan_ended"
+    assert check.plan_live is False
+    for name, later in later_checks.items():
+        assert not later.await_count, f"{name} was asked before the plan refused"
 
 
 @pytest.mark.asyncio

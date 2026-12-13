@@ -224,7 +224,7 @@ async def test_saved_worker_after_reload_and_scope_mismatch(owner_orgs, monkeypa
     )
     monkeypatch.setattr(scheduler, "resolve_default_chat_route", route)
     monkeypatch.setattr(
-        scheduler, "_refuse_if_turn_may_not_start", AsyncMock(return_value=False)
+        scheduler, "_admit_scheduled_turn", AsyncMock(side_effect=lambda job, *_: job)
     )
     monkeypatch.setattr(scheduler, "create_chat_session", new_chat)
     monkeypatch.setattr(scheduler, "schedule_turn", delivered)
@@ -298,7 +298,7 @@ async def test_legacy_job_retry_keeps_saved_business_org(owner_orgs, monkeypatch
         AsyncMock(return_value=("platform", None)),
     )
     monkeypatch.setattr(
-        scheduler, "_refuse_if_turn_may_not_start", AsyncMock(return_value=False)
+        scheduler, "_admit_scheduled_turn", AsyncMock(side_effect=lambda job, *_: job)
     )
     monkeypatch.setattr(
         scheduler,

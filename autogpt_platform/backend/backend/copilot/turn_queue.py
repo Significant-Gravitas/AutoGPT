@@ -786,7 +786,8 @@ class _UserGates:
         for the first turn it held back."""
         key = (route, head.organization_id)
         if key not in self._refusals:
-            refusal = await turn_refusal(self.user_id, route, head.organization_id)
+            check = await turn_refusal(self.user_id, route, head.organization_id)
+            refusal = check.refusal
             self._refusals[key] = refusal
             if refusal is not None:
                 await _track_queued_refusal(self.user_id, refusal, head)
@@ -1003,11 +1004,23 @@ class TurnRefusal(BaseModel):
     reading: LimitReading | None = None
 
 
+class TurnCheck(BaseModel):
+    """What :func:`turn_refusal` found for a turn."""
+
+    # Why the turn may not start, or None when it may.
+    refusal: TurnRefusal | None = None
+    # The organization's plan was read and hasn't ended (or no team plan
+    # counts). False when a ban stopped the check first, the plan has ended,
+    # or the plan couldn't be read and the turn was let through anyway: the
+    # scheduler starts a held turn's 90 days over only on a real reading.
+    plan_live: bool = False
+
+
 async def turn_refusal(
     user_id: str, llm_auth_provider: CopilotLlmAuthProvider, org_id: str | None
-) -> TurnRefusal | None:
-    """Why a turn billed to this route may not start for this user in
-    *org_id*, if so.
+) -> TurnCheck:
+    """Whether a turn billed to this route may start for this user in
+    *org_id*, and whether its organization's plan was read as live.
 
     A ban or a closed account first, and a team organization whose plan has
     ended, on every route; then access (Codex entitlement, the platform
@@ -1016,9 +1029,11 @@ async def turn_refusal(
     an unknown means, except the plan's, which lets the turn through.
     """
     if await is_user_refused(user_id):
-        return TurnRefusal(reason="is banned or closed", kind="banned")
+        return TurnCheck(
+            refusal=TurnRefusal(reason="is banned or closed", kind="banned")
+        )
     try:
-        plan_ended = await org_plan_has_ended(org_id)
+        ended = await org_plan_has_ended(org_id)
     except Exception as exc:
         # As the HTTP gate does (``refuse_if_org_plan_ended``): an outage
         # must not lock an organization out. Held instead, a queued turn
@@ -1026,13 +1041,28 @@ async def turn_refusal(
         # has no retry of its own, and the error would reach callers that
         # don't expect one from a ChatGPT or Microsoft 365 turn.
         logger.warning(f"Could not read whether the plan of org {org_id} ended: {exc}")
-        plan_ended = False
-    if plan_ended:
-        # Read-only until the plan is renewed, whatever the turn bills to.
-        return TurnRefusal(
-            reason="works in an organization whose plan has ended",
-            kind="plan_ended",
+        return TurnCheck(
+            refusal=await _access_or_usage_refusal(user_id, llm_auth_provider, org_id)
         )
+    if ended:
+        # Read-only until the plan is renewed, whatever the turn bills to.
+        return TurnCheck(
+            refusal=TurnRefusal(
+                reason="works in an organization whose plan has ended",
+                kind="plan_ended",
+            )
+        )
+    return TurnCheck(
+        refusal=await _access_or_usage_refusal(user_id, llm_auth_provider, org_id),
+        plan_live=True,
+    )
+
+
+async def _access_or_usage_refusal(
+    user_id: str, llm_auth_provider: CopilotLlmAuthProvider, org_id: str | None
+) -> TurnRefusal | None:
+    """What stops a turn once its organization isn't read-only: access to its
+    route, then the platform route's usage."""
     if llm_auth_provider == "codex":
         if await has_codex_access(user_id):
             return None
