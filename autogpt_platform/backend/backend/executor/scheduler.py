@@ -65,7 +65,7 @@ from backend.api.features.onboarding_dump.retention import (
     purge_expired_recordings,
 )
 from backend.api.features.onboarding_dump.storage import RECORDING_PURGE_INTERVAL
-from backend.api.org_rollout import background_start_allowed
+from backend.api.org_rollout import background_start_allowed, background_start_refused
 from backend.blocks import get_blocks
 from backend.copilot.active_turns import ConcurrentTurnLimitError, SessionNotIdle
 from backend.copilot.at_reset import (
@@ -436,12 +436,15 @@ async def _execute_graph(**kwargs):
         if not await background_start_allowed(
             args.user_id, args.organization_id, args.team_id
         ):
+            reason = await background_start_refused("schedule", args.user_id)
             # Kept, not failed: the next tick asks again, so the schedule runs
             # once organizations are on for its owner again.
             logger.info(
-                f"Skipping scheduled graph #{args.graph_id} in org "
-                f"{args.organization_id}: organizations aren't on for its "
-                "owner; the next tick asks again"
+                "Skipping scheduled graph %s in org %s: organizations aren't on "
+                "for its owner (%s); the next tick asks again",
+                args.graph_id,
+                args.organization_id,
+                reason,
             )
             return
         if await _paused_for_an_ended_plan(args):

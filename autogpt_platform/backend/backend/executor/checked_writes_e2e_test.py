@@ -58,9 +58,9 @@ STEP_COST = 7
 WAITING_STEP_SECONDS = 20
 # The switch-off test's steps, priced at $1.20 each, and how long its second
 # step waits: nothing stops it, and the switch-off, made as soon as it starts
-# waiting, lands in well under a second.
+# waiting, lands in well under a second, twenty times inside the wait.
 SWITCHED_OFF_STEP_COST = 120
-SWITCH_OFF_WAIT_SECONDS = 10
+SWITCH_OFF_WAIT_SECONDS = WAITING_STEP_SECONDS
 POD_DEADLINE = 600
 
 EXECUTOR_POD = textwrap.dedent(

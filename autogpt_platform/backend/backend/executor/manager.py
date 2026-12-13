@@ -2385,17 +2385,29 @@ class ExecutionProcessor:
             # The run's access, read once more after its last step, so a run
             # whose user lost access while its last steps ran ends TERMINATED
             # rather than COMPLETED, AutoMod on or off (with it off, nothing
-            # below reads it). A run that failed keeps its failure.
+            # below reads it). A run that failed, on an error or a typed
+            # failure a node reported, keeps its failure. Each of its outputs
+            # was checked as it was written, so this read only picks the run's
+            # label: one that fails leaves the run ending as it otherwise would.
             if (
                 not cancel.is_set()
                 and error is None
-                and not _has_live_execution_access(db_client, graph_exec)
+                and execution_stats.failure_reason is None
             ):
-                log_metadata.warning(
-                    "Terminating graph execution because organization access "
-                    "was revoked by its last step."
-                )
-                cancel.set()
+                try:
+                    kept_access = _has_live_execution_access(db_client, graph_exec)
+                except Exception as read_error:
+                    log_metadata.warning(
+                        "Could not read the run's access after its last step, "
+                        f"so it ends as it would have: {read_error}"
+                    )
+                    kept_access = True
+                if not kept_access:
+                    log_metadata.warning(
+                        "Terminating graph execution because organization access "
+                        "was revoked by its last step."
+                    )
+                    cancel.set()
 
             # Output moderation
             if not cancel.is_set():

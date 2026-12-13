@@ -5,7 +5,9 @@ personal scope with no rollout read. The database-backed cases are in
 ``org_rollout_background_db_test.py``."""
 
 import itertools
+import uuid
 from collections.abc import Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -150,3 +152,47 @@ async def test_the_accounts_own_personal_scope_starts_with_no_rollout_read(
 
     assert await _start_allowed(SCOPES[scope])
     rollout_read.assert_not_awaited()
+
+
+async def test_the_personal_scope_is_looked_up_once_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A firing or a delivery asks the gate each time, but the account's
+    personal org and default team are looked up once and kept a minute: they
+    change only when the personal org is converted into a team org."""
+    user_id = f"user-{uuid.uuid4().hex[:8]}"
+    lookup = AsyncMock(return_value=(PERSONAL_ORG, DEFAULT_TEAM))
+    monkeypatch.setattr(
+        org_rollout, "orgs_db", lambda: SimpleNamespace(get_user_default_team=lookup)
+    )
+    try:
+        answers = [
+            await org_rollout.background_start_allowed(user_id, PERSONAL_ORG, None)
+            for _ in range(2)
+        ]
+    finally:
+        org_rollout._cached_personal_scope.cache_delete(user_id)
+
+    assert (answers, lookup.await_count) == ([True, True], 1)
+
+
+async def test_an_account_whose_personal_org_isnt_found_is_looked_up_again(
+    rollout_row: RolloutRow, monkeypatch: pytest.MonkeyPatch
+):
+    """An account with no personal org, whose making failed, isn't kept: the
+    next start looks again, and finds the one made since."""
+    rollout_row(granted=False, flag_on=False, override=None)
+    user_id = f"user-{uuid.uuid4().hex[:8]}"
+    lookup = AsyncMock(side_effect=[(None, None), (PERSONAL_ORG, DEFAULT_TEAM)])
+    monkeypatch.setattr(
+        org_rollout, "orgs_db", lambda: SimpleNamespace(get_user_default_team=lookup)
+    )
+    try:
+        answers = [
+            await org_rollout.background_start_allowed(user_id, PERSONAL_ORG, None)
+            for _ in range(2)
+        ]
+    finally:
+        org_rollout._cached_personal_scope.cache_delete(user_id)
+
+    assert (answers, lookup.await_count) == ([False, True], 2)

@@ -14,7 +14,7 @@ still a member there is checked where the credential is verified.
 """
 
 from collections.abc import Awaitable, Callable
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 import autogpt_libs.auth as auth
 from autogpt_libs.auth.dependencies import (
@@ -23,17 +23,33 @@ from autogpt_libs.auth.dependencies import (
 from autogpt_libs.auth.dependencies import get_unbanned_jwt_payload
 from autogpt_libs.auth.models import RequestContext
 from fastapi import FastAPI, HTTPException, Request, Security
+from prometheus_client import Counter
 from pydantic import BaseModel, Field
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.orgs.rollout import org_collaboration_enabled
 from backend.data.db_accessors import orgs_db
+from backend.data.org_access import ACCESS_CACHE_SECONDS
 from backend.data.request_scopes import record_request_context
+from backend.util.cache import cached
+from backend.util.feature_flag import Flag, evaluate_feature_flag
 
 _Endpoint = TypeVar("_Endpoint", bound=Callable[..., object])
 _cleanup_endpoints: set[Callable[..., object]] = set()
 # The caller's personal org and its default team.
 DefaultTeamLookup = Callable[[str], Awaitable[tuple[str | None, str | None]]]
+# What background work was starting when the gate refused it.
+BackgroundStart = Literal["schedule", "webhook"]
+
+# Nothing alerts on this yet. A refused schedule fires again at its next tick;
+# a refused webhook delivery is dropped for good, so its count is the one to
+# watch, and "flag_unanswered" is a refusal a reachable PostHog would decide.
+BACKGROUND_STARTS_REFUSED = Counter(
+    "autogpt_background_starts_refused",
+    "Background starts the organization rollout refused, by what was starting "
+    "(schedule or webhook) and why: off for the account, or flag_unanswered",
+    labelnames=["start", "reason"],
+)
 
 
 def install_org_rollout_boundary(app: FastAPI) -> None:
@@ -109,16 +125,52 @@ async def background_start_allowed(
     other way round, so the common case reads no rollout: the account's own
     personal scope first, then whether the account may use organizations.
 
+    The personal scope is looked up once a minute at most
+    (`_personal_scope_of`). That lookup takes none of the scope's locks, but
+    makes the account's personal org if it has none yet, as every first
+    touch of an account does (`get_user_default_team`).
+
     Only starts ask. Work already running finishes, as a request already past
     the gate finishes its handler; whether its user is still a member there is
     checked in each of its writes (`backend.data.scoped_writes`).
 
-    *default_team* is the personal org lookup, through the DatabaseManager
-    where this process has no Prisma (`orgs_db`)."""
-    lookup = default_team or orgs_db().get_user_default_team
+    *default_team* replaces the lookup, for a test."""
+    lookup = default_team or _personal_scope_of
     if await _personal_scope_from_lookup(user_id, organization_id, team_id, lookup):
         return True
     return await org_collaboration_enabled(user_id)
+
+
+async def background_start_refused(start: BackgroundStart, user_id: str) -> str:
+    """Count a start `background_start_allowed` refused, and say why: the
+    rollout flag gave no answer (``flag_unanswered``: PostHog unreachable or
+    its definitions not loaded), so a later start may pass, or the account
+    has organizations ``off``. Asked only after a refusal, and it doesn't
+    change the answer: the flag is evaluated once more, in this process."""
+    _, answered = await evaluate_feature_flag(
+        Flag.SHOW_ORG_SETTINGS, user_id, default=False
+    )
+    reason = "off" if answered else "flag_unanswered"
+    BACKGROUND_STARTS_REFUSED.labels(start, reason).inc()
+    return reason
+
+
+async def _personal_scope_of(user_id: str) -> tuple[str | None, str | None]:
+    """The account's personal org and its default team (`get_user_default_team`,
+    through the DatabaseManager where this process has no Prisma)."""
+    return await _cached_personal_scope(user_id) or (None, None)
+
+
+@cached(maxsize=4096, ttl_seconds=ACCESS_CACHE_SECONDS, cache_none=False)
+async def _cached_personal_scope(user_id: str) -> tuple[str, str | None] | None:
+    """`_personal_scope_of`, kept a minute in this process. Neither changes
+    but by converting the personal org into a team org, which gives the
+    account a new one; for up to that minute the gate may still read the old
+    one as personal, which an account that converted, and so may use
+    organizations, would pass anyway. None, not cached, when the account has
+    none and making one failed."""
+    org_id, team_id = await orgs_db().get_user_default_team(user_id)
+    return (org_id, team_id) if org_id is not None else None
 
 
 def _personal_scope_from_context(

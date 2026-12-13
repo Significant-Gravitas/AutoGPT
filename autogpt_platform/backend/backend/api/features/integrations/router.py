@@ -40,7 +40,10 @@ from backend.api.credential_scope import credential_user_id, oauth_credential_sc
 from backend.api.features.library.db import set_preset_webhook, update_preset
 from backend.api.features.library.model import LibraryAgentPreset, split_trigger_inputs
 from backend.api.middleware.body_limit import MiB, request_body_limit
-from backend.api.org_rollout import background_start_allowed
+from backend.api.org_rollout import (
+    background_start_allowed,
+    background_start_refused,
+)
 from backend.blocks.mcp.helpers import is_manual_mcp_credential
 from backend.copilot.scheduled_chats.reconnect import (
     resume_after_reconnect_in_background,
@@ -1878,6 +1881,26 @@ async def webhook_ping(
     return True
 
 
+async def _owner_may_start_a_run(
+    webhook: Webhook, webhook_id: str, org_id: str, team_id: str | None
+) -> bool:
+    """Whether the webhook's owner may start background work in the scope,
+    as a signed-in request there would be let in (`background_start_allowed`).
+    A delivery can't wait for a later tick, so a refused one is dropped, as
+    one in a scope its owner has left is: logged at warning and counted, with
+    whether the rollout flag went unanswered."""
+    if await background_start_allowed(webhook.user_id, org_id, team_id):
+        return True
+    reason = await background_start_refused("webhook", webhook.user_id)
+    logger.warning(
+        "Dropped a delivery of webhook %s: organizations aren't on for its "
+        "owner in its org (%s)",
+        mask_credential(webhook_id),
+        reason,
+    )
+    return False
+
+
 async def _execute_webhook_node_trigger(
     node: NodeModel,
     webhook: Webhook,
@@ -1936,12 +1959,7 @@ async def _execute_webhook_node_trigger(
                 mask_credential(webhook_id),
             )
             return
-        if not await background_start_allowed(webhook.user_id, org_id, ws_id):
-            logger.info(
-                "Skipping webhook %s: organizations aren't on for its owner in "
-                "its org",
-                mask_credential(webhook_id),
-            )
+        if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
         async with _live_node_webhook_trigger(node, webhook) as active:
             if not active:
@@ -2103,12 +2121,7 @@ async def _execute_webhook_preset_trigger(
                 mask_credential(webhook_id),
             )
             return
-        if not await background_start_allowed(webhook.user_id, org_id, ws_id):
-            logger.info(
-                "Skipping webhook %s: organizations aren't on for its owner in "
-                "its org",
-                mask_credential(webhook_id),
-            )
+        if not await _owner_may_start_a_run(webhook, webhook_id, org_id, ws_id):
             return
         async with _live_preset_webhook_trigger(preset, webhook) as live_preset:
             if live_preset is None:

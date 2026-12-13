@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
+from prometheus_client import REGISTRY
 
 from backend.api import org_rollout
 from backend.api.request_path.conftest import Account, Accounts
@@ -225,18 +226,21 @@ async def test_an_unanswered_flag_holds_a_firing_until_it_answers(
     accounts: Accounts, flag: _Flag, firing: Firing
 ):
     """PostHog can't answer for a person the flag alone lets in: their
-    schedule starts no run, and is neither removed nor anything stopped.
-    Once the flag answers, the next tick fires it."""
+    schedule starts no run, counted as the flag unanswered, and is neither
+    removed nor anything stopped. Once the flag answers, the next tick fires
+    it."""
     member, org_id, team_id = await _member_of_a_team_org(accounts)
     flag.on.add(member.user_id)
     flag.answering = False
     _forget(member)
+    unanswered = _refused("schedule", "flag_unanswered")
     fired = [await firing(member, org_id, team_id)]
+    counted = _refused("schedule", "flag_unanswered") - unanswered
 
     flag.answering = True
     fired.append(await firing(member, org_id, team_id))
 
-    assert fired == [False, True]
+    assert (fired, counted) == ([False, True], 1)
 
 
 async def test_an_own_grant_starts_in_an_org_switched_off(
@@ -278,8 +282,9 @@ async def test_a_personal_owner_without_organizations_starts_at_home_only(
     accounts: Accounts, flag: _Flag, monkeypatch: pytest.MonkeyPatch
 ):
     """No grant, no org, the flag off. The account's own personal org starts
-    at home and in its default team, with no rollout read and no lock taken;
-    another team in it is refused, as a request there is."""
+    at home and in its default team, with no rollout read and none of the
+    scope's locks taken; another team in it is refused, as a request there
+    is."""
     me = await accounts.personal()
     other_team = await accounts.team(me.org_id, me)
     rollout_reads = AsyncMock(wraps=org_rollout.org_collaboration_enabled)
@@ -300,3 +305,13 @@ async def test_a_personal_owner_without_organizations_starts_at_home_only(
 
     assert (at_home, home_reads, elsewhere) == ([True, True], 0, False)
     locks.assert_not_called()
+
+
+def _refused(start: str, reason: str) -> float:
+    return (
+        REGISTRY.get_sample_value(
+            "autogpt_background_starts_refused_total",
+            {"start": start, "reason": reason},
+        )
+        or 0.0
+    )
