@@ -7,6 +7,7 @@ import {
 import type { TransactionHistory } from "@/app/api/__generated__/models/transactionHistory";
 import { getOrgWalletQueryOptions } from "@/services/org-team/org-wallet";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { usageHeading } from "./helpers";
 
 export interface DailyUsageRow {
   day: string;
@@ -87,5 +88,5 @@ export function useUsageCard() {
 
   const hasUsage = usage.some((u) => u.amount > 0 || u.runs > 0);
 
-  return { usage, hasUsage, isLoading };
+  return { usage, hasUsage, isLoading, heading: usageHeading(data?.view) };
 }

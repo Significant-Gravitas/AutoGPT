@@ -47,7 +47,7 @@ function seedActiveOrg(org: typeof TEAM_ORG) {
 // personal wallet.
 function mockCreditsRoutes(
   balance: { credits: number } | "forbidden",
-  view: "own" | "billing" | null = null,
+  view: "own" | "teams" | "org" | "billing" | null = null,
 ) {
   const calls: Record<string, string[]> = {};
   function record(route: string, request: Request) {
@@ -96,6 +96,7 @@ describe("Automation credits in a personal organization", () => {
     render(<AutomationCreditsTab />);
 
     expect(await screen.findByText("$12.34")).toBeDefined();
+    expect(await screen.findByText("Usage")).toBeDefined();
     expect(screen.getByRole("button", { name: "Add credits" })).toBeDefined();
     expect(screen.getByText("Auto-refill")).toBeDefined();
     expect(screen.queryByText(TOP_UP_REFUSED)).toBeNull();
@@ -146,6 +147,22 @@ describe("Automation credits in a team organization", () => {
     expect(new Set(calls.history)).toEqual(new Set([TEAM_ORG.id]));
     expect(calls["auto-top-up"]).toBeUndefined();
   });
+
+  it.each([
+    ["own", "forbidden", "Your usage"],
+    ["teams", "forbidden", "Usage in your teams"],
+    ["org", { credits: 5000 }, "Organization usage"],
+    ["billing", { credits: 5000 }, "Organization usage"],
+  ] as const)(
+    "heads the %s view's usage with whose it counts",
+    async (view, balance, heading) => {
+      mockCreditsRoutes(balance, view);
+      render(<AutomationCreditsTab />);
+
+      expect(await screen.findByText(heading)).toBeDefined();
+      expect(screen.queryByText("Usage")).toBeNull();
+    },
+  );
 
   it("keeps a person's invoices and payment method on their own account", async () => {
     const calls = mockCreditsRoutes("forbidden");
