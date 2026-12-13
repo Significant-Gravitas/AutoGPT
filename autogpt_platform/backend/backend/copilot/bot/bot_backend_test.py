@@ -37,7 +37,7 @@ from backend.util.exceptions import (
     LinkAlreadyExistsError,
     NotFoundError,
 )
-from backend.util.testing import DroppedCancel
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 from .adapters.base import InboundAttachment
 from .bot_backend import (
@@ -304,7 +304,10 @@ class TestStreamChat:
                 on_finish=on_finish,
             )
             finish = asyncio.create_task(anext(stream))
-            done, _ = await asyncio.wait([finish], timeout=10)
+            try:
+                done, _ = await asyncio.wait([finish], timeout=10)
+            finally:
+                await cancel_left_running(finish)
 
         assert finish in done
         with pytest.raises(StopAsyncIteration):

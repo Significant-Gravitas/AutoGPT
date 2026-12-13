@@ -124,6 +124,23 @@ class DroppedCancel:
         return True
 
 
+async def cancel_left_running(*tasks: asyncio.Task) -> None:
+    """For a test's ``finally``: cancel each of *tasks* still running and
+    wait for them, at most 10 s.
+
+    A test that waits for a loop's stopper with a timeout leaves the loop
+    running when a regression keeps it going, and with a call answering at
+    once, as :class:`DroppedCancel`'s do once it has dropped its cancel, the
+    loop would spin on into later tests. Its own test fails instead, and this
+    cancels it: only the first cancel is dropped, so the next one ends it.
+    """
+    running = [task for task in tasks if not task.done()]
+    for task in running:
+        task.cancel()
+    if running:
+        await asyncio.wait(running, timeout=10)
+
+
 def run_on_a_controlled_clock(coro: Coroutine[Any, Any, T]) -> T:
     """From a sync test, run *coro* to its end on a new event loop whose clock
     moves only while the loop waits, and return what it returns.

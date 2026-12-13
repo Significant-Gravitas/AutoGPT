@@ -58,7 +58,7 @@ from backend.copilot.model import (
 )
 from backend.copilot.onboarding_interview import INTERVIEW_CLOSED
 from backend.util.settings import BehaveAs
-from backend.util.testing import DroppedCancel
+from backend.util.testing import DroppedCancel, cancel_left_running
 from backend.voice_relay import locks, tokens
 from backend.voice_relay.conftest import MemoryRecordings, ScriptedTranscriber
 from backend.voice_relay.locks import TurnMark
@@ -671,7 +671,10 @@ async def test_a_claim_is_let_go_when_its_renewal_drops_the_cancel(
             await renewal.in_flight.wait()
 
     handing_off = asyncio.create_task(hand_off())
-    done, _ = await asyncio.wait([handing_off], timeout=10)
+    try:
+        done, _ = await asyncio.wait([handing_off], timeout=10)
+    finally:
+        await cancel_left_running(handing_off)
 
     assert handing_off in done
     assert renewal.dropped

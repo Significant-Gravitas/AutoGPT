@@ -298,16 +298,21 @@ def _handle_completion_communications(
     it ran posts nothing; otherwise the expert's thread post and the activity
     entry name the run's scope, so each is checked in the call that writes it
     and refused if that access ended in between (`backend.data.scoped_writes`).
+    A refusal stops the rest, the analytics event included, as when access is
+    gone before the first: False either way.
     """
     if not _has_live_execution_access(db_client, graph_exec):
         return False
-    with _acting_for_the_run(graph_exec.user_id, graph_exec.execution_context):
-        expert_posts.handle_expert_run_post(
-            db_client, graph_exec, execution_status, execution_stats
-        )
-        activity_events.handle_run_completed(
-            db_client, graph_exec, execution_meta, execution_stats
-        )
+    try:
+        with _acting_for_the_run(graph_exec.user_id, graph_exec.execution_context):
+            expert_posts.handle_expert_run_post(
+                db_client, graph_exec, execution_status, execution_stats
+            )
+            activity_events.handle_run_completed(
+                db_client, graph_exec, execution_meta, execution_stats
+            )
+    except LiveResourceAccessRevoked:
+        return False
     product_analytics.handle_run_finished(graph_exec, execution_meta, execution_stats)
     return True
 
@@ -2167,7 +2172,9 @@ class ExecutionProcessor:
                 # charge names the run's scope, so the database manager checks
                 # it in the call that debits, and refuses it once the run's
                 # user has no access there. The node's run checks again as it
-                # starts (`access_guard.validate`).
+                # starts (`access_guard.validate`). Only the charge and the hold
+                # raise the errors handled below: the rest of the block only
+                # schedules the node, and the low-balance check catches its own.
                 try:
                     if queued_node_exec.redispatched_from is not None:
                         with _acting_for_the_run(
@@ -2264,22 +2271,36 @@ class ExecutionProcessor:
                     )
                     cancel.set()
                     break
-                except ScopeLocksBusyError as busy:
+                except ScopeLocksBusyError as busy_error:
                     # A change held the scope's locks through every try of the
                     # charge. The node fails, and the run with it, as an outcome
-                    # the platform knows: nothing pages.
-                    log_metadata.warning(f"Failing at node billing: {busy}")
+                    # the platform knows: nothing pages, so recording the
+                    # node's failure is best effort, and a write that fails
+                    # here is logged rather than raised into the alerting
+                    # handler.
+                    log_metadata.warning(f"Failing at node billing: {busy_error}")
                     error = ScopeLocksBusyError(LOCKS_HELD_AT_BILLING)
-                    db_client.upsert_execution_output(
-                        node_exec_id=queued_node_exec.node_exec_id,
-                        output_name="error",
-                        output_data=LOCKS_HELD_AT_BILLING,
-                    )
-                    update_node_execution_status(
-                        db_client=db_client,
-                        exec_id=queued_node_exec.node_exec_id,
-                        status=ExecutionStatus.FAILED,
-                    )
+                    try:
+                        db_client.upsert_execution_output(
+                            node_exec_id=queued_node_exec.node_exec_id,
+                            output_name="error",
+                            output_data=LOCKS_HELD_AT_BILLING,
+                        )
+                    except Exception:
+                        log_metadata.exception(
+                            "Could not write the error output of a node whose "
+                            "charge stayed busy"
+                        )
+                    try:
+                        update_node_execution_status(
+                            db_client=db_client,
+                            exec_id=queued_node_exec.node_exec_id,
+                            status=ExecutionStatus.FAILED,
+                        )
+                    except Exception:
+                        log_metadata.exception(
+                            "Could not mark FAILED a node whose charge stayed busy"
+                        )
                     break
                 except InsufficientBalanceError as balance_error:
                     error = balance_error

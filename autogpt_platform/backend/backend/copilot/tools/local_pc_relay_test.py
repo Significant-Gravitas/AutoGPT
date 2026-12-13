@@ -29,7 +29,7 @@ from backend.copilot.tools.local_pc_shim import (
     ShimConnectionManager,
     ShimHello,
 )
-from backend.util.testing import DroppedCancel
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 # Each wait below ends as soon as what it waits for happens, so the bound only
 # stops a hung test. A CI shard runs its tests one after another on one event
@@ -143,12 +143,14 @@ async def test_a_closed_connection_ends_when_a_loop_drops_the_cancel(
             client_id="autogpt-local-executor",
         )
     )
-    await relay.wait_for_presence("session-1", timeout=_HANG_SECONDS)
-    drops.armed = True
-    await asyncio.wait_for(drops.in_flight.wait(), _HANG_SECONDS)
-    await websocket.inbound.put(None)
-
-    done, _ = await asyncio.wait([serve], timeout=_HANG_SECONDS)
+    try:
+        await relay.wait_for_presence("session-1", timeout=_HANG_SECONDS)
+        drops.armed = True
+        await asyncio.wait_for(drops.in_flight.wait(), _HANG_SECONDS)
+        await websocket.inbound.put(None)
+        done, _ = await asyncio.wait([serve], timeout=_HANG_SECONDS)
+    finally:
+        await cancel_left_running(serve)
 
     assert serve in done
     assert drops.dropped

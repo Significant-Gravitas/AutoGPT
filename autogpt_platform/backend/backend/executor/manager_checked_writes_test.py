@@ -19,25 +19,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.data.acting_for import ActingFor, acting_for_headers
+from backend.data.acting_for import ActingFor
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.execution import ExecutionContext, ExecutionStatus, NodeExecutionEntry
 from backend.data.graph import Node
 from backend.data.model import GraphExecutionStats, NodeExecutionStats
 from backend.data.scoped_writes import ScopedWriteRefused
 from backend.executor.manager import ExecutionProcessor
+from backend.executor.manager_tenancy_test import RUN_SCOPE, named_scope
 from backend.executor.utils import LogMetadata, NodeExecutionProgress
 
 _GRAPH_EXEC_ID = str(uuid.uuid4())
-RUN_SCOPE = ActingFor(
-    user_id="user-1", organization_id="org-1", team_id="team-1", access="execute"
-)
-
-
-def _named_scope() -> ActingFor | None:
-    """The scope a database manager call made now would name, if any."""
-    sent = acting_for_headers()
-    return ActingFor.model_validate_json(sent["X-Acting-For"]) if sent else None
 
 
 def _node_exec() -> NodeExecutionEntry:
@@ -110,7 +102,7 @@ async def test_each_output_is_written_for_the_runs_scope():
     named: list[ActingFor | None] = []
 
     async def upsert(**_kwargs: Any) -> None:
-        named.append(_named_scope())
+        named.append(named_scope())
 
     db_client = MagicMock(spec=["upsert_execution_output", "get_node_execution"])
     db_client.upsert_execution_output = AsyncMock(side_effect=upsert)
@@ -121,7 +113,7 @@ async def test_each_output_is_written_for_the_runs_scope():
     assert status == ExecutionStatus.COMPLETED
     assert outputs == ["a", "b"]
     assert named == [RUN_SCOPE, RUN_SCOPE]
-    assert _named_scope() is None
+    assert named_scope() is None
 
 
 @pytest.mark.asyncio
@@ -157,7 +149,7 @@ async def test_a_node_names_its_scope_on_its_outputs_and_none_on_its_close_out()
 
     def recording(name: str, result: Any = None):
         async def record(*_args: Any, **_kwargs: Any) -> Any:
-            named[name].append(_named_scope())
+            named[name].append(named_scope())
             return result
 
         return record

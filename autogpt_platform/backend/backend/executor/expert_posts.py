@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, cast
 
 from backend.blocks import get_output_block_ids
 from backend.copilot.briefing.outcome import DEFAULT_AGENT_NAME
+from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.execution import ExecutionStatus, GraphExecutionEntry
 from backend.data.expert_run_output import (
     OutputType,
@@ -46,9 +47,13 @@ def handle_expert_run_post(
     status: ExecutionStatus,
     exec_stats: GraphExecutionStats,
 ) -> None:
-    """Best-effort: a failed post must never affect execution handling."""
+    """Best-effort: a failed post must never affect execution handling. A
+    refusal (`LiveResourceAccessRevoked`: the run's user lost access where it
+    ran) is passed on, so the caller stops the run's completion posts there."""
     try:
         _post_run_result(db_client, graph_exec, status, exec_stats)
+    except LiveResourceAccessRevoked:
+        raise
     except Exception as e:
         logger.warning(
             f"Failed to post expert run result for execution "

@@ -178,7 +178,7 @@ RUN_SCOPE = ActingFor(
 )
 
 
-def _named_scope() -> ActingFor | None:
+def named_scope() -> ActingFor | None:
     """The scope a database manager call made now would name, if any."""
     sent = acting_for_headers()
     return ActingFor.model_validate_json(sent["X-Acting-For"]) if sent else None
@@ -225,15 +225,15 @@ def test_the_completion_posts_are_written_for_the_runs_scope():
     with (
         patch(
             "backend.executor.manager.expert_posts.handle_expert_run_post",
-            side_effect=lambda *_: named.setdefault("post", _named_scope()),
+            side_effect=lambda *_: named.setdefault("post", named_scope()),
         ),
         patch(
             "backend.executor.manager.activity_events.handle_run_completed",
-            side_effect=lambda *_: named.setdefault("activity", _named_scope()),
+            side_effect=lambda *_: named.setdefault("activity", named_scope()),
         ),
         patch(
             "backend.executor.manager.product_analytics.handle_run_finished",
-            side_effect=lambda *_: named.setdefault("analytics", _named_scope()),
+            side_effect=lambda *_: named.setdefault("analytics", named_scope()),
         ),
     ):
         result = _handle_completion_communications(
@@ -246,7 +246,7 @@ def test_the_completion_posts_are_written_for_the_runs_scope():
 
     assert result is True
     assert named == {"post": RUN_SCOPE, "activity": RUN_SCOPE, "analytics": None}
-    assert _named_scope() is None
+    assert named_scope() is None
 
 
 def _queued_node_execution() -> NodeExecutionEntry:
@@ -376,10 +376,89 @@ def test_a_charge_whose_locks_stay_held_fails_the_node_and_pages_nobody():
     alert.assert_not_called()
 
 
+@pytest.mark.parametrize("failing", ["error output", "status"])
+def test_a_busy_charge_whose_failure_cant_be_recorded_still_pages_nobody(
+    failing: str,
+):
+    """Recording the node's failure after a busy charge is best effort: a
+    write that fails there is logged, the other is still made, and the run
+    still ends FAILED without the unknown-error alert."""
+    db_client = MagicMock()
+    queued = MagicMock()
+    queued.to_node_execution_entry.return_value = _queued_node_execution()
+    db_client.get_node_executions.return_value = [queued]
+    db_client.has_live_resource_access.return_value = True
+    processor = ExecutionProcessor()
+    processor.node_evaluation_loop = MagicMock()
+    processor.node_execution_loop = MagicMock()
+    processor.on_node_execution = MagicMock()
+    status = MagicMock()
+    gone = ConnectionError("The database manager is gone")
+    if failing == "error output":
+        db_client.upsert_execution_output.side_effect = gone
+    else:
+        status.side_effect = gone
+
+    with (
+        patch(
+            "backend.executor.manager.billing.charge_usage",
+            side_effect=ScopeLocksBusyError("A lock this call needs stayed held"),
+        ),
+        patch("backend.executor.manager.send_rate_limited_discord_alert") as alert,
+    ):
+        ended = _run_dispatch(
+            processor, db_client, _graph_execution(), node_status=status
+        )
+
+    assert ended == ExecutionStatus.FAILED
+    assert processor.execution_stats.error == LOCKS_HELD_AT_BILLING
+    db_client.upsert_execution_output.assert_called_once()
+    status.assert_called_once()
+    alert.assert_not_called()
+
+
+@pytest.mark.parametrize("refused", ["expert post", "activity entry"])
+def test_a_refused_completion_post_stops_the_rest_and_the_analytics_event(
+    refused: str,
+):
+    """The run's user lost access between the check before the posts and a
+    post's own check, so that post is refused. Nothing after it is written or
+    sent, the analytics event included, and the posts report themselves
+    skipped, as when access is gone before the first."""
+    db_client = MagicMock()
+    db_client.has_live_resource_access.return_value = True
+    refusal = ScopedWriteRefused("workspace_access_revoked")
+    if refused == "activity entry":
+        db_client.create_activity_event.side_effect = refusal
+
+    with (
+        patch(
+            "backend.executor.expert_posts._post_run_result",
+            side_effect=refusal if refused == "expert post" else None,
+        ),
+        patch(
+            "backend.executor.manager.product_analytics.handle_run_finished"
+        ) as analytics,
+    ):
+        result = _handle_completion_communications(
+            db_client,
+            _graph_execution(),
+            ExecutionStatus.COMPLETED,
+            GraphExecutionStats(),
+            _execution_meta(status=ExecutionStatus.COMPLETED, expert_id=None),
+        )
+
+    assert result is False
+    analytics.assert_not_called()
+    assert db_client.create_activity_event.call_count == (
+        0 if refused == "expert post" else 1
+    )
+
+
 @pytest.mark.parametrize("redispatched", [False, True], ids=["charge", "resumed hold"])
 def test_the_pre_flight_charge_is_made_for_the_nodes_scope(redispatched: bool):
     """The charge names the node's scope, so the database manager checks it
-    in the call that debits; the node starts with no lease handed to it."""
+    in the call that debits."""
     db_client = MagicMock()
     queued = MagicMock()
     node = _queued_node_execution()
@@ -396,11 +475,11 @@ def test_the_pre_flight_charge_is_made_for_the_nodes_scope(redispatched: bool):
     named: list[ActingFor | None] = []
 
     def charge(**_kwargs):
-        named.append(_named_scope())
+        named.append(named_scope())
         return 5, 95, 5
 
     def resumed_hold(_node):
-        named.append(_named_scope())
+        named.append(named_scope())
         return 5
 
     async def node_execution(**_kwargs):
@@ -421,8 +500,7 @@ def test_the_pre_flight_charge_is_made_for_the_nodes_scope(redispatched: bool):
 
     assert status == ExecutionStatus.COMPLETED
     assert named == [RUN_SCOPE]
-    assert "dispatch_lease" not in processor.on_node_execution.call_args.kwargs
-    assert _named_scope() is None
+    assert named_scope() is None
 
 
 @pytest.mark.parametrize("kept_access", [True, False], ids=["kept", "lost"])
