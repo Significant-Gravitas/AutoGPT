@@ -9,8 +9,8 @@ in the same order in both recordings) and no ``FORCE_FLAG_*`` or
     python -m scripts.org_gate_answers_record seed.json answers.json
 
 As a best effort against reaching an outside service, it refuses Python
-socket connections to any host but loopback and the database, Redis and
-RabbitMQ hosts in its environment. It first
+socket connections to any host but loopback, the database and RabbitMQ hosts
+in its environment, and the Redis cluster's nodes. It first
 deletes the Redis keys that name a seeded account (rate-limit counts), and
 signs the shared cache with a key of its own, so no cached answer is shared
 with another recording.
@@ -88,7 +88,14 @@ async def record(seed: Seed) -> Recording:
         raise SystemExit("set ENABLE_PLATFORM_PAYMENT=true so the paywall answers")
     if os.environ.get("PYTHONHASHSEED") != "0":
         raise SystemExit("set PYTHONHASHSEED=0 so both recordings order sets alike")
-    with _egress_to_services_only(), _flag_on_for(seed), _own_shared_cache():
+    # Read before the guard: the cache clean-up's SCAN goes to every primary
+    # of the Redis cluster, at the address each node announces.
+    redis_hosts = await _redis_hosts()
+    with (
+        _egress_to_services_only(redis_hosts),
+        _flag_on_for(seed),
+        _own_shared_cache(),
+    ):
         await db.connect()
         try:
             await initialize_blocks()
@@ -266,12 +273,21 @@ def _own_shared_cache() -> Any:
     return patch.object(shared_cache, "_get_hmac_key", lambda: key)
 
 
-def _egress_to_services_only() -> Any:
-    """Refuse a connection to any host but the database, Redis and RabbitMQ."""
+async def _redis_hosts() -> set[str]:
+    """The hosts the Redis cluster client connects to: the one it starts from
+    (``REDIS_CLUSTER_HOST`` or ``REDIS_HOST``) and every node the cluster
+    announces."""
+    redis = await redis_client.get_redis_async()
+    return {redis_client.HOST} | {node.host for node in redis.get_nodes()}
+
+
+def _egress_to_services_only(redis_hosts: set[str]) -> Any:
+    """Refuse, as a best effort, a Python socket connection to any host but
+    loopback, the database, RabbitMQ and the Redis cluster's nodes."""
     hosts = {
         urlparse(os.environ["DATABASE_URL"]).hostname or "localhost",
-        os.environ.get("REDIS_HOST", "localhost"),
         os.environ.get("RABBITMQ_HOST", "localhost"),
+        *redis_hosts,
     }
     allowed = {"127.0.0.1", "::1"} | {
         str(info[4][0]) for host in hosts for info in socket.getaddrinfo(host, None)
