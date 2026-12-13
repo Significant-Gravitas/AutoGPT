@@ -233,13 +233,15 @@ export function useOrgTeamProvider() {
   // A lost organization closed before the server had named the personal one
   // (a device that never needed to ask): its answer opens it. A lookup that
   // failed, the start-up's included, is asked once more rather than leaving
-  // the app waiting until a reload.
+  // the app waiting until a reload; not one that refused the account itself
+  // (closed or banned), which has no workspace to ask for.
   useEffect(() => {
     if (!awaitingPersonalOrg || !isLoggedIn || !userID) return;
     const answer = lookUpPersonalWorkspace(lookupKey);
     const lookup = personalLookup.current;
     void answer.then((workspace) => {
-      if (workspace.ok || personalLookup.current !== lookup) return;
+      if (workspace.ok || workspace.refused) return;
+      if (personalLookup.current !== lookup) return;
       personalLookup.current = null;
       void lookUpPersonalWorkspace(lookupKey);
     });
