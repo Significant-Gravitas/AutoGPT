@@ -339,9 +339,7 @@ async def decline_invitation(
 async def list_pending_for_user(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> list[InvitationResponse]:
-    # A cached no is read again, as accepting does: the invitation itself can
-    # turn organizations on for the person it invites.
-    await require_org_collaboration(user_id, recheck_refusal=True)
+    await require_org_collaboration(user_id)
     # Get user's email
     user = await prisma.user.find_unique(where={"id": user_id})
     if user is None:
