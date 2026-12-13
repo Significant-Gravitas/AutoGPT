@@ -1148,6 +1148,7 @@ async def create_graph_execution(
                 graph_id=graph_id,
                 graph_version=graph_version,
                 is_sub_graph=parent_graph_exec_id is not None,
+                parent_graph_exec_id=parent_graph_exec_id,
                 organization_id=organization_id,
                 team_id_restriction=team_id,
             )
