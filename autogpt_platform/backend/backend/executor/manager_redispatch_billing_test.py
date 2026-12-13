@@ -163,10 +163,6 @@ def harness(processor: ExecutionProcessor):
     async_db = MagicMock()
     async_db.spend_credits = AsyncMock(side_effect=wallet.spend_async)
     async_db.get_node = AsyncMock(return_value=SimpleNamespace(block=block))
-    # The run holds a live lease on its org/team for as long as it touches it.
-    async_db.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
-    async_db.is_live_resource_lease_active = AsyncMock(return_value=True)
-    async_db.release_live_resource_lease = AsyncMock(return_value=True)
     async_db.has_live_resource_access = AsyncMock(return_value=True)
 
     original_costs = BLOCK_COSTS.get(StoreValueBlock)

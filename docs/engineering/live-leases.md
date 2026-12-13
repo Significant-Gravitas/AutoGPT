@@ -10,12 +10,14 @@ There are six kinds:
 
 | Kind | Locks | Taken by |
 |---|---|---|
-| Resource (`acquire_live_resource_lease`) | a member's org and team | writes on a member's behalf: workflow steps' outputs, Otto's turn setup, workspace writes |
+| Resource (`acquire_live_resource_lease`) | a member's org and team | writes on a member's behalf: Otto's turn setup, workspace writes |
 | Resource scopes (`acquire_live_resource_scopes_lease`) | several orgs and teams at once | notifications that span teams |
 | Graph attachment | workflows being attached or run | Otto scheduling a workflow, briefings, node runs on a granted credential |
 | Alert condition delivery | alert conditions | briefings |
 | Store listing version delivery | a listing version | review verdict notifications |
 | Platform link | a chat platform link | bot chats |
+
+The executor takes none of them: a run's outputs, its nodes' pre-flight charges and its completion posts are writes the database manager checks in their calls (see "A write the database manager checks in its call" below), and the run's close-out writes, its final status, stats and refunds, are made without a check.
 
 A lease holds one of a few transaction slots in its process (three per kind for resource leases) and makes changes wait. So it is for short work bounded by database round trips. Long work, such as Otto's tool calls, replies and memory reads, and workflow steps, runs under **access checks** instead (`LiveResourceAccessGuard` in `backend/data/db_accessors.py`): the access is checked at the start and every second after, and the work stops at the first check that says no. What that work writes takes a short lease of its own.
 
@@ -81,7 +83,7 @@ An HTTP request to the REST or External API takes no lease. Its live-tenancy bar
 | A scope the request's context didn't verify, or a call outside a request | locks | locks |
 | A database manager write checked in its call (below), by a personal org's owner at its home or in its default team | no locks | no locks |
 
-**A write the database manager checks in its call.** A write listed in `SCOPED_WRITES` (`backend/data/db_manager.py`) whose call names the scope it writes for (`acting_for` in `backend/data/acting_for.py`, sent as the `X-Acting-For` header) runs inside that scope's barrier, in the one call (`checked_in_call` in `backend/data/scoped_writes.py`). It holds no lease, so `LIVE_LEASES` doesn't reach it. It reads the caller's membership first: in the caller's own personal scope that read is the answer and it takes no lock, and anywhere else it takes the locks and reads again under them. Its transaction lasts at most 30 s and waits at most 10 s for a lock, past which the call fails with a 503 its clients retry. Only such a write does any of this (`backend/data/checked_calls.py`): every other call outside a request takes its locks and keeps its bounds as before.
+**A write the database manager checks in its call.** A write listed in `SCOPED_WRITES` (`backend/data/db_manager.py`) whose call names the scope it writes for (`acting_for` in `backend/data/acting_for.py`, sent as the `X-Acting-For` header) runs inside that scope's barrier, in the one call (`checked_in_call` in `backend/data/scoped_writes.py`). It holds no lease, so `LIVE_LEASES` doesn't reach it. It reads the caller's membership first: in the caller's own personal scope that read is the answer and it takes no lock, and anywhere else it takes the locks and reads again under them. Its transaction lasts at most 30 s and waits at most 10 s for a lock, past which the call fails with a 503 its clients retry, three tries in all (`SCOPE_LOCKS_BUSY_ATTEMPTS` in `backend/util/service.py`). Slow work outside the database that the write starts, such as a top-up charging a card, waits until the check has let go (`after_the_check` in `backend/data/checked_calls.py`). Only such a write does any of this (`backend/data/checked_calls.py`): every other call outside a request takes its locks and keeps its bounds as before.
 
 **Why a personal org's owner takes none at its home and in its default team.** The changes that take the exclusive side are member additions, removals and role changes, team changes, ownership transfers, deletion and conversion. None can end an owner's access to their own personal org or its default team: a personal org refuses invitations, transfer and deletion, its owner can't be removed, and its default team can't be archived or left. So nothing would wait on the owner's requests there, and the transaction, the locks, the second membership read and the request slot bought nothing. That is also the scope an account may act in with organizations off, and the rollout check and `request_needs_locks` answer from the same predicate (`RequestContext.in_own_personal_scope`).
 

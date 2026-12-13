@@ -1,0 +1,397 @@
+"""A workflow run, end to end, on an executor pod, now that the executor
+takes no lease and each of its writes is checked in the call that makes it
+(`backend.data.scoped_writes`).
+
+The run is queued the way a user's is, and an executor pod runs it: a fresh
+process running the executor and the database manager it calls. The test then
+reads what a user would see: the run's status, the values its steps stored,
+what it was billed, and, for a team-org run whose member is removed while it
+runs, that nothing it wrote came after the removal.
+"""
+
+import asyncio
+import os
+import socket
+import sys
+import textwrap
+from collections.abc import AsyncIterator
+from typing import Any
+
+import psutil
+import pytest
+import pytest_asyncio
+from prisma.enums import CreditTransactionType, OrgMemberStatus
+from prisma.models import AgentGraphExecution, CreditTransaction
+
+from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks.basic import StoreValueBlock
+from backend.blocks.time_blocks import CountdownTimerBlock
+from backend.data import graph as graph_db
+from backend.data.db import prisma
+from backend.data.execution import (
+    ExecutionStatus,
+    GraphExecutionEntry,
+    get_graph_execution,
+)
+from backend.executor import utils as executor_utils
+from backend.util.test import SpinTestServer
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+# The pod's first call to its own database manager is refused until that
+# service has started; at most 1 s between tries stops waiting soon after.
+POD_RPC_RETRY_ENV = {"PYRO_CLIENT_MAX_WAIT": "1", "PYRO_CLIENT_COMM_RETRY": "600"}
+STEP_COST = 7
+# Long enough for the removal to land while the step waits, short enough to
+# end the run soon after if nothing stops it.
+WAITING_STEP_SECONDS = 8
+POD_DEADLINE = 600
+
+EXECUTOR_POD = textwrap.dedent(
+    """
+    import os, sys, threading, uuid
+
+    from backend.blocks._base import BlockCost, BlockCostType
+    from backend.blocks.basic import StoreValueBlock
+    from backend.data import redis_client
+    from backend.data.block_cost_config import BLOCK_COSTS
+    from backend.data.db_manager import DatabaseManager
+    from backend.data.execution import GraphExecutionEntry
+    from backend.executor.cluster_lock import ClusterLock
+    from backend.executor.manager import execute_graph, init_worker
+
+    # Each store step is priced as the test says.
+    if cost := os.environ.get("E2E_STEP_COST"):
+        BLOCK_COSTS[StoreValueBlock] = [
+            BlockCost(cost_amount=int(cost), cost_type=BlockCostType.RUN)
+        ]
+    entry = GraphExecutionEntry.model_validate_json(sys.stdin.read())
+    with DatabaseManager():
+        init_worker()
+        lock = ClusterLock(
+            redis=redis_client.get_redis(),
+            key=f"exec_lock:{entry.graph_exec_id}",
+            owner_id=f"checked-writes-e2e-{uuid.uuid4()}",
+        )
+        assert lock.try_acquire() == lock.owner_id
+        execute_graph(entry, threading.Event(), lock)
+        lock.release()
+    """
+)
+
+
+class _Runs(Accounts):
+    """Accounts, and the workflows and runs made for them; the runs, their
+    charges and balances go first when the test ends."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.run_ids: list[str] = []
+
+    async def workflow_in(
+        self, account: Account, org_id: str, team_id: str, steps: list[Any]
+    ) -> tuple[str, int]:
+        """A workflow *account* made in the team, its *steps* (block, input)
+        chained output to input, in their library."""
+        nodes = [
+            graph_db.Node(block_id=block.id, input_default=dict(inputs))
+            for block, inputs in steps
+        ]
+        links = [
+            graph_db.Link(
+                source_id=source.id,
+                sink_id=sink.id,
+                source_name=_output_name(source),
+                sink_name=_input_name(sink),
+            )
+            for source, sink in zip(nodes, nodes[1:])
+        ]
+        graph = await graph_db.create_graph(
+            graph_db.make_graph_model(
+                graph_db.Graph(
+                    name="Checked writes", description="", nodes=nodes, links=links
+                ),
+                account.user_id,
+            ),
+            account.user_id,
+            organization_id=org_id,
+            team_id=team_id,
+        )
+        await prisma.libraryagent.create(
+            data={
+                "userId": account.user_id,
+                "agentGraphId": graph.id,
+                "agentGraphVersion": graph.version,
+                "organizationId": org_id,
+                "teamId": team_id,
+            }
+        )
+        return graph.id, graph.version
+
+    async def clean_up(self) -> None:
+        await AgentGraphExecution.prisma().delete_many(
+            where={"id": {"in": self.run_ids}}
+        )
+        await CreditTransaction.prisma().delete_many(
+            where={"userId": {"in": self._user_ids}}
+        )
+        await prisma.userbalance.delete_many(where={"userId": {"in": self._user_ids}})
+        await super().clean_up()
+
+
+def _output_name(node: graph_db.Node) -> str:
+    return "output_message" if node.block_id == CountdownTimerBlock().id else "output"
+
+
+def _input_name(node: graph_db.Node) -> str:
+    return "input_message" if node.block_id == CountdownTimerBlock().id else "input"
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def runs(server: SpinTestServer) -> AsyncIterator[_Runs]:
+    made = _Runs()
+    try:
+        yield made
+    finally:
+        await made.clean_up()
+
+
+async def test_a_personal_run_bills_each_step_and_stores_every_value(
+    runs: _Runs, monkeypatch: pytest.MonkeyPatch
+):
+    """Three priced steps in the user's own personal org: each is charged as
+    it starts, in a call that checks it, and every value is stored."""
+    me = await runs.personal()
+    await prisma.userbalance.upsert(
+        where={"userId": me.user_id},
+        data={
+            "create": {"userId": me.user_id, "balance": 100},
+            "update": {"balance": 100},
+        },
+    )
+    graph_id, version = await runs.workflow_in(
+        me,
+        me.org_id,
+        me.team_id,
+        [
+            (StoreValueBlock(), {"input": "a"}),
+            (StoreValueBlock(), {}),
+            (StoreValueBlock(), {}),
+        ],
+    )
+    entry = await _queue(
+        runs, me, me.org_id, me.team_id, graph_id, version, monkeypatch
+    )
+
+    returncode, output = await _run_on_an_executor_pod(entry, credits=True)
+
+    run = await get_graph_execution(
+        me.user_id, entry.graph_exec_id, include_node_executions=True
+    )
+    assert run is not None
+    usage = await CreditTransaction.prisma().find_many(
+        where={"userId": me.user_id, "type": CreditTransactionType.USAGE}
+    )
+    assert {
+        "exit": returncode,
+        "status": run.status,
+        "stored": [node.output_data.get("output") for node in run.node_executions],
+        "charges": sorted(row.amount for row in usage),
+    } == {
+        "exit": 0,
+        "status": ExecutionStatus.COMPLETED,
+        "stored": [["a"], ["a"], ["a"]],
+        "charges": [-STEP_COST] * 3,
+    }, output[
+        -6000:
+    ]
+
+
+async def test_a_member_removed_mid_run_stops_it_and_nothing_it_writes_comes_after(
+    runs: _Runs, monkeypatch: pytest.MonkeyPatch
+):
+    """A team-org member's three-step run; the member is removed while the
+    second step waits. That step is stopped, ending TERMINATED, a close-out
+    written after the removal, and the third never runs. No output of the run
+    is newer than the removal.
+
+    The run's own final status isn't asserted: with AutoMod off, as here,
+    nothing reads the run's access after its last step, so it ends COMPLETED,
+    as it did with leases."""
+    owner, member = await runs.personal(), await runs.personal()
+    org_id, team_id = await runs.team_org(owner)
+    await runs.join(member, org_id, team_id)
+    graph_id, version = await runs.workflow_in(
+        member,
+        org_id,
+        team_id,
+        [
+            (StoreValueBlock(), {"input": "before"}),
+            (CountdownTimerBlock(), {"seconds": WAITING_STEP_SECONDS}),
+            (StoreValueBlock(), {}),
+        ],
+    )
+    entry = await _queue(runs, member, org_id, team_id, graph_id, version, monkeypatch)
+
+    pod = asyncio.create_task(_run_on_an_executor_pod(entry, credits=False))
+    try:
+        await _step_running(entry.graph_exec_id, CountdownTimerBlock().id)
+        (removal,) = await prisma.query_raw("SELECT now()::text AS at")
+        await prisma.orgmember.update(
+            where={"orgId_userId": {"orgId": org_id, "userId": member.user_id}},
+            data={"status": OrgMemberStatus.SUSPENDED},
+        )
+        returncode, output = await asyncio.wait_for(pod, POD_DEADLINE)
+    finally:
+        if not pod.done():
+            pod.cancel()
+            await asyncio.gather(pod, return_exceptions=True)
+
+    run = await get_graph_execution(
+        member.user_id, entry.graph_exec_id, include_node_executions=True
+    )
+    assert run is not None
+    late = await prisma.query_raw(
+        """
+        SELECT o."name"
+        FROM "AgentNodeExecutionInputOutput" o
+        JOIN "AgentNodeExecution" n ON n."id" = o."referencedByOutputExecId"
+        WHERE n."agentGraphExecutionId" = $1
+          AND o."time" > ($2::timestamptz AT TIME ZONE 'UTC')
+        """,
+        entry.graph_exec_id,
+        removal["at"],
+    )
+    assert {
+        "exit": returncode,
+        "steps": sorted(
+            (_step_name(node.block_id), node.status) for node in run.node_executions
+        ),
+        "stored": [
+            node.output_data.get("output")
+            for node in run.node_executions
+            if node.block_id == StoreValueBlock().id
+        ],
+        "outputs after the removal": late,
+    } == {
+        "exit": 0,
+        "steps": [
+            ("store", ExecutionStatus.COMPLETED),
+            ("wait", ExecutionStatus.TERMINATED),
+        ],
+        "stored": [["before"]],
+        "outputs after the removal": [],
+    }, output[
+        -6000:
+    ]
+
+
+def _step_name(block_id: str) -> str:
+    return "wait" if block_id == CountdownTimerBlock().id else "store"
+
+
+async def _queue(
+    runs: _Runs,
+    account: Account,
+    org_id: str,
+    team_id: str,
+    graph_id: str,
+    version: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> GraphExecutionEntry:
+    """Queue the run the way the API does and return the message the
+    executor would get. The shared test server's executor would take it off
+    the queue, so it is taken here and handed to this test's pod instead."""
+    queued: list[str] = []
+
+    class _Queue:
+        async def publish_message(self, *, message: str, **_: object) -> None:
+            queued.append(message)
+
+    async def _execution_queue() -> _Queue:
+        return _Queue()
+
+    monkeypatch.setattr(executor_utils, "get_async_execution_queue", _execution_queue)
+    await executor_utils.add_graph_execution(
+        graph_id=graph_id,
+        user_id=account.user_id,
+        graph_version=version,
+        inputs={},
+        organization_id=org_id,
+        team_id=team_id,
+    )
+    (message,) = queued
+    entry = GraphExecutionEntry.model_validate_json(message)
+    runs.run_ids.append(entry.graph_exec_id)
+    return entry
+
+
+async def _step_running(graph_exec_id: str, block_id: str) -> None:
+    """Return once the run's step of *block_id* is running."""
+    async with asyncio.timeout(POD_DEADLINE):
+        while not await prisma.agentnodeexecution.find_first(
+            where={
+                "agentGraphExecutionId": graph_exec_id,
+                "Node": {"is": {"agentBlockId": block_id}},
+                "executionStatus": ExecutionStatus.RUNNING,
+            }
+        ):
+            await asyncio.sleep(0.2)
+
+
+async def _run_on_an_executor_pod(
+    entry: GraphExecutionEntry, *, credits: bool
+) -> tuple[int, str]:
+    """Run the queued run on a fresh executor pod with its own database
+    manager, with credits on or off."""
+    env = {
+        **os.environ,
+        **POD_RPC_RETRY_ENV,
+        "DATABASE_API_PORT": str(_free_port()),
+        "ENABLE_CREDIT": "true" if credits else "false",
+        "E2E_STEP_COST": str(STEP_COST),
+    }
+    pod = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        EXECUTOR_POD,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        env=env,
+    )
+    try:
+        output, _ = await asyncio.wait_for(
+            pod.communicate(entry.model_dump_json().encode()), POD_DEADLINE
+        )
+    except BaseException:
+        # A run that hangs or is cancelled must not outlive the test, and
+        # neither must the database manager the pod started, a grandchild
+        # through multiprocessing.
+        if pod.returncode is None:
+            _kill_process_tree(pod.pid)
+            await pod.wait()
+        raise
+    assert pod.returncode is not None
+    return pod.returncode, output.decode(errors="replace")
+
+
+def _kill_process_tree(pid: int) -> None:
+    try:
+        root = psutil.Process(pid)
+        # Collected before any kill: a killed parent's children are reparented
+        # and no longer found under it.
+        processes = [root, *root.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return
+    for process in processes:
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            pass
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]

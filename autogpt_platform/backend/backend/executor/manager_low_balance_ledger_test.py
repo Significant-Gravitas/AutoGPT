@@ -110,14 +110,9 @@ def harness(processor: ExecutionProcessor):
     )
     sync_db.has_pending_reviews_for_graph_exec.return_value = False
     sync_db.has_live_resource_access.return_value = True
-    sync_db.acquire_live_resource_lease.return_value = "dispatch-lease"
-    sync_db.release_live_resource_lease.return_value = True
 
     async_db = MagicMock()
     async_db.get_node = AsyncMock(return_value=SimpleNamespace(block=block))
-    async_db.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
-    async_db.is_live_resource_lease_active = AsyncMock(return_value=True)
-    async_db.release_live_resource_lease = AsyncMock(return_value=True)
     async_db.has_live_resource_access = AsyncMock(return_value=True)
 
     async def block_run(*, stats: NodeExecutionStats, **_):

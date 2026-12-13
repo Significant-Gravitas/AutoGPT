@@ -306,10 +306,6 @@ async def test_a_high_fanout_node_traces_a_bounded_number_of_routings(
     db_client = MagicMock(
         upsert_execution_output=AsyncMock(),
         get_node_execution=AsyncMock(return_value=None),
-        # Each output is written under a live lease on the run's workspace.
-        acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
-        release_live_resource_lease=AsyncMock(return_value=True),
-        is_live_resource_lease_active=AsyncMock(return_value=True),
     )
     node = Node(id="node-1", block_id="block-1")
     untimed_block = SimpleNamespace(execution_timeout_seconds=None)

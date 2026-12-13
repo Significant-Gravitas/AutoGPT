@@ -26,7 +26,7 @@ from backend.data.acting_for import (
     acting_for_headers,
     forget_acting_for,
 )
-from backend.data.checked_calls import in_a_checked_call
+from backend.data.checked_calls import after_the_check, in_a_checked_call
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.db_manager import SCOPED_WRITES, DatabaseManager
 from backend.data.scoped_writes import ScopedWriteRefused, checked_in_call
@@ -52,10 +52,26 @@ async def probe_write(value: int) -> int:
     return value * 2
 
 
+async def probe_write_and_follow_up(value: int) -> int:
+    """A write that starts slow work outside the database, as a debit that
+    may top a balance up by charging a card does. 0 makes that work fail."""
+    _events.append(f"write {value}")
+
+    async def follow_up() -> None:
+        _events.append(f"follow-up {value}")
+        _checked.append(in_a_checked_call())
+        if value == 0:
+            raise RuntimeError("card declined")
+
+    await after_the_check(follow_up)
+    return value * 2
+
+
 class _ProbeManager(DatabaseManager):
-    """The database manager's app with one write, checked in its call."""
+    """The database manager's app with two writes, checked in their call."""
 
     probe_write = expose(checked_in_call(probe_write))
+    probe_write_and_follow_up = expose(checked_in_call(probe_write_and_follow_up))
 
 
 class _ProbeClient(AppServiceClient):
@@ -68,6 +84,7 @@ class _ProbeClient(AppServiceClient):
         return acting_for_headers()
 
     probe_write = _ProbeManager.probe_write
+    probe_write_and_follow_up = _ProbeManager.probe_write_and_follow_up
 
 
 def _calls(outcome: str) -> float:
@@ -217,6 +234,103 @@ async def test_a_malformed_scope_fails_the_write_once(
 
     assert _events == []
     assert probe.transport.statuses == [400]
+
+
+async def test_a_lock_still_held_is_asked_again_only_a_few_times(
+    probe, monkeypatch: pytest.MonkeyPatch
+):
+    """A change stuck holding the scope's locks fails the write after a few
+    tries, rather than the write retrying for the whole budget, each try
+    holding one of the database manager's slots while it waits."""
+    monkeypatch.setattr(service_module, "api_comm_retry", 10)
+    probe.answers.extend([ScopeLocksBusyError("held")] * 10)
+
+    with pytest.raises(ScopeLocksBusyError):
+        with acting_for("user-1", "org-1", "team-1", "execute"):
+            await probe.client.probe_write(5)
+
+    assert service_module.SCOPE_LOCKS_BUSY_ATTEMPTS == 3
+    assert probe.transport.statuses == [503, 503, 503]
+    assert _events.count("write 5") == 0
+
+
+async def test_work_a_write_puts_off_runs_once_its_barrier_has_let_go(probe):
+    """Slow work outside the database waits until the barrier has let go, so
+    its bounds never cut it off, and runs before the call answers, as any
+    other call's work, not as a checked write."""
+    probe.answers.append(True)
+
+    with acting_for("user-1", "org-1", "team-1", "execute"):
+        assert await probe.client.probe_write_and_follow_up(7) == 14
+
+    assert _events == [
+        "barrier user-1 org-1 team-1 execute",
+        "write 7",
+        "barrier ends",
+        "follow-up 7",
+    ]
+    assert _checked == [True, False]
+
+
+async def test_work_put_off_that_fails_never_fails_the_write(probe):
+    """The write has happened by then: failing the call would have its
+    client ask again, and write it twice."""
+    probe.answers.append(True)
+
+    with acting_for("user-1", "org-1", "team-1", "execute"):
+        assert await probe.client.probe_write_and_follow_up(0) == 0
+
+    assert _events[-2:] == ["barrier ends", "follow-up 0"]
+    assert probe.transport.statuses == [200]
+
+
+async def test_work_from_a_write_that_names_no_scope_runs_at_once(probe):
+    assert await probe.client.probe_write_and_follow_up(3) == 6
+
+    assert _events == ["write 3", "follow-up 3"]
+
+
+async def test_a_scope_with_no_organization_is_counted_apart(probe):
+    """No change can end access where there is no organization, so nothing
+    was checked: it isn't counted as checked."""
+    probe.answers.append(True)
+    checked, no_org = _calls("checked"), _calls("no_org")
+
+    with acting_for("user-1", None, None, "execute"):
+        assert await probe.client.probe_write(2) == 4
+
+    assert (_calls("checked"), _calls("no_org")) == (checked, no_org + 1)
+
+
+def test_the_writes_checked_in_their_call_are_these():
+    """Pinned, by the names the database manager exposes them under: a write
+    renamed or dropped can't leave the check unnoticed."""
+    assert SCOPED_WRITES == {
+        "upsert_execution_output",
+        "spend_credits",
+        "spend_org_credits",
+        "create_activity_event",
+        "append_expert_run_message",
+        "add_chat_message",
+        "add_chat_messages_batch",
+        "update_chat_session_title",
+        "enqueue_background_followup",
+        "create_workspace_file",
+        "publish_workspace_skill_file",
+        "soft_delete_workspace_file",
+        "create_graph_in_library",
+        "update_graph_in_library",
+        "create_library_agent",
+        "create_preset",
+        "setup_triggered_preset",
+        "update_triggered_preset",
+        "delete_preset_with_webhook_cleanup",
+        "create_folder",
+        "update_folder",
+        "move_folder",
+        "delete_folder",
+        "bulk_move_agents_to_folder",
+    }
 
 
 def test_a_write_checked_in_its_call_is_a_coroutine_function():

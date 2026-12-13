@@ -8,7 +8,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from time import sleep
 from typing import (
@@ -36,17 +36,12 @@ from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.data import redis_client as redis
+from backend.data.acting_for import acting_for
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
 from backend.data.db_accessors import (
-    LIVE_LEASE_IDLE_SECONDS,
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
-    LiveResourceLeaseGuard,
-    acquire_named_live_resource_lease,
-    acquire_named_live_resource_lease_sync,
     experts_db,
-    release_live_lease,
-    release_live_lease_sync,
 )
 from backend.data.dynamic_fields import parse_execution_output, sanitize_pin_name
 from backend.data.entitlement_limits import platform_spend_refusal
@@ -82,7 +77,6 @@ from backend.executor.cost_tracking import (
     drain_pending_cost_logs,
     log_system_credential_cost,
 )
-from backend.executor.dispatch_lease import DispatchLease
 from backend.executor.run_credentials import read_run_credentials
 from backend.integrations.codex.access import enforce_codex_access
 from backend.integrations.credential_lease import (
@@ -299,29 +293,32 @@ def _handle_completion_communications(
     execution_stats: GraphExecutionStats,
     execution_meta: GraphExecutionMeta,
 ) -> bool:
-    lease_id = acquire_named_live_resource_lease_sync(
-        db_client,
-        graph_exec.user_id,
-        graph_exec.execution_context.organization_id,
-        graph_exec.execution_context.team_id,
-        "execute",
-    )
-    if lease_id is None:
+    """The run's completion posts. A run whose user no longer has access where
+    it ran posts nothing; otherwise the expert's thread post and the activity
+    entry name the run's scope, so each is checked in the call that writes it
+    and refused if that access ended in between (`backend.data.scoped_writes`).
+    """
+    if not _has_live_execution_access(db_client, graph_exec):
         return False
-    try:
+    with _acting_for_the_run(graph_exec.user_id, graph_exec.execution_context):
         expert_posts.handle_expert_run_post(
             db_client, graph_exec, execution_status, execution_stats
         )
         activity_events.handle_run_completed(
             db_client, graph_exec, execution_meta, execution_stats
         )
-        product_analytics.handle_run_finished(
-            graph_exec, execution_meta, execution_stats
-        )
-    finally:
-        if not release_live_lease_sync(db_client.release_live_resource_lease, lease_id):
-            raise LiveResourceAccessRevoked("execution_lease_lost")
+    product_analytics.handle_run_finished(graph_exec, execution_meta, execution_stats)
     return True
+
+
+def _acting_for_the_run(
+    user_id: str, context: ExecutionContext
+) -> AbstractContextManager[None]:
+    """The run's scope, sent with the writes made for it: each is checked in
+    its call against *user_id*'s access there, and refused
+    (`LiveResourceAccessRevoked`) once it is gone. The run's close-out writes,
+    its final status, stats and refunds, are sent without it."""
+    return acting_for(user_id, context.organization_id, context.team_id, "execute")
 
 
 def _stored_run(
@@ -1474,7 +1471,6 @@ class ExecutionProcessor:
         nodes_input_masks: Optional[NodesInputMasks],
         graph_stats_pair: tuple[GraphExecutionStats, threading.Lock],
         nodes_to_skip: Optional[set[str]] = None,
-        dispatch_lease: DispatchLease | None = None,
     ) -> NodeExecutionStats:
         """Run one node and account for it, as one Sentry ``executor.node``
         transaction named after its block."""
@@ -1492,7 +1488,6 @@ class ExecutionProcessor:
                     graph_stats_pair,
                     nodes_to_skip,
                     span,
-                    dispatch_lease,
                 )
             )
             node_exec_progress.track_unwinding(node_exec.node_exec_id, node_run)
@@ -1507,11 +1502,7 @@ class ExecutionProcessor:
         graph_stats_pair: tuple[GraphExecutionStats, threading.Lock],
         nodes_to_skip: Optional[set[str]],
         span: Span,
-        dispatch_lease: DispatchLease | None = None,
     ) -> NodeExecutionStats:
-        # Claimed before anything here can be cancelled: this run releases it
-        # from now on. A run stopped before it began leaves it to the dispatch.
-        live_lease_id = dispatch_lease.claim() if dispatch_lease is not None else None
         log_metadata = LogMetadata(
             logger=_logger,
             user_id=node_exec.user_id,
@@ -1572,24 +1563,9 @@ class ExecutionProcessor:
             node_exec_progress.track_settling(node_exec.node_exec_id, settle)
             return await _finish_despite_cancel(settle)
 
-        try:
-            await access_guard.validate()
-            if live_lease_id is not None:
-                released = await release_live_lease(
-                    db_client.release_live_resource_lease, live_lease_id
-                )
-                live_lease_id = None
-                if not released:
-                    raise LiveResourceAccessRevoked("execution_lease_lost")
-            node = await db_client.get_node(node_exec.node_id)
-            return await access_guard.run(execute_and_settle(node))
-        finally:
-            if live_lease_id is not None:
-                released = await release_live_lease(
-                    db_client.release_live_resource_lease, live_lease_id
-                )
-                if not released:
-                    raise LiveResourceAccessRevoked("execution_lease_lost")
+        await access_guard.validate()
+        node = await db_client.get_node(node_exec.node_id)
+        return await access_guard.run(execute_and_settle(node))
 
     async def _settle_node(
         self,
@@ -1706,35 +1682,16 @@ class ExecutionProcessor:
         outputs = 0
 
         async def persist_output(output_name: str, output_data: Any) -> None:
-            # The guard below renews it while the output is written.
-            lease = await acquire_named_live_resource_lease(
-                db_client,
-                node_exec.user_id,
-                node_exec.execution_context.organization_id,
-                node_exec.execution_context.team_id,
-                "execute",
-                idle_seconds=LIVE_LEASE_IDLE_SECONDS,
-            )
-            if lease is None:
-                raise LiveResourceAccessRevoked("execution_access_revoked")
-            try:
-                await LiveResourceLeaseGuard(db_client, lease).run(
-                    persist_authorized_output(output_name, output_data)
-                )
-            finally:
-                if not await release_live_lease(
-                    db_client.release_live_resource_lease, lease
-                ):
-                    raise LiveResourceAccessRevoked("execution_lease_lost")
-
-        async def persist_authorized_output(output_name: str, output_data: Any) -> None:
             nonlocal outputs
             outputs += 1
-            await db_client.upsert_execution_output(
-                node_exec_id=node_exec.node_exec_id,
-                output_name=output_name,
-                output_data=output_data,
-            )
+            # Checked in its call: refused once the run's user has no access
+            # where it runs.
+            with _acting_for_the_run(node_exec.user_id, node_exec.execution_context):
+                await db_client.upsert_execution_output(
+                    node_exec_id=node_exec.node_exec_id,
+                    output_name=output_name,
+                    output_data=output_data,
+                )
             if exec_update := await db_client.get_node_execution(
                 node_exec.node_exec_id
             ):
@@ -2030,7 +1987,7 @@ class ExecutionProcessor:
                     )
             except LiveResourceAccessRevoked:
                 log_metadata.warning(
-                    "Stopped the expert run post because its live lease was lost."
+                    "Stopped the expert run post because access was revoked."
                 )
             finally:
                 _write_the_final_state(
@@ -2195,51 +2152,39 @@ class ExecutionProcessor:
                     f"for node {queued_node_exec.node_id}",
                 )
 
-                dispatch_lease_id: str | None = None
                 # Charge usage (may raise) — skipped for dry runs, for
                 # REVIEW/RUNNING re-dispatches that were already charged, and
-                # for a node queued only to fail on an input it can't use.
+                # for a node queued only to fail on an input it can't use. A
+                # charge names the run's scope, so the database manager checks
+                # it in the call that debits, and refuses it once the run's
+                # user has no access there. The node's run checks again as it
+                # starts (`access_guard.validate`).
                 try:
-                    organization_id = queued_node_exec.execution_context.organization_id
-                    if organization_id:
-                        dispatch_lease_id = acquire_named_live_resource_lease_sync(
-                            db_client,
-                            queued_node_exec.user_id,
-                            organization_id,
-                            queued_node_exec.execution_context.team_id,
-                            "execute",
-                        )
-                        if dispatch_lease_id is None:
-                            log_metadata.warning(
-                                "Terminating before node billing because organization "
-                                "access was revoked."
-                            )
-                            update_node_execution_status(
-                                db_client=db_client,
-                                exec_id=queued_node_exec.node_exec_id,
-                                status=ExecutionStatus.TERMINATED,
-                            )
-                            cancel.set()
-                            break
-
                     if queued_node_exec.redispatched_from is not None:
-                        queued_node_exec.pre_flight_charge = (
-                            billing.redispatch_reconcile_baseline(queued_node_exec)
-                        )
+                        with _acting_for_the_run(
+                            queued_node_exec.user_id,
+                            queued_node_exec.execution_context,
+                        ):
+                            queued_node_exec.pre_flight_charge = (
+                                billing.redispatch_reconcile_baseline(queued_node_exec)
+                            )
                     elif (
                         not graph_exec.execution_context.dry_run
                         and queued_node_exec.input_error is None
                     ):
-                        (
-                            cost,
-                            remaining_balance,
-                            block_pre_flight,
-                        ) = billing.charge_usage(
-                            node_exec=queued_node_exec,
-                            execution_count=increment_execution_count(
-                                graph_exec.user_id
-                            ),
-                        )
+                        execution_count = increment_execution_count(graph_exec.user_id)
+                        with _acting_for_the_run(
+                            queued_node_exec.user_id,
+                            queued_node_exec.execution_context,
+                        ):
+                            (
+                                cost,
+                                remaining_balance,
+                                block_pre_flight,
+                            ) = billing.charge_usage(
+                                node_exec=queued_node_exec,
+                                execution_count=execution_count,
+                            )
                         # Pin the reconciliation baseline to what was just
                         # billed — protects against a hot-swap of the
                         # estimates JSON between charge and reconcile.
@@ -2281,11 +2226,6 @@ class ExecutionProcessor:
                     ):
                         queued_node_exec.inputs.update(node_input_mask)
 
-                    dispatch_lease = (
-                        DispatchLease(dispatch_lease_id, self.node_execution_loop)
-                        if dispatch_lease_id is not None
-                        else None
-                    )
                     node_execution_task = asyncio.run_coroutine_threadsafe(
                         self.on_node_execution(
                             node_exec=queued_node_exec,
@@ -2296,19 +2236,25 @@ class ExecutionProcessor:
                                 execution_stats_lock,
                             ),
                             nodes_to_skip=graph_exec.nodes_to_skip,
-                            dispatch_lease=dispatch_lease,
                         ),
                         self.node_execution_loop,
                     )
-                    dispatch_lease_id = None
-                    if dispatch_lease is not None:
-                        node_execution_task.add_done_callback(
-                            dispatch_lease.release_unclaimed
-                        )
                     running_node_execution[node_id].add_task(
                         node_exec_id=queued_node_exec.node_exec_id,
                         task=node_execution_task,
                     )
+                except LiveResourceAccessRevoked:
+                    log_metadata.warning(
+                        "Terminating at node billing because organization access "
+                        "was revoked."
+                    )
+                    update_node_execution_status(
+                        db_client=db_client,
+                        exec_id=queued_node_exec.node_exec_id,
+                        status=ExecutionStatus.TERMINATED,
+                    )
+                    cancel.set()
+                    break
                 except InsufficientBalanceError as balance_error:
                     error = balance_error
                     node_exec_id = queued_node_exec.node_exec_id
@@ -2333,11 +2279,6 @@ class ExecutionProcessor:
                         source_graph_execution_id=graph_exec.graph_exec_id,
                     )
                     break
-                finally:
-                    if dispatch_lease_id is not None and not release_live_lease_sync(
-                        db_client.release_live_resource_lease, dispatch_lease_id
-                    ):
-                        raise LiveResourceAccessRevoked("execution_lease_lost")
 
                 # Poll until queue refills or all inflight work done ----
                 while execution_queue.empty() and (

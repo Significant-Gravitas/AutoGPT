@@ -66,6 +66,12 @@ api_comm_max_wait = config.pyro_client_max_wait
 # call written into a connection as the server closes it fails with httpx.ReadError.
 rpc_server_keepalive_seconds = 60
 rpc_client_keepalive_expiry_seconds = rpc_server_keepalive_seconds / 2
+# A checked write whose scope's locks stayed held past its lock wait
+# (`ScopeLocksBusyError`) is tried this many times in all: a change stuck
+# holding them then fails the write within about half a minute, instead of the
+# write retrying for the whole budget above, each try holding one of the
+# database manager's slots while it waits.
+SCOPE_LOCKS_BUSY_ATTEMPTS = 3
 ROUTED_CALL_ATTEMPTS = 3
 ROUTED_CALL_RETRY_WAIT_SECONDS = 0.25
 ROUTED_CALL_CONNECT_TIMEOUT_SECONDS = 2.0
@@ -833,7 +839,7 @@ def get_service_client(
                 max_wait=api_comm_max_wait,
                 context="Service communication",
                 retry_if=lambda error: not _raised_on_purpose(type(error)),
-                also_stop=_MissingRouteDeadline(),
+                also_stop=_MissingRouteDeadline() | _ScopeLocksBusyAttempts(),
             )(fn)
 
         if inspect.iscoroutinefunction(fn):
@@ -1270,6 +1276,21 @@ def _loaded_backend_error_class(
             return cls
         pending.extend(type.__subclasses__(cls))
     return None
+
+
+class _ScopeLocksBusyAttempts(stop_base):
+    """Stops a call's retries once ``SCOPE_LOCKS_BUSY_ATTEMPTS`` of its attempts
+    have ended in `ScopeLocksBusyError`."""
+
+    def __init__(self) -> None:
+        self.busy = 0
+
+    def __call__(self, retry_state: RetryCallState) -> bool:
+        if retry_state.outcome is not None and isinstance(
+            retry_state.outcome.exception(), exceptions.ScopeLocksBusyError
+        ):
+            self.busy += 1
+        return self.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS
 
 
 class _MissingRouteDeadline(stop_base):
