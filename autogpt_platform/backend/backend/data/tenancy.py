@@ -45,6 +45,7 @@ from prisma.models import OrgMember, TeamMember
 from prisma.types import AgentGraphWhereInput, TeamMemberWhereInput
 
 from backend.data import live_leases, request_slots
+from backend.data.checked_calls import forget_checked_call, in_a_checked_call
 from backend.data.db import (
     DATABASE_URL,
     HTTP_TIMEOUT,
@@ -56,10 +57,6 @@ from backend.data.db_errors import LOCK_NOT_AVAILABLE, sqlstate
 from backend.data.lease_mode import unheld_lease_id
 from backend.data.lease_policy import holds_lease, request_needs_locks
 from backend.data.live_leases import LiveLeases
-from backend.data.outside_call_barriers import (
-    forget_request_bounds,
-    keeps_request_bounds,
-)
 from backend.data.request_scopes import (
     checked_context,
     forget_request_scopes,
@@ -78,9 +75,10 @@ from backend.util.retry import conn_retry
 
 logger = logging.getLogger(__name__)
 LIVE_ACTION_TRANSACTION_TIMEOUT = timedelta(minutes=31)
-# Outside a request a slot's transaction holds a scope check and the one call
-# it guards, so it is short, and it waits for a lock only this long: a change
-# stuck holding one fails the call (`ScopeLocksBusyError`) and frees the slot.
+# A checked write's transaction outside a request (`backend.data.checked_calls`)
+# holds a scope check and the one write it guards, so it is short, and it waits
+# for a lock only this long: a change stuck holding one fails the write
+# (`ScopeLocksBusyError`) and frees the slot.
 OUTSIDE_REQUEST_LOCK_TIMEOUT = timedelta(seconds=10)
 LIVE_TRANSACTION_LEASE_CLASS_LIMIT = 3
 LIVE_TRANSACTION_LEASE_POOL_LIMIT = LIVE_TRANSACTION_LEASE_CLASS_LIMIT * 3 + 3
@@ -276,14 +274,13 @@ async def live_request_transaction(
     the transaction, and waits for a turn under way, even if cancelled again
     meanwhile (`_RequestTransaction.end_joined_tasks`).
 
-    Outside a request, as in a database manager call, the same holds for the
-    call, and the transaction is bounded: it lasts at most
-    ``TRANSACTION_TIMEOUT`` (30 s) rather than a request's 31 minutes, and
-    waits for a lock at most ``OUTSIDE_REQUEST_LOCK_TIMEOUT``, past which it
-    raises `ScopeLocksBusyError`, which the database manager's clients retry.
-    A change stuck holding a lock then fails the call rather than keeping its
-    slot. A call that holds its barrier across a call outside the database
-    keeps a request's bounds (`backend.data.outside_call_barriers`)."""
+    Outside a request the same holds for the call. In a checked write there
+    (`backend.data.checked_calls`) the transaction is also bounded: it lasts
+    at most ``TRANSACTION_TIMEOUT`` (30 s) rather than 31 minutes, and waits
+    for a lock at most ``OUTSIDE_REQUEST_LOCK_TIMEOUT``, past which it raises
+    `ScopeLocksBusyError`, which the database manager's clients retry. A
+    change stuck holding a lock then fails the write rather than keeping its
+    slot. Any other call keeps the 31 minutes and waits for its locks."""
     request_client = client or prisma
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open:
@@ -293,7 +290,7 @@ async def live_request_transaction(
             return
         nested_slot_wait()
 
-    bounded = not in_request() and not keeps_request_bounds()
+    bounded = in_a_checked_call() and not in_request()
     async with request_slot(bounded_wait=bounded_wait):
         async with request_client.tx(
             timeout=TRANSACTION_TIMEOUT if bounded else LIVE_ACTION_TRANSACTION_TIMEOUT
@@ -399,19 +396,17 @@ async def _request_or_direct_transaction(
             yield active.tx
         return
     # A lease's barrier passes its own client: its transaction is on the
-    # lease pool's slots, never on a request's, even in a request. Outside a
-    # request, a call that holds its barrier across a call outside the
-    # database keeps the transaction it had before the bounds: no slot, a
-    # request's lifetime (`backend.data.outside_call_barriers`).
-    if client is None and (in_request() or not keeps_request_bounds()):
+    # lease pool's slots, never on a request's, even in a request. Any other
+    # call outside a request takes a plain transaction of its own.
+    if client is None and (in_request() or in_a_checked_call()):
         # Nothing is open yet: a personal owner's call, whose scopes needed no
-        # locks (`_unlocked_context`, or the read outside a request in
+        # locks (`_unlocked_context`, or a checked write's first read in
         # `_live_context_barrier`), or one whose first barrier is this one.
         # This one stands in for the call's own: on a slot, since the call
         # still takes other pooled connections while it is held, and more held
         # at once than the slots allow take every connection; published, so
         # every barrier nested in it, scope barriers included, shares it; and,
-        # outside a request, bounded (`live_request_transaction`).
+        # for a checked write, bounded (`live_request_transaction`).
         async with live_request_transaction(request_client) as tx:
             yield tx
         return
@@ -550,9 +545,9 @@ async def release_all_live_transaction_leases() -> None:
 def context_without_live_tenancy_scopes() -> Context:
     """This context for work that outlives the request or barrier it starts
     in: without the request's transaction, the scopes and workflows held
-    around it, the request's record, or the request's bounds a listed call
-    keeps (`backend.data.outside_call_barriers`), so its barriers take locks
-    of their own, in a transaction of their own, with bounds of their own."""
+    around it, the request's record, or the checked write it started in
+    (`backend.data.checked_calls`), so its barriers take locks of their own,
+    in a transaction of their own."""
     context = copy_context()
 
     def clear() -> None:
@@ -561,7 +556,7 @@ def context_without_live_tenancy_scopes() -> Context:
         _active_actor_scopes.set(frozenset())
         _active_graph_scopes.set(frozenset())
         forget_request_scopes()
-        forget_request_bounds()
+        forget_checked_call()
 
     context.run(clear)
     return context
@@ -704,18 +699,20 @@ _SHARED_LOCKS: tuple[LiteralString, ...] = (
 
 
 async def _lock_advisory_scope(
-    client: Prisma, scope: str, *, shared: bool = False
+    client: Prisma, scope: str, *more: str, shared: bool = False
 ) -> None:
-    if shared:
-        await client.execute_raw(
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
-            scope,
-        )
-    else:
-        await client.execute_raw(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            scope,
-        )
+    """*scope*'s advisory lock, then each of *more*'s in the order given, all
+    in one statement: exclusive, or *shared*."""
+    lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    if not more:
+        await client.execute_raw(f"SELECT {lock}(hashtextextended($1, 0))", scope)
+        return
+    await client.execute_raw(
+        f"SELECT {lock}(hashtextextended(k.key, 0)) "
+        "FROM unnest($1::text[]) WITH ORDINALITY AS k(key, position) "
+        "ORDER BY k.position",
+        [scope, *more],
+    )
 
 
 async def lock_live_org_scope(client: Prisma, organization_id: str) -> None:
@@ -731,10 +728,14 @@ async def lock_live_org_membership_scope(
 async def lock_live_org_membership_scopes(
     client: Prisma, organization_id: str, user_ids: list[str]
 ) -> None:
-    for user_id in sorted(set(user_ids)):
-        await _lock_advisory_scope(
-            client, f"tenancy:org-user:{organization_id}:{user_id}"
-        )
+    """The exclusive side of each person's org-user lock, in sorted order and
+    in one statement however many there are, then the org's."""
+    keys = [
+        f"tenancy:org-user:{organization_id}:{user_id}"
+        for user_id in sorted(set(user_ids))
+    ]
+    if keys:
+        await _lock_advisory_scope(client, *keys)
     await lock_live_org_scope(client, organization_id)
 
 
@@ -836,13 +837,16 @@ async def _live_context_barrier(
     the request's barriers read under them before letting go
     (`_checked_read`).
 
-    Outside a request, where nothing was verified, the membership is read
-    first, in one statement with no transaction: in the caller's own personal
-    scope (`RequestContext.in_own_personal_scope`) that read is the answer
-    and no lock is taken, as a request's own context would answer it, and
-    without a membership the barrier refuses at once. Everyone else takes the
-    locks and reads again under them. The answer comes from a row read in
-    this call, never from anything a process kept."""
+    In a checked write outside a request (`backend.data.checked_calls`),
+    where nothing was verified, the membership is read first, in one
+    statement, on the write's transaction if one is open and with none
+    otherwise (`_first_read`): in the caller's own personal scope
+    (`RequestContext.in_own_personal_scope`) that read is the answer and no
+    lock is taken, as a request's own context would answer it, and without a
+    membership the barrier refuses at once. Everyone else takes the locks and
+    reads again under them. The answer comes from a row read in this call,
+    never from anything a process kept. Any other call outside a request
+    takes the locks and reads under them."""
     scope = (user_id, organization_id, team_id)
     actor_scope = (user_id, organization_id)
     active_scopes = _active_live_scopes.get()
@@ -864,8 +868,8 @@ async def _live_context_barrier(
     if checked is not None:
         yield checked
         return
-    if request_limited and client is None and not in_request():
-        read = await _get_live_context(user_id, organization_id, team_id)
+    if request_limited and client is None and in_a_checked_call() and not in_request():
+        read = await _first_read(user_id, organization_id, team_id)
         if read is None:
             yield None
             return
@@ -901,14 +905,29 @@ async def _live_context_barrier(
                 _active_actor_scopes.reset(actor_token)
 
 
+async def _first_read(
+    user_id: str, organization_id: str, team_id: str | None
+) -> RequestContext | None:
+    """A checked write's first read of the caller's membership: on the
+    write's transaction when one is open, in its turn, so the read takes no
+    second pooled connection while that one is held; otherwise in one
+    statement with no transaction."""
+    active = _active_live_request_transaction.get()
+    if active is None or not active.is_open or active.client is not prisma:
+        return await _get_live_context(user_id, organization_id, team_id)
+    with active.joined_by_current_task():
+        async with _one_at_a_time(active.tx):
+            return await _get_live_context(user_id, organization_id, team_id, active.tx)
+
+
 @contextmanager
 def _holding_read(
     scope: tuple[str, str, str | None], ctx: RequestContext | None
 ) -> Iterator[None]:
     """Hold *ctx* as what this barrier read under *scope*'s locks, for the
-    barriers entered inside it, until it lets go of them. Also the read of a
-    caller's own personal scope outside a request, which took no locks: no
-    change can end that access, so it is still the answer."""
+    barriers entered inside it, until it lets go of them. Also a checked
+    write's first read of the caller's own personal scope, which took no
+    locks: no change can end that access, so it is still the answer."""
     read = _HeldRead(ctx)
     token = _active_live_scopes.set(
         MappingProxyType({**_active_live_scopes.get(), scope: read})

@@ -17,8 +17,13 @@ from backend.data.acting_for import (
     acting_for_headers,
     call_scope,
 )
+from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import context_without_live_leases
-from backend.data.db_manager import DatabaseManagerAsyncClient, DatabaseManagerClient
+from backend.data.db_manager import (
+    DatabaseManager,
+    DatabaseManagerAsyncClient,
+    DatabaseManagerClient,
+)
 from backend.util import service as service_module
 from backend.util.service import AppService, expose, get_service_client
 from backend.util.service_auth import internal_auth_headers
@@ -60,6 +65,37 @@ def test_both_database_manager_clients_send_the_scope(client):
     assert client.call_headers() == {}
     with acting_for("user-1", "org-1", "team-1", "execute"):
         assert client.call_headers() == acting_for_headers()
+
+
+def test_the_sync_client_sends_the_scope_on_the_call():
+    """The sync client, which the credit charges go through, puts the scope
+    on the request it sends, as the async one does."""
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json=7)
+
+    client = get_service_client(DatabaseManagerClient)
+    inner = cast(Any, client)
+    with httpx.Client(
+        transport=httpx.MockTransport(answer),
+        base_url=inner.base_url,
+        headers=internal_auth_headers(),
+    ) as http:
+        inner._sync_clients[DatabaseManager.__name__] = http
+        try:
+            with acting_for("user-1", "org-1", "team-1", "execute"):
+                spent = client.spend_credits(
+                    user_id="user-1", cost=1, metadata=UsageTransactionMetadata()
+                )
+        finally:
+            del inner._sync_clients[DatabaseManager.__name__]
+
+    assert spent == 7
+    [request] = sent
+    assert request.url.path.endswith("/spend_credits")
+    assert _sent(request.headers) == SCOPE
 
 
 @pytest.mark.parametrize(

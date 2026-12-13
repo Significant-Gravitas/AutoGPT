@@ -26,6 +26,7 @@ from backend.data.acting_for import (
     acting_for_headers,
     forget_acting_for,
 )
+from backend.data.checked_calls import in_a_checked_call
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.db_manager import SCOPED_WRITES, DatabaseManager
 from backend.data.scoped_writes import ScopedWriteRefused, checked_in_call
@@ -40,10 +41,14 @@ from backend.util.service import (
 from backend.util.service_auth import internal_auth_headers
 
 _events: list[str] = []
+# For the barrier and the write, in that order: whether each ran as a checked
+# write (`backend.data.checked_calls`).
+_checked: list[bool] = []
 
 
 async def probe_write(value: int) -> int:
     _events.append(f"write {value}")
+    _checked.append(in_a_checked_call())
     return value * 2
 
 
@@ -104,6 +109,7 @@ async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespac
     answers each entry from ``answers``: True or False, or an error to
     raise."""
     _events.clear()
+    _checked.clear()
     answers: list[bool | BaseException] = []
 
     @asynccontextmanager
@@ -111,6 +117,7 @@ async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespac
         user_id: str, organization_id: str | None, team_id: str | None, access: str
     ) -> AsyncIterator[bool]:
         _events.append(f"barrier {user_id} {organization_id} {team_id} {access}")
+        _checked.append(in_a_checked_call())
         answer = answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
@@ -136,16 +143,20 @@ async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespac
 
 
 async def test_a_write_that_names_no_scope_runs_as_it_is_and_is_counted(probe):
-    """A close-out write, or a caller that names no scope yet."""
+    """A close-out write, or a caller that names no scope yet: not a checked
+    write, so whatever barrier it opens keeps what any other call's keeps."""
     before = _calls("unscoped")
 
     assert await probe.client.probe_write(1) == 2
 
     assert _events == ["write 1"]
+    assert _checked == [False]
     assert _calls("unscoped") == before + 1
 
 
 async def test_a_scoped_write_is_made_inside_the_barrier_for_its_scope(probe):
+    """As a checked write: its barrier and the write take on the rule's own
+    behaviour (`backend.data.checked_calls`)."""
     probe.answers.append(True)
     before = _calls("checked")
 
@@ -157,6 +168,7 @@ async def test_a_scoped_write_is_made_inside_the_barrier_for_its_scope(probe):
         "write 3",
         "barrier ends",
     ]
+    assert _checked == [True, True]
     assert _calls("checked") == before + 1
 
 

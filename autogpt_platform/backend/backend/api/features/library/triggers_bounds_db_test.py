@@ -1,15 +1,16 @@
-"""A provider that answers a webhook registration late doesn't expire the
-barrier its call holds (`backend.data.outside_call_barriers`), against
-Postgres.
+"""A barrier call that isn't a checked write keeps the bounds it has always
+had (`backend.data.checked_calls`), against Postgres: a provider that answers
+a webhook registration late doesn't expire the barrier its call holds.
 
 Setting up a webhook trigger registers the webhook with its provider while it
-holds the scope's and the workflow's barrier. Outside a request a barrier's
-transaction is bounded at 30 s (shortened here to keep the test short). If
-that bound applied to this call, a provider answering after it would expire
-the transaction while the call went on: the webhook and the preset would be
-written through other connections, and the call would then fail at the
-commit, an error for a setup that happened. Listed, the call keeps a
-request's lifetime, so it ends as it always has.
+holds the scope's and the workflow's barrier. A checked write's transaction
+outside a request is bounded at 30 s (shortened here to keep the test
+short). If that bound applied to this call, a provider answering after it
+would expire the transaction while the call went on: the webhook and the
+preset would be written through other connections, and the call would then
+fail at the commit, an error for a setup that happened. This call isn't a
+checked write, so its transaction keeps its 31 minutes and it ends as it
+always has.
 """
 
 import asyncio
@@ -124,9 +125,10 @@ def webhooks_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_provider_answering_after_the_bound_doesnt_expire_the_barrier(
     accounts: _Triggers, monkeypatch: pytest.MonkeyPatch, who: str
 ):
-    """A personal owner's call holds the workflow's barrier, a team member's
-    the scope's too; either way the slow registration ends in a stored preset,
-    and the call returns it."""
+    """Called as it is today, outside a request and not as a checked write,
+    the setup holds the scope's and the workflow's barrier, for a personal
+    owner as for a team member; either way the slow registration ends in a
+    stored preset, and the call returns it."""
     monkeypatch.setattr(tenancy, "TRANSACTION_TIMEOUT", BOUND)
     register = triggers.setup_webhook_for_block
 

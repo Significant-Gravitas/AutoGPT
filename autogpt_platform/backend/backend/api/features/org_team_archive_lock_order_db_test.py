@@ -128,6 +128,80 @@ async def test_an_archive_waits_for_a_members_barrier_instead_of_deadlocking(
     assert await prisma.teammember.count(where={"teamId": team_id}) == 0
 
 
+async def test_an_archive_asks_for_everyones_locks_in_order_in_one_statement(
+    accounts: Accounts,
+):
+    """Everyone's org-user lock, sorted, in one statement: held up at one of
+    them, the archive holds each one before it and none after it, nor the
+    org's, and the statement it waits in asks for them all."""
+    owner, org_id, team_id, member = await _team_with_a_member(accounts)
+    for _ in range(2):
+        await accounts.join(await accounts.personal(), org_id, team_id)
+    people = {owner.user_id} | {
+        row.userId
+        for row in await prisma.teammember.find_many(where={"teamId": team_id})
+    }
+    keys = sorted(f"tenancy:org-user:{org_id}:{user_id}" for user_id in people)
+    assert len(keys) == 4
+    held_up_at = keys[1]
+
+    async with held_exclusively(held_up_at) as commit:
+        archive = asyncio.create_task(_archive(team_id, org_id, owner))
+        try:
+            waited_at = await waiting_on(keys)
+            granted = await _granted([*keys, f"tenancy:org:{org_id}"])
+            waited_in = await _statement_waiting_on(held_up_at)
+        finally:
+            # The archive ends before the test does, whatever it found.
+            await commit()
+            async with asyncio.timeout(WAIT):
+                outcome = (await asyncio.gather(archive, return_exceptions=True))[0]
+
+    assert waited_at == held_up_at
+    assert granted == set(keys[:2])
+    assert "unnest" in waited_in
+    assert outcome is None, outcome
+
+
+async def _granted(keys: list[str]) -> set[str]:
+    """Those of *keys* whose advisory lock some session holds, from
+    `pg_locks`."""
+    values = ", ".join(f"(${n}::text)" for n in range(1, len(keys) + 1))
+    rows = await prisma.query_raw(
+        f"""
+        SELECT DISTINCT k.key
+        FROM (VALUES {values}) AS k(key)
+        JOIN pg_locks l
+          ON l.locktype = 'advisory'
+         AND l.granted
+         AND l.objsubid = 1
+         AND l.classid::bigint = (hashtextextended(k.key, 0) >> 32) & 4294967295
+         AND l.objid::bigint = hashtextextended(k.key, 0) & 4294967295
+        """,
+        *keys,
+    )
+    return {row["key"] for row in rows}
+
+
+async def _statement_waiting_on(key: str) -> str:
+    """The statement a session is running while it waits for *key*'s lock."""
+    rows = await prisma.query_raw(
+        """
+        SELECT a.query
+        FROM pg_locks l
+        JOIN pg_stat_activity a ON a.pid = l.pid
+        WHERE l.locktype = 'advisory'
+          AND NOT l.granted
+          AND l.objsubid = 1
+          AND l.classid::bigint = (hashtextextended($1, 0) >> 32) & 4294967295
+          AND l.objid::bigint = hashtextextended($1, 0) & 4294967295
+        """,
+        key,
+    )
+    [row] = rows
+    return row["query"]
+
+
 async def test_someone_joining_while_the_archive_waits_makes_it_a_conflict(
     accounts: Accounts,
 ):
@@ -142,7 +216,6 @@ async def test_someone_joining_while_the_archive_waits_makes_it_a_conflict(
     )
     org_user = f"tenancy:org-user:{org_id}:{member.user_id}"
 
-    archive: asyncio.Task | None = None
     async with held_exclusively(org_user) as commit:
         archive = asyncio.create_task(_archive(team_id, org_id, owner))
         try:
@@ -155,9 +228,10 @@ async def test_someone_joining_while_the_archive_waits_makes_it_a_conflict(
                 }
             )
         finally:
+            # The archive ends before the test does, whatever it found.
             await commit()
-    async with asyncio.timeout(WAIT):
-        outcome = (await asyncio.gather(archive, return_exceptions=True))[0]
+            async with asyncio.timeout(WAIT):
+                outcome = (await asyncio.gather(archive, return_exceptions=True))[0]
 
     assert isinstance(outcome, ConflictError), outcome
     team = await prisma.team.find_unique_or_raise(where={"id": team_id})

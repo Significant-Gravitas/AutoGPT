@@ -1,7 +1,7 @@
 """Tests for the shared org/team visibility predicate."""
 
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
@@ -14,7 +14,7 @@ from prisma.errors import DataError, RawQueryError
 from prometheus_client import REGISTRY
 
 from backend.data import request_scopes, request_slots, tenancy
-from backend.data.outside_call_barriers import request_bounds_kept
+from backend.data.checked_calls import checking_in_call, in_a_checked_call
 from backend.data.tenancy import (
     BILLING_ONLY_ORG_ROLE,
     BILLING_ONLY_TEAM_ROLE,
@@ -37,8 +37,8 @@ def test_live_action_transaction_timeout_uses_real_minutes():
 
 
 def _tx() -> MagicMock:
-    """A transaction that answers any statement: outside a request the first
-    one bounds its lock waits (`live_request_transaction`)."""
+    """A transaction that answers any statement: a checked write's first one
+    outside a request bounds its lock waits (`live_request_transaction`)."""
     tx = MagicMock()
     tx.query_raw = AsyncMock(return_value=[])
     tx.execute_raw = AsyncMock(return_value=0)
@@ -120,34 +120,7 @@ async def test_live_request_transactions_leave_pool_headroom(mocker):
 @pytest.mark.asyncio
 async def test_live_request_transaction_reuses_the_current_task_transaction(mocker):
     transaction = MagicMock()
-    tx = _tx()
-    transaction.__aenter__ = AsyncMock(return_value=tx)
-    transaction.__aexit__ = AsyncMock(return_value=False)
-    fake_prisma = MagicMock()
-    fake_prisma.tx.return_value = transaction
-    mocker.patch.object(tenancy, "prisma", fake_prisma)
-
-    with request_scopes.request_scope_record():
-        async with tenancy.live_request_transaction() as outer:
-            async with tenancy.live_request_transaction() as inner:
-                assert inner is outer
-
-    fake_prisma.tx.assert_called_once_with(
-        timeout=tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT
-    )
-    # A request's transaction waits for its locks as long as the request does.
-    tx.query_raw.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_outside_a_request_the_transaction_and_its_lock_waits_are_bounded(
-    mocker,
-):
-    """A database manager call's transaction lasts 30 s, not a request's 31
-    minutes, and its first statement bounds every lock wait in it at 10 s."""
-    transaction = MagicMock()
-    tx = _tx()
-    transaction.__aenter__ = AsyncMock(return_value=tx)
+    transaction.__aenter__ = AsyncMock(return_value=MagicMock())
     transaction.__aexit__ = AsyncMock(return_value=False)
     fake_prisma = MagicMock()
     fake_prisma.tx.return_value = transaction
@@ -157,18 +130,45 @@ async def test_outside_a_request_the_transaction_and_its_lock_waits_are_bounded(
         async with tenancy.live_request_transaction() as inner:
             assert inner is outer
 
-    fake_prisma.tx.assert_called_once_with(timeout=timedelta(seconds=30))
-    tx.query_raw.assert_awaited_once_with(
-        "SELECT set_config('lock_timeout', $1, true)", "10000ms"
+    fake_prisma.tx.assert_called_once_with(
+        timeout=tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT
     )
 
 
+def _where(*, inside_a_request: bool, checked: bool) -> ExitStack:
+    """A request's record, a checked write (`backend.data.checked_calls`),
+    both, or neither: any other call outside a request."""
+    stack = ExitStack()
+    if inside_a_request:
+        stack.enter_context(request_scopes.request_scope_record())
+    if checked:
+        stack.enter_context(checking_in_call())
+    return stack
+
+
 @pytest.mark.asyncio
-async def test_a_call_held_across_an_outside_call_keeps_a_requests_bounds(mocker):
-    """One of the calls that hold their barrier while they call a provider or
-    the scheduler (`backend.data.outside_call_barriers`): outside a request,
-    its transaction keeps a request's 31 minutes and no bound on lock waits,
-    so a slow outside call can't outlive it."""
+@pytest.mark.parametrize(
+    "inside_a_request, checked, bounded",
+    [
+        (False, True, True),
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+    ],
+    ids=[
+        "a checked write outside a request",
+        "any other call outside a request",
+        "a request",
+        "a checked write in a request",
+    ],
+)
+async def test_only_a_checked_write_outside_a_request_is_bounded(
+    mocker, inside_a_request: bool, checked: bool, bounded: bool
+):
+    """A checked write's transaction outside a request lasts 30 s, and its
+    first statement bounds every lock wait in it at 10 s. Every other
+    transaction, any barrier call that isn't a checked write included, keeps
+    its 31 minutes and waits for its locks as long as they take."""
     transaction = MagicMock()
     tx = _tx()
     transaction.__aenter__ = AsyncMock(return_value=tx)
@@ -177,45 +177,20 @@ async def test_a_call_held_across_an_outside_call_keeps_a_requests_bounds(mocker
     fake_prisma.tx.return_value = transaction
     mocker.patch.object(tenancy, "prisma", fake_prisma)
 
-    with request_bounds_kept():
+    with _where(inside_a_request=inside_a_request, checked=checked):
         async with tenancy.live_request_transaction():
             pass
 
-    fake_prisma.tx.assert_called_once_with(
-        timeout=tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT
-    )
-    tx.query_raw.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("inside_a_request, slots", [(False, 0), (True, 1)])
-async def test_a_workflow_lock_held_across_an_outside_call_takes_no_slot(
-    mocker, monkeypatch, inside_a_request: bool, slots: int
-):
-    """Outside a request it keeps the transaction it had before the bounds,
-    off the slots; in a request nothing changes."""
-    fake_prisma = _fake_transactions(mocker)
-    slots_taken = 0
-    take_slot = tenancy.request_slot
-
-    @asynccontextmanager
-    async def counted_slot(*, bounded_wait: bool = False):
-        nonlocal slots_taken
-        slots_taken += 1
-        async with take_slot(bounded_wait=bounded_wait):
-            yield
-
-    monkeypatch.setattr(tenancy, "request_slot", counted_slot)
-
-    with request_scopes.request_scope_record() if inside_a_request else nullcontext():
-        with request_bounds_kept():
-            async with tenancy.agent_graph_attachment_barriers(["graph-1"]):
-                pass
-
-    assert slots_taken == slots
-    fake_prisma.tx.assert_called_once_with(
-        timeout=tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT
-    )
+    if bounded:
+        fake_prisma.tx.assert_called_once_with(timeout=timedelta(seconds=30))
+        tx.query_raw.assert_awaited_once_with(
+            "SELECT set_config('lock_timeout', $1, true)", "10000ms"
+        )
+    else:
+        fake_prisma.tx.assert_called_once_with(
+            timeout=tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT
+        )
+        tx.query_raw.assert_not_called()
 
 
 def _lock_timeout() -> DataError:
@@ -237,26 +212,30 @@ def _lock_timeout() -> DataError:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "inside_a_request, raised, expected",
+    "inside_a_request, checked, raised, expected",
     [
-        (False, _lock_timeout, ScopeLocksBusyError),
-        (True, _lock_timeout, RawQueryError),
-        (False, lambda: RawQueryError({"user_facing_error": {}}), RawQueryError),
+        (False, True, _lock_timeout, ScopeLocksBusyError),
+        (False, False, _lock_timeout, RawQueryError),
+        (True, True, _lock_timeout, RawQueryError),
+        (False, True, lambda: RawQueryError({"user_facing_error": {}}), RawQueryError),
     ],
-    ids=["lock wait outside a request", "in a request", "another database error"],
+    ids=[
+        "a checked write's lock wait",
+        "any other call's",
+        "in a request",
+        "another database error",
+    ],
 )
-async def test_a_lock_wait_past_the_bound_is_a_retryable_busy_error(
-    mocker, inside_a_request, raised, expected
+async def test_a_checked_writes_lock_wait_past_the_bound_is_a_retryable_busy_error(
+    mocker, inside_a_request, checked, raised, expected
 ):
-    """Outside a request a statement that waited out ``lock_timeout`` fails
-    the call with an error its clients retry; anything else, and anything in
-    a request, passes as it is."""
+    """In a checked write outside a request, a statement that waited out
+    ``lock_timeout`` fails the write with an error its clients retry;
+    anything else, anywhere else, passes as it is."""
     _fake_transactions(mocker)
 
     with pytest.raises(expected) as caught:
-        with (
-            request_scopes.request_scope_record() if inside_a_request else nullcontext()
-        ):
+        with _where(inside_a_request=inside_a_request, checked=checked):
             async with tenancy.live_request_transaction():
                 raise raised()
 
@@ -506,14 +485,29 @@ async def test_a_leases_own_client_never_takes_a_request_slot(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("inside_a_request", [True, False])
-async def test_a_workflow_lock_with_nothing_open_takes_a_slot(
-    mocker, monkeypatch, inside_a_request: bool
+@pytest.mark.parametrize(
+    "inside_a_request, checked, slots, timeout",
+    [
+        (True, False, 1, tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT),
+        (False, True, 1, timedelta(seconds=30)),
+        (False, False, 0, tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT),
+    ],
+    ids=["in a request", "a checked write", "any other call outside a request"],
+)
+async def test_a_first_workflow_lock_takes_a_slot_in_a_request_or_checked_write(
+    mocker,
+    monkeypatch,
+    inside_a_request: bool,
+    checked: bool,
+    slots: int,
+    timeout: timedelta,
 ):
-    """A personal owner's call has no barrier transaction open when it locks a
-    workflow: that one holds a transaction while the call goes on using other
-    pooled connections, so it takes a slot, outside a request as in one."""
-    _fake_transactions(mocker)
+    """A personal owner's request or checked write has no barrier transaction
+    open when it locks a workflow: that one holds a transaction while the
+    call goes on using other pooled connections, so it takes a slot. Any
+    other call outside a request takes a plain transaction of its own, as it
+    always has."""
+    fake_prisma = _fake_transactions(mocker)
     slots_taken = 0
     take_slot = tenancy.request_slot
 
@@ -526,11 +520,12 @@ async def test_a_workflow_lock_with_nothing_open_takes_a_slot(
 
     monkeypatch.setattr(tenancy, "request_slot", counted_slot)
 
-    with request_scopes.request_scope_record() if inside_a_request else nullcontext():
+    with _where(inside_a_request=inside_a_request, checked=checked):
         async with tenancy.agent_graph_attachment_barriers(["graph-1"]):
             pass
 
-    assert slots_taken == 1
+    assert slots_taken == slots
+    fake_prisma.tx.assert_called_once_with(timeout=timeout)
 
 
 @pytest.mark.asyncio
@@ -1926,20 +1921,18 @@ async def test_a_task_that_outlives_its_barrier_takes_the_locks_and_reads_again(
         async with enter():
             pass
 
-    # In a request: outside one a barrier reads first, before its locks.
-    with request_scopes.request_scope_record():
-        async with enter() as outer:
-            async with enter() as inner:
-                pass
-            assert (locked.await_count, read.await_count) == (1, 1)
-            if barrier == "scope":
-                assert inner is outer
-            else:
-                assert outer is True and inner is True
-            outliving = asyncio.create_task(outlive_the_barrier())
-        barrier_over.set()
-        async with asyncio.timeout(10):
-            await outliving
+    async with enter() as outer:
+        async with enter() as inner:
+            pass
+        assert (locked.await_count, read.await_count) == (1, 1)
+        if barrier == "scope":
+            assert inner is outer
+        else:
+            assert outer is True and inner is True
+        outliving = asyncio.create_task(outlive_the_barrier())
+    barrier_over.set()
+    async with asyncio.timeout(10):
+        await outliving
 
     assert (locked.await_count, read.await_count) == (2, 2)
 
@@ -1983,20 +1976,21 @@ def barrier_statements(mocker):
 
 
 @pytest.mark.asyncio
-async def test_outside_a_request_a_personal_owner_takes_no_lock_and_reads_once(
+async def test_a_checked_write_in_its_callers_personal_scope_reads_once_unlocked(
     barrier_statements,
 ):
     """Their own personal scope, read in this call: no transaction, no lock,
     and the barriers inside it answer from that one read."""
     barrier_statements.read.return_value = _live_context(personal=True)
 
-    async with tenancy.live_resource_access_barrier(
-        "u1", "org-1", "team-1", "execute"
-    ) as allowed:
+    with checking_in_call():
         async with tenancy.live_resource_access_barrier(
-            "u1", "org-1", "team-1", "create"
-        ) as nested:
-            pass
+            "u1", "org-1", "team-1", "execute"
+        ) as allowed:
+            async with tenancy.live_resource_access_barrier(
+                "u1", "org-1", "team-1", "create"
+            ) as nested:
+                pass
 
     assert (allowed, nested) == (True, True)
     assert barrier_statements.read.await_count == 1
@@ -2014,17 +2008,18 @@ async def test_outside_a_request_a_personal_owner_takes_no_lock_and_reads_once(
     ],
     ids=["team org owner", "personal org, not its owner", "non-default team"],
 )
-async def test_outside_a_request_anyone_else_takes_the_locks_and_reads_again(
+async def test_a_checked_write_anywhere_else_takes_the_locks_and_reads_again(
     barrier_statements, found: RequestContext
 ):
     """The first read only skips the locks for the caller's own personal
     scope; any other membership is read again under them."""
     barrier_statements.read.return_value = found
 
-    async with tenancy.live_resource_access_barrier(
-        "u1", "org-1", "team-1", "view"
-    ) as allowed:
-        pass
+    with checking_in_call():
+        async with tenancy.live_resource_access_barrier(
+            "u1", "org-1", "team-1", "view"
+        ) as allowed:
+            pass
 
     assert allowed is True
     assert barrier_statements.read.await_count == 2
@@ -2033,15 +2028,16 @@ async def test_outside_a_request_anyone_else_takes_the_locks_and_reads_again(
 
 
 @pytest.mark.asyncio
-async def test_outside_a_request_no_membership_is_refused_before_any_lock(
+async def test_a_checked_write_without_a_membership_is_refused_before_any_lock(
     barrier_statements,
 ):
     barrier_statements.read.return_value = None
 
-    async with tenancy.live_resource_access_barrier(
-        "u1", "org-1", "team-1", "execute"
-    ) as allowed:
-        pass
+    with checking_in_call():
+        async with tenancy.live_resource_access_barrier(
+            "u1", "org-1", "team-1", "execute"
+        ) as allowed:
+            pass
 
     assert allowed is False
     assert barrier_statements.read.await_count == 1
@@ -2050,14 +2046,22 @@ async def test_outside_a_request_no_membership_is_refused_before_any_lock(
 
 
 @pytest.mark.asyncio
-async def test_in_a_request_a_barrier_reads_only_under_its_locks(
-    barrier_statements,
+@pytest.mark.parametrize(
+    "inside_a_request",
+    [True, False],
+    ids=["in a request", "any other call outside a request"],
+)
+async def test_any_other_barrier_reads_only_under_its_locks(
+    barrier_statements, inside_a_request: bool
 ):
     """A request's own context already decided whether its scope needs locks
-    (`_unlocked_context`); a scope it didn't verify is read once, locked."""
+    (`_unlocked_context`); a scope it didn't verify is read once, locked. A
+    barrier call outside a request that isn't a checked write takes the
+    locks and reads under them, in the caller's own personal scope too, as
+    it always has."""
     barrier_statements.read.return_value = _live_context(personal=True)
 
-    with request_scopes.request_scope_record():
+    with request_scopes.request_scope_record() if inside_a_request else nullcontext():
         async with tenancy.live_resource_access_barrier(
             "u1", "org-1", "team-1", "execute"
         ) as allowed:
@@ -2066,3 +2070,38 @@ async def test_in_a_request_a_barrier_reads_only_under_its_locks(
     assert allowed is True
     assert barrier_statements.read.await_count == 1
     barrier_statements.locked.assert_awaited_once()
+    assert barrier_statements.opened == ["transaction"]
+
+
+@pytest.mark.asyncio
+async def test_a_checked_writes_first_read_runs_on_the_transaction_it_holds(mocker):
+    """When the write already holds a transaction, as a workflow lock taken
+    first opens one, a barrier inside it reads the membership on that one,
+    in its turn, rather than on a second pooled connection."""
+    _fake_transactions(mocker)
+    read = mocker.patch.object(
+        tenancy,
+        "_get_live_context",
+        AsyncMock(return_value=_live_context(personal=True)),
+    )
+
+    with checking_in_call():
+        async with tenancy._request_or_direct_transaction() as held:
+            async with tenancy.live_resource_access_barrier(
+                "u1", "org-1", "team-1", "execute"
+            ) as allowed:
+                pass
+
+    assert allowed is True
+    read.assert_awaited_once_with("u1", "org-1", "team-1", held)
+
+
+def test_work_that_outlives_a_checked_write_is_not_one():
+    """Work a checked write starts and that outlives it, as background work
+    does (`context_without_live_tenancy_scopes`), keeps what any other call's
+    barriers keep."""
+    with checking_in_call():
+        outliving = tenancy.context_without_live_tenancy_scopes()
+        assert in_a_checked_call() is True
+
+    assert outliving.run(in_a_checked_call) is False

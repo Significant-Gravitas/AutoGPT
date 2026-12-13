@@ -44,7 +44,6 @@ from backend.data.auth.oauth import (
     OAuthAccessTokenInfo,
     OAuthApplicationInfo,
 )
-from backend.data.request_scopes import request_scope_record
 from backend.util.settings import LiveLeaseMode
 
 _NOW = datetime.now(UTC)
@@ -214,14 +213,11 @@ async def test_api_key_principal_row_is_locked_through_action(mocker) -> None:
     )
     mocker.patch.object(middleware.PrismaAPIKey, "prisma", return_value=delegate)
 
-    # As in an External API request, which the app's `RequestScopesMiddleware`
-    # runs inside its request record: a request's transaction sets no bound.
-    with request_scope_record():
-        async with middleware._live_authorization_principal(
-            api_key_auth(APIKeyPermission.READ_GRAPH),
-            (APIKeyPermission.READ_GRAPH,),
-        ):
-            transaction.__aexit__.assert_not_awaited()
+    async with middleware._live_authorization_principal(
+        api_key_auth(APIKeyPermission.READ_GRAPH),
+        (APIKeyPermission.READ_GRAPH,),
+    ):
+        transaction.__aexit__.assert_not_awaited()
 
     tx.query_raw.assert_awaited_once_with(
         'SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE',
@@ -373,11 +369,10 @@ async def test_a_personal_credential_moved_to_another_scope_takes_its_row_lock(
         return_value=MagicMock(find_unique=AsyncMock(return_value=row)),
     )
 
-    with request_scope_record():
-        async with middleware._live_authorization_principal(
-            moved, (APIKeyPermission.READ_GRAPH,)
-        ):
-            pass
+    async with middleware._live_authorization_principal(
+        moved, (APIKeyPermission.READ_GRAPH,)
+    ):
+        pass
 
     tx.query_raw.assert_awaited_once_with(
         'SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE', "key-1"

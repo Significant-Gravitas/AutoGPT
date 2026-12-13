@@ -544,7 +544,8 @@ class DatabaseManager(AppService):
         Exposes a function as an RPC endpoint, and adds a virtual `self` param
         to the function's type so it can be bound as a method. One on
         `SCOPED_WRITES` is checked against the scope its call names, in the
-        call (`checked_in_call`).
+        call (`checked_in_call`). The list holds RPC names: a function exposed
+        under another *name* is listed under that one.
         """
         if name is not None:
             f.__name__ = name

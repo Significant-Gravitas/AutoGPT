@@ -14,6 +14,11 @@ and a write that comes after it reads its result and is refused
 team takes no lock: no change can end their access there
 (`backend.data.tenancy._live_context_barrier`).
 
+That behaviour, and the bounds on its transaction (30 s, and 10 s per lock
+wait), are the checked write's own (`backend.data.checked_calls`): every other
+barrier call keeps what it has always had. A write that names a scope takes
+them on, so whatever it waits on inside its barrier has to fit them.
+
 A call that names no scope is let through and counted: a close-out write, such
 as a run's final status or a refund, which lands whatever the caller's access
 is by then, or a caller that names no scope yet.
@@ -23,18 +28,13 @@ import functools
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
 from typing import Any, ParamSpec, TypeVar, cast
 
 from prometheus_client import Counter
 
 from backend.data.acting_for import call_scope
+from backend.data.checked_calls import checking_in_call
 from backend.data.db_accessors import LiveResourceAccessRevoked
-from backend.data.outside_call_barriers import (
-    ACROSS_OUTSIDE_CALLS,
-    full_name,
-    request_bounds_kept,
-)
 from backend.data.tenancy import live_resource_access_barrier
 from backend.util.exceptions import NotAuthorizedError
 
@@ -62,10 +62,9 @@ class ScopedWriteRefused(LiveResourceAccessRevoked, NotAuthorizedError):
 
 def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
     """*f*, run inside the live-tenancy barrier for the scope its call names,
-    and refused with `ScopedWriteRefused` when the scope's access is gone; run
-    as it is when the call names none. For one of the calls that hold their
-    barrier across a call outside the database, this barrier keeps a
-    request's bounds as theirs do (`backend.data.outside_call_barriers`).
+    as a checked write (`backend.data.checked_calls`), and refused with
+    `ScopedWriteRefused` when the scope's access is gone; run as it is when
+    the call names none.
 
     Raises:
         TypeError: *f* isn't a coroutine function, whose write the barrier
@@ -75,7 +74,6 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
         raise TypeError(f"{f.__name__} can't be checked in its call: not async")
     name = f.__name__
     write = cast(Callable[P, Awaitable[Any]], f)
-    keeps_request_bounds = full_name(f) in ACROSS_OUTSIDE_CALLS
 
     @functools.wraps(f)
     async def checked(*args: P.args, **kwargs: P.kwargs) -> Any:
@@ -83,7 +81,7 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
         if scope is None:
             SCOPED_WRITE_CALLS.labels(name, "unscoped").inc()
             return await write(*args, **kwargs)
-        with request_bounds_kept() if keeps_request_bounds else nullcontext():
+        with checking_in_call():
             async with live_resource_access_barrier(
                 scope.user_id, scope.organization_id, scope.team_id, scope.access
             ) as allowed:

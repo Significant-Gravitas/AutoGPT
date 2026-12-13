@@ -400,7 +400,8 @@ async def test_a_write_waiting_for_a_removal_reads_it_and_is_refused(
             writing = asyncio.create_task(
                 _write(client, member, node_run, org_id, team_id)
             )
-            await waiting_on([f"tenancy:org-user:{org_id}:{member.user_id}"])
+            org_user = f"tenancy:org-user:{org_id}:{member.user_id}"
+            assert await waiting_on([org_user]) == org_user
         finally:
             commit.set()
             async with asyncio.timeout(WAIT):
