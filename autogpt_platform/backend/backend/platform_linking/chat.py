@@ -49,6 +49,7 @@ from backend.data.entitlement_limits import check_rate_limit, get_global_rate_li
 from backend.data.lease_mode import is_unheld
 from backend.data.tenancy import has_live_resource_access, live_resource_access_barrier
 from backend.data.user import is_user_banned
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
 from backend.util.settings import Settings
 from backend.util.workspace import WorkspaceManager
@@ -93,7 +94,10 @@ class PlatformLinkLeaseGuard:
             raise NotFoundError("The platform link is no longer active.")
 
     async def _wait_for_loss(self) -> None:
+        """Ends when a check fails, or when it is cancelled, even by a cancel
+        a check dropped: `run` waits for it to end before it returns."""
         while True:
+            raise_a_dropped_cancel()
             await asyncio.sleep(0.1)
             await self.validate()
 

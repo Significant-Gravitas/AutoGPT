@@ -99,6 +99,31 @@ class Rendezvous:
         return fake
 
 
+class DroppedCancel:
+    """A stand-in for a call that drops a cancel, as a service RPC does when
+    the cancel lands while it opens a connection (anyio before 4.16).
+
+    Once ``armed``, the first call stays in flight until it is cancelled,
+    then answers ``True`` instead of raising, leaving its task marked
+    cancelling. Every other call answers ``True`` at once.
+    """
+
+    def __init__(self, *, armed: bool = True) -> None:
+        self.armed = armed
+        self.in_flight = asyncio.Event()
+        self.dropped = False
+
+    async def call(self, *_args: object, **_kwargs: object) -> bool:
+        if not self.armed or self.in_flight.is_set():
+            return True
+        self.in_flight.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.dropped = True
+        return True
+
+
 def run_on_a_controlled_clock(coro: Coroutine[Any, Any, T]) -> T:
     """From a sync test, run *coro* to its end on a new event loop whose clock
     moves only while the loop waits, and return what it returns.

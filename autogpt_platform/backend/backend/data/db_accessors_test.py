@@ -17,6 +17,8 @@ from backend.data import dream_pass as dream_pass_module
 from backend.data import lease_holder
 from backend.data import shared_credential_access as shared_access_module
 from backend.data.lease_holder import LeaseHolder, WrongLeaseHolder
+from backend.platform_linking.chat import PlatformLinkLeaseGuard
+from backend.util.testing import DroppedCancel
 
 
 def test_orgs_db_uses_direct_module_when_connected():
@@ -345,6 +347,61 @@ async def test_a_lease_check_cancelled_as_it_answers_stays_cancelled() -> None:
         kept_running += 1
 
     assert kept_running == 0
+
+
+def _watched_guard(kind: str, check: Callable[..., Awaitable[bool]]):
+    """A guard of *kind* whose work a loop of checks watches, each *check*."""
+    if kind == "access":
+        return _guard("access", check)
+    lease_db = MagicMock(
+        is_agent_graph_attachment_lease_active=check,
+        is_store_listing_version_delivery_lease_active=check,
+        is_platform_link_lease_active=check,
+    )
+    guard_class = {
+        "workflow attachment": db_accessors.AgentGraphAttachmentLeaseGuard,
+        "store listing version": db_accessors.StoreListingVersionDeliveryLeaseGuard,
+        "platform link": PlatformLinkLeaseGuard,
+    }[kind]
+    return guard_class(lease_db, "lease-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind",
+    ["workflow attachment", "store listing version", "platform link", "access"],
+)
+async def test_a_guard_returns_when_its_watchers_check_drops_the_cancel(
+    kind: str,
+) -> None:
+    """The work ends while the loop watching it is mid-check, and that check
+    drops the cancel that stops the loop, as a service RPC opening a
+    connection does. The guard still returns: one that waited for the loop for
+    ever kept its leases held, their transactions open."""
+    check = DroppedCancel(armed=False)
+    guard = _watched_guard(kind, check.call)
+
+    async def work() -> str:
+        check.armed = True
+        await check.in_flight.wait()
+        return "done"
+
+    assert await asyncio.wait_for(guard.run(work()), 10) == "done"
+    assert check.dropped
+
+
+@pytest.mark.asyncio
+async def test_a_lease_heartbeat_stops_when_its_check_drops_the_cancel() -> None:
+    """Ending a lease stops its heartbeat, which may be mid-check, and waits
+    for it (`end_live_lease`). A check that drops that cancel mustn't keep
+    the heartbeat, and so whoever ends the lease, going."""
+    check = DroppedCancel()
+    guard = _guard("lease", check.call)
+    await asyncio.wait_for(check.in_flight.wait(), 10)
+
+    await asyncio.wait_for(guard.stop_heartbeat(), 10)
+
+    assert check.dropped
 
 
 @pytest.mark.asyncio
