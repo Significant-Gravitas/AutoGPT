@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type APIResponse, type Page } from "@playwright/test";
 import { backendURL } from "./backend";
 import type { Person } from "./fixtures";
 import { withJourneyDatabase } from "./journey-database";
@@ -53,6 +53,8 @@ export async function grantOrgAccess(admin: Page, user: JourneyUser) {
  * account (PLAYWRIGHT_JOURNEY_EMAIL) as much as a new one: the grant is
  * taken back only if it had none, and each team organization it owned then
  * is switched as it was, since a grant and taking one back switch them all.
+ * Each step is tried whatever the one before answered: a revoke that fails
+ * after switching the organizations off still has them switched back.
  * Returns what went wrong, or null: a test's clean-up notes a failure rather
  * than failing on it. */
 export async function restoreOrgAccess(
@@ -60,35 +62,52 @@ export async function restoreOrgAccess(
   user: JourneyUser,
   before: OrgAccessState,
 ) {
-  try {
-    if (before.grant === null) {
-      const revoked = await admin.request.delete(accessURL(user));
-      if (!revoked.ok()) {
-        return `taking organizations back from ${user.email} answered ${revoked.status()}`;
-      }
-    }
-    const now = await orgAccessOf(admin, user);
-    const problems: string[] = [];
-    for (const org of before.owned_organizations) {
-      const current = now.owned_organizations.find(
-        (owned) => owned.org_id === org.org_id,
-      );
-      if (!current || current.enabled === org.enabled) continue;
-      const url = `/api/proxy/api/admin/org-access/orgs/${org.org_id}`;
-      const switched = org.enabled
-        ? await admin.request.put(url, { data: JOURNEY_NOTE })
-        : await admin.request.delete(url);
-      if (!switched.ok()) {
-        problems.push(
-          `switching organization ${org.org_id} back answered ${switched.status()}`,
-        );
-      }
-    }
-    return problems.length ? problems.join("; ") : null;
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    return `restoring ${user.email}'s organization access failed: ${reason.split("\n")[0]}`;
+  const problems: string[] = [];
+  if (before.grant === null) {
+    const problem = await problemOf(
+      `taking organizations back from ${user.email}`,
+      () => admin.request.delete(accessURL(user)),
+    );
+    if (problem) problems.push(problem);
   }
+  let now: OrgAccessState;
+  try {
+    now = await orgAccessOf(admin, user);
+  } catch (error) {
+    problems.push(`reading ${user.email}'s organizations: ${firstLine(error)}`);
+    return problems.join("; ");
+  }
+  for (const org of before.owned_organizations) {
+    const current = now.owned_organizations.find(
+      (owned) => owned.org_id === org.org_id,
+    );
+    if (!current || current.enabled === org.enabled) continue;
+    const url = `/api/proxy/api/admin/org-access/orgs/${org.org_id}`;
+    const problem = await problemOf(
+      `switching organization ${org.org_id} back`,
+      () =>
+        org.enabled
+          ? admin.request.put(url, { data: JOURNEY_NOTE })
+          : admin.request.delete(url),
+    );
+    if (problem) problems.push(problem);
+  }
+  return problems.length ? problems.join("; ") : null;
+}
+
+async function problemOf(what: string, send: () => Promise<APIResponse>) {
+  try {
+    const response = await send();
+    return response.ok() ? null : `${what} answered ${response.status()}`;
+  } catch (error) {
+    return `${what} failed: ${firstLine(error)}`;
+  }
+}
+
+function firstLine(error: unknown) {
+  return (error instanceof Error ? error.message : String(error)).split(
+    "\n",
+  )[0];
 }
 
 function accessURL(user: JourneyUser) {
