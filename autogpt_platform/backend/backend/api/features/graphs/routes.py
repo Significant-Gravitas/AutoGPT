@@ -486,7 +486,8 @@ async def give_graph_to_team(
     """Give one of the caller's graphs in the request's organization to the
     team it lives in, or to the organization for one in the org's home, with
     the graphs it runs that they own there. It then stays when they leave,
-    and members change it by their role there."""
+    and members change it by their role there. The answer is the graph as
+    the caller may read it (`_as_read_by`), as every graph read answers."""
     async with agent_graph_attachment_barrier(graph_id):
         await graph_db.give_graph_to_team(
             graph_id, user_id=user_id, organization_id=ctx.org_id
@@ -496,7 +497,7 @@ async def give_graph_to_team(
     )
     if graph is None:
         raise HTTPException(status_code=404, detail=f"Workflow #{graph_id} not found.")
-    return graph
+    return await _as_read_by(graph, user_id)
 
 
 @router.put(
