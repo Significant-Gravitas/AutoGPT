@@ -1,4 +1,6 @@
+import { CannotShareReason } from "@/app/api/__generated__/models/cannotShareReason";
 import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
+import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import type { SelectOption } from "@/components/atoms/Select/Select";
 
@@ -72,23 +74,38 @@ export function sharingRestriction(
 // What the dialog shows beside the list of shares, from the server's answer:
 // the form only once the server says they may share.
 export type ShareView =
-  | "not-allowed"
-  | "loading"
-  | "error"
-  | "form"
-  | "join"
-  | "cannot";
+  | { kind: "not-allowed" }
+  | { kind: "loading" }
+  | { kind: "error" }
+  | { kind: "form" }
+  | { kind: "join"; team: TeamToJoin }
+  | { kind: "cannot"; reason: CannotShareReason | null };
 
 export function shareView(args: {
   isNotAllowed: boolean;
   isError: boolean;
   listing: GrantListResponse | undefined;
 }): ShareView {
-  if (args.isNotAllowed) return "not-allowed";
-  if (args.isError) return "error";
-  if (!args.listing) return "loading";
-  if (args.listing.may_share) return "form";
-  return args.listing.team_to_join ? "join" : "cannot";
+  if (args.isNotAllowed) return { kind: "not-allowed" };
+  if (args.isError) return { kind: "error" };
+  if (!args.listing) return { kind: "loading" };
+  if (args.listing.may_share) return { kind: "form" };
+  if (args.listing.team_to_join)
+    return { kind: "join", team: args.listing.team_to_join };
+  return { kind: "cannot", reason: args.listing.cannot_share_reason ?? null };
+}
+
+// Why the server says they can't share a workflow, and what they can do next.
+export function cannotShareCopy(
+  reason: CannotShareReason | null,
+  ownerType: string | null | undefined,
+): string {
+  if (reason === CannotShareReason.team_role)
+    return "Your role in this workflow's team doesn't cover its workflows, so you can't share it. One of the team's admins can change your role.";
+  if (reason === CannotShareReason.team_deleted)
+    return "This workflow's team was deleted, so it can't be shared. You can still stop sharing it with the teams below.";
+  if (reason === CannotShareReason.not_allowed) return whoMayShare(ownerType);
+  return "You can’t share this workflow.";
 }
 
 export function teamName(

@@ -60,9 +60,11 @@ needn't be the team's admin, and the team sees who shares its work. Outside
 the team they're told to join it first. Seeing a workflow's shares and
 stopping one take no joining: the org's owner and admins may do both on any
 workflow, as removing a connection does. Re-sharing counts as sharing. The
-list of a workflow's shares says whether the caller may share it and, when
-joining the workflow's own team would let them, names that team; a library
-entry in another team (a marketplace add) never changes which team that is.
+list of a workflow's shares says whether the caller may share it, as creating
+a share decides, and if not, why: they must join the workflow's team (which
+it names), their role there doesn't cover its workflows, or the team was
+deleted. A library entry in another team (a marketplace add) never changes
+which team that is.
 Personal organizations have no such view. Billing-only
 roles get nothing. Archived teams and deleted orgs grant nothing. Someone
 outside the org or team gets "not found", as their reads do.

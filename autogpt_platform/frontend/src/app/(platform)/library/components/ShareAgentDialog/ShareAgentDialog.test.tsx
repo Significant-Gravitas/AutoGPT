@@ -19,6 +19,8 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Toaster } from "@/components/molecules/Toast/toaster";
+import { JoinTeamToShare } from "./components/JoinTeamToShare/JoinTeamToShare";
 import { ShareAgentDialog } from "./ShareAgentDialog";
 
 // happy-dom can't render Radix Dialog portals — mock the molecule so an open
@@ -83,6 +85,8 @@ const AGENT = {
 
 const GRANTS_URL =
   "http://localhost:3000/api/proxy/api/orgs/org-1/graphs/graph-1/grants";
+const WORKSPACES_URL =
+  "http://localhost:3000/api/proxy/api/orgs/org-1/workspaces";
 
 const TEAM_ADMINS_MAY_SHARE =
   "Only an admin of the team this workflow belongs to, or an organization owner or admin in that team, can share it.";
@@ -113,10 +117,17 @@ function listing(
   grants: (typeof GRANT)[],
   standing: {
     may_share?: boolean;
+    cannot_share_reason?: string | null;
     team_to_join?: typeof GROWTH_TO_JOIN | null;
   } = {},
 ) {
-  return { grants, may_share: true, team_to_join: null, ...standing };
+  return {
+    grants,
+    may_share: true,
+    cannot_share_reason: null,
+    team_to_join: null,
+    ...standing,
+  };
 }
 
 // A workflow of Growth's, opened from a library entry in Platform, a team
@@ -564,11 +575,13 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
 
     renderDialog(GROWTHS_AGENT_IN_PLATFORM);
 
-    expect(await screen.findByTestId("share-form-loading")).toBeDefined();
-    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
-
-    answer();
+    try {
+      expect(await screen.findByTestId("share-form-loading")).toBeDefined();
+      expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    } finally {
+      answer();
+    }
 
     expect(await screen.findByRole("combobox", { name: "Team" })).toBeDefined();
     expect(screen.queryByTestId("share-form-loading")).toBeNull();
@@ -622,5 +635,132 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
       within(joinFirst).getByText("Join Growth to share its workflows."),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+  });
+
+  it.each([
+    [
+      "their role in the team doesn't cover its workflows",
+      "team_role",
+      "Your role in this workflow's team doesn't cover its workflows, so you can't share it. One of the team's admins can change your role.",
+    ],
+    [
+      "the team was deleted",
+      "team_deleted",
+      "This workflow's team was deleted, so it can't be shared. You can still stop sharing it with the teams below.",
+    ],
+  ] as const)(
+    "says why they can't share when %s, and what they can do",
+    async (_why, reason, copy) => {
+      server.use(
+        http.get(GRANTS_URL, () =>
+          HttpResponse.json(
+            listing([SHARED_WITH_PLATFORM], {
+              may_share: false,
+              cannot_share_reason: reason,
+            }),
+            { status: 200 },
+          ),
+        ),
+      );
+
+      renderDialog(GROWTHS_AGENT_IN_PLATFORM);
+
+      expect(
+        (await screen.findByTestId("share-cannot-share")).textContent,
+      ).toBe(copy);
+      expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+      expect(screen.getByTestId("share-grant-row")).toBeDefined();
+    },
+  );
+
+  it("keeps the join view and says so when joining the team fails", async () => {
+    let shareLoads = 0;
+    let teamLoads = 0;
+    server.use(
+      getGetV2ListWorkspacesMockHandler(() => {
+        teamLoads += 1;
+        return workspacesOutsideGrowth("OPEN");
+      }),
+      http.get(GRANTS_URL, () => {
+        shareLoads += 1;
+        return HttpResponse.json(
+          listing([], { may_share: false, team_to_join: GROWTH_TO_JOIN }),
+          { status: 200 },
+        );
+      }),
+      http.post(`${WORKSPACES_URL}/team-a/join`, () =>
+        HttpResponse.json(
+          { detail: "Workspace membership is being removed" },
+          { status: 400 },
+        ),
+      ),
+    );
+
+    render(
+      <>
+        <ShareAgentDialog
+          agent={GROWTHS_AGENT_IN_PLATFORM}
+          isOpen
+          setIsOpen={() => {}}
+        />
+        <Toaster />
+      </>,
+    );
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Join Growth" }),
+    );
+
+    expect(await screen.findByText("Couldn't join team")).toBeDefined();
+    expect(screen.getByTestId("share-join-first")).toBeDefined();
+    expect([shareLoads, teamLoads]).toEqual([1, 1]);
+  });
+
+  it("asks the server again only when a share is refused, not when it fails", async () => {
+    let shareLoads = 0;
+    server.use(
+      http.get(GRANTS_URL, () => {
+        shareLoads += 1;
+        return HttpResponse.json(listing([]), { status: 200 });
+      }),
+      http.post(GRANTS_URL, () =>
+        HttpResponse.json({ detail: "Database unavailable" }, { status: 500 }),
+      ),
+    );
+
+    render(
+      <>
+        <ShareAgentDialog
+          agent={GROWTHS_AGENT_IN_PLATFORM}
+          isOpen
+          setIsOpen={() => {}}
+        />
+        <Toaster />
+      </>,
+    );
+
+    await openTeamSelect();
+    fireEvent.click(await screen.findByRole("option", { name: "Platform" }));
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+
+    expect(await screen.findByText("Failed to share workflow")).toBeDefined();
+    expect(shareLoads).toBe(1);
+    expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
+  });
+
+  it("offers no Join without an organization to join it in", () => {
+    render(
+      <JoinTeamToShare
+        orgId={null}
+        team={GROWTH_TO_JOIN}
+        onJoined={() => Promise.resolve()}
+      />,
+    );
+
+    expect(
+      screen
+        .getByRole("button", { name: "Join Growth" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 });
