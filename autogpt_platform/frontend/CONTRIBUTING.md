@@ -835,7 +835,8 @@ Common scripts (see `package.json` for full list):
 - `pnpm lint` — ESLint, oxlint (including the `design-system/*` rules) and Prettier check
 - `pnpm format` — Format code
 - `pnpm types` — Type-check
-- `pnpm knip` — Report unused files, exports and dependencies (run `pnpm generate:api` first)
+- `pnpm knip:check` — Fail on unused files, exports and dependencies that `knip-baseline.txt` does not list, as CI's `knip` job does (run `pnpm generate:api` first). If something is used where knip cannot see it, add it to `entry` or `ignore` in `knip.json`, or tag the export `/** @public */`
+- `pnpm knip:baseline` — Rewrite `knip-baseline.txt` from what knip finds now: after you delete code it lists, or when what uses your new code lands in a later pull request of your stack
 - `pnpm lint:ds-baseline` — Rewrite `scripts/eslint-rules/design-system-baseline.json`, the per-file counts of existing design-system violations that `pnpm lint` grandfathers (run it after removing violations, or moving, renaming or splitting a file)
 - `pnpm test:unit` — Run integration/unit tests (Vitest + RTL + MSW)
 - `pnpm test:unit:watch` — Watch mode for integration tests
