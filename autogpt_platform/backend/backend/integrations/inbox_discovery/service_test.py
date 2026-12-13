@@ -694,13 +694,16 @@ def personal_organization(monkeypatch: pytest.MonkeyPatch) -> None:
 @contextmanager
 def _scanning(
     scan: Callable[..., Awaitable[tuple[list[InboxMessageHeader], InboxScanStats]]],
-) -> Iterator[None]:
+) -> Iterator[AsyncMock]:
+    """Gmail scans answered by *scan*; yields the stand-in scanner."""
     with (
         patch.object(service, "is_feature_enabled", AsyncMock(return_value=True)),
-        patch.object(service, "scan_gmail_inbox", AsyncMock(side_effect=scan)),
+        patch.object(
+            service, "scan_gmail_inbox", AsyncMock(side_effect=scan)
+        ) as scanner,
         patch.object(service.product_analytics, "track"),
     ):
-        yield
+        yield scanner
 
 
 async def _finds_github(token: str, client=None):
@@ -779,6 +782,36 @@ async def test_the_personal_organization_keeps_the_keys_from_before_organization
         assert await service.dismiss_detected_tool("user-2", "github", redis=redis)
     assert "inbox-tool-discovery:user-2" in redis.store
     assert redis.sets["inbox-tool-discovery:dismissed-set:user-2"] == {"github"}
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_read_or_written_while_the_personal_organization_cant_be_told(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A guessed key could file a result or a dismissal where the next read
+    doesn't look, so while the lookup fails nothing is scanned, stored or
+    shown, in the personal organization or a team one."""
+
+    async def lookup_fails(user_id: str) -> bool:
+        raise ConnectionError("database unavailable")
+
+    monkeypatch.setattr(service._creds_manager.store, "is_personal_scope", lookup_fails)
+    redis = _FakeRedis()
+    before = {"inbox-tool-discovery:user-1": _google_result(GITHUB).model_dump_json()}
+    redis.store.update(before)
+
+    with _scanning(_finds_github) as scanner:
+        for organization_id in (PERSONAL_ORG, "org-team-a"):
+            with credential_scope(organization_id):
+                await _discover(redis)
+                assert not await service.dismiss_detected_tool(
+                    "user-1", "github", redis=redis
+                )
+                assert await _detected(redis) == [], organization_id
+
+    scanner.assert_not_awaited()
+    assert redis.store == before
+    assert redis.sets == {}
 
 
 @pytest.mark.asyncio

@@ -83,24 +83,24 @@ def _dismissed_key(owner: str) -> str:
 
 async def _results_owner(
     user_id: str, *, timeout_s: float = REDIS_READ_TIMEOUT_S
-) -> str:
+) -> str | None:
     """Whose discovery the keys above hold: the person, in the organization
-    whose connections the scan reads (`credential_organization_id`).
+    whose connections the scan reads (`credential_organization_id`). None
+    when it can't be told whether that organization is their personal one.
 
     Connections are kept per person and organization, so what one
     organization's mailbox shows stays in that organization. The person's
     personal organization keeps the key every discovery had before
     organizations, the person alone, so their cache and dismissals still
-    apply. When that can't be told, the organization's own key: results stay
-    apart rather than mix.
+    apply. With None nothing is read or written: a guessed key could file a
+    result or a dismissal where the next read doesn't look.
     """
     organization_id = credential_organization_id()
     if organization_id is None:
         return user_id
     try:
         async with asyncio.timeout(timeout_s):
-            if await _creds_manager.store.is_personal_scope(user_id):
-                return user_id
+            personal = await _creds_manager.store.is_personal_scope(user_id)
     except Exception:
         logger.debug(
             "Inbox discovery could not tell whether organization %s is user %s's "
@@ -109,7 +109,8 @@ async def _results_owner(
             user_id,
             exc_info=True,
         )
-    return f"{user_id}:{organization_id}"
+        return None
+    return user_id if personal else f"{user_id}:{organization_id}"
 
 
 async def get_dismissed_tool_slugs(
@@ -123,6 +124,8 @@ async def get_dismissed_tool_slugs(
     if not user_id:
         return set()
     owner = await _results_owner(user_id, timeout_s=timeout_s)
+    if owner is None:
+        return set()
     return await _read_dismissed_tool_slugs(owner, redis=redis, timeout_s=timeout_s)
 
 
@@ -164,12 +167,15 @@ async def dismiss_detected_tool(
     """Persist dismissal of a detected tool slug for this user, in the
     organization this runs in. Never raises.
 
-    False, storing nothing, for a slug the catalog cannot detect.
+    False, storing nothing, for a slug the catalog cannot detect, or when it
+    can't be told whose dismissals these are (`_results_owner`).
     """
     normalized = slug.strip().lower()
     if not user_id or normalized not in _DISMISSABLE_SLUGS:
         return False
     owner = await _results_owner(user_id, timeout_s=timeout_s)
+    if owner is None:
+        return False
     try:
         client = redis or await asyncio.wait_for(
             redis_client.get_redis_async(), timeout=timeout_s
@@ -212,6 +218,8 @@ async def get_cached_inbox_discovery(
     if not user_id:
         return None
     owner = await _results_owner(user_id, timeout_s=timeout_s)
+    if owner is None:
+        return None
     return await _get_cached_inbox_discovery(owner, redis=redis, timeout_s=timeout_s)
 
 
@@ -404,7 +412,8 @@ async def discover_inbox_tools(
     short keeps the tools it found, and its provider is scanned again on
     the next discovery. Merges smoothly with existing cached results from
     the other provider. Results are kept per person and organization, as the
-    connections they come from are (`_results_owner`). Never raises.
+    connections they come from are (`_results_owner`), and no scan runs
+    while it can't be told where to keep them. Never raises.
     """
     if not user_id:
         return None
@@ -421,6 +430,8 @@ async def discover_inbox_tools(
         return None
 
     owner = await _results_owner(user_id)
+    if owner is None:
+        return None
     cached = await _get_cached_inbox_discovery(
         owner, redis=redis, timeout_s=REDIS_READ_TIMEOUT_S
     )
@@ -540,6 +551,8 @@ async def get_detected_tools(
     if not user_id:
         return None, []
     owner = await _results_owner(user_id, timeout_s=timeout_s)
+    if owner is None:
+        return None, []
     result = await _get_cached_inbox_discovery(owner, redis=redis, timeout_s=timeout_s)
     if result is None:
         return None, []
