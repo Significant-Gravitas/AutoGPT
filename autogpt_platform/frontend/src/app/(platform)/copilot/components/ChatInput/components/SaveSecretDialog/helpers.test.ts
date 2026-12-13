@@ -32,6 +32,20 @@ describe("SaveSecretDialog helpers", () => {
     });
   });
 
+  it("leaves a longer key that starts with the saved one alone", () => {
+    expect(replaceSecret(`${KEY} ${KEY}Z ${KEY}`, KEY, "[x]")).toEqual({
+      value: `[x] ${KEY}Z [x]`,
+      caret: "[x]".length,
+    });
+  });
+
+  it("replaces a copy that other text runs straight into", () => {
+    expect(replaceSecret(`${KEY}\\n${KEY} _${KEY}.`, KEY, "[x]")).toEqual({
+      value: "[x]\\n[x] _[x].",
+      caret: "[x]".length,
+    });
+  });
+
   it("leaves text without the key alone", () => {
     expect(replaceSecret("no key here", KEY, "[x]")).toBeNull();
   });

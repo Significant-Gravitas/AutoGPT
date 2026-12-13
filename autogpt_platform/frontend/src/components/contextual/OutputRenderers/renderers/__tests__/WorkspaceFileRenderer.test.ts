@@ -3,6 +3,7 @@ import {
   parseWorkspaceURI,
   parseWorkspaceFileID,
   isWorkspaceURI,
+  listWorkspaceURIs,
   buildWorkspaceURI,
 } from "@/lib/workspace-uri";
 import { workspaceFileRenderer } from "../WorkspaceFileRenderer";
@@ -94,6 +95,23 @@ describe("isWorkspaceURI", () => {
     expect(isWorkspaceURI(null)).toBe(false);
     expect(isWorkspaceURI(undefined)).toBe(false);
     expect(isWorkspaceURI(123)).toBe(false);
+  });
+});
+
+describe("listWorkspaceURIs", () => {
+  it("lists one URI, or a list of nothing else", () => {
+    expect(listWorkspaceURIs("workspace://a")).toEqual(["workspace://a"]);
+    expect(listWorkspaceURIs([["workspace://a"], "workspace://b"])).toEqual([
+      "workspace://a",
+      "workspace://b",
+    ]);
+  });
+
+  it("lists nothing for any other value", () => {
+    expect(listWorkspaceURIs([])).toEqual([]);
+    expect(listWorkspaceURIs(["workspace://a", 1])).toEqual([]);
+    expect(listWorkspaceURIs({ file: "workspace://a" })).toEqual([]);
+    expect(listWorkspaceURIs(null)).toEqual([]);
   });
 });
 
