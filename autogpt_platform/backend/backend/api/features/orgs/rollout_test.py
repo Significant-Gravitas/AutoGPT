@@ -1,5 +1,5 @@
-"""Creating or converting an organization needs SHOW_ORG_SETTINGS for the
-caller; every other organization route is left as it was."""
+"""Creating an organization needs SHOW_ORG_SETTINGS for the caller; every
+other organization route is left as it was."""
 
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
@@ -56,7 +56,6 @@ def app(mocker, mock_jwt_user) -> fastapi.FastAPI:
 def org_db(mocker):
     db = mocker.patch("backend.api.features.orgs.routes.org_db")
     db.create_org = AsyncMock(return_value=CREATED)
-    db.convert_personal_org = AsyncMock(return_value=CREATED)
     return db
 
 
@@ -91,33 +90,21 @@ def _create(app: fastapi.FastAPI):
     )
 
 
-def _convert(app: fastapi.FastAPI):
-    return fastapi.testclient.TestClient(app).post(f"/orgs/{ORG_ID}/convert")
-
-
-ROUTES = pytest.mark.parametrize(
-    "call, db_call",
-    [(_create, "create_org"), (_convert, "convert_personal_org")],
-    ids=["create", "convert"],
-)
-
-
-@ROUTES
 @pytest.mark.parametrize(
     "posthog, authoritative",
     [(False, True), (None, True), (True, False)],
     ids=["off", "unanswered", "on-without-the-accounts-details"],
 )
 def test_refused_unless_the_flag_is_on_for_the_account(
-    app, org_db, posthog_answers, mock_jwt_user, call, db_call, posthog, authoritative
+    app, org_db, posthog_answers, mock_jwt_user, posthog, authoritative
 ):
     read = posthog_answers(posthog, authoritative)
 
-    response = call(app)
+    response = _create(app)
 
     assert response.status_code == 403
     assert response.json()["detail"] == REFUSED
-    getattr(org_db, db_call).assert_not_awaited()
+    org_db.create_org.assert_not_awaited()
     read.assert_called_once()
     assert read.call_args.args[:2] == (
         Flag.SHOW_ORG_SETTINGS.value,
@@ -125,35 +112,31 @@ def test_refused_unless_the_flag_is_on_for_the_account(
     )
 
 
-@ROUTES
-def test_allowed_when_the_flag_is_on_for_the_account(
-    app, org_db, posthog_answers, call, db_call
-):
+def test_allowed_when_the_flag_is_on_for_the_account(app, org_db, posthog_answers):
     posthog_answers(True)
 
-    response = call(app)
+    response = _create(app)
 
     assert response.status_code == 200
     assert response.json()["id"] == CREATED.id
-    getattr(org_db, db_call).assert_awaited_once()
+    org_db.create_org.assert_awaited_once()
 
 
-@ROUTES
 @pytest.mark.parametrize(
     "forced, posthog, status",
     [("true", False, 200), ("false", True, 403)],
     ids=["forced-on", "forced-off"],
 )
 def test_the_install_override_decides_over_posthog(
-    app, org_db, posthog_answers, monkeypatch, call, db_call, forced, posthog, status
+    app, org_db, posthog_answers, monkeypatch, forced, posthog, status
 ):
     read = posthog_answers(posthog)
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", forced)
 
-    response = call(app)
+    response = _create(app)
 
     assert response.status_code == status
-    assert getattr(org_db, db_call).await_count == (1 if status == 200 else 0)
+    assert org_db.create_org.await_count == (1 if status == 200 else 0)
     read.assert_not_called()
 
 

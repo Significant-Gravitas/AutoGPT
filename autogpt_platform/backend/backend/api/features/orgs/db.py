@@ -479,7 +479,7 @@ async def delete_org(org_id: str) -> None:
     if org is None:
         raise NotFoundError(f"Organization {org_id} not found")
     if org.isPersonal:
-        raise ValueError("Cannot delete a personal organization. Convert it first.")
+        raise ValueError("Cannot delete a personal organization.")
     if org.deletedAt is not None:
         raise ValueError("Organization is already deleted")
 
@@ -551,9 +551,7 @@ async def add_org_member(
     # A personal org bills the owner's own wallet, so a second member would
     # spend it with no billing permission of their own.
     if await prisma.organization.find_first(where={"id": org_id, "isPersonal": True}):
-        raise ValueError(
-            "Cannot add a member to a personal organization. Convert it first."
-        )
+        raise ValueError("Cannot add a member to a personal organization.")
 
     async with transaction() as tx:
         await _check_membership_count(tx, user_id, joining_org_id=org_id)
