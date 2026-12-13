@@ -40,9 +40,11 @@ from backend.util.architecture_test import (
 
 Route = tuple[str, str]
 
-# Routes that only view and let go once checked. Each reads only. The runs'
-# views also mark the caller's own onboarding step, a row of theirs that no
-# membership scopes, so nothing lands in a scope after a change.
+# Routes that only view and let go once checked. Each reads only, but for
+# rows of the caller's own that no membership scopes, so nothing lands in a
+# scope after a change: the runs' views mark the caller's onboarding step,
+# and the cadence view can record their original personal organization
+# (`PersonalMemoryOrganization`, keyed by user, written once).
 LETS_GO: frozenset[Route] = frozenset(
     {
         ("GET", "/api/builder/counts"),
@@ -56,7 +58,6 @@ LETS_GO: frozenset[Route] = frozenset(
         ("GET", "/api/graphs/{graph_id}/schedules"),
         ("GET", "/api/graphs/{graph_id}/versions"),
         ("GET", "/api/graphs/{graph_id}/versions/{version}"),
-        ("GET", "/api/home"),
         ("GET", "/api/library/agents"),
         ("GET", "/api/library/agents/by-graph/{graph_id}"),
         ("GET", "/api/library/agents/favorites"),
@@ -94,6 +95,10 @@ LETS_GO_AND_CHECKS_AGAIN: dict[Route, str] = {
 # and what they write.
 HOLDS_THOUGH_IT_VIEWS: dict[Route, str] = {
     ("GET", "/api/builder/search"): "records the search in the workspace",
+    ("GET", "/api/home"): (
+        "seeds each expert's credential allow-list the first time its roster "
+        "reads it (`expert_credential_providers`)"
+    ),
 }
 
 # Every call of a barrier that may only view, by file and the function it
@@ -164,6 +169,8 @@ _ACCESS = {
 _ACTIONS = {"live_resource_permission_barrier": ((3, "org_action"), (4, "team_action"))}
 _ALWAYS_VIEWS = {"agent_graph_view_barrier", "view_takes_workflow_locks"}
 _NOT_VIEWS = {"create", "execute", "delete"}
+# The check itself: the barrier every other one opens, and its answer.
+_THE_CHECK_ITSELF = {"_live_context_barrier", "_checked_read"}
 
 
 def test_only_the_listed_routes_let_go_after_their_check():
@@ -206,6 +213,28 @@ def test_every_listed_view_barrier_is_still_there():
     stale = sorted(set(VIEW_BARRIERS) - set(_view_barrier_sites()))
 
     assert not stale, "\n".join(stale)
+
+
+def test_only_the_scanned_barriers_can_answer_from_a_check():
+    """The scan above watches every barrier that may answer from the request's
+    check: each one that says whether it only views (``for_view``) or asks
+    for the check itself (`_checked_read`). Any other, such as the one the
+    spend views read roles under (`live_org_context_barrier`), takes and
+    holds the locks wherever it runs, so it needs no listing; one that starts
+    answering from the check fails here until the scan watches it too."""
+    tree = _parsed(pathlib.Path(BACKEND_ROOT, _BARRIERS_MODULE))
+    answering = {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name not in _THE_CHECK_ITSELF
+        and any(_may_answer_from_a_check(call) for call in ast.walk(node))
+    }
+
+    assert answering == {*_ACCESS, *_ACTIONS}, (
+        "Add each barrier that may answer from the request's check to the "
+        "scan (_ACCESS or _ACTIONS), then list its calls in VIEW_BARRIERS."
+    )
 
 
 @pytest.mark.parametrize(
@@ -336,6 +365,19 @@ def _may_only_view(call: ast.Call) -> bool:
             return only_views(OrgAction[org.attr], TeamAction[team.attr])
         return True
     return False
+
+
+def _may_answer_from_a_check(node: ast.AST) -> bool:
+    """Whether *node* asks for the request's check (`_checked_read`), or
+    opens the context barrier saying whether it only views."""
+    if not isinstance(node, ast.Call):
+        return False
+    name = _called_name(node.func)
+    if name == "_checked_read":
+        return True
+    return name == "_live_context_barrier" and any(
+        keyword.arg == "for_view" for keyword in node.keywords
+    )
 
 
 def _called_name(func: ast.expr) -> str | None:

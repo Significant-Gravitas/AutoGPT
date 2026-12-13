@@ -3788,6 +3788,53 @@ async def test_fork_library_agent_allows_team_viewer_and_forwards_tenancy(mocker
 
 
 @pytest.mark.asyncio
+async def test_fork_library_agent_refuses_where_the_caller_may_not_create(mocker):
+    """The copy is written where the request acts, under a check there for
+    creating, taken before the source is read: refused, nothing is copied."""
+    candidate = MagicMock(
+        userId="u1",
+        isDeleted=False,
+        organizationId="org-1",
+        teamId="team-1",
+        agentGraphId="g1",
+        agentGraphVersion=1,
+        settings={},
+    )
+    library_client = mocker.patch("prisma.models.LibraryAgent.prisma")
+    library_client.return_value.find_unique = AsyncMock(return_value=candidate)
+    checked: list[str] = []
+
+    @asynccontextmanager
+    async def may_only_view(_user_id, _org_id, _team_id, access, *_args, **_kwargs):
+        checked.append(access)
+        yield access != "create"
+
+    mocker.patch.object(db, "live_resource_access_barrier", may_only_view)
+    mocker.patch.object(
+        db.graph_db, "get_graph", new=AsyncMock(return_value=MagicMock())
+    )
+    new_graph = MagicMock()
+    fork_mock = mocker.patch.object(
+        db.graph_db, "fork_graph", new=AsyncMock(return_value=new_graph)
+    )
+    mocker.patch.object(
+        db, "before_graph_activate", new=AsyncMock(return_value=new_graph)
+    )
+    create_mock = mocker.patch.object(
+        db, "create_library_agent", new=AsyncMock(return_value=[MagicMock()])
+    )
+
+    with pytest.raises(NotAuthorizedError, match="Resource scope is inactive"):
+        await db.fork_library_agent(
+            "la-1", "u1", organization_id="org-1", team_id="team-2"
+        )
+
+    assert checked == ["create"]
+    fork_mock.assert_not_awaited()
+    create_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_fork_library_agent_conceals_non_owner_cross_org_copy(mocker):
     candidate = MagicMock(
         userId="owner",

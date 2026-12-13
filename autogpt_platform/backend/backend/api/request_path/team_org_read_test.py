@@ -33,6 +33,7 @@ from pytest_mock import MockerFixture
 
 from backend.api.external.v2 import tenancy as v2_tenancy
 from backend.api.features.builder import db as builder_db
+from backend.api.features.experts import credentials as expert_credentials
 from backend.api.features.library import _schedule_info
 from backend.api.features.library import db as library_db
 from backend.api.features.library import shared_entries
@@ -609,6 +610,64 @@ async def test_a_builder_search_records_the_search_under_its_locks(
     assert found and found[0] is not None, "the search landed after the removal"
 
 
+async def test_home_seeds_its_experts_credentials_under_its_locks(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """`GET /api/home` only views, but its roster seeds each expert's
+    credential allow-list the first time it reads it
+    (`expert_credential_providers`): a write, so it holds its locks until it
+    returns. A removal that starts just before the seed is stamped waits for
+    it, and finds the expert seeded when it gets them."""
+    me, org_id, team_id = await _team_member(accounts, monkeypatch)
+    expert = await prisma.expert.create(
+        data={
+            "ownerUserId": me.user_id,
+            "name": "Scout",
+            "role": "Research",
+            "identity": "Finds things out.",
+            "organizationId": org_id,
+            "teamId": team_id,
+        }
+    )
+    paused = _Pause()
+    stamp_seeded = expert_credentials._stamp_seeded
+
+    async def stamp_after_a_pause(expert_id: str) -> None:
+        await paused.here()
+        await stamp_seeded(expert_id)
+
+    monkeypatch.setattr(expert_credentials, "_stamp_seeded", stamp_after_a_pause)
+    found: list[object] = []
+
+    async def look(tx: Prisma) -> None:
+        row = await tx.expert.find_unique(where={"id": expert.id})
+        found.append(row.credentialsSeededAt if row is not None else None)
+
+    loading = asyncio.create_task(
+        api.get("/api/home", headers=me.headers(org_id=org_id, team_id=team_id))
+    )
+    removal: asyncio.Task | None = None
+    try:
+        async with asyncio.timeout(LOCK_WAIT):
+            await paused.reached.wait()
+        removal = asyncio.create_task(_suspend_in_team(me, team_id, look))
+        waited = await _waits(removal, _scope_locks(me, org_id, team_id))
+    finally:
+        # Home is the lock holder: let it go before awaiting the removal.
+        paused.go_on.set()
+        async with asyncio.timeout(LOCK_WAIT):
+            response = await loading
+        if removal is not None:
+            async with asyncio.timeout(LOCK_WAIT):
+                await removal
+
+    assert waited, "the removal didn't wait for Home's seed"
+    assert response.status_code == 200, response.text
+    assert found and found[0] is not None, "the seed landed after the removal"
+
+
 async def _let_go_within(key: str, seconds: float) -> bool:
     """Whether no session holds *key* any more within *seconds*."""
     try:
@@ -706,12 +765,12 @@ async def test_someone_who_only_views_a_team_is_answered_from_their_check_only_t
     round_trips: CountRoundTrips,
 ):
     """An org admin who isn't in the team may only view it (`team_access`).
-    No request builds their view-only context yet (the request gate is a
-    later change), so it is recorded here as a read's check records one, in
-    a request that opened its record as a read's check does. It
-    answers a barrier that views, with no round trip, and never one that
-    creates: that one takes the locks and reads the membership again, which
-    has no place for them in the team, so it is refused."""
+    Their view-only context is recorded here directly, as a read's check
+    records one, in a request that opened its record as a read's check does,
+    so this pins the record's rule on its own. It answers a barrier that
+    views, with no round trip, and never one that creates: that one takes
+    the locks and reads the membership again, which has no place for them in
+    the team, so it is refused."""
     owner, admin = await accounts.personal(), await accounts.personal()
     org_id, team_id = await accounts.team_org(owner)
     await prisma.orgmember.create(

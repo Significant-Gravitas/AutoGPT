@@ -522,7 +522,7 @@ async def get_library_agent(
     ):
         raise NotFoundError(f"Library agent #{id} not found")
 
-    schedules: asyncio.Future[library_model.ScheduleInfo] | None = None
+    schedules: asyncio.Task[library_model.ScheduleInfo] | None = None
     try:
         async with live_resource_access_barrier(
             user_id,
@@ -534,8 +534,10 @@ async def get_library_agent(
                 raise NotAuthorizedError("Resource scope is inactive")
             # The schedules come from the scheduler, which can be slow: read
             # them beside the entry, not under the workflow's lock, whose
-            # transaction holds a request slot while it is open.
-            schedules = asyncio.ensure_future(
+            # transaction holds a request slot while it is open. Started
+            # before the entry is read again under that lock, so the two
+            # overlap; an entry gone meanwhile costs one scheduler read.
+            schedules = asyncio.create_task(
                 _fetch_schedule_info(
                     user_id, graph_id=candidate.agentGraphId, exact_scope=True
                 )
