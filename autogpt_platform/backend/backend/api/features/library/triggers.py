@@ -14,6 +14,7 @@ from backend.api.features.orgs.db import resolve_member_tenancy
 from backend.data.graph import get_graph
 from backend.data.integrations import get_webhook
 from backend.data.model import CredentialsMetaInput, GraphInput
+from backend.data.outside_call_barriers import holds_its_barrier_across_outside_calls
 from backend.data.tenancy import (
     agent_graph_attachment_barrier,
     live_resource_access_barrier,
@@ -63,6 +64,11 @@ async def _resolve_private_expert_tenancy(
         raise MissingConfigError(_EXPERT_WORKSPACE_UNAVAILABLE) from e
 
 
+# This, `update_triggered_preset` and `delete_preset_with_webhook_cleanup`
+# register, replace or remove the provider's webhook while they hold their
+# barrier, so they keep a request's bounds until that call moves out of it
+# (`backend.data.outside_call_barriers`).
+@holds_its_barrier_across_outside_calls
 async def setup_triggered_preset(
     *,
     user_id: str,
@@ -283,6 +289,7 @@ async def _setup_triggered_preset_locked(
         raise
 
 
+@holds_its_barrier_across_outside_calls
 async def update_triggered_preset(
     *,
     user_id: str,
@@ -498,6 +505,7 @@ async def _update_triggered_preset_locked(
     return updated
 
 
+@holds_its_barrier_across_outside_calls
 async def delete_preset_with_webhook_cleanup(
     *,
     user_id: str,

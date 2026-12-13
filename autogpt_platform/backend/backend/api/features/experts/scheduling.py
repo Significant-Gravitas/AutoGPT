@@ -23,6 +23,7 @@ from backend.copilot.dream.registry import sync_expert_scope
 from backend.data.db_accessors import experts_db as expert_data
 from backend.data.expert_spend import get_weekly_spend, reset_weekly_spend
 from backend.data.model import CredentialsMetaInput
+from backend.data.outside_call_barriers import holds_its_barrier_across_outside_calls
 from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
@@ -54,6 +55,10 @@ def effective_weekly_budget(row: prisma.models.Expert) -> int | None:
     return budget if budget > 0 else None
 
 
+# It asks the scheduler for the schedule while it holds the workflow's barrier,
+# so it keeps a request's bounds until that call moves out of it
+# (`backend.data.outside_call_barriers`).
+@holds_its_barrier_across_outside_calls
 async def create_workflow_schedule(
     workflow_row_id: str,
     expert_id: str,

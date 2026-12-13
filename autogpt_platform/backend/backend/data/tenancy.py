@@ -56,6 +56,10 @@ from backend.data.db_errors import LOCK_NOT_AVAILABLE, sqlstate
 from backend.data.lease_mode import unheld_lease_id
 from backend.data.lease_policy import holds_lease, request_needs_locks
 from backend.data.live_leases import LiveLeases
+from backend.data.outside_call_barriers import (
+    forget_request_bounds,
+    keeps_request_bounds,
+)
 from backend.data.request_scopes import (
     checked_context,
     forget_request_scopes,
@@ -278,7 +282,8 @@ async def live_request_transaction(
     waits for a lock at most ``OUTSIDE_REQUEST_LOCK_TIMEOUT``, past which it
     raises `ScopeLocksBusyError`, which the database manager's clients retry.
     A change stuck holding a lock then fails the call rather than keeping its
-    slot."""
+    slot. A call that holds its barrier across a call outside the database
+    keeps a request's bounds (`backend.data.outside_call_barriers`)."""
     request_client = client or prisma
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open:
@@ -288,16 +293,12 @@ async def live_request_transaction(
             return
         nested_slot_wait()
 
-    outside_a_request = not in_request()
+    bounded = not in_request() and not keeps_request_bounds()
     async with request_slot(bounded_wait=bounded_wait):
         async with request_client.tx(
-            timeout=(
-                TRANSACTION_TIMEOUT
-                if outside_a_request
-                else LIVE_ACTION_TRANSACTION_TIMEOUT
-            )
+            timeout=TRANSACTION_TIMEOUT if bounded else LIVE_ACTION_TRANSACTION_TIMEOUT
         ) as tx:
-            if outside_a_request:
+            if bounded:
                 await tx.query_raw(
                     "SELECT set_config('lock_timeout', $1, true)",
                     f"{OUTSIDE_REQUEST_LOCK_TIMEOUT // timedelta(milliseconds=1)}ms",
@@ -307,7 +308,7 @@ async def live_request_transaction(
             try:
                 yield tx
             except DataError as error:
-                if not outside_a_request or sqlstate(error) != LOCK_NOT_AVAILABLE:
+                if not bounded or sqlstate(error) != LOCK_NOT_AVAILABLE:
                     raise
                 raise ScopeLocksBusyError(
                     "A lock this call needs stayed held for "
@@ -398,8 +399,11 @@ async def _request_or_direct_transaction(
             yield active.tx
         return
     # A lease's barrier passes its own client: its transaction is on the
-    # lease pool's slots, never on a request's, even in a request.
-    if client is None:
+    # lease pool's slots, never on a request's, even in a request. Outside a
+    # request, a call that holds its barrier across a call outside the
+    # database keeps the transaction it had before the bounds: no slot, a
+    # request's lifetime (`backend.data.outside_call_barriers`).
+    if client is None and (in_request() or not keeps_request_bounds()):
         # Nothing is open yet: a personal owner's call, whose scopes needed no
         # locks (`_unlocked_context`, or the read outside a request in
         # `_live_context_barrier`), or one whose first barrier is this one.
@@ -546,8 +550,9 @@ async def release_all_live_transaction_leases() -> None:
 def context_without_live_tenancy_scopes() -> Context:
     """This context for work that outlives the request or barrier it starts
     in: without the request's transaction, the scopes and workflows held
-    around it, or the request's record, so its barriers take locks of their
-    own, in a transaction of their own."""
+    around it, the request's record, or the request's bounds a listed call
+    keeps (`backend.data.outside_call_barriers`), so its barriers take locks
+    of their own, in a transaction of their own, with bounds of their own."""
     context = copy_context()
 
     def clear() -> None:
@@ -556,6 +561,7 @@ def context_without_live_tenancy_scopes() -> Context:
         _active_actor_scopes.set(frozenset())
         _active_graph_scopes.set(frozenset())
         forget_request_scopes()
+        forget_request_bounds()
 
     context.run(clear)
     return context

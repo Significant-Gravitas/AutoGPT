@@ -14,6 +14,7 @@ from prisma.errors import DataError, RawQueryError
 from prometheus_client import REGISTRY
 
 from backend.data import request_scopes, request_slots, tenancy
+from backend.data.outside_call_barriers import request_bounds_kept
 from backend.data.tenancy import (
     BILLING_ONLY_ORG_ROLE,
     BILLING_ONLY_TEAM_ROLE,
@@ -159,6 +160,61 @@ async def test_outside_a_request_the_transaction_and_its_lock_waits_are_bounded(
     fake_prisma.tx.assert_called_once_with(timeout=timedelta(seconds=30))
     tx.query_raw.assert_awaited_once_with(
         "SELECT set_config('lock_timeout', $1, true)", "10000ms"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_call_held_across_an_outside_call_keeps_a_requests_bounds(mocker):
+    """One of the calls that hold their barrier while they call a provider or
+    the scheduler (`backend.data.outside_call_barriers`): outside a request,
+    its transaction keeps a request's 31 minutes and no bound on lock waits,
+    so a slow outside call can't outlive it."""
+    transaction = MagicMock()
+    tx = _tx()
+    transaction.__aenter__ = AsyncMock(return_value=tx)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    fake_prisma = MagicMock()
+    fake_prisma.tx.return_value = transaction
+    mocker.patch.object(tenancy, "prisma", fake_prisma)
+
+    with request_bounds_kept():
+        async with tenancy.live_request_transaction():
+            pass
+
+    fake_prisma.tx.assert_called_once_with(
+        timeout=tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT
+    )
+    tx.query_raw.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inside_a_request, slots", [(False, 0), (True, 1)])
+async def test_a_workflow_lock_held_across_an_outside_call_takes_no_slot(
+    mocker, monkeypatch, inside_a_request: bool, slots: int
+):
+    """Outside a request it keeps the transaction it had before the bounds,
+    off the slots; in a request nothing changes."""
+    fake_prisma = _fake_transactions(mocker)
+    slots_taken = 0
+    take_slot = tenancy.request_slot
+
+    @asynccontextmanager
+    async def counted_slot(*, bounded_wait: bool = False):
+        nonlocal slots_taken
+        slots_taken += 1
+        async with take_slot(bounded_wait=bounded_wait):
+            yield
+
+    monkeypatch.setattr(tenancy, "request_slot", counted_slot)
+
+    with request_scopes.request_scope_record() if inside_a_request else nullcontext():
+        with request_bounds_kept():
+            async with tenancy.agent_graph_attachment_barriers(["graph-1"]):
+                pass
+
+    assert slots_taken == slots
+    fake_prisma.tx.assert_called_once_with(
+        timeout=tenancy.LIVE_ACTION_TRANSACTION_TIMEOUT
     )
 
 
