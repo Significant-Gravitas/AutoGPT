@@ -1,5 +1,6 @@
-"""Creating an organization needs SHOW_ORG_SETTINGS for the caller; every
-other organization route is left as it was."""
+"""Creating an organization needs organizations on for the caller's own
+account, and the org list shows a team org only to an account that has them
+on. A personal account's list is answered without asking either."""
 
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
@@ -11,6 +12,7 @@ from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from autogpt_libs.auth.models import RequestContext
 
+from backend.api.features.orgs import rollout
 from backend.api.features.orgs.model import OrgResponse
 from backend.api.features.orgs.routes import router as org_router
 from backend.util.feature_flag import Flag
@@ -140,13 +142,42 @@ def test_the_install_override_decides_over_posthog(
     read.assert_not_called()
 
 
-def test_other_org_routes_ignore_the_flag(app, org_db, posthog_answers):
-    """Existing team organizations keep working with the flag off."""
-    read = posthog_answers(False)
-    org_db.list_user_orgs = AsyncMock(return_value=[CREATED])
-    org_db.delete_org = AsyncMock()
-    client = fastapi.testclient.TestClient(app)
+PERSONAL = CREATED.model_copy(update={"id": ORG_ID, "is_personal": True})
 
-    assert client.get("/orgs").status_code == 200
-    assert client.delete(f"/orgs/{ORG_ID}").status_code == 204
-    read.assert_not_called()
+
+@pytest.mark.real_org_access
+def test_a_personal_account_lists_its_org_without_asking_the_gate(
+    app, org_db, posthog_answers, mocker
+):
+    """The one org read every browser makes: an account whose only org is its
+    personal one gets today's answer, and nothing about organizations is
+    read for it."""
+    read = posthog_answers(False)
+    read.side_effect = AssertionError("the flag was read")
+    for name in ("has_org_access", "has_own_org_access"):
+        mocker.patch.object(
+            rollout, name, AsyncMock(side_effect=AssertionError("a grant was read"))
+        )
+    org_db.list_user_orgs = AsyncMock(return_value=[PERSONAL])
+
+    response = fastapi.testclient.TestClient(app).get("/orgs")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == [PERSONAL.model_dump(mode="json")]
+
+
+@pytest.mark.parametrize(
+    "posthog, listed", [(False, [ORG_ID]), (True, [ORG_ID, "org-new"])]
+)
+def test_the_list_holds_team_orgs_only_with_organizations_on(
+    app, org_db, posthog_answers, posthog, listed
+):
+    """With organizations off, a member of a team org sees only its personal
+    org; with them on, both, in the order the data layer gave them."""
+    posthog_answers(posthog)
+    org_db.list_user_orgs = AsyncMock(return_value=[PERSONAL, CREATED])
+
+    response = fastapi.testclient.TestClient(app).get("/orgs")
+
+    assert response.status_code == 200, response.text
+    assert [org["id"] for org in response.json()] == listed

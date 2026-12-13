@@ -1,8 +1,8 @@
 """An admin turns organizations on and off for one account, and for one team
-organization whoever owns it, through the real app's admin API.
-
-Nothing reads these switches yet: until the organization gate does, a granted
-account gets the same answers from the organization API as any other.
+organization whoever owns it, through the real app's admin API; and the
+organization API follows: a granted account makes a team organization and
+invites someone, who gets organizations from it, and a revoke turns both off
+at once while they can still leave.
 """
 
 import uuid
@@ -12,12 +12,17 @@ import pytest
 from autogpt_libs.auth import get_optional_user_id, get_user_id
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
+from backend.api import org_rollout
 from backend.api.features.orgs.db import create_org, get_user_default_team
 from backend.api.rest_api import app
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
+# These read the real grants (see `no_org_access_grants` in the conftest).
+pytestmark = pytest.mark.real_org_access
+
 ACCESS = "/api/admin/org-access"
+REFUSED = "Organization collaboration is not enabled for this account"
 
 
 class _Account:
@@ -61,8 +66,10 @@ def flag_off(monkeypatch: pytest.MonkeyPatch, mocker) -> None:
 @pytest.fixture
 async def client():
     # Restored, not cleared: the session's SpinTestServer keeps its own
-    # get_user_id override on this app.
+    # get_user_id override on this app. The gate's boundary is installed
+    # again as rest_api does, in case a test before cleared the overrides.
     previous = dict(app.dependency_overrides)
+    org_rollout.install_org_rollout_boundary(app)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
@@ -73,6 +80,8 @@ async def client():
 async def _as(
     client: httpx.AsyncClient, account: _Account, method: str, url: str, **kwargs
 ) -> httpx.Response:
+    """A request as *account*. No cached answer is dropped: what a request
+    sees is what the app's own caching gives it."""
     app.dependency_overrides[get_jwt_payload] = account.payload
     app.dependency_overrides[get_user_id] = lambda: account.user_id
     app.dependency_overrides[get_optional_user_id] = lambda: account.user_id
@@ -141,15 +150,7 @@ async def test_an_admin_switches_an_account_and_its_organization_on_and_off(
     assert listed.status_code == 200, listed.text
     assert [g["user_id"] for g in listed.json()["grants"]] == [owner.user_id]
 
-    # Nothing reads the grant yet: the organization API answers as before.
-    refused = await _as(
-        client,
-        owner,
-        "POST",
-        "/api/orgs",
-        json={"name": "Acme", "slug": f"acme-{uuid.uuid4().hex[:8]}"},
-    )
-    assert refused.status_code == 403, refused.text
+    # With only its personal organization, it lists that one as before.
     orgs_after = await _as(client, owner, "GET", "/api/orgs")
     assert orgs_after.json() == orgs_before.json()
 
@@ -202,6 +203,92 @@ async def test_an_admin_switches_an_account_and_its_organization_on_and_off(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_grant_turns_organizations_on_for_an_account_and_the_people_it_invites(
+    server: SpinTestServer, flag_off: None, client: httpx.AsyncClient
+):
+    owner = await _account("owner")
+    invitee = await _account("invitee")
+    admin = await _account("admin", role="admin")
+    new_org = {"name": "Acme", "slug": f"acme-{uuid.uuid4().hex[:8]}"}
+
+    # Off by default: the API refuses to make one.
+    refused = await _as(client, owner, "POST", "/api/orgs", json=new_org)
+    assert refused.status_code == 403, refused.text
+
+    granted = await _as(
+        client, admin, "PUT", f"{ACCESS}/users/{owner.user_id}", json={}
+    )
+    assert granted.status_code == 200, granted.text
+
+    # On: the owner makes a team organization and invites someone...
+    created = await _as(client, owner, "POST", "/api/orgs", json=new_org)
+    assert created.status_code == 200, created.text
+    org_id = created.json()["id"]
+    in_org = {"X-Org-Id": org_id}
+    invited = await _as(
+        client,
+        owner,
+        "POST",
+        f"/api/orgs/{org_id}/invitations",
+        json={"email": invitee.email},
+        headers=in_org,
+    )
+    assert invited.status_code == 200, invited.text
+    team = await _as(
+        client,
+        owner,
+        "POST",
+        f"/api/orgs/{org_id}/workspaces",
+        json={"name": "Projects", "join_policy": "OPEN"},
+        headers=in_org,
+    )
+    assert team.status_code == 200, team.text
+    team_url = f"/api/orgs/{org_id}/workspaces/{team.json()['id']}"
+    # ...who gets organizations from it: they join it, and act in it.
+    token = invited.json()["token"]
+    accepted = await _as(client, invitee, "POST", f"/api/invitations/{token}/accept")
+    assert accepted.status_code == 200, accepted.text
+    joined = await _as(client, invitee, "POST", f"{team_url}/join", headers=in_org)
+    assert joined.status_code == 200, joined.text
+    members = f"/api/orgs/{org_id}/members"
+    seen = await _as(client, invitee, "GET", members, headers=in_org)
+    assert seen.status_code == 200, seen.text
+
+    # Off again: both are refused at once, without waiting out a cache, and
+    # the organization leaves both their lists...
+    revoked = await _as(client, admin, "DELETE", f"{ACCESS}/users/{owner.user_id}")
+    assert revoked.status_code == 200, revoked.text
+    for account in (owner, invitee):
+        off = await _as(client, account, "GET", members, headers=in_org)
+        assert (off.status_code, off.json()["detail"]) == (403, REFUSED)
+        listed = await _as(client, account, "GET", "/api/orgs")
+        assert [org["is_personal"] for org in listed.json()] == [True]
+    # ...and the invitee can still leave.
+    left = await _as(client, invitee, "POST", f"{team_url}/leave", headers=in_org)
+    assert left.status_code == 204, left.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_revoke_turns_an_account_off_at_once(
+    server: SpinTestServer, flag_off: None, client: httpx.AsyncClient
+):
+    """A revoke drops the account's own cached answer: its next request is
+    refused, not let through until the cache runs out. The address asked for
+    is already taken, so the create fails after the gate and makes nothing."""
+    owner = await _account("owner")
+    admin = await _account("admin", role="admin")
+    listed = await _as(client, owner, "GET", "/api/orgs")
+    taken = {"name": "Taken", "slug": listed.json()[0]["slug"]}
+
+    await _as(client, admin, "PUT", f"{ACCESS}/users/{owner.user_id}", json={})
+    let_through = await _as(client, owner, "POST", "/api/orgs", json=taken)
+    assert let_through.status_code == 400, let_through.text
+
+    await _as(client, admin, "DELETE", f"{ACCESS}/users/{owner.user_id}")
+    refused = await _as(client, owner, "POST", "/api/orgs", json=taken)
+    assert refused.status_code == 403, refused.text
+
+
 async def test_a_switch_records_the_admin_not_the_account_they_act_as(
     server: SpinTestServer, client: httpx.AsyncClient
 ):

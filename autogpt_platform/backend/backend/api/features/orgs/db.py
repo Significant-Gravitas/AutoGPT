@@ -714,15 +714,20 @@ async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) 
 async def transfer_ownership(
     org_id: str, current_owner_id: str, new_owner_id: str
 ) -> None:
-    """Hand ownership to another member. The release only matches while the caller
-    still owns the org, so a concurrent second transfer finds nothing to release."""
+    """Hand ownership to another member, who becomes an admin too; the old
+    owner stays in the organization as an admin. The release only matches
+    while the caller still owns the org, so a concurrent second transfer finds
+    nothing to release."""
     if current_owner_id == new_owner_id:
         raise ValueError("Cannot transfer ownership to the same user")
 
     async with transaction() as tx:
+        # An admin turning either owner's account on or off waits for the
+        # transfer, so it reaches the organization where the transfer leaves it.
+        await lock_account_orgs(tx, current_owner_id, new_owner_id)
         released = await tx.orgmember.update_many(
             where={"orgId": org_id, "userId": current_owner_id, "isOwner": True},
-            data={"isOwner": False},
+            data={"isOwner": False, "isAdmin": True},
         )
         if released != 1:
             raise ValueError("Current user is not the org owner")

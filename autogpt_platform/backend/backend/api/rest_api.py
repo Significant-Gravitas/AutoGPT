@@ -96,6 +96,7 @@ import backend.data.user
 import backend.integrations.webhooks.utils
 import backend.util.service
 import backend.util.settings
+from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.session_auth import require_active_auth_session
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.api.utils.uvicorn_options import rest_api_uvicorn_options
@@ -343,6 +344,7 @@ app = fastapi.FastAPI(
     docs_url=docs_url,
     generate_unique_id_function=custom_generate_unique_id,
 )
+install_org_rollout_boundary(app)
 
 for authenticated_app in (app, external_api, v1_app, v2_app):
     authenticated_app.state.jwt_payload_validator = require_active_auth_session
