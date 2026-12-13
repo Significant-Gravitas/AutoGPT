@@ -3,6 +3,7 @@ import type { GrantListResponse } from "@/app/api/__generated__/models/grantList
 import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import type { SelectOption } from "@/components/atoms/Select/Select";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 // The grant's principal is always a team in this UI (org-home / user grants
 // aren't offered here).
@@ -79,7 +80,7 @@ export type ShareView =
   | { kind: "error" }
   | { kind: "form" }
   | { kind: "join"; team: TeamToJoin }
-  | { kind: "cannot"; reason: CannotShareReason | null };
+  | { kind: "cannot"; reason: CannotShareReason | null; hasShares: boolean };
 
 export function shareView(args: {
   isNotAllowed: boolean;
@@ -92,20 +93,40 @@ export function shareView(args: {
   if (args.listing.may_share) return { kind: "form" };
   if (args.listing.team_to_join)
     return { kind: "join", team: args.listing.team_to_join };
-  return { kind: "cannot", reason: args.listing.cannot_share_reason ?? null };
+  return {
+    kind: "cannot",
+    reason: args.listing.cannot_share_reason ?? null,
+    hasShares: args.listing.grants.length > 0,
+  };
 }
 
 // Why the server says they can't share a workflow, and what they can do next.
-export function cannotShareCopy(
-  reason: CannotShareReason | null,
-  ownerType: string | null | undefined,
-): string {
-  if (reason === CannotShareReason.team_role)
+// The first sentence of each reason is the server's refusal for it (`_message`
+// in the backend's `orgs/grant_access.py`); change both together.
+export function cannotShareCopy(args: {
+  reason: CannotShareReason | null;
+  ownerType: string | null | undefined;
+  hasShares: boolean;
+}): string {
+  if (args.reason === CannotShareReason.team_role)
     return "Your role in this workflow's team doesn't cover its workflows, so you can't share it. One of the team's admins can change your role.";
-  if (reason === CannotShareReason.team_deleted)
-    return "This workflow's team was deleted, so it can't be shared. You can still stop sharing it with the teams below.";
-  if (reason === CannotShareReason.not_allowed) return whoMayShare(ownerType);
+  if (args.reason === CannotShareReason.team_deleted)
+    return args.hasShares
+      ? "This workflow's team was deleted, so it can't be shared. You can still revoke access for the teams below."
+      : "This workflow's team was deleted, so it can't be shared.";
+  if (args.reason === CannotShareReason.not_allowed)
+    return whoMayShare(args.ownerType);
   return "You can’t share this workflow.";
+}
+
+// A refused share can mean their place changed, such as leaving the
+// workflow's team; a missing team or workflow, that one was deleted. Either
+// way the dialog asks the server again what they may do, and which teams
+// there are.
+export function shareFailureNeedsRefresh(error: unknown): boolean {
+  return (
+    error instanceof ApiError && (error.status === 403 || error.status === 404)
+  );
 }
 
 export function teamName(

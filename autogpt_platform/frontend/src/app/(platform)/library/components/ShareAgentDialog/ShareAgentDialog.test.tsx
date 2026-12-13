@@ -9,6 +9,7 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -165,6 +166,32 @@ async function openTeamSelect() {
   const select = await screen.findByRole("combobox", { name: "Team" });
   await waitFor(() => expect(select.hasAttribute("disabled")).toBe(false));
   fireEvent.click(select);
+}
+
+// For a test that reads what the dialog asked the server.
+function testQueryClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+// Longer than any request a failure would set off a moment late.
+const QUIET_MS = 200;
+
+// A failure the dialog must not answer by asking the server again: give it
+// time to send any such request, even late, and let every request finish,
+// before the test counts them.
+async function settle(queryClient: QueryClient) {
+  await act(() => new Promise((resolve) => setTimeout(resolve, QUIET_MS)));
+  await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+}
+
+function renderWithToasts(agent: LibraryAgent, queryClient: QueryClient) {
+  return render(
+    <>
+      <ShareAgentDialog agent={agent} isOpen setIsOpen={() => {}} />
+      <Toaster />
+    </>,
+    { queryClient },
+  );
 }
 
 beforeEach(() => {
@@ -434,6 +461,11 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
     expect(
       within(joinFirst).getByText("Join Growth to share its workflows."),
     ).toBeDefined();
+    expect(
+      within(joinFirst).getByText(
+        "You can still see which teams this workflow is shared with, and revoke their access.",
+      ),
+    ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
     expect(screen.queryByTestId("share-restriction")).toBeNull();
@@ -500,7 +532,7 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
     const joinFirst = await screen.findByTestId("share-join-first");
     expect(
       within(joinFirst).getByText(
-        "Growth is private, so one of its admins needs to add you. You can still see who this workflow is shared with, and stop sharing it.",
+        "Growth is private, so one of its admins needs to add you. You can still see which teams this workflow is shared with, and revoke their access.",
       ),
     ).toBeDefined();
     expect(within(joinFirst).queryByRole("button")).toBeNull();
@@ -641,20 +673,28 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
     [
       "their role in the team doesn't cover its workflows",
       "team_role",
+      [SHARED_WITH_PLATFORM],
       "Your role in this workflow's team doesn't cover its workflows, so you can't share it. One of the team's admins can change your role.",
     ],
     [
       "the team was deleted",
       "team_deleted",
-      "This workflow's team was deleted, so it can't be shared. You can still stop sharing it with the teams below.",
+      [SHARED_WITH_PLATFORM],
+      "This workflow's team was deleted, so it can't be shared. You can still revoke access for the teams below.",
+    ],
+    [
+      "the team was deleted and nothing is shared",
+      "team_deleted",
+      [],
+      "This workflow's team was deleted, so it can't be shared.",
     ],
   ] as const)(
     "says why they can't share when %s, and what they can do",
-    async (_why, reason, copy) => {
+    async (_why, reason, grants, copy) => {
       server.use(
         http.get(GRANTS_URL, () =>
           HttpResponse.json(
-            listing([SHARED_WITH_PLATFORM], {
+            listing([...grants], {
               may_share: false,
               cannot_share_reason: reason,
             }),
@@ -669,7 +709,9 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
         (await screen.findByTestId("share-cannot-share")).textContent,
       ).toBe(copy);
       expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
-      expect(screen.getByTestId("share-grant-row")).toBeDefined();
+      expect(screen.queryAllByTestId("share-grant-row")).toHaveLength(
+        grants.length,
+      );
     },
   );
 
@@ -696,29 +738,65 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
       ),
     );
 
-    render(
-      <>
-        <ShareAgentDialog
-          agent={GROWTHS_AGENT_IN_PLATFORM}
-          isOpen
-          setIsOpen={() => {}}
-        />
-        <Toaster />
-      </>,
-    );
+    const queryClient = testQueryClient();
+
+    renderWithToasts(GROWTHS_AGENT_IN_PLATFORM, queryClient);
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Join Growth" }),
     );
 
     expect(await screen.findByText("Couldn't join team")).toBeDefined();
+    await settle(queryClient);
     expect(screen.getByTestId("share-join-first")).toBeDefined();
     expect([shareLoads, teamLoads]).toEqual([1, 1]);
   });
 
-  it("asks the server again only when a share is refused, not when it fails", async () => {
+  it("asks the server again when the team it shares with is gone, and stops offering that team", async () => {
+    let platformDeleted = false;
     let shareLoads = 0;
+    let teamLoads = 0;
     server.use(
+      getGetV2ListWorkspacesMockHandler(() => {
+        teamLoads += 1;
+        return platformDeleted
+          ? WORKSPACES.filter((team) => team.id !== TEAM_B.id)
+          : WORKSPACES;
+      }),
+      http.get(GRANTS_URL, () => {
+        shareLoads += 1;
+        return HttpResponse.json(listing([]), { status: 200 });
+      }),
+      http.post(GRANTS_URL, () => {
+        platformDeleted = true;
+        return HttpResponse.json(
+          { detail: "Team #team-b not found in this organization" },
+          { status: 404 },
+        );
+      }),
+    );
+
+    renderWithToasts(AGENT, testQueryClient());
+
+    await openTeamSelect();
+    fireEvent.click(await screen.findByRole("option", { name: "Platform" }));
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+
+    expect(await screen.findByText("Failed to share workflow")).toBeDefined();
+    await waitFor(() => expect([shareLoads, teamLoads]).toEqual([2, 2]));
+    await openTeamSelect();
+    expect(await screen.findByRole("option", { name: "Growth" })).toBeDefined();
+    expect(screen.queryByRole("option", { name: "Platform" })).toBeNull();
+  });
+
+  it("doesn't ask the server again when a share fails for another reason", async () => {
+    let shareLoads = 0;
+    let teamLoads = 0;
+    server.use(
+      getGetV2ListWorkspacesMockHandler(() => {
+        teamLoads += 1;
+        return WORKSPACES;
+      }),
       http.get(GRANTS_URL, () => {
         shareLoads += 1;
         return HttpResponse.json(listing([]), { status: 200 });
@@ -727,24 +805,17 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
         HttpResponse.json({ detail: "Database unavailable" }, { status: 500 }),
       ),
     );
+    const queryClient = testQueryClient();
 
-    render(
-      <>
-        <ShareAgentDialog
-          agent={GROWTHS_AGENT_IN_PLATFORM}
-          isOpen
-          setIsOpen={() => {}}
-        />
-        <Toaster />
-      </>,
-    );
+    renderWithToasts(GROWTHS_AGENT_IN_PLATFORM, queryClient);
 
     await openTeamSelect();
     fireEvent.click(await screen.findByRole("option", { name: "Platform" }));
     await userEvent.click(screen.getByRole("button", { name: "Share" }));
 
     expect(await screen.findByText("Failed to share workflow")).toBeDefined();
-    expect(shareLoads).toBe(1);
+    await settle(queryClient);
+    expect([shareLoads, teamLoads]).toEqual([1, 1]);
     expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
   });
 

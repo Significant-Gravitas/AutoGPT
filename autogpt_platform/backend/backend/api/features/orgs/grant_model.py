@@ -57,7 +57,9 @@ class GrantResponse(BaseModel):
 
 
 class CannotShareReason(str, Enum):
-    """Why someone may not share a workflow, or see or stop its shares."""
+    """Why someone may not share a workflow, or change a share of it. The
+    team reasons arise only there; seeing or stopping its shares is refused
+    only as NOT_ALLOWED."""
 
     # An organization owner or admin outside the team the workflow lives in.
     JOIN_TEAM = "join_team"
