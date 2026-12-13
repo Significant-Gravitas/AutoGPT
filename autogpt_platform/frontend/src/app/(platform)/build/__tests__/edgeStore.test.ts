@@ -149,9 +149,7 @@ describe("edgeStore", () => {
 
   describe("removeEdge", () => {
     it("removes an edge by ID", () => {
-      useEdgeStore.setState({
-        edges: [makeEdge({ id: "e1" }), makeEdge({ id: "e2" })],
-      });
+      seedEdges({ id: "e1" }, { id: "e2" });
 
       useEdgeStore.getState().removeEdge("e1");
 
@@ -160,7 +158,7 @@ describe("edgeStore", () => {
     });
 
     it("does nothing when removing a non-existent edge", () => {
-      useEdgeStore.setState({ edges: [makeEdge({ id: "e1" })] });
+      seedEdges({ id: "e1" });
 
       useEdgeStore.getState().removeEdge("nonexistent");
 
@@ -168,8 +166,7 @@ describe("edgeStore", () => {
     });
 
     it("pushes previous state to history store", () => {
-      const existingEdges = [makeEdge({ id: "e1" })];
-      useEdgeStore.setState({ edges: existingEdges });
+      const existingEdges = seedEdges({ id: "e1" });
 
       const pushSpy = vi.spyOn(useHistoryStore.getState(), "pushState");
 
@@ -186,7 +183,7 @@ describe("edgeStore", () => {
 
   describe("upsertMany", () => {
     it("inserts new edges", () => {
-      useEdgeStore.setState({ edges: [makeEdge({ id: "e1" })] });
+      seedEdges({ id: "e1" });
 
       useEdgeStore.getState().upsertMany([makeEdge({ id: "e2" })]);
 
@@ -194,9 +191,7 @@ describe("edgeStore", () => {
     });
 
     it("updates existing edges by ID", () => {
-      useEdgeStore.setState({
-        edges: [makeEdge({ id: "e1", source: "old-source" })],
-      });
+      seedEdges({ id: "e1", source: "old-source" });
 
       useEdgeStore
         .getState()
@@ -207,9 +202,7 @@ describe("edgeStore", () => {
     });
 
     it("handles mixed inserts and updates", () => {
-      useEdgeStore.setState({
-        edges: [makeEdge({ id: "e1", source: "old" })],
-      });
+      seedEdges({ id: "e1", source: "old" });
 
       useEdgeStore
         .getState()
@@ -227,18 +220,12 @@ describe("edgeStore", () => {
 
   describe("removeEdgesByHandlePrefix", () => {
     it("removes edges targeting a node with matching handle prefix", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({ id: "e1", target: "node-b", targetHandle: "input_foo" }),
-          makeEdge({ id: "e2", target: "node-b", targetHandle: "input_bar" }),
-          makeEdge({
-            id: "e3",
-            target: "node-b",
-            targetHandle: "other_handle",
-          }),
-          makeEdge({ id: "e4", target: "node-c", targetHandle: "input_foo" }),
-        ],
-      });
+      seedEdges(
+        { id: "e1", target: "node-b", targetHandle: "input_foo" },
+        { id: "e2", target: "node-b", targetHandle: "input_bar" },
+        { id: "e3", target: "node-b", targetHandle: "other_handle" },
+        { id: "e4", target: "node-c", targetHandle: "input_foo" },
+      );
 
       useEdgeStore.getState().removeEdgesByHandlePrefix("node-b", "input_");
 
@@ -248,15 +235,11 @@ describe("edgeStore", () => {
     });
 
     it("does not remove edges where target does not match nodeId", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            source: "node-b",
-            target: "node-c",
-            targetHandle: "input_x",
-          }),
-        ],
+      seedEdges({
+        id: "e1",
+        source: "node-b",
+        target: "node-c",
+        targetHandle: "input_x",
       });
 
       useEdgeStore.getState().removeEdgesByHandlePrefix("node-b", "input_");
@@ -267,12 +250,10 @@ describe("edgeStore", () => {
 
   describe("getNodeEdges", () => {
     it("returns edges where node is source", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({ id: "e1", source: "node-a", target: "node-b" }),
-          makeEdge({ id: "e2", source: "node-c", target: "node-d" }),
-        ],
-      });
+      seedEdges(
+        { id: "e1", source: "node-a", target: "node-b" },
+        { id: "e2", source: "node-c", target: "node-d" },
+      );
 
       const result = useEdgeStore.getState().getNodeEdges("node-a");
       expect(result).toHaveLength(1);
@@ -280,12 +261,10 @@ describe("edgeStore", () => {
     });
 
     it("returns edges where node is target", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({ id: "e1", source: "node-a", target: "node-b" }),
-          makeEdge({ id: "e2", source: "node-c", target: "node-d" }),
-        ],
-      });
+      seedEdges(
+        { id: "e1", source: "node-a", target: "node-b" },
+        { id: "e2", source: "node-c", target: "node-d" },
+      );
 
       const result = useEdgeStore.getState().getNodeEdges("node-b");
       expect(result).toHaveLength(1);
@@ -293,13 +272,11 @@ describe("edgeStore", () => {
     });
 
     it("returns edges for both source and target", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({ id: "e1", source: "node-a", target: "node-b" }),
-          makeEdge({ id: "e2", source: "node-b", target: "node-c" }),
-          makeEdge({ id: "e3", source: "node-d", target: "node-e" }),
-        ],
-      });
+      seedEdges(
+        { id: "e1", source: "node-a", target: "node-b" },
+        { id: "e2", source: "node-b", target: "node-c" },
+        { id: "e3", source: "node-d", target: "node-e" },
+      );
 
       const result = useEdgeStore.getState().getNodeEdges("node-b");
       expect(result).toHaveLength(2);
@@ -307,9 +284,7 @@ describe("edgeStore", () => {
     });
 
     it("returns empty array for unconnected node", () => {
-      useEdgeStore.setState({
-        edges: [makeEdge({ id: "e1", source: "node-a", target: "node-b" })],
-      });
+      seedEdges({ id: "e1", source: "node-a", target: "node-b" });
 
       expect(useEdgeStore.getState().getNodeEdges("node-z")).toHaveLength(0);
     });
@@ -317,15 +292,7 @@ describe("edgeStore", () => {
 
   describe("isInputConnected", () => {
     it("returns true when target handle is connected", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            target: "node-b",
-            targetHandle: "input",
-          }),
-        ],
-      });
+      seedEdges({ id: "e1", target: "node-b", targetHandle: "input" });
 
       expect(useEdgeStore.getState().isInputConnected("node-b", "input")).toBe(
         true,
@@ -333,15 +300,7 @@ describe("edgeStore", () => {
     });
 
     it("returns false when target handle is not connected", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            target: "node-b",
-            targetHandle: "input",
-          }),
-        ],
-      });
+      seedEdges({ id: "e1", target: "node-b", targetHandle: "input" });
 
       expect(useEdgeStore.getState().isInputConnected("node-b", "other")).toBe(
         false,
@@ -349,16 +308,12 @@ describe("edgeStore", () => {
     });
 
     it("returns false when node is source not target", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            source: "node-b",
-            target: "node-c",
-            sourceHandle: "output",
-            targetHandle: "input",
-          }),
-        ],
+      seedEdges({
+        id: "e1",
+        source: "node-b",
+        target: "node-c",
+        sourceHandle: "output",
+        targetHandle: "input",
       });
 
       expect(useEdgeStore.getState().isInputConnected("node-b", "output")).toBe(
@@ -373,28 +328,14 @@ describe("edgeStore", () => {
         (value) => [value],
       ),
     )("ignores invalid nested handles: %j", (sourceHandle) => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "bad",
-            sourceHandle: sourceHandle as unknown as string,
-          }),
-        ],
-      });
+      seedEdges({ id: "bad", sourceHandle: sourceHandle as unknown as string });
       expect(
         useEdgeStore.getState().isOutputConnected("node-a", "response"),
       ).toBe(false);
     });
 
     it("matches complete path segments on the correct node", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "nested",
-            sourceHandle: "response_#_reviews_#_author",
-          }),
-        ],
-      });
+      seedEdges({ id: "nested", sourceHandle: "response_#_reviews_#_author" });
       const { isOutputConnected } = useEdgeStore.getState();
       expect(isOutputConnected("node-a", "response_#_reviews")).toBe(true);
       expect(isOutputConnected("node-a", "res")).toBe(false);
@@ -403,15 +344,7 @@ describe("edgeStore", () => {
     });
 
     it("returns true when source handle is connected", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            source: "node-a",
-            sourceHandle: "output",
-          }),
-        ],
-      });
+      seedEdges({ id: "e1", source: "node-a", sourceHandle: "output" });
 
       expect(
         useEdgeStore.getState().isOutputConnected("node-a", "output"),
@@ -419,15 +352,7 @@ describe("edgeStore", () => {
     });
 
     it("returns false when source handle is not connected", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            source: "node-a",
-            sourceHandle: "output",
-          }),
-        ],
-      });
+      seedEdges({ id: "e1", source: "node-a", sourceHandle: "output" });
 
       expect(useEdgeStore.getState().isOutputConnected("node-a", "other")).toBe(
         false,
@@ -435,14 +360,10 @@ describe("edgeStore", () => {
     });
 
     it("returns true when a nested child of the source handle is connected", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            source: "node-a",
-            sourceHandle: "response_#_has_new_reviews",
-          }),
-        ],
+      seedEdges({
+        id: "e1",
+        source: "node-a",
+        sourceHandle: "response_#_has_new_reviews",
       });
 
       expect(
@@ -461,17 +382,13 @@ describe("edgeStore", () => {
 
   describe("getBackendLinks", () => {
     it("converts edges to Link format", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            source: "n1",
-            target: "n2",
-            sourceHandle: "out",
-            targetHandle: "in",
-            data: { isStatic: true },
-          }),
-        ],
+      seedEdges({
+        id: "e1",
+        source: "n1",
+        target: "n2",
+        sourceHandle: "out",
+        targetHandle: "in",
+        data: { isStatic: true },
       });
 
       const links = useEdgeStore.getState().getBackendLinks();
@@ -538,22 +455,18 @@ describe("edgeStore", () => {
 
   describe("getAllHandleIdsOfANode", () => {
     it("returns targetHandle values for edges targeting the node", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({ id: "e1", target: "node-b", targetHandle: "input_a" }),
-          makeEdge({ id: "e2", target: "node-b", targetHandle: "input_b" }),
-          makeEdge({ id: "e3", target: "node-c", targetHandle: "input_c" }),
-        ],
-      });
+      seedEdges(
+        { id: "e1", target: "node-b", targetHandle: "input_a" },
+        { id: "e2", target: "node-b", targetHandle: "input_b" },
+        { id: "e3", target: "node-c", targetHandle: "input_c" },
+      );
 
       const handles = useEdgeStore.getState().getAllHandleIdsOfANode("node-b");
       expect(handles).toEqual(["input_a", "input_b"]);
     });
 
     it("returns empty array when no edges target the node", () => {
-      useEdgeStore.setState({
-        edges: [makeEdge({ id: "e1", source: "node-b", target: "node-c" })],
-      });
+      seedEdges({ id: "e1", source: "node-b", target: "node-c" });
 
       expect(useEdgeStore.getState().getAllHandleIdsOfANode("node-b")).toEqual(
         [],
@@ -561,15 +474,7 @@ describe("edgeStore", () => {
     });
 
     it("returns empty string for edges with no targetHandle", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            target: "node-b",
-            targetHandle: undefined,
-          }),
-        ],
-      });
+      seedEdges({ id: "e1", target: "node-b", targetHandle: undefined });
 
       expect(useEdgeStore.getState().getAllHandleIdsOfANode("node-b")).toEqual([
         "",
@@ -579,16 +484,7 @@ describe("edgeStore", () => {
 
   describe("updateEdgeBeads", () => {
     it("updates bead counts for edges targeting the node", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            target: "node-b",
-            targetHandle: "input",
-            data: { beadUp: 0, beadDown: 0, beadData: new Map() },
-          }),
-        ],
-      });
+      seedBeadEdge("node-b");
 
       useEdgeStore.getState().updateEdgeBeads(
         "node-b",
@@ -605,16 +501,7 @@ describe("edgeStore", () => {
     });
 
     it("counts INCOMPLETE status in beadUp but not beadDown", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            target: "node-b",
-            targetHandle: "input",
-            data: { beadUp: 0, beadDown: 0, beadData: new Map() },
-          }),
-        ],
-      });
+      seedBeadEdge("node-b");
 
       useEdgeStore.getState().updateEdgeBeads(
         "node-b",
@@ -631,16 +518,7 @@ describe("edgeStore", () => {
     });
 
     it("does not modify edges not targeting the node", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            target: "node-c",
-            targetHandle: "input",
-            data: { beadUp: 0, beadDown: 0, beadData: new Map() },
-          }),
-        ],
-      });
+      seedBeadEdge("node-c");
 
       useEdgeStore.getState().updateEdgeBeads(
         "node-b",
@@ -657,16 +535,7 @@ describe("edgeStore", () => {
     });
 
     it("does not update edge when input_data has no matching handle", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            target: "node-b",
-            targetHandle: "input",
-            data: { beadUp: 0, beadDown: 0, beadData: new Map() },
-          }),
-        ],
-      });
+      seedBeadEdge("node-b");
 
       useEdgeStore.getState().updateEdgeBeads(
         "node-b",
@@ -683,16 +552,7 @@ describe("edgeStore", () => {
     });
 
     it("accumulates beads across multiple executions", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            target: "node-b",
-            targetHandle: "input",
-            data: { beadUp: 0, beadDown: 0, beadData: new Map() },
-          }),
-        ],
-      });
+      seedBeadEdge("node-b");
 
       useEdgeStore.getState().updateEdgeBeads(
         "node-b",
@@ -718,21 +578,7 @@ describe("edgeStore", () => {
     });
 
     it("handles static edges by setting beadUp to beadDown + 1", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            target: "node-b",
-            targetHandle: "input",
-            data: {
-              isStatic: true,
-              beadUp: 0,
-              beadDown: 0,
-              beadData: new Map(),
-            },
-          }),
-        ],
-      });
+      seedBeadEdge("node-b", { isStatic: true });
 
       useEdgeStore.getState().updateEdgeBeads(
         "node-b",
@@ -751,26 +597,24 @@ describe("edgeStore", () => {
 
   describe("resetEdgeBeads", () => {
     it("resets all bead data on all edges", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            data: {
-              beadUp: 5,
-              beadDown: 3,
-              beadData: new Map([["exec-1", "COMPLETED"]]),
-            },
-          }),
-          makeEdge({
-            id: "e2",
-            data: {
-              beadUp: 2,
-              beadDown: 1,
-              beadData: new Map([["exec-2", "INCOMPLETE"]]),
-            },
-          }),
-        ],
-      });
+      seedEdges(
+        {
+          id: "e1",
+          data: {
+            beadUp: 5,
+            beadDown: 3,
+            beadData: new Map([["exec-1", "COMPLETED"]]),
+          },
+        },
+        {
+          id: "e2",
+          data: {
+            beadUp: 2,
+            beadDown: 1,
+            beadData: new Map([["exec-2", "INCOMPLETE"]]),
+          },
+        },
+      );
 
       useEdgeStore.getState().resetEdgeBeads();
 
@@ -783,19 +627,15 @@ describe("edgeStore", () => {
     });
 
     it("preserves other edge data when resetting beads", () => {
-      useEdgeStore.setState({
-        edges: [
-          makeEdge({
-            id: "e1",
-            data: {
-              isStatic: true,
-              edgeColorClass: "text-error",
-              beadUp: 3,
-              beadDown: 2,
-              beadData: new Map(),
-            },
-          }),
-        ],
+      seedEdges({
+        id: "e1",
+        data: {
+          isStatic: true,
+          edgeColorClass: "text-error",
+          beadUp: 3,
+          beadDown: 2,
+          beadData: new Map(),
+        },
       });
 
       useEdgeStore.getState().resetEdgeBeads();
@@ -807,3 +647,18 @@ describe("edgeStore", () => {
     });
   });
 });
+
+function seedBeadEdge(target: string, data: CustomEdge["data"] = {}) {
+  seedEdges({
+    id: "e1",
+    target,
+    targetHandle: "input",
+    data: { beadUp: 0, beadDown: 0, beadData: new Map(), ...data },
+  });
+}
+
+function seedEdges(...overrides: Array<Partial<CustomEdge> & { id: string }>) {
+  const edges = overrides.map((o) => makeEdge(o));
+  useEdgeStore.setState({ edges });
+  return edges;
+}

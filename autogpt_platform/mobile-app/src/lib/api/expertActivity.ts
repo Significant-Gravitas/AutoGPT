@@ -34,6 +34,13 @@ export interface ComputerInfo {
   screen_on: boolean;
 }
 
+/** `DesktopStream` in backend/blocks/desktop/_api.py. `url` is an owner-bound link. */
+export interface DesktopStream {
+  kind: "desktop_stream";
+  url: string;
+  sandbox_id: string;
+}
+
 /**
  * The fields both `GraphExecutionJobInfo` and `CopilotTurnJobInfo` share.
  * `next_run_time` is "" for a paused job or a one-off that already fired.
@@ -83,6 +90,31 @@ export function listExpertRuns(expertID: string) {
 export function getExpertComputer(expertID: string) {
   return apiRequest<ComputerInfo>(
     `/api/experts/${encodeURIComponent(expertID)}/computer`,
+  );
+}
+
+/** `DesktopPreviewStream` in backend/api/features/desktop_preview.py. */
+export interface DesktopPreviewStream {
+  url: string;
+}
+
+/**
+ * The live stream an owner-bound link leads to. The viewer opens it without
+ * a bearer, so the app's token never reaches the stream's host. `token` is
+ * still URL-encoded, as it was in the link.
+ */
+export function getDesktopPreviewStream(token: string) {
+  return apiRequest<DesktopPreviewStream>(`/api/desktop-preview/stream?token=${token}`);
+}
+
+/**
+ * Turns the screen on, or hands back the stream of one already on. Wakes a
+ * paused box and charges its running time, so only call it on a tap.
+ */
+export function startExpertDesktop(expertID: string) {
+  return apiRequest<DesktopStream>(
+    `/api/experts/${encodeURIComponent(expertID)}/computer/desktop`,
+    { method: "POST" },
   );
 }
 

@@ -9,6 +9,7 @@ import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 import { messageFiles } from "../attachmentHelpers";
 import { messageNotice } from "../notice";
 import { groupParts, splitLiveTail } from "../steps";
+import { DesktopCard } from "./DesktopCard/DesktopCard";
 import { Markdown } from "./Markdown";
 import { NoticeCard } from "./NoticeCard/NoticeCard";
 import { OnboardingCard } from "./OnboardingCard/OnboardingCard";
@@ -99,6 +100,9 @@ export function MessageBubble({
               onSend={onSend}
             />
           );
+        }
+        if (block.kind === "desktop") {
+          return <DesktopCard key={block.key} link={block.link} expertID={expertID} />;
         }
         if (block.kind === "steps") {
           return <StepsBlock key={block.key} steps={block.steps} />;

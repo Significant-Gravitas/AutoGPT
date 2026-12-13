@@ -69,6 +69,7 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_arize", "Arize Documentation"],
   ["mcp_aws_databases", "AWS Knowledge"],
   ["mcp_azure_cosmos_db", "Azure Cosmos DB"],
+  ["mcp_clickup", "ClickUp"],
   ["mcp_companyenrich", "CompanyEnrich"],
   ["mcp_context_dev", "Context.dev"],
   ["mcp_customer_io", "Customer.io (US)"],
