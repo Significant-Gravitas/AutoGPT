@@ -64,29 +64,51 @@ def main() -> None:
 
 def diff(before: Recording, after: Recording) -> str:
     """For each account, how many routes answer differently, and a row for
-    each: its status and the start of its body, before and after."""
+    each: its status and the start of its body, before and after. A route that
+    timed out in both recordings has no answer to compare, so it is listed
+    apart and counted as neither."""
     old = {(a.variant, a.route): a for a in before.answers}
     new = {(a.variant, a.route): a for a in after.answers}
     lines: list[str] = []
     for variant in dict.fromkeys(a.variant for a in [*before.answers, *after.answers]):
-        rows = [
-            _row(route, old.get((variant, route)), new.get((variant, route)))
+        pairs = [
+            (route, old.get((variant, route)), new.get((variant, route)))
             for route in sorted({r for v, r in [*old, *new] if v == variant})
         ]
-        changed = [row for row in rows if row]
-        lines.append(f"### {variant}: {len(changed)} of {len(rows)} routes differ")
+        unanswered = [
+            route for route, was, now in pairs if _timed_out(was) and _timed_out(now)
+        ]
+        changed = [
+            _row(route, was, now)
+            for route, was, now in pairs
+            if route not in unanswered and _differs(was, now)
+        ]
+        heading = f"### {variant}: {len(changed)} of {len(pairs)} routes differ"
+        if unanswered:
+            heading += f"; {len(unanswered)} timed out in both, not compared"
+        lines.append(heading)
         if changed:
             lines += ["| Route | Before | After |", "|---|---|---|", *changed]
+        if unanswered:
+            lines.append(
+                "Timed out in both: " + ", ".join(f"`{r}`" for r in unanswered)
+            )
     return "\n".join(lines)
 
 
-def _row(route: str, before: Answer | None, after: Answer | None) -> str:
-    if (
+def _timed_out(answer: Answer | None) -> bool:
+    return answer is not None and answer.status is None
+
+
+def _differs(before: Answer | None, after: Answer | None) -> bool:
+    return not (
         before
         and after
         and (before.status, before.digest) == (after.status, after.digest)
-    ):
-        return ""
+    )
+
+
+def _row(route: str, before: Answer | None, after: Answer | None) -> str:
     return f"| `{route}` | {_cell(before)} | {_cell(after)} |"
 
 
