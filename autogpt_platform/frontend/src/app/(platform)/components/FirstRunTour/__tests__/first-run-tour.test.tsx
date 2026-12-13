@@ -3,10 +3,21 @@ import {
   SidebarProvider,
   useSidebar,
 } from "@/components/molecules/Sidebar/Sidebar";
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
+import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 const capture = vi.hoisted(() => vi.fn());
 vi.mock("posthog-js", () => ({ default: { capture } }));
@@ -208,6 +219,37 @@ describe("first-run walkthrough", () => {
       ),
     ).toBeDefined();
   });
+
+  it.each([
+    [
+      "off",
+      false,
+      "Otto can add experts to your team to own a task from start to finish. Team shows who's on what.",
+    ],
+    [
+      "on",
+      true,
+      "Otto can bring in experts to own a task from start to finish. The Experts page shows who's on what.",
+    ],
+  ])(
+    "calls the experts link what the sidebar calls it, with organizations %s",
+    async (_state, organizations, body) => {
+      // Flags are read once the session is known.
+      act(() => useAuthStore.setState({ isUserLoading: false }));
+      onTestFinished(() => useAuthStore.setState({ isUserLoading: true }));
+      server.use(
+        getGetFeatureFlagsMockHandler({
+          flags: { [Flag.SHOW_ORG_SETTINGS]: organizations },
+          configured: true,
+        }),
+      );
+      renderTour();
+      openTour();
+      act(() => useFirstRunTourStore.getState().goTo("team"));
+
+      expect(await screen.findByText(body)).toBeDefined();
+    },
+  );
 
   it("points at the sidebar footer while the wallet has not rendered", async () => {
     // The wallet draws nothing until credits load, and nothing at all if

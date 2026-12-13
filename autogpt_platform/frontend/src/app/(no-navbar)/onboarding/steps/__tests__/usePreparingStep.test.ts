@@ -8,9 +8,12 @@ import {
   getGetBrainDumpRecommendedProvidersMockHandler200,
   getGetBrainDumpSuggestedTasksMockHandler200,
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
 import type { PlanHireResponse } from "@/app/api/__generated__/models/planHireResponse";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { http, HttpResponse } from "msw";
 import posthog from "posthog-js";
 import { setIntroPath } from "@/services/onboarding/brain-dump-handoff";
@@ -18,7 +21,15 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { useOnboardingWizardStore } from "../../store";
 import { usePreparingStep } from "../usePreparingStep";
 
@@ -584,6 +595,33 @@ describe("usePreparingStep — hiring the plan's team", () => {
       }),
     );
   });
+
+  it.each([
+    ["off", false, "Couldn't hire your team"],
+    ["on", true, "Couldn't hire your experts"],
+  ])(
+    "with organizations %s, says the hire failed when the plan named nobody",
+    async (_state, organizations, title) => {
+      // Flags are read once the session is known.
+      useAuthStore.setState({ isUserLoading: false });
+      onTestFinished(() => useAuthStore.setState({ isUserLoading: true }));
+      server.use(
+        getGetFeatureFlagsMockHandler({
+          flags: { [Flag.SHOW_ORG_SETTINGS]: organizations },
+          configured: true,
+        }),
+        getGetBrainDumpPlanMockHandler200(teamPlan([])),
+      );
+      mockHire(() => HttpResponse.json({ detail: "boom" }, { status: 500 }));
+      renderPreparing({ canHire: true });
+
+      await advance(START_DELAY_MS);
+      await advance(HIRE_MAX_WAIT_MS + 500);
+
+      expect(toast).toHaveBeenCalledTimes(1);
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title }));
+    },
+  );
 
   it("tries the hire again when the server could not answer", async () => {
     let calls = 0;

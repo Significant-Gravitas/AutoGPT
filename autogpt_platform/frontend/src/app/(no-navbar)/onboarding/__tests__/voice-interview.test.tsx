@@ -2021,6 +2021,23 @@ describe("onboarding interview by voice: how a call ends", () => {
     ]);
   });
 
+  it("stops on Meet your experts instead where organizations are on", async () => {
+    flags[FrontendFlag.SHOW_ORG_SETTINGS] = true;
+    callStates[CALL_ID] = [
+      callRecord({ status: "transcribing", hand_off: null }),
+      callRecord({ status: "handed_off", interview: "taken" }),
+    ];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+
+    endCall(socket, "finished");
+
+    expect(
+      await screen.findByRole("button", { name: "Meet your experts" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+  });
+
   it("offers Try again through the finish route when the pipeline never ruled on the words", async () => {
     callStates[CALL_ID] = [
       callRecord({

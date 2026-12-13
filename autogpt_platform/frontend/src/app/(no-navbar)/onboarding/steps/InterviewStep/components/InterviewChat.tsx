@@ -9,6 +9,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../helpers";
 import { CoverageMeter } from "./Endings/components/CoverageMeter";
@@ -71,6 +72,7 @@ export function InterviewChat({
   onAskToFinish,
   onFinish,
 }: Props) {
+  const expertsLabels = useExpertsLabels();
   // Everything is covered: finishing is the way on, so it leads.
   const isAllCovered = !!meter && coveredCount(meter) === METER_TOPICS.length;
   const isMeterLink = !!meter && !isAllCovered;
@@ -140,7 +142,7 @@ export function InterviewChat({
                   disabled={isLeaving}
                   onClick={() => void onFinish()}
                 >
-                  Meet your team
+                  {expertsLabels.meetButton}
                 </Button>
               )}
               {startOver}
