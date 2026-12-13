@@ -4,7 +4,10 @@ Sales invoices a customer outside the product, then an AutoGPT admin sets the
 organization's plan (``org_plan_admin.py``). The plan is the organization's
 ``OrganizationSubscription`` row: ``planTier``, ``status``, and the typed
 ``seats``, ``endsAt`` and ``note`` columns. It counts only while ``status`` is
-``active`` and ``endsAt`` has not passed. ``seats`` caps the organization's
+``active`` and ``endsAt``, plus the installation's grace days
+(``ORG_PLAN_GRACE_DAYS``, 0 by default), has not passed. Past that the plan
+has ended and the organization is read-only until an admin extends or
+replaces it (``org_plan_status.py``). ``seats`` caps the organization's
 active members plus its pending invitations (``org_seats.py``).
 
 Every process reads the same snapshot: the shared cache first, then the
@@ -13,7 +16,7 @@ otherwise a change reaches every process within ``PLAN_CACHE_SECONDS``.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from prisma import Prisma
@@ -24,8 +27,12 @@ from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db import prisma
 from backend.data.db_accessors import org_plan_db
 from backend.util.cache import cached
+from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
+
+# The one reader of the grace setting, so a test patches one place.
+settings = Settings()
 
 PLAN_CACHE_SECONDS = 60
 ACTIVE_STATUS = "active"
@@ -40,6 +47,11 @@ PLAN_TIERS = (
 )
 
 
+def plan_grace_days() -> int:
+    """Days a plan keeps full access after its end date (``ORG_PLAN_GRACE_DAYS``)."""
+    return settings.config.org_plan_grace_days
+
+
 class OrgPlan(BaseModel):
     tier: SubscriptionTier
     seats: int
@@ -48,13 +60,32 @@ class OrgPlan(BaseModel):
     note: str | None
     updated_at: datetime
 
+    def full_access_until(self) -> datetime | None:
+        """When the plan stops counting: its end date plus the grace days.
+        None for a plan without an end date."""
+        if self.ends_at is None:
+            return None
+        return self.ends_at + timedelta(days=plan_grace_days())
+
     def counts(self, now: datetime | None = None) -> bool:
         """Whether the plan entitles the organization's members right now."""
-        if self.status != ACTIVE_STATUS or self.tier not in PLAN_TIERS:
+        if not self._in_force():
             return False
-        return self.ends_at is None or self.ends_at > (
-            now or datetime.now(timezone.utc)
-        )
+        until = self.full_access_until()
+        return until is None or until > (now or datetime.now(timezone.utc))
+
+    def has_ended(self, now: datetime | None = None) -> bool:
+        """Whether an active plan ran past its end date and grace days, which
+        makes its organization read-only until the plan is extended or
+        replaced. A canceled plan or one without a tier never ended: it was
+        stopped, or never started."""
+        if not self._in_force():
+            return False
+        until = self.full_access_until()
+        return until is not None and until <= (now or datetime.now(timezone.utc))
+
+    def _in_force(self) -> bool:
+        return self.status == ACTIVE_STATUS and self.tier in PLAN_TIERS
 
 
 class OrgPlanSnapshot(BaseModel):
@@ -69,6 +100,22 @@ class OrgPlanSnapshot(BaseModel):
 
     def counting_plan(self, now: datetime | None = None) -> OrgPlan | None:
         return self.plan if self.plan is not None and self.plan.counts(now) else None
+
+    def team_plan(self) -> OrgPlan | None:
+        """The plan, when this is a live team organization's: the only kind
+        whose end makes anything read-only or warns anyone."""
+        if not self.exists or self.is_personal or not self.is_live:
+            return None
+        return self.plan
+
+    def ended_plan(self, now: datetime | None = None) -> OrgPlan | None:
+        """The plan that makes this organization read-only: a live team
+        organization's plan, past its end date and grace days
+        (:meth:`OrgPlan.has_ended`). The one plan-ended predicate: the
+        banner (``org_plan_status``) and every gate (``entitlement``) ask
+        it, each only with payments on, so they can't disagree."""
+        plan = self.team_plan()
+        return plan if plan is not None and plan.has_ended(now) else None
 
     def seat_limit(self, now: datetime | None = None) -> int:
         """Members plus pending invitations allowed: the plan's seats, or the

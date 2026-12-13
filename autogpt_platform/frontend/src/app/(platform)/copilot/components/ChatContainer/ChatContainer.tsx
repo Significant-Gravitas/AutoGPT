@@ -61,6 +61,7 @@ import { AutopilotModeSelector } from "../ChatInput/components/AutopilotModeSele
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { ChatPeopleButton } from "../../sharing/ChatPeopleButton/ChatPeopleButton";
 import { useChatAuthors } from "../../sharing/useChatAuthors";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { isHeldCallRow } from "../ChatMessagesContainer/heldCallRows";
 import {
   getKickoffAttemptToken,
@@ -265,10 +266,26 @@ export const ChatContainer = ({
   const isSessionUnavailable =
     !!isReconnecting || isLoadingSession || !!isSessionError;
   const isUsageExhausted = useIsUsageLimitReached(chatAuthProvider);
-  const isLimitReached = isUsageExhausted || isUsageRefused;
+  // An organization whose plan has ended is read-only: the chat stays open to
+  // read, and the composer says why it takes nothing new. The chat's own
+  // organization decides, not the one open in the navigation. Its members'
+  // usage runs out with the plan, but that isn't the reason, so the usage
+  // card, which would offer a plan to choose, stays away.
+  const { readOnlyReason, isLoading: isPlanStatusLoading } = useOrgPlanStatus(
+    sessionOrganizationId,
+  );
+  // A read-only organization's members have no usage either, which isn't
+  // why they can't send: the usage card waits until the plan's state is in.
+  const isLimitReached =
+    (isUsageExhausted || isUsageRefused) &&
+    readOnlyReason === null &&
+    !isPlanStatusLoading;
   const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
   const isInputDisabled =
-    isSessionUnavailable || !!isResolvingExpertIdentity || !!isKickoffStarting;
+    isSessionUnavailable ||
+    !!isResolvingExpertIdentity ||
+    !!isKickoffStarting ||
+    readOnlyReason !== null;
   // A fired (archived) expert's threads stay as read-only history — the
   // composer is replaced by a quiet notice so no new turns can be sent.
   const archivedExpertIdentity = expertIdentity?.isArchived
@@ -688,8 +705,9 @@ export const ChatContainer = ({
                             onStop={handleStop}
                             onEnqueue={onEnqueue ? handleEnqueue : undefined}
                             placeholder={
-                              (atReset && composer.placeholder) ||
-                              "What else can I help with?"
+                              readOnlyReason ??
+                              ((atReset && composer.placeholder) ||
+                                "What else can I help with?")
                             }
                             droppedFiles={droppedFiles}
                             onDroppedFilesConsumed={

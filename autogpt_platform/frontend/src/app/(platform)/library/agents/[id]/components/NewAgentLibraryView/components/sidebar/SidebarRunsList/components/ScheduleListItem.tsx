@@ -9,6 +9,7 @@ import { SidebarItemCard } from "./SidebarItemCard";
 import { TimeScheduleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 
 interface Props {
   schedule: GraphExecutionJobInfo;
@@ -28,12 +29,23 @@ export function ScheduleListItem({
   onRunCreated,
 }: Props) {
   const { user } = useAuth();
+  const { readOnlyReason } = useOrgPlanStatus(
+    schedule.organization_id ?? agent.organization_id ?? null,
+  );
 
   return (
     <SidebarItemCard
       title={schedule.name}
-      description={<RelativeTime date={schedule.next_run_time} />}
-      descriptionTitle={new Date(schedule.next_run_time).toString()}
+      description={
+        readOnlyReason ? (
+          "Paused"
+        ) : (
+          <RelativeTime date={schedule.next_run_time} />
+        )
+      }
+      descriptionTitle={
+        readOnlyReason ?? new Date(schedule.next_run_time).toString()
+      }
       onClick={onClick}
       selected={selected}
       icon={

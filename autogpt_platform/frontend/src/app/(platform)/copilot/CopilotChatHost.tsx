@@ -8,6 +8,7 @@ import { ProviderLimitDialog } from "./components/ProviderLimitDialog/ProviderLi
 import { RateLimitGate } from "./components/RateLimitResetDialog/RateLimitGate";
 import { RecordWorkflow } from "./components/RecordWorkflow/RecordWorkflow";
 import { useCopilotPage, useCopilotRuntimePage } from "./useCopilotPage";
+import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { ConversationOrganization } from "./components/ConversationOrganization/ConversationOrganization";
 import { CopilotTenantScopeProvider } from "./CopilotTenantScopeContext";
 import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
@@ -148,6 +149,13 @@ function ChatHostView({
       organizationId={sessionOrganizationId}
       teamId={sessionTeamId}
     >
+      {/* The chat's own organization's plan, as its composer reads it. Under
+          the page's other notices, or in their place, clearing the floating
+          controls, while there are none. */}
+      <OrgPlanBanner
+        organizationId={sessionOrganizationId}
+        className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
+      />
       <ConversationOrganization organizationId={sessionOrganizationId} />
       {isLocalSession ? (
         <>

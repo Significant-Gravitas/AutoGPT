@@ -17650,6 +17650,44 @@
         }
       }
     },
+    "/api/orgs/{org_id}/plan-status": {
+      "get": {
+        "tags": ["v2", "orgs", "orgs"],
+        "summary": "Get organization plan status",
+        "description": "Whether the organization's plan ends within two weeks, is in its grace\ndays, or has ended and left the organization read-only, with the dates\nand names the banner shows. Every member may read it; ``can_renew`` says\nwhether the caller is one of those it asks to renew.",
+        "operationId": "getV2Get organization plan status",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgPlanStatus" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/spend": {
       "get": {
         "tags": ["v2", "orgs", "orgs"],
@@ -27404,6 +27442,11 @@
           "usage_wait_count": {
             "type": "integer",
             "title": "Usage Wait Count",
+            "default": 0
+          },
+          "plan_ended_wait_count": {
+            "type": "integer",
+            "title": "Plan Ended Wait Count",
             "default": 0
           },
           "user_timezone": {
@@ -37883,6 +37926,39 @@
         "type": "object",
         "required": ["tier", "seats"],
         "title": "OrgPlanInput"
+      },
+      "OrgPlanStatus": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": ["none", "ending", "grace", "ended"],
+            "title": "State"
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At"
+          },
+          "full_access_until": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Full Access Until"
+          },
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "owner_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Name"
+          },
+          "can_renew": { "type": "boolean", "title": "Can Renew" }
+        },
+        "type": "object",
+        "required": ["state", "org_id", "org_name", "owner_name", "can_renew"],
+        "title": "OrgPlanStatus"
       },
       "OrgPlanSummary": {
         "properties": {

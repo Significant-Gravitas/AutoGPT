@@ -10,6 +10,7 @@ from autogpt_libs.auth import get_user_id, requires_admin_user
 from fastapi import APIRouter, HTTPException, Query, Security
 from pydantic import BaseModel, Field
 
+from backend.copilot.turn_queue import resume_queued_turns
 from backend.data.org_access import find_user_id_by_email
 from backend.data.org_plan_admin import (
     OrgCreditGrantResult,
@@ -68,7 +69,10 @@ async def put_team_org_plan(
     """Set the plan's tier, seats, end date, status and note. Its members use
     paid features under the tier while the plan is active and not past its end
     date. Admin-only."""
-    return await set_org_plan(org_id, admin_user_id, request)
+    summary = await set_org_plan(org_id, admin_user_id, request)
+    # A renewal lets the chat turns an ended plan held start now.
+    await resume_queued_turns(org_id)
+    return summary
 
 
 @router.post("/orgs/{org_id}/credits", summary="Add credits to a team organization")

@@ -32,6 +32,9 @@ import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
 import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
+import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { duration } from "@/components/styles/motion";
 
 interface Props {
@@ -116,8 +119,20 @@ export function EmptySession({
     isLoadingRecipient,
     selectRecipient,
   } = useRecipientPicker();
+  // An organization whose plan has ended is read-only: no new chats start.
+  // The organization the new chat runs in decides: an expert's, where the
+  // expert was hired (the roster lists only that organization's experts),
+  // or the one a chat with Otto would be made in.
+  const { organizationId } = useCopilotTenantScope();
+  const rosterScope = usePrivateResourceScope();
+  const { readOnlyReason } = useOrgPlanStatus(
+    selectedExpert ? rosterScope.organizationId : organizationId,
+  );
   const isComposerDisabled =
-    isCreatingSession || !!isInteractionLocked || !isTeamContextReady;
+    isCreatingSession ||
+    !!isInteractionLocked ||
+    !isTeamContextReady ||
+    readOnlyReason !== null;
   const suggestions = useSuggestedTasks({
     surface: intro.isVisible ? "intro" : "home",
     onSend: onStartTask ?? onSend,
@@ -240,11 +255,12 @@ export function EmptySession({
                   atReset={atReset}
                   isUploadingFiles={isUploadingFiles}
                   placeholder={
-                    atReset
+                    readOnlyReason ??
+                    (atReset
                       ? SEND_AT_RESET_PLACEHOLDER
                       : selectedExpert
                         ? getExpertInputPlaceholder(selectedExpert.name)
-                        : inputPlaceholder
+                        : inputPlaceholder)
                   }
                   className={cn(
                     "w-full max-md:[&_[data-slot=input-group-control]]:min-h-16",
