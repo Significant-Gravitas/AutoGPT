@@ -35,6 +35,7 @@ export function JoinTeamToShare({ orgId, team, onJoined }: Props) {
             variant="secondary"
             size="small"
             loading={isJoining}
+            disabled={!orgId}
             onClick={handleJoin}
           >
             Join {team.name}

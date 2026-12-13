@@ -162,7 +162,7 @@ async def list_grants_for_graph(
     )
     if graph is None:
         raise NotFoundError(f"Workflow #{graph_id} not found")
-    may_share, team_to_join = await require_may_see_shares(
+    may_share, cannot_share_reason, team_to_join = await require_may_see_shares(
         graph, org_id, requested_by_user_id, requester_is_org_admin
     )
     grants = await prisma.agentgraphgrant.find_many(
@@ -172,6 +172,7 @@ async def list_grants_for_graph(
     return GrantListResponse(
         grants=[GrantResponse.from_db(g) for g in grants],
         may_share=may_share,
+        cannot_share_reason=cannot_share_reason,
         team_to_join=team_to_join,
     )
 

@@ -90,7 +90,9 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
       });
       // A refusal can mean their standing changed, such as leaving the
       // workflow's team, so ask the server again what they may do.
-      invalidateGrants();
+      if (error instanceof ApiError && error.status === 403) {
+        invalidateGrants();
+      }
     }
   }
 
@@ -124,7 +126,6 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     orgId,
     teams: teamsQuery.data ?? [],
     view: shareView({ isNotAllowed, isError: grantsQuery.isError, listing }),
-    teamToJoin: listing?.team_to_join ?? null,
     isLoadingTeams: teamsQuery.isLoading,
     teamId,
     setTeamId,

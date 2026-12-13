@@ -26208,6 +26208,12 @@
         "type": "object",
         "title": "CancelTrialRequest"
       },
+      "CannotShareReason": {
+        "type": "string",
+        "enum": ["join_team", "team_role", "team_deleted", "not_allowed"],
+        "title": "CannotShareReason",
+        "description": "Why someone may not share a workflow, or see or stop its shares."
+      },
       "ChangeSessionConnectionRequest": {
         "properties": {
           "llm_auth_provider": {
@@ -32502,6 +32508,13 @@
             "type": "boolean",
             "title": "May Share",
             "description": "Whether the caller may share the workflow, or change a share"
+          },
+          "cannot_share_reason": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/CannotShareReason" },
+              { "type": "null" }
+            ],
+            "description": "Why the caller may not share it, when they may not"
           },
           "team_to_join": {
             "anyOf": [

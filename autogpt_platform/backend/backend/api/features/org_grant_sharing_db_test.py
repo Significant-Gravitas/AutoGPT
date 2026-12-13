@@ -33,6 +33,7 @@ from pydantic import BaseModel
 from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import grant_routes, member_removal, team_db
 from backend.api.features.orgs.grant_model import (
+    CannotShareReason,
     CreateGrantRequest,
     GrantResponse,
     TeamToJoin,
@@ -54,7 +55,12 @@ TEAM_ADMINS_TO_SHARE = (
 ITS_OWNER = "the workflow's owner, or an organization owner or admin,"
 ORG_ADMINS = "an organization owner or admin"
 JOIN_THE_TEAM = "Join this workflow's team to share it."
-ROLE_REFUSES = "Your role where this lives doesn't allow that."
+TEAM_ROLE_CANNOT_SHARE = (
+    "Your role in this workflow's team doesn't cover its workflows, so you "
+    "can't share it."
+)
+TEAM_DELETED_CANNOT_SHARE = "This workflow's team was deleted, so it can't be shared."
+JOIN = CannotShareReason.JOIN_TEAM
 
 
 class Org(BaseModel):
@@ -222,14 +228,14 @@ async def test_the_shares_name_the_workflows_own_team_not_where_it_was_added(
     as_admin_in_design = await _as(org.org_admin, org, org.design)
     research = TeamToJoin(id=org.research, name="Research", can_join=True)
 
-    assert await _standing(as_admin_in_design, org.teams) == (False, research)
+    assert await _standing(as_admin_in_design, org.teams) == (False, JOIN, research)
     await _assert_told_to_join(as_admin_in_design, org.teams, org.design)
     as_research_admin = await _as(org.research_admin, org, org.research)
-    assert await _standing(as_research_admin, org.teams) == (True, None)
+    assert await _standing(as_research_admin, org.teams) == (True, None, None)
 
     await team_db.join_team(org.research, org.org_admin, org.id)
 
-    assert await _standing(as_admin_in_design, org.teams) == (True, None)
+    assert await _standing(as_admin_in_design, org.teams) == (True, None, None)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -245,8 +251,43 @@ async def test_a_private_teams_workflow_offers_no_joining_it_yourself(org: Org):
 
     assert await _standing(await _as(org.org_admin, org), org.teams) == (
         False,
+        JOIN,
         TeamToJoin(id=org.research, name="Research", can_join=False),
     )
+
+
+# Each kind of caller who may see a workflow's shares, and whether they may
+# also share it.
+_CALLERS = {
+    "maker": True,
+    "team_admin": True,
+    "admin_in_team": True,
+    "admin_outside": False,
+    "owner_outside": False,
+    "billing_only_admin": False,
+    "admin_org_home": True,
+    "admin_deleted_team": False,
+}
+
+
+@pytest.mark.parametrize("caller", list(_CALLERS))
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_list_says_they_may_share_exactly_when_sharing_succeeds(
+    org: Org, caller: str
+):
+    """The list's answer is the decision creating a share makes, for every
+    kind of caller, so it says they may share exactly when sharing does."""
+    ctx, graph_id = await _caller(org, caller)
+    may_share, _, _ = await _standing(ctx, graph_id)
+    try:
+        await _share(ctx, graph_id, org.design)
+    except HTTPException as refused:
+        assert refused.status_code == 403
+        shared = False
+    else:
+        shared = True
+    assert may_share == shared, "the list and sharing disagree"
+    assert shared == _CALLERS[caller]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -262,10 +303,17 @@ async def test_an_admin_in_the_team_in_a_role_without_its_workflows_is_named_no_
     )
     ctx = await _as(org.org_admin, org)
 
-    assert await _standing(ctx, org.teams) == (False, None)
+    assert await _standing(ctx, org.teams) == (
+        False,
+        CannotShareReason.TEAM_ROLE,
+        None,
+    )
     with pytest.raises(HTTPException) as refused:
         await _share(ctx, org.teams, org.design)
-    assert (refused.value.status_code, refused.value.detail) == (403, ROLE_REFUSES)
+    assert (refused.value.status_code, refused.value.detail) == (
+        403,
+        TEAM_ROLE_CANNOT_SHARE,
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -292,8 +340,15 @@ async def test_an_admin_who_joined_is_refused_once_out_of_the_team_or_it_is_dele
 
     with pytest.raises(HTTPException) as refused:
         await _share(ctx, workflow, org.design)
-    assert (refused.value.status_code, refused.value.detail) == (403, ROLE_REFUSES)
-    assert await _standing(ctx, workflow) == (False, None)
+    assert (refused.value.status_code, refused.value.detail) == (
+        403,
+        TEAM_DELETED_CANNOT_SHARE,
+    )
+    assert await _standing(ctx, workflow) == (
+        False,
+        CannotShareReason.TEAM_DELETED,
+        None,
+    )
     assert await _shares(ctx, workflow) == [grant.id]
     await _stop(ctx, workflow, grant.id)
     assert await _shares(ctx, workflow) == []
@@ -447,11 +502,38 @@ async def _shares(ctx: RequestContext, graph_id: str) -> list[str]:
 
 async def _standing(
     ctx: RequestContext, graph_id: str
-) -> tuple[bool, TeamToJoin | None]:
+) -> tuple[bool, CannotShareReason | None, TeamToJoin | None]:
     """What the list of *graph_id*'s shares tells *ctx*: whether they may
-    share it, and the team to join first, if any."""
+    share it, why not, and the team to join first, if any."""
     listing = await grant_routes.list_grants(ctx.org_id, graph_id, ctx)
-    return listing.may_share, listing.team_to_join
+    return listing.may_share, listing.cannot_share_reason, listing.team_to_join
+
+
+async def _caller(org: Org, caller: str) -> tuple[RequestContext, str]:
+    """A context for *caller*, one of `_CALLERS`, and a workflow whose
+    shares they may see."""
+    if caller == "maker":
+        return await _as(org.maker, org, org.research), org.persons
+    if caller == "team_admin":
+        return await _as(org.research_admin, org, org.research), org.teams
+    if caller == "admin_in_team":
+        await team_db.join_team(org.research, org.org_admin, org.id)
+        return await _as(org.org_admin, org), org.teams
+    if caller == "admin_outside":
+        return await _as(org.org_admin, org), org.teams
+    if caller == "owner_outside":
+        _, workflow = await _studio(org)
+        return await _as(org.owner, org), workflow
+    if caller == "billing_only_admin":
+        await team_db.add_team_member(
+            org.research, org.org_admin, org.id, is_billing_manager=True
+        )
+        return await _as(org.org_admin, org), org.teams
+    if caller == "admin_org_home":
+        return await _as(org.org_admin, org), org.orgs
+    studio, workflow = await _studio(org)
+    await team_db.delete_team(studio, org_id=org.id, actor_user_id=org.owner)
+    return await _as(org.org_admin, org), workflow
 
 
 async def _add_to_library(graph_id: str, org: Org, team_id: str) -> None:
