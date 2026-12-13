@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from prisma.models import AuditLog, Organization, OrgInvitation, OrgMember
+from prisma.models import AuditLog, Organization, OrgInvitation, OrgMember, User
 
 from backend.api.features.orgs.db import create_org, transfer_ownership
 from backend.data import org_access, organization_access
@@ -257,3 +257,38 @@ async def test_a_transfer_keeps_the_organization_on_for_everyone_in_it(
     await organization_access.set_organization_access(org_id, admin_id, False, None)
     for user_id in (new_owner_id, member_id, invitee_id):
         assert not await _access(user_id), user_id
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_finding_an_account_by_email_matches_the_address_literally(
+    server: SpinTestServer,
+):
+    """An ``_`` in the address asked for matches only an ``_``: support looking
+    up ``team_owner@…`` must not reach ``teamXowner@…``."""
+    suffix = uuid.uuid4().hex[:8]
+    near = await User.prisma().create(
+        data={"id": str(uuid.uuid4()), "email": f"teamXowner-{suffix}@example.com"}
+    )
+
+    assert (
+        await org_access.find_user_id_by_email(f"team_owner-{suffix}@example.com")
+        is None
+    )
+    assert (
+        await org_access.find_user_id_by_email(f"TEAMXOWNER-{suffix}@example.com")
+        == near.id
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_finding_an_account_by_an_email_two_accounts_use_is_refused(
+    server: SpinTestServer,
+):
+    """Two accounts whose addresses differ only in case: only an id can tell
+    which one support means."""
+    suffix = uuid.uuid4().hex[:8]
+    for email in (f"Twins-{suffix}@example.com", f"twins-{suffix}@example.com"):
+        await User.prisma().create(data={"id": str(uuid.uuid4()), "email": email})
+
+    with pytest.raises(ValueError, match="More than one account"):
+        await org_access.find_user_id_by_email(f"twins-{suffix}@example.com")

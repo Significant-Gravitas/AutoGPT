@@ -100,6 +100,18 @@ async def _waits_on_a_lock(task: asyncio.Task, timeout: float = 30) -> bool:
     raise AssertionError("it neither waited on the account lock nor finished")
 
 
+async def _settle(release: asyncio.Event, *tasks: asyncio.Task | None) -> None:
+    """Leave nothing running, whatever the test did: release the paused
+    transaction first, so nothing waits behind its lock, then cancel what
+    is still running and wait for every task."""
+    release.set()
+    started = [task for task in tasks if task is not None]
+    for task in started:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*started, return_exceptions=True)
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_granted_account_s_new_organization_is_on_at_once(
     server: SpinTestServer,
@@ -375,17 +387,22 @@ async def test_a_revoke_while_the_owner_creates_an_organization_reaches_it(
 
     monkeypatch.setattr(orgs_db, "enable_for_owner_grant", mark_then_wait)
     create = asyncio.create_task(_team_org(owner_id))
-    async with asyncio.timeout(30):
-        await marked.wait()
-    # The new organization is marked on but not committed when the revoke
-    # starts. The revoke waits on the create's account lock; without that lock
-    # it would finish first and miss the organization, which then stays on.
-    revoke = asyncio.create_task(org_access.revoke_org_access(owner_id, admin_id))
-    await _waits_on_a_lock(revoke)
-    finish.set()
-    async with asyncio.timeout(30):
-        org_id = await create
-        await revoke
+    revoke: asyncio.Task | None = None
+    try:
+        async with asyncio.timeout(30):
+            await marked.wait()
+        # The new organization is marked on but not committed when the revoke
+        # starts. The revoke waits on the create's account lock; without that
+        # lock it would finish first and miss the organization, which then
+        # stays on.
+        revoke = asyncio.create_task(org_access.revoke_org_access(owner_id, admin_id))
+        await _waits_on_a_lock(revoke)
+        finish.set()
+        async with asyncio.timeout(30):
+            org_id = await create
+            await revoke
+    finally:
+        await _settle(finish, create, revoke)
 
     status = await organization_access.get_organization_access_status(org_id)
     assert not status.enabled

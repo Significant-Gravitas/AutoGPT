@@ -44,13 +44,22 @@ async def _account(label: str, role: str = "user") -> _Account:
 
 
 @pytest.fixture
-def no_flag_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+def flag_off(monkeypatch: pytest.MonkeyPatch, mocker) -> None:
+    """The rollout flag off for every account, as PostHog answers it in
+    production, and no install-wide override: only an admin's switches
+    turn organizations on."""
     for name in (
         "FORCE_FLAG_SHOW_ORG_SETTINGS",
         "NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS",
         "FORCE_ALL_FLAGS",
     ):
         monkeypatch.delenv(name, raising=False)
+    mocker.patch(
+        "backend.util.feature_flag._evaluate_flag_value",
+        side_effect=lambda key, user_id, default=None, **_: (
+            (False, True) if key == "SHOW_ORG_SETTINGS" else (default, False)
+        ),
+    )
 
 
 @pytest.fixture
@@ -117,7 +126,7 @@ async def test_only_an_admin_reaches_the_organization_access_routes(
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_admin_switches_an_account_and_its_organization_on_and_off(
-    server: SpinTestServer, no_flag_overrides: None, client: httpx.AsyncClient
+    server: SpinTestServer, flag_off: None, client: httpx.AsyncClient
 ):
     owner = await _account("owner")
     admin = await _account("admin", role="admin")
@@ -194,7 +203,7 @@ async def test_an_admin_switches_an_account_and_its_organization_on_and_off(
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_grant_turns_organizations_on_for_an_account_and_the_people_it_invites(
-    server: SpinTestServer, no_flag_overrides: None, client: httpx.AsyncClient
+    server: SpinTestServer, flag_off: None, client: httpx.AsyncClient
 ):
     owner = await _account("owner")
     invitee = await _account("invitee")
@@ -260,7 +269,7 @@ async def test_a_grant_turns_organizations_on_for_an_account_and_the_people_it_i
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_revoke_turns_an_account_off_at_once(
-    server: SpinTestServer, no_flag_overrides: None, client: httpx.AsyncClient
+    server: SpinTestServer, flag_off: None, client: httpx.AsyncClient
 ):
     """A revoke drops the account's own cached answer: its next request is
     refused, not let through until the cache runs out. The address asked for
@@ -277,6 +286,31 @@ async def test_a_revoke_turns_an_account_off_at_once(
     await _as(client, admin, "DELETE", f"{ACCESS}/users/{owner.user_id}")
     refused = await _as(client, owner, "POST", "/api/orgs", json=taken)
     assert refused.status_code == 403, refused.text
+
+
+async def test_a_switch_records_the_admin_not_the_account_they_act_as(
+    server: SpinTestServer, client: httpx.AsyncClient
+):
+    """An admin acting as another account (X-Act-As-User-Id) is still the one
+    on record: the request's user id is the other account, its token the
+    admin's."""
+    owner = await _account("owner")
+    acted_as = await _account("acted-as")
+    admin = await _account("admin", role="admin")
+    app.dependency_overrides[get_jwt_payload] = admin.payload
+    app.dependency_overrides[get_user_id] = lambda: acted_as.user_id
+
+    granted = await client.put(f"{ACCESS}/users/{owner.user_id}", json={})
+
+    assert granted.status_code == 200, granted.text
+    assert granted.json()["grant"]["granted_by_user_id"] == admin.user_id
+    org = await create_org(
+        "Acme", f"acme-{uuid.uuid4().hex[:8]}", owner.user_id, description=None
+    )
+    off = await client.delete(f"{ACCESS}/orgs/{org.id}")
+    assert off.status_code == 200, off.text
+    on = await client.put(f"{ACCESS}/orgs/{org.id}", json={})
+    assert on.json()["access"]["granted_by_user_id"] == admin.user_id
 
 
 @pytest.mark.asyncio(loop_scope="session")
