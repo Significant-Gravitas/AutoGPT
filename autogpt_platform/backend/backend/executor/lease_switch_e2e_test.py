@@ -5,12 +5,12 @@ stands the day this code reaches it, until its chart sets the address.
 The run goes the way a user's does: the workflow is saved and started through
 the handlers the API uses, and an executor pod runs it. The pod is a fresh
 process, configured from its environment like a deployed one, running the
-executor and the database manager it takes its leases from. With
-``LIVE_LEASES=off``, or ``team_orgs`` (the run is in the user's personal org),
-the run completes. With ``LIVE_LEASES=all``, which holds every lease, the
-database manager refuses the run's first lease, and the run never completes.
-The test reads what a user sees afterwards: the run's status and the value its
-last step stored.
+executor and the database manager it calls. The executor takes no lease: its
+writes are checked in the calls that make them (`backend.data.scoped_writes`).
+So whatever ``LIVE_LEASES`` says, even ``all``, which holds every lease and
+refuses one where there is no pod address, the run completes. The test reads
+what a user sees afterwards: the run's status and the value its last step
+stored.
 """
 
 import asyncio
@@ -69,15 +69,14 @@ EXECUTOR_POD = textwrap.dedent(
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
-    ("live_leases", "completes"),
-    [("off", True), ("team_orgs", True), ("all", False)],
+    "live_leases",
+    ["off", "team_orgs", "all"],
     ids=["leases-off", "team-org-leases-only", "every-lease-held"],
 )
 async def test_a_personal_workflow_run_on_a_pod_without_an_address(
     server: SpinTestServer,
     monkeypatch: pytest.MonkeyPatch,
     live_leases: str,
-    completes: bool,
 ):
     user = await get_or_create_user(
         {
@@ -91,7 +90,7 @@ async def test_a_personal_workflow_run_on_a_pod_without_an_address(
     )
     run_entry = await _start_run(graph.id, graph.version, user.id, monkeypatch)
     entry = GraphExecutionEntry.model_validate_json(run_entry)
-    # A personal run is in the user's own org, so it takes leases there.
+    # A personal run is in the user's own org, where its writes are checked.
     assert entry.execution_context.organization_id is not None
 
     returncode, output = await _run_on_an_executor_pod(run_entry, live_leases)
@@ -105,15 +104,10 @@ async def test_a_personal_workflow_run_on_a_pod_without_an_address(
         for node in run.node_executions
         if node.block_id == StoreValueBlock().id
     ]
-    if completes:
-        assert returncode == 0, output[-6000:]
-        assert run.status == ExecutionStatus.COMPLETED, output[-6000:]
-        assert stored == [[STORED]]
-    else:
-        assert run.status != ExecutionStatus.COMPLETED
-        assert stored != [[STORED]]
-        # Stopped by the refusal, not by anything else.
-        assert "refusing leases" in output, output[-6000:]
+    assert returncode == 0, output[-6000:]
+    assert run.status == ExecutionStatus.COMPLETED, output[-6000:]
+    assert stored == [[STORED]]
+    assert "refusing leases" not in output, output[-6000:]
 
 
 async def _start_run(

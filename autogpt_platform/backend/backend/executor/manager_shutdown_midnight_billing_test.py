@@ -187,9 +187,6 @@ class _Node:
             # The node runs, and writes its outputs, under live access to the
             # run's workspace.
             has_live_resource_access=AsyncMock(return_value=True),
-            acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
-            release_live_resource_lease=AsyncMock(return_value=True),
-            is_live_resource_lease_active=AsyncMock(return_value=True),
         )
         return [
             patch.object(llm_models, "_today", self.clock.today),

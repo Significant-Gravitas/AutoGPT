@@ -44,12 +44,15 @@ P = ParamSpec("P")
 R = TypeVar("R")
 
 # Nothing alerts on these yet. "unscoped" falls as each caller starts naming
-# the scope it writes for; "refused" is a write stopped by a removal.
+# the scope it writes for; "refused" is a write stopped by a removal;
+# "no_org" is a scope with no organization, which no change can end, so
+# nothing was checked.
 SCOPED_WRITE_CALLS = Counter(
     "autogpt_scoped_write_calls",
     "Calls to a database manager write checked in the call that makes it, by "
-    "method and outcome: checked (allowed), refused, or unscoped (no scope "
-    "named: a close-out write, or a caller that names none yet)",
+    "method and outcome: checked (allowed), refused, no_org (a scope with no "
+    "organization, let through unchecked), or unscoped (no scope named: a "
+    "close-out write, or a caller that names none yet)",
     labelnames=["method", "outcome"],
 )
 
@@ -64,7 +67,9 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
     """*f*, run inside the live-tenancy barrier for the scope its call names,
     as a checked write (`backend.data.checked_calls`), and refused with
     `ScopedWriteRefused` when the scope's access is gone; run as it is when
-    the call names none.
+    the call names none. Work the write put off until the barrier let go
+    (`after_the_check`) runs then, before the call returns; its failure is
+    logged, never the write's, which has already happened.
 
     Raises:
         TypeError: *f* isn't a coroutine function, whose write the barrier
@@ -81,7 +86,8 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
         if scope is None:
             SCOPED_WRITE_CALLS.labels(name, "unscoped").inc()
             return await write(*args, **kwargs)
-        with checking_in_call():
+        written: Any = None
+        with checking_in_call() as after:
             async with live_resource_access_barrier(
                 scope.user_id, scope.organization_id, scope.team_id, scope.access
             ) as allowed:
@@ -93,7 +99,20 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
                         f"{scope.access} access there any more"
                     )
                     raise ScopedWriteRefused("workspace_access_revoked")
-                SCOPED_WRITE_CALLS.labels(name, "checked").inc()
-                return await write(*args, **kwargs)
+                SCOPED_WRITE_CALLS.labels(
+                    name, "checked" if scope.organization_id else "no_org"
+                ).inc()
+                written = await write(*args, **kwargs)
+        # Run here, on the write's own task, once `checking_in_call` has
+        # closed: work run inside it would run as a checked write. A task the
+        # write started shares this list, so work it puts off after this loop
+        # would never run; such a task starts in
+        # `context_without_live_tenancy_scopes`, where it runs its work at once.
+        for work in after:
+            try:
+                await work()
+            except Exception:
+                logger.exception(f"Work {name} put off until after its check failed")
+        return written
 
     return cast(Callable[P, R], checked)

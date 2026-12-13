@@ -14,7 +14,11 @@ from prisma.errors import DataError, RawQueryError
 from prometheus_client import REGISTRY
 
 from backend.data import request_scopes, request_slots, tenancy
-from backend.data.checked_calls import checking_in_call, in_a_checked_call
+from backend.data.checked_calls import (
+    after_the_check,
+    checking_in_call,
+    in_a_checked_call,
+)
 from backend.data.tenancy import (
     BILLING_ONLY_ORG_ROLE,
     BILLING_ONLY_TEAM_ROLE,
@@ -2096,12 +2100,21 @@ async def test_a_checked_writes_first_read_runs_on_the_transaction_it_holds(mock
     read.assert_awaited_once_with("u1", "org-1", "team-1", held)
 
 
-def test_work_that_outlives_a_checked_write_is_not_one():
+@pytest.mark.asyncio
+async def test_work_that_outlives_a_checked_write_is_not_one():
     """Work a checked write starts and that outlives it, as background work
     does (`context_without_live_tenancy_scopes`), keeps what any other call's
-    barriers keep."""
-    with checking_in_call():
+    barriers keep, and what it puts off runs at once rather than with the
+    call it outlived."""
+    ran: list[str] = []
+
+    async def slow_work() -> None:
+        ran.append("ran")
+
+    with checking_in_call() as put_off:
         outliving = tenancy.context_without_live_tenancy_scopes()
         assert in_a_checked_call() is True
+        await asyncio.create_task(after_the_check(slow_work), context=outliving)
 
     assert outliving.run(in_a_checked_call) is False
+    assert (ran, put_off) == (["ran"], [])

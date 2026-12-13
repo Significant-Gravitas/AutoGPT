@@ -11,6 +11,12 @@ rollout can go first.
 A write sent without a scope is a close-out: a run's final status, its stats,
 a refund. Those land whatever the caller's access is by then.
 
+Only calls that cross the database manager's RPC surface are checked. A
+process with Prisma connected calls the same functions in process
+(`backend.data.db_accessors` picks the local module there), which no wrapper
+sees, so a scope set there checks nothing: a write made that way needs a
+barrier of its own, as a request's handlers have.
+
 The database manager reads the header with `ActingForMiddleware` and
 `call_scope`, which never look at the caller's own `acting_for`: across
 processes there is none, and a test that serves the app in process mustn't

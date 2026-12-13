@@ -26,6 +26,7 @@ from backend.api.features.admin.model import UserHistoryResponse
 from backend.data import subscription_activation, subscription_trial_stripe
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.block_cost_config import BLOCK_COSTS
+from backend.data.checked_calls import after_the_check
 from backend.data.credit_admin_lookup import search_history_keys, user_emails
 from backend.data.credit_history import get_credit_history
 from backend.data.db import query_raw_with_schema, transaction
@@ -880,12 +881,17 @@ class UserCredit(UserCreditBase):
 
         # The debit is committed, so nothing after it may fail the call: the
         # database manager's client retries a failed spend, debiting it again.
-        try:
-            await self._auto_top_up_after_spend(user_id, balance, metadata)
-        except Exception:
-            logger.exception(
-                f"Auto top-up check failed for user {user_id}, balance: {balance}"
-            )
+        async def top_up() -> None:
+            try:
+                await self._auto_top_up_after_spend(user_id, balance, metadata)
+            except Exception:
+                logger.exception(
+                    f"Auto top-up check failed for user {user_id}, balance: {balance}"
+                )
+
+        # A top-up can charge a card: in a checked write it waits until the
+        # write's barrier has let go, so its bounds never cut it off.
+        await after_the_check(top_up)
         return balance
 
     async def _auto_top_up_after_spend(
