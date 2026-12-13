@@ -341,7 +341,7 @@ class GraphBaseMeta(BaseDbModel):
         cls, value: str | None, info: ValidationInfo
     ) -> str | None:
         if value is not None and "\x00" in value:
-            raise ValueError(f"Graph {info.field_name} must not contain NUL characters")
+            raise ValueError(f"Workflow {info.field_name} must not contain NUL characters")
         return value
 
 
@@ -2900,7 +2900,7 @@ async def __create_graph(
             # Backstop for a value assigned after model validation, which
             # the `GraphBaseMeta` validator never sees.
             if "\x00" in value:
-                raise ValueError(f"Graph {field_name} must not contain NUL characters")
+                raise ValueError(f"Workflow {field_name} must not contain NUL characters")
             if len(value) > max_length:
                 raise ValueError(
                     f"Graph {field_name} is too long: "
