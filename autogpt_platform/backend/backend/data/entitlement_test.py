@@ -365,8 +365,8 @@ async def test_with_no_grace_days_the_org_is_read_only_from_the_end_date(
         await entitlement.require_entitlement("u", "team-org", action="run workflows")
     assert str(refused.value) == (
         "This organization's plan has ended, so you can't run workflows until "
-        "it's renewed. Its workflows and chats stay open to read. Ask its owner "
-        "to contact AutoGPT to renew it."
+        "it's renewed. Its workflows and chats stay open to read. Its owner "
+        "can contact AutoGPT to renew it."
     )
 
 
@@ -397,6 +397,19 @@ async def test_with_payments_off_an_ended_plan_changes_nothing(world, grace_days
 
     assert await entitlement.paywall_reason("u", "team-org") is None
     assert not await entitlement.org_plan_has_ended("team-org")
+
+
+@pytest.mark.asyncio
+async def test_with_payments_off_whether_the_plan_ended_reads_nothing(
+    world, grace_days
+):
+    """The scheduler and the turn queue ask for every run, so a self-hosted
+    install, where plans never end, must not pay a lookup for each."""
+    world.payments = False
+    world.snapshot = _ends(-timedelta(days=30))
+
+    assert not await entitlement.org_plan_has_ended("team-org")
+    entitlement.get_org_plan_snapshot.assert_not_awaited()
 
 
 @pytest.mark.asyncio

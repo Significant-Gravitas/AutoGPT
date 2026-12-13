@@ -62,6 +62,7 @@ from backend.copilot.tools.local_pc_machine import (
 from backend.copilot.tools.local_pc_shim import ShimHello
 from backend.copilot.tools.models import ExpertSoulUpdatedResponse
 from backend.data import db_accessors
+from backend.data.entitlement import paywall_message
 from backend.data.model import HostScopedCredentials, OAuth2Credentials
 from backend.data.workspace_scope import WorkspaceScope
 from backend.integrations.codex.auth_bundle import (
@@ -8104,9 +8105,10 @@ def _interview_follow_up(
         new_callable=AsyncMock,
     )
     return SimpleNamespace(
+        session=session,
         accepted=mocker.patch(
             f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock
-        )
+        ),
     )
 
 
@@ -8121,6 +8123,49 @@ def test_a_follow_up_queued_in_an_interview_supersedes_an_ended_call(
 
     assert response.status_code == 200
     mocks.accepted.assert_awaited_once_with(test_user_id)
+
+
+def _interview_message(
+    mocker: pytest_mock.MockerFixture, endpoint: str, org_id: str
+) -> SimpleNamespace:
+    """An interview turn sent to *endpoint* in *org_id*: a new turn on
+    ``stream``, one queued behind the running turn on ``messages/pending``.
+    ``taken`` is what admitting it calls."""
+    if endpoint == "stream":
+        mocks = _interview_turn(mocker)
+        _interview_charge(mocker)
+        mocks.session.organization_id = org_id
+        return SimpleNamespace(taken=mocks.enqueue)
+    mocks = _interview_follow_up(mocker)
+    mocks.session.organization_id = org_id
+    return SimpleNamespace(taken=mocks.accepted)
+
+
+@pytest.mark.parametrize("endpoint", ["stream", "messages/pending"])
+def test_an_interview_turn_is_refused_once_its_org_plan_ended(
+    mocker: pytest_mock.MockerFixture, ended_org_plan: str, endpoint: str
+) -> None:
+    """An interview needs no plan, but an organization whose plan has ended
+    is read-only whatever the turn: refused as every other turn there is."""
+    mocks = _interview_message(mocker, endpoint, ended_org_plan)
+
+    with pytest.raises(UserPaywalledError) as refused:
+        client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
+
+    assert str(refused.value) == paywall_message("org_plan_ended", "send messages")
+    mocks.taken.assert_not_awaited()
+
+
+@pytest.mark.parametrize("endpoint", ["stream", "messages/pending"])
+def test_an_interview_turn_in_the_personal_org_needs_no_plan(
+    mocker: pytest_mock.MockerFixture, ended_org_plan: str, endpoint: str
+) -> None:
+    mocks = _interview_message(mocker, endpoint, "personal-org")
+
+    response = client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
+
+    assert response.status_code == 200
+    mocks.taken.assert_awaited_once()
 
 
 def _interview_send_behind_a_running_turn(

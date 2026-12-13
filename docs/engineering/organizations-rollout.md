@@ -90,13 +90,23 @@ The organization never disappears, and nothing in it is removed
   them everyone keeps full access under a banner: "The plan ended on Jan 15.
   Full access until Jan 22."
 - **Read-only:** everything stays visible, so workflows, chats and past results
-  still open. Runs, Otto turns (on any AI connection) and scheduled runs are
-  refused with the `org_plan_ended` message. Run, Schedule and Otto's chat
-  input are disabled with that reason, and everyone sees a banner; owners,
-  admins and billing managers get a **Renew** action that emails sales.
+  still open. Runs, Otto turns (on any AI connection, onboarding interview
+  turns included) and scheduled runs are refused with the `org_plan_ended`
+  message. Run, Simulate, Schedule, a schedule's Run now, Rerun and Otto's
+  chat input are disabled with that reason, and everyone sees a banner; owners,
+  admins and billing managers get a **Renew** action that emails sales. The
+  builder shows the reason above its toolbar; a run already going can still be
+  stopped.
+- **Each page asks about the organization its work runs in:** a workflow's
+  views about the workflow's organization, a chat's about the chat's,
+  whichever organization is open in the app. One predicate,
+  `OrgPlanSnapshot.ended_plan`, decides both the banner and the refusals.
 - **Schedules pause.** A workflow schedule skips each time before a run is
   created, so no failed runs pile up. A scheduled Otto chat skips without a
-  note; a one-shot one checks again hourly instead of being dropped.
+  note; a one-shot one, and a chat's "Send at reset" or "Resume at reset",
+  checks again hourly instead of being dropped, for up to 90 days. Each check
+  starts the job's outage retries over, and a held follow-up is recorded as
+  created only once.
 - **Renewal:** when an admin extends or replaces the plan, everything works
   again at once, schedules included, with nothing for the organization to do.
 - Otto's usage limits and workspace storage use the plan's tier for each member:

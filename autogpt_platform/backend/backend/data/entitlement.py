@@ -54,7 +54,7 @@ _REFUSALS: dict[PaywallReason, str] = {
     ),
     "org_plan_ended": (
         "This organization's plan has ended, so you can't {action} until it's "
-        "renewed. Its workflows and chats stay open to read. Ask its owner to "
+        "renewed. Its workflows and chats stay open to read. Its owner can "
         "contact AutoGPT to renew it."
     ),
     "not_member": "You aren't an active member of this organization.",
@@ -196,29 +196,28 @@ async def enforce_entitlement(
 
 async def org_plan_has_ended(org_id: str | None) -> bool:
     """Whether *org_id* is a team organization made read-only by the end of
-    its plan, with payments on.
+    its plan (:meth:`OrgPlanSnapshot.ended_plan`), with payments on.
 
     Unlike :func:`paywall_reason` it never reads a person's own plan, so work
     that needs no plan of its own but still runs in the organization (a chat
-    on the person's own AI connection, a schedule firing) can ask it. Lookup
-    errors propagate.
+    on the person's own AI connection, a schedule firing) can ask it. With
+    payments off it reads nothing, as the scheduler and the turn queue ask
+    it for every run. Lookup errors propagate.
     """
-    team = await team_org_snapshot(org_id)
-    return (
-        team is not None
-        and team.exists
-        and team.is_live
-        and is_platform_payment_enabled()
-        and team.ended_plan() is not None
-    )
+    if not org_id or not is_platform_payment_enabled():
+        return False
+    snapshot = await get_org_plan_snapshot(org_id)
+    return snapshot.ended_plan() is not None
 
 
 async def refuse_if_org_plan_ended(
     org_id: str | None, *, action: str = "use this feature"
 ) -> None:
     """HTTP gate for work that needs no plan of its own: refused with the
-    plan-ended message while the organization is read-only. A lookup that
-    fails lets the work through, as it went before plans could end."""
+    plan-ended message while the organization is read-only. Unlike
+    :func:`enforce_entitlement`, which answers 503, a lookup that fails lets
+    the work through: it needs no plan, and an outage must not lock an
+    organization out of it."""
     try:
         ended = await org_plan_has_ended(org_id)
     except Exception as exc:

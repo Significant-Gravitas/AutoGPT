@@ -2921,7 +2921,10 @@ async def stream_chat_post(
         is_platform_route = session.metadata.llm_auth_provider == "platform"
         if is_platform_route and interview_plan is None:
             await enforce_entitlement(user_id, session.organization_id)
-        elif not is_platform_route:
+        else:
+            # The person's own connection needs no plan, nor does an
+            # interview, but an organization whose plan has ended is
+            # read-only whatever the turn.
             await refuse_if_org_plan_ended(
                 session.organization_id, action="send messages"
             )
@@ -3555,6 +3558,9 @@ async def queue_pending_message(
         )
         # An interview's turns carry no page context.
         request = request.model_copy(update={"context": None})
+        # It needs no plan, but an organization whose plan has ended is
+        # read-only whatever the turn.
+        await refuse_if_org_plan_ended(session.organization_id, action="send messages")
     elif session.metadata.llm_auth_provider == "platform":
         await enforce_entitlement(user_id, session.organization_id)
     else:

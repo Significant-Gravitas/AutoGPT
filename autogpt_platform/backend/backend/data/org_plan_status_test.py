@@ -2,11 +2,12 @@
 days before, full access through the grace days, then read-only."""
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 
 from backend.copilot.rate_limit import SubscriptionTier
-from backend.data import org_plan, org_plan_status
+from backend.data import entitlement, org_plan, org_plan_status
 from backend.data.org_plan import OrgPlan, OrgPlanSnapshot
 from backend.data.org_plan_status import plan_end
 
@@ -123,3 +124,45 @@ def test_with_payments_off_there_is_no_banner(grace_days, payments, ends_in):
     payments.return_value = False
 
     assert plan_end(_team(_plan(ends_at=NOW + ends_in)), NOW).state == "none"
+
+
+_DAY = timedelta(days=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ended_ago, org_changes, plan_changes, read_only",
+    [
+        (_DAY, {}, {}, True),
+        (-_DAY, {}, {}, False),
+        (_DAY, {"is_live": False}, {}, False),
+        (_DAY, {"is_personal": True}, {}, False),
+        (_DAY, {"exists": False}, {}, False),
+        (_DAY, {}, {"status": "canceled"}, False),
+        (None, {}, {}, False),
+    ],
+    ids=[
+        "ended",
+        "ending",
+        "ended-but-archived",
+        "ended-but-personal",
+        "ended-but-missing",
+        "canceled",
+        "no-end-date",
+    ],
+)
+async def test_the_banner_says_read_only_exactly_when_the_gates_refuse(
+    grace_days, mocker, ended_ago, org_changes, plan_changes, read_only
+):
+    """The banner and the gates read one predicate
+    (``OrgPlanSnapshot.ended_plan``), so a banner can't promise access a gate
+    refuses, or say read-only while work still runs."""
+    ends_at = None if ended_ago is None else datetime.now(timezone.utc) - ended_ago
+    snapshot = _team(_plan(ends_at=ends_at, **plan_changes), **org_changes)
+    mocker.patch.object(
+        entitlement, "get_org_plan_snapshot", AsyncMock(return_value=snapshot)
+    )
+    mocker.patch.object(entitlement, "is_platform_payment_enabled", return_value=True)
+
+    assert await entitlement.org_plan_has_ended(snapshot.org_id) is read_only
+    assert (plan_end(snapshot).state == "ended") is read_only

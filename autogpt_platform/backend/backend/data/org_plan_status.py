@@ -19,7 +19,7 @@ from typing import Literal
 from prisma.models import Organization, OrgMember
 from pydantic import BaseModel
 
-from backend.data.org_plan import OrgPlanSnapshot, get_org_plan_snapshot
+from backend.data.org_plan import OrgPlan, OrgPlanSnapshot, get_org_plan_snapshot
 from backend.util.exceptions import NotFoundError
 from backend.util.platform_payment import is_platform_payment_enabled
 
@@ -47,33 +47,30 @@ class OrgPlanStatus(PlanEnd):
 
 
 def plan_end(snapshot: OrgPlanSnapshot, now: datetime | None = None) -> PlanEnd:
-    """Where the organization's plan stands against its end date."""
+    """Where the organization's plan stands against its end date. It says
+    ``ended`` exactly when the gates refuse: both ask
+    :meth:`OrgPlanSnapshot.ended_plan`."""
     now = now or datetime.now(timezone.utc)
-    plan = snapshot.plan
-    if (
-        not is_platform_payment_enabled()
-        or not snapshot.exists
-        or snapshot.is_personal
-        or not snapshot.is_live
-        or plan is None
-        or plan.ends_at is None
-    ):
+    if not is_platform_payment_enabled():
         return PlanEnd(state="none")
-    if plan.has_ended(now):
-        state: PlanEndState = "ended"
-    elif not plan.counts(now):
-        # Canceled, or a tier a plan can't give: stopped, not ended.
+    ended = snapshot.ended_plan(now)
+    if ended is not None:
+        return _plan_end("ended", ended)
+    plan = snapshot.team_plan()
+    if plan is None or plan.ends_at is None or not plan.counts(now):
+        # No plan, no end date, or stopped rather than ended: canceled, or a
+        # tier a plan can't give.
         return PlanEnd(state="none")
-    elif plan.ends_at <= now:
-        state = "grace"
-    elif plan.ends_at - now <= timedelta(days=ENDING_WARNING_DAYS):
-        state = "ending"
-    else:
-        return PlanEnd(state="none")
+    if plan.ends_at <= now:
+        return _plan_end("grace", plan)
+    if plan.ends_at - now <= timedelta(days=ENDING_WARNING_DAYS):
+        return _plan_end("ending", plan)
+    return PlanEnd(state="none")
+
+
+def _plan_end(state: PlanEndState, plan: OrgPlan) -> PlanEnd:
     return PlanEnd(
-        state=state,
-        ends_at=plan.ends_at,
-        full_access_until=plan.full_access_until(),
+        state=state, ends_at=plan.ends_at, full_access_until=plan.full_access_until()
     )
 
 

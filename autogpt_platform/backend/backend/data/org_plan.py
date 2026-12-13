@@ -101,9 +101,21 @@ class OrgPlanSnapshot(BaseModel):
     def counting_plan(self, now: datetime | None = None) -> OrgPlan | None:
         return self.plan if self.plan is not None and self.plan.counts(now) else None
 
+    def team_plan(self) -> OrgPlan | None:
+        """The plan, when this is a live team organization's: the only kind
+        whose end makes anything read-only or warns anyone."""
+        if not self.exists or self.is_personal or not self.is_live:
+            return None
+        return self.plan
+
     def ended_plan(self, now: datetime | None = None) -> OrgPlan | None:
-        """The plan, when it has ended (:meth:`OrgPlan.has_ended`)."""
-        return self.plan if self.plan is not None and self.plan.has_ended(now) else None
+        """The plan that makes this organization read-only: a live team
+        organization's plan, past its end date and grace days
+        (:meth:`OrgPlan.has_ended`). The one plan-ended predicate: the
+        banner (``org_plan_status``) and every gate (``entitlement``) ask
+        it, each only with payments on, so they can't disagree."""
+        plan = self.team_plan()
+        return plan if plan is not None and plan.has_ended(now) else None
 
     def seat_limit(self, now: datetime | None = None) -> int:
         """Members plus pending invitations allowed: the plan's seats, or the
