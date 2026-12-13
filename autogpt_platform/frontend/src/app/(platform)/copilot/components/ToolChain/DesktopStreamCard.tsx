@@ -42,7 +42,7 @@ export function DesktopStreamCard({ stream, readOnly = false }: Props) {
   );
   const isMobile = useIsMobile();
   const { toast } = useToast();
-  const sessionId = useContext(CopilotChatActionsContext)?.sessionId;
+  const sessionID = useContext(CopilotChatActionsContext)?.sessionId;
   // The tool's stream stops when its turn ends; Reconnect opens a fresh one.
   const [reopened, setReopened] = useState<unknown>(null);
   const current = reopened ?? stream;
@@ -80,7 +80,9 @@ export function DesktopStreamCard({ stream, readOnly = false }: Props) {
       value={current}
       ownerView={!readOnly}
       onReconnect={
-        sessionId && !readOnly ? () => startDesktop({ sessionId }) : undefined
+        sessionID && !readOnly
+          ? () => startDesktop({ sessionId: sessionID })
+          : undefined
       }
       reconnecting={isPending}
     />
