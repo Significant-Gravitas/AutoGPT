@@ -942,6 +942,34 @@
     }
   },
   {
+    "name": "mcp_mixpanel",
+    "display_name": "Mixpanel",
+    "description": "Run product analytics queries, browse events and properties, and manage dashboards, cohorts, experiments and feature flags.",
+    "mcp_server": {
+      "documentation_url": "https://docs.mixpanel.com/docs/mcp",
+      "setup_instructions": "Choose the region where your Mixpanel project stores data, then sign in with your Mixpanel account. Your existing project permissions apply. An organization admin may need to turn on MCP in Settings, Org, AI Settings first.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "US",
+          "url": "https://mcp.mixpanel.com/mcp"
+        },
+        {
+          "label": "EU",
+          "url": "https://mcp-eu.mixpanel.com/mcp"
+        },
+        {
+          "label": "IN",
+          "url": "https://mcp-in.mixpanel.com/mcp"
+        }
+      ],
+      "icon_id": "mixpanel"
+    }
+  },
+  {
     "name": "mcp_mobbin",
     "display_name": "Mobbin",
     "description": "Find real-world UI references and screen images.",
