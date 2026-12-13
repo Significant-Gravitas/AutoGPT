@@ -14,7 +14,8 @@ def raise_a_dropped_cancel() -> None:
       cancel of one of its own scopes. ``connect_tcp`` cancels its scope as
       soon as an attempt connects, so an httpx request that opens a
       connection can drop its caller's cancel, and every service RPC is an
-      httpx request.
+      httpx request. This holds until dev takes anyio 4.16.0 (the lock has
+      4.15.1); the loops still need the call for Python 3.11.
 
     A loop that runs until it is cancelled calls this at each turn, so a
     dropped cancel ends it at its next turn instead of never.

@@ -27,7 +27,7 @@ from backend.integrations.codex.models import (
     CodexLoginCompletion,
     CodexRateLimitsSnapshot,
 )
-from backend.util.testing import DroppedCancel
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 
 class FakeSession:
@@ -589,13 +589,63 @@ async def test_a_sign_in_loop_ends_when_a_refresh_drops_the_cancel(loop: str):
         if loop == "owner lease"
         else coordinator._wait_until_not_pending(user_id, login_id, asyncio.Event())
     )
-    await asyncio.wait_for(refresh.in_flight.wait(), 10)
-
-    watch.cancel()
-    done, _ = await asyncio.wait([watch], timeout=10)
+    try:
+        await asyncio.wait_for(refresh.in_flight.wait(), 10)
+        watch.cancel()
+        done, _ = await asyncio.wait([watch], timeout=10)
+    finally:
+        await cancel_left_running(watch)
 
     assert watch in done
     assert refresh.dropped
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_frees_its_slot_when_its_watch_drops_the_cancel():
+    """Once the device sign-in completes, `_wait_for_login` stops its watch on
+    the pending state, waits for it, and then releases the owner's slot. A
+    refresh that drops that cancel, as redis-py's can on Python 3.11, mustn't
+    keep the watch going, and so the slot held: it is released once, after
+    the drop."""
+    user_id, login_id = "user-123", "login-123"
+    state_store = MemoryStateStore()
+    assert await state_store.claim(
+        CodexSharedLoginState(user_id=user_id, status="pending"), login_id
+    )
+    refresh = DroppedCancel()
+    state_store.refresh_active = refresh.call
+    release_active = state_store.release_active
+    released_after_the_drop: list[bool] = []
+
+    async def release(*args: str) -> None:
+        released_after_the_drop.append(refresh.dropped)
+        await release_active(*args)
+
+    releasing = AsyncMock(side_effect=release)
+    state_store.release_active = releasing
+    session = FakeSession()
+    coordinator = CodexLoginCoordinator(
+        transport_factory=MagicMock(),
+        state_store=state_store,
+        credentials_manager=MagicMock(),
+        state_poll_interval_seconds=0.001,
+    )
+    with patch.object(coordinator, "_persist_completed_login", new=AsyncMock()):
+        signing_in = asyncio.create_task(
+            coordinator._wait_for_login(user_id, login_id, session, asyncio.Event())
+        )
+        try:
+            await asyncio.wait_for(refresh.in_flight.wait(), 10)
+            session.result.set_result(_completion())
+            done, _ = await asyncio.wait([signing_in], timeout=10)
+        finally:
+            await cancel_left_running(signing_in)
+
+    assert signing_in in done
+    signing_in.result()
+    releasing.assert_awaited_once_with(user_id, login_id)
+    assert released_after_the_drop == [True]
+    assert await state_store.get_active(user_id) is None
 
 
 @pytest.mark.asyncio

@@ -11,7 +11,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisClusterException
 
 from backend.data.account_erasure import lease
-from backend.util.testing import DroppedCancel
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 USER_ID = "3f0b8c1e-4c2a-4f7e-9a51-0c6f2d8e1a77"
 
@@ -178,7 +178,10 @@ async def test_the_heartbeat_ends_when_a_renewal_drops_the_cancel(locks, monkeyp
             await renewal.in_flight.wait()
 
     erasure = asyncio.create_task(erase())
-    done, _ = await asyncio.wait([erasure], timeout=10)
+    try:
+        done, _ = await asyncio.wait([erasure], timeout=10)
+    finally:
+        await cancel_left_running(erasure)
 
     assert erasure in done
     assert renewal.dropped
