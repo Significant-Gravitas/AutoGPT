@@ -114,6 +114,108 @@ async def test_a_task_the_request_started_finds_nothing_once_it_is_over():
     assert await asyncio.wait_for(outliving, timeout=10) is None
 
 
+def _checked(team_id: str | None, *, admin: bool = True) -> RequestContext:
+    """A team org member's context, as a barrier reads it under the locks."""
+    return RequestContext(
+        user_id="user-1",
+        org_id="org-1",
+        team_id=team_id,
+        is_org_owner=False,
+        is_org_admin=admin,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
+def test_only_a_request_that_opened_the_record_keeps_its_checks():
+    """A request that writes, or one on the External API, never opens it: a
+    check its barriers make there answers no later barrier, so each of them
+    takes its scope's locks and holds them while a write runs under it."""
+    scope = ("user-1", "org-1", "team-1")
+    with request_scopes.request_scope_record():
+        request_scopes.record_checked_read(scope, _checked("team-1"))
+        before = request_scopes.checked_context(*scope)
+        request_scopes.answer_views_from_checks()
+        request_scopes.record_checked_read(scope, _checked("team-1"))
+        after = request_scopes.checked_context(*scope)
+
+    assert before is None
+    assert after is not None
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_outlives_the_request_neither_records_nor_reads_checks():
+    """Barriers record checks as the request runs, so emptying the record at
+    its end isn't enough: a task made with a plain ``create_task`` could
+    record a fresh check afterwards and answer from it, or open the record
+    again first."""
+    request_over = asyncio.Event()
+    scope = ("user-1", "org-1", "team-1")
+
+    async def outlive_the_request() -> RequestContext | None:
+        await request_over.wait()
+        request_scopes.answer_views_from_checks()
+        request_scopes.record_checked_read(scope, _checked("team-1"))
+        return request_scopes.checked_context(*scope)
+
+    with request_scopes.request_scope_record():
+        request_scopes.answer_views_from_checks()
+        request_scopes.record_checked_read(scope, _checked("team-1"))
+        assert request_scopes.checked_context(*scope) is not None
+        outliving = asyncio.create_task(outlive_the_request())
+    request_over.set()
+
+    async with asyncio.timeout(10):
+        assert await outliving is None
+
+
+def test_a_check_that_finds_them_out_of_the_scope_forgets_every_check_of_the_org():
+    """Whichever part of the membership ended, nothing recorded for the org
+    is proven any more; another org's checks stand."""
+    other_org = ("user-1", "org-2", "team-9")
+    with request_scopes.request_scope_record():
+        request_scopes.answer_views_from_checks()
+        for team_id in ("team-1", "team-2"):
+            request_scopes.record_checked_read(
+                ("user-1", "org-1", team_id), _checked(team_id)
+            )
+        request_scopes.record_checked_read(other_org, _checked("team-9"))
+
+        request_scopes.record_checked_read(("user-1", "org-1", None), None)
+
+        left = [
+            request_scopes.checked_context("user-1", "org-1", team_id)
+            for team_id in ("team-1", "team-2", None)
+        ]
+        assert left == [None, None, None]
+        assert request_scopes.checked_context(*other_org) is not None
+
+
+@pytest.mark.parametrize("admin_now, team_check_stands", [(True, True), (False, False)])
+def test_a_check_with_other_org_roles_forgets_the_checks_made_with_the_old_ones(
+    admin_now: bool, team_check_stands: bool
+):
+    """An org admin's team check is recorded; then the org's home is checked
+    again. Read with the same org roles, the team check stands; with other
+    ones (no longer an admin), it is forgotten, so a view there checks again."""
+    with request_scopes.request_scope_record():
+        request_scopes.answer_views_from_checks()
+        request_scopes.record_checked_read(
+            ("user-1", "org-1", "team-1"), _checked("team-1", admin=True)
+        )
+        request_scopes.record_checked_read(
+            ("user-1", "org-1", None), _checked(None, admin=admin_now)
+        )
+
+        team_check = request_scopes.checked_context("user-1", "org-1", "team-1")
+        home = request_scopes.checked_context("user-1", "org-1", None)
+
+    assert (team_check is not None) is team_check_stands
+    assert home is not None and home.is_org_admin is admin_now
+
+
 def test_work_started_to_outlive_the_request_has_no_record():
     with request_scopes.request_scope_record():
         request_scopes.record_request_context(_context())

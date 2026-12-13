@@ -218,8 +218,16 @@ class Accounts:
         return Workflow(graph_id=graph.id, library_agent_id=library_agent.id)
 
     async def clean_up(self) -> None:
-        await prisma.libraryagent.delete_many(where={"userId": {"in": self._user_ids}})
-        # A team's workflows belong to the team, not to whoever made them.
+        # A team's workflows and their library entries belong to the team,
+        # not to whoever made them.
+        await prisma.libraryagent.delete_many(
+            where={
+                "OR": [
+                    {"userId": {"in": self._user_ids}},
+                    {"organizationId": {"in": self._org_ids}},
+                ]
+            }
+        )
         await prisma.agentgraph.delete_many(
             where={"organizationId": {"in": self._org_ids}}
         )

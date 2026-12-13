@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import uuid
@@ -1712,6 +1713,57 @@ async def test_get_library_agent_rejects_missing_graph(mocker):
         await db.get_library_agent("library-id", "test-user")
 
     mock_from_db.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_library_agent_cancels_its_schedule_read_when_its_check_fails(
+    mocker,
+):
+    """The schedules are read from the scheduler beside the entry. When the
+    scope's check fails as it lets go, after the entry was read, that read is
+    cancelled, not left running."""
+    library_agent = MagicMock(
+        id="library-id",
+        userId="test-user",
+        isDeleted=False,
+        organizationId="org-1",
+        teamId="team-1",
+        agentGraphId="graph-1",
+    )
+    mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
+    mock_library_agent.return_value.find_unique = mocker.AsyncMock(
+        return_value=library_agent
+    )
+    asked, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def unanswered_schedules(*_args, **_kwargs):
+        asked.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def read_once_the_scheduler_is_asked(*_args, **_kwargs):
+        await asked.wait()
+        return MagicMock()
+
+    mocker.patch.object(db, "_fetch_schedule_info", unanswered_schedules)
+    mocker.patch.object(
+        db, "_get_checked_library_agent", read_once_the_scheduler_is_asked
+    )
+
+    @asynccontextmanager
+    async def fails_as_it_lets_go(*_args, **_kwargs):
+        yield True
+        raise RuntimeError("the check's transaction didn't commit")
+
+    mocker.patch.object(db, "live_resource_access_barrier", fails_as_it_lets_go)
+
+    with pytest.raises(RuntimeError, match="didn't commit"):
+        await db.get_library_agent("library-id", "test-user")
+    async with asyncio.timeout(10):
+        await cancelled.wait()
 
 
 @pytest.mark.asyncio
@@ -3733,6 +3785,53 @@ async def test_fork_library_agent_allows_team_viewer_and_forwards_tenancy(mocker
     }
     assert create_mock.await_args.kwargs["organization_id"] == "source-org"
     assert create_mock.await_args.kwargs["team_id"] == "team-1"
+
+
+@pytest.mark.asyncio
+async def test_fork_library_agent_refuses_where_the_caller_may_not_create(mocker):
+    """The copy is written where the request acts, under a check there for
+    creating, taken before the source is read: refused, nothing is copied."""
+    candidate = MagicMock(
+        userId="u1",
+        isDeleted=False,
+        organizationId="org-1",
+        teamId="team-1",
+        agentGraphId="g1",
+        agentGraphVersion=1,
+        settings={},
+    )
+    library_client = mocker.patch("prisma.models.LibraryAgent.prisma")
+    library_client.return_value.find_unique = AsyncMock(return_value=candidate)
+    checked: list[str] = []
+
+    @asynccontextmanager
+    async def may_only_view(_user_id, _org_id, _team_id, access, *_args, **_kwargs):
+        checked.append(access)
+        yield access != "create"
+
+    mocker.patch.object(db, "live_resource_access_barrier", may_only_view)
+    mocker.patch.object(
+        db.graph_db, "get_graph", new=AsyncMock(return_value=MagicMock())
+    )
+    new_graph = MagicMock()
+    fork_mock = mocker.patch.object(
+        db.graph_db, "fork_graph", new=AsyncMock(return_value=new_graph)
+    )
+    mocker.patch.object(
+        db, "before_graph_activate", new=AsyncMock(return_value=new_graph)
+    )
+    create_mock = mocker.patch.object(
+        db, "create_library_agent", new=AsyncMock(return_value=[MagicMock()])
+    )
+
+    with pytest.raises(NotAuthorizedError, match="Resource scope is inactive"):
+        await db.fork_library_agent(
+            "la-1", "u1", organization_id="org-1", team_id="team-2"
+        )
+
+    assert checked == ["create"]
+    fork_mock.assert_not_awaited()
+    create_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio

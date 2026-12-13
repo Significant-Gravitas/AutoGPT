@@ -6,12 +6,14 @@ from fastapi import Depends, HTTPException, Security
 from fastapi.params import Depends as DependsParameter
 
 from backend.api.org_rollout import require_personal_scope_without_collaboration
+from backend.data.request_scopes import answer_views_from_checks
 from backend.data.spend_view import SpendView, live_spend_view
 from backend.data.tenancy import (
     get_user_team_ids,
     live_actor_org_permission_barrier,
     live_org_permission_barrier,
     live_resource_permission_barrier,
+    only_views,
 )
 from backend.integrations.credential_scope import credential_scope
 
@@ -28,14 +30,34 @@ def requires_live_resource_permission(
     org_action: autogpt_auth_lib.OrgAction,
     team_action: autogpt_auth_lib.TeamAction,
     *,
-    hold_until_return: bool = True,
+    hold_until_return: bool | None = None,
 ) -> autogpt_auth_lib.RequestContext:
+    """The request's scope, checked for *org_action* and *team_action* under
+    the scope's locks (`live_resource_permission_barrier`).
+
+    *hold_until_return*: keep those locks until the handler returns, so a
+    membership change waits for it, and what it writes lands before the
+    change or not at all. By default every route holds them, except one whose
+    two actions only view (`only_views`): it lets go once checked, so a slow
+    handler keeps no request slot, and the view barriers in its handler
+    answer from that check (`answer_views_from_checks`). It writes nothing,
+    so nothing can land after a change; a view under way when one commits
+    finishes. A route that writes though it only views passes ``True``. One
+    that creates or runs and passes ``False`` checks again under a barrier of
+    its own after it acts; its handler's barriers never answer from this
+    check. `backend/util/architecture_live_views_test.py` lists every route
+    that lets go, and every one that only views and holds."""
+    views = only_views(org_action, team_action)
+    hold = not views if hold_until_return is None else hold_until_return
+
     async def dependency(
         user_id: str = Security(autogpt_auth_lib.get_user_id),
         ctx: autogpt_auth_lib.RequestContext = Security(
             autogpt_auth_lib.requires_resource_permission(org_action, team_action)
         ),
     ) -> AsyncIterator[autogpt_auth_lib.RequestContext]:
+        if views and not hold:
+            answer_views_from_checks()
         # The check that admits the request: refused with 503 rather than
         # queued when every request slot stays taken.
         async with live_resource_permission_barrier(
@@ -48,7 +70,7 @@ def requires_live_resource_permission(
         ) as allowed:
             if not allowed:
                 raise HTTPException(403, detail="Resource scope is inactive")
-            if hold_until_return:
+            if hold:
                 with credential_scope(ctx.org_id):
                     yield ctx
                 return

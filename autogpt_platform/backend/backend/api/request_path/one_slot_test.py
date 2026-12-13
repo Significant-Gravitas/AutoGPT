@@ -43,20 +43,23 @@ GATHER = "/api/request-path/gather-two-barriers"
 
 async def _gather_two_barriers(
     team_id: str,
+    other_team_id: str,
     ctx: RequestContext = requires_live_resource_permission(
-        OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
+        OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS, hold_until_return=True
     ),
 ) -> list[bool]:
-    """Two child tasks, each in a barrier on a scope of its own: the org's
-    home and the team *team_id*, neither the request's."""
+    """Two child tasks, each in a barrier on a team of its own, neither the
+    request's (whose check also proves the org's home). The dependency holds
+    the request's slot until the handler returns, as a write's does; a view's
+    would let it go once checked (`requires_live_resource_permission`)."""
 
-    async def child(team: str | None) -> bool:
+    async def child(team: str) -> bool:
         async with live_resource_access_barrier(
             ctx.user_id, ctx.org_id, team, "view"
         ) as allowed:
             return allowed
 
-    return list(await asyncio.gather(child(None), child(team_id)))
+    return list(await asyncio.gather(child(team_id), child(other_team_id)))
 
 
 @pytest.fixture
@@ -93,13 +96,13 @@ async def test_a_handler_that_gathers_two_barriers_completes_on_one_slot(
     owner, me = await accounts.personal(), await accounts.personal()
     org_id, team_id = await accounts.team_org(owner)
     await accounts.join(me, org_id, team_id)
-    other_team = await accounts.team(org_id, me)
+    other_teams = [await accounts.team(org_id, me) for _ in range(2)]
 
     with round_trips() as counted:
         async with asyncio.timeout(LOCK_WAIT):
             response = await api.get(
                 gathering_route,
-                params={"team_id": other_team},
+                params={"team_id": other_teams[0], "other_team_id": other_teams[1]},
                 headers=me.headers(org_id=org_id, team_id=team_id),
             )
 

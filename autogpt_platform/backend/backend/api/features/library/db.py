@@ -1,7 +1,7 @@
 import asyncio
 import itertools
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from typing import Literal, LiteralString, Optional, cast
 
@@ -522,37 +522,56 @@ async def get_library_agent(
     ):
         raise NotFoundError(f"Library agent #{id} not found")
 
-    async with live_resource_access_barrier(
-        user_id,
-        candidate.organizationId,
-        candidate.teamId,
-        "view",
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Resource scope is inactive")
-        async with agent_graph_view_barrier(
-            candidate.agentGraphId,
+    schedules: asyncio.Task[library_model.ScheduleInfo] | None = None
+    try:
+        async with live_resource_access_barrier(
             user_id,
             candidate.organizationId,
             candidate.teamId,
-        ):
-            return await _get_checked_library_agent(candidate, user_id)
+            "view",
+        ) as allowed:
+            if not allowed:
+                raise NotAuthorizedError("Resource scope is inactive")
+            # The schedules come from the scheduler, which can be slow: read
+            # them beside the entry, not under the workflow's lock, whose
+            # transaction holds a request slot while it is open. Started
+            # before the entry is read again under that lock, so the two
+            # overlap; an entry gone meanwhile costs one scheduler read.
+            schedules = asyncio.create_task(
+                _fetch_schedule_info(
+                    user_id, graph_id=candidate.agentGraphId, exact_scope=True
+                )
+            )
+            async with agent_graph_view_barrier(
+                candidate.agentGraphId,
+                user_id,
+                candidate.organizationId,
+                candidate.teamId,
+            ):
+                with_schedules = await _get_checked_library_agent(candidate, user_id)
+        return with_schedules(await schedules)
+    except BaseException:
+        # Whichever step failed, a barrier's exit included, the scheduler's
+        # read isn't left running.
+        if schedules is not None:
+            schedules.cancel()
+        raise
 
 
 async def _get_checked_library_agent(
     candidate: prisma.models.LibraryAgent, user_id: str
-) -> library_model.LibraryAgent:
+) -> Callable[[library_model.ScheduleInfo], library_model.LibraryAgent]:
     """
     The library entry *candidate*, read in full, if it is still the entry
     that was checked: the same owner, organization, team and workflow, and
-    not deleted.
+    not deleted. Its schedules aren't read here (`get_library_agent`).
 
     Args:
         candidate: The entry as read before its checks.
         user_id: ID of the authenticated user.
 
     Returns:
-        The requested LibraryAgent.
+        What makes the LibraryAgent from what was read, given its schedules.
 
     Raises:
         NotFoundError: If the entry changed since, or its graph relation does
@@ -584,29 +603,26 @@ async def _get_checked_library_agent(
     if not library_agent.AgentGraph:
         raise NotFoundError(f"Agent graph for library agent #{candidate.id} not found")
 
-    (
-        store_listing,
-        schedule_info,
-        store_version_ids,
-        sub_graphs,
-    ) = await asyncio.gather(
+    store_listing, store_version_ids, sub_graphs = await asyncio.gather(
         _fetch_store_listing(library_agent.AgentGraph.id),
-        _fetch_schedule_info(
-            user_id, graph_id=library_agent.AgentGraph.id, exact_scope=True
-        ),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
     )
 
-    return library_model.LibraryAgent.from_db(
-        library_agent,
-        sub_graphs=sub_graphs,
-        store_listing=store_listing,
-        schedule_info=schedule_info,
-        store_listing_version_id=store_version_ids.get(
-            (library_agent.agentGraphId, library_agent.agentGraphVersion)
-        ),
-    )
+    def with_schedules(
+        schedule_info: library_model.ScheduleInfo,
+    ) -> library_model.LibraryAgent:
+        return library_model.LibraryAgent.from_db(
+            library_agent,
+            sub_graphs=sub_graphs,
+            store_listing=store_listing,
+            schedule_info=schedule_info,
+            store_listing_version_id=store_version_ids.get(
+                (library_agent.agentGraphId, library_agent.agentGraphVersion)
+            ),
+        )
+
+    return with_schedules
 
 
 async def _fetch_store_listing(graph_id: str) -> prisma.models.StoreListing | None:
@@ -4345,6 +4361,8 @@ async def fork_library_agent(
 
     Raises:
         DatabaseError: If there's an error during the forking process.
+        NotAuthorizedError: If the user may no longer create workflows where
+            the copy goes.
     """
     logger.debug(f"Forking library agent {library_agent_id} for user {user_id}")
 
@@ -4356,73 +4374,92 @@ async def fork_library_agent(
     if organization_id != candidate.organizationId:
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
 
+    # The copy is a write where the request acts: checked there for creating,
+    # and those locks held until it is written, so a membership change waits
+    # for it or stops it, whoever calls. First, as the web route's own check
+    # comes before the source's.
     async with live_resource_access_barrier(
-        user_id,
-        candidate.organizationId,
-        candidate.teamId,
-        "view",
-    ) as allowed:
-        if not allowed:
-            raise NotFoundError(f"Library agent #{library_agent_id} not found")
-
-        async with agent_graph_attachment_barrier(candidate.agentGraphId):
-            current = await prisma.models.LibraryAgent.prisma().find_unique(
-                where={"id": library_agent_id},
-            )
-            if (
-                current is None
-                or current.isDeleted
-                or current.organizationId != candidate.organizationId
-                or current.teamId != candidate.teamId
-                or current.agentGraphId != candidate.agentGraphId
-                or current.agentGraphVersion != candidate.agentGraphVersion
-            ):
+        user_id, organization_id, team_id, "create"
+    ) as may_create:
+        if not may_create:
+            raise NotAuthorizedError("Resource scope is inactive")
+        async with live_resource_access_barrier(
+            user_id, candidate.organizationId, candidate.teamId, "view"
+        ) as allowed:
+            if not allowed:
                 raise NotFoundError(f"Library agent #{library_agent_id} not found")
-
-            source_graph = await graph_db.get_graph(
-                current.agentGraphId,
-                current.agentGraphVersion,
-                user_id=user_id,
-                organization_id=current.organizationId,
-                team_id=current.teamId,
-                for_export=True,
-            )
-            if source_graph is None:
-                raise NotFoundError(f"Library agent #{library_agent_id} not found")
-
-            settings = library_model.parse_settings(current.settings)
-
-            try:
-                new_graph = await graph_db.fork_graph(
-                    current.agentGraphId,
-                    current.agentGraphVersion,
-                    user_id,
-                    organization_id=organization_id,
-                    team_id=team_id,
-                    source_organization_id=current.organizationId,
-                    source_team_id=current.teamId,
+            async with agent_graph_attachment_barrier(candidate.agentGraphId):
+                return await _fork_checked_library_agent(
+                    library_agent_id, candidate, user_id, organization_id, team_id
                 )
-            except ValueError as error:
-                if str(error) == (
-                    f"Graph {current.agentGraphId} "
-                    f"v{current.agentGraphVersion} not found"
-                ):
-                    raise NotFoundError(
-                        f"Library agent #{library_agent_id} not found"
-                    ) from error
-                raise
-            new_graph = await before_graph_activate(new_graph, user_id=user_id)
 
-            return (
-                await create_library_agent(
-                    new_graph,
-                    user_id,
-                    hitl_safe_mode=settings.human_in_the_loop_safe_mode,
-                    sensitive_action_safe_mode=settings.sensitive_action_safe_mode,
-                    organization_id=organization_id,
-                    team_id=team_id,
-                )
-            )[0]
+
+async def _fork_checked_library_agent(
+    library_agent_id: str,
+    candidate: prisma.models.LibraryAgent,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> library_model.LibraryAgent:
+    """`fork_library_agent`'s copy, under its checks and the source
+    workflow's lock: the entry read again, the workflow copied and activated,
+    and the copy's library entry made."""
+    current = await prisma.models.LibraryAgent.prisma().find_unique(
+        where={"id": library_agent_id},
+    )
+    if (
+        current is None
+        or current.isDeleted
+        or current.organizationId != candidate.organizationId
+        or current.teamId != candidate.teamId
+        or current.agentGraphId != candidate.agentGraphId
+        or current.agentGraphVersion != candidate.agentGraphVersion
+    ):
+        raise NotFoundError(f"Library agent #{library_agent_id} not found")
+
+    source_graph = await graph_db.get_graph(
+        current.agentGraphId,
+        current.agentGraphVersion,
+        user_id=user_id,
+        organization_id=current.organizationId,
+        team_id=current.teamId,
+        for_export=True,
+    )
+    if source_graph is None:
+        raise NotFoundError(f"Library agent #{library_agent_id} not found")
+
+    settings = library_model.parse_settings(current.settings)
+
+    try:
+        new_graph = await graph_db.fork_graph(
+            current.agentGraphId,
+            current.agentGraphVersion,
+            user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            source_organization_id=current.organizationId,
+            source_team_id=current.teamId,
+        )
+    except ValueError as error:
+        if str(error) == (
+            f"Graph {current.agentGraphId} v{current.agentGraphVersion} not found"
+        ):
+            raise NotFoundError(
+                f"Library agent #{library_agent_id} not found"
+            ) from error
+        raise
+    new_graph = await before_graph_activate(new_graph, user_id=user_id)
+
+    return (
+        await create_library_agent(
+            new_graph,
+            user_id,
+            hitl_safe_mode=settings.human_in_the_loop_safe_mode,
+            sensitive_action_safe_mode=settings.sensitive_action_safe_mode,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
+    )[0]
 
 
 # ── Trigger agents ──────────────────────────────────────────────────

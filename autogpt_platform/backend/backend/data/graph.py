@@ -1808,9 +1808,15 @@ async def get_graph(
     With ``organization_id`` (from a membership-verified RequestContext),
     org/team visibility rules apply — a member can open any graph the
     list endpoints show them (own + org-home + member-team graphs).
-    ``caller_team_ids``: the caller's teams there (`get_user_team_ids`), for
-    a caller that read them already and knows they can't have changed since;
-    read here otherwise.
+    ``caller_team_ids``: the caller's teams there (`get_user_team_ids`), read
+    earlier in the same request, which then stand for the caller's teams as
+    of that read; read here otherwise. Pass them only where that can't let a
+    change slip by: while the request holds its scope's shared live-tenancy
+    locks (`backend.data.tenancy`), which every team membership change waits
+    for, so none committed since; or in a view, which writes nothing, so a
+    change committed since shows in the request's next read, as with a view
+    whose scope's locks were let go after its check. Never for a read a write
+    acts on without those locks held.
 
     ``skip_access_check=True`` is for callers that authorized the read
     themselves: the executor, and the marketplace install/download paths,

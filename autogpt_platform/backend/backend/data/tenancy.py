@@ -24,7 +24,7 @@ does not re-verify org membership.
 
 import asyncio
 import logging
-from collections.abc import Collection, Coroutine, Iterator, Mapping
+from collections.abc import Collection, Coroutine, Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from contextvars import Context, ContextVar, copy_context
 from datetime import timedelta
@@ -41,7 +41,7 @@ from autogpt_libs.auth.permissions import (
 from prisma import Prisma
 from prisma.enums import OrgMemberStatus
 from prisma.models import OrgMember, TeamMember
-from prisma.types import TeamMemberWhereInput
+from prisma.types import AgentGraphWhereInput, TeamMemberWhereInput
 
 from backend.data import live_leases, request_slots
 from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
@@ -49,8 +49,10 @@ from backend.data.lease_mode import unheld_lease_id
 from backend.data.lease_policy import holds_lease, request_needs_locks
 from backend.data.live_leases import LiveLeases
 from backend.data.request_scopes import (
+    checked_context,
     forget_request_scopes,
     in_request,
+    record_checked_read,
     verified_context,
 )
 from backend.data.request_slots import (
@@ -378,8 +380,11 @@ async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
 
     Their org membership comes from what the request verified when the org's
     home takes no locks (`_unlocked_context`): a personal org's owner's, which
-    no change can end. Everyone else's is read. Their teams are always read:
-    another workspace of a personal org can be archived or left."""
+    no change can end. That shortcut applies only inside a request whose
+    context verified this user in this org (`backend.data.request_scopes`);
+    anywhere else, and for everyone else, the membership is read. Their teams
+    are always read: another workspace of a personal org can be archived or
+    left."""
     if _unlocked_context(user_id, organization_id, None) is None:
         org_member = await prisma.orgmember.find_first(
             where={
@@ -440,6 +445,20 @@ async def has_live_tenancy(
 
 ResourceAccess = Literal["view", "create", "execute", "delete"]
 
+_VIEW_ORG_ACTIONS = frozenset({OrgAction.VIEW_ORG, OrgAction.VIEW_RESOURCES})
+_VIEW_TEAM_ACTIONS = frozenset(
+    {TeamAction.VIEW_AGENTS, TeamAction.VIEW_EXECUTIONS, TeamAction.VIEW_SPEND}
+)
+
+
+def only_views(org_action: OrgAction, team_action: TeamAction) -> bool:
+    """Whether a check for *org_action* and *team_action* lets its caller only
+    look: both are view actions. Such a check, made under its scope's locks,
+    may answer a later view barrier in the same request after those locks
+    are let go (`_checked_read`), and the request's live dependency lets them
+    go once it has checked (`backend.api.live_auth`)."""
+    return org_action in _VIEW_ORG_ACTIONS and team_action in _VIEW_TEAM_ACTIONS
+
 
 class _HeldRead:
     """The context a barrier read under its scope's locks, and whether it
@@ -458,7 +477,9 @@ class _HeldRead:
 # barrier sets a new read-only mapping, and marks its read released when it
 # lets go of the locks (`_holding_read`), so a barrier entered after that by
 # work that inherited the mapping takes the locks and reads again
-# (`_held_read`). A barrier already entered keeps what it read.
+# (`_held_read`), unless it only views: the request's record keeps what was
+# read under the locks after they are let go (`_checked_read`). A barrier
+# already entered keeps what it read.
 _active_live_scopes: ContextVar[Mapping[tuple[str, str, str | None], _HeldRead]] = (
     ContextVar("active_live_tenancy_scopes", default=MappingProxyType({}))
 )
@@ -751,7 +772,16 @@ async def _live_context_barrier(
     request_limited: bool = True,
     client: Prisma | None = None,
     bounded_wait: bool = False,
+    *,
+    for_view: bool = False,
 ) -> AsyncIterator[RequestContext | None]:
+    """The caller's live context in the scope, read under the scope's shared
+    locks and held while this is open, unless an answer this request already
+    has will do: what its context verified where the scope needs no locks
+    (`_unlocked_context`), what a barrier around this one read under the
+    locks it still holds (`_held_read`), or, *for_view* only, what one of
+    the request's barriers read under them before letting go
+    (`_checked_read`)."""
     scope = (user_id, organization_id, team_id)
     actor_scope = (user_id, organization_id)
     active_scopes = _active_live_scopes.get()
@@ -767,6 +797,12 @@ async def _live_context_barrier(
         with _relying_on_the_request():
             yield held.ctx
         return
+    checked = _checked_read(
+        scope, for_view=for_view, request_limited=request_limited, client=client
+    )
+    if checked is not None:
+        yield checked
+        return
 
     async with _live_context_transaction(
         request_limited, client, bounded_wait=bounded_wait
@@ -780,6 +816,8 @@ async def _live_context_barrier(
                 actor_scope_locked=actor_scope in active_actor_scopes,
             )
             ctx = await _get_live_context(user_id, organization_id, team_id, tx)
+        if request_limited and client is None:
+            record_checked_read(scope, ctx)
         actor_token = None
         if actor_scope not in active_actor_scopes:
             actor_token = _active_actor_scopes.set(active_actor_scopes | {actor_scope})
@@ -816,6 +854,35 @@ def _held_read(
     it still holds them."""
     read = active_scopes.get(scope)
     return read if read is not None and read.held else None
+
+
+def _checked_read(
+    scope: tuple[str, str, str | None],
+    *,
+    for_view: bool,
+    request_limited: bool = True,
+    client: Prisma | None = None,
+) -> RequestContext | None:
+    """What one of this request's own barriers read under *scope*'s locks,
+    for a barrier that only views (*for_view*), once those locks may be gone:
+    a team-org read lets go of them after its check (`backend.api.live_auth`),
+    and the view barriers in its handler answer from that check instead of
+    taking them again. A membership change that commits after the check doesn't
+    stop the view; the request's next check sees it. Only a request that only
+    views keeps such reads (`request_scopes.answer_views_from_checks`): in any
+    other a view barrier takes the locks and holds them, so a write under it
+    holds them too.
+
+    None for a barrier that creates, runs or deletes: it takes the locks
+    again and holds them while it acts. None for a lease's barrier (a
+    *client* of its own, or not *request_limited*) too: a lease must hold
+    something, so with the request's locks let go it takes its own. That is
+    safe then: no change is waiting on the request for them, so the lease
+    can't queue behind one that waits for the request while the request
+    waits for the lease (`backend.data.live_leases`)."""
+    if not for_view or not request_limited or client is not None:
+        return None
+    return checked_context(*scope)
 
 
 @contextmanager
@@ -900,6 +967,7 @@ async def live_resource_access_barrier(
         team_id,
         request_limited=request_limited,
         client=client,
+        for_view=access == "view",
     ) as ctx:
         yield _allows_resource_access(ctx, team_id, access)
 
@@ -1263,7 +1331,11 @@ async def live_resource_permission_barrier(
         yield True
         return
     async with _live_context_barrier(
-        user_id, organization_id, team_id, bounded_wait=bounded_wait
+        user_id,
+        organization_id,
+        team_id,
+        bounded_wait=bounded_wait,
+        for_view=only_views(org_action, team_action),
     ) as ctx:
         yield (
             ctx is not None
@@ -1279,12 +1351,17 @@ async def agent_graph_attachment_barrier(graph_id: str) -> AsyncIterator[None]:
 
 
 def view_takes_workflow_locks(
-    user_id: str, organization_id: str | None, team_id: str | None
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    *,
+    workflows_in: Iterable[tuple[str | None, str | None]] = (),
 ) -> bool:
     """Whether a view of a workflow checked in this scope takes the workflow's
     attachment lock: the shared side of ``agent-graph:{id}``
     (`agent_graph_attachment_barriers`), whose exclusive side deleting one of
-    its runs or connections, a workflow grant and a transfer take.
+    its runs or connections, a workflow grant and a transfer take. Every view
+    of a workflow asks here.
 
     Not where the scope takes no live-tenancy locks either (`_unlocked_context`):
     the request's own context verified it, and it is a personal org's owner's,
@@ -1292,10 +1369,25 @@ def view_takes_workflow_locks(
     that overlaps one of those changes returns the workflow as it was just
     before the change or just after. Every other view takes the lock, one in
     another workspace of a personal org or under ``all`` included, and so does
-    every write, everywhere."""
-    return (
-        organization_id is None
-        or _unlocked_context(user_id, organization_id, team_id) is None
+    every write, everywhere.
+
+    *workflows_in*: the organization and team of each workflow a view read
+    without the lock, for a view checked in the request's scope rather than
+    in each workflow's own (the graph views). One that lives in another
+    workspace of the request's organization takes the lock, as a view
+    checked there does, however the view reached it, a grant included. Any
+    other follows the request's scope: one in another organization, such as
+    a marketplace copy in the caller's library, and one at the org's home or
+    in the request's own team. The access checks are the view's own either
+    way."""
+    if organization_id is None:
+        return True
+    if _unlocked_context(user_id, organization_id, team_id) is None:
+        return True
+    return any(
+        workflow_org == organization_id
+        and _unlocked_context(user_id, organization_id, workflow_team) is None
+        for workflow_org, workflow_team in workflows_in
     )
 
 
@@ -1397,6 +1489,11 @@ async def live_agent_graph_access_barrier(
     graph_id: str,
     graph_version: int,
 ) -> AsyncIterator[bool]:
+    """Whether *user_id* may *access* the workflow version, which lives in the
+    scope: the scope's live check, and the workflow's attachment lock held
+    while this is open. A view takes that lock only where
+    `view_takes_workflow_locks` says, and then answers from what the request
+    already read where it can (`_live_context_barrier`'s answers)."""
     if organization_id is None:
         async with agent_graph_attachment_barrier(graph_id):
             yield True
@@ -1405,34 +1502,44 @@ async def live_agent_graph_access_barrier(
     scope = (user_id, organization_id, team_id)
     active_scopes = _active_live_scopes.get()
     active_graphs = _active_graph_scopes.get()
-    # The workflow's own lock is taken either way; only the scope's are skipped.
     unlocked = _unlocked_context(*scope)
+    where: AgentGraphWhereInput = {
+        "id": graph_id,
+        "version": graph_version,
+        "organizationId": organization_id,
+        "teamId": team_id,
+    }
+    if access == "view" and not view_takes_workflow_locks(*scope):
+        graph = await prisma.agentgraph.find_first(where=where)
+        yield graph is not None and _allows_resource_access(unlocked, team_id, access)
+        return
     held = _held_read(active_scopes, scope)
+    checked = (
+        _checked_read(scope, for_view=access == "view")
+        if unlocked is None and held is None
+        else None
+    )
     async with _request_or_direct_transaction() as tx:
         async with _one_at_a_time(tx):
             if unlocked is not None:
                 ctx = unlocked
             elif held is not None:
                 ctx = held.ctx
+            elif checked is not None:
+                ctx = checked
             else:
                 await _lock_live_scope(tx, user_id, organization_id, team_id)
                 ctx = await _get_live_context(user_id, organization_id, team_id, tx)
+                record_checked_read(scope, ctx)
             if graph_id not in active_graphs:
                 await _lock_advisory_scope(tx, f"agent-graph:{graph_id}", shared=True)
-            graph = await tx.agentgraph.find_first(
-                where={
-                    "id": graph_id,
-                    "version": graph_version,
-                    "organizationId": organization_id,
-                    "teamId": team_id,
-                }
-            )
+            graph = await tx.agentgraph.find_first(where=where)
         graph_token = None
         if graph_id not in active_graphs:
             graph_token = _active_graph_scopes.set(active_graphs | {graph_id})
         holding = (
             _holding_read(scope, ctx)
-            if unlocked is None and held is None
+            if unlocked is None and held is None and checked is None
             else nullcontext()
         )
         try:

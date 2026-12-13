@@ -22,6 +22,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 VIEWS = {
     "library": "/api/library/agents/{library_agent_id}",
     "graph": "/api/graphs/{graph_id}",
+    "graph version": "/api/graphs/{graph_id}/versions/1",
+    "versions": "/api/graphs/{graph_id}/versions",
 }
 
 

@@ -84,9 +84,12 @@ async def _stable_graph_view(
     ctx: RequestContext,
 ) -> AsyncIterator[graph_db.GraphModel | None]:
     """The graph and its sub-graphs, read under their attachment locks where
-    the view takes them (`view_takes_workflow_locks`), else read once. A
-    sub-graph is its root's owner's, in the root's organization and team
-    (`graph_db.get_sub_graphs`), so the scope decides for all of them."""
+    the view takes them (`view_takes_workflow_locks`), else read once. The
+    request's scope decides, and so does the graph's own workspace when it
+    lives in another one of the request's organization. An export leaves
+    out where the graph lives, so it can't tell: it always takes the locks.
+    A sub-graph is its root's owner's, in the root's organization and team
+    (`graph_db.get_sub_graphs`), so the root decides for all of them."""
     read = partial(
         graph_db.get_graph,
         graph_id,
@@ -97,12 +100,25 @@ async def _stable_graph_view(
         organization_id=ctx.org_id,
         team_id=ctx.team_id,
     )
-    if not view_takes_workflow_locks(user_id, ctx.org_id, ctx.team_id):
-        yield await read()
-        return
-    # Wherever the view locks the workflow, the request holds its scope's locks
-    # while it runs, so no change to the caller's memberships in the
-    # organization commits meanwhile: one read of their teams serves each read.
+    if not for_export and not view_takes_workflow_locks(
+        user_id, ctx.org_id, ctx.team_id
+    ):
+        # Read without the lock, then served only if the graph lives where
+        # the request's scope decides: one in another workspace of the org
+        # takes the lock, so this read is dropped and made again under it.
+        graph = await read()
+        if graph is None or not view_takes_workflow_locks(
+            user_id,
+            ctx.org_id,
+            ctx.team_id,
+            workflows_in=[(graph.organization_id, graph.team_id)],
+        ):
+            yield graph
+            return
+    # A view writes nothing, so one read of the caller's teams serves both
+    # graph reads: a membership change committed after it shows in the next
+    # request, as it does for a view whose scope's locks were let go after
+    # its check (`get_graph`'s ``caller_team_ids``).
     team_ids = await get_user_team_ids(user_id, ctx.org_id)
     for _ in range(3):
         candidate = await read(caller_team_ids=team_ids)
@@ -271,19 +287,43 @@ async def get_graph_all_versions(
         requires_resource_permission(OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS),
     ],
 ) -> Sequence[graph_db.GraphModel]:
-    async with agent_graph_attachment_barrier(graph_id):
-        graphs = await graph_db.get_graph_all_versions(
-            graph_id,
-            user_id=user_id,
-            organization_id=ctx.org_id,
-            team_id=ctx.team_id,
-            include_subgraphs=True,  # needed to construct full credentials input schema
-        )
+    async with _graph_versions_view(graph_id, user_id, ctx) as graphs:
         if not graphs:
             raise HTTPException(
                 status_code=404, detail=f"Workflow #{graph_id} not found."
             )
         return [await _as_read_by(graph, user_id) for graph in graphs]
+
+
+@asynccontextmanager
+async def _graph_versions_view(
+    graph_id: str, user_id: str, ctx: RequestContext
+) -> AsyncIterator[list[graph_db.GraphModel]]:
+    """Every version of the graph the caller may see, read under its
+    attachment lock where the view takes it (`view_takes_workflow_locks`, as
+    in `_stable_graph_view`), else read once."""
+    read = partial(
+        graph_db.get_graph_all_versions,
+        graph_id,
+        user_id=user_id,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        include_subgraphs=True,  # needed to construct full credentials input schema
+    )
+    if not view_takes_workflow_locks(user_id, ctx.org_id, ctx.team_id):
+        # As in `_stable_graph_view`: dropped and read again under the lock
+        # when a version lives in another workspace of the org.
+        graphs = await read()
+        if not view_takes_workflow_locks(
+            user_id,
+            ctx.org_id,
+            ctx.team_id,
+            workflows_in=[(graph.organization_id, graph.team_id) for graph in graphs],
+        ):
+            yield graphs
+            return
+    async with agent_graph_attachment_barrier(graph_id):
+        yield await read()
 
 
 async def _as_read_by(graph: graph_db.GraphModel, user_id: str) -> graph_db.GraphModel:

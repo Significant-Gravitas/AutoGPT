@@ -130,15 +130,16 @@ class TeamBudget(Budget):
 
 
 # A team org's member takes the live-tenancy locks, in one statement, and reads
-# the membership once under them. A view of a workflow takes its lock too.
+# the membership once under them, in a transaction that ends before the
+# handler runs: these are reads. A view of a workflow takes the workflow's lock
+# too, in a transaction of its own after that one, never inside it.
 TEAM_BUDGETS = [
-    # The scope's lock statement and the workflow's, in the request's
-    # transaction; the handler's own barrier reuses the barrier's read.
+    # The handler's own barrier answers from the check.
     TeamBudget(
         path="/api/library/agents/{library_agent_id}",
         scoped=True,
-        round_trips=10,
-        transactions=1,
+        round_trips=12,
+        transactions=2,
         lock_statements=2,
         workflow_lock_statements=1,
     ),
@@ -155,8 +156,8 @@ TEAM_BUDGETS = [
     TeamBudget(
         path="/api/graphs/{graph_id}",
         scoped=True,
-        round_trips=12,
-        transactions=1,
+        round_trips=14,
+        transactions=2,
         lock_statements=2,
         workflow_lock_statements=1,
     ),
@@ -188,6 +189,7 @@ async def test_a_team_org_members_read_makes_its_round_trips(
     made = f"{path} made {counted.total} round trips:\n{counted}"
     assert counted.total == budget.round_trips, made
     assert counted.transactions == budget.transactions, made
+    assert counted.most_open_transactions == 1, made
     assert counted.lock_statements == budget.lock_statements, made
     # The scope's locks: one statement.
     assert counted.lock_statements_on("tenancy") == 1, made

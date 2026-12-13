@@ -240,15 +240,17 @@ async def test_a_submission_and_the_workflow_it_runs_share_one_lock_transaction(
     assert counted.most_open_transactions == 2, made
 
 
-async def test_a_team_org_members_workflow_read_locks_in_the_requests_own_transaction(
+async def test_a_team_org_members_workflow_write_locks_in_the_requests_own_transaction(
     api: httpx.AsyncClient,
     accounts: Accounts,
     round_trips: CountRoundTrips,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A team-org member's request holds its scope's locks in a transaction
-    of its own from its first barrier, so the workflow lock its handler takes
-    joins it: one transaction, the scope's locks and the workflow's.
+    """A team-org member's write holds its scope's locks in a transaction of
+    its own from its first barrier until its handler returns, so the workflow
+    lock its handler takes joins it: one transaction, the scope's locks and
+    the workflow's. (A read lets go of its scope's locks once checked, so its
+    workflow lock is a transaction of its own: `team_org_read_test.py`.)
     Organizations on, so the member may act in the team org."""
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     owner = await accounts.personal()
@@ -256,11 +258,11 @@ async def test_a_team_org_members_workflow_read_locks_in_the_requests_own_transa
     workflow = await accounts.workflow(owner, org_id, team_id)
     path = f"{LIBRARY}/{workflow.library_agent_id}"
     headers = owner.headers(org_id=org_id, team_id=team_id)
-    warm = await api.get(path, headers=headers)
+    warm = await api.patch(path, headers=headers, json={"is_favorite": False})
     assert warm.status_code == 200, warm.text
 
     with round_trips() as counted:
-        response = await api.get(path, headers=headers)
+        response = await api.patch(path, headers=headers, json={"is_favorite": True})
 
     assert response.status_code == 200, response.text
     made = str(counted)
