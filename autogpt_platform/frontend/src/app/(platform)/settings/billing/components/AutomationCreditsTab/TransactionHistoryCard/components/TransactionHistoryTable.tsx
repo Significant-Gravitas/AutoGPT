@@ -1,3 +1,4 @@
+import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
 import { Button } from "@/components/atoms/Button/Button";
 import { useId, type MouseEvent } from "react";
 import { Text } from "@/components/atoms/Text/Text";
@@ -7,6 +8,7 @@ import { TransactionRow } from "./TransactionRow";
 
 type Props = {
   transactions: Transaction[];
+  view: TransactionHistoryView;
   hasMore: boolean;
   isLoadingMore: boolean;
   isLoadMoreError: boolean;
@@ -15,6 +17,7 @@ type Props = {
 
 export function TransactionHistoryTable({
   transactions,
+  view,
   hasMore,
   isLoadingMore,
   isLoadMoreError,
@@ -80,6 +83,7 @@ export function TransactionHistoryTable({
             <TransactionRow
               key={transaction.id}
               transaction={transaction}
+              view={view}
               open={selectedID === transaction.id}
               onToggle={toggleReceipt}
               loadedTransactions={transactions}

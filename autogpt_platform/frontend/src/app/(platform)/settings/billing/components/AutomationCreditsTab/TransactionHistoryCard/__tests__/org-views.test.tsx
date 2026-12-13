@@ -155,7 +155,7 @@ describe("An organization's history, by role", () => {
 
     expect(
       await screen.findByText(
-        "Every change to this organization's credits, with whose work each charge was and its team. What each charge was for is visible to the owner and admins.",
+        "Every change to this organization's credits, with whose work each charge was and its team. What a charge was for is shown only to the person who ran it, their team's admins, and the owner and admins.",
       ),
     ).toBeDefined();
     expect(screen.getByText("Bo · Beta")).toBeDefined();
@@ -166,7 +166,7 @@ describe("An organization's history, by role", () => {
     });
     expect(
       within(receipt).getByText(
-        "What it was for is visible to the owner and admins",
+        "Only the person who ran it, their team's admins, and the owner and admins see what it was for",
       ),
     ).toBeDefined();
     expect(
@@ -183,6 +183,45 @@ describe("An organization's history, by role", () => {
         .getAllByRole("cell")
         .map((cell) => cell.textContent),
     ).toContain("Block usage");
+  });
+
+  it("shows a billing manager their own charge in full, and why it opens nothing", async () => {
+    answer("billing", [
+      {
+        ...ownRun,
+        library_agent_id: null,
+        execution_available: false,
+        execution_status: null,
+        execution_started_at: null,
+        team_id: null,
+        team_name: null,
+      },
+      withheldRun,
+    ]);
+    render(<TransactionHistoryCard />);
+
+    expect(
+      await screen.findByText("Workflow run · You · Organization"),
+    ).toBeDefined();
+    expect(screen.queryByRole("link")).toBeNull();
+    await openReceipt(/^Open details for Alpha notes, /);
+    const receipt = screen.getByRole("region", {
+      name: "Alpha notes credit receipt",
+    });
+    expect(
+      within(receipt).getByText(
+        "Your billing role doesn't open workflows or runs",
+      ),
+    ).toBeDefined();
+    expect(
+      within(receipt).queryByText("Workflow and run unavailable"),
+    ).toBeNull();
+    fireEvent.click(
+      within(receipt).getByRole("button", { name: "Show charge entries" }),
+    );
+    expect(
+      within(receipt).getByText("Block usage · AI Text Generator"),
+    ).toBeDefined();
   });
 
   it("names a former member, who left no name, without naming who they were", async () => {

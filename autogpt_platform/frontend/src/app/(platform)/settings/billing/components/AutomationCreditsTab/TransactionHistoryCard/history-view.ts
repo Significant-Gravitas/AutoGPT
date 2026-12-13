@@ -17,7 +17,7 @@ const DESCRIPTIONS: Record<View, string> = {
     "Charges for work in the teams you manage, and your own elsewhere in this organization.",
   org: "Every change to this organization's credits, with whose work each charge was and its team.",
   billing:
-    "Every change to this organization's credits, with whose work each charge was and its team. What each charge was for is visible to the owner and admins.",
+    "Every change to this organization's credits, with whose work each charge was and its team. What a charge was for is shown only to the person who ran it, their team's admins, and the owner and admins.",
 };
 
 const EMPTY: Record<View, { title: string; detail: string }> = {
