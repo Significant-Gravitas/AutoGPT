@@ -9,6 +9,7 @@ the turn ended on.
 """
 
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -104,7 +105,11 @@ ENTRY_POINTS = [
 ]
 
 
-@pytest.mark.parametrize("can_renew", [True, False], ids=["owner", "member"])
+@pytest.mark.parametrize(
+    "can_renew, last_words",
+    [(True, "Contact AutoGPT to renew it."), (False, "Ask Dana to renew it.")],
+    ids=["owner", "member"],
+)
 @pytest.mark.parametrize("enter, action", ENTRY_POINTS)
 async def test_a_chat_on_the_persons_own_connection_is_refused_once_the_plan_ended(
     mocker: pytest_mock.MockerFixture,
@@ -113,20 +118,26 @@ async def test_a_chat_on_the_persons_own_connection_is_refused_once_the_plan_end
     enter: EntryPoint,
     action: str,
     can_renew: bool,
+    last_words: str,
 ):
-    """Refused in words for the person refused: whether they can renew the
-    plan themselves is read for them, in the chat's organization."""
-    renewer = mocker.patch.object(
-        entitlement, "_can_renew_plan", AsyncMock(return_value=can_renew)
+    """Refused in words for the person refused, read for them in the chat's
+    organization: whether they can renew the plan themselves, and if not,
+    the owner the banner names."""
+    members = SimpleNamespace(
+        query_member_can_renew=AsyncMock(return_value=can_renew),
+        query_owner_name=AsyncMock(return_value="Dana"),
     )
+    mocker.patch.object(entitlement, "org_plan_db", return_value=members)
 
     with pytest.raises(UserPaywalledError) as refused:
         await enter(mocker, test_user_id, ended_org_plan)
 
     assert str(refused.value) == paywall_message(
-        "org_plan_ended", action, can_renew=can_renew
+        "org_plan_ended", action, renewal=last_words
     )
-    renewer.assert_awaited_once_with(test_user_id, ended_org_plan)
+    members.query_member_can_renew.assert_awaited_once_with(
+        ended_org_plan, test_user_id
+    )
 
 
 @pytest.mark.parametrize("enter, action", ENTRY_POINTS)

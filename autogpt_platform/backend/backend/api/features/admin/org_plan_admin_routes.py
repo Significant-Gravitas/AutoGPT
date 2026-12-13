@@ -6,6 +6,9 @@ note) and adds the credits the invoice bought to its wallet, keyed by the
 invoice so adding them twice adds them once.
 """
 
+import asyncio
+import functools
+
 from autogpt_libs.auth import get_user_id, requires_admin_user
 from fastapi import APIRouter, HTTPException, Query, Security
 from pydantic import BaseModel, Field
@@ -27,6 +30,8 @@ router = APIRouter(
     tags=["admin"],
     dependencies=[Security(requires_admin_user)],
 )
+# The renewal resumes under way in this process, by organization.
+_resuming: dict[str, asyncio.Task] = {}
 
 
 class AddOrgCreditsRequest(BaseModel):
@@ -71,13 +76,30 @@ async def put_team_org_plan(
     paid features under the tier while the plan is active and not past its end
     date. Admin-only."""
     summary = await set_org_plan(org_id, admin_user_id, request)
-    # A renewal lets the chat turns an ended plan held start now. Off the
-    # admin's request, as a large organization can have many to start;
-    # resume_queued_turns logs how it went.
-    spawn_background_task(
+    # A renewal lets the chat turns an ended plan held start now.
+    _resume_queued_turns_in_background(org_id)
+    return summary
+
+
+def _resume_queued_turns_in_background(org_id: str) -> None:
+    """Off the admin's request, as a large organization can have many turns
+    to start; ``resume_queued_turns`` logs how it went. While one runs for
+    *org_id* in this process, another plan change only waits for it: it
+    starts each user's queued turns until none is left, and turns queued
+    since the plan was renewed were never held."""
+    running = _resuming.get(org_id)
+    if running is not None and not running.done():
+        return
+    task = spawn_background_task(
         resume_queued_turns(org_id), name=f"resume-queued-turns-{org_id}"
     )
-    return summary
+    _resuming[org_id] = task
+    task.add_done_callback(functools.partial(_forget_resume, org_id))
+
+
+def _forget_resume(org_id: str, task: asyncio.Task) -> None:
+    if _resuming.get(org_id) is task:
+        del _resuming[org_id]
 
 
 @router.post("/orgs/{org_id}/credits", summary="Add credits to a team organization")

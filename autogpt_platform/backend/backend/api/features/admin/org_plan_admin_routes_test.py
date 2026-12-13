@@ -39,7 +39,9 @@ def as_admin(mock_jwt_admin):
 @pytest.fixture(autouse=True)
 def resumed(mocker: pytest_mock.MockerFixture) -> AsyncMock:
     """The queued turns a plan change gives another look, which
-    ``turn_queue_test.py`` runs for real."""
+    ``turn_queue_test.py`` runs for real. No resume is under way at the
+    start of a test, whatever another test left."""
+    mocker.patch.dict(org_plan_admin_routes._resuming, clear=True)
     return mocker.patch(f"{_ROUTES}.resume_queued_turns", AsyncMock())
 
 
@@ -129,6 +131,68 @@ async def test_setting_a_plan_gives_the_orgs_queued_turns_another_look_unwaited(
         return 0
 
     resumed.side_effect = resume
+    spawned = _record_spawns(mocker)
+
+    try:
+        async with _api() as api:
+            async with asyncio.timeout(_HANG_SECONDS):
+                response = await api.put("/admin/org-plans/orgs/org-1", json=_PLAN)
+                await resuming.wait()
+
+        assert response.status_code == 200, response.text
+        resumed.assert_awaited_once_with("org-1")
+    finally:
+        await _finish(done, spawned)
+
+
+@pytest.mark.asyncio
+async def test_a_plan_change_while_a_resume_runs_starts_no_other(
+    mocker: pytest_mock.MockerFixture, resumed: AsyncMock
+):
+    """Repeated PUTs for one organization share the resume under way, which
+    starts each user's queued turns until none is left; once it has ended,
+    the next PUT starts another."""
+    mocker.patch(f"{_ROUTES}.set_org_plan", AsyncMock(return_value=_SUMMARY))
+    done = asyncio.Event()
+
+    async def resume(_org_id: str) -> int:
+        await done.wait()
+        return 0
+
+    resumed.side_effect = resume
+    spawned = _record_spawns(mocker)
+
+    try:
+        async with _api() as api:
+            async with asyncio.timeout(_HANG_SECONDS):
+                for _ in range(2):
+                    answer = await api.put("/admin/org-plans/orgs/org-1", json=_PLAN)
+                    assert answer.status_code == 200, answer.text
+                assert len(spawned) == 1
+
+                done.set()
+                await spawned[0]
+                answer = await api.put("/admin/org-plans/orgs/org-1", json=_PLAN)
+                assert answer.status_code == 200, answer.text
+
+        assert len(spawned) == 2
+    finally:
+        await _finish(done, spawned)
+
+
+_PLAN = {"tier": "BUSINESS", "seats": 5}
+
+
+def _api() -> httpx.AsyncClient:
+    """The routes on this test's own loop, so a resume they start in the
+    background runs there too."""
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+
+
+def _record_spawns(mocker: pytest_mock.MockerFixture) -> list[asyncio.Task]:
+    """The resumes the route starts, so a test can await each one."""
     spawned: list[asyncio.Task] = []
 
     def spawn(coro, *, name: str) -> asyncio.Task:
@@ -136,20 +200,15 @@ async def test_setting_a_plan_gives_the_orgs_queued_turns_another_look_unwaited(
         return spawned[-1]
 
     mocker.patch(f"{_ROUTES}.spawn_background_task", side_effect=spawn)
-    transport = httpx.ASGITransport(app=app)
+    return spawned
 
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
-        async with asyncio.timeout(_HANG_SECONDS):
-            response = await api.put(
-                "/admin/org-plans/orgs/org-1", json={"tier": "BUSINESS", "seats": 5}
-            )
-            await resuming.wait()
 
-    assert response.status_code == 200, response.text
-    resumed.assert_awaited_once_with("org-1")
+async def _finish(done: asyncio.Event, spawned: list[asyncio.Task]) -> None:
+    """Let every resume end and wait for it, whether the test passed or not,
+    so none outlives it."""
     done.set()
     async with asyncio.timeout(_HANG_SECONDS):
-        await spawned[0]
+        await asyncio.gather(*spawned)
 
 
 def test_credits_carry_their_reference(

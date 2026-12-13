@@ -37,21 +37,23 @@ def _team(plan: OrgPlan | None = None, **changes) -> OrgPlanSnapshot:
 @pytest.fixture
 def world(mocker):
     """The user's own plan, the org, membership, whether they can renew the
-    org's plan (a member who can't, unless a test says so; an exception when
-    their role can't be read) and the payments setting."""
+    org's plan (a member who can't, unless a test says so), whom its members
+    are asked to talk to (nobody named, unless a test says so), and the
+    payments setting. An exception stands for a read that fails."""
     state = SimpleNamespace(
         own_paywalled=False,
         own_tier=SubscriptionTier.PRO,
         snapshot=_team(_plan()),
         member=True,
         can_renew=False,
+        owner_name=None,
         payments=True,
     )
 
-    def can_renew(_org_id: str, _user_id: str) -> bool:
-        if isinstance(state.can_renew, Exception):
-            raise state.can_renew
-        return state.can_renew
+    def read(value):
+        if isinstance(value, Exception):
+            raise value
+        return value
 
     mocker.patch.object(
         entitlement.rate_limit,
@@ -70,7 +72,10 @@ def world(mocker):
     )
     membership = SimpleNamespace(
         query_active_membership=AsyncMock(side_effect=lambda _o, _u: state.member),
-        query_member_can_renew=AsyncMock(side_effect=can_renew),
+        query_member_can_renew=AsyncMock(
+            side_effect=lambda _o, _u: read(state.can_renew)
+        ),
+        query_owner_name=AsyncMock(side_effect=lambda _o: read(state.owner_name)),
     )
     mocker.patch.object(entitlement, "org_plan_db", return_value=membership)
     mocker.patch.object(
@@ -460,26 +465,41 @@ async def test_the_http_gate_for_work_without_a_plan_refuses_an_ended_org(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "can_renew, last_words",
+    "can_renew, owner_name, last_words",
     [
-        (True, "Contact AutoGPT to renew it."),
-        (False, "Ask its owner to renew it."),
+        (True, "Dana", "Contact AutoGPT to renew it."),
+        (False, "Dana", "Ask Dana to renew it."),
+        (False, None, "Ask its owner to renew it."),
+        (
+            False,
+            ConnectionError("database unavailable"),
+            "Ask its owner to renew it.",
+        ),
         (
             ConnectionError("database unavailable"),
+            "Dana",
             "Contact AutoGPT, or ask its owner, to renew it.",
         ),
     ],
-    ids=["owner-admin-or-billing-manager", "member", "role-unreadable"],
+    ids=[
+        "owner-admin-or-billing-manager",
+        "member",
+        "member-of-an-org-with-no-owner-to-name",
+        "member-whose-owner-cant-be-read",
+        "role-unreadable",
+    ],
 )
 async def test_an_ended_plans_refusal_tells_each_reader_whom_to_ask(
-    world, grace_days, can_renew, last_words
+    world, grace_days, can_renew, owner_name, last_words
 ):
-    """Those who can renew the plan, its owners, admins and billing managers
-    as the banner offers them Renew, are sent to AutoGPT, and everyone else
-    to its owner. A role that can't be read still refuses, in words that fit
-    both, on every gate."""
+    """As the banner does: those who can renew the plan, its owners, admins
+    and billing managers whom the banner offers Renew, are sent to AutoGPT,
+    and everyone else to the owner the banner names, or "its owner". A role
+    that can't be read still refuses, in words that fit both, on every
+    gate."""
     world.snapshot = _ends(-timedelta(days=1))
     world.can_renew = can_renew
+    world.owner_name = owner_name
     gates = [
         entitlement.require_entitlement,
         entitlement.enforce_entitlement,
