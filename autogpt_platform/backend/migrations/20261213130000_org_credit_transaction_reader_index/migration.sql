@@ -1,5 +1,5 @@
 -- CreateIndex
--- Every member reads an organization's charges now, most of them only their
+-- Every member of an organization reads its charges, most of them only their
 -- own (`credit_history/queries.py`, `org_spend.py`), so a member's charges are
 -- found by person within the organization instead of by scanning its whole
 -- ledger.

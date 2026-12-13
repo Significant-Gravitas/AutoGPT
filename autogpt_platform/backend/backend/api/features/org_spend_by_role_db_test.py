@@ -429,40 +429,55 @@ async def test_a_team_role_change_waits_for_a_request_that_read_the_role(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_the_race_tests_lock_check_counts_no_wait_for_another_lock(
-    server: SpinTestServer,
+@pytest.mark.parametrize(
+    "held_shared, listed, counted",
+    [(True, True, True), (True, False, False), (False, True, False)],
+    ids=[
+        "a-listed-lock-held-shared",
+        "another-lock-held-shared",
+        "a-listed-lock-held-exclusively",
+    ],
+)
+async def test_the_race_tests_lock_check_counts_only_a_wait_on_a_shared_holder(
+    server: SpinTestServer, held_shared: bool, listed: bool, counted: bool
 ):
-    """A connection waiting for some other lock in the database, here one an
-    unrelated transaction holds exclusively, isn't the demotion waiting for
-    the request: the check counts only a wait for a lock the request holds."""
-    unrelated = f"unrelated-{_hex()}"
+    """The race test goes on once a connection waits for one of the
+    request's locks while the request holds it shared. Here one connection
+    holds a lock and another waits for it exclusively. The check counts that
+    wait only when the lock is one it was given and its holder holds it
+    shared: a wait for another lock fails the key filter alone, and a wait
+    behind an exclusive holder fails the shared-holder join alone."""
+    key = f"race-check-{_hex()}"
     held, release = asyncio.Event(), asyncio.Event()
 
     async def hold() -> None:
         async with database.tx(timeout=timedelta(seconds=90)) as tx:
-            await tx.execute_raw(_TAKE_LOCK, unrelated)
+            await tx.execute_raw(_TAKE_SHARED_LOCK if held_shared else _TAKE_LOCK, key)
             held.set()
             await release.wait()
 
     async def wait_behind() -> None:
         async with database.tx(timeout=timedelta(seconds=90)) as tx:
-            await tx.execute_raw(_TAKE_LOCK, unrelated)
+            await tx.execute_raw(_TAKE_LOCK, key)
 
     holder = asyncio.create_task(hold())
     waiter: asyncio.Task[object] | None = None
+    checking: asyncio.Task[object] | None = None
     try:
         async with asyncio.timeout(30):
             await held.wait()
         waiter = asyncio.create_task(wait_behind())
-        assert await _waits_for_lock(waiter, unrelated), "the waiter never waited"
-        idle = asyncio.create_task(asyncio.sleep(1))
-        others = [f"tenancy:org:{_hex()}", f"tenancy:org-user:{_hex()}:{_hex()}"]
-        assert not await _waits_for_a_lock_held_shared(idle, others)
+        assert await _waits_for_lock(waiter, key), "the waiter never waited"
+        checking = asyncio.create_task(asyncio.sleep(1))
+        keys = [key] if listed else [f"tenancy:org:{_hex()}"]
+        assert await _waits_for_a_lock_held_shared(checking, keys) is counted
     finally:
         release.set()
         await _settled(holder)
         if waiter is not None:
             await _settled(waiter)
+        if checking is not None:
+            await _settled(checking)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -611,6 +626,7 @@ async def _waits_for_a_lock_held_shared(
 
 
 _TAKE_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+_TAKE_SHARED_LOCK = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
 
 
 async def _waits_for_lock(task: asyncio.Task[object], key: str) -> bool:
