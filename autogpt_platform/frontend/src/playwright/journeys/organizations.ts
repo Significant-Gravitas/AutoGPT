@@ -1,4 +1,4 @@
-import { expect, type Page, type Request } from "@playwright/test";
+import { expect, type Page, type Request, type Route } from "@playwright/test";
 import { backendURL } from "./backend";
 import type { Person } from "./fixtures";
 import { authHeaders, type JourneyUser } from "./journey-user";
@@ -356,6 +356,49 @@ export function trackOrgRequests(page: Page, org: Org) {
         page.off("requestfailed", finished);
       }
     },
+  };
+}
+
+/** Marks the refusals `refuseAsRemoved` answers, so the guard still fails a
+ * real one. */
+export const REFUSED_AS_REMOVED_MARK = {
+  name: "x-journey-injected",
+  value: "removed-member",
+};
+const REFUSED_AS_REMOVED = "**/api/**";
+
+/**
+ * Answers each request `page` sends naming `org` (its X-Org-Id), from now on,
+ * as the backend answers someone it is removing from `org`: 403 "User is not
+ * an active member of this organization" (`get_request_context`), marked with
+ * REFUSED_AS_REMOVED_MARK. The backend refuses them anyway once a removal
+ * starts, so a page left open in `org` is refused at its next request; how
+ * soon that comes depends on how long the removal takes, so the journey
+ * answers it instead, whatever the timing.
+ */
+export async function refuseAsRemoved(page: Page, org: Org) {
+  const refusedAt: number[] = [];
+  async function refuse(route: Route) {
+    if (route.request().headers()["x-org-id"] !== org.id) {
+      return route.fallback();
+    }
+    refusedAt.push(Date.now());
+    await route.fulfill({
+      status: 403,
+      contentType: "application/json",
+      headers: {
+        [REFUSED_AS_REMOVED_MARK.name]: REFUSED_AS_REMOVED_MARK.value,
+      },
+      body: JSON.stringify({
+        detail: "User is not an active member of this organization",
+      }),
+    });
+  }
+  await page.route(REFUSED_AS_REMOVED, refuse);
+  return {
+    /** How many requests naming `org` were refused after `since` (ms). */
+    refusedAfter: (since = 0) => refusedAt.filter((at) => at > since).length,
+    stop: () => page.unroute(REFUSED_AS_REMOVED, refuse),
   };
 }
 

@@ -187,4 +187,76 @@ describe("useOrgTeamStore", () => {
       expect(useOrgTeamStore.getState().switchCount).toBe(0);
     });
   });
+
+  describe("loseOrg", () => {
+    const PERSONAL: Org = {
+      ...ORG,
+      id: "personal-1",
+      name: "Personal",
+      slug: "personal",
+      isPersonal: true,
+      memberCount: 1,
+    };
+
+    function openTeamOrg(orgs: Org[]) {
+      useOrgTeamStore.getState().setOrgs(orgs);
+      useOrgTeamStore.getState().setActiveOrg(ORG.id);
+      useOrgTeamStore.getState().setActiveTeam(TEAM.id);
+      useOrgTeamStore.getState().setTeams([TEAM]);
+      useOrgTeamStore.getState().setLoaded(true);
+    }
+
+    it("opens and saves the personal organization in place of the open one, in one update, and drops it from the list", () => {
+      openTeamOrg([PERSONAL, ORG]);
+      const updates = vi.fn();
+      const unsubscribe = useOrgTeamStore.subscribe(updates);
+
+      useOrgTeamStore.getState().loseOrg(ORG.id);
+      unsubscribe();
+
+      expect(updates).toHaveBeenCalledTimes(1);
+      expect(useOrgTeamStore.getState()).toMatchObject({
+        activeOrgID: PERSONAL.id,
+        activeTeamID: null,
+        orgs: [PERSONAL],
+        teams: [],
+        isLoaded: false,
+        switchCount: 1,
+      });
+      expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
+      expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();
+    });
+
+    it("changes nothing for an organization already left, or for the personal one", () => {
+      openTeamOrg([PERSONAL, ORG]);
+      const updates = vi.fn();
+      const unsubscribe = useOrgTeamStore.subscribe(updates);
+
+      useOrgTeamStore.getState().loseOrg("org-left-earlier");
+      unsubscribe();
+      expect(updates).not.toHaveBeenCalled();
+
+      useOrgTeamStore.getState().loseOrg(ORG.id);
+      const afterLoss = useOrgTeamStore.getState();
+      useOrgTeamStore.getState().loseOrg(ORG.id);
+      useOrgTeamStore.getState().loseOrg(PERSONAL.id);
+      expect(useOrgTeamStore.getState()).toBe(afterLoss);
+      expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
+    });
+
+    it("with no personal organization listed, closes the open one: requests go out with none, which the server answers from the caller's own", () => {
+      openTeamOrg([ORG]);
+
+      useOrgTeamStore.getState().loseOrg(ORG.id);
+
+      expect(useOrgTeamStore.getState()).toMatchObject({
+        activeOrgID: null,
+        activeTeamID: null,
+        orgs: [],
+        isLoaded: true,
+        switchCount: 1,
+      });
+      expect(storage.get(Key.ACTIVE_ORG)).toBeNull();
+    });
+  });
 });

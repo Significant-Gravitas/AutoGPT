@@ -42,6 +42,12 @@ interface OrgTeamState {
   // Closes the open workspace and leaves the saved choice alone: requests go
   // out with no organization (the personal workspace) until the next opens.
   dropScope(): void;
+  // The server refused the open team organization: the caller was removed
+  // from it, or it was deleted. In one update, before any other request can
+  // name it, the personal organization opens and is saved in its place, and
+  // the list drops it. A refusal for an organization already left, or for
+  // the personal one, changes nothing.
+  loseOrg(orgID: string): void;
   clearContext(): void;
 }
 
@@ -52,7 +58,7 @@ function countSwitch(state: OrgTeamState, orgID: string | null) {
   return replacesOrg ? state.switchCount + 1 : state.switchCount;
 }
 
-export const useOrgTeamStore = create<OrgTeamState>((set) => ({
+export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   // Empty until the server confirms a workspace for this user, on the server
   // and in the browser alike. OrgTeamProvider reads the saved organization
   // only once the server has listed it.
@@ -116,6 +122,27 @@ export const useOrgTeamStore = create<OrgTeamState>((set) => ({
       isLoaded: false,
       switchCount: countSwitch(state, null),
     }));
+  },
+
+  loseOrg(orgID: string) {
+    const state = get();
+    if (state.activeOrgID !== orgID || !isTeamOrgActive(state)) return;
+    const orgs = state.orgs.filter((org) => org.id !== orgID);
+    const personalID = orgs.find((org) => org.isPersonal)?.id ?? null;
+    if (personalID) storage.set(Key.ACTIVE_ORG, personalID);
+    else storage.clean(Key.ACTIVE_ORG);
+    storage.clean(Key.ACTIVE_TEAM);
+    set({
+      activeOrgID: personalID,
+      activeTeamID: null,
+      orgs,
+      teams: [],
+      // The personal organization's teams load next. With none listed,
+      // requests go out with no organization, which the server answers from
+      // the caller's own, so there is nothing left to load.
+      isLoaded: personalID === null,
+      switchCount: countSwitch(state, personalID),
+    });
   },
 
   // Signing out isn't a switch: switchCount stays, so the subtrees keyed on it
