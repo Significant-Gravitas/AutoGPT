@@ -315,13 +315,15 @@ async def _owner_through_a_grant(accounts: Accounts) -> Viewer:
     return Viewer(headers=me.headers(), workflow=workflow)
 
 
+# An export leaves out where the graph lives, so it always takes the lock.
+EXPORT = {"graph export": "/api/graphs/{graph_id}?for_export=true"}
 IN_ANOTHER_WORKSPACE = [
     pytest.param(_owner_at_the_orgs_home, path, id=f"{name}, at the org's home")
-    for name, path in GRAPH_VIEWS.items()
+    for name, path in {**GRAPH_VIEWS, **EXPORT}.items()
 ] + [
     # The version list follows no grant.
     pytest.param(_owner_through_a_grant, path, id=f"{name}, through a grant")
-    for name, path in GRAPH_VIEWS.items()
+    for name, path in {**GRAPH_VIEWS, **EXPORT}.items()
     if name != "versions"
 ]
 

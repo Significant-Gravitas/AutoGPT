@@ -86,8 +86,9 @@ async def _stable_graph_view(
     """The graph and its sub-graphs, read under their attachment locks where
     the view takes them (`view_takes_workflow_locks`), else read once. The
     request's scope decides, and so does the graph's own workspace when it
-    lives in another one of the request's organization. A sub-graph is its
-    root's owner's, in the root's organization and team
+    lives in another one of the request's organization. An export leaves
+    out where the graph lives, so it can't tell: it always takes the locks.
+    A sub-graph is its root's owner's, in the root's organization and team
     (`graph_db.get_sub_graphs`), so the root decides for all of them."""
     read = partial(
         graph_db.get_graph,
@@ -99,7 +100,9 @@ async def _stable_graph_view(
         organization_id=ctx.org_id,
         team_id=ctx.team_id,
     )
-    if not view_takes_workflow_locks(user_id, ctx.org_id, ctx.team_id):
+    if not for_export and not view_takes_workflow_locks(
+        user_id, ctx.org_id, ctx.team_id
+    ):
         graph = await read()
         if graph is None or not view_takes_workflow_locks(
             user_id,
