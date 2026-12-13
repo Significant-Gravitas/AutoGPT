@@ -187,9 +187,11 @@ async def shared_access_in_team(
     team_id: str | None,
     client: Prisma | None = None,
 ) -> tuple[TeamAccess | None, Team | None]:
-    """`shared_access`, and the team *team_id* itself when it is live, as
-    the same read found it: None in the org's home, and for a team that was
-    archived or isn't the organization's."""
+    """`shared_access`, and the team *team_id* itself as the same read found
+    it, with *user_id*'s active membership of it, if any, in its `Members`:
+    archived if it was deleted, and None in the org's home, for a team that
+    isn't the organization's, and when they have no standing in the
+    organization to read it with."""
     refusal, access, team = await _decide(
         user_id, organization_id, team_id, SharedAction.VIEW, client
     )
@@ -205,7 +207,7 @@ async def _decide(
 ) -> tuple[str | None, TeamAccess | None, Team | None]:
     """`shared_role_refusal`'s answer, how the caller stands where the row
     lives (MEMBER for their role in its org or team, VIEW from outside its
-    team), and the live team it lives in, if it was read."""
+    team), and the team it lives in, live or deleted, if it was read."""
     if organization_id is None:
         return NOT_A_MEMBER, None, None
     db = client or prisma
@@ -248,22 +250,24 @@ async def _decide(
 async def _team_standing(
     db: Prisma, org_member: OrgMember, team_id: str
 ) -> tuple[Team | None, TeamMember | None, TeamAccess | None]:
-    """The organization's live team *team_id*, the org member's active
-    membership of it, and `team_access` there."""
+    """The organization's team *team_id*, live or deleted (archived), the org
+    member's active membership of it, and `team_access` there, which a
+    deleted team gives no one."""
     team = await db.team.find_first(
-        where={"id": team_id, "orgId": org_member.orgId, "archivedAt": None},
+        where={"id": team_id, "orgId": org_member.orgId},
         include={
             "Members": {"where": {"userId": org_member.userId, "status": "ACTIVE"}}
         },
     )
-    team_member = team.Members[0] if team and team.Members else None
+    live = team if team is not None and team.archivedAt is None else None
+    team_member = live.Members[0] if live and live.Members else None
     access = team_access(
         is_org_owner=org_member.isOwner,
         is_org_admin=org_member.isAdmin,
         org_role_grants_resources=org_role_grants_resources(org_member),
         org_is_personal=org_member.Org.isPersonal if org_member.Org else None,
-        team_is_live=team is not None,
-        team_is_open=team is not None and team.joinPolicy == TeamJoinPolicy.OPEN,
+        team_is_live=live is not None,
+        team_is_open=live is not None and live.joinPolicy == TeamJoinPolicy.OPEN,
         is_active_team_member=team_member is not None,
     )
     return team, team_member, access

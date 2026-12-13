@@ -31,10 +31,18 @@ export function ShareArea({ view, orgId, form, onJoined }: Props) {
     case "cannot":
       return (
         <Text variant="small" tone="muted" data-testid="share-cannot-share">
-          {cannotShareCopy(view.reason, form.agent.owner_type)}
+          {cannotShareCopy({
+            reason: view.reason,
+            ownerType: form.agent.owner_type,
+            hasShares: view.hasShares,
+          })}
         </Text>
       );
     case "form":
       return <ShareForm {...form} />;
+    default: {
+      const exhaustiveCheck: never = view;
+      return exhaustiveCheck;
+    }
   }
 }

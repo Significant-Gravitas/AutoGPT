@@ -12,13 +12,16 @@ the workflow's own team when joining it would let them. Every
 request goes through the grant routes with the context their own dependency,
 `get_request_context`, gives it, naming the team the person works in. Roles
 are read as they are when the grant code runs, so an admin removed from the
-team, or from its admins, is refused on their next attempt.
+team, or from its admins, is refused on their next attempt. Only an admin
+who loses their standing after the route's own check is met below the
+route, which is the only place that can happen.
 
 Outside `orgs/`, whose conftest replaces the live checks and the database.
 """
 
 import uuid
 from collections.abc import Awaitable, Callable
+from unittest.mock import patch
 
 import fastapi
 import prisma.models
@@ -31,15 +34,17 @@ from prisma.enums import OwnerType
 from pydantic import BaseModel
 
 from backend.api.features.orgs import db as orgs_db
-from backend.api.features.orgs import grant_routes, member_removal, team_db
+from backend.api.features.orgs import grant_db, grant_routes, member_removal, team_db
 from backend.api.features.orgs.grant_model import (
     CannotShareReason,
     CreateGrantRequest,
     GrantResponse,
     TeamToJoin,
 )
+from backend.data import ownership
 from backend.data.graph import Graph, create_graph
 from backend.data.user import get_or_create_user
+from backend.util.exceptions import NotAuthorizedError
 from backend.util.test import SpinTestServer
 
 TEAM_ADMINS = (
@@ -393,6 +398,73 @@ async def test_a_team_admin_is_refused_once_removed_from_the_team_or_its_admins(
     await _assert_refused(as_promoted, grant, TEAM_ADMINS)
 
 
+@pytest.mark.parametrize("change", ["removed", "billing_only", "plain_member"])
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_admin_who_lost_their_standing_is_refused_as_anyone_else(
+    org: Org, change: str
+):
+    """The route found an organization admin, who lost that standing before
+    the grant code read it: removed from the organization, left only its
+    billing manager, or made a plain member outside the private team the
+    workflow lives in. Neither the list nor sharing says that team was
+    deleted, or names a role in a team they're not in: they're refused as
+    anyone else is."""
+    studio, workflow = await _studio(org)
+    await _lose_standing(org, change, studio)
+
+    listing = await grant_db.list_grants_for_graph(
+        org.id,
+        workflow,
+        requested_by_user_id=org.org_admin,
+        requester_is_org_admin=True,
+    )
+    with pytest.raises(NotAuthorizedError) as refused:
+        await grant_db.upsert_grant(
+            org.id,
+            workflow,
+            principal_type="TEAM",
+            principal_id=org.design,
+            graph_version=None,
+            capability="EXECUTE",
+            credential_mode="CONSUMER",
+            follow_latest=False,
+            created_by_user_id=org.org_admin,
+            sharer_is_org_admin=True,
+        )
+
+    assert (listing.may_share, listing.cannot_share_reason, listing.team_to_join) == (
+        False,
+        CannotShareReason.NOT_ALLOWED,
+        None,
+    )
+    assert str(refused.value) == f"Only {TEAM_ADMINS_TO_SHARE} can share it"
+
+
+@pytest.mark.parametrize(
+    "caller, answer",
+    [
+        ("research_admin", (True, None, None)),
+        ("researcher", (403, f"Only {TEAM_ADMINS} can see who it's shared with")),
+    ],
+    ids=["team_admin", "plain_member"],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_list_reads_anyone_elses_role_once(
+    org: Org, caller: str, answer: tuple
+):
+    """Anyone but the organization's owners and admins sees a workflow's
+    shares exactly when they may share it, so one read of their role in the
+    team answers the list, whether it shows them the shares or not."""
+    ctx = await _as(getattr(org, caller), org, org.research)
+
+    with patch.object(
+        ownership, "shared_role_refusal", wraps=ownership.shared_role_refusal
+    ) as reads:
+        assert await _list_answer(ctx, org.teams) == answer
+
+    assert reads.await_count == 1
+
+
 @pytest_asyncio.fixture(loop_scope="session")
 async def org(server: SpinTestServer, monkeypatch: pytest.MonkeyPatch) -> Org:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
@@ -531,9 +603,53 @@ async def _caller(org: Org, caller: str) -> tuple[RequestContext, str]:
         return await _as(org.org_admin, org), org.teams
     if caller == "admin_org_home":
         return await _as(org.org_admin, org), org.orgs
-    studio, workflow = await _studio(org)
-    await team_db.delete_team(studio, org_id=org.id, actor_user_id=org.owner)
-    return await _as(org.org_admin, org), workflow
+    if caller == "admin_deleted_team":
+        studio, workflow = await _studio(org)
+        await team_db.delete_team(studio, org_id=org.id, actor_user_id=org.owner)
+        return await _as(org.org_admin, org), workflow
+    raise AssertionError(f"No context for caller {caller!r}")
+
+
+async def _lose_standing(org: Org, change: str, studio: str) -> None:
+    """Take the organization admin's standing away, as *change* says."""
+    if change == "removed":
+        await member_removal.remove_org_member(
+            org.id, org.org_admin, requesting_user_id=org.owner
+        )
+        return
+    if change == "billing_only":
+        await orgs_db.update_org_member(
+            org.id,
+            org.org_admin,
+            is_admin=False,
+            is_billing_manager=True,
+            requesting_user_id=org.owner,
+        )
+        return
+    if change == "plain_member":
+        await team_db.update_team(
+            studio, {"joinPolicy": "PRIVATE"}, org_id=org.id, actor_user_id=org.owner
+        )
+        await orgs_db.update_org_member(
+            org.id,
+            org.org_admin,
+            is_admin=False,
+            is_billing_manager=None,
+            requesting_user_id=org.owner,
+        )
+        return
+    raise AssertionError(f"No such change {change!r}")
+
+
+async def _list_answer(
+    ctx: RequestContext, graph_id: str
+) -> tuple[bool, CannotShareReason | None, TeamToJoin | None] | tuple[int, str]:
+    """What listing *graph_id*'s shares answers *ctx*: their standing, or
+    the refusal's status and message."""
+    try:
+        return await _standing(ctx, graph_id)
+    except HTTPException as refused:
+        return refused.status_code, refused.detail
 
 
 async def _add_to_library(graph_id: str, org: Org, team_id: str) -> None:

@@ -28,7 +28,9 @@ _WHO_MAY_CREATE_A_TEAMS_SHARES = (
     "owner or admin in that team, can share it"
 )
 # To an owner or admin of the organization outside the team a workflow lives
-# in, who may see its shares and stop one, but not share it.
+# in, who may see its shares and stop one, but not share it. The share dialog
+# shows the last two with what to do next (`cannotShareCopy` in the frontend's
+# `ShareAgentDialog/helpers.ts`); change both together.
 JOIN_THE_TEAM_TO_SHARE = "Join this workflow's team to share it."
 TEAM_ROLE_CANNOT_SHARE = (
     "Your role in this workflow's team doesn't cover its workflows, so you "
@@ -75,10 +77,13 @@ async def require_may_see_shares(
     Raises:
         NotAuthorizedError: they may not see its shares.
     """
-    await require_may_share(
-        graph, org_id, user_id, is_org_admin, "see who it's shared with", sharing=False
-    )
     reason, team = await _refusal(graph, org_id, user_id, is_org_admin, sharing=True)
+    if reason is not None and not is_org_admin:
+        # Anyone but the organization's owners and admins sees a workflow's
+        # shares exactly when they may share it, so one decision answers both.
+        raise NotAuthorizedError(
+            _message(reason, graph, "see who it's shared with", sharing=False)
+        )
     if reason is None:
         return True, None, None
     if reason is CannotShareReason.JOIN_TEAM and team is not None:
@@ -97,7 +102,9 @@ async def _refusal(
 ) -> tuple[CannotShareReason | None, Team | None]:
     """Why *user_id* may not share *graph* (*sharing*), or see or stop its
     shares, None when they may; and, when they must join the team the
-    workflow lives in, that team, as the membership read found it."""
+    workflow lives in, that team, as the membership read found it. *sharing*
+    asks more only of the organization's owners and admins: anyone else may
+    see and stop a workflow's shares exactly when they may share it."""
     if graph.userId == user_id:
         return None, None
     if is_org_admin:
@@ -110,11 +117,7 @@ async def _refusal(
             return None, None
         if access is TeamAccess.VIEW:
             return CannotShareReason.JOIN_TEAM, team
-        # The route has checked the organization and their place in it, so a
-        # team that isn't live was deleted.
-        if team is None:
-            return CannotShareReason.TEAM_DELETED, None
-        return CannotShareReason.TEAM_ROLE, None
+        return _no_access_reason(team), None
     if graph.ownerType == OwnerType.TEAM and (
         await ownership.shared_role_refusal(
             user_id, org_id, graph.teamId, ownership.SharedAction.SHARE
@@ -123,6 +126,20 @@ async def _refusal(
     ):
         return None, None
     return CannotShareReason.NOT_ALLOWED, None
+
+
+def _no_access_reason(team: Team | None) -> CannotShareReason:
+    """Why an owner or admin of the organization with no access to the team a
+    workflow lives in, *team* as that read found it, may not share it: the
+    team was deleted, or they're in it in a role that doesn't cover its
+    workflows. Otherwise, with no standing in the organization left to read
+    the team with, or a team they may not even look at or that isn't the
+    organization's, they're refused as anyone else is."""
+    if team is not None and team.archivedAt is not None:
+        return CannotShareReason.TEAM_DELETED
+    if team is not None and team.Members:
+        return CannotShareReason.TEAM_ROLE
+    return CannotShareReason.NOT_ALLOWED
 
 
 def _message(

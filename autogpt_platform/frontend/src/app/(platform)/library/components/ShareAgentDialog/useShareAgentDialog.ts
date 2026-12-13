@@ -6,7 +6,10 @@ import {
   useGetV2ListGrantsOnAGraph,
   usePostV2ShareGraphWithATeam,
 } from "@/app/api/__generated__/endpoints/grants/grants";
-import { useGetV2ListWorkspaces } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import {
+  getGetV2ListWorkspacesQueryKey,
+  useGetV2ListWorkspaces,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
@@ -18,7 +21,12 @@ import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { GrantCapability, PRINCIPAL_TYPE_TEAM, shareView } from "./helpers";
+import {
+  GrantCapability,
+  PRINCIPAL_TYPE_TEAM,
+  shareFailureNeedsRefresh,
+  shareView,
+} from "./helpers";
 
 export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
@@ -63,6 +71,13 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     });
   }
 
+  function invalidateTeams() {
+    if (!orgId) return;
+    queryClient.invalidateQueries({
+      queryKey: getGetV2ListWorkspacesQueryKey(orgId),
+    });
+  }
+
   async function handleShare() {
     if (!isEnabled || !isOpen || !orgId || !teamId) return;
     try {
@@ -88,10 +103,9 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
           error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
-      // A refusal can mean their standing changed, such as leaving the
-      // workflow's team, so ask the server again what they may do.
-      if (error instanceof ApiError && error.status === 403) {
+      if (shareFailureNeedsRefresh(error)) {
         invalidateGrants();
+        invalidateTeams();
       }
     }
   }

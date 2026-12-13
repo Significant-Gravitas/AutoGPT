@@ -26,8 +26,8 @@ export function JoinTeamToShare({ orgId, team, onJoined }: Props) {
       </Text>
       <Text variant="small" tone="muted">
         {team.can_join
-          ? "You can still see who this workflow is shared with, and stop sharing it."
-          : `${team.name} is private, so one of its admins needs to add you. You can still see who this workflow is shared with, and stop sharing it.`}
+          ? "You can still see which teams this workflow is shared with, and revoke their access."
+          : `${team.name} is private, so one of its admins needs to add you. You can still see which teams this workflow is shared with, and revoke their access.`}
       </Text>
       {team.can_join ? (
         <div className="flex justify-end">
