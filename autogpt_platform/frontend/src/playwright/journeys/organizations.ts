@@ -15,24 +15,31 @@ import { echoGraph, type Workflow } from "./library-organization";
 // customer (grantOrgAccess), which also switches on the team organizations
 // the account owns, so the people it invites get them too.
 
+const JOURNEY_NOTE = { note: "Organizations journey" };
+
+/** What an admin sees of an account's organizations: its own grant, if any,
+ * and the switch of each team organization it owns. */
+export interface OrgAccessState {
+  grant: unknown;
+  owned_organizations: { org_id: string; enabled: boolean }[];
+}
+
+export async function orgAccessOf(admin: Page, user: JourneyUser) {
+  const response = await admin.request.get(accessURL(user));
+  expect(
+    response.ok(),
+    `reading ${user.email}'s organization access: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+  return (await response.json()) as OrgAccessState;
+}
+
 /** Turns organizations on for `user`, as an admin does for a customer: the
  * admin API's grant, which also switches on the team organizations `user`
  * owns now and drops the account's cached answer, so the backend allows
- * them at once. `admin` is a signed-in platform admin. Answers whether the
- * grant is new: an existing account (PLAYWRIGHT_JOURNEY_EMAIL) may hold one
- * of its own, which the backend keeps as it is and the test must not take
- * back. */
+ * them at once. `admin` is a signed-in platform admin. */
 export async function grantOrgAccess(admin: Page, user: JourneyUser) {
-  if (!user.id) throw new Error(`no user id for ${user.email} to grant`);
-  const url = `/api/proxy/api/admin/org-access/users/${user.id}`;
-  const before = await admin.request.get(url);
-  expect(
-    before.ok(),
-    `reading ${user.email}'s organization access: ${before.status()} ${await before.text()}`,
-  ).toBe(true);
-  const { grant } = (await before.json()) as { grant: unknown };
-  const response = await admin.request.put(url, {
-    data: { note: "Organizations journey" },
+  const response = await admin.request.put(accessURL(user), {
+    data: JOURNEY_NOTE,
   });
   expect(
     response.ok(),
@@ -40,23 +47,53 @@ export async function grantOrgAccess(admin: Page, user: JourneyUser) {
   ).toBe(true);
   const status = (await response.json()) as { has_access: boolean };
   expect(status.has_access, `organizations for ${user.email}`).toBe(true);
-  return grant === null;
 }
 
-/** Takes the grant back. Returns what went wrong, or null: a test's clean-up
- * notes a failure rather than failing on it. */
-export async function revokeOrgAccess(admin: Page, user: JourneyUser) {
-  if (!user.id) return null;
+/** Puts `user`'s organizations back as `before` found them, for an existing
+ * account (PLAYWRIGHT_JOURNEY_EMAIL) as much as a new one: the grant is
+ * taken back only if it had none, and each team organization it owned then
+ * is switched as it was, since a grant and taking one back switch them all.
+ * Returns what went wrong, or null: a test's clean-up notes a failure rather
+ * than failing on it. */
+export async function restoreOrgAccess(
+  admin: Page,
+  user: JourneyUser,
+  before: OrgAccessState,
+) {
   try {
-    const response = await admin.request.delete(
-      `/api/proxy/api/admin/org-access/users/${user.id}`,
-    );
-    if (response.ok()) return null;
-    return `taking organizations back from ${user.email} answered ${response.status()}`;
+    if (before.grant === null) {
+      const revoked = await admin.request.delete(accessURL(user));
+      if (!revoked.ok()) {
+        return `taking organizations back from ${user.email} answered ${revoked.status()}`;
+      }
+    }
+    const now = await orgAccessOf(admin, user);
+    const problems: string[] = [];
+    for (const org of before.owned_organizations) {
+      const current = now.owned_organizations.find(
+        (owned) => owned.org_id === org.org_id,
+      );
+      if (!current || current.enabled === org.enabled) continue;
+      const url = `/api/proxy/api/admin/org-access/orgs/${org.org_id}`;
+      const switched = org.enabled
+        ? await admin.request.put(url, { data: JOURNEY_NOTE })
+        : await admin.request.delete(url);
+      if (!switched.ok()) {
+        problems.push(
+          `switching organization ${org.org_id} back answered ${switched.status()}`,
+        );
+      }
+    }
+    return problems.length ? problems.join("; ") : null;
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    return `taking organizations back from ${user.email} failed: ${reason.split("\n")[0]}`;
+    return `restoring ${user.email}'s organization access failed: ${reason.split("\n")[0]}`;
   }
+}
+
+function accessURL(user: JourneyUser) {
+  if (!user.id) throw new Error(`no user id for ${user.email}`);
+  return `/api/proxy/api/admin/org-access/users/${user.id}`;
 }
 
 export interface Org {

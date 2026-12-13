@@ -47,11 +47,13 @@ import {
   grantOrgAccess,
   inOrg,
   listOrgs,
+  orgAccessOf,
   personalOrg,
   removeMember,
-  revokeOrgAccess,
+  restoreOrgAccess,
   teamOrgUnavailable,
   type Org,
+  type OrgAccessState,
 } from "./organizations";
 
 // The tests that need a team organization make it in the stack's database
@@ -74,7 +76,8 @@ const NOT_ENABLED =
 // customer: a grant through the admin API (organizations.ts). The grant
 // switches on the organization the owner has made, and the people it invites
 // get organizations from it. Without a grant they stay off, which the
-// "organizations are off" tests check.
+// "organizations are off" tests check as a brand-new account: an existing one
+// (PLAYWRIGHT_JOURNEY_EMAIL) may hold a grant of its own.
 
 const SWITCH_CHANGES_NOTHING = {
   issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17533",
@@ -110,9 +113,9 @@ interface TeamOrgs {
 }
 
 interface OrgAccess {
-  /** Turns organizations on for `user` until the test ends, unless the
-   * account already had them, and switches on the team organizations it
-   * owns now. */
+  /** Turns organizations on for `user`, and for the team organizations it
+   * owns now, until the test ends. Then its own grant and each of those
+   * organizations' switches go back to what they were. */
   grant(user: JourneyUser): Promise<void>;
 }
 
@@ -120,6 +123,7 @@ const test = journeyTest.extend<{
   admin: Person;
   orgAccess: OrgAccess;
   teamOrgs: TeamOrgs;
+  newcomer: Person;
   offTeamOrgs: TeamOrgs;
   member: Person;
 }>({
@@ -140,16 +144,21 @@ const test = journeyTest.extend<{
     );
   },
   orgAccess: async ({ admin }, provide) => {
-    const granted: JourneyUser[] = [];
+    // Each account as it was before this test first granted it anything,
+    // read before the grant is sent, so one that lands but answers badly is
+    // still put back.
+    const before = new Map<JourneyUser, OrgAccessState>();
     await provide({
       async grant(user) {
-        // Only a grant this test made is taken back.
-        if (await grantOrgAccess(admin.page, user)) granted.push(user);
+        if (!before.has(user)) {
+          before.set(user, await orgAccessOf(admin.page, user));
+        }
+        await grantOrgAccess(admin.page, user);
       },
     });
     // Noted, not failed, like the organizations' own clean-up.
-    for (const user of granted) {
-      const problem = await revokeOrgAccess(admin.page, user);
+    for (const [user, state] of before) {
+      const problem = await restoreOrgAccess(admin.page, user, state);
       if (problem) {
         journeyTest
           .info()
@@ -165,10 +174,19 @@ const test = journeyTest.extend<{
       return org;
     });
   },
-  // With no grant: organizations stay off for the owner, and for its team
-  // organization.
-  offTeamOrgs: async ({ page }, provide) => {
-    await withTeamOrgs(page, provide, async (org) => org);
+  // A brand-new account in a browser of its own, never the existing one
+  // PLAYWRIGHT_JOURNEY_EMAIL names: organizations are off for it.
+  newcomer: async ({ browser, baseURL, flagOverrides }, provide) => {
+    await asAnotherPerson(
+      browser,
+      { baseURL, flagOverrides, who: "the newcomer" },
+      provide,
+    );
+  },
+  // With no grant: organizations stay off for the owner, the newcomer, and
+  // for its team organization.
+  offTeamOrgs: async ({ newcomer }, provide) => {
+    await withTeamOrgs(newcomer.page, provide, async (org) => org);
   },
   // Someone the journey's user invites to their team organization, in a
   // browser of their own.
@@ -478,10 +496,12 @@ test.describe("organizations journey: links", () => {
 });
 
 test.describe("organizations journey: making one while organizations are off", () => {
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
+
   test("the account menu offers no Create organization, and the API refuses to make one", async ({
-    page,
-    journeyUser: _user,
+    newcomer,
   }) => {
+    const { page } = newcomer;
     const before = await listOrgs(page);
     const personal = await personalOrg(page);
     // The page asks for its flags as it loads. The button's absence is checked
@@ -507,12 +527,13 @@ test.describe("organizations journey: making one while organizations are off", (
 
 test.describe("organizations journey: a team organization while organizations are off", () => {
   test.skip(Boolean(noTeamOrgs), noTeamOrgs);
+  test.describe.configure({ timeout: PEOPLE_TIMEOUT_MS });
 
   test("a team organization they belong to stays out of their menu, and the API refuses requests that name it", async ({
-    page,
-    journeyUser: _user,
+    newcomer,
     offTeamOrgs,
   }) => {
+    const { page } = newcomer;
     const personal = await personalOrg(page);
     const before = await listOrgs(page);
     const team = await offTeamOrgs.create(uniqueStamp());
