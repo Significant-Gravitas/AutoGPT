@@ -396,7 +396,7 @@ async def test_a_revoke_while_the_owner_creates_an_organization_reaches_it(
         # lock it would finish first and miss the organization, which then
         # stays on.
         revoke = asyncio.create_task(org_access.revoke_org_access(owner_id, admin_id))
-        await _waits_on_a_lock(revoke)
+        assert await _waits_on_a_lock(revoke)
         finish.set()
         async with asyncio.timeout(30):
             org_id = await create

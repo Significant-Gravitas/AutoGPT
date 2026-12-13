@@ -3726,6 +3726,10 @@ model OrgInvitation {
   @@index([email])
   @@index([token])
   @@index([orgId])
+  // The organization access check (backend/data/org_access.py) finds an
+  // account's invitations by this id, or by lower("email"), whose index the
+  // migration creates (an expression, which this file can't declare).
+  @@index([targetUserId])
 }
 
 model Team {
