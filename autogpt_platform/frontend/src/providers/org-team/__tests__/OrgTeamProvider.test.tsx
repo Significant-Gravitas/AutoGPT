@@ -855,6 +855,59 @@ describe("OrgTeamProvider", () => {
     expect(useOrgTeamStore.getState().switchCount).toBe(0);
   });
 
+  // A cold load's answers: the organizations listed, and the personal lookup
+  // naming the one whose plan covers them.
+  function mockStartup(orgs: unknown[], coveringOrgID: string | null) {
+    const fetchMock = vi.fn().mockImplementation((url: unknown) =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({
+          data:
+            url === "/api/proxy/api/orgs/default"
+              ? { ...PERSONAL_DEFAULT_API, covering_org_id: coveringOrgID }
+              : isWorkspacesUrl(url)
+                ? []
+                : orgs,
+        }),
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("opens the organization whose plan covers them on a device with nothing saved", async () => {
+    mockLoggedIn();
+    mockStartup([PERSONAL_ORG_API, COMPANY_ORG_API], COMPANY_ORG.id);
+
+    renderProvider();
+    await waitForOrgs();
+
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+    // Saved like any choice, so the next load opens it without asking.
+    expect(window.localStorage.getItem("active-org-id")).toBe(COMPANY_ORG.id);
+  });
+
+  it("keeps the personal organization saved on this device, though a company's plan covers them", async () => {
+    window.localStorage.setItem("active-org-id", PERSONAL_ORG.id);
+    mockLoggedIn();
+    mockStartup([PERSONAL_ORG_API, COMPANY_ORG_API], COMPANY_ORG.id);
+
+    renderProvider();
+    await waitForOrgs();
+
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+  });
+
+  it("opens the personal organization when the one said to cover them isn't in their list", async () => {
+    mockLoggedIn();
+    mockStartup([PERSONAL_ORG_API, COMPANY_ORG_API], "org-left-since");
+
+    renderProvider();
+    await waitForOrgs();
+
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+  });
+
   it("replaces a stored organization the user can no longer access", async () => {
     window.localStorage.setItem("active-org-id", "org-stale");
     mockLoggedIn();

@@ -137,13 +137,31 @@ async def is_covered_by_org_plan(user_id: str) -> bool:
     doesn't change what they get anywhere: their personal organization still
     goes by their own plan.
     """
+    return await covering_org_id(user_id) is not None
+
+
+async def covering_org_to_open(user_id: str, personal_org_id: str) -> str | None:
+    """Where a device with no workspace saved opens *user_id* instead of their
+    personal organization: the organization whose plan covers them
+    (:func:`covering_org_id`), when the personal one would refuse them, as it
+    does someone with no plan of their own while payments are on. Someone
+    their own plan lets in there opens there, as before."""
+    if await paywall_reason(user_id, personal_org_id) is None:
+        return None
+    return await covering_org_id(user_id)
+
+
+async def covering_org_id(user_id: str) -> str | None:
+    """The team organization whose plan covers *user_id*, as
+    :func:`is_covered_by_org_plan` decides cover, or None. Of several, the one
+    they joined most recently: the company they work in now."""
     for org_id in await org_plan_db().query_member_org_ids(user_id):
         team = await team_org_snapshot(org_id)
         if team is None or team.counting_plan() is None:
             continue
         if await _org_paywall_reason(user_id, team) is None:
-            return True
-    return False
+            return org_id
+    return None
 
 
 async def require_entitlement(

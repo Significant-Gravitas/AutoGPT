@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Annotated, Any, Literal, Mapping, Sequence
 
 from autogpt_libs.auth import get_user_id, requires_user
@@ -37,8 +38,10 @@ from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import (
     agent_graph_attachment_barrier,
     agent_graph_attachment_barriers,
+    get_user_team_ids,
     live_resource_access_barrier,
     require_role_where_resource_lives,
+    view_takes_workflow_locks,
 )
 from backend.executor import utils as execution_utils
 from backend.integrations.webhooks.graph_lifecycle_hooks import (
@@ -80,30 +83,35 @@ async def _stable_graph_view(
     for_export: bool,
     ctx: RequestContext,
 ) -> AsyncIterator[graph_db.GraphModel | None]:
+    """The graph and its sub-graphs, read under their attachment locks where
+    the view takes them (`view_takes_workflow_locks`), else read once. A
+    sub-graph is its root's owner's, in the root's organization and team
+    (`graph_db.get_sub_graphs`), so the scope decides for all of them."""
+    read = partial(
+        graph_db.get_graph,
+        graph_id,
+        version,
+        user_id=user_id,
+        for_export=for_export,
+        include_subgraphs=True,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+    )
+    if not view_takes_workflow_locks(user_id, ctx.org_id, ctx.team_id):
+        yield await read()
+        return
+    # Wherever the view locks the workflow, the request holds its scope's locks
+    # while it runs, so no change to the caller's memberships in the
+    # organization commits meanwhile: one read of their teams serves each read.
+    team_ids = await get_user_team_ids(user_id, ctx.org_id)
     for _ in range(3):
-        candidate = await graph_db.get_graph(
-            graph_id,
-            version,
-            user_id=user_id,
-            for_export=for_export,
-            include_subgraphs=True,
-            organization_id=ctx.org_id,
-            team_id=ctx.team_id,
-        )
+        candidate = await read(caller_team_ids=team_ids)
         if candidate is None:
             yield None
             return
         expected_ids = {candidate.id, *(graph.id for graph in candidate.sub_graphs)}
         async with agent_graph_attachment_barriers(expected_ids):
-            locked = await graph_db.get_graph(
-                graph_id,
-                version,
-                user_id=user_id,
-                for_export=for_export,
-                include_subgraphs=True,
-                organization_id=ctx.org_id,
-                team_id=ctx.team_id,
-            )
+            locked = await read(caller_team_ids=team_ids)
             if locked is None:
                 yield None
                 return

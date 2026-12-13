@@ -80,7 +80,9 @@ def setup_app_auth(mock_jwt_user, test_user_id):
 def allow_live_scope(mocker: pytest_mock.MockFixture):
     """The live tenancy barriers read memberships, and the graph attachment
     barriers take advisory locks, in the database; these tests pin the
-    routes, not the barriers, so the scope is held open and unlocked."""
+    routes, not the barriers, so the scope is held open and unlocked. A view
+    that locks reads the caller's teams once for its reads; here they have
+    none."""
 
     @asynccontextmanager
     async def allowed(*_args, **_kwargs):
@@ -95,6 +97,7 @@ def allow_live_scope(mocker: pytest_mock.MockFixture):
     mocker.patch(f"{routes}.live_resource_access_barrier", allowed)
     mocker.patch(f"{routes}.agent_graph_attachment_barrier", unlocked)
     mocker.patch(f"{routes}.agent_graph_attachment_barriers", unlocked)
+    mocker.patch(f"{routes}.get_user_team_ids", new=AsyncMock(return_value=[]))
 
 
 @pytest.fixture(autouse=True)
