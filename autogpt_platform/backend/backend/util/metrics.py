@@ -7,7 +7,6 @@ from enum import Enum
 from types import TracebackType
 from typing import Any
 
-from openai import RateLimitError
 from pydantic import BaseModel, ConfigDict, SecretStr
 from sentry_sdk._init_implementation import init as _sentry_init
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
@@ -16,11 +15,6 @@ from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.asyncio import AsyncioIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.scrubber import DEFAULT_DENYLIST, DEFAULT_PII_DENYLIST
-
-try:
-    from sentry_sdk.integrations.anthropic import AnthropicIntegration
-except ImportError:
-    AnthropicIntegration = None  # type: ignore[assignment,misc]
 
 from backend.util.exceptions import get_execution_failure_reason
 from backend.util.request_credentials import select_credentials
@@ -596,9 +590,11 @@ def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
     dropped: any other rate limit, the platform key's ``insufficient_quota``
     included, still reaches Sentry.
     """
-    if not isinstance(exc_value, RateLimitError):
+    openai_mod = sys.modules.get("openai")
+    rate_limit_error = getattr(openai_mod, "RateLimitError", None)
+    if rate_limit_error is None or not isinstance(exc_value, rate_limit_error):
         return False
-    body = exc_value.body
+    body = getattr(exc_value, "body", None)
     error = body.get("error", body) if isinstance(body, dict) else None
     return isinstance(error, dict) and error.get("type") == "usage_limit_reached"
 
@@ -788,11 +784,14 @@ def sentry_init():
         return
 
     sentry_dsn = settings.secrets.sentry_dsn
-    optional_integrations = (
-        [AnthropicIntegration(include_prompts=False)]
-        if AnthropicIntegration is not None
-        else []
-    )
+    optional_integrations: list[Any] = []
+    if sentry_dsn:
+        try:
+            from sentry_sdk.integrations.anthropic import AnthropicIntegration
+        except ImportError:
+            AnthropicIntegration = None  # type: ignore[assignment,misc]
+        if AnthropicIntegration is not None:
+            optional_integrations.append(AnthropicIntegration(include_prompts=False))
     _sentry_init(
         dsn=sentry_dsn,
         traces_sample_rate=1.0,
