@@ -6,6 +6,7 @@ import {
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import { useStableCallback } from "@/hooks/useStableCallback";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import * as Sentry from "@sentry/nextjs";
@@ -51,6 +52,7 @@ export function usePlanHire({ enabled }: { enabled: boolean }) {
   const sent = useRef(false);
   const plan = usePlanToHire({ enabled, since: mountedAt });
   const names = plan.team.map((expert) => expert.name);
+  const expertsLabels = useExpertsLabels();
   const workspace = useWorkspaceGate(enabled);
 
   const hire = useStableCallback(async () => {
@@ -62,12 +64,17 @@ export function usePlanHire({ enabled }: { enabled: boolean }) {
         Date.now(),
       );
       const failed = response.data.failed ?? [];
-      if (failed.length > 0) toastHireFailed(failed.map((e) => e.name));
+      if (failed.length > 0) {
+        toastHireFailed(
+          failed.map((e) => e.name),
+          expertsLabels.hireFailed,
+        );
+      }
     } catch (error) {
       Sentry.captureException(error, { tags: { context: "plan-hire" } });
       // After a refresh the first call may well have hired them: failing to
       // ask says nothing about how it went.
-      if (resumedFor === null) toastHireFailed(names);
+      if (resumedFor === null) toastHireFailed(names, expertsLabels.hireFailed);
     } finally {
       // So Home's recipient picker and task owners see the new team, even
       // when a slow hire lands after Home has read them. Whatever the answer:

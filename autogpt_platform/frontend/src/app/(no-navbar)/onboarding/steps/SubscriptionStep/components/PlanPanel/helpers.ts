@@ -7,6 +7,7 @@ import type { PlanProgress } from "@/app/api/__generated__/models/planProgress";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import type { RecommendedExpert } from "@/app/api/__generated__/models/recommendedExpert";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 import type { ChecklistState } from "../../../../components/ChecklistMark";
 
 export const PLAN_POLL_MS = 1_000;
@@ -83,11 +84,15 @@ export function joinNames(names: string[]) {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-export function consentLine(names: string[], moment: ConsentMoment) {
+export function consentLine(
+  names: string[],
+  moment: ConsentMoment,
+  joins: ExpertsLabels["joins"],
+) {
   if (names.length === 0)
     return `Otto takes these on for now. You can hire experts any time. ${NOTHING_RUNS}`;
-  const verb = names.length === 1 ? "joins" : "join";
-  return `${joinNames(names)} ${verb} your team ${JOIN_MOMENT[moment]}. ${NOTHING_RUNS}`;
+  const joinsWhat = names.length === 1 ? joins.one : joins.many;
+  return `${joinNames(names)} ${joinsWhat} ${JOIN_MOMENT[moment]}. ${NOTHING_RUNS}`;
 }
 
 export function getTaskOwner(
