@@ -496,7 +496,7 @@ async def _run_loop(
     **kwargs: Any,
 ) -> list[ToolCallLoopResult]:
     msgs: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
-    return [
+    results = [
         r
         async for r in tool_call_loop(
             messages=msgs,
@@ -507,6 +507,9 @@ async def _run_loop(
             **kwargs,
         )
     ]
+    # The baseline service appends to this list mid-turn; the loop must not copy it.
+    assert all(r.messages is msgs for r in results)
+    return results
 
 
 async def _execute_never(
