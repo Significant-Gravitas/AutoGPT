@@ -120,9 +120,10 @@ The organization never disappears, and nothing in it is removed
   recorded as before.
 - **Renewal:** when an admin extends or replaces the plan, everything works
   again at once, with nothing for the organization to do: chat turns queued
-  while it had ended start then, in the background of the admin's change
-  (one such resume at a time per organization), and held schedules within
-  the hour.
+  while it had ended start then, in the background of the admin's change,
+  and held schedules within the hour. A plan change while that resume runs
+  asks it for one more pass, so a turn the earlier pass refused still
+  starts.
 - Otto's usage limits and workspace storage use the plan's tier for each member:
   every seat gets that tier's whole allowance, nothing is pooled. Each person's
   usage counters are their own in every organization.

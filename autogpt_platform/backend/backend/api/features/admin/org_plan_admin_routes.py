@@ -30,8 +30,10 @@ router = APIRouter(
     tags=["admin"],
     dependencies=[Security(requires_admin_user)],
 )
-# The renewal resumes under way in this process, by organization.
+# The renewal resumes under way in this process, by organization, and the
+# organizations whose plan changed again while theirs ran.
 _resuming: dict[str, asyncio.Task] = {}
+_changed_while_resuming: set[str] = set()
 
 
 class AddOrgCreditsRequest(BaseModel):
@@ -83,18 +85,31 @@ async def put_team_org_plan(
 
 def _resume_queued_turns_in_background(org_id: str) -> None:
     """Off the admin's request, as a large organization can have many turns
-    to start; ``resume_queued_turns`` logs how it went. While one runs for
-    *org_id* in this process, another plan change only waits for it: it
-    starts each user's queued turns until none is left, and turns queued
-    since the plan was renewed were never held."""
+    to start; ``resume_queued_turns`` logs how it went.
+
+    A plan change while a resume runs for *org_id* in this process asks it
+    for one more pass once its current one ends, rather than starting another
+    beside it: the pass under way read the plan as it was, and may already
+    have refused a turn the new plan lets start."""
     running = _resuming.get(org_id)
     if running is not None and not running.done():
+        _changed_while_resuming.add(org_id)
         return
     task = spawn_background_task(
-        resume_queued_turns(org_id), name=f"resume-queued-turns-{org_id}"
+        _resume_until_settled(org_id), name=f"resume-queued-turns-{org_id}"
     )
     _resuming[org_id] = task
     task.add_done_callback(functools.partial(_forget_resume, org_id))
+
+
+async def _resume_until_settled(org_id: str) -> None:
+    """A pass over the organization's queued turns, and another for each time
+    its plan changed while one ran."""
+    while True:
+        _changed_while_resuming.discard(org_id)
+        await resume_queued_turns(org_id)
+        if org_id not in _changed_while_resuming:
+            return
 
 
 def _forget_resume(org_id: str, task: asyncio.Task) -> None:
