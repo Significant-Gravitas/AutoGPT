@@ -374,10 +374,12 @@ const REFUSED_AS_REMOVED = "**/api/**";
  * REFUSED_AS_REMOVED_MARK. The backend refuses them anyway once a removal
  * starts, so a page left open in `org` is refused at its next request; how
  * soon that comes depends on how long the removal takes, so the journey
- * answers it instead, whatever the timing.
+ * answers it instead, whatever the timing. It also notes when the page, once
+ * refused, first sends a request naming `backTo`: where the app went back to.
  */
-export async function refuseAsRemoved(page: Page, org: Org) {
+export async function refuseAsRemoved(page: Page, org: Org, backTo: Org) {
   const refusedAt: number[] = [];
+  let wentBackAt = 0;
   async function refuse(route: Route) {
     if (route.request().headers()["x-org-id"] !== org.id) {
       return route.fallback();
@@ -394,11 +396,23 @@ export async function refuseAsRemoved(page: Page, org: Org) {
       }),
     });
   }
+  function noteWentBack(request: Request) {
+    const namesBackTo = request.headers()["x-org-id"] === backTo.id;
+    if (!wentBackAt && namesBackTo && refusedAt.length > 0) {
+      wentBackAt = Date.now();
+    }
+  }
   await page.route(REFUSED_AS_REMOVED, refuse);
+  page.on("request", noteWentBack);
   return {
     /** How many requests naming `org` were refused after `since` (ms). */
     refusedAfter: (since = 0) => refusedAt.filter((at) => at > since).length,
-    stop: () => page.unroute(REFUSED_AS_REMOVED, refuse),
+    /** When the page went back to `backTo` after a refusal; 0 until then. */
+    wentBackAt: () => wentBackAt,
+    async stop() {
+      page.off("request", noteWentBack);
+      await page.unroute(REFUSED_AS_REMOVED, refuse);
+    },
   };
 }
 

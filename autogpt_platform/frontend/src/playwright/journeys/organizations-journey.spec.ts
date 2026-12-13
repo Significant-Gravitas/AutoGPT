@@ -480,64 +480,60 @@ test.describe("organizations journey: members", () => {
     // itself, as the backend does, so the app meets the refusal at its next
     // one (the chat lists ask every ten seconds) however long the removal
     // takes.
-    const refusals = await refuseAsRemoved(member.page, team);
-    let wentBack = 0;
-    member.page.on("request", (request) => {
-      const inTheirOwn = request.headers()["x-org-id"] === theirs.id;
-      if (!wentBack && inTheirOwn && refusals.refusedAfter() > 0) {
-        wentBack = Date.now();
-      }
-    });
-    await removeMember(owner, member);
-    expect(
-      (await asMember.get(`/graphs/${shared.graphID}`)).status(),
-      "the backend should refuse the removed member the organization's workflow",
-    ).toBe(403);
+    const refusals = await refuseAsRemoved(member.page, team, theirs);
+    try {
+      await removeMember(owner, member);
+      expect(
+        (await asMember.get(`/graphs/${shared.graphID}`)).status(),
+        "the backend should refuse the removed member the organization's workflow",
+      ).toBe(403);
 
-    // Refused, the open app goes back to their personal organization by
-    // itself, with no reload: its requests go out there from then on.
-    await expect
-      .poll(() => wentBack > 0, {
-        message:
-          "once refused, the open app should go back to their personal organization by itself",
-        timeout: 45_000,
-      })
-      .toBe(true);
-    const inApp = await openOrgMenu(member.page);
-    await expect(orgRow(inApp, theirs)).toBeVisible();
-    await expect(
-      orgRow(inApp, team),
-      "the organization should leave the open app's menu",
-    ).toHaveCount(0);
-    await expectMarkedActive(inApp, [theirs, team], theirs);
-    await closeMenus(member.page);
+      // Refused, the open app goes back to their personal organization by
+      // itself, with no reload: its requests go out there from then on.
+      await expect
+        .poll(() => refusals.wentBackAt() > 0, {
+          message:
+            "once refused, the open app should go back to their personal organization by itself",
+          timeout: 45_000,
+        })
+        .toBe(true);
+      const inApp = await openOrgMenu(member.page);
+      await expect(orgRow(inApp, theirs)).toBeVisible();
+      await expect(
+        orgRow(inApp, team),
+        "the organization should leave the open app's menu",
+      ).toHaveCount(0);
+      await expectMarkedActive(inApp, [theirs, team], theirs);
+      await closeMenus(member.page);
 
-    // A reload stays there.
-    await openLibrary(member.page);
-    const after = await openOrgMenu(member.page);
-    // The list has loaded once it shows their own organization.
-    await expect(orgRow(after, theirs)).toBeVisible();
-    await expect(
-      orgRow(after, team),
-      "the organization should leave the removed member's menu",
-    ).toHaveCount(0);
-    await expectMarkedActive(after, [theirs, team], theirs);
-    await closeMenus(member.page);
+      // A reload stays there.
+      await openLibrary(member.page);
+      const after = await openOrgMenu(member.page);
+      // The list has loaded once it shows their own organization.
+      await expect(orgRow(after, theirs)).toBeVisible();
+      await expect(
+        orgRow(after, team),
+        "the organization should leave the removed member's menu",
+      ).toHaveCount(0);
+      await expectMarkedActive(after, [theirs, team], theirs);
+      await closeMenus(member.page);
 
-    await member.page.goto(`/build?flowID=${shared.graphID}`);
-    await expect(
-      member.page.getByText("Workflow not found", { exact: true }),
-      "the builder should say the workflow can't be found",
-    ).toBeVisible();
-    await expect(member.page).toHaveURL(/\/library(\?|$)/);
-    await waitForLibraryList(member.page);
-    await expect(member.page.getByText(shared.name)).toHaveCount(0);
+      await member.page.goto(`/build?flowID=${shared.graphID}`);
+      await expect(
+        member.page.getByText("Workflow not found", { exact: true }),
+        "the builder should say the workflow can't be found",
+      ).toBeVisible();
+      await expect(member.page).toHaveURL(/\/library(\?|$)/);
+      await waitForLibraryList(member.page);
+      await expect(member.page.getByText(shared.name)).toHaveCount(0);
 
-    expect(
-      refusals.refusedAfter(wentBack),
-      "once back in their personal organization, the app should ask nothing more in the one they lost",
-    ).toBe(0);
-    await refusals.stop();
+      expect(
+        refusals.refusedAfter(refusals.wentBackAt()),
+        "once back in their personal organization, the app should ask nothing more in the one they lost",
+      ).toBe(0);
+    } finally {
+      await refusals.stop();
+    }
   });
 });
 

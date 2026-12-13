@@ -69,6 +69,25 @@ function countSwitch(state: OrgTeamState, orgID: string | null) {
   return replacesOrg ? state.switchCount + 1 : state.switchCount;
 }
 
+// What opening `orgID` as the workspace (null: none) sets, whichever way it
+// opens: its team, if one is given, and its teams and load start over, a
+// switch is counted when another organization gives way, and nothing waits
+// for the personal organization any more.
+function openScope(
+  state: OrgTeamState,
+  orgID: string | null,
+  team: Team | null = null,
+) {
+  return {
+    activeOrgID: orgID,
+    activeTeamID: team?.id ?? null,
+    teams: team ? [team] : [],
+    isLoaded: false,
+    switchCount: countSwitch(state, orgID),
+    awaitingPersonalOrg: false,
+  };
+}
+
 export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   // Empty until the server confirms a workspace for this user, on the server
   // and in the browser alike. OrgTeamProvider reads the saved organization
@@ -84,14 +103,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
 
   setActiveOrg(orgID: string) {
     storage.set(Key.ACTIVE_ORG, orgID);
-    set((state) => ({
-      activeOrgID: orgID,
-      activeTeamID: null,
-      teams: [],
-      isLoaded: false,
-      switchCount: countSwitch(state, orgID),
-      awaitingPersonalOrg: false,
-    }));
+    set((state) => openScope(state, orgID));
     storage.clean(Key.ACTIVE_TEAM);
   },
 
@@ -118,27 +130,15 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
 
   setPersonalScope(org: Org, team: Team) {
     set((state) => ({
-      activeOrgID: org.id,
-      activeTeamID: team.id,
+      ...openScope(state, org.id, team),
       orgs: [org],
-      teams: [team],
       isLoaded: true,
-      switchCount: countSwitch(state, org.id),
       personalOrgID: org.id,
-      awaitingPersonalOrg: false,
     }));
   },
 
   dropScope() {
-    set((state) => ({
-      activeOrgID: null,
-      activeTeamID: null,
-      orgs: [],
-      teams: [],
-      isLoaded: false,
-      switchCount: countSwitch(state, null),
-      awaitingPersonalOrg: false,
-    }));
+    set((state) => ({ ...openScope(state, null), orgs: [] }));
   },
 
   loseOrg(orgID: string) {
@@ -149,16 +149,13 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     else storage.clean(Key.ACTIVE_ORG);
     storage.clean(Key.ACTIVE_TEAM);
     set({
-      activeOrgID: personalID,
-      activeTeamID: null,
+      ...openScope(state, personalID),
       orgs: state.orgs.filter((org) => org.id !== orgID),
-      teams: [],
       // Its teams load next. Until it is named, requests go out with no
       // organization, which the server answers from the caller's own, so
       // nothing waits.
       isLoaded: personalID === null,
       awaitingPersonalOrg: personalID === null,
-      switchCount: countSwitch(state, personalID),
     });
   },
 
@@ -168,14 +165,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       return;
     }
     storage.set(Key.ACTIVE_ORG, orgID);
-    set({
-      personalOrgID: orgID,
-      activeOrgID: orgID,
-      activeTeamID: null,
-      teams: [],
-      isLoaded: false,
-      awaitingPersonalOrg: false,
-    });
+    set((state) => ({ ...openScope(state, orgID), personalOrgID: orgID }));
   },
 
   // Signing out isn't a switch: switchCount stays, so the subtrees keyed on it
