@@ -276,6 +276,8 @@
   "process_all_reviews_for_execution": "process_all_reviews_for_execution",
   "publish_version_if_current": "publish_version_if_current",
   "publish_workspace_skill_file": "publish_workspace_skill_file",
+  "query_org_access": "query_org_access",
+  "query_own_org_access": "query_own_org_access",
   "raise_alert_condition": "raise_alert_condition",
   "reconcile_all_stripe_tiers": "reconcile_all_stripe_tiers",
   "reconcile_stripe_tier_for_user": "reconcile_stripe_tier_for_user",
@@ -2662,6 +2664,18 @@
     "write: backend.data.workspace_skill.WorkspaceSkillWrite"
    ],
    "returns": "backend.data.workspace_skill.WorkspaceSkillPublication"
+  },
+  "query_org_access": {
+   "params": [
+    "user_id: str"
+   ],
+   "returns": "bool"
+  },
+  "query_own_org_access": {
+   "params": [
+    "user_id: str"
+   ],
+   "returns": "bool"
   },
   "raise_alert_condition": {
    "params": [
