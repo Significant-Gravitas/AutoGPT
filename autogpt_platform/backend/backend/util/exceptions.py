@@ -213,13 +213,22 @@ class UserPaywalledError(Exception):
     gate without each one having to remember a route-level dependency.
     Routes wrap this into HTTP 402; background tasks log and abandon
     the run.
+
+    The message is for the person refused and may name someone, so logs
+    record *reason* (a ``PaywallReason``) and *org_id* instead. Neither
+    crosses an RPC boundary, where only the message is rebuilt.
     """
 
     def __init__(
         self,
         message: str = "A subscription is required to run this feature.",
+        *,
+        reason: str | None = None,
+        org_id: str | None = None,
     ) -> None:
         super().__init__(message)
+        self.reason = reason
+        self.org_id = org_id
 
 
 class ExecutionFailureReason(str, Enum):

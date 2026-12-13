@@ -1,7 +1,9 @@
-"""Whom an ended plan's refusal sends to AutoGPT (``query_member_can_renew``):
-an active owner, admin or billing manager of the organization, as the banner
-offers them Renew; and whom it asks everyone else to talk to
-(``query_owner_name``), the owner the banner names. Read from the database.
+"""Where an ended plan's refusal sends each reader (``query_renewal_role``):
+an active owner, admin or billing manager of the organization, whom the
+banner offers Renew, to AutoGPT; another active member to the owner; anyone
+else to "its owner". And whom the owner is: the banner's name or email
+(``query_owner_name``), and the refusal's display name only
+(``query_owner_display_name``). Read from the database.
 
 It needs only Postgres, so it connects Prisma itself.
 """
@@ -13,7 +15,11 @@ import pytest
 import pytest_asyncio
 
 from backend.data.db import prisma
-from backend.data.org_plan import query_member_can_renew, query_owner_name
+from backend.data.org_plan import (
+    query_owner_display_name,
+    query_owner_name,
+    query_renewal_role,
+)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -36,19 +42,29 @@ async def org_id() -> AsyncIterator[str]:
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
-    "roles, status, can_renew",
+    "roles, status, role",
     [
-        ({"isOwner": True}, "ACTIVE", True),
-        ({"isAdmin": True}, "ACTIVE", True),
-        ({"isBillingManager": True}, "ACTIVE", True),
-        ({}, "ACTIVE", False),
-        ({"isOwner": True, "isAdmin": True}, "SUSPENDED", False),
+        ({"isOwner": True}, "ACTIVE", "renewer"),
+        ({"isAdmin": True}, "ACTIVE", "renewer"),
+        ({"isBillingManager": True}, "ACTIVE", "renewer"),
+        ({}, "ACTIVE", "member"),
+        ({"isOwner": True, "isAdmin": True}, "SUSPENDED", "outsider"),
+        ({}, "SUSPENDED", "outsider"),
     ],
-    ids=["owner", "admin", "billing-manager", "member", "suspended-owner"],
+    ids=[
+        "owner",
+        "admin",
+        "billing-manager",
+        "member",
+        "suspended-owner",
+        "suspended-member",
+    ],
 )
 async def test_only_an_active_owner_admin_or_billing_manager_can_renew(
-    org_id: str, roles: dict[str, bool], status: str, can_renew: bool
+    org_id: str, roles: dict[str, bool], status: str, role: str
 ):
+    """Everyone else who is active is a member; someone suspended, or with no
+    membership at all, is outside the organization."""
     user_id = str(uuid.uuid4())
     await prisma.user.create(
         data={"id": user_id, "email": f"renewer-{user_id}@example.com"}
@@ -58,17 +74,18 @@ async def test_only_an_active_owner_admin_or_billing_manager_can_renew(
             data={"orgId": org_id, "userId": user_id, "status": status, **roles}
         )
 
-        assert await query_member_can_renew(org_id, user_id) is can_renew
-        assert await query_member_can_renew(org_id, str(uuid.uuid4())) is False
+        assert await query_renewal_role(org_id, user_id) == role
+        assert await query_renewal_role(org_id, str(uuid.uuid4())) == "outsider"
     finally:
         await prisma.user.delete_many(where={"id": user_id})
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_members_are_sent_to_the_active_owner_by_name_or_email(org_id: str):
-    """The owner the banner and the refusal both name: the active owner's
-    name, their email when they have none, and nobody while no owner is
-    active."""
+    """The owner the banner names: the active owner's name, their email when
+    they have none, and nobody while no owner is active. The refusal reads
+    the name alone: never the email, and nobody for an owner without a
+    name."""
     named, unnamed = str(uuid.uuid4()), str(uuid.uuid4())
     await prisma.user.create(
         data={"id": named, "email": f"owner-{named}@example.com", "name": "Dana"}
@@ -79,16 +96,19 @@ async def test_members_are_sent_to_the_active_owner_by_name_or_email(org_id: str
     named_membership = {"orgId_userId": {"orgId": org_id, "userId": named}}
     try:
         assert await query_owner_name(org_id) is None
+        assert await query_owner_display_name(org_id) is None
 
         await prisma.orgmember.create(
             data={"orgId": org_id, "userId": named, "status": "ACTIVE", "isOwner": True}
         )
         assert await query_owner_name(org_id) == "Dana"
+        assert await query_owner_display_name(org_id) == "Dana"
 
         await prisma.orgmember.update(
             where=named_membership, data={"status": "SUSPENDED"}
         )
         assert await query_owner_name(org_id) is None
+        assert await query_owner_display_name(org_id) is None
 
         await prisma.orgmember.delete(where=named_membership)
         await prisma.orgmember.create(
@@ -100,5 +120,6 @@ async def test_members_are_sent_to_the_active_owner_by_name_or_email(org_id: str
             }
         )
         assert await query_owner_name(org_id) == f"owner-{unnamed}@example.com"
+        assert await query_owner_display_name(org_id) is None
     finally:
         await prisma.user.delete_many(where={"id": {"in": [named, unnamed]}})

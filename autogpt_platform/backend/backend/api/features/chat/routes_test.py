@@ -3718,7 +3718,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     assert mock_create.call_args.kwargs["llm_auth_provider"] == "platform"
     assert mock_create.call_args.kwargs["llm_credential_id"] is None
     lookup.assert_any_await(test_user_id, "codex")
-    mock_paywall.assert_awaited_once_with(test_user_id, "test-org")
+    mock_paywall.assert_awaited_once_with(test_user_id, "test-org", name_the_owner=True)
 
 
 def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(

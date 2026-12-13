@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from prisma import Prisma
-from prisma.models import Organization, OrganizationSubscription, OrgMember
+from prisma.models import Organization, OrganizationSubscription, OrgMember, User
 from pydantic import BaseModel
 
 from backend.copilot.rate_limit import SubscriptionTier
@@ -37,6 +37,8 @@ settings = Settings()
 PLAN_CACHE_SECONDS = 60
 ACTIVE_STATUS = "active"
 PlanStatus = Literal["active", "canceled"]
+# Where an ended plan's refusal sends a reader (``query_renewal_role``).
+RenewalRole = Literal["renewer", "member", "outsider"]
 # The tiers a plan can give; NO_TIER and TRIAL are personal states only.
 PLAN_TIERS = (
     SubscriptionTier.BASIC,
@@ -167,32 +169,49 @@ async def query_active_membership(org_id: str, user_id: str) -> bool:
     return member is not None and member.status == "ACTIVE"
 
 
-async def query_member_can_renew(org_id: str, user_id: str) -> bool:
-    """Whether *user_id* is among those an ended plan asks to renew it: an
-    active owner, admin or billing manager of *org_id*, as the banner's
-    Renew is offered to. Read live."""
+async def query_renewal_role(org_id: str, user_id: str) -> RenewalRole:
+    """Where an ended plan's refusal sends *user_id*, by their membership of
+    *org_id*, read live: a ``renewer`` is an active owner, admin or billing
+    manager, whom the banner offers Renew; a ``member`` is any other active
+    member; anyone else is an ``outsider``."""
     member = await OrgMember.prisma().find_unique(
         where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
     )
-    return (
-        member is not None
-        and member.status == "ACTIVE"
-        and (member.isOwner or member.isAdmin or member.isBillingManager)
-    )
+    if member is None or member.status != "ACTIVE":
+        return "outsider"
+    if member.isOwner or member.isAdmin or member.isBillingManager:
+        return "renewer"
+    return "member"
 
 
 async def query_owner_name(org_id: str) -> str | None:
-    """Whom *org_id*'s members are asked to talk to about renewing its plan,
-    in the banner and in the refusal alike: its active owner's name, or their
-    email when they have none. Read live."""
+    """Whom the banner asks *org_id*'s members to talk to about renewing its
+    plan: its active owner's name, or their email when they have none. Read
+    live."""
+    owner = await _active_owner(org_id)
+    if owner is None:
+        return None
+    return owner.name or owner.email
+
+
+async def query_owner_display_name(org_id: str) -> str | None:
+    """The display name of *org_id*'s active owner, which a refusal shows an
+    active member, or None when they have none: a refusal never shows an
+    email. Read live."""
+    owner = await _active_owner(org_id)
+    if owner is None:
+        return None
+    return (owner.name or "").strip() or None
+
+
+async def _active_owner(org_id: str) -> User | None:
+    """The account of *org_id*'s longest-standing active owner."""
     owner = await OrgMember.prisma().find_first(
         where={"orgId": org_id, "isOwner": True, "status": "ACTIVE"},
         include={"User": True},
         order={"joinedAt": "asc"},
     )
-    if owner is None or owner.User is None:
-        return None
-    return owner.User.name or owner.User.email
+    return owner.User if owner is not None else None
 
 
 async def query_member_org_ids(user_id: str) -> list[str]:

@@ -1827,6 +1827,55 @@ async def test_execute_graph_quietly_skips_a_refused_owner(caplog, refusal):
     assert not any(record.levelno >= logging.ERROR for record in caplog.records)
 
 
+@pytest.mark.asyncio
+async def test_a_refused_scheduled_run_logs_why_and_where_not_the_refusal(caplog):
+    """The refusal's words are for the person refused, so the log records
+    its reason and the organization instead: whatever the words say, such as
+    a name, stays out of it."""
+    args = GraphExecutionJobArgs(
+        schedule_id="sched-1",
+        user_id="user-1",
+        graph_id="graph-1",
+        graph_version=3,
+        cron="* * * * *",
+        input_data={},
+        input_credentials={},
+        organization_id="team-org",
+        team_id="team-1",
+    )
+    refusal = UserPaywalledError(
+        "This organization's plan has ended. Ask Dana to renew it.",
+        reason="org_plan_ended",
+        org_id="team-org",
+    )
+    mock_db = MagicMock()
+    mock_db.has_live_resource_access = AsyncMock(return_value=True)
+    mock_db.increment_onboarding_runs = AsyncMock()
+
+    with (
+        patch(
+            f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution",
+            new=AsyncMock(side_effect=refusal),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}.get_database_manager_async_client",
+            return_value=mock_db,
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}._paused_for_an_ended_plan",
+            AsyncMock(return_value=False),
+        ),
+        caplog.at_level(logging.DEBUG),
+    ):
+        await _execute_graph(**args.model_dump(mode="json"))
+
+    assert not [r for r in caplog.records if "Dana" in r.getMessage()]
+    assert any(
+        "org_plan_ended" in record.getMessage() and "team-org" in record.getMessage()
+        for record in caplog.records
+    )
+
+
 @pytest.mark.parametrize(
     "job, work",
     [
@@ -3742,20 +3791,28 @@ async def test_a_one_shot_still_over_its_limit_after_waiting_is_dropped(
 async def _fire(
     args: CopilotTurnJobArgs, *, schedule_turn: AsyncMock | None = None
 ) -> dict[str, AsyncMock]:
-    """Fire *args* into its existing chat, with the dispatch mocked (or
-    *schedule_turn*, such as one a busy slot refuses)."""
+    """Fire *args* into its chat, the existing one or, with no session id, a
+    new one, with the dispatch mocked (or *schedule_turn*, such as one a busy
+    slot refuses)."""
     mocks = {"schedule_turn": schedule_turn or AsyncMock()}
     # The chat is in the job's own scope, or the fire refuses it as moved.
     session = MagicMock(
         archived_at=None,
         organization_id=args.organization_id,
         team_id=args.team_id,
-        session_id=args.session_id,
+        session_id=args.session_id or "new-session",
         expert_id=None,
     )
     session.metadata.llm_auth_provider = "platform"
     with (
         patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+        patch(
+            f"{_SCHEDULER_PATH}.resolve_default_chat_route",
+            AsyncMock(return_value=("platform", None)),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}.create_chat_session", AsyncMock(return_value=session)
+        ),
         patch(f"{_SCHEDULER_PATH}.schedule_turn", mocks["schedule_turn"]),
     ):
         await _execute_copilot_turn(**args.model_dump(mode="json"))
@@ -3983,6 +4040,9 @@ async def test_a_follow_up_whose_plan_ends_again_after_its_renewal_is_held_from_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "session_id", [None, "session-1"], ids=["new-chat", "existing-chat"]
+)
 @pytest.mark.parametrize("refused_by", ["used-up-limit", "busy-slot"])
 @pytest.mark.parametrize("plan, hold_count_after", [("renewed", 0), ("unreadable", 40)])
 async def test_only_a_plan_read_as_live_starts_a_held_follow_ups_hold_over(
@@ -3992,12 +4052,14 @@ async def test_only_a_plan_read_as_live_starts_a_held_follow_ups_hold_over(
     refused_by,
     plan,
     hold_count_after,
+    session_id,
 ):
     """A fire 40 checks into a hold finds the plan renewed, or can't read it
     and lets the turn through; either way a used-up daily limit or a busy slot
     then refuses the turn, and it is retried. Only a plan read as live starts
     the hold over: after an outage the retry keeps the hold's checks, so its
-    90 days still end on time."""
+    90 days still end on time. A follow-up into a new chat is admitted before
+    the chat is made, and keeps to the same rule."""
     client = AsyncMock()
     if plan == "unreadable":
         owner_gate.org_plan_has_ended.side_effect = ConnectionError(
@@ -4013,7 +4075,11 @@ async def test_only_a_plan_read_as_live_starts_a_held_follow_ups_hold_over(
 
     with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client):
         await _fire(
-            _args(run_at=_ONE_SHOT["run_at"], plan_ended_wait_count=40),
+            _args(
+                session_id=session_id,
+                run_at=_ONE_SHOT["run_at"],
+                plan_ended_wait_count=40,
+            ),
             schedule_turn=dispatch,
         )
 

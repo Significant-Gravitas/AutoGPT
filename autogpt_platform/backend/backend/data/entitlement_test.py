@@ -36,16 +36,16 @@ def _team(plan: OrgPlan | None = None, **changes) -> OrgPlanSnapshot:
 
 @pytest.fixture
 def world(mocker):
-    """The user's own plan, the org, membership, whether they can renew the
-    org's plan (a member who can't, unless a test says so), whom its members
-    are asked to talk to (nobody named, unless a test says so), and the
-    payments setting. An exception stands for a read that fails."""
+    """The user's own plan, the org, membership, where an ended plan's
+    refusal sends them (a member who can't renew it, unless a test says so),
+    the owner's display name (none, unless a test says so), and the payments
+    setting. An exception stands for a read that fails."""
     state = SimpleNamespace(
         own_paywalled=False,
         own_tier=SubscriptionTier.PRO,
         snapshot=_team(_plan()),
         member=True,
-        can_renew=False,
+        role="member",
         owner_name=None,
         payments=True,
     )
@@ -72,10 +72,10 @@ def world(mocker):
     )
     membership = SimpleNamespace(
         query_active_membership=AsyncMock(side_effect=lambda _o, _u: state.member),
-        query_member_can_renew=AsyncMock(
-            side_effect=lambda _o, _u: read(state.can_renew)
+        query_renewal_role=AsyncMock(side_effect=lambda _o, _u: read(state.role)),
+        query_owner_display_name=AsyncMock(
+            side_effect=lambda _o: read(state.owner_name)
         ),
-        query_owner_name=AsyncMock(side_effect=lambda _o: read(state.owner_name)),
     )
     mocker.patch.object(entitlement, "org_plan_db", return_value=membership)
     mocker.patch.object(
@@ -463,15 +463,47 @@ async def test_the_http_gate_for_work_without_a_plan_refuses_an_ended_org(
     await entitlement.refuse_if_org_plan_ended("u", "team-org", action="send messages")
 
 
+_ENDED = (
+    "This organization's plan has ended, so you can't run workflows until "
+    "it's renewed. Its workflows and chats stay open to read. "
+)
+
+
+def _member_context() -> RequestContext:
+    return RequestContext(
+        user_id="u",
+        org_id="team-org",
+        team_id=None,
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
+# The gates of the app's own surfaces, as those surfaces call them: each may
+# name the owner to an active member.
+_IN_THE_APP = [
+    lambda: entitlement.enforce_entitlement(
+        "u", "team-org", action="run workflows", name_the_owner=True
+    ),
+    lambda: entitlement.refuse_if_org_plan_ended(
+        "u", "team-org", action="run workflows", name_the_owner=True
+    ),
+]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "can_renew, owner_name, last_words",
+    "role, owner_name, last_words",
     [
-        (True, "Dana", "Contact AutoGPT to renew it."),
-        (False, "Dana", "Ask Dana to renew it."),
-        (False, None, "Ask its owner to renew it."),
+        ("renewer", "Dana", "Contact AutoGPT to renew it."),
+        ("member", "Dana", "Ask Dana to renew it."),
+        ("member", None, "Ask its owner to renew it."),
         (
-            False,
+            "member",
             ConnectionError("database unavailable"),
             "Ask its owner to renew it.",
         ),
@@ -484,22 +516,78 @@ async def test_the_http_gate_for_work_without_a_plan_refuses_an_ended_org(
     ids=[
         "owner-admin-or-billing-manager",
         "member",
-        "member-of-an-org-with-no-owner-to-name",
+        "member-of-an-org-whose-owner-has-no-name",
         "member-whose-owner-cant-be-read",
         "role-unreadable",
     ],
 )
 async def test_an_ended_plans_refusal_tells_each_reader_whom_to_ask(
-    world, grace_days, can_renew, owner_name, last_words
+    world, grace_days, role, owner_name, last_words
 ):
-    """As the banner does: those who can renew the plan, its owners, admins
-    and billing managers whom the banner offers Renew, are sent to AutoGPT,
-    and everyone else to the owner the banner names, or "its owner". A role
-    that can't be read still refuses, in words that fit both, on every
-    gate."""
+    """As the banner does, in the app: those who can renew the plan, its
+    owners, admins and billing managers whom the banner offers Renew, are
+    sent to AutoGPT, and every other active member to the owner, by display
+    name, or "its owner". A role that can't be read still refuses, in words
+    that fit both. The owner is read only for a member who can't renew."""
     world.snapshot = _ends(-timedelta(days=1))
-    world.can_renew = can_renew
+    world.role = role
     world.owner_name = owner_name
+
+    for gate in _IN_THE_APP:
+        with pytest.raises(UserPaywalledError) as refused:
+            await gate()
+        assert str(refused.value) == _ENDED + last_words
+        assert (refused.value.reason, refused.value.org_id) == (
+            "org_plan_ended",
+            "team-org",
+        )
+    members = entitlement.org_plan_db.return_value
+    assert members.query_renewal_role.await_args_list == [call("team-org", "u")] * 2
+    owner_reads = members.query_owner_display_name.await_args_list
+    assert owner_reads == ([call("team-org")] * 2 if role == "member" else [])
+
+
+@pytest.mark.asyncio
+async def test_the_route_dependency_names_the_owner_to_a_member(world, grace_days):
+    """The app's routes behind ``enforce_payment_paywall`` word the refusal
+    as the chat does."""
+    world.snapshot = _ends(-timedelta(days=1))
+    world.owner_name = "Dana"
+
+    with pytest.raises(UserPaywalledError) as refused:
+        await entitlement.enforce_payment_paywall(_member_context())
+
+    assert str(refused.value).endswith("Ask Dana to renew it.")
+
+
+@pytest.mark.asyncio
+async def test_an_ended_plans_refusal_names_nobody_to_someone_outside_the_org(
+    world, grace_days
+):
+    """The plan gate doesn't check membership, so it can refuse someone who
+    is no longer an active member, such as one continuing an old chat: they
+    are told to ask "its owner", and the owner isn't read."""
+    world.snapshot = _ends(-timedelta(days=1))
+    world.role = "outsider"
+    world.owner_name = "Dana"
+
+    with pytest.raises(UserPaywalledError) as refused:
+        await entitlement.refuse_if_org_plan_ended(
+            "u", "team-org", action="run workflows", name_the_owner=True
+        )
+
+    assert str(refused.value) == _ENDED + "Ask its owner to renew it."
+    entitlement.org_plan_db.return_value.query_owner_display_name.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_ended_plans_refusal_names_nobody_outside_the_app(world, grace_days):
+    """Background work, the External API and MCP tools call the gates as
+    they are: their refusal sends a member to "its owner", unnamed, and the
+    owner isn't read. The exception carries the reason and the organization,
+    which is what a log records."""
+    world.snapshot = _ends(-timedelta(days=1))
+    world.owner_name = "Dana"
     gates = [
         entitlement.require_entitlement,
         entitlement.enforce_entitlement,
@@ -509,10 +597,30 @@ async def test_an_ended_plans_refusal_tells_each_reader_whom_to_ask(
     for gate in gates:
         with pytest.raises(UserPaywalledError) as refused:
             await gate("u", "team-org", action="run workflows")
-        assert str(refused.value) == (
-            "This organization's plan has ended, so you can't run workflows "
-            f"until it's renewed. Its workflows and chats stay open to read. "
-            f"{last_words}"
+        assert str(refused.value) == _ENDED + "Ask its owner to renew it."
+        assert (refused.value.reason, refused.value.org_id) == (
+            "org_plan_ended",
+            "team-org",
         )
-    asked = entitlement.org_plan_db.return_value.query_member_can_renew
-    assert asked.await_args_list == [call("team-org", "u")] * len(gates)
+    entitlement.org_plan_db.return_value.query_owner_display_name.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_ended_plans_refusal_stands_when_no_database_client_is_at_hand(
+    world, grace_days, mocker
+):
+    """The accessor itself can fail, as the reads can: the refusal still
+    stands, in the words that fit everyone."""
+    world.snapshot = _ends(-timedelta(days=1))
+    mocker.patch.object(
+        entitlement, "org_plan_db", side_effect=RuntimeError("no database client")
+    )
+
+    with pytest.raises(UserPaywalledError) as refused:
+        await entitlement.refuse_if_org_plan_ended(
+            "u", "team-org", action="run workflows", name_the_owner=True
+        )
+
+    assert str(refused.value) == (
+        _ENDED + "Contact AutoGPT, or ask its owner, to renew it."
+    )

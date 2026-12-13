@@ -59,18 +59,15 @@ _REFUSALS: dict[PaywallReason, str] = {
     "not_member": "You aren't an active member of this organization.",
     "org_inactive": "This organization is no longer active.",
 }
-# Whom an ended plan's refusal sends its reader to, as the banner does: those
-# who can renew it (its owners, admins and billing managers, whom the banner
-# offers Renew) contact AutoGPT, and everyone else asks its owner, named as
-# the banner names them. A reader whose role can't be read gets words that fit
-# both.
-RENEW_IT_YOURSELF = "Contact AutoGPT to renew it."
-RENEWER_UNKNOWN = "Contact AutoGPT, or ask its owner, to renew it."
-
-
-def ask_the_owner(owner_name: str | None) -> str:
-    """The last words for a reader who can't renew the plan themselves."""
-    return f"Ask {owner_name or 'its owner'} to renew it."
+# Whom an ended plan's refusal sends its reader to. Those who can renew it
+# (its owners, admins and billing managers, whom the banner offers Renew)
+# contact AutoGPT. Everyone else asks its owner, who is named, by display
+# name only, just to an active member reading it in the app, as the banner
+# names them; anyone else, and every other surface, reads "its owner". A
+# reader whose role can't be read gets words that fit both.
+_RENEW_IT_YOURSELF = "Contact AutoGPT to renew it."
+_ASK_ITS_OWNER = "Ask its owner to renew it."
+_RENEWER_UNKNOWN = "Contact AutoGPT, or ask its owner, to renew it."
 
 
 class Entitlement(BaseModel):
@@ -90,7 +87,7 @@ def paywall_message(
     reason: PaywallReason,
     action: str = "use this feature",
     *,
-    renewal: str = RENEWER_UNKNOWN,
+    renewal: str = _RENEWER_UNKNOWN,
 ) -> str:
     """What a refused person reads, in the 402 or the background refusal.
     *renewal* ends an ended plan's refusal by whom to ask, which
@@ -103,33 +100,45 @@ async def refusal_message(
     org_id: str | None,
     reason: PaywallReason,
     action: str = "use this feature",
+    *,
+    name_the_owner: bool = False,
 ) -> str:
     """What *user_id* reads when refused for work in *org_id*: an ended plan's
     refusal sends them to AutoGPT or to the organization's owner, by whether
-    they can renew it themselves."""
+    they can renew it themselves.
+
+    *name_the_owner* marks a surface of the app's own, a chat or a route
+    behind its paywall, where an active member who can't renew the plan is
+    told the owner's display name. Everywhere else, the External API, MCP
+    tools and background work, the refusal names nobody."""
     if reason != "org_plan_ended" or not org_id:
         return paywall_message(reason, action)
-    return paywall_message(reason, action, renewal=await _whom_to_ask(user_id, org_id))
+    renewal = await _whom_to_ask(user_id, org_id, name_the_owner=name_the_owner)
+    return paywall_message(reason, action, renewal=renewal)
 
 
-async def _whom_to_ask(user_id: str, org_id: str) -> str:
+async def _whom_to_ask(user_id: str, org_id: str, *, name_the_owner: bool) -> str:
     """The ended plan's last words for *user_id*. The refusal stands whatever
     these reads find: a role that can't be read gets words that fit both, and
     an owner that can't be read is "its owner"."""
-    members = org_plan_db()
     try:
-        can_renew = await members.query_member_can_renew(org_id, user_id)
+        members = org_plan_db()
+        role = await members.query_renewal_role(org_id, user_id)
     except Exception as exc:
         logger.warning(f"Could not read who may renew the plan of org {org_id}: {exc}")
-        return RENEWER_UNKNOWN
-    if can_renew:
-        return RENEW_IT_YOURSELF
+        return _RENEWER_UNKNOWN
+    if role == "renewer":
+        return _RENEW_IT_YOURSELF
+    if role != "member" or not name_the_owner:
+        return _ASK_ITS_OWNER
     try:
-        owner_name = await members.query_owner_name(org_id)
+        owner_name = await members.query_owner_display_name(org_id)
     except Exception as exc:
         logger.warning(f"Could not read the owner of org {org_id}: {exc}")
-        owner_name = None
-    return ask_the_owner(owner_name)
+        return _ASK_ITS_OWNER
+    if not owner_name:
+        return _ASK_ITS_OWNER
+    return f"Ask {owner_name} to renew it."
 
 
 async def get_entitlement(user_id: str, org_id: str | None = None) -> Entitlement:
@@ -220,17 +229,26 @@ async def require_entitlement(
     user_id: str, org_id: str | None = None, *, action: str = "use this feature"
 ) -> None:
     """Background gate: raise ``UserPaywalledError`` when refused. Lookup
-    errors propagate, so the caller's retry decides."""
+    errors propagate, so the caller's retry decides. Its refusal can reach
+    any surface that starts work, so it names nobody."""
     reason = await paywall_reason(user_id, org_id)
     if reason is not None:
-        raise UserPaywalledError(await refusal_message(user_id, org_id, reason, action))
+        raise UserPaywalledError(
+            await refusal_message(user_id, org_id, reason, action),
+            reason=reason,
+            org_id=org_id,
+        )
 
 
 async def enforce_entitlement(
-    user_id: str, org_id: str | None = None, *, action: str = "use this feature"
+    user_id: str,
+    org_id: str | None = None,
+    *,
+    action: str = "use this feature",
+    name_the_owner: bool = False,
 ) -> None:
     """HTTP gate: 402 when refused, 503 with ``Retry-After`` when the plan
-    can't be read."""
+    can't be read. *name_the_owner* as in :func:`refusal_message`."""
     try:
         reason = await paywall_reason(user_id, org_id)
     except Exception as exc:
@@ -243,7 +261,13 @@ async def enforce_entitlement(
             headers={"Retry-After": "30"},
         ) from exc
     if reason is not None:
-        raise UserPaywalledError(await refusal_message(user_id, org_id, reason, action))
+        raise UserPaywalledError(
+            await refusal_message(
+                user_id, org_id, reason, action, name_the_owner=name_the_owner
+            ),
+            reason=reason,
+            org_id=org_id,
+        )
 
 
 async def org_plan_has_ended(org_id: str | None) -> bool:
@@ -263,13 +287,18 @@ async def org_plan_has_ended(org_id: str | None) -> bool:
 
 
 async def refuse_if_org_plan_ended(
-    user_id: str, org_id: str | None, *, action: str = "use this feature"
+    user_id: str,
+    org_id: str | None,
+    *,
+    action: str = "use this feature",
+    name_the_owner: bool = False,
 ) -> None:
     """HTTP gate for work that needs no plan of its own: refused with the
     plan-ended message while the organization is read-only. Unlike
     :func:`enforce_entitlement`, which answers 503, a lookup that fails lets
     the work through: it needs no plan, and an outage must not lock an
-    organization out of it."""
+    organization out of it. *name_the_owner* as in :func:`refusal_message`,
+    which names the owner only to an active member of the organization."""
     try:
         ended = await org_plan_has_ended(org_id)
     except Exception as exc:
@@ -277,7 +306,15 @@ async def refuse_if_org_plan_ended(
         return
     if ended:
         raise UserPaywalledError(
-            await refusal_message(user_id, org_id, "org_plan_ended", action)
+            await refusal_message(
+                user_id,
+                org_id,
+                "org_plan_ended",
+                action,
+                name_the_owner=name_the_owner,
+            ),
+            reason="org_plan_ended",
+            org_id=org_id,
         )
 
 
@@ -289,9 +326,10 @@ async def enforce_payment_paywall(
     Reads the verified request context, so the organization the request acts
     in decides. Routes authenticated another way (API keys, the chat routes
     whose model route decides) call :func:`enforce_entitlement` with the
-    organization they act in.
+    organization they act in. These are the app's own routes, so an ended
+    plan's refusal may name the owner (:func:`refusal_message`).
     """
-    await enforce_entitlement(ctx.user_id, ctx.org_id)
+    await enforce_entitlement(ctx.user_id, ctx.org_id, name_the_owner=True)
 
 
 async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:

@@ -44,6 +44,7 @@ from backend.copilot.rate_limit import RateLimitUnavailable
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import CARD_HINTS
 from backend.copilot.tools.models import ErrorResponse, FolderDeletedResponse
+from backend.data import entitlement
 from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
 from backend.util.exceptions import GraphValidationError
 from backend.util.workspace_test import _make_workspace_file
@@ -570,6 +571,38 @@ async def test_a_tool_that_spends_platform_money_checks_the_allowance_first(
     run.assert_not_called()
     assert result.isError
     assert refusal in result.content[0].text
+
+
+async def test_an_ended_plans_refusal_on_a_tool_call_names_nobody(
+    mocker: pytest_mock.MockerFixture, caplog: pytest.LogCaptureFixture
+):
+    """An MCP tool is no surface of the app's own: an active member is told
+    to ask "its owner", whose name isn't read, so no log of the error can
+    hold it either."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(APIKeyPermission.USE_TOOLS),
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_calls.paywall_reason",
+        new_callable=mock.AsyncMock,
+        return_value="org_plan_ended",
+    )
+    members = SimpleNamespace(
+        query_renewal_role=mock.AsyncMock(return_value="member"),
+        query_owner_display_name=mock.AsyncMock(return_value="Dana"),
+    )
+    mocker.patch.object(entitlement, "org_plan_db", return_value=members)
+    run = mocker.patch.object(type(TOOL_REGISTRY["web_search"]), "_execute")
+
+    with caplog.at_level(logging.DEBUG):
+        result = await _call("web_search", {"query": "weather"})
+
+    run.assert_not_called()
+    assert result.isError
+    assert result.content[0].text.endswith("Ask its owner to renew it.")
+    members.query_owner_display_name.assert_not_awaited()
+    assert "Dana" not in caplog.text
 
 
 @pytest.mark.parametrize(

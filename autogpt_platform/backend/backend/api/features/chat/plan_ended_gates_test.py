@@ -106,9 +106,14 @@ ENTRY_POINTS = [
 
 
 @pytest.mark.parametrize(
-    "can_renew, last_words",
-    [(True, "Contact AutoGPT to renew it."), (False, "Ask Dana to renew it.")],
-    ids=["owner", "member"],
+    "role, owner_name, last_words",
+    [
+        ("renewer", "Dana", "Contact AutoGPT to renew it."),
+        ("member", "Dana", "Ask Dana to renew it."),
+        ("member", None, "Ask its owner to renew it."),
+        ("outsider", "Dana", "Ask its owner to renew it."),
+    ],
+    ids=["owner", "member", "member-whose-owner-has-no-name", "not-a-member"],
 )
 @pytest.mark.parametrize("enter, action", ENTRY_POINTS)
 async def test_a_chat_on_the_persons_own_connection_is_refused_once_the_plan_ended(
@@ -117,15 +122,18 @@ async def test_a_chat_on_the_persons_own_connection_is_refused_once_the_plan_end
     test_user_id: str,
     enter: EntryPoint,
     action: str,
-    can_renew: bool,
+    role: str,
+    owner_name: str | None,
     last_words: str,
 ):
     """Refused in words for the person refused, read for them in the chat's
-    organization: whether they can renew the plan themselves, and if not,
-    the owner the banner names."""
+    organization: whether they can renew the plan themselves, and if not, the
+    owner the banner names, by display name, to an active member. Someone
+    who is no longer one, continuing an old chat, is told "its owner", and
+    the owner is read only for a member who can't renew."""
     members = SimpleNamespace(
-        query_member_can_renew=AsyncMock(return_value=can_renew),
-        query_owner_name=AsyncMock(return_value="Dana"),
+        query_renewal_role=AsyncMock(return_value=role),
+        query_owner_display_name=AsyncMock(return_value=owner_name),
     )
     mocker.patch.object(entitlement, "org_plan_db", return_value=members)
 
@@ -135,9 +143,9 @@ async def test_a_chat_on_the_persons_own_connection_is_refused_once_the_plan_end
     assert str(refused.value) == paywall_message(
         "org_plan_ended", action, renewal=last_words
     )
-    members.query_member_can_renew.assert_awaited_once_with(
-        ended_org_plan, test_user_id
-    )
+    members.query_renewal_role.assert_awaited_once_with(ended_org_plan, test_user_id)
+    if role != "member":
+        members.query_owner_display_name.assert_not_awaited()
 
 
 @pytest.mark.parametrize("enter, action", ENTRY_POINTS)

@@ -231,10 +231,10 @@ class _NobodyRenews:
     def __getattr__(self, name: str):
         return getattr(_REAL_ORG_PLAN_DB(), name)
 
-    async def query_member_can_renew(self, org_id: str, user_id: str) -> bool:
-        return False
+    async def query_renewal_role(self, org_id: str, user_id: str) -> str:
+        return "member"
 
-    async def query_owner_name(self, org_id: str) -> str | None:
+    async def query_owner_display_name(self, org_id: str) -> str | None:
         return None
 
 
