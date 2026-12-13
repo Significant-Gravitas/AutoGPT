@@ -582,14 +582,16 @@ async def _tag_load_test_account(
     return engine, True
 
 
-def _is_plain_user_turn(entry: CoPilotExecutionEntry) -> bool:
-    """Whether *entry* is a message its owner sent: not fired by the
-    scheduler, a user message, and not sent from another session."""
+def _is_plain_user_turn(entry: CoPilotExecutionEntry, owner_id: str) -> bool:
+    """Whether *entry* is a message the chat's owner (*owner_id*) sent: not
+    fired by the scheduler, a user message, sent by the owner rather than by
+    someone else in the chat, and not sent from another session."""
     sent_from = (entry.message_metadata or {}).get("from_session_id")
     return (
         entry.scheduled is None
         and not entry.unattended
         and entry.is_user_message
+        and entry.user_id == owner_id
         and not sent_from
     )
 
@@ -963,7 +965,7 @@ class CoPilotProcessor:
                 error_code = INTERVIEW_CLOSED
                 scheduled_watch = None
                 return
-            if interview and not _is_plain_user_turn(entry):
+            if interview and not _is_plain_user_turn(entry, session.user_id):
                 log.info(
                     "Turn not started: an onboarding interview takes only "
                     "its owner's own messages"
