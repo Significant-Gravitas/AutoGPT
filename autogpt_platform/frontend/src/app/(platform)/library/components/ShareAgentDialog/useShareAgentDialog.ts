@@ -12,12 +12,17 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { GrantCapability, PRINCIPAL_TYPE_TEAM } from "./helpers";
+import {
+  GrantCapability,
+  PRINCIPAL_TYPE_TEAM,
+  teamToJoinFirst,
+} from "./helpers";
 
 export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
@@ -47,6 +52,12 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
       select: (response) => response.data as TeamResponse[],
     },
   });
+  const teams = teamsQuery.data ?? [];
+  // Seeing the shares from outside the workflow's team means they may stop
+  // them, but must join the team to share it.
+  const teamToJoin = grantsQuery.isSuccess
+    ? teamToJoinFirst(teams, agent.team_id)
+    : null;
 
   const { mutateAsync: shareGraph, isPending: isSharing } =
     usePostV2ShareGraphWithATeam();
@@ -87,6 +98,12 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     }
   }
 
+  async function handleJoined() {
+    if (!orgId) return;
+    const result = await teamsQuery.refetch();
+    if (result.data) syncMemberTeams(orgId, result.data);
+  }
+
   async function handleRevoke(grantId: string) {
     if (!isEnabled || !isOpen || !orgId) return;
     try {
@@ -105,7 +122,9 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
 
   return {
     isEnabled,
-    teams: teamsQuery.data ?? [],
+    orgId,
+    teams,
+    teamToJoin,
     isLoadingTeams: teamsQuery.isLoading,
     teamId,
     setTeamId,
@@ -127,6 +146,7 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
       !teamsQuery.isLoading &&
       !teamsQuery.isError,
     handleShare,
+    handleJoined,
     handleRevoke,
   };
 }

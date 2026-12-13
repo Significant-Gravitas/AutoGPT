@@ -3,18 +3,17 @@
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Button } from "@/components/atoms/Button/Button";
 import { Select } from "@/components/atoms/Select/Select";
-import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useEffect } from "react";
 
+import { JoinTeamToShare } from "./components/JoinTeamToShare/JoinTeamToShare";
+import { SharedWithList } from "./components/SharedWithList";
 import {
-  capabilityLabel,
   capabilityOptions,
   GrantCapability,
   sharingRestriction,
-  teamName,
   whoMayShare,
 } from "./helpers";
 import { useShareAgentDialog } from "./useShareAgentDialog";
@@ -28,7 +27,9 @@ interface Props {
 export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
   const {
     isEnabled,
+    orgId,
     teams,
+    teamToJoin,
     isLoadingTeams,
     teamId,
     setTeamId,
@@ -43,6 +44,7 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
     isSharing,
     canShare,
     handleShare,
+    handleJoined,
     handleRevoke,
   } = useShareAgentDialog(agent, isOpen);
 
@@ -67,6 +69,40 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
             <Text variant="small" tone="muted" data-testid="share-not-allowed">
               {whoMayShare(agent.owner_type)}
             </Text>
+          </div>
+        </Dialog.Content>
+      </Dialog>
+    );
+  }
+
+  const sharedWith = (
+    <SharedWithList
+      grants={grants}
+      teams={teams}
+      isLoading={isLoadingGrants}
+      isError={isGrantsError}
+      onRevoke={handleRevoke}
+    />
+  );
+
+  if (teamToJoin) {
+    return (
+      <Dialog
+        controlled={{ isOpen, set: setIsOpen }}
+        styling={{ maxWidth: "34rem" }}
+        title="Share workflow"
+      >
+        <Dialog.Content>
+          <div className="flex flex-col gap-4" data-testid="share-agent-dialog">
+            <Text variant="body" tone="secondary">
+              Share “{agent.name}” with a team in your organization.
+            </Text>
+            <JoinTeamToShare
+              orgId={orgId}
+              team={teamToJoin}
+              onJoined={handleJoined}
+            />
+            {sharedWith}
           </div>
         </Dialog.Content>
       </Dialog>
@@ -151,58 +187,7 @@ export function ShareAgentDialog({ agent, isOpen, setIsOpen }: Props) {
             </Button>
           </div>
 
-          <div className="flex flex-col gap-2 border-t border-separator pt-4">
-            <Text variant="body" weight="medium">
-              Shared with
-            </Text>
-            {isLoadingGrants ? (
-              <Skeleton className="h-8 w-full" />
-            ) : isGrantsError ? (
-              <Text variant="small" className="text-error-foreground">
-                Couldn’t load existing shares. Please try again.
-              </Text>
-            ) : grants.length === 0 ? (
-              <Text variant="small" className="text-foreground-tertiary">
-                Not shared with any teams yet.
-              </Text>
-            ) : (
-              <ul className="flex flex-col divide-y divide-separator">
-                {grants.map((grant) => (
-                  <li
-                    key={grant.id}
-                    className="flex items-center justify-between gap-2 py-2"
-                    data-testid="share-grant-row"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Text
-                        variant="small"
-                        weight="medium"
-                        className="truncate"
-                      >
-                        {teamName(teams, grant.principal_id)}
-                      </Text>
-                      <Text
-                        variant="small"
-                        className="truncate text-foreground-tertiary"
-                      >
-                        {capabilityLabel(grant.capability)} ·{" "}
-                        {grant.follow_latest
-                          ? "latest"
-                          : `v${grant.agent_graph_version}`}
-                      </Text>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="small"
-                      onClick={() => handleRevoke(grant.id)}
-                    >
-                      Revoke
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+          {sharedWith}
         </div>
       </Dialog.Content>
     </Dialog>

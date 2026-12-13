@@ -236,7 +236,7 @@
     "no-restyle": 1
   },
   "src/app/(platform)/library/components/ShareAgentDialog/ShareAgentDialog.tsx": {
-    "no-restyle": 5
+    "no-restyle": 2
   },
   "src/app/(platform)/library/components/SharedWithTeamsSection/SharedWithTeamsSection.tsx": {
     "no-restyle": 2

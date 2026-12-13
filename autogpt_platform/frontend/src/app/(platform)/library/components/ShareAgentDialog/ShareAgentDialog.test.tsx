@@ -1,4 +1,7 @@
-import { getGetV2ListWorkspacesMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import {
+  getGetV2ListWorkspacesMockHandler,
+  getPostV2SelfJoinOpenWorkspaceMockHandler,
+} from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetV2ListWorkspacesQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getGetV2ListGrantsOnAGraphQueryKey } from "@/app/api/__generated__/endpoints/grants/grants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -101,6 +104,23 @@ const GRANT = {
   created_by_user_id: "u1",
   created_at: new Date("2026-07-01T00:00:00Z").toISOString(),
 };
+
+// A workflow of Growth's, opened by an organization owner or admin who isn't
+// in Growth: the server shows them its shares, and they're Platform's.
+const GROWTHS_AGENT = {
+  ...AGENT,
+  owner_type: "TEAM",
+  team_id: "team-a",
+} as unknown as LibraryAgent;
+const SHARED_WITH_PLATFORM = { ...GRANT, principal_id: "team-b" };
+
+function workspacesOutsideGrowth(joinPolicy: "OPEN" | "PRIVATE") {
+  return WORKSPACES.map((team) =>
+    team.id === TEAM_A.id
+      ? { ...team, join_policy: joinPolicy, is_member: false }
+      : team,
+  );
+}
 
 function seedTeams(teams: (typeof TEAM_A)[] = [TEAM_A, TEAM_B]) {
   useOrgTeamStore.setState({
@@ -347,5 +367,102 @@ describe("ShareAgentDialog", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(deleted).toBe(true));
+  });
+});
+
+describe("ShareAgentDialog, from outside the workflow's team", () => {
+  it("asks an owner or admin to join the team first, and still lists and revokes its shares", async () => {
+    let deleted = false;
+    server.use(
+      getGetV2ListWorkspacesMockHandler(workspacesOutsideGrowth("OPEN")),
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json([SHARED_WITH_PLATFORM], { status: 200 }),
+      ),
+      http.delete(`${GRANTS_URL}/grant-1`, () => {
+        deleted = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderDialog(GROWTHS_AGENT);
+
+    const joinFirst = await screen.findByTestId("share-join-first");
+    expect(
+      within(joinFirst).getByText("Join Growth to share its workflows."),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Team" })).toBeNull();
+    expect(screen.queryByTestId("share-restriction")).toBeNull();
+
+    const row = screen.getByTestId("share-grant-row");
+    expect(within(row).getByText("Platform")).toBeDefined();
+    await userEvent.click(within(row).getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(deleted).toBe(true));
+  });
+
+  it("joins an open team from the dialog, and then offers to share", async () => {
+    let joined = false;
+    seedTeams([TEAM_B]);
+    server.use(
+      getGetV2ListWorkspacesMockHandler(() =>
+        joined ? WORKSPACES : workspacesOutsideGrowth("OPEN"),
+      ),
+      getPostV2SelfJoinOpenWorkspaceMockHandler((info) => {
+        joined = info.params.wsId === TEAM_A.id;
+        return { ...WORKSPACES[0], is_member: true };
+      }),
+      http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+    );
+
+    renderDialog(GROWTHS_AGENT);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Join Growth" }),
+    );
+
+    expect(await screen.findByRole("combobox", { name: "Team" })).toBeDefined();
+    expect(joined).toBe(true);
+    expect(screen.queryByTestId("share-join-first")).toBeNull();
+    expect(useOrgTeamStore.getState().teams.map((team) => team.id)).toEqual([
+      TEAM_A.id,
+      TEAM_B.id,
+    ]);
+  });
+
+  it("says one of a private team's admins needs to add them, and offers no join", async () => {
+    server.use(
+      getGetV2ListWorkspacesMockHandler(workspacesOutsideGrowth("PRIVATE")),
+      http.get(GRANTS_URL, () => HttpResponse.json([], { status: 200 })),
+    );
+
+    renderDialog(GROWTHS_AGENT);
+
+    const joinFirst = await screen.findByTestId("share-join-first");
+    expect(
+      within(joinFirst).getByText(
+        "Growth is private, so one of its admins needs to add you. You can still see who this workflow is shared with, and stop sharing it.",
+      ),
+    ).toBeDefined();
+    expect(within(joinFirst).queryByRole("button")).toBeNull();
+  });
+
+  it("offers a member of the workflow's team the share form", async () => {
+    server.use(
+      http.get(GRANTS_URL, () =>
+        HttpResponse.json([SHARED_WITH_PLATFORM], { status: 200 }),
+      ),
+    );
+
+    renderDialog(GROWTHS_AGENT);
+
+    // The row names its team once both the shares and the teams have loaded.
+    await waitFor(() =>
+      expect(screen.getByTestId("share-grant-row").textContent).toContain(
+        "Platform",
+      ),
+    );
+    expect(screen.getByRole("combobox", { name: "Team" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Share" })).toBeDefined();
+    expect(screen.queryByTestId("share-join-first")).toBeNull();
   });
 });
