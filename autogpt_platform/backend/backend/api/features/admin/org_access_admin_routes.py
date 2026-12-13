@@ -1,7 +1,7 @@
 """Admin endpoints that turn organizations on or off for one account, or for
 one team organization whoever owns it."""
 
-from autogpt_libs.auth import get_user_id, requires_admin_user
+from autogpt_libs.auth import User, requires_admin_user
 from fastapi import APIRouter, HTTPException, Query, Security
 from pydantic import BaseModel, Field
 
@@ -25,6 +25,8 @@ router = APIRouter(
     prefix="/admin/org-access",
     dependencies=[Security(requires_admin_user)],
 )
+# The writes record the admin the token is for (``admin.user_id``), never the
+# account an admin acts as with X-Act-As-User-Id.
 
 
 class EnableOrgAccessRequest(BaseModel):
@@ -68,35 +70,35 @@ async def get_org_access(user_id: str) -> OrgAccessStatus:
 async def enable_org_access(
     user_id: str,
     request: EnableOrgAccessRequest,
-    admin_user_id: str = Security(get_user_id),
+    admin: User = Security(requires_admin_user),
 ) -> OrgAccessStatus:
     """Give an account organizations, and switch on the team organizations it
     owns now: they pass organizations on to their members and invitees, whoever
     owns them later. Admin-only."""
-    return await grant_org_access(user_id, admin_user_id, request.note)
+    return await grant_org_access(user_id, admin.user_id, request.note)
 
 
 @router.post("/by-email", summary="Enable organization access by email")
 async def enable_org_access_by_email(
     request: EnableOrgAccessByEmailRequest,
-    admin_user_id: str = Security(get_user_id),
+    admin: User = Security(requires_admin_user),
 ) -> OrgAccessStatus:
     """Same as enabling by id, for an account found by its sign-in email."""
     user_id = await find_user_id_by_email(request.email)
     if user_id is None:
         raise HTTPException(status_code=404, detail="No account uses that email")
-    return await grant_org_access(user_id, admin_user_id, request.note)
+    return await grant_org_access(user_id, admin.user_id, request.note)
 
 
 @router.delete("/users/{user_id}", summary="Disable organization access")
 async def disable_org_access(
     user_id: str,
-    admin_user_id: str = Security(get_user_id),
+    admin: User = Security(requires_admin_user),
 ) -> OrgAccessStatus:
     """Take an account's organizations away, and switch off the team
     organizations it owns now. Those it only belongs to, or has handed to
     someone else, stay on. Memberships and data are kept. Admin-only."""
-    return await revoke_org_access(user_id, admin_user_id)
+    return await revoke_org_access(user_id, admin.user_id)
 
 
 @router.get("/orgs/{org_id}", summary="Get a team organization's access")
@@ -110,19 +112,19 @@ async def get_organization_access(org_id: str) -> OrganizationAccessStatus:
 async def enable_organization_access(
     org_id: str,
     request: EnableOrganizationAccessRequest,
-    admin_user_id: str = Security(get_user_id),
+    admin: User = Security(requires_admin_user),
 ) -> OrganizationAccessStatus:
     """Let a team organization's members and invitees use organizations,
     whoever owns it. An organization already on keeps its note. Admin-only."""
-    return await set_organization_access(org_id, admin_user_id, True, request.note)
+    return await set_organization_access(org_id, admin.user_id, True, request.note)
 
 
 @router.delete("/orgs/{org_id}", summary="Disable a team organization's access")
 async def disable_organization_access(
     org_id: str,
-    admin_user_id: str = Security(get_user_id),
+    admin: User = Security(requires_admin_user),
 ) -> OrganizationAccessStatus:
     """Take organizations away from a team organization's members and invitees,
     whoever owns it; accounts with access of their own keep it. Memberships and
     data are kept. Admin-only."""
-    return await set_organization_access(org_id, admin_user_id, False, None)
+    return await set_organization_access(org_id, admin.user_id, False, None)

@@ -9,11 +9,14 @@ in the same order in both recordings) and no ``FORCE_FLAG_*`` or
     python -m scripts.org_gate_answers_record seed.json answers.json
 
 It refuses connections to anything but the database, Redis and RabbitMQ hosts
-in its environment, so no request reaches an outside service, and it first
-deletes the Redis keys that name a seeded account.
+in its environment, so no request reaches an outside service. It first
+deletes the Redis keys that name a seeded account (rate-limit counts), and
+signs the shared cache with a key of its own, so no cached answer is shared
+with another recording.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -33,6 +36,7 @@ from starlette.routing import BaseRoute, Mount, Route
 from backend.api.rest_api import app
 from backend.data import db, redis_client
 from backend.data.block import initialize_blocks
+from backend.util import cache as shared_cache
 from backend.util import feature_flag
 from backend.util.feature_flag import Flag
 from scripts.org_gate_answers import Answer, Recording, Seed, SeededAccount
@@ -83,7 +87,7 @@ async def record(seed: Seed) -> Recording:
         raise SystemExit("set ENABLE_PLATFORM_PAYMENT=true so the paywall answers")
     if os.environ.get("PYTHONHASHSEED") != "0":
         raise SystemExit("set PYTHONHASHSEED=0 so both recordings order sets alike")
-    with _egress_to_services_only(), _flag_on_for(seed):
+    with _egress_to_services_only(), _flag_on_for(seed), _own_shared_cache():
         await db.connect()
         try:
             await initialize_blocks()
@@ -126,10 +130,16 @@ async def _send(
             REQUEST_TIMEOUT_SECONDS,
         )
     except TimeoutError:
-        return Answer(variant=variant.name, route=route, status=None, body="timeout")
-    text = _normalise(response.text, seed)[:2000]
+        return Answer(
+            variant=variant.name, route=route, status=None, digest="", body="timeout"
+        )
+    text = _normalise(response.text, seed)
     return Answer(
-        variant=variant.name, route=route, status=response.status_code, body=text
+        variant=variant.name,
+        route=route,
+        status=response.status_code,
+        digest=hashlib.sha256(text.encode()).hexdigest(),
+        body=text[:2000],
     )
 
 
@@ -244,6 +254,15 @@ def _flag_on_for(seed: Seed) -> Any:
         return await read(flag_key, user_id, *args, **kwargs)
 
     return patch.object(feature_flag, "_evaluate_flag_value", answer)
+
+
+def _own_shared_cache() -> Any:
+    """Sign the shared cache with a key of this recording's own. An entry
+    another recording or process wrote then fails its check and reads as a
+    miss, so no answer comes from a cache filled on another database copy.
+    The keys hash their arguments, so they can't be found and deleted by id."""
+    key = os.urandom(32)
+    return patch.object(shared_cache, "_get_hmac_key", lambda: key)
 
 
 def _egress_to_services_only() -> Any:

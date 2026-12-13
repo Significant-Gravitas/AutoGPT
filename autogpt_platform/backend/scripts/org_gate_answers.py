@@ -45,6 +45,9 @@ class Answer(BaseModel):
     variant: str
     route: str
     status: int | None
+    # The whole normalised body's SHA-256, which the comparison reads, and its
+    # start, which the table shows.
+    digest: str
     body: str
 
 
@@ -78,7 +81,11 @@ def diff(before: Recording, after: Recording) -> str:
 
 
 def _row(route: str, before: Answer | None, after: Answer | None) -> str:
-    if before and after and (before.status, before.body) == (after.status, after.body):
+    if (
+        before
+        and after
+        and (before.status, before.digest) == (after.status, after.digest)
+    ):
         return ""
     return f"| `{route}` | {_cell(before)} | {_cell(after)} |"
 
