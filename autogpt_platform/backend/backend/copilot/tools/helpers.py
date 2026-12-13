@@ -2097,7 +2097,8 @@ def require_guide_read(session: ChatSession, tool_name: str):
             'Call workflow(action="start_building") first, then retry '
             f"{_call_name(tool_name)}. It loads the agent-building guide into your "
             "system prompt where it survives context compaction. "
-            '(tool:read_skill with name="agent_building_guide" also satisfies this gate.) '
+            "(tool:get_agent_building_guide or tool:read_skill with "
+            'name="agent_building_guide" also satisfy this gate.) '
             "The guide documents required block ids, input/output schemas, "
             "link semantics, and AgentExecutorBlock / MCPToolBlock usage — "
             "generating agent JSON without it produces schema mismatches."

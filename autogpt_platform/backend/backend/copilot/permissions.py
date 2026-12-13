@@ -82,7 +82,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pydantic import BaseModel, PrivateAttr
 
-from backend.copilot.capabilities.sources.static_tools import TOOL_SET_OF
+from backend.copilot.capabilities.sources.static_tools import TOOL_SET_OF, TOOL_SETS
 from backend.copilot.providers import SUPPORTED_PROVIDERS
 from backend.integrations.providers import ProviderName
 
@@ -375,6 +375,7 @@ _IMPLIED_DENIALS: dict[str, tuple[str, ...]] = {
 
 def _with_implied_denials(denied: frozenset[str]) -> frozenset[str]:
     """Expand a deny set with the tools its entries imply."""
+    denied = denied | _group_members(denied)
     return denied.union(
         implied for name in denied for implied in _IMPLIED_DENIALS.get(name, ())
     )
@@ -400,6 +401,7 @@ def _with_implied_grants(allowed: frozenset[str]) -> frozenset[str]:
     A deferred tool is no longer handed to the model, so allowing it without
     ``run_capability`` allows nothing: the dispatcher is the only way in.
     """
+    allowed = allowed | _group_members(allowed)
     grants = allowed.union(
         implied for name in allowed for implied in _IMPLIED_GRANTS.get(name, ())
     )
@@ -408,6 +410,14 @@ def _with_implied_grants(allowed: frozenset[str]) -> frozenset[str]:
     # A set member is reached through its set, and still by its ``tool:`` id;
     # the member's own name gates the call either resolves into.
     return grants | {TOOL_SET_OF[name][0] for name in grants if name in TOOL_SET_OF}
+
+
+def _group_members(names: frozenset[str]) -> frozenset[str]:
+    """The member tools of each tool group in *names*: a group named in a list
+    stands for its members, whose own names are what every gate checks."""
+    return frozenset(
+        member for name in names for member in TOOL_SETS.get(name, {}).values()
+    )
 
 
 def _deferred_tool_names() -> frozenset[str]:

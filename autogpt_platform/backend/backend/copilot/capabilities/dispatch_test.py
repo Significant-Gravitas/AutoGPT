@@ -15,6 +15,7 @@ import pytest
 from backend.copilot.baseline.service import (
     _baseline_tool_executor,
     _BaselineStreamState,
+    _begin_baseline_tool_round,
 )
 from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
 from backend.copilot.capabilities.models import SKILL_TOOL
@@ -37,7 +38,7 @@ from backend.copilot.sdk.tool_adapter import (
 from backend.copilot.tools import TOOL_REGISTRY, execute_tool
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.models import ErrorResponse
-from backend.util.tool_call_loop import LLMToolCall
+from backend.util.tool_call_loop import LLMLoopResponse, LLMToolCall
 
 # A real deferred tool, so ``resolve_entry`` finds a real registry entry; its
 # implementation is stubbed because only the bookkeeping around it is on trial.
@@ -187,6 +188,31 @@ async def test_baseline_dispatch_is_recorded_as_the_inner_call(inner, name, call
     assert [(e.toolName, e.input) for e in inputs] == [(inner, ARGS)]
     outputs = [e for e in events if isinstance(e, StreamToolOutputAvailable)]
     assert [e.toolName for e in outputs] == [inner]
+
+
+@pytest.mark.parametrize(
+    "inner, name, call",
+    [
+        (INNER, "run_capability", {"id": f"tool:{INNER}", "input": ARGS}),
+        ("enter_agent_building_mode", "workflow", {"action": "start_building"}),
+    ],
+)
+def test_baseline_history_row_names_the_inner_call(inner, name, call):
+    """A later turn reads history, not this turn's announce, so the row a
+    round persists names the tool that ran, as on the SDK engine."""
+    state = _BaselineStreamState()
+    response = LLMLoopResponse(
+        response_text="",
+        tool_calls=[LLMToolCall(id="call-1", name=name, arguments=json.dumps(call))],
+        raw_response=None,
+    )
+
+    with _dispatch_of(_StubTool(inner)):
+        _begin_baseline_tool_round(state, response)
+
+    later_turn = ChatSession.new(USER, dry_run=False)
+    later_turn.messages = list(state.session_messages)
+    assert later_turn.has_tool_been_called(inner)
 
 
 @pytest.mark.asyncio

@@ -1709,17 +1709,27 @@ def _begin_baseline_tool_round(
             llm_auth_provider=state.llm_auth_provider,
             llm_credential_id=state.llm_credential_id,
             content=response.response_text or "",
-            tool_calls=[
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {"name": tc.name, "arguments": tc.arguments},
-                }
-                for tc in response.tool_calls
-            ],
+            tool_calls=[_history_tool_call(tc) for tc in response.tool_calls],
         ),
         state.session_messages,
     )
+
+
+def _history_tool_call(tool_call: LLMToolCall) -> dict[str, Any]:
+    """The call as history keeps it. Later turns' gates read the tool that ran
+    out of history, so a dispatch is stored as that tool, as on the SDK engine."""
+    name, arguments = tool_call.name, tool_call.arguments
+    try:
+        args = orjson.loads(arguments or "{}")
+    except orjson.JSONDecodeError:
+        args = None
+    if dispatch := resolve_tool_dispatch(name, args):
+        name, arguments = dispatch.name, orjson.dumps(dispatch.args).decode()
+    return {
+        "id": tool_call.id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }
 
 
 async def _compress_session_messages(

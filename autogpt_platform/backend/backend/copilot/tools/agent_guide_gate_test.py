@@ -136,6 +136,18 @@ def test_the_refusal_names_the_call_to_retry(tool_name: str, call: str):
     assert call in result.message
 
 
+def test_the_refusal_names_every_way_through_the_gate():
+    """A tool allow-list can leave any one of them as the only way in."""
+    result = require_guide_read(_session_with_messages([]), "create_agent")
+    assert isinstance(result, ErrorResponse)
+    for way in (
+        'workflow(action="start_building")',
+        "tool:get_agent_building_guide",
+        'tool:read_skill with name="agent_building_guide"',
+    ):
+        assert way in result.message
+
+
 def test_inflight_announcement_lets_gate_pass_within_same_turn():
     """Regression for the Kimi baseline loop: the guide call is
     dispatched earlier in the SAME turn and buffered by the
