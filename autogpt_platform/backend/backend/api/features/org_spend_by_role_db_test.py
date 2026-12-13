@@ -14,7 +14,8 @@ credit history and spend routes, with its real organization checks:
 - the billing manager sees every charge's money and the same totals, but not
   what any charge was for, except their own;
 - every page of the history holds charges no other page does;
-- a team role change waits for a request that read the role before it;
+- a team role change waits for a request that read the role before it (and
+  the check that sees it wait counts no wait for another lock);
 - only its owner reads a personal organization's wallet;
 - a member removed from the organization is refused on their next request,
   and goes by a name they gave, never their email;
@@ -47,6 +48,7 @@ from backend.api.rest_api import app
 from backend.data import credit
 from backend.data import execution as execution_db
 from backend.data import spend_view
+from backend.data.db import prisma as database
 from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
 from backend.util.json import SafeJson
@@ -409,7 +411,9 @@ async def test_a_team_role_change_waits_for_a_request_that_read_the_role(
                 requesting_user_id=world.people["owner"].user_id,
             )
         )
-        waits = await _waits_for_an_exclusive_lock(demotion)
+        waits = await _waits_for_a_lock_held_shared(
+            demotion, _locks_of(world, "alpha_admin")
+        )
         assert (
             waits and not demotion.done()
         ), "the role changed under a view read from it"
@@ -422,6 +426,43 @@ async def test_a_team_role_change_waits_for_a_request_that_read_the_role(
     assert request.result()["view"] == "teams"
     assert demotion.result()
     assert (await _history(client, world, "alpha_admin"))["view"] == "own"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_race_tests_lock_check_counts_no_wait_for_another_lock(
+    server: SpinTestServer,
+):
+    """A connection waiting for some other lock in the database, here one an
+    unrelated transaction holds exclusively, isn't the demotion waiting for
+    the request: the check counts only a wait for a lock the request holds."""
+    unrelated = f"unrelated-{_hex()}"
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        async with database.tx(timeout=timedelta(seconds=90)) as tx:
+            await tx.execute_raw(_TAKE_LOCK, unrelated)
+            held.set()
+            await release.wait()
+
+    async def wait_behind() -> None:
+        async with database.tx(timeout=timedelta(seconds=90)) as tx:
+            await tx.execute_raw(_TAKE_LOCK, unrelated)
+
+    holder = asyncio.create_task(hold())
+    waiter: asyncio.Task[object] | None = None
+    try:
+        async with asyncio.timeout(30):
+            await held.wait()
+        waiter = asyncio.create_task(wait_behind())
+        assert await _waits_for_lock(waiter, unrelated), "the waiter never waited"
+        idle = asyncio.create_task(asyncio.sleep(1))
+        others = [f"tenancy:org:{_hex()}", f"tenancy:org-user:{_hex()}:{_hex()}"]
+        assert not await _waits_for_a_lock_held_shared(idle, others)
+    finally:
+        release.set()
+        await _settled(holder)
+        if waiter is not None:
+            await _settled(waiter)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -522,19 +563,69 @@ async def test_only_its_owner_reads_a_personal_wallets_history(
     assert key in mine.text
 
 
-async def _waits_for_an_exclusive_lock(task: asyncio.Task[object]) -> bool:
-    """True once a transaction in this database waits for the exclusive side
-    of an advisory lock while *task* runs; False if *task* finishes first."""
+def _locks_of(world: World, role: str) -> list[str]:
+    """The live-tenancy locks a request of *role*'s holds shared while it reads
+    the organization's charges (`tenancy._lock_live_scope`): their membership
+    and the organization. A role change takes both exclusively."""
+    person = world.people[role].user_id
+    return [f"tenancy:org-user:{world.org}:{person}", f"tenancy:org:{world.org}"]
+
+
+async def _waits_for_a_lock_held_shared(
+    task: asyncio.Task[object], keys: list[str]
+) -> bool:
+    """True once a connection waits for the exclusive side of one of *keys*'
+    advisory locks while another connection (the request's) holds it shared,
+    as long as *task* runs; False if *task* finishes first. A wait for any
+    other lock in the database doesn't count."""
     async with asyncio.timeout(30):
         while not task.done():
             rows = await query_raw_with_schema(
                 """
                 SELECT count(*)::int AS waiting
-                FROM pg_locks l
-                JOIN pg_database d ON d.oid = l.database
-                WHERE l.locktype = 'advisory' AND NOT l.granted
-                  AND l.mode = 'ExclusiveLock' AND d.datname = current_database()
+                FROM pg_locks waiter
+                JOIN pg_database d ON d.oid = waiter.database
+                JOIN pg_locks holder
+                  ON holder.locktype = 'advisory' AND holder.granted
+                 AND holder.mode = 'ShareLock' AND holder.pid <> waiter.pid
+                 AND holder.database = waiter.database
+                 AND holder.classid = waiter.classid
+                 AND holder.objid = waiter.objid
+                 AND holder.objsubid = waiter.objsubid
+                WHERE waiter.locktype = 'advisory' AND NOT waiter.granted
+                  AND waiter.mode = 'ExclusiveLock' AND waiter.objsubid = 1
+                  AND d.datname = current_database()
+                  AND EXISTS (
+                      SELECT 1 FROM unnest($1::text[]) AS key
+                      WHERE waiter.classid::bigint
+                              = (hashtextextended(key, 0) >> 32) & 4294967295
+                        AND waiter.objid::bigint
+                              = hashtextextended(key, 0) & 4294967295)
+                """,
+                keys,
+            )
+            if rows[0]["waiting"]:
+                return True
+            await asyncio.sleep(0.05)
+    return False
+
+
+_TAKE_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+
+
+async def _waits_for_lock(task: asyncio.Task[object], key: str) -> bool:
+    """True once some connection waits for *key*'s advisory lock while *task*
+    runs; False if *task* finishes first."""
+    async with asyncio.timeout(30):
+        while not task.done():
+            rows = await query_raw_with_schema(
                 """
+                SELECT count(*)::int AS waiting FROM pg_locks l
+                WHERE l.locktype = 'advisory' AND NOT l.granted
+                  AND l.classid::bigint = (hashtextextended($1, 0) >> 32) & 4294967295
+                  AND l.objid::bigint = hashtextextended($1, 0) & 4294967295
+                """,
+                key,
             )
             if rows[0]["waiting"]:
                 return True

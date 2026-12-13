@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 
 from backend.data.spend_view import SpendView
 
@@ -7,9 +8,8 @@ WITH wallet AS (
     SELECT "transactionKey", "createdAt", amount, type::text AS transaction_type,
            metadata, __PEOPLE__
     FROM {schema_prefix}__LEDGER__
-    WHERE __OWNER__ = $1 AND "isActive" = TRUE
-      AND "createdAt" <= ($2::timestamptz AT TIME ZONE 'UTC')
-      AND ($3::text IS NULL OR type::text = $3::text)__READER__
+    WHERE __OWNER__ = :owner::text AND "isActive" = TRUE
+      AND "createdAt" <= (:snapshot::timestamptz AT TIME ZONE 'UTC')__TYPE____READER__
 ), scoped AS (
     -- Chat usage names its session; rows written before that carried it as a
     -- "copilot-session-<id>" graph execution id.
@@ -41,12 +41,9 @@ WITH wallet AS (
     GROUP BY group_id
 ), page AS (
     SELECT * FROM heads
-    WHERE ($4::timestamptz IS NULL
-           OR (transaction_time, page_key) < (($4::timestamptz AT TIME ZONE 'UTC'), $5::text))
-      AND ($6::timestamptz IS NULL
-           OR transaction_time < ($6::timestamptz AT TIME ZONE 'UTC'))
+    WHERE TRUE__AFTER____BEFORE__
     ORDER BY transaction_time DESC, page_key DESC
-    LIMIT $7::int
+    LIMIT :limit::int
 ), selected AS MATERIALIZED (
     SELECT classified.*
     FROM classified INNER JOIN page ON page.id = classified.group_id
@@ -118,9 +115,9 @@ _PERSONAL = {
 
 # An organization's wallet holds every member's charges, so its reader's view
 # (`backend.data.spend_view.SpendView`) picks the rows they see, and which of
-# those they see in detail: their own always. Its arguments are named here
-# (`:reader` and the rest) and bound after the seven every wallet's query
-# takes (`history_query`). Rows that aren't charges hold nothing to withhold.
+# those they see in detail: their own always. Its arguments are named, as all
+# the query's are (`:reader` and the rest), and bound by `history_query`.
+# Rows that aren't charges hold nothing to withhold.
 # Pages are keyed by a hash of each group's id, since a usage group's id names
 # its run or chat, which a reader without its details doesn't get.
 _ORGANIZATION = {
@@ -130,34 +127,83 @@ _ORGANIZATION = {
            COALESCE(type::text <> 'USAGE' OR :details_everywhere::boolean
                     OR "initiatedByUserId" = :reader::text
                     OR "teamId" = ANY(:detail_teams::text[]), FALSE) AS detailed""",
-    "__READER__": """
-      AND (:every_charge::boolean
-           OR (type::text = 'USAGE'
-               AND ("initiatedByUserId" = :reader::text
-                    OR "teamId" = ANY(:teams::text[]))))""",
     "__PAGE_KEY__": "md5(group_id)",
 }
+
+# Which of the organization's rows the reader sees: every one, with no filter;
+# or their own charges and their teams', found by the ledger's indexes on
+# those columns within the organization. The two are separate queries rather
+# than one filter that also asks "or every charge?", which a plan made for any
+# reader would have to answer by reading the whole ledger.
+_EVERY_CHARGE = ""
+_THEIR_CHARGES = """
+      AND type::text = 'USAGE'
+      AND ("initiatedByUserId" = :reader::text OR "teamId" = ANY(:teams::text[]))"""
+
+# The filters a read asks for, each only when it asks for it: a filter left
+# in to be switched off by an argument ("is it null, or ...?") would have a
+# plan made for any read guess wrong how many rows it keeps, and join them as
+# if there were next to none.
+_TYPE = """
+      AND type::text = :transaction_type::text"""
+_AFTER = """
+      AND (transaction_time, page_key)
+          < ((:after_time::timestamptz AT TIME ZONE 'UTC'), :after_key::text)"""
+_BEFORE = """
+      AND transaction_time < (:before::timestamptz AT TIME ZONE 'UTC')"""
 
 # A name in the query (`:reader`), never the second colon of a cast (`::text`).
 _NAME = re.compile(r"(?<!:):([a-z_]+)\b")
 
 
-def history_query(view: SpendView | None) -> tuple[str, list[object]]:
-    """The history query of a personal wallet (no *view*) or of an
-    organization's, read through *view*, and the arguments it binds after the
-    seven every wallet's query takes: each in the place its name holds."""
-    if view is None:
-        return _with(_PERSONAL), []
-    arguments: dict[str, object] = {
-        "every_charge": view.every_charge,
-        "reader": view.user_id,
-        "teams": view.team_ids,
-        "details_everywhere": view.details_everywhere,
-        "detail_teams": view.detail_team_ids,
+def history_query(
+    view: SpendView | None,
+    *,
+    owner: str,
+    snapshot: datetime,
+    limit: int,
+    transaction_type: str | None = None,
+    after: tuple[datetime, str] | None = None,
+    before: datetime | None = None,
+) -> tuple[str, list[object]]:
+    """The history query of *owner*'s wallet, a personal one (no *view*) or an
+    organization's read through *view*, as of *snapshot*: *limit* groups of
+    *transaction_type* only if given, after the page position *after* and
+    before the time *before* if given. With the arguments it binds, each in
+    the place its name holds, in the order the names first appear, and only
+    those it names."""
+    values: dict[str, object] = {
+        "owner": owner,
+        "snapshot": snapshot,
+        "limit": limit,
+        "transaction_type": transaction_type,
+        "after_time": after[0] if after else None,
+        "after_key": after[1] if after else None,
+        "before": before,
     }
-    places = {name: f"${number}" for number, name in enumerate(arguments, start=8)}
-    query = _NAME.sub(lambda name: places[name.group(1)], _with(_ORGANIZATION))
-    return query, list(arguments.values())
+    parts = dict(_PERSONAL)
+    if view is not None:
+        values |= {
+            "reader": view.user_id,
+            "teams": view.team_ids,
+            "details_everywhere": view.details_everywhere,
+            "detail_teams": view.detail_team_ids,
+        }
+        parts = _ORGANIZATION | {
+            "__READER__": _EVERY_CHARGE if view.every_charge else _THEIR_CHARGES
+        }
+    parts |= {
+        "__TYPE__": _TYPE if transaction_type is not None else "",
+        "__AFTER__": _AFTER if after else "",
+        "__BEFORE__": _BEFORE if before is not None else "",
+    }
+    places: dict[str, str] = {}
+
+    def place(name: re.Match[str]) -> str:
+        return places.setdefault(name.group(1), f"${1 + len(places)}")
+
+    query = _NAME.sub(place, _with(parts))
+    return query, [values[name] for name in places]
 
 
 def _with(parts: dict[str, str]) -> str:

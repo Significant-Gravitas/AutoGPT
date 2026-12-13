@@ -67,7 +67,7 @@ async def get_org_spend(
         person_names(
             {row.get("initiatedByUserId") for row in rows}, view.organization_id
         ),
-        team_names({row.get("teamId") for row in rows}),
+        team_names({row.get("teamId") for row in rows}, view.organization_id),
     )
     by_team: dict[str | None, list[PersonSpend]] = defaultdict(list)
     for row in rows:

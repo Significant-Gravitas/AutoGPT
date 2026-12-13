@@ -120,9 +120,10 @@ function ReceiptDestination({ transaction, view }: Props) {
         {WITHHELD_NOTE}
       </Text>
     );
-  // A billing manager's own charge: their role opens none of the
-  // organization's workflows, runs or conversations.
-  if (view === "billing")
+  // A billing manager's own usage charge: their role opens none of the
+  // organization's workflows, runs or conversations. Credits added or
+  // adjusted were never anything to open.
+  if (view === "billing" && transaction.transaction_type === "USAGE")
     return (
       <Text variant="small" tone="secondary">
         {transaction.activity_type === "copilot_tools"

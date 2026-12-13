@@ -234,3 +234,53 @@ async def test_live_actor_org_dependency_uses_membership_only_barrier(
     assert await anext(iterator) == _context()
     assert seen == ("user", "org", OrgAction.MANAGE_MEMBERS, True)
     await iterator.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "organization_id, view",
+    [(None, "unused"), ("org", None)],
+    ids=["no-organization", "not-an-active-member"],
+)
+async def test_a_spend_view_is_refused_to_whoever_isnt_an_active_member(
+    monkeypatch: pytest.MonkeyPatch, organization_id: str | None, view: object
+) -> None:
+    """The app's routes and the External API refuse alike, through one
+    helper."""
+
+    @asynccontextmanager
+    async def live_spend_view(*_args, **_kwargs):
+        yield view
+
+    monkeypatch.setattr(live_auth, "live_spend_view", live_spend_view)
+
+    with pytest.raises(HTTPException) as refused:
+        async with live_auth.held_spend_view("user", organization_id):
+            pass
+
+    assert refused.value.status_code == 403
+    assert refused.value.detail == live_auth.INACTIVE_ORGANIZATION_ACCESS
+
+
+@pytest.mark.asyncio
+async def test_a_spend_view_is_held_while_its_member_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def live_spend_view(user_id: str, organization_id: str, **kwargs):
+        events.append(f"held {user_id} {organization_id} {kwargs}")
+        yield "view"
+        events.append("released")
+
+    monkeypatch.setattr(live_auth, "live_spend_view", live_spend_view)
+
+    async with live_auth.held_spend_view("user", "org") as view:
+        events.append(f"read {view}")
+
+    assert events == [
+        "held user org {'bounded_wait': True}",
+        "read view",
+        "released",
+    ]

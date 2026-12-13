@@ -16,7 +16,7 @@ async def name_people_and_teams(
     which of them are *reader_id*'s own."""
     people, teams = await asyncio.gather(
         person_names({item.initiated_by_user_id for item in items}, organization_id),
-        team_names({item.team_id for item in items}),
+        team_names({item.team_id for item in items}, organization_id),
     )
     return [
         item.model_copy(
@@ -58,9 +58,13 @@ async def person_names(
     return {user_id: name for user_id, name in names.items() if name}
 
 
-async def team_names(team_ids: set[str | None]) -> dict[str, str]:
+async def team_names(team_ids: set[str | None], organization_id: str) -> dict[str, str]:
+    """Each of *organization_id*'s teams' names; another organization's team
+    has none here."""
     ids = sorted(team_id for team_id in team_ids if team_id)
     if not ids:
         return {}
-    teams = await Team.prisma().find_many(where={"id": {"in": ids}})
+    teams = await Team.prisma().find_many(
+        where={"id": {"in": ids}, "orgId": organization_id}
+    )
     return {team.id: team.name for team in teams}

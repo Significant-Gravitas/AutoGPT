@@ -8,7 +8,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { TransactionHistoryCard } from "../TransactionHistoryCard";
-import { run } from "./fixtures";
+import { run, topUp } from "./fixtures";
 
 // A team organization's history holds the charges the reader's role covers,
 // as the server answers them; the card says which, and who each was for.
@@ -183,6 +183,26 @@ describe("An organization's history, by role", () => {
         .getAllByRole("cell")
         .map((cell) => cell.textContent),
     ).toContain("Block usage");
+  });
+
+  it("says nothing of a billing manager's role on credits added, which were never anything to open", async () => {
+    answer("billing", [{ ...topUp, details_hidden: false }]);
+    render(<TransactionHistoryCard />);
+
+    await openReceipt(/^Open details for Credits added, /);
+    const receipt = screen.getByRole("region", {
+      name: "Credits added credit receipt",
+    });
+    expect(
+      within(receipt).queryByText(
+        "Your billing role doesn't open workflows or runs",
+      ),
+    ).toBeNull();
+    expect(
+      within(receipt).queryByText(
+        "Your billing role doesn't open conversations",
+      ),
+    ).toBeNull();
   });
 
   it("shows a billing manager their own charge in full, and why it opens nothing", async () => {

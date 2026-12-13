@@ -4046,6 +4046,10 @@ model OrgCreditTransaction {
 
   @@id(name: "orgCreditTransactionIdentifier", [transactionKey, orgId])
   @@index([orgId, createdAt])
+  // A member's own charges, and their teams', within the organization: what
+  // most members read (credit_history/queries.py).
+  @@index([orgId, initiatedByUserId, createdAt])
+  @@index([orgId, teamId, createdAt])
   @@index([initiatedByUserId])
   @@index([teamId])
 }
