@@ -92,27 +92,34 @@ The organization never disappears, and nothing in it is removed
 - **Read-only:** everything stays visible, so workflows, chats and past results
   still open. Runs, Otto turns (on any AI connection, onboarding interview
   turns included) and scheduled runs are refused with the `org_plan_ended`
-  message. Run, Simulate, Schedule, a schedule's Run now, Rerun and Otto's
-  chat input are disabled with that reason, and everyone sees a banner; owners,
-  admins and billing managers get a **Renew** action that emails sales. The
-  builder shows the reason above its toolbar; a run already going can still be
-  stopped.
+  message, which ends "Contact AutoGPT to renew it." for owners, admins and
+  billing managers and "Ask its owner to renew it." for everyone else. Run,
+  Simulate, Schedule, a schedule's Run now, Rerun and Otto's chat input are
+  disabled with that reason, and everyone sees a banner; owners, admins and
+  billing managers get a **Renew** action that emails sales. The builder shows
+  the banner's notice above its toolbar (the warning, the grace days, then
+  the reason, with Renew for those the banner offers it to); a run already
+  going can still be stopped.
 - **Each page asks about the organization its work runs in:** a workflow's
   views about the workflow's organization (a schedule's about the
   schedule's), a chat's about the chat's, and a new chat with an expert about
   the organization the expert was hired into, whichever organization is open
   in the app. Work with no organization is never read-only. One predicate,
   `OrgPlanSnapshot.ended_plan`, decides both the banner and the refusals; a
-  plan that can't be read lets the work through.
+  plan that can't be read lets the work through, a workflow schedule's tick
+  included (its run's own entitlement check reads the plan again). The chat
+  entry points all ask through one helper, `admit_chat_turn`.
 - **Schedules pause.** A workflow schedule skips each time before a run is
   created, so no failed runs pile up. A scheduled Otto chat skips without a
   note; a one-shot one, and a chat's "Send at reset" or "Resume at reset",
   checks again hourly instead of being dropped, for up to 90 days. Each check
-  starts the job's outage retries over, and a held follow-up is recorded as
-  created only once.
+  starts the job's outage retries over, and a renewal starts the 90 days
+  over. A held follow-up is recorded as created only once; its retries after
+  a refused fire are recorded as before.
 - **Renewal:** when an admin extends or replaces the plan, everything works
   again at once, with nothing for the organization to do: chat turns queued
-  while it had ended start then, and held schedules within the hour.
+  while it had ended start then, in the background of the admin's change,
+  and held schedules within the hour.
 - Otto's usage limits and workspace storage use the plan's tier for each member:
   every seat gets that tier's whole allowance, nothing is pooled. Each person's
   usage counters are their own in every organization.

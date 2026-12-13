@@ -31,6 +31,7 @@ from pydantic import (
 from redis.exceptions import RedisClusterException, RedisError
 
 from backend.api.credential_scope import credential_user_id
+from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.chat.local_create_lock import client_named_local_create
 from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
@@ -254,12 +255,7 @@ from backend.data.db_accessors import (
     live_resource_lease,
     require_exact_chat_session_scope,
 )
-from backend.data.entitlement import (
-    enforce_entitlement,
-    enforce_payment_paywall,
-    is_user_paywalled,
-    refuse_if_org_plan_ended,
-)
+from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
 from backend.data.entitlement_limits import (
     check_rate_limit,
     get_global_rate_limits,
@@ -1683,15 +1679,14 @@ async def create_session(
     llm_auth_provider, llm_credential_id = route
 
     # A private expert's chat runs in the organization the expert was hired
-    # into; the paywall reads the person's own plan for it.
-    chat_org_id = expert.organization_id if expert is not None else ctx.org_id
-    if llm_auth_provider == "platform":
-        await enforce_entitlement(user_id, None if expert is not None else ctx.org_id)
-    if llm_auth_provider != "platform" or expert is not None:
-        # The person's own connection needs no plan, nor does an expert's
-        # chat pass the organization's paywall, but an organization whose
-        # plan has ended is read-only whatever the chat.
-        await refuse_if_org_plan_ended(chat_org_id, action="start chats")
+    # into.
+    await admit_chat_turn(
+        user_id,
+        expert.organization_id if expert is not None else ctx.org_id,
+        route=llm_auth_provider,
+        action="start chats",
+        expert=expert is not None,
+    )
 
     logger.info(
         f"Creating session with user_id: "
@@ -2921,15 +2916,13 @@ async def stream_chat_post(
         )
 
         is_platform_route = session.metadata.llm_auth_provider == "platform"
-        if is_platform_route and interview_plan is None:
-            await enforce_entitlement(user_id, session.organization_id)
-        else:
-            # The person's own connection needs no plan, nor does an
-            # interview, but an organization whose plan has ended is
-            # read-only whatever the turn.
-            await refuse_if_org_plan_ended(
-                session.organization_id, action="send messages"
-            )
+        await admit_chat_turn(
+            user_id,
+            session.organization_id,
+            route=session.metadata.llm_auth_provider,
+            action="send messages",
+            interview=interview_plan is not None,
+        )
         if session.metadata.llm_auth_provider == "codex":
             await enforce_codex_access_http(user_id)
 
@@ -3552,7 +3545,8 @@ async def queue_pending_message(
     session = await _validate_and_get_writable_session(
         session_id, user_id, ctx, participants=True
     )
-    if is_onboarding_interview(session):
+    interview = is_onboarding_interview(session)
+    if interview:
         await admit_onboarding_interview_turn(
             session,
             user_id,
@@ -3560,15 +3554,15 @@ async def queue_pending_message(
         )
         # An interview's turns carry no page context.
         request = request.model_copy(update={"context": None})
-        # It needs no plan, but an organization whose plan has ended is
-        # read-only whatever the turn.
-        await refuse_if_org_plan_ended(session.organization_id, action="send messages")
-    elif session.metadata.llm_auth_provider == "platform":
-        await enforce_entitlement(user_id, session.organization_id)
-    else:
-        await refuse_if_org_plan_ended(session.organization_id, action="send messages")
-        if session.metadata.llm_auth_provider == "codex":
-            await enforce_codex_access_http(user_id)
+    await admit_chat_turn(
+        user_id,
+        session.organization_id,
+        route=session.metadata.llm_auth_provider,
+        action="send messages",
+        interview=interview,
+    )
+    if not interview and session.metadata.llm_auth_provider == "codex":
+        await enforce_codex_access_http(user_id)
     client_message_id = (
         scoped_client_message_id(user_id, session_id, request.message_id)
         if request.message_id

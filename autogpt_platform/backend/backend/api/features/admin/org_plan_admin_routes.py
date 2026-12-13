@@ -20,6 +20,7 @@ from backend.data.org_plan_admin import (
     set_org_plan,
 )
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
+from backend.util.background import spawn_background_task
 
 router = APIRouter(
     prefix="/admin/org-plans",
@@ -70,8 +71,12 @@ async def put_team_org_plan(
     paid features under the tier while the plan is active and not past its end
     date. Admin-only."""
     summary = await set_org_plan(org_id, admin_user_id, request)
-    # A renewal lets the chat turns an ended plan held start now.
-    await resume_queued_turns(org_id)
+    # A renewal lets the chat turns an ended plan held start now. Off the
+    # admin's request, as a large organization can have many to start;
+    # resume_queued_turns logs how it went.
+    spawn_background_task(
+        resume_queued_turns(org_id), name=f"resume-queued-turns-{org_id}"
+    )
     return summary
 
 

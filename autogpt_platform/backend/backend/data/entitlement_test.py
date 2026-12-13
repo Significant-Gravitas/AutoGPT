@@ -3,7 +3,7 @@ the team organization's plan (and an active membership) in a team one."""
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import fastapi
 import pytest
@@ -36,14 +36,23 @@ def _team(plan: OrgPlan | None = None, **changes) -> OrgPlanSnapshot:
 
 @pytest.fixture
 def world(mocker):
-    """The user's own plan, the org, membership and the payments setting."""
+    """The user's own plan, the org, membership, whether they can renew the
+    org's plan (a member who can't, unless a test says so; an exception when
+    their role can't be read) and the payments setting."""
     state = SimpleNamespace(
         own_paywalled=False,
         own_tier=SubscriptionTier.PRO,
         snapshot=_team(_plan()),
         member=True,
+        can_renew=False,
         payments=True,
     )
+
+    def can_renew(_org_id: str, _user_id: str) -> bool:
+        if isinstance(state.can_renew, Exception):
+            raise state.can_renew
+        return state.can_renew
+
     mocker.patch.object(
         entitlement.rate_limit,
         "is_user_paywalled",
@@ -60,7 +69,8 @@ def world(mocker):
         AsyncMock(side_effect=lambda _o: state.snapshot),
     )
     membership = SimpleNamespace(
-        query_active_membership=AsyncMock(side_effect=lambda _o, _u: state.member)
+        query_active_membership=AsyncMock(side_effect=lambda _o, _u: state.member),
+        query_member_can_renew=AsyncMock(side_effect=can_renew),
     )
     mocker.patch.object(entitlement, "org_plan_db", return_value=membership)
     mocker.patch.object(
@@ -365,8 +375,8 @@ async def test_with_no_grace_days_the_org_is_read_only_from_the_end_date(
         await entitlement.require_entitlement("u", "team-org", action="run workflows")
     assert str(refused.value) == (
         "This organization's plan has ended, so you can't run workflows until "
-        "it's renewed. Its workflows and chats stay open to read. Its owner "
-        "can contact AutoGPT to renew it."
+        "it's renewed. Its workflows and chats stay open to read. Ask its "
+        "owner to renew it."
     )
 
 
@@ -440,7 +450,49 @@ async def test_the_http_gate_for_work_without_a_plan_refuses_an_ended_org(
     world.snapshot = _ends(-timedelta(days=1))
 
     with pytest.raises(UserPaywalledError, match="you can't send messages until"):
-        await entitlement.refuse_if_org_plan_ended("team-org", action="send messages")
+        await entitlement.refuse_if_org_plan_ended(
+            "u", "team-org", action="send messages"
+        )
 
     world.snapshot = _ends(timedelta(days=1))
-    await entitlement.refuse_if_org_plan_ended("team-org", action="send messages")
+    await entitlement.refuse_if_org_plan_ended("u", "team-org", action="send messages")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "can_renew, last_words",
+    [
+        (True, "Contact AutoGPT to renew it."),
+        (False, "Ask its owner to renew it."),
+        (
+            ConnectionError("database unavailable"),
+            "Contact AutoGPT, or ask its owner, to renew it.",
+        ),
+    ],
+    ids=["owner-admin-or-billing-manager", "member", "role-unreadable"],
+)
+async def test_an_ended_plans_refusal_tells_each_reader_whom_to_ask(
+    world, grace_days, can_renew, last_words
+):
+    """Those who can renew the plan, its owners, admins and billing managers
+    as the banner offers them Renew, are sent to AutoGPT, and everyone else
+    to its owner. A role that can't be read still refuses, in words that fit
+    both, on every gate."""
+    world.snapshot = _ends(-timedelta(days=1))
+    world.can_renew = can_renew
+    gates = [
+        entitlement.require_entitlement,
+        entitlement.enforce_entitlement,
+        entitlement.refuse_if_org_plan_ended,
+    ]
+
+    for gate in gates:
+        with pytest.raises(UserPaywalledError) as refused:
+            await gate("u", "team-org", action="run workflows")
+        assert str(refused.value) == (
+            "This organization's plan has ended, so you can't run workflows "
+            f"until it's renewed. Its workflows and chats stay open to read. "
+            f"{last_words}"
+        )
+    asked = entitlement.org_plan_db.return_value.query_member_can_renew
+    assert asked.await_args_list == [call("team-org", "u")] * len(gates)

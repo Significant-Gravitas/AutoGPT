@@ -1935,12 +1935,13 @@ async def list_chat_session_users_by_status(
 ) -> list[str]:
     """The users with a ChatSession of the given status in
     *organization_id*, each once: whose queues a change to the organization's
-    plan can move."""
-    rows = await PrismaChatSession.prisma().find_many(
+    plan can move. Grouped in the database, so it returns one row a user
+    rather than every matching session."""
+    rows = await PrismaChatSession.prisma().group_by(
+        by=["userId"],
         where={"organizationId": organization_id, "chatStatus": status},
-        distinct=["userId"],
     )
-    return [row.userId for row in rows]
+    return [row["userId"] for row in rows]
 
 
 async def list_recent_chat_sessions(

@@ -1,10 +1,12 @@
 """The admin routes behind a sales-led team plan: who may call them and what
 they accept. ``org_plan_e2e_test.py`` drives them against the database."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import fastapi
 import fastapi.testclient
+import httpx
 import pytest
 import pytest_mock
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
@@ -12,6 +14,7 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.org_plan_admin import OrgCreditGrantResult
+from backend.util.background import spawn_background_task
 
 from . import org_plan_admin_routes
 from .org_plan_admin_routes import router
@@ -22,6 +25,8 @@ add_exception_handlers(app)
 client = fastapi.testclient.TestClient(app)
 
 _ROUTES = "backend.api.features.admin.org_plan_admin_routes"
+# Only stops a hung test; a passing one ends at once.
+_HANG_SECONDS = 10
 
 
 @pytest.fixture(autouse=True)
@@ -108,18 +113,43 @@ def test_setting_a_plan_passes_the_admin_and_the_plan(
     )
 
 
-def test_setting_a_plan_gives_the_orgs_queued_turns_another_look(
+@pytest.mark.asyncio
+async def test_setting_a_plan_gives_the_orgs_queued_turns_another_look_unwaited(
     mocker: pytest_mock.MockerFixture, resumed: AsyncMock
 ):
-    """A renewal releases the chat turns the ended plan held, at once."""
+    """A renewal releases the chat turns the ended plan held, at once, off
+    the admin's request: a large organization can have many to start, and
+    the PUT answers while they still are."""
     mocker.patch(f"{_ROUTES}.set_org_plan", AsyncMock(return_value=_SUMMARY))
+    resuming, done = asyncio.Event(), asyncio.Event()
 
-    response = client.put(
-        "/admin/org-plans/orgs/org-1", json={"tier": "BUSINESS", "seats": 5}
-    )
+    async def resume(_org_id: str) -> int:
+        resuming.set()
+        await done.wait()
+        return 0
+
+    resumed.side_effect = resume
+    spawned: list[asyncio.Task] = []
+
+    def spawn(coro, *, name: str) -> asyncio.Task:
+        spawned.append(spawn_background_task(coro, name=name))
+        return spawned[-1]
+
+    mocker.patch(f"{_ROUTES}.spawn_background_task", side_effect=spawn)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+        async with asyncio.timeout(_HANG_SECONDS):
+            response = await api.put(
+                "/admin/org-plans/orgs/org-1", json={"tier": "BUSINESS", "seats": 5}
+            )
+            await resuming.wait()
 
     assert response.status_code == 200, response.text
     resumed.assert_awaited_once_with("org-1")
+    done.set()
+    async with asyncio.timeout(_HANG_SECONDS):
+        await spawned[0]
 
 
 def test_credits_carry_their_reference(

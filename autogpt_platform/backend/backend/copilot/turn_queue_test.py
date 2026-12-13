@@ -1573,9 +1573,12 @@ async def test_a_plan_that_cant_be_read_lets_a_queued_turn_start(route) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_turn_held_for_an_ended_plan_starts_once_the_plan_is_renewed() -> None:
+async def test_a_turn_held_for_an_ended_plan_starts_once_the_plan_is_renewed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """Renewal gives the organization's queued turns another look at once,
-    rather than leaving them until another of the user's turns ends."""
+    rather than leaving them until another of the user's turns ends; it runs
+    in the background of the renewal, so it logs what it started."""
     head = _queued_row()
     head.organization_id = "team-org"
     head.metadata.llm_auth_provider = "codex"
@@ -1597,12 +1600,68 @@ async def test_a_turn_held_for_an_ended_plan_starts_once_the_plan_is_renewed() -
         dispatched.assert_not_awaited()
 
         ended.return_value = False  # staff renew the plan
-        await turn_queue.resume_queued_turns("team-org")
+        with caplog.at_level(logging.INFO, logger=turn_queue.logger.name):
+            started = await turn_queue.resume_queued_turns("team-org")
 
+    assert started == 1
     dispatched.assert_awaited_once()
     db.list_chat_session_users_by_status.assert_awaited_once_with(
         organization_id="team-org", status="queued"
     )
+    assert (
+        "Org team-org's plan changed: started 1 queued chat turn(s) of 1 user(s)"
+        in caplog.text
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_whose_queued_turns_cant_be_listed_still_stands(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Best effort: the plan has changed already, so a failed look at its
+    queued turns is logged, never raised into the renewal."""
+    db = MagicMock()
+    db.list_chat_session_users_by_status = AsyncMock(
+        side_effect=ConnectionError("database unavailable")
+    )
+    dispatch = AsyncMock()
+
+    with (
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "dispatch_next_for_user", new=dispatch),
+        caplog.at_level(logging.WARNING, logger=turn_queue.logger.name),
+    ):
+        assert await turn_queue.resume_queued_turns("team-org") == 0
+
+    dispatch.assert_not_awaited()
+    assert "Could not list the queued turns of org team-org" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_one_users_turns_that_cant_start_dont_hold_up_the_others(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The first user's dispatch fails; the second's turn starts all the
+    same, and the failure is logged."""
+    db = MagicMock()
+    db.list_chat_session_users_by_status = AsyncMock(return_value=["user-a", "user-b"])
+    dispatch = AsyncMock(
+        side_effect=[ConnectionError("broker unavailable"), True, False]
+    )
+
+    with (
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "dispatch_next_for_user", new=dispatch),
+        caplog.at_level(logging.WARNING, logger=turn_queue.logger.name),
+    ):
+        assert await turn_queue.resume_queued_turns("team-org") == 1
+
+    assert [c.args for c in dispatch.await_args_list] == [
+        ("user-a",),
+        ("user-b",),
+        ("user-b",),
+    ]
+    assert "Could not resume the queued turns of user user-a in" in caplog.text
 
 
 @pytest.mark.asyncio
