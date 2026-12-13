@@ -77,12 +77,15 @@ export function useOrgTeamProvider() {
 
   function lookUpPersonalWorkspace(key: string) {
     if (personalLookup.current?.key !== key) {
-      const answer = fetchPersonalWorkspace();
-      personalLookup.current = { key, answer };
+      const lookup = { key, answer: fetchPersonalWorkspace() };
+      personalLookup.current = lookup;
       // Where a lost organization gives way to: the user's own, as the
-      // server names it, never one picked from the list.
-      void answer.then((workspace) => {
-        if (workspace.ok && personalLookup.current?.key === key) {
+      // server names it, never one picked from the list. Recorded only while
+      // this lookup is still the current one: signing out drops it, so an
+      // answer still out from an earlier session is never recorded for the
+      // next, even the same user's.
+      void lookup.answer.then((workspace) => {
+        if (workspace.ok && personalLookup.current === lookup) {
           useOrgTeamStore.getState().setPersonalOrgID(workspace.value.org.id);
         }
       });
@@ -96,7 +99,12 @@ export function useOrgTeamProvider() {
     if (isUserLoading) return;
     if (!isLoggedIn || !userID) {
       personalScope.current = null;
-      if (!isSessionUnknown) useOrgTeamStore.getState().clearContext();
+      if (!isSessionUnknown) {
+        // clearContext forgets the personal organization, so the next
+        // sign-in asks for it afresh.
+        personalLookup.current = null;
+        useOrgTeamStore.getState().clearContext();
+      }
       return;
     }
     // An unanswered flag is not a disabled cohort: nothing opens until it
@@ -223,10 +231,18 @@ export function useOrgTeamProvider() {
   ]);
 
   // A lost organization closed before the server had named the personal one
-  // (a device that never needed to ask): its answer opens it.
+  // (a device that never needed to ask): its answer opens it. A lookup that
+  // failed, the start-up's included, is asked once more rather than leaving
+  // the app waiting until a reload.
   useEffect(() => {
     if (!awaitingPersonalOrg || !isLoggedIn || !userID) return;
-    void lookUpPersonalWorkspace(lookupKey);
+    const answer = lookUpPersonalWorkspace(lookupKey);
+    const lookup = personalLookup.current;
+    void answer.then((workspace) => {
+      if (workspace.ok || personalLookup.current !== lookup) return;
+      personalLookup.current = null;
+      void lookUpPersonalWorkspace(lookupKey);
+    });
   }, [awaitingPersonalOrg, isLoggedIn, userID, lookupKey]);
 
   useMemberTeams({

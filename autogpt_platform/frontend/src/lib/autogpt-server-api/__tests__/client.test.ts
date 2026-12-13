@@ -412,6 +412,36 @@ describe("BackendAPI in a team organization the caller was removed from", () => 
       expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
     },
   );
+
+  it("reports the refusal against the organization the request named, so one opened while it was out stays open", async () => {
+    const otherTeam = { ...TEAM_ORG, id: "other-team", name: "Other" };
+    useOrgTeamStore.setState({ orgs: [PERSONAL, TEAM_ORG, otherTeam] });
+    let answer: (response: Response) => void = () => {};
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    );
+
+    const request = (
+      new BackendAPI("http://test", "ws://test") as any
+    )._makeClientRequest("GET", "/x");
+    useOrgTeamStore.getState().setActiveOrg(otherTeam.id);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    answer(
+      new Response(notAMember, {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await expect(request).rejects.toThrow();
+
+    expect(
+      new Headers(fetchMock.mock.calls[0][1]?.headers).get(ORG_HEADER_NAME),
+    ).toBe(TEAM_ORG.id);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(otherTeam.id);
+  });
 });
 
 function refusingXHR(body: string) {

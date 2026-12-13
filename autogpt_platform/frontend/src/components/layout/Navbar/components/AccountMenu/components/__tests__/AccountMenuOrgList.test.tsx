@@ -227,6 +227,24 @@ describe("AccountMenuOrgList", () => {
     );
   });
 
+  it("records the personal organization its answer names, for a lost organization to give way to", async () => {
+    server.use(
+      getGetV2GetPersonalOrganizationContextMockHandler(
+        getGetV2GetPersonalOrganizationContextResponseMock({
+          id: PERSONAL_ORG.id,
+          can_create_organization: true,
+        }),
+      ),
+    );
+    seedStore();
+
+    render(<AccountMenuOrgList />);
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
+    );
+  });
+
   it.each([500, 401])(
     "offers no creation when the backend can't say (HTTP %i)",
     async (status) => {

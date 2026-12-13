@@ -79,6 +79,13 @@ const SOMEONE_ELSES_ORG = {
   name: "Someone Else",
   slug: "someone-else",
 };
+// The member's personal organization as an earlier session's lookup named
+// it, before they converted that one into a team organization, say.
+const EARLIER_PERSONAL_ORG = {
+  ...PERSONAL_ORG,
+  id: "personal-before-conversion",
+  slug: "personal-before",
+};
 // What the server answers in an organization the caller can no longer act in
 // (`get_request_context`).
 const NOT_A_MEMBER = "User is not an active member of this organization";
@@ -111,6 +118,19 @@ let someoneElsesListedFirst = false;
 // (`GET /api/orgs/default`); a test can hold that answer back.
 let personalNamed: Promise<void> = Promise.resolve();
 let namePersonal = () => {};
+// How many times the app has asked the server to name it, and the server's
+// answer to each ask, which a test can change.
+let personalLookups = 0;
+let answerPersonalLookup: (nth: number) => Promise<Response> = namePersonalOrg;
+
+async function namePersonalOrg() {
+  await personalNamed;
+  return HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
+}
+
+function defaultOrgAnswer(org: typeof PERSONAL_ORG) {
+  return { ...org, default_team: teamsOf(org.id)[0] };
+}
 
 function teamsOf(orgID: string) {
   return [
@@ -144,12 +164,9 @@ function serveTheMember() {
         configured: false,
       }),
     ),
-    http.get("*/api/orgs/default", async () => {
-      await personalNamed;
-      return HttpResponse.json({
-        ...PERSONAL_ORG,
-        default_team: teamsOf(PERSONAL_ORG.id)[0],
-      });
+    http.get("*/api/orgs/default", () => {
+      personalLookups += 1;
+      return answerPersonalLookup(personalLookups);
     }),
     http.get("*/api/orgs", () => {
       const personal = someoneElsesListedFirst
@@ -221,6 +238,32 @@ function holdBackThePersonalOrg() {
   });
 }
 
+// The member signs out on this tab, then back in: no reload in between.
+function signOutAndBackIn() {
+  act(() => {
+    useAuthStore.setState({
+      user: null,
+      isUserLoading: false,
+      hasLoadedUser: false,
+    });
+  });
+  expect(useOrgTeamStore.getState().personalOrgID).toBeNull();
+  // They open the team organization again.
+  storage.set(Key.ACTIVE_ORG, TEAM_ORG.id);
+  act(() => {
+    useAuthStore.setState({
+      user: MEMBER,
+      isUserLoading: false,
+      hasLoadedUser: true,
+    });
+  });
+}
+
+async function loseTheTeamOrg() {
+  refusal = { orgID: TEAM_ORG.id, detail: NOT_A_MEMBER };
+  await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
@@ -230,6 +273,8 @@ beforeEach(() => {
   removedAfterListing = false;
   someoneElsesListedFirst = false;
   personalNamed = Promise.resolve();
+  personalLookups = 0;
+  answerPersonalLookup = namePersonalOrg;
   useAuthStore.setState({
     user: null,
     isUserLoading: false,
@@ -337,26 +382,29 @@ describe("an organization the server stops letting the member use", () => {
 
     // Asked with no organization, the server answers from the member's own.
     expect(await screen.findByText("My own notes")).toBeDefined();
+    await waitFor(() =>
+      expect(afterTheFirstRefusal().map((request) => request.path)).toContain(
+        "/api/proxy/api/orgs/default",
+      ),
+    );
     await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
     expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
-    const unnamed = afterTheFirstRefusal();
-    expect(unnamed.map((request) => request.path)).toContain(
-      "/api/proxy/api/orgs/default",
-    );
-    expect(unnamed.filter((request) => request.orgID !== null)).toEqual([]);
+    expect(
+      afterTheFirstRefusal().filter((request) => request.orgID !== null),
+    ).toEqual([]);
 
     await act(async () => namePersonal());
 
     await waitFor(() =>
       expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id),
     );
-    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
     expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
-    expect(
-      afterTheFirstRefusal()
-        .map((request) => request.orgID)
-        .filter((orgID) => orgID !== null),
-    ).toContain(PERSONAL_ORG.id);
+    await waitFor(() =>
+      expect(afterTheFirstRefusal().map((request) => request.orgID)).toContain(
+        PERSONAL_ORG.id,
+      ),
+    );
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
     expect(
       afterTheFirstRefusal().filter(
         (request) =>
@@ -364,5 +412,105 @@ describe("an organization the server stops letting the member use", () => {
           request.orgID === SOMEONE_ELSES_ORG.id,
       ),
     ).toEqual([]);
+  });
+
+  it("after the member signs out and back in on the same tab, losing the organization still takes them to their own personal one", async () => {
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
+    );
+
+    signOutAndBackIn();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await loseTheTeamOrg();
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id),
+    );
+    expect(useOrgTeamStore.getState().awaitingPersonalOrg).toBe(false);
+    expect(await screen.findByText("My own notes")).toBeDefined();
+  });
+
+  it("never records an answer still out from an earlier session, even the same member's", async () => {
+    // The start-up's ask is answered only after the member signed out and
+    // back in, naming the personal organization they had back then.
+    let answerTheFirstAsk = () => {};
+    const firstAskAnswered = new Promise<void>((resolve) => {
+      answerTheFirstAsk = resolve;
+    });
+    answerPersonalLookup = async (nth) => {
+      if (nth > 1) return HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
+      await firstAskAnswered;
+      return HttpResponse.json(defaultOrgAnswer(EARLIER_PERSONAL_ORG));
+    };
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await waitFor(() => expect(personalLookups).toBe(1));
+
+    signOutAndBackIn();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await loseTheTeamOrg();
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id),
+    );
+
+    await act(async () => answerTheFirstAsk());
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      personalOrgID: PERSONAL_ORG.id,
+      activeOrgID: PERSONAL_ORG.id,
+    });
+    expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
+  });
+
+  it("when the personal organization's lookup failed earlier, a lost organization asks once more instead of waiting until a reload", async () => {
+    answerPersonalLookup = async (nth) =>
+      nth > 1
+        ? HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG))
+        : HttpResponse.json({ detail: "unavailable" }, { status: 503 });
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await waitFor(() => expect(personalLookups).toBe(1));
+
+    await loseTheTeamOrg();
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id),
+    );
+    expect(personalLookups).toBe(2);
+    expect(await screen.findByText("My own notes")).toBeDefined();
+  });
+
+  it("doesn't ask again for a member who signed out while the lookup a lost organization waited on was still out", async () => {
+    let failTheFirstAsk = () => {};
+    const firstAskFailed = new Promise<void>((resolve) => {
+      failTheFirstAsk = resolve;
+    });
+    answerPersonalLookup = async (nth) => {
+      if (nth > 1) return HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
+      await firstAskFailed;
+      return HttpResponse.json({ detail: "unavailable" }, { status: 503 });
+    };
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await loseTheTeamOrg();
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().awaitingPersonalOrg).toBe(true),
+    );
+
+    act(() => {
+      useAuthStore.setState({
+        user: null,
+        isUserLoading: false,
+        hasLoadedUser: false,
+      });
+    });
+    await act(async () => failTheFirstAsk());
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+
+    expect(personalLookups).toBe(1);
+    expect(useOrgTeamStore.getState().personalOrgID).toBeNull();
   });
 });

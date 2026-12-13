@@ -630,6 +630,76 @@ describe("customMutator — banned account", () => {
   });
 });
 
+describe("customMutator — an organization the caller can no longer act in", () => {
+  const NOT_A_MEMBER = "User is not an active member of this organization";
+  const PERSONAL = {
+    id: "org-personal",
+    name: "Personal",
+    slug: "personal",
+    avatarUrl: null,
+    isPersonal: true,
+    memberCount: 1,
+  };
+  const TEAM_A = {
+    ...PERSONAL,
+    id: "org-a",
+    name: "A",
+    slug: "a",
+    isPersonal: false,
+    memberCount: 3,
+  };
+  const TEAM_B = { ...TEAM_A, id: "org-b", name: "B", slug: "b" };
+  let answer: (response: Response) => void = () => {};
+  const fetchMock = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      }),
+  );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsClientSide.mockReturnValue(true);
+    mockGetSystemHeaders.mockReturnValue({});
+    mockGetTraceData.mockReturnValue({});
+    useOrgTeamStore.setState({
+      activeOrgID: TEAM_A.id,
+      activeTeamID: null,
+      orgs: [PERSONAL, TEAM_A, TEAM_B],
+      teams: [],
+      isLoaded: true,
+      personalOrgID: PERSONAL.id,
+      awaitingPersonalOrg: false,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  async function refuse(request: Promise<unknown>) {
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    answer(jsonResponse({ detail: NOT_A_MEMBER }, { status: 403 }));
+    await expect(request).rejects.toThrow(NOT_A_MEMBER);
+  }
+
+  it("opens the caller's own personal organization when the open one is refused", async () => {
+    await refuse(customMutator("/api/foo", { method: "GET" }));
+
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
+  });
+
+  it("reports the refusal against the organization the request named, so one opened while it was out stays open", async () => {
+    const request = customMutator("/api/foo", { method: "GET" });
+    useOrgTeamStore.getState().setActiveOrg(TEAM_B.id);
+
+    await refuse(request);
+
+    expect(
+      (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]
+        .headers as Record<string, string>,
+    ).toMatchObject({ [ORG_HEADER_NAME]: TEAM_A.id });
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_B.id);
+  });
+});
+
 describe("customMutator — server-side auth", () => {
   beforeEach(() => {
     vi.clearAllMocks();
