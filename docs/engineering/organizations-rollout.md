@@ -194,6 +194,16 @@ and converting a personal organization, drop the cached copy at once.
   new ones.
 - Memberships, invitations and organization data are kept throughout; turning
   access back on restores them.
+- Background work in a team scope gets the answer requests there get
+  (`background_start_allowed` in `backend/api/org_rollout.py`, the same gate and
+  cache). A workflow schedule's firing, and a run a webhook trigger starts,
+  start only for an owner who may use organizations, so a switch-off stops new
+  starts within the minute an answer is cached. A refused schedule waits for its
+  next tick, which asks again; a refused delivery is dropped, as one in a scope
+  its owner has left is. Nothing is deleted, and work already running finishes,
+  billed as usual: its writes are checked against membership, not the rollout.
+  Otto turns that no request started, and turns started from a linked platform,
+  don't ask yet.
 - A personal organization has a single member and takes no invitations: it bills
   its owner only. Collaboration happens in a team organization.
 

@@ -40,6 +40,7 @@ from backend.api.credential_scope import credential_user_id, oauth_credential_sc
 from backend.api.features.library.db import set_preset_webhook, update_preset
 from backend.api.features.library.model import LibraryAgentPreset, split_trigger_inputs
 from backend.api.middleware.body_limit import MiB, request_body_limit
+from backend.api.org_rollout import background_start_allowed
 from backend.blocks.mcp.helpers import is_manual_mcp_credential
 from backend.copilot.scheduled_chats.reconnect import (
     resume_after_reconnect_in_background,
@@ -1935,6 +1936,13 @@ async def _execute_webhook_node_trigger(
                 mask_credential(webhook_id),
             )
             return
+        if not await background_start_allowed(webhook.user_id, org_id, ws_id):
+            logger.info(
+                "Skipping webhook %s: organizations aren't on for its owner in "
+                "its org",
+                mask_credential(webhook_id),
+            )
+            return
         async with _live_node_webhook_trigger(node, webhook) as active:
             if not active:
                 logger.info(
@@ -2092,6 +2100,13 @@ async def _execute_webhook_preset_trigger(
         ):
             logger.warning(
                 "Skipping webhook %s because its org/team access is inactive",
+                mask_credential(webhook_id),
+            )
+            return
+        if not await background_start_allowed(webhook.user_id, org_id, ws_id):
+            logger.info(
+                "Skipping webhook %s: organizations aren't on for its owner in "
+                "its org",
                 mask_credential(webhook_id),
             )
             return

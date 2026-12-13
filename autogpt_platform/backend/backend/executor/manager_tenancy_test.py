@@ -22,7 +22,7 @@ from backend.executor.manager import (
     _moderate_execution_inputs,
     _moderate_execution_outputs,
 )
-from backend.util.exceptions import ScopeLocksBusyError
+from backend.util.exceptions import InsufficientBalanceError, ScopeLocksBusyError
 
 
 def _graph_execution():
@@ -501,3 +501,84 @@ def test_the_pre_flight_charge_is_made_for_the_nodes_scope(redispatched: bool):
     assert status == ExecutionStatus.COMPLETED
     assert named == [RUN_SCOPE]
     assert named_scope() is None
+
+
+@pytest.mark.parametrize("kept_access", [True, False], ids=["kept", "lost"])
+def test_a_run_reads_its_access_once_more_after_its_last_step(kept_access: bool):
+    """With AutoMod off, nothing else reads the run's access after its last
+    step. A user who lost it while that step ran ends the run TERMINATED; one
+    who kept it ends it COMPLETED."""
+    db_client = MagicMock()
+    queued = MagicMock()
+    queued.to_node_execution_entry.return_value = _queued_node_execution()
+    db_client.get_node_executions.return_value = [queued]
+    db_client.has_pending_reviews_for_graph_exec.return_value = False
+    reads: list[bool] = []
+
+    def access(*_args) -> bool:
+        reads.append(True if not reads else kept_access)
+        return reads[-1]
+
+    db_client.has_live_resource_access.side_effect = access
+    processor = ExecutionProcessor()
+    processor.node_evaluation_loop = MagicMock()
+    processor.node_execution_loop = MagicMock()
+
+    async def node_execution(**_kwargs):
+        return None
+
+    processor.on_node_execution = MagicMock(side_effect=node_execution)
+    node_run = MagicMock()
+    node_run.result.return_value = None
+
+    with (
+        patch("backend.executor.manager.billing.charge_usage", return_value=(0, 0, 0)),
+        patch(
+            "backend.executor.manager.automod_manager",
+            MagicMock(config=MagicMock(enabled=False)),
+        ),
+    ):
+        status = _run_dispatch(processor, db_client, _graph_execution(), node_run)
+
+    assert (status, reads) == (
+        ExecutionStatus.COMPLETED if kept_access else ExecutionStatus.TERMINATED,
+        [True, kept_access],
+    )
+
+
+def test_a_run_that_failed_keeps_its_failure_after_its_user_lost_access():
+    """A run that ended on an error, here a charge the balance couldn't
+    cover, ends FAILED whatever its user's access is by then: the read after
+    the last step only stops a run that would otherwise end COMPLETED."""
+    db_client = MagicMock()
+    queued = MagicMock()
+    queued.to_node_execution_entry.return_value = _queued_node_execution()
+    db_client.get_node_executions.return_value = [queued]
+    reads: list[bool] = []
+
+    def access(*_args) -> bool:
+        reads.append(not reads)
+        return reads[-1]
+
+    db_client.has_live_resource_access.side_effect = access
+    processor = ExecutionProcessor()
+    processor.node_evaluation_loop = MagicMock()
+    processor.node_execution_loop = MagicMock()
+    processor.on_node_execution = MagicMock()
+    unaffordable = InsufficientBalanceError("Not enough credits", "user-1", 0, 5)
+
+    with (
+        patch(
+            "backend.executor.manager.billing.charge_usage", side_effect=unaffordable
+        ),
+        patch("backend.executor.manager.billing.handle_insufficient_funds_notif"),
+        patch(
+            "backend.executor.manager.automod_manager",
+            MagicMock(config=MagicMock(enabled=False)),
+        ),
+    ):
+        status = _run_dispatch(
+            processor, db_client, _graph_execution(), node_status=MagicMock()
+        )
+
+    assert (status, reads) == (ExecutionStatus.FAILED, [True])

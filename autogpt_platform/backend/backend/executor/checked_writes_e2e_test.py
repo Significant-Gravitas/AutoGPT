@@ -6,7 +6,9 @@ The run is queued the way a user's is, and an executor pod runs it: a fresh
 process running the executor and the database manager it calls. The test then
 reads what a user would see: the run's status, the values its steps stored,
 what it was billed, and, for a team-org run whose member is removed while it
-runs, that nothing it wrote came after the removal.
+runs, that nothing it wrote came after the removal. A team-org run whose org
+is switched off while it runs finishes, billed for every step: a switch-off
+stops what starts next (`backend.api.org_rollout.background_start_allowed`).
 """
 
 import asyncio
@@ -21,7 +23,12 @@ import psutil
 import pytest
 import pytest_asyncio
 from prisma.enums import CreditTransactionType
-from prisma.models import AgentGraphExecution, CreditTransaction
+from prisma.models import (
+    AgentGraphExecution,
+    CreditTransaction,
+    OrgBalance,
+    OrgCreditTransaction,
+)
 
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks.basic import StoreValueBlock
@@ -33,6 +40,7 @@ from backend.data.execution import (
     GraphExecutionEntry,
     get_graph_execution,
 )
+from backend.data.org_access import forget_org_access
 from backend.executor import utils as executor_utils
 from backend.util.test import SpinTestServer
 
@@ -48,6 +56,11 @@ STEP_COST = 7
 # guard stops ends at once, so a passing run never waits this long; a run
 # that nothing stops ends after it, and the test fails.
 WAITING_STEP_SECONDS = 20
+# The switch-off test's steps, priced at $1.20 each, and how long its second
+# step waits: nothing stops it, and the switch-off, made as soon as it starts
+# waiting, lands in well under a second.
+SWITCHED_OFF_STEP_COST = 120
+SWITCH_OFF_WAIT_SECONDS = 10
 POD_DEADLINE = 600
 
 EXECUTOR_POD = textwrap.dedent(
@@ -56,6 +69,7 @@ EXECUTOR_POD = textwrap.dedent(
 
     from backend.blocks._base import BlockCost, BlockCostType
     from backend.blocks.basic import StoreValueBlock
+    from backend.blocks.time_blocks import CountdownTimerBlock
     from backend.data import redis_client
     from backend.data.block_cost_config import BLOCK_COSTS
     from backend.data.db_manager import DatabaseManager
@@ -63,11 +77,12 @@ EXECUTOR_POD = textwrap.dedent(
     from backend.executor.cluster_lock import ClusterLock
     from backend.executor.manager import execute_graph, init_worker
 
-    # Each store step is priced as the test says.
+    # Each store and wait step is priced as the test says.
     if cost := os.environ.get("E2E_STEP_COST"):
-        BLOCK_COSTS[StoreValueBlock] = [
-            BlockCost(cost_amount=int(cost), cost_type=BlockCostType.RUN)
-        ]
+        for block in (StoreValueBlock, CountdownTimerBlock):
+            BLOCK_COSTS[block] = [
+                BlockCost(cost_amount=int(cost), cost_type=BlockCostType.RUN)
+            ]
     entry = GraphExecutionEntry.model_validate_json(sys.stdin.read())
     with DatabaseManager():
         init_worker()
@@ -139,6 +154,11 @@ class _Runs(Accounts):
             where={"userId": {"in": self._user_ids}}
         )
         await prisma.userbalance.delete_many(where={"userId": {"in": self._user_ids}})
+        # An org's ledger rows keep it from being deleted.
+        await OrgCreditTransaction.prisma().delete_many(
+            where={"orgId": {"in": self._org_ids}}
+        )
+        await OrgBalance.prisma().delete_many(where={"orgId": {"in": self._org_ids}})
         await super().clean_up()
 
 
@@ -216,11 +236,8 @@ async def test_a_member_removed_mid_run_stops_it_and_nothing_it_writes_comes_aft
     """A team-org member's three-step run; the member is removed while the
     second step waits. That step is stopped, ending TERMINATED, a close-out
     written after the removal, and the third never runs. No output of the run
-    is newer than the removal.
-
-    The run's own final status isn't asserted: with AutoMod off, as here,
-    nothing reads the run's access after its last step, so it ends COMPLETED,
-    as it did with leases."""
+    is newer than the removal, and the run ends TERMINATED: it reads its
+    access once more after its last step, with AutoMod off, as here, too."""
     owner, member = await runs.personal(), await runs.personal()
     org_id, team_id = await runs.team_org(owner)
     await runs.join(member, org_id, team_id)
@@ -276,6 +293,7 @@ async def test_a_member_removed_mid_run_stops_it_and_nothing_it_writes_comes_aft
     )
     assert {
         "exit": returncode,
+        "status": run.status,
         "steps": sorted(
             (_step_name(node.block_id), node.status) for node in run.node_executions
         ),
@@ -287,12 +305,99 @@ async def test_a_member_removed_mid_run_stops_it_and_nothing_it_writes_comes_aft
         "outputs after the removal": late,
     } == {
         "exit": 0,
+        "status": ExecutionStatus.TERMINATED,
         "steps": [
             ("store", ExecutionStatus.COMPLETED),
             ("wait", ExecutionStatus.TERMINATED),
         ],
         "stored": [["before"]],
         "outputs after the removal": [],
+    }, output[
+        -6000:
+    ]
+
+
+async def test_an_org_switched_off_mid_run_lets_the_run_finish_and_bills_each_step(
+    runs: _Runs, monkeypatch: pytest.MonkeyPatch
+):
+    """A team-org member's three-step run, each step priced at $1.20 (120
+    credits), in an org switched on, and the member has organizations no
+    other way. The org is switched off while the second step waits. A
+    switch-off stops what starts next, not what is running: the run
+    finishes, every step is billed, $3.60 in all, every value is stored, and
+    none of its writes is refused."""
+    owner, member = await runs.personal(), await runs.personal()
+    org_id, team_id = await runs.team_org(owner)
+    await runs.join(member, org_id, team_id)
+    await prisma.organizationaccess.create(
+        data={"organizationId": org_id, "grantedByUserId": owner.user_id}
+    )
+    await OrgBalance.prisma().upsert(
+        where={"orgId": org_id},
+        data={
+            "create": {"orgId": org_id, "balance": 1000},
+            "update": {"balance": 1000},
+        },
+    )
+    graph_id, version = await runs.workflow_in(
+        member,
+        org_id,
+        team_id,
+        [
+            (StoreValueBlock(), {"input": "a"}),
+            (CountdownTimerBlock(), {"seconds": SWITCH_OFF_WAIT_SECONDS}),
+            (StoreValueBlock(), {}),
+        ],
+    )
+    entry = await _queue(runs, member, org_id, team_id, graph_id, version, monkeypatch)
+
+    pod = asyncio.create_task(
+        _run_on_an_executor_pod(entry, credits=True, step_cost=SWITCHED_OFF_STEP_COST)
+    )
+    try:
+        await _step_running(entry.graph_exec_id, CountdownTimerBlock().id)
+        await prisma.organizationaccess.delete_many(where={"organizationId": org_id})
+        forget_org_access(member.user_id)
+        still_waiting = await _step_is_running(
+            entry.graph_exec_id, CountdownTimerBlock().id
+        )
+        returncode, output = await asyncio.wait_for(pod, POD_DEADLINE)
+    finally:
+        if not pod.done():
+            pod.cancel()
+            await asyncio.gather(pod, return_exceptions=True)
+
+    run = await get_graph_execution(
+        member.user_id, entry.graph_exec_id, include_node_executions=True
+    )
+    assert run is not None
+    charges = await OrgCreditTransaction.prisma().find_many(
+        where={"orgId": org_id, "type": CreditTransactionType.USAGE}
+    )
+    assert {
+        "switched off while the step waited": still_waiting,
+        "exit": returncode,
+        "status": run.status,
+        "steps": sorted(
+            (_step_name(node.block_id), node.status) for node in run.node_executions
+        ),
+        "stored": [
+            node.output_data.get("output")
+            for node in run.node_executions
+            if node.block_id == StoreValueBlock().id
+        ],
+        "charges": sorted(row.amount for row in charges),
+    } == {
+        "switched off while the step waited": True,
+        "exit": 0,
+        "status": ExecutionStatus.COMPLETED,
+        "steps": [
+            ("store", ExecutionStatus.COMPLETED),
+            ("store", ExecutionStatus.COMPLETED),
+            ("wait", ExecutionStatus.COMPLETED),
+        ],
+        "stored": [["a"], ["a"]],
+        "charges": [-SWITCHED_OFF_STEP_COST] * 3,
     }, output[
         -6000:
     ]
@@ -341,27 +446,34 @@ async def _queue(
 async def _step_running(graph_exec_id: str, block_id: str) -> None:
     """Return once the run's step of *block_id* is running."""
     async with asyncio.timeout(POD_DEADLINE):
-        while not await prisma.agentnodeexecution.find_first(
+        while not await _step_is_running(graph_exec_id, block_id):
+            await asyncio.sleep(0.2)
+
+
+async def _step_is_running(graph_exec_id: str, block_id: str) -> bool:
+    return (
+        await prisma.agentnodeexecution.find_first(
             where={
                 "agentGraphExecutionId": graph_exec_id,
                 "Node": {"is": {"agentBlockId": block_id}},
                 "executionStatus": ExecutionStatus.RUNNING,
             }
-        ):
-            await asyncio.sleep(0.2)
+        )
+        is not None
+    )
 
 
 async def _run_on_an_executor_pod(
-    entry: GraphExecutionEntry, *, credits: bool
+    entry: GraphExecutionEntry, *, credits: bool, step_cost: int = STEP_COST
 ) -> tuple[int, str]:
     """Run the queued run on a fresh executor pod with its own database
-    manager, with credits on or off."""
+    manager, with credits on or off and its steps at *step_cost*."""
     env = {
         **os.environ,
         **POD_RPC_RETRY_ENV,
         "DATABASE_API_PORT": str(_free_port()),
         "ENABLE_CREDIT": "true" if credits else "false",
-        "E2E_STEP_COST": str(STEP_COST),
+        "E2E_STEP_COST": str(step_cost),
     }
     pod = await asyncio.create_subprocess_exec(
         sys.executable,

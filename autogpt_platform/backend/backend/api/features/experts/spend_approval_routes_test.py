@@ -49,6 +49,10 @@ async def test_schedule_fire_is_parked(mocker, parked) -> None:
             has_live_resource_access=AsyncMock(return_value=True),
         ),
     )
+    # ... and may start background work there.
+    mocker.patch.object(
+        scheduler, "background_start_allowed", AsyncMock(return_value=True)
+    )
     args = scheduler.GraphExecutionJobArgs(
         user_id="owner",
         graph_id="g",
@@ -94,6 +98,9 @@ async def test_webhook_trigger_is_parked(mocker, parked) -> None:
 
     mocker.patch.object(
         ingress, "has_live_resource_access", AsyncMock(return_value=True)
+    )
+    mocker.patch.object(
+        ingress, "background_start_allowed", AsyncMock(return_value=True)
     )
     mocker.patch.object(ingress, "_live_preset_webhook_trigger", attached)
     preset = MagicMock(

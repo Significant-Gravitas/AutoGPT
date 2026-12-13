@@ -3032,6 +3032,9 @@ def _webhook_preset_delivery(mocker: MockerFixture):
     mocker.patch.object(
         router, "has_live_resource_access", new=mocker.AsyncMock(return_value=True)
     )
+    mocker.patch.object(
+        router, "background_start_allowed", new=mocker.AsyncMock(return_value=True)
+    )
 
     @asynccontextmanager
     async def live_preset(preset, _webhook):

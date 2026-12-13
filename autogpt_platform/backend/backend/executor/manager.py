@@ -2382,6 +2382,21 @@ class ExecutionProcessor:
 
             # loop done --------------------------------------------------
 
+            # The run's access, read once more after its last step, so a run
+            # whose user lost access while its last steps ran ends TERMINATED
+            # rather than COMPLETED, AutoMod on or off (with it off, nothing
+            # below reads it). A run that failed keeps its failure.
+            if (
+                not cancel.is_set()
+                and error is None
+                and not _has_live_execution_access(db_client, graph_exec)
+            ):
+                log_metadata.warning(
+                    "Terminating graph execution because organization access "
+                    "was revoked by its last step."
+                )
+                cancel.set()
+
             # Output moderation
             if not cancel.is_set():
                 try:
