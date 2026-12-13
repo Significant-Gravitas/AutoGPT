@@ -441,7 +441,7 @@ async def test_turning_the_new_owner_off_during_the_transfer_reaches_the_organiz
         revoke = asyncio.create_task(
             org_access.revoke_org_access(new_owner_id, admin_id)
         )
-        await _waits_on_a_lock(revoke)
+        assert await _waits_on_a_lock(revoke)
         finish.set()
         async with asyncio.timeout(30):
             await transfer
