@@ -298,7 +298,8 @@ async def test_one_in_an_org_whose_plan_ended_waits_for_the_renewal(
         fire_env.dispatch.assert_not_awaited()
         ended.assert_awaited_once_with("team-org")
         put_back = fire_env.client.add_copilot_turn_schedule.await_args.kwargs
-        assert (put_back["schedule_id"], put_back["purpose"]) == (held.schedule_id, kind)
+        assert put_back["schedule_id"] == held.schedule_id
+        assert put_back["purpose"] == kind
         assert put_back["created_at"] == SET_AT
         assert put_back["plan_ended_wait_count"] == 1
         wait = put_back["run_at"] - datetime.now(UTC)
