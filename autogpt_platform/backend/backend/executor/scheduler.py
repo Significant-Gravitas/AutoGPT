@@ -432,13 +432,7 @@ async def _execute_graph(**kwargs):
                 args.graph_id,
             )
             return
-        if await org_plan_has_ended(args.organization_id):
-            # Paused, not failed: no run is created, and the schedule fires
-            # again by itself once the plan is extended or replaced.
-            logger.info(
-                f"Schedule {args.schedule_id} of graph #{args.graph_id} is paused: "
-                f"the plan of org {args.organization_id} has ended"
-            )
+        if await _paused_for_an_ended_plan(args):
             return
         logger.info(f"Executing recurring job for graph #{args.graph_id}")
         graph_exec: GraphExecutionWithNodes = await execution_utils.add_graph_execution(
@@ -526,6 +520,32 @@ async def _execute_graph(**kwargs):
         )
     except Exception as e:
         _log_failed_run(args, start_time, e)
+
+
+async def _paused_for_an_ended_plan(args: "GraphExecutionJobArgs") -> bool:
+    """Whether the schedule's organization is read-only, its plan ended.
+
+    Paused, not failed: no run is created, and the schedule fires again by
+    itself once the plan is extended or replaced. A plan that can't be read
+    lets the run through, as the turn queue and the HTTP gate do: a recurring
+    schedule has no retry of its own within its tick, and the run's own
+    entitlement check (``add_graph_execution``) reads the plan again and
+    refuses one that has ended.
+    """
+    try:
+        ended = await org_plan_has_ended(args.organization_id)
+    except Exception as exc:
+        logger.warning(
+            f"Could not read whether the plan of org {args.organization_id} "
+            f"ended; schedule {args.schedule_id} runs: {exc}"
+        )
+        return False
+    if ended:
+        logger.info(
+            f"Schedule {args.schedule_id} of graph #{args.graph_id} is paused: "
+            f"the plan of org {args.organization_id} has ended"
+        )
+    return ended
 
 
 def _log_failed_run(
@@ -1249,8 +1269,8 @@ _MAX_PLAN_ENDED_WAITS = 24 * 90
 _RetryKind = Literal[
     "cap", "expert_lookup", "plan_lookup", "limits", "usage", "plan_ended"
 ]
-# The job field that counts each kind of retry: the one list the retry path,
-# the plan hold and the record of a new follow-up all read.
+# The job field that counts each kind of retry: the one list the retry path
+# and the plan hold read.
 _RETRY_COUNT_FIELDS: dict[_RetryKind, str] = {
     "cap": "cap_retry_count",
     "expert_lookup": "expert_lookup_retry_count",
@@ -1264,6 +1284,13 @@ _RETRY_COUNT_FIELDS: dict[_RetryKind, str] = {
 _RETRIES_EACH_PLAN_RECHECK_STARTS_OVER = {
     field: 0 for kind, field in _RETRY_COUNT_FIELDS.items() if kind != "plan_ended"
 }
+# The retries a one-shot reaches only after the plan check let its fire
+# through, so the plan was live: renewed, or never ended. A plan that ends
+# again starts its 90 days over. An expert or plan lookup can fail before
+# that check, so those carry the count on.
+_RETRIES_PAST_THE_PLAN_CHECK: frozenset[_RetryKind] = frozenset(
+    {"cap", "limits", "usage"}
+)
 _MAX_RETRIES: dict[_RetryKind, int] = {
     "cap": _MAX_CAP_RETRIES,
     "expert_lookup": _MAX_EXPERT_LOOKUP_RETRIES,
@@ -1370,6 +1397,8 @@ async def _reschedule_one_shot(
     The retry fires a few minutes out, or at *run_at* when given.
     """
     counts = args.model_dump(include=set(_RETRY_COUNT_FIELDS.values()))
+    if retry_kind in _RETRIES_PAST_THE_PLAN_CHECK:
+        counts[_RETRY_COUNT_FIELDS["plan_ended"]] = 0
     field = _RETRY_COUNT_FIELDS[retry_kind]
     retry_count = counts[field]
     max_retries = _MAX_RETRIES[retry_kind]
@@ -1422,6 +1451,7 @@ async def _reschedule_one_shot(
             credential_pins=args.credential_pins,
             # And the filter the scheduling turn ran under.
             permissions=args.permissions,
+            plan_hold=retry_kind == "plan_ended",
         )
         logger.info(
             f"Rescheduled one-shot copilot turn for session "
@@ -1545,6 +1575,9 @@ async def _execute_at_reset_turn(args: "CopilotTurnJobArgs", kind: AtResetKind) 
         if await org_plan_has_ended(args.organization_id):
             await _hold_at_reset_turn_until_plan_renewed(args)
             return
+        # The plan is live, renewed or never ended: a plan that ends again
+        # starts its 90 days over rather than going on from an earlier hold.
+        args = args.model_copy(update={"plan_ended_wait_count": 0})
         verdict = await fire_verdict(kind, chat, args.created_at)
         if await _cancelled_after_set(args):
             logger.info(
@@ -4295,6 +4328,7 @@ class Scheduler(AppService):
         created_at: datetime | None = None,
         replaces_schedule_ids: list[str] | None = None,
         permissions: CopilotPermissions | None = None,
+        plan_hold: bool = False,
     ) -> CopilotTurnJobInfo:
         """Schedule a copilot turn at a future time.
 
@@ -4319,6 +4353,9 @@ class Scheduler(AppService):
 
         *permissions* is the filter of the turn making the schedule; every
         fire runs under it.
+
+        *plan_hold* marks the hourly re-check of a follow-up held for an
+        ended plan, which isn't recorded as a new follow-up.
         """
         # Mirror add_graph_execution_schedule: validate the expert scope at
         # creation (active, owned, PRIVATE) and pin the schedule to the
@@ -4381,15 +4418,12 @@ class Scheduler(AppService):
             f"Added copilot-turn job {job.id} ({trigger.__class__.__name__}) "
             f"for session {session_label} in timezone {user_timezone}"
         )
-        # The feed and the schedule metrics count a follow-up once, when its
-        # owner sets it. An at-reset turn is put back under its own id every
-        # time it can't fire yet, and a follow-up the scheduler puts back
-        # after a refused fire carries a retry count (a held one, every
-        # hour): neither is recorded again.
-        put_back = any(
-            job_args.model_dump(include=set(_RETRY_COUNT_FIELDS.values())).values()
-        )
-        if purpose == "followup" and not put_back:
+        # The feed and the schedule metrics count a follow-up when it is set,
+        # and each time a refused fire is retried, but not each hourly
+        # re-check of one held for an ended plan, which would count it every
+        # hour for up to 90 days. An at-reset turn, put back under its own id
+        # whenever it can't fire yet, is never counted.
+        if purpose == "followup" and not plan_hold:
             _record_copilot_turn_schedule_created(
                 job_args, job, title=name or message[:80] or "Follow-up"
             )

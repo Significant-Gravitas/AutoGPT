@@ -7,6 +7,7 @@ backend test job (and counted by codecov), not just the integration suite.
 
 import asyncio
 import concurrent.futures
+import functools
 import logging
 import threading
 import time
@@ -71,6 +72,7 @@ from backend.executor.scheduler import (
     _reschedule_one_shot_after_expert_unavailable,
     _reschedule_one_shot_after_limits_unreadable,
     _reschedule_one_shot_after_plan_unreadable,
+    _reschedule_one_shot_after_usage,
     _routine_turn_permissions,
     _self_delete_copilot_turn_schedule,
     execute_community_rebuild,
@@ -1738,6 +1740,43 @@ async def test_a_workflow_schedule_in_an_org_whose_plan_ended_pauses_until_renew
     assert add_run.call_args.kwargs["schedule_id"] == "sched-1"
     paused = "Schedule sched-1 of graph #graph-1 is paused" in caplog.text
     assert paused is not fires_while_ended
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_schedule_whose_plan_cant_be_read_still_runs(caplog):
+    """As the turn queue and the HTTP gate do: an outage must not skip the
+    tick of an organization whose plan may be fine. The run's own
+    entitlement check reads the plan again (``add_graph_execution``)."""
+    args = GraphExecutionJobArgs(
+        schedule_id="sched-1",
+        user_id="user-1",
+        graph_id="graph-1",
+        graph_version=3,
+        cron="* * * * *",
+        input_data={},
+        input_credentials={},
+        organization_id="team-org",
+        team_id="team-1",
+    )
+    add_run = AsyncMock(return_value=MagicMock(id="exec-1"))
+    db = MagicMock()
+    db.has_live_resource_access = AsyncMock(return_value=True)
+    db.increment_onboarding_runs = AsyncMock()
+    unreadable = AsyncMock(side_effect=ConnectionError("database unavailable"))
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.org_plan_has_ended", new=unreadable),
+        patch(f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution", new=add_run),
+        patch(f"{_SCHEDULER_PATH}.get_database_manager_async_client", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_skips.note_run_started", AsyncMock()),
+        caplog.at_level(logging.INFO, logger=_SCHEDULER_PATH),
+    ):
+        await _execute_graph(**args.model_dump(mode="json"))
+
+    add_run.assert_awaited_once()
+    assert add_run.call_args.kwargs["organization_id"] == "team-org"
+    assert "Could not read whether the plan of org team-org ended" in caplog.text
+    assert not any(record.levelno >= logging.ERROR for record in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -3822,9 +3861,8 @@ _RETRY_COUNTS = (
 
 
 def test_every_retry_count_of_a_turn_job_is_in_the_one_list():
-    """The retry path, the plan hold and the record of a new follow-up all
-    read ``_RETRY_COUNT_FIELDS``: a count missing from it would carry across
-    the hold, or a follow-up put back with it would be recorded as new."""
+    """The retry path and the plan hold read ``_RETRY_COUNT_FIELDS``: a count
+    missing from it would be lost on a retry, or carry across the hold."""
     counts = {
         name
         for name in CopilotTurnJobArgs.model_fields
@@ -3865,6 +3903,78 @@ async def test_a_follow_up_held_for_its_plan_is_recorded_as_created_once():
 
     assert persist.call_count == 4
     record.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retry",
+    [
+        _reschedule_one_shot_after_cap,
+        functools.partial(
+            _reschedule_one_shot_after_usage,
+            resets_at=datetime.now(tz=timezone.utc) + timedelta(hours=3),
+        ),
+    ],
+    ids=["busy-slot", "used-up-limit"],
+)
+async def test_a_follow_up_retried_after_a_refused_fire_is_recorded_again(retry):
+    """Each retry is a new job, which the feed and the schedule metrics count
+    as they always have; only the plan hold's hourly re-checks aren't."""
+    service = Scheduler(register_system_tasks=False)
+    job = MagicMock(id="job", next_run_time=None)
+    job.name = "job"
+    client = MagicMock(
+        add_copilot_turn_schedule=AsyncMock(
+            side_effect=lambda **kwargs: service.add_copilot_turn_schedule(**kwargs)
+        )
+    )
+    with (
+        patch.object(service, "_persist_schedule", return_value=job) as persist,
+        patch("backend.executor.schedule_events.record_schedule_created") as record,
+        patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client),
+    ):
+        service.add_copilot_turn_schedule(
+            user_id="user-1",
+            session_id="session-1",
+            message="check CI",
+            run_at=datetime.now(tz=timezone.utc) + timedelta(hours=1),
+            user_timezone="UTC",
+        )
+        await retry(persist.call_args.kwargs["job_args"])
+
+    assert persist.call_count == 2
+    assert record.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_whose_plan_ends_again_after_its_renewal_is_held_from_zero(
+    owner_gate, post_notice, chat_blocked_events
+):
+    """A renewal starts the hold's 90 days over. Here the first fire after it
+    finds the daily limit used up and waits for the reset, and the plan ends
+    again before then: carried on, the earlier hold's checks would drop the
+    follow-up that much sooner."""
+    client = AsyncMock()
+    job = _args(run_at=_ONE_SHOT["run_at"], plan_ended_wait_count=40)
+    resets_at = datetime.now(tz=timezone.utc) + timedelta(hours=3)
+    owner_gate.check_rate_limit.side_effect = RateLimitExceeded("daily", resets_at)
+
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=client):
+        await _fire(job)
+        waits = client.add_copilot_turn_schedule.await_args.kwargs
+        assert waits["usage_wait_count"] == 1
+        job = job.model_copy(
+            update={
+                count: waits[count]
+                for count in (*_RETRY_COUNTS, "plan_ended_wait_count")
+            }
+        )
+
+        _plan_ended(owner_gate)
+        await _fire(job)
+
+    held = client.add_copilot_turn_schedule.await_args.kwargs
+    assert held["plan_ended_wait_count"] == 1
 
 
 @pytest.mark.asyncio

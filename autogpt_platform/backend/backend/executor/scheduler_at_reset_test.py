@@ -340,6 +340,49 @@ async def test_a_hold_ends_after_90_days_of_hourly_checks(fire_env, waits, put_b
 
 
 @pytest.mark.asyncio
+async def test_a_plan_that_ends_again_after_its_renewal_holds_it_from_zero(fire_env):
+    """A renewal starts the hold's 90 days over. Carried on, an earlier
+    hold's checks would drop the turn that much sooner when the plan ends
+    again."""
+    chat = _chat()
+    chat.session.organization_id = "team-org"
+    chat.session.team_id = "team-1"
+    fire_env.load.return_value = chat
+    job = _args(
+        "send", organization_id="team-org", team_id="team-1", plan_ended_wait_count=40
+    )
+    ended = AsyncMock(return_value=True)
+    added = fire_env.client.add_copilot_turn_schedule
+
+    with patch(f"{_SCHEDULER}.org_plan_has_ended", ended):
+        await _fire(job)
+        job = _as_put_back(job, added.await_args.kwargs)
+        assert job.plan_ended_wait_count == 41
+
+        ended.return_value = False  # staff renew the plan
+        fire_env.busy.return_value = True  # its chat is busy: back in 5 minutes
+        await _fire(job)
+        job = _as_put_back(job, added.await_args.kwargs)
+
+        ended.return_value = True  # the plan ends again
+        fire_env.busy.return_value = False
+        await _fire(job)
+
+    fire_env.dispatch.assert_not_awaited()
+    assert added.await_args.kwargs["plan_ended_wait_count"] == 1
+
+
+def _as_put_back(job: CopilotTurnJobArgs, put_back: dict) -> CopilotTurnJobArgs:
+    """*job* as its put-back added it again."""
+    return job.model_copy(
+        update={
+            count: put_back[count]
+            for count in ("cap_retry_count", "plan_ended_wait_count")
+        }
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_resume_the_user_already_picked_up_is_dropped(fire_env):
     newer = ChatMessage(
         role="user", content="do this instead", created_at=SET_AT + timedelta(minutes=5)
