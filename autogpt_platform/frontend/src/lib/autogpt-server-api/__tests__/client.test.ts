@@ -363,6 +363,7 @@ describe("BackendAPI in a team organization the caller was removed from", () => 
       orgs: [PERSONAL, TEAM_ORG],
       teams: [],
       isLoaded: true,
+      personalOrgID: PERSONAL.id,
     });
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async () =>
@@ -376,7 +377,12 @@ describe("BackendAPI in a team organization the caller was removed from", () => 
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    useOrgTeamStore.setState({ activeOrgID: null, orgs: [], teams: [] });
+    useOrgTeamStore.setState({
+      activeOrgID: null,
+      orgs: [],
+      teams: [],
+      personalOrgID: null,
+    });
     window.localStorage.clear();
   });
 

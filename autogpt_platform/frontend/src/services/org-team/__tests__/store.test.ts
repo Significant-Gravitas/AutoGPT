@@ -12,6 +12,8 @@ function seedStore() {
     teams: [],
     isLoaded: false,
     switchCount: 0,
+    personalOrgID: null,
+    awaitingPersonalOrg: false,
   });
 }
 
@@ -84,6 +86,7 @@ describe("useOrgTeamStore", () => {
     useOrgTeamStore.getState().setOrgs([ORG]);
     useOrgTeamStore.getState().setTeams([TEAM]);
     useOrgTeamStore.getState().setLoaded(true);
+    useOrgTeamStore.getState().setPersonalOrgID("personal-1");
 
     useOrgTeamStore.getState().clearContext();
 
@@ -93,6 +96,8 @@ describe("useOrgTeamStore", () => {
     expect(state.orgs).toEqual([]);
     expect(state.teams).toEqual([]);
     expect(state.isLoaded).toBe(false);
+    // The next user's is asked for afresh.
+    expect(state.personalOrgID).toBeNull();
     expect(storage.get(Key.ACTIVE_ORG)).toBeNull();
     expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();
   });
@@ -197,6 +202,9 @@ describe("useOrgTeamStore", () => {
       isPersonal: true,
       memberCount: 1,
     };
+    // Another person's personal organization, which a member's list can
+    // hold too, ahead of their own.
+    const THEIRS: Org = { ...PERSONAL, id: "personal-of-someone-else" };
 
     function openTeamOrg(orgs: Org[]) {
       useOrgTeamStore.getState().setOrgs(orgs);
@@ -206,8 +214,9 @@ describe("useOrgTeamStore", () => {
       useOrgTeamStore.getState().setLoaded(true);
     }
 
-    it("opens and saves the personal organization in place of the open one, in one update, and drops it from the list", () => {
-      openTeamOrg([PERSONAL, ORG]);
+    it("opens and saves the caller's own personal organization, as the server named it, in one update, and drops the lost one from the list", () => {
+      useOrgTeamStore.getState().setPersonalOrgID(PERSONAL.id);
+      openTeamOrg([THEIRS, PERSONAL, ORG]);
       const updates = vi.fn();
       const unsubscribe = useOrgTeamStore.subscribe(updates);
 
@@ -218,16 +227,18 @@ describe("useOrgTeamStore", () => {
       expect(useOrgTeamStore.getState()).toMatchObject({
         activeOrgID: PERSONAL.id,
         activeTeamID: null,
-        orgs: [PERSONAL],
+        orgs: [THEIRS, PERSONAL],
         teams: [],
         isLoaded: false,
         switchCount: 1,
+        awaitingPersonalOrg: false,
       });
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
       expect(storage.get(Key.ACTIVE_TEAM)).toBeNull();
     });
 
     it("changes nothing for an organization already left, or for the personal one", () => {
+      useOrgTeamStore.getState().setPersonalOrgID(PERSONAL.id);
       openTeamOrg([PERSONAL, ORG]);
       const updates = vi.fn();
       const unsubscribe = useOrgTeamStore.subscribe(updates);
@@ -244,19 +255,47 @@ describe("useOrgTeamStore", () => {
       expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
     });
 
-    it("with no personal organization listed, closes the open one: requests go out with none, which the server answers from the caller's own", () => {
-      openTeamOrg([ORG]);
+    it("before the server has named the personal organization, closes the lost one with none open, then opens the personal one once it is named", () => {
+      openTeamOrg([THEIRS, PERSONAL, ORG]);
 
       useOrgTeamStore.getState().loseOrg(ORG.id);
 
+      // Requests go out with no organization, which the server answers from
+      // the caller's own: nothing is guessed from the list.
       expect(useOrgTeamStore.getState()).toMatchObject({
         activeOrgID: null,
         activeTeamID: null,
-        orgs: [],
+        orgs: [THEIRS, PERSONAL],
         isLoaded: true,
+        awaitingPersonalOrg: true,
         switchCount: 1,
       });
       expect(storage.get(Key.ACTIVE_ORG)).toBeNull();
+
+      useOrgTeamStore.getState().setPersonalOrgID(PERSONAL.id);
+
+      expect(useOrgTeamStore.getState()).toMatchObject({
+        personalOrgID: PERSONAL.id,
+        activeOrgID: PERSONAL.id,
+        isLoaded: false,
+        awaitingPersonalOrg: false,
+        switchCount: 1,
+      });
+      expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL.id);
+    });
+
+    it("keeps an organization opened meanwhile when the personal one is named later", () => {
+      openTeamOrg([PERSONAL, ORG, { ...ORG, id: "org-2" }]);
+      useOrgTeamStore.getState().loseOrg(ORG.id);
+      useOrgTeamStore.getState().setActiveOrg("org-2");
+
+      useOrgTeamStore.getState().setPersonalOrgID(PERSONAL.id);
+
+      expect(useOrgTeamStore.getState()).toMatchObject({
+        personalOrgID: PERSONAL.id,
+        activeOrgID: "org-2",
+        awaitingPersonalOrg: false,
+      });
     });
   });
 });

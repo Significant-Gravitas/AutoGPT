@@ -13,7 +13,7 @@ import { server } from "@/mocks/mock-server";
 import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,6 +71,14 @@ const TEAM_ORG = {
   is_personal: false,
   member_count: 4,
 };
+// Another person's personal organization, which a member's list can hold
+// too, ahead of their own.
+const SOMEONE_ELSES_ORG = {
+  ...PERSONAL_ORG,
+  id: "personal-of-someone-else",
+  name: "Someone Else",
+  slug: "someone-else",
+};
 // What the server answers in an organization the caller can no longer act in
 // (`get_request_context`).
 const NOT_A_MEMBER = "User is not an active member of this organization";
@@ -79,6 +87,7 @@ const DELETED = "This organization has been deleted";
 const CHATS: Record<string, SidebarChat[]> = {
   [TEAM_ORG.id]: [{ id: "acme-chat", title: "Acme launch plan" }],
   [PERSONAL_ORG.id]: [{ id: "own-chat", title: "My own notes" }],
+  [SOMEONE_ELSES_ORG.id]: [{ id: "their-chat", title: "Their notes" }],
 };
 
 // React Query retries a failed read three times, 1, 2 and 4 seconds apart.
@@ -96,6 +105,12 @@ let sent: SentRequest[] = [];
 let refusal: { orgID: string; detail: string } | null = null;
 // The member is removed as soon as the server has listed their organizations.
 let removedAfterListing = false;
+// Their list holds someone else's personal organization ahead of their own.
+let someoneElsesListedFirst = false;
+// Settles when the server may name the member's own personal organization
+// (`GET /api/orgs/default`); a test can hold that answer back.
+let personalNamed: Promise<void> = Promise.resolve();
+let namePersonal = () => {};
 
 function teamsOf(orgID: string) {
   return [
@@ -129,14 +144,18 @@ function serveTheMember() {
         configured: false,
       }),
     ),
-    http.get("*/api/orgs/default", () =>
-      HttpResponse.json({
+    http.get("*/api/orgs/default", async () => {
+      await personalNamed;
+      return HttpResponse.json({
         ...PERSONAL_ORG,
         default_team: teamsOf(PERSONAL_ORG.id)[0],
-      }),
-    ),
+      });
+    }),
     http.get("*/api/orgs", () => {
-      const listed = refusal ? [PERSONAL_ORG] : [PERSONAL_ORG, TEAM_ORG];
+      const personal = someoneElsesListedFirst
+        ? [SOMEONE_ELSES_ORG, PERSONAL_ORG]
+        : [PERSONAL_ORG];
+      const listed = refusal ? personal : [...personal, TEAM_ORG];
       if (removedAfterListing) {
         refusal = { orgID: TEAM_ORG.id, detail: NOT_A_MEMBER };
       }
@@ -192,6 +211,16 @@ function namingTheTeamOrg(requests: SentRequest[]) {
   return requests.filter((request) => request.orgID === TEAM_ORG.id);
 }
 
+function afterTheFirstRefusal() {
+  return sent.slice(sent.findIndex((request) => request.refused) + 1);
+}
+
+function holdBackThePersonalOrg() {
+  personalNamed = new Promise((resolve) => {
+    namePersonal = resolve;
+  });
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
@@ -199,6 +228,8 @@ beforeEach(() => {
   sent = [];
   refusal = null;
   removedAfterListing = false;
+  someoneElsesListedFirst = false;
+  personalNamed = Promise.resolve();
   useAuthStore.setState({
     user: null,
     isUserLoading: false,
@@ -211,6 +242,8 @@ beforeEach(() => {
     teams: [],
     isLoaded: false,
     switchCount: 0,
+    personalOrgID: null,
+    awaitingPersonalOrg: false,
   });
   // The member had the team organization open when they last used the app.
   storage.set(Key.ACTIVE_ORG, TEAM_ORG.id);
@@ -218,6 +251,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A held answer would stay open past the test.
+  namePersonal();
   cleanup();
   getQueryClient().clear();
   vi.unstubAllEnvs();
@@ -265,5 +300,69 @@ describe("an organization the server stops letting the member use", () => {
       "/api/proxy/api/orgs/acme/workspaces",
     ]);
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+  });
+
+  it("gives way to the member's own personal organization, as the server names it, though someone else's comes first in their list", async () => {
+    someoneElsesListedFirst = true;
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+
+    refusal = { orgID: TEAM_ORG.id, detail: NOT_A_MEMBER };
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+
+    expect(await screen.findByText("My own notes")).toBeDefined();
+    await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
+    expect(screen.queryByText("Their notes")).toBeNull();
+    expect(
+      sent.filter((request) => request.orgID === SOMEONE_ELSES_ORG.id),
+    ).toEqual([]);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+    expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
+  });
+
+  it("on a device that never asked for the member's own personal organization, asks once the open one is lost, with none open until the server names it", async () => {
+    // Organizations on before the first render, and the saved organization
+    // listed: the device opens it without asking for the personal one.
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    someoneElsesListedFirst = true;
+    holdBackThePersonalOrg();
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    expect(sent.map((request) => request.path)).not.toContain(
+      "/api/proxy/api/orgs/default",
+    );
+
+    refusal = { orgID: TEAM_ORG.id, detail: NOT_A_MEMBER };
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+
+    // Asked with no organization, the server answers from the member's own.
+    expect(await screen.findByText("My own notes")).toBeDefined();
+    await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
+    expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
+    const unnamed = afterTheFirstRefusal();
+    expect(unnamed.map((request) => request.path)).toContain(
+      "/api/proxy/api/orgs/default",
+    );
+    expect(unnamed.filter((request) => request.orgID !== null)).toEqual([]);
+
+    await act(async () => namePersonal());
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id),
+    );
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+    expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
+    expect(
+      afterTheFirstRefusal()
+        .map((request) => request.orgID)
+        .filter((orgID) => orgID !== null),
+    ).toContain(PERSONAL_ORG.id);
+    expect(
+      afterTheFirstRefusal().filter(
+        (request) =>
+          request.orgID === TEAM_ORG.id ||
+          request.orgID === SOMEONE_ELSES_ORG.id,
+      ),
+    ).toEqual([]);
   });
 });

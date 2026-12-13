@@ -908,6 +908,25 @@ describe("OrgTeamProvider", () => {
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
   });
 
+  it("opens their own personal organization, as the server names it, though someone else's comes first in their list", async () => {
+    const someoneElses = {
+      ...PERSONAL_ORG_API,
+      id: "org-personal-of-someone-else",
+      name: "Someone Else's Org",
+      slug: "someone-else",
+    };
+    mockLoggedIn();
+    mockStartup([someoneElses, PERSONAL_ORG_API, COMPANY_ORG_API], null);
+
+    renderProvider();
+    await waitForOrgs();
+
+    expect(useOrgTeamStore.getState()).toMatchObject({
+      activeOrgID: PERSONAL_ORG.id,
+      personalOrgID: PERSONAL_ORG.id,
+    });
+  });
+
   it("replaces a stored organization the user can no longer access", async () => {
     window.localStorage.setItem("active-org-id", "org-stale");
     mockLoggedIn();
