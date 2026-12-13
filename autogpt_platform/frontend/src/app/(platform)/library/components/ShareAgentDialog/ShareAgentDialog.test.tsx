@@ -688,6 +688,12 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
       [],
       "This workflow's team was deleted, so it can't be shared.",
     ],
+    [
+      "only others may share it",
+      "not_allowed",
+      [SHARED_WITH_PLATFORM],
+      TEAM_ADMINS_MAY_SHARE,
+    ],
   ] as const)(
     "says why they can't share when %s, and what they can do",
     async (_why, reason, grants, copy) => {
@@ -752,7 +758,7 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
     expect([shareLoads, teamLoads]).toEqual([1, 1]);
   });
 
-  it("asks the server again when the team it shares with is gone, and stops offering that team", async () => {
+  it("asks the server again when the team it shares with is gone, and drops that team from the choice", async () => {
     let platformDeleted = false;
     let shareLoads = 0;
     let teamLoads = 0;
@@ -784,9 +790,18 @@ describe("ShareAgentDialog, as the server says whether they may share", () => {
 
     expect(await screen.findByText("Failed to share workflow")).toBeDefined();
     await waitFor(() => expect([shareLoads, teamLoads]).toEqual([2, 2]));
+    // Once the reloaded list arrives, the deleted team is no longer chosen,
+    // so Share can't send it again.
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Share" }).hasAttribute("disabled"),
+      ).toBe(true),
+    );
     await openTeamSelect();
-    expect(await screen.findByRole("option", { name: "Growth" })).toBeDefined();
-    expect(screen.queryByRole("option", { name: "Platform" })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("option", { name: "Platform" })).toBeNull(),
+    );
+    expect(screen.getByRole("option", { name: "Growth" })).toBeDefined();
   });
 
   it("doesn't ask the server again when a share fails for another reason", async () => {

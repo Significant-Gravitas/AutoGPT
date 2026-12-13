@@ -23,6 +23,7 @@ import { useState } from "react";
 
 import {
   GrantCapability,
+  listedTeamId,
   PRINCIPAL_TYPE_TEAM,
   shareFailureNeedsRefresh,
   shareView,
@@ -59,34 +60,37 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
       select: (response) => response.data as TeamResponse[],
     },
   });
+  const teams = teamsQuery.data ?? [];
+  const selectedTeamId = listedTeamId(teamId, teams);
 
   const { mutateAsync: shareGraph, isPending: isSharing } =
     usePostV2ShareGraphWithATeam();
   const { mutateAsync: revokeGrant } = useDeleteV2RevokeAGrant();
 
-  function invalidateGrants() {
-    if (!orgId) return;
+  function invalidateGrants(organizationId: string) {
     queryClient.invalidateQueries({
-      queryKey: getGetV2ListGrantsOnAGraphQueryKey(orgId, agent.graph_id),
+      queryKey: getGetV2ListGrantsOnAGraphQueryKey(
+        organizationId,
+        agent.graph_id,
+      ),
     });
   }
 
-  function invalidateTeams() {
-    if (!orgId) return;
+  function invalidateTeams(organizationId: string) {
     queryClient.invalidateQueries({
-      queryKey: getGetV2ListWorkspacesQueryKey(orgId),
+      queryKey: getGetV2ListWorkspacesQueryKey(organizationId),
     });
   }
 
   async function handleShare() {
-    if (!isEnabled || !isOpen || !orgId || !teamId) return;
+    if (!isEnabled || !isOpen || !orgId || !selectedTeamId) return;
     try {
       await shareGraph({
         orgId,
         graphId: agent.graph_id,
         data: {
           principal_type: PRINCIPAL_TYPE_TEAM,
-          principal_id: teamId,
+          principal_id: selectedTeamId,
           capability,
           follow_latest: followLatest,
           // Pin to the current version unless the sharer opts into "latest".
@@ -95,7 +99,7 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
       });
       toast({ title: "Workflow shared" });
       setTeamId(null);
-      invalidateGrants();
+      invalidateGrants(orgId);
     } catch (error: unknown) {
       toast({
         title: "Failed to share workflow",
@@ -104,8 +108,8 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
         variant: "destructive",
       });
       if (shareFailureNeedsRefresh(error)) {
-        invalidateGrants();
-        invalidateTeams();
+        invalidateGrants(orgId);
+        invalidateTeams(orgId);
       }
     }
   }
@@ -124,7 +128,7 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     try {
       await revokeGrant({ orgId, graphId: agent.graph_id, grantId });
       toast({ title: "Access revoked" });
-      invalidateGrants();
+      invalidateGrants(orgId);
     } catch (error: unknown) {
       toast({
         title: "Failed to revoke access",
@@ -138,10 +142,10 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   return {
     isEnabled,
     orgId,
-    teams: teamsQuery.data ?? [],
+    teams,
     view: shareView({ isNotAllowed, isError: grantsQuery.isError, listing }),
     isLoadingTeams: teamsQuery.isLoading,
-    teamId,
+    teamId: selectedTeamId,
     setTeamId,
     capability,
     setCapability,
@@ -156,7 +160,7 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
       isOpen &&
       !isNotAllowed &&
       Boolean(orgId) &&
-      Boolean(teamId) &&
+      Boolean(selectedTeamId) &&
       !teamsQuery.isLoading &&
       !teamsQuery.isError,
     handleShare,

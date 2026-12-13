@@ -255,6 +255,8 @@ async def _team_standing(
     deleted team gives no one."""
     team = await db.team.find_first(
         where={"id": team_id, "orgId": org_member.orgId},
+        # Only the caller's own membership: `grant_access._no_access_reason`
+        # reads any entry in `Members` as theirs.
         include={
             "Members": {"where": {"userId": org_member.userId, "status": "ACTIVE"}}
         },

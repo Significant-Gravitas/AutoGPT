@@ -129,6 +129,16 @@ export function shareFailureNeedsRefresh(error: unknown): boolean {
   );
 }
 
+// The team they picked, while the server still lists it: one deleted since
+// (a share that fails with a 404 reloads the list) drops out of the choice,
+// so Share can't send it again.
+export function listedTeamId(
+  teamId: string | null,
+  teams: { id: string }[],
+): string | null {
+  return teams.some((team) => team.id === teamId) ? teamId : null;
+}
+
 export function teamName(
   teams: { id: string; name: string }[],
   teamId: string,
