@@ -454,11 +454,13 @@ async def dispatch_next_for_user(user_id: str) -> bool:
     return promoted
 
 
-async def resume_queued_turns(organization_id: str) -> None:
+async def resume_queued_turns(organization_id: str) -> int:
     """Give the turns queued in *organization_id* another look after its plan
     changed: a renewal lets the ones an ended plan held start now, where the
-    queue would otherwise wait for one of each user's turns to end. Best
-    effort: the plan has changed already."""
+    queue would otherwise wait for one of each user's turns to end.
+
+    Best effort, as it runs in the background of the change: the plan has
+    changed already. It logs what it started, and returns the count."""
     try:
         user_ids = await chat_db().list_chat_session_users_by_status(
             organization_id=organization_id, status=CHAT_STATUS_QUEUED
@@ -467,18 +469,24 @@ async def resume_queued_turns(organization_id: str) -> None:
         logger.warning(
             f"Could not list the queued turns of org {organization_id}", exc_info=True
         )
-        return
+        return 0
+    started = 0
     for user_id in user_ids:
         try:
             # One turn a pass, as many as the user has room for.
             while await dispatch_next_for_user(user_id):
-                pass
+                started += 1
         except Exception:
             logger.warning(
                 f"Could not resume the queued turns of user {user_id[:8]} in "
                 f"org {organization_id}",
                 exc_info=True,
             )
+    logger.info(
+        f"Org {organization_id}'s plan changed: started {started} queued chat "
+        f"turn(s) of {len(user_ids)} user(s)"
+    )
+    return started
 
 
 async def _promote_head(user_id: str) -> bool | None:

@@ -9,6 +9,7 @@ import fastapi.testclient
 import pytest
 import pytest_mock
 
+from backend.api.features.chat import admission
 from backend.api.features.chat import continuation as continuation_routes
 from backend.api.features.chat import routes as chat_routes
 from backend.copilot import model as chat_model
@@ -62,7 +63,7 @@ def chat(mocker: pytest_mock.MockerFixture):
         new=AsyncMock(return_value=_session()),
     )
     mocks.paywall = mocker.patch.object(
-        continuation_routes, "enforce_entitlement", new=AsyncMock()
+        admission, "enforce_entitlement", new=AsyncMock()
     )
     mocks.codex_access = mocker.patch.object(
         continuation_routes, "enforce_codex_access_http", new=AsyncMock()

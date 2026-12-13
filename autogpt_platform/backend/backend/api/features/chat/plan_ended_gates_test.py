@@ -104,6 +104,7 @@ ENTRY_POINTS = [
 ]
 
 
+@pytest.mark.parametrize("can_renew", [True, False], ids=["owner", "member"])
 @pytest.mark.parametrize("enter, action", ENTRY_POINTS)
 async def test_a_chat_on_the_persons_own_connection_is_refused_once_the_plan_ended(
     mocker: pytest_mock.MockerFixture,
@@ -111,11 +112,21 @@ async def test_a_chat_on_the_persons_own_connection_is_refused_once_the_plan_end
     test_user_id: str,
     enter: EntryPoint,
     action: str,
+    can_renew: bool,
 ):
+    """Refused in words for the person refused: whether they can renew the
+    plan themselves is read for them, in the chat's organization."""
+    renewer = mocker.patch.object(
+        entitlement, "_can_renew_plan", AsyncMock(return_value=can_renew)
+    )
+
     with pytest.raises(UserPaywalledError) as refused:
         await enter(mocker, test_user_id, ended_org_plan)
 
-    assert str(refused.value) == paywall_message("org_plan_ended", action)
+    assert str(refused.value) == paywall_message(
+        "org_plan_ended", action, can_renew=can_renew
+    )
+    renewer.assert_awaited_once_with(test_user_id, ended_org_plan)
 
 
 @pytest.mark.parametrize("enter, action", ENTRY_POINTS)

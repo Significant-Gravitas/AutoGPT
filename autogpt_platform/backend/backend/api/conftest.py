@@ -42,6 +42,10 @@ _ORG_PLAN_ENDED_SITES = (
     "backend.copilot.turn_queue.org_plan_has_ended",
 )
 _REAL_ORG_PLAN_HAS_ENDED = entitlement.org_plan_has_ended
+# Whether the person an ended plan refuses can renew it themselves, which
+# words the refusal: read through the database the other checks read.
+_CAN_RENEW_SITE = "backend.data.entitlement._can_renew_plan"
+_REAL_CAN_RENEW_PLAN = entitlement._can_renew_plan
 _BAN_CHECK_SITES = (
     "backend.data.user.is_user_banned",
     "backend.api.external.middleware.is_user_banned",
@@ -210,12 +214,14 @@ def _bypass_paywall(mocker):
     this bypass every paywalled route would 503 on the lookup failure inside
     ``enforce_payment_paywall``. Tests of the check itself live beside
     ``backend/data/entitlement.py``; ``paywalled_user`` runs it for real.
+    Whoever an ended plan refuses is a member who can't renew it.
     """
     paywall_off = mocker.AsyncMock(return_value=None)
     for site in _PAYWALL_CHECK_SITES:
         mocker.patch(site, new=paywall_off)
     for site in _ORG_PLAN_ENDED_SITES:
         mocker.patch(site, new=mocker.AsyncMock(return_value=False))
+    mocker.patch(_CAN_RENEW_SITE, new=mocker.AsyncMock(return_value=False))
 
 
 @pytest.fixture
@@ -225,6 +231,7 @@ def real_entitlement(mocker):
         mocker.patch(site, new=_REAL_PAYWALL_REASON)
     for site in _ORG_PLAN_ENDED_SITES:
         mocker.patch(site, new=_REAL_ORG_PLAN_HAS_ENDED)
+    mocker.patch(_CAN_RENEW_SITE, new=_REAL_CAN_RENEW_PLAN)
 
 
 @pytest.fixture

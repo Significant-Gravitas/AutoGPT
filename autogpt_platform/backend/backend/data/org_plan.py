@@ -167,6 +167,20 @@ async def query_active_membership(org_id: str, user_id: str) -> bool:
     return member is not None and member.status == "ACTIVE"
 
 
+async def query_member_can_renew(org_id: str, user_id: str) -> bool:
+    """Whether *user_id* is among those an ended plan asks to renew it: an
+    active owner, admin or billing manager of *org_id*, as the banner's
+    Renew is offered to. Read live."""
+    member = await OrgMember.prisma().find_unique(
+        where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
+    )
+    return (
+        member is not None
+        and member.status == "ACTIVE"
+        and (member.isOwner or member.isAdmin or member.isBillingManager)
+    )
+
+
 async def query_member_org_ids(user_id: str) -> list[str]:
     """Every organization *user_id* has a membership row in, whatever its
     status, read live, the one they joined most recently first. The

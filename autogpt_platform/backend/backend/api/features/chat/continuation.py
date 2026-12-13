@@ -14,6 +14,7 @@ from autogpt_libs import auth
 from fastapi import APIRouter, HTTPException, Security
 from pydantic import BaseModel, Field
 
+from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.chat.routes import (
     _validate_and_get_writable_session,
     enforce_model_entitlement,
@@ -37,7 +38,6 @@ from backend.copilot.pending_message_helpers import (
 )
 from backend.copilot.response_model import StreamStatus
 from backend.copilot.session_permissions import resolve_session_permissions
-from backend.data.entitlement import enforce_entitlement, refuse_if_org_plan_ended
 from backend.integrations.codex.access import enforce_codex_access_http
 
 logger = logging.getLogger(__name__)
@@ -124,13 +124,10 @@ async def _admit(session: ChatSessionInfo, user_id: str, org_id: str | None) -> 
         # A continuation is a system note, and an interview takes only the
         # user's own messages: this refuses it with the interview's reason.
         await admit_onboarding_interview_turn(session, user_id, is_user_message=False)
+    await admit_chat_turn(user_id, org_id, route=route, action="send messages")
     if route == "platform":
-        await enforce_entitlement(user_id, org_id)
         await enforce_platform_allowance(user_id, org_id)
         return
-    # The person's own connection needs no plan, but an organization whose
-    # plan has ended is read-only whatever the connection.
-    await refuse_if_org_plan_ended(org_id, action="send messages")
     if route == "codex":
         await enforce_codex_access_http(user_id)
     elif route == "microsoft_365_copilot":

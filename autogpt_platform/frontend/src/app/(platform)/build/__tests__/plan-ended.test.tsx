@@ -5,9 +5,11 @@ import {
   getGetV1ListUserGraphsMockHandler200,
 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import type { BlockInfo } from "@/app/api/__generated__/models/blockInfo";
+import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { server } from "@/mocks/mock-server";
 import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
+import { RENEW_PLAN_URL } from "@/services/org-team/plan-status";
 import {
   PlanStateProbe,
   planStatus,
@@ -15,7 +17,7 @@ import {
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { setTabIntroSeen } from "../../components/TabIntroCard/helpers";
@@ -129,10 +131,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Acme, whose plan is where `state` says, is the open organization, so the
-// builder works in it.
-function openWorkflowInAcme(state: "ending" | "ended") {
-  workInAcme(planStatus({ state }));
+// Acme, whose plan is where `status` says, is the open organization, so the
+// builder works in it. The person can't renew it unless `status` says so.
+function openWorkflowInAcme(status: Partial<OrgPlanStatus>) {
+  workInAcme(planStatus(status));
   server.use(
     getGetV1GetSpecificGraphMockHandler200(SAVED_WORKFLOW),
     getGetV2GetSpecificBlocksMockHandler200([STORE_VALUE_BLOCK]),
@@ -167,23 +169,23 @@ function button(name: string) {
 }
 
 test("once the plan ended, the builder says so, and Run, Simulate and Schedule are off", async () => {
-  openWorkflowInAcme("ended");
+  openWorkflowInAcme({ state: "ended" });
 
   const notice = await screen.findByTestId(
-    "builder-plan-ended-notice",
+    "builder-plan-notice",
     undefined,
     LOAD_WAIT,
   );
 
-  expect(notice.textContent).toBe(READ_ONLY_REASON);
+  expect(notice.textContent).toBe(`${READ_ONLY_REASON} Ask Dana to renew.`);
   expect(button("Run workflow").disabled).toBe(true);
   expect(button("Simulate workflow").disabled).toBe(true);
   expect(button("Schedule Workflow").disabled).toBe(true);
 });
 
 test("a run already going when the plan ends can still be stopped", async () => {
-  openWorkflowInAcme("ended");
-  await screen.findByTestId("builder-plan-ended-notice", undefined, LOAD_WAIT);
+  openWorkflowInAcme({ state: "ended" });
+  await screen.findByTestId("builder-plan-notice", undefined, LOAD_WAIT);
 
   act(() => useGraphStore.getState().setIsGraphRunning(true));
 
@@ -191,14 +193,67 @@ test("a run already going when the plan ends can still be stopped", async () => 
   expect((stop as HTMLButtonElement).disabled).toBe(false);
 });
 
-test("before the end date the builder runs as usual", async () => {
-  openWorkflowInAcme("ending");
+test("before the end date a member's builder runs as usual, with no notice", async () => {
+  openWorkflowInAcme({ state: "ending" });
 
   await waitFor(() => {
     expect(screen.getByTestId("plan-state").textContent).toBe("ending");
     expect(button("Run workflow").disabled).toBe(false);
   }, LOAD_WAIT);
-  expect(screen.queryByTestId("builder-plan-ended-notice")).toBeNull();
+  expect(screen.queryByTestId("builder-plan-notice")).toBeNull();
   expect(button("Simulate workflow").disabled).toBe(false);
   expect(button("Schedule Workflow").disabled).toBe(false);
 });
+
+// The banner's notice, as the banner gives it to each reader (its helpers'
+// own tests cover the words): the warning to those who can renew, the grace
+// days to everyone, then the reason, with Renew for those who can renew.
+const GRACE_UNTIL = new Date("2027-01-23T00:00:00Z");
+test.each([
+  {
+    state: "ending",
+    can_renew: true,
+    says: "Acme's plan ends on Jan 15. Contact us to renew.",
+    link: "Contact us",
+    runs: true,
+  },
+  {
+    state: "grace",
+    can_renew: true,
+    says: "The plan ended on Jan 15. Full access until Jan 22. Renew",
+    link: "Renew",
+    runs: true,
+  },
+  {
+    state: "grace",
+    can_renew: false,
+    says: "The plan ended on Jan 15. Full access until Jan 22.",
+    link: null,
+    runs: true,
+  },
+  {
+    state: "ended",
+    can_renew: true,
+    says: `${READ_ONLY_REASON} Renew`,
+    link: "Renew",
+    runs: false,
+  },
+] as const)(
+  "the builder shows the banner's notice: $state, can renew: $can_renew",
+  async ({ state, can_renew, says, link, runs }) => {
+    openWorkflowInAcme({ state, can_renew, full_access_until: GRACE_UNTIL });
+
+    const notice = await screen.findByTestId(
+      "builder-plan-notice",
+      undefined,
+      LOAD_WAIT,
+    );
+
+    expect(notice.textContent).toBe(says);
+    const links = within(notice).queryAllByRole("link");
+    expect(links.map((each) => each.textContent)).toEqual(link ? [link] : []);
+    if (link) expect(links[0].getAttribute("href")).toBe(RENEW_PLAN_URL);
+    expect(button("Run workflow").disabled).toBe(!runs);
+    expect(button("Schedule Workflow").disabled).toBe(!runs);
+  },
+);

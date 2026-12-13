@@ -775,6 +775,7 @@ class DatabaseManager(AppService):
     query_own_org_access = _(org_access_db.query_own_org_access)
     query_org_plan_snapshot = _(org_plan_db.query_org_plan_snapshot)
     query_active_membership = _(org_plan_db.query_active_membership)
+    query_member_can_renew = _(org_plan_db.query_member_can_renew)
     query_member_org_ids = _(org_plan_db.query_member_org_ids)
     list_memory_scopes = _(memory_scope_db.list_memory_scopes)
     is_active_member = _(is_active_member)
@@ -1530,6 +1531,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     query_own_org_access = d.query_own_org_access
     query_org_plan_snapshot = d.query_org_plan_snapshot
     query_active_membership = d.query_active_membership
+    query_member_can_renew = d.query_member_can_renew
     query_member_org_ids = d.query_member_org_ids
     list_memory_scopes = d.list_memory_scopes
     is_active_member = d.is_active_member

@@ -21,7 +21,7 @@ from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
 from backend.copilot.tools.base import BaseTool, without_card_hints
 from backend.copilot.tools.run_agent import RunAgentInput
 from backend.data.credit import get_credit_model
-from backend.data.entitlement import paywall_message, paywall_reason
+from backend.data.entitlement import paywall_reason, refusal_message
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 
 from .rate_limit import file_upload_limiter, graph_exec_limiter, search_limiter
@@ -144,7 +144,9 @@ async def check_plan(user_id: str, organization_id: str) -> None:
     if reason == "no_plan":
         raise ToolError("This tool needs an active subscription")
     if reason is not None:
-        raise ToolError(paywall_message(reason, "use this tool"))
+        raise ToolError(
+            await refusal_message(user_id, organization_id, reason, "use this tool")
+        )
 
 
 async def check_spend_allowance(user_id: str, organization_id: str) -> None:
