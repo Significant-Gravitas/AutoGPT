@@ -86,6 +86,52 @@ export async function setTeamPlan(admin: Page, org: Org, seats: number) {
   expect(plan?.in_effect, `${org.name}'s plan should be in effect`).toBe(true);
 }
 
+/** Moves a team organization's plan end date, as an admin does when sales
+ * says it has ended (a date in the past: the organization turns read-only)
+ * or has been renewed (a date ahead: everything works again at once).
+ * Answers whether the plan is in effect afterwards. */
+export async function setTeamPlanEnd(
+  admin: Page,
+  org: Org,
+  seats: number,
+  endsAt: Date,
+) {
+  const response = await admin.request.put(
+    `/api/proxy/api/admin/org-plans/orgs/${org.id}`,
+    {
+      data: {
+        tier: "BUSINESS",
+        seats,
+        status: "active",
+        ends_at: endsAt.toISOString(),
+        note: "Organizations journey",
+      },
+    },
+  );
+  expect(
+    response.ok(),
+    `ending ${org.name}'s plan on ${endsAt.toISOString()}: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+  const { plan } = (await response.json()) as {
+    plan: { in_effect: boolean } | null;
+  };
+  return plan?.in_effect === true;
+}
+
+/** Adds credits to a team organization's wallet, as an admin does with
+ * what an invoice bought: a team organization starts with none, and its runs
+ * spend them. */
+export async function addTeamCredits(admin: Page, org: Org, amount: number) {
+  const response = await admin.request.post(
+    `/api/proxy/api/admin/org-plans/orgs/${org.id}/credits`,
+    { data: { amount, reference: `Organizations journey ${org.id}` } },
+  );
+  expect(
+    response.ok(),
+    `adding credits to ${org.name}: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+}
+
 /** Whether the backend has organizations on for the signed-in user, as its
  * flags answer says: through an admin's grant, or for every account on the
  * stack. The browser of a Playwright build doesn't read that answer. */
@@ -167,11 +213,12 @@ export async function deleteTeamOrg(page: Page, org: Org) {
 
 /**
  * The backend, called as a request the app makes with `org` active should
- * reach it: with the session's own token and `X-Org-Id`. Until #17533 is
+ * reach it: with the session's own token and `X-Org-Id`, and `X-Team-Id` when
+ * it acts in one of the organization's teams (`teamID`). Until #17533 is
  * fixed no request the app sends names an organization, so this calls the
  * backend directly.
  */
-export async function inOrg(page: Page, org: Org) {
+export async function inOrg(page: Page, org: Org, teamID?: string) {
   // Its own client address, as sign-up gets: the mint is rate-limited per
   // address, and on a local stack every request comes from one.
   const minted = await page.request.get("/api/auth/token", {
@@ -181,7 +228,11 @@ export async function inOrg(page: Page, org: Org) {
     true,
   );
   const { token } = (await minted.json()) as { token: string };
-  const headers = { Authorization: `Bearer ${token}`, "X-Org-Id": org.id };
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    "X-Org-Id": org.id,
+  };
+  if (teamID) headers["X-Team-Id"] = teamID;
   const url = (path: string) => `${backendURL()}/api${path}`;
   return {
     org,

@@ -1,3 +1,6 @@
+import { CannotShareReason } from "@/app/api/__generated__/models/cannotShareReason";
+import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
+import type { TeamToJoin } from "@/app/api/__generated__/models/teamToJoin";
 import { OwnerType } from "@/app/api/__generated__/models/ownerType";
 import type { SelectOption } from "@/components/atoms/Select/Select";
 
@@ -47,11 +50,12 @@ export function canShareWithATeam(state: OrgTeamScope): boolean {
   );
 }
 
-// An organization owner or admin can share any workflow; a team's admins can
-// share the team's, and a person their own.
+// A team's admins can share the team's workflows, and a person their own. An
+// organization owner or admin can share any workflow, once they're in the
+// team it lives in. The team's wording matches the server's refusal.
 export function whoMayShare(ownerType: string | null | undefined): string {
   if (ownerType === OwnerType.TEAM)
-    return "Only an admin of the team this workflow belongs to, or an organization owner or admin, can share it.";
+    return "Only an admin of the team this workflow belongs to, or an organization owner or admin in that team, can share it.";
   if (ownerType === OwnerType.ORG)
     return "Only an organization owner or admin can share a workflow that belongs to the organization.";
   return "Only this workflow's owner, or an organization owner or admin, can share it.";
@@ -65,6 +69,43 @@ export function sharingRestriction(
   return ownerType === OwnerType.TEAM || ownerType === OwnerType.ORG
     ? whoMayShare(ownerType)
     : null;
+}
+
+// What the dialog shows beside the list of shares, from the server's answer:
+// the form only once the server says they may share.
+export type ShareView =
+  | { kind: "not-allowed" }
+  | { kind: "loading" }
+  | { kind: "error" }
+  | { kind: "form" }
+  | { kind: "join"; team: TeamToJoin }
+  | { kind: "cannot"; reason: CannotShareReason | null };
+
+export function shareView(args: {
+  isNotAllowed: boolean;
+  isError: boolean;
+  listing: GrantListResponse | undefined;
+}): ShareView {
+  if (args.isNotAllowed) return { kind: "not-allowed" };
+  if (args.isError) return { kind: "error" };
+  if (!args.listing) return { kind: "loading" };
+  if (args.listing.may_share) return { kind: "form" };
+  if (args.listing.team_to_join)
+    return { kind: "join", team: args.listing.team_to_join };
+  return { kind: "cannot", reason: args.listing.cannot_share_reason ?? null };
+}
+
+// Why the server says they can't share a workflow, and what they can do next.
+export function cannotShareCopy(
+  reason: CannotShareReason | null,
+  ownerType: string | null | undefined,
+): string {
+  if (reason === CannotShareReason.team_role)
+    return "Your role in this workflow's team doesn't cover its workflows, so you can't share it. One of the team's admins can change your role.";
+  if (reason === CannotShareReason.team_deleted)
+    return "This workflow's team was deleted, so it can't be shared. You can still stop sharing it with the teams below.";
+  if (reason === CannotShareReason.not_allowed) return whoMayShare(ownerType);
+  return "You can’t share this workflow.";
 }
 
 export function teamName(

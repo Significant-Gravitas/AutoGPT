@@ -43,7 +43,12 @@ function seedActiveOrg(org: typeof TEAM_ORG) {
 
 // Records the X-Org-Id each credits route was called with ("none" when the
 // request carried no organization).
-function mockCreditsRoutes(balance: { credits: number } | "forbidden") {
+// `view` is which charges the history holds for the reader: none for a
+// personal wallet.
+function mockCreditsRoutes(
+  balance: { credits: number } | "forbidden",
+  view: "own" | "billing" | null = null,
+) {
   const calls: Record<string, string[]> = {};
   function record(route: string, request: Request) {
     (calls[route] ??= []).push(request.headers.get("X-Org-Id") ?? "none");
@@ -64,6 +69,7 @@ function mockCreditsRoutes(balance: { credits: number } | "forbidden") {
         transactions: [],
         next_transaction_time: null,
         next_cursor: null,
+        view,
       });
     }),
     http.get("*/api/credits/auto-top-up", ({ request }) => {
@@ -106,7 +112,7 @@ describe("Automation credits in a team organization", () => {
   beforeEach(() => seedActiveOrg(TEAM_ORG));
 
   it("shows a billing manager the organization's balance and history, with no top-up", async () => {
-    const calls = mockCreditsRoutes({ credits: 5000 });
+    const calls = mockCreditsRoutes({ credits: 5000 }, "billing");
     render(<AutomationCreditsTab />);
 
     expect(await screen.findByText("$50.00")).toBeDefined();
@@ -123,8 +129,8 @@ describe("Automation credits in a team organization", () => {
     expect(calls["auto-top-up"]).toBeUndefined();
   });
 
-  it("tells a plain member who manages the credits and loads nothing else", async () => {
-    const calls = mockCreditsRoutes("forbidden");
+  it("tells a plain member who manages the credits, and shows them their own charges", async () => {
+    const calls = mockCreditsRoutes("forbidden", "own");
     render(<AutomationCreditsTab />);
 
     expect(await screen.findByText(MANAGED_MESSAGE)).toBeDefined();
@@ -134,8 +140,10 @@ describe("Automation credits in a team organization", () => {
     expect(
       screen.queryByText("We couldn't load your credit balance."),
     ).toBeNull();
+    // The history is every member's; the server answers with their charges.
+    expect(await screen.findByText("Your charges")).toBeDefined();
     expect(calls.balance).toEqual([TEAM_ORG.id]);
-    expect(calls.history).toBeUndefined();
+    expect(new Set(calls.history)).toEqual(new Set([TEAM_ORG.id]));
     expect(calls["auto-top-up"]).toBeUndefined();
   });
 

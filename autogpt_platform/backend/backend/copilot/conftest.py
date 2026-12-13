@@ -28,6 +28,16 @@ def _no_bans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _no_ended_org_plans(mocker):
+    """No organization's plan has ended unless a test says so, for the same
+    reason: the lookup would wait on a DatabaseManager these tests don't run."""
+    mocker.patch(
+        "backend.copilot.turn_queue.org_plan_has_ended",
+        new=mocker.AsyncMock(return_value=False),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_cli_prelaunch(mocker):
     """No turn spawns a real CLI ahead of its query unless a test says so: a
     mocked ``ClaudeSDKClient`` would take the process and never stop it.

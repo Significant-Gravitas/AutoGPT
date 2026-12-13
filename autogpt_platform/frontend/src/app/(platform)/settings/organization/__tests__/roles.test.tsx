@@ -84,14 +84,14 @@ describe("Organization settings by role", () => {
     seedActiveOrg(TEAM_ORG);
   });
 
-  it("gives a plain member General, Members and Teams", async () => {
+  it("gives a plain member General, Members, Teams and their Spend", async () => {
     mockOrg({ members: membersViewedAs(PLAIN_MEMBER) });
     render(<OrganizationSettingsPage />);
 
-    expect(await tabNames()).toEqual(["General", "Members", "Teams"]);
+    expect(await tabNames()).toEqual(["General", "Members", "Teams", "Spend"]);
   });
 
-  it("hides Billing from an admin, who has no billing rights", async () => {
+  it("gives an admin Invitations and Spend", async () => {
     mockOrg({ members: membersViewedAs(ADMIN_MEMBER) });
     render(<OrganizationSettingsPage />);
 
@@ -100,31 +100,27 @@ describe("Organization settings by role", () => {
       "Members",
       "Invitations",
       "Teams",
+      "Spend",
     ]);
   });
 
-  it("gives a billing manager Billing but not Invitations", async () => {
+  it("gives a billing manager Spend but not Invitations", async () => {
     mockOrg({ members: membersViewedAs(BILLING_MEMBER) });
     render(<OrganizationSettingsPage />);
 
-    expect(await tabNames()).toEqual([
-      "General",
-      "Members",
-      "Teams",
-      "Billing",
-    ]);
-    await userEvent.click(screen.getByRole("tab", { name: "Billing" }));
+    expect(await tabNames()).toEqual(["General", "Members", "Teams", "Spend"]);
+    await userEvent.click(screen.getByRole("tab", { name: "Spend" }));
     expect(await screen.findByTestId("org-team-spend-section")).toBeDefined();
   });
 
-  it("falls back to General when a ?tab=billing link reaches a member without billing rights", async () => {
-    mockOrg({ members: membersViewedAs(ADMIN_MEMBER) });
+  it("opens Spend from a ?tab=billing link for a plain member", async () => {
+    mockOrg({ members: membersViewedAs(PLAIN_MEMBER) });
     mockSearchParams.current = new URLSearchParams({ tab: "billing" });
     render(<OrganizationSettingsPage />);
 
-    const generalTab = await screen.findByRole("tab", { name: "General" });
-    expect(generalTab.getAttribute("data-state")).toBe("active");
-    expect(screen.queryByTestId("org-team-spend-section")).toBeNull();
+    const spendTab = await screen.findByRole("tab", { name: "Spend" });
+    expect(spendTab.getAttribute("data-state")).toBe("active");
+    expect(await screen.findByTestId("org-team-spend-section")).toBeDefined();
   });
 
   it("falls back to General when a ?tab=invitations link reaches a plain member", async () => {

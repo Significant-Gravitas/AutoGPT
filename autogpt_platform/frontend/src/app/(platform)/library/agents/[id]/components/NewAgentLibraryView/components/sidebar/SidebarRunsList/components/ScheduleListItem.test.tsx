@@ -10,6 +10,15 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: authState.userId } }),
 }));
 
+// A personal workspace: no team plan that could have ended.
+vi.mock("@/services/org-team/useOrgPlanStatus", () => ({
+  useOrgPlanStatus: () => ({
+    status: null,
+    isReadOnly: false,
+    readOnlyReason: null,
+  }),
+}));
+
 vi.mock("./SidebarItemCard", () => ({
   SidebarItemCard: ({ actions }: { actions: ReactNode }) => (
     <div>{actions}</div>

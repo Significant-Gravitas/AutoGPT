@@ -25,6 +25,7 @@ from backend.api.features.library import db as library_db
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import StoreValueBlock
+from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.entitlement import enforce_payment_paywall
@@ -40,6 +41,7 @@ class World(BaseModel):
     each sub-workflow, which runs it as its one node."""
 
     user: str
+    personal: str
     work: str
     work_team: str
     parents: dict[str, str]
@@ -114,6 +116,7 @@ async def world() -> AsyncIterator[World]:
             parents[kind] = parent.id
         yield World(
             user=user,
+            personal=personal,
             work=work.id,
             work_team=work_team.id,
             parents=parents,
@@ -229,6 +232,41 @@ async def test_a_sub_workflow_runs_only_from_its_organization_or_the_marketplace
         where={"agentGraphId": world.subs[sub], "userId": world.user}
     )
     assert [r.organizationId for r in sub_runs] == ([world.work] if runs else [])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_sub_workflow_run_made_directly_is_refused_outside_its_parent_run_s_organization(
+    world: World,
+):
+    """The rule holds for whatever creates the run, not only for the
+    executor's start: a run of the user's personal workflow under a parent run
+    in their work organization is refused, though it is asked for in the
+    personal organization, where the user may run that workflow."""
+    sub = world.subs["personal workflow"]
+    parent_run = await execution_db.create_graph_execution(
+        graph_id=world.parents["personal workflow"],
+        graph_version=1,
+        starting_nodes_input=[],
+        inputs={},
+        user_id=world.user,
+        organization_id=world.work,
+        team_id=world.work_team,
+    )
+
+    with pytest.raises(GraphNotAccessibleError, match="another of your organizations"):
+        await execution_db.create_graph_execution(
+            graph_id=sub,
+            graph_version=1,
+            starting_nodes_input=[],
+            inputs={},
+            user_id=world.user,
+            parent_graph_exec_id=parent_run.id,
+            organization_id=world.personal,
+        )
+
+    assert not await prisma.agentgraphexecution.find_many(
+        where={"agentGraphId": sub, "userId": world.user}
+    )
 
 
 async def _drain(outputs) -> None:

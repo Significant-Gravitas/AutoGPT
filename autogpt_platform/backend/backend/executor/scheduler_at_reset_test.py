@@ -30,6 +30,7 @@ from backend.copilot.rate_limit import (
 )
 from backend.executor.scheduler import (
     _MAX_AT_RESET_RETRIES,
+    _MAX_PLAN_ENDED_WAITS,
     CopilotTurnJobArgs,
     Jobstores,
     Scheduler,
@@ -272,6 +273,70 @@ def test_cancel_removes_only_the_owners_job_and_is_idempotent(live_scheduler):
     assert live_scheduler.cancel_at_reset_turn(USER, SESSION, "resume") is True
     assert live_scheduler.scheduler.get_jobs(jobstore=Jobstores.EXECUTION.value) == []
     assert live_scheduler.cancel_at_reset_turn(USER, SESSION, "resume") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["platform", "codex"])
+@pytest.mark.parametrize("kind", ["send", "resume"])
+async def test_one_in_an_org_whose_plan_ended_waits_for_the_renewal(
+    fire_env, kind, route
+):
+    """Neither fired into the read-only organization (a chat on the person's
+    own connection) nor dropped for the allowance the ended plan leaves (one
+    on the platform's): put back under its own id an hour on, it fires at the
+    first check after an admin renews the plan."""
+    chat = _chat()
+    chat.session.organization_id = "team-org"
+    chat.session.team_id = "team-1"
+    chat.session.metadata.llm_auth_provider = route
+    fire_env.load.return_value = chat
+    held = _args(kind, organization_id="team-org", team_id="team-1")
+    ended = AsyncMock(return_value=True)
+
+    with patch(f"{_SCHEDULER}.org_plan_has_ended", ended):
+        await _fire(held)
+
+        fire_env.dispatch.assert_not_awaited()
+        ended.assert_awaited_once_with("team-org")
+        put_back = fire_env.client.add_copilot_turn_schedule.await_args.kwargs
+        assert put_back["schedule_id"] == held.schedule_id
+        assert put_back["purpose"] == kind
+        assert put_back["created_at"] == SET_AT
+        assert put_back["plan_ended_wait_count"] == 1
+        wait = put_back["run_at"] - datetime.now(UTC)
+        assert timedelta(minutes=55) < wait <= timedelta(hours=1)
+
+        ended.return_value = False  # the plan is renewed
+        await _fire(held.model_copy(update={"plan_ended_wait_count": 1}))
+
+    fire_env.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "waits, put_back",
+    [(_MAX_PLAN_ENDED_WAITS - 1, True), (_MAX_PLAN_ENDED_WAITS, False)],
+    ids=["the-last-check-of-90-days", "after-90-days"],
+)
+async def test_a_hold_ends_after_90_days_of_hourly_checks(fire_env, waits, put_back):
+    """A plan not renewed in 90 days drops the turn rather than checking
+    forever; up to then each check puts it back."""
+    chat = _chat()
+    chat.session.organization_id = "team-org"
+    chat.session.team_id = "team-1"
+    fire_env.load.return_value = chat
+    held = _args(
+        "send",
+        organization_id="team-org",
+        team_id="team-1",
+        plan_ended_wait_count=waits,
+    )
+
+    with patch(f"{_SCHEDULER}.org_plan_has_ended", AsyncMock(return_value=True)):
+        await _fire(held)
+
+    fire_env.dispatch.assert_not_awaited()
+    assert fire_env.client.add_copilot_turn_schedule.await_count == int(put_back)
 
 
 @pytest.mark.asyncio

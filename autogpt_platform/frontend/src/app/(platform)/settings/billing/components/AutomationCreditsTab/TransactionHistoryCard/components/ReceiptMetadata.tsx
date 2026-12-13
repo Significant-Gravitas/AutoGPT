@@ -1,18 +1,23 @@
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
+import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import {
   formatActivityDate,
+  isSomeoneElses,
   statusLabel,
   taskHref,
   type Transaction,
 } from "../helpers";
 
-type Props = { transaction: Transaction };
+type Props = { transaction: Transaction; view: TransactionHistoryView };
 
-export function ReceiptMetadata({ transaction }: Props) {
+const WITHHELD_NOTE =
+  "Only the person who ran it, their team's admins, and the owner and admins see what it was for";
+
+export function ReceiptMetadata({ transaction, view }: Props) {
   const started = formatActivityDate(transaction.execution_started_at);
   const posted = formatActivityDate(transaction.transaction_time);
   const cutoff = formatActivityDate(transaction.receipt_as_of);
@@ -64,7 +69,7 @@ export function ReceiptMetadata({ transaction }: Props) {
           />
         )}
       </div>
-      <ReceiptDestination transaction={transaction} />
+      <ReceiptDestination transaction={transaction} view={view} />
     </div>
   );
 }
@@ -90,7 +95,7 @@ function MetadataField({
   );
 }
 
-function ReceiptDestination({ transaction }: Props) {
+function ReceiptDestination({ transaction, view }: Props) {
   const href = taskHref(transaction);
   const conversationHref = transaction.conversation_id
     ? `/copilot?sessionId=${encodeURIComponent(transaction.conversation_id)}`
@@ -109,6 +114,30 @@ function ReceiptDestination({ transaction }: Props) {
       </Button>
     );
   }
+  if (transaction.details_hidden)
+    return (
+      <Text variant="small" tone="secondary">
+        {WITHHELD_NOTE}
+      </Text>
+    );
+  // A billing manager's own charge: their role opens none of the
+  // organization's workflows, runs or conversations.
+  if (view === "billing")
+    return (
+      <Text variant="small" tone="secondary">
+        {transaction.activity_type === "copilot_tools"
+          ? "Your billing role doesn't open conversations"
+          : "Your billing role doesn't open workflows or runs"}
+      </Text>
+    );
+  if (isSomeoneElses(transaction))
+    return (
+      <Text variant="small" tone="secondary">
+        {transaction.activity_type === "copilot_tools"
+          ? "Only its owner can open the conversation"
+          : "Only the person who ran it can open the run"}
+      </Text>
+    );
   if (transaction.activity_type === "agent_run") {
     const label = transaction.library_agent_id
       ? "Run unavailable"

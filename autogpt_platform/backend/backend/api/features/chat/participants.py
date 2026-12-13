@@ -19,6 +19,7 @@ from backend.copilot.model import (
     get_chat_session_metadata,
     invalidate_session_cache,
 )
+from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.copilot.participants_db import MAX_CHAT_PARTICIPANTS, ChatParticipant
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
@@ -267,7 +268,9 @@ async def refuse_people_outside(session: ChatSessionInfo, user_ids: list[str]) -
 
 
 def _refuse_unshareable(session: ChatSessionInfo) -> None:
-    if session.archived_at is not None:
+    # An onboarding interview belongs to sign-up and takes only its owner's
+    # own messages, so nobody joins it or gets a copy, as no link shares it.
+    if session.archived_at is not None or is_onboarding_interview(session):
         raise HTTPException(status_code=404, detail="Chat not found")
     if session.expert_id is not None:
         raise HTTPException(

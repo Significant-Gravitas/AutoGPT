@@ -129,7 +129,9 @@ def skip_notice(
 ) -> ScheduledChatNotice | None:
     """What to tell the owner about a run *refusal* stopped, or None when
     there is nothing for them to do (a banned account, or an outage on our
-    side). Times are in *user_timezone*, the one the schedule was made in, else
+    side) or the organization already says it (one whose plan has ended shows
+    a banner, and its schedules run again by themselves once it's renewed).
+    Times are in *user_timezone*, the one the schedule was made in, else
     UTC. *crons* are the schedule's, for offering to run it less often."""
     if refusal.kind == "usage" and refusal.window in ("daily", "weekly"):
         notice = _usage_notice(

@@ -370,6 +370,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "is paywalled and the billing pages offer plans. Off for self-hosted "
         "installs; the hosted platform sets it.",
     )
+    org_plan_grace_days: int = Field(
+        default=0,
+        ge=0,
+        le=365,
+        description="Days a team organization keeps full access after its "
+        "plan's end date, under a banner saying until when. 0 makes it "
+        "read-only at the end date.",
+    )
     mobile_min_app_version: str = Field(
         default="",
         description="Oldest mobile app version (MAJOR.MINOR.PATCH) still allowed "

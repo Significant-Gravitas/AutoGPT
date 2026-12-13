@@ -1,6 +1,7 @@
 """Pydantic request/response models for agent-graph grants (share-with-team)."""
 
 from datetime import datetime
+from enum import Enum
 
 from prisma.enums import GrantCredentialMode
 from pydantic import BaseModel, Field
@@ -53,6 +54,43 @@ class GrantResponse(BaseModel):
             created_by_user_id=grant.createdByUserId,
             created_at=grant.createdAt,
         )
+
+
+class CannotShareReason(str, Enum):
+    """Why someone may not share a workflow, or see or stop its shares."""
+
+    # An organization owner or admin outside the team the workflow lives in.
+    JOIN_TEAM = "join_team"
+    # In that team, in a role that doesn't cover its workflows.
+    TEAM_ROLE = "team_role"
+    # The team the workflow lives in was deleted.
+    TEAM_DELETED = "team_deleted"
+    # Not its maker, an admin of the team that owns it, or an owner or admin.
+    NOT_ALLOWED = "not_allowed"
+
+
+class TeamToJoin(BaseModel):
+    """The team a workflow lives in, which the caller joins to share it."""
+
+    id: str
+    name: str
+    can_join: bool = Field(description="Whether they may join it themselves")
+
+
+class GrantListResponse(BaseModel):
+    """A workflow's shares, and whether the caller may share it."""
+
+    grants: list[GrantResponse]
+    may_share: bool = Field(
+        description="Whether the caller may share the workflow, or change a share"
+    )
+    cannot_share_reason: CannotShareReason | None = Field(
+        default=None, description="Why the caller may not share it, when they may not"
+    )
+    team_to_join: TeamToJoin | None = Field(
+        default=None,
+        description="The workflow's team, when joining it would let them share",
+    )
 
 
 class ReceivedGrantResponse(BaseModel):

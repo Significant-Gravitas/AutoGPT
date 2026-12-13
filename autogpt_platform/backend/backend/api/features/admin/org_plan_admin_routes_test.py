@@ -31,6 +31,13 @@ def as_admin(mock_jwt_admin):
     app.dependency_overrides.clear()
 
 
+@pytest.fixture(autouse=True)
+def resumed(mocker: pytest_mock.MockerFixture) -> AsyncMock:
+    """The queued turns a plan change gives another look, which
+    ``turn_queue_test.py`` runs for real."""
+    return mocker.patch(f"{_ROUTES}.resume_queued_turns", AsyncMock())
+
+
 def test_only_an_admin_may_call_them(mock_jwt_user, mocker: pytest_mock.MockerFixture):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
     write = mocker.patch(f"{_ROUTES}.set_org_plan", AsyncMock())
@@ -64,23 +71,26 @@ def test_a_plan_needs_at_least_one_seat(mocker: pytest_mock.MockerFixture):
     write.assert_not_awaited()
 
 
+_SUMMARY = {
+    "org_id": "org-1",
+    "name": "Acme",
+    "slug": "acme",
+    "owner_user_id": None,
+    "owner_email": None,
+    "plan": None,
+    "members": 1,
+    "pending_invitations": 0,
+    "seats_in_use": 1,
+    "balance": 0,
+    "access_enabled": True,
+}
+
+
 def test_setting_a_plan_passes_the_admin_and_the_plan(
     mocker: pytest_mock.MockerFixture, admin_user_id: str
 ):
     write = mocker.patch(f"{_ROUTES}.set_org_plan", AsyncMock())
-    write.return_value = {
-        "org_id": "org-1",
-        "name": "Acme",
-        "slug": "acme",
-        "owner_user_id": None,
-        "owner_email": None,
-        "plan": None,
-        "members": 1,
-        "pending_invitations": 0,
-        "seats_in_use": 1,
-        "balance": 0,
-        "access_enabled": True,
-    }
+    write.return_value = _SUMMARY
 
     response = client.put(
         "/admin/org-plans/orgs/org-1",
@@ -96,6 +106,20 @@ def test_setting_a_plan_passes_the_admin_and_the_plan(
         "active",
         "INV-7",
     )
+
+
+def test_setting_a_plan_gives_the_orgs_queued_turns_another_look(
+    mocker: pytest_mock.MockerFixture, resumed: AsyncMock
+):
+    """A renewal releases the chat turns the ended plan held, at once."""
+    mocker.patch(f"{_ROUTES}.set_org_plan", AsyncMock(return_value=_SUMMARY))
+
+    response = client.put(
+        "/admin/org-plans/orgs/org-1", json={"tier": "BUSINESS", "seats": 5}
+    )
+
+    assert response.status_code == 200, response.text
+    resumed.assert_awaited_once_with("org-1")
 
 
 def test_credits_carry_their_reference(

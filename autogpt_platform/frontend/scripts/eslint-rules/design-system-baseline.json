@@ -235,9 +235,6 @@
   "src/app/(platform)/home/components/RecentWork/components/WorkGroup.tsx": {
     "no-restyle": 1
   },
-  "src/app/(platform)/library/components/ShareAgentDialog/ShareAgentDialog.tsx": {
-    "no-restyle": 5
-  },
   "src/app/(platform)/library/components/SharedWithTeamsSection/SharedWithTeamsSection.tsx": {
     "no-restyle": 2
   },
@@ -291,9 +288,6 @@
   },
   "src/app/(platform)/settings/organization/components/SharedMemorySection/components/HeldMemoryReviewQueue/HeldMemoryReviewQueue.tsx": {
     "no-restyle": 5
-  },
-  "src/app/(platform)/settings/organization/components/TeamSpendSection/TeamSpendSection.tsx": {
-    "no-restyle": 3
   },
   "src/app/(platform)/settings/organization/components/TeamsSection/TeamsSection.tsx": {
     "no-restyle": 8

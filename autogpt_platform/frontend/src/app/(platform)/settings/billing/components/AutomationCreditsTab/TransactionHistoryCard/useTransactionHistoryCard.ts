@@ -36,6 +36,7 @@ export function useTransactionHistoryCard() {
   const transactions = mergeTransactions(history.data?.pages ?? []);
   return {
     transactions,
+    view: history.data?.pages[0]?.view ?? null,
     isLoading: history.isLoading,
     isError: history.isError && !history.data,
     isLoadingMore: history.isFetchingNextPage,

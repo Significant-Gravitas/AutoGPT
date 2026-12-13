@@ -1534,6 +1534,77 @@ async def test_codex_dispatch_skips_platform_billing_gates() -> None:
     assert dispatch_turn_mock.call_args.kwargs["llm_credential_id"] == "cred-1"
 
 
+def _promotable() -> tuple[MagicMock, AsyncMock]:
+    """A database that admits a queued turn, and the dispatch it starts."""
+    db = MagicMock()
+    db.admit_chat_session_turn = AsyncMock(return_value="admitted")
+    db.update_chat_session_status = AsyncMock(return_value=True)
+    db.get_latest_user_message_in_session = AsyncMock(return_value=_pyd_message())
+    return db, AsyncMock()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["codex", "microsoft_365_copilot"])
+async def test_a_plan_that_cant_be_read_lets_a_queued_turn_start(route) -> None:
+    """As the HTTP gate does: an outage must not lock an organization out,
+    and the queue has no retry of its own, so a held turn would wait for
+    another of the user's turns to end."""
+    head = _queued_row()
+    head.organization_id = "team-org"
+    head.metadata.llm_auth_provider = route
+    db, dispatched = _promotable()
+
+    with (
+        _patch_queued_list([head]),
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(
+            turn_queue,
+            "org_plan_has_ended",
+            new=AsyncMock(side_effect=ConnectionError("database unavailable")),
+        ),
+        patch.object(turn_queue, "has_codex_access", new=AsyncMock(return_value=True)),
+        patch("backend.copilot.executor.utils.dispatch_turn", new=dispatched),
+        patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
+    ):
+        promoted = await turn_queue.dispatch_next_for_user("u1")
+
+    assert promoted is True
+    dispatched.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_held_for_an_ended_plan_starts_once_the_plan_is_renewed() -> None:
+    """Renewal gives the organization's queued turns another look at once,
+    rather than leaving them until another of the user's turns ends."""
+    head = _queued_row()
+    head.organization_id = "team-org"
+    head.metadata.llm_auth_provider = "codex"
+    db, dispatched = _promotable()
+    db.list_chat_session_users_by_status = AsyncMock(return_value=["u1"])
+    ended = AsyncMock(return_value=True)
+    # Queued until it is promoted.
+    queued = AsyncMock(side_effect=[[head], [head], []])
+
+    with (
+        patch.object(turn_queue, "list_queued_sessions", new=queued),
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "org_plan_has_ended", new=ended),
+        patch.object(turn_queue, "has_codex_access", new=AsyncMock(return_value=True)),
+        patch("backend.copilot.executor.utils.dispatch_turn", new=dispatched),
+        patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
+    ):
+        assert await turn_queue.dispatch_next_for_user("u1") is False
+        dispatched.assert_not_awaited()
+
+        ended.return_value = False  # staff renew the plan
+        await turn_queue.resume_queued_turns("team-org")
+
+    dispatched.assert_awaited_once()
+    db.list_chat_session_users_by_status.assert_awaited_once_with(
+        organization_id="team-org", status="queued"
+    )
+
+
 @pytest.mark.asyncio
 async def test_promotion_rechecks_the_advanced_tier_before_spending() -> None:
     """A queued Advanced turn is a decision to spend, taken later.

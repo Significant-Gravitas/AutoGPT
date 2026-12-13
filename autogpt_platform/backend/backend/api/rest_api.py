@@ -73,6 +73,7 @@ import backend.api.features.orgs.grant_routes
 import backend.api.features.orgs.invitation_routes
 import backend.api.features.orgs.invitee_routes
 import backend.api.features.orgs.memory_routes
+import backend.api.features.orgs.plan_status_routes
 import backend.api.features.orgs.routes as org_routes
 import backend.api.features.orgs.team_routes
 import backend.api.features.otto.routes
@@ -699,6 +700,11 @@ app.include_router(
 )
 app.include_router(
     org_routes.router,
+    tags=["v2", "orgs"],
+    prefix="/api/orgs",
+)
+app.include_router(
+    backend.api.features.orgs.plan_status_routes.router,
     tags=["v2", "orgs"],
     prefix="/api/orgs",
 )

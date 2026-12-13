@@ -15,7 +15,12 @@ from backend.data.tenancy import live_org_context_barrier
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from . import grant_db
-from .grant_model import CreateGrantRequest, GrantResponse, ReceivedGrantResponse
+from .grant_model import (
+    CreateGrantRequest,
+    GrantListResponse,
+    GrantResponse,
+    ReceivedGrantResponse,
+)
 from .rollout import require_org_collaboration
 
 router = APIRouter()
@@ -82,7 +87,7 @@ async def list_grants(
         RequestContext,
         Security(requires_org_permission(OrgAction.SHARE_RESOURCES)),
     ],
-) -> list[GrantResponse]:
+) -> GrantListResponse:
     await require_org_collaboration(ctx.user_id)
     async with _live_share_action(ctx, org_id) as is_org_admin:
         try:

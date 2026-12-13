@@ -40,6 +40,17 @@ def _no_bans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _no_ended_org_plans(mocker):
+    """No organization's plan has ended unless a test says so. Without this
+    the lookup goes to a plan cache and DatabaseManager these tests don't run,
+    and waits out its retries."""
+    for module in ("backend.executor.scheduler", "backend.copilot.turn_queue"):
+        mocker.patch(
+            f"{module}.org_plan_has_ended", new=mocker.AsyncMock(return_value=False)
+        )
+
+
+@pytest.fixture(autouse=True)
 def _default_team_untenanted(mocker):
     """Default the born-tenanted fallback to a no-op for executor tests.
 

@@ -12,6 +12,11 @@ organization the work runs in:
   owner with personal Pro is paywalled in their team organization until it has
   a plan, and the refusal asks for the organization's plan, never for a
   personal upgrade. With payments off, members aren't paywalled either.
+- **A team organization whose plan has ended** (past its end date and grace
+  days) is read-only: the refusal says so (``org_plan_ended``), and work that
+  needs no plan of its own, such as a chat on the person's own AI connection,
+  asks :func:`org_plan_has_ended` instead. Nothing is removed, and everything
+  works again once an admin extends or replaces the plan.
 
 Otto's usage limits and workspace storage follow the tier decided here, per
 person: each seat gets the whole tier's limits (``entitlement_limits.py``).
@@ -37,13 +42,20 @@ from backend.util.platform_payment import is_platform_payment_enabled
 
 logger = logging.getLogger(__name__)
 
-PaywallReason = Literal["no_plan", "org_plan_required", "not_member", "org_inactive"]
+PaywallReason = Literal[
+    "no_plan", "org_plan_required", "org_plan_ended", "not_member", "org_inactive"
+]
 
 _REFUSALS: dict[PaywallReason, str] = {
     "no_plan": "A subscription is required to {action}. Upgrade to continue.",
     "org_plan_required": (
         "This organization needs an active plan to {action}. Ask its owner to "
         "contact AutoGPT about a team plan."
+    ),
+    "org_plan_ended": (
+        "This organization's plan has ended, so you can't {action} until it's "
+        "renewed. Its workflows and chats stay open to read. Its owner can "
+        "contact AutoGPT to renew it."
     ),
     "not_member": "You aren't an active member of this organization.",
     "org_inactive": "This organization is no longer active.",
@@ -182,6 +194,39 @@ async def enforce_entitlement(
         raise UserPaywalledError(paywall_message(reason, action))
 
 
+async def org_plan_has_ended(org_id: str | None) -> bool:
+    """Whether *org_id* is a team organization made read-only by the end of
+    its plan (:meth:`OrgPlanSnapshot.ended_plan`), with payments on.
+
+    Unlike :func:`paywall_reason` it never reads a person's own plan, so work
+    that needs no plan of its own but still runs in the organization (a chat
+    on the person's own AI connection, a schedule firing) can ask it. With
+    payments off it reads nothing, as the scheduler and the turn queue ask
+    it for every run. Lookup errors propagate.
+    """
+    if not org_id or not is_platform_payment_enabled():
+        return False
+    snapshot = await get_org_plan_snapshot(org_id)
+    return snapshot.ended_plan() is not None
+
+
+async def refuse_if_org_plan_ended(
+    org_id: str | None, *, action: str = "use this feature"
+) -> None:
+    """HTTP gate for work that needs no plan of its own: refused with the
+    plan-ended message while the organization is read-only. Unlike
+    :func:`enforce_entitlement`, which answers 503, a lookup that fails lets
+    the work through: it needs no plan, and an outage must not lock an
+    organization out of it."""
+    try:
+        ended = await org_plan_has_ended(org_id)
+    except Exception as exc:
+        logger.warning(f"Could not read whether the plan of org {org_id} ended: {exc}")
+        return
+    if ended:
+        raise UserPaywalledError(paywall_message("org_plan_ended", action))
+
+
 async def enforce_payment_paywall(
     ctx: RequestContext = fastapi.Security(get_request_context),
 ) -> None:
@@ -217,6 +262,8 @@ async def _org_paywall_reason(
         return None
     if not is_platform_payment_enabled():
         return None
+    if team.ended_plan() is not None:
+        return "org_plan_ended"
     return "org_plan_required"
 
 

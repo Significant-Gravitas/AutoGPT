@@ -7,6 +7,7 @@ from fastapi.params import Depends as DependsParameter
 
 from backend.api.org_rollout import require_personal_scope_without_collaboration
 from backend.data.request_scopes import answer_views_from_checks
+from backend.data.spend_view import SpendView, live_spend_view
 from backend.data.tenancy import (
     get_user_team_ids,
     live_actor_org_permission_barrier,
@@ -98,6 +99,30 @@ def requires_live_org_permission(
                 yield ctx
 
     return cast(autogpt_auth_lib.RequestContext, live_dependency(dependency))
+
+
+def requires_live_spend_view() -> SpendView:
+    """The caller's view of the active organization's charges
+    (`backend.data.spend_view`), from their membership read live, which stays
+    held while the route reads them. Every member has one; a caller who isn't
+    a member is refused."""
+
+    async def spend_view_dependency(
+        ctx: autogpt_auth_lib.RequestContext = Security(
+            autogpt_auth_lib.requires_org_permission(
+                autogpt_auth_lib.OrgAction.VIEW_ORG
+            )
+        ),
+    ) -> AsyncIterator[SpendView]:
+        if ctx.org_id is None:
+            raise HTTPException(403, detail="Organization access is inactive")
+        async with live_spend_view(ctx.user_id, ctx.org_id, bounded_wait=True) as view:
+            if view is None:
+                raise HTTPException(403, detail="Organization access is inactive")
+            with credential_scope(ctx.org_id):
+                yield view
+
+    return cast(SpendView, live_dependency(spend_view_dependency))
 
 
 def requires_live_actor_org_permission(

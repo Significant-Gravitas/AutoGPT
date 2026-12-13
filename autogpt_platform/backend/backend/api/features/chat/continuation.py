@@ -37,7 +37,7 @@ from backend.copilot.pending_message_helpers import (
 )
 from backend.copilot.response_model import StreamStatus
 from backend.copilot.session_permissions import resolve_session_permissions
-from backend.data.entitlement import enforce_entitlement
+from backend.data.entitlement import enforce_entitlement, refuse_if_org_plan_ended
 from backend.integrations.codex.access import enforce_codex_access_http
 
 logger = logging.getLogger(__name__)
@@ -127,7 +127,11 @@ async def _admit(session: ChatSessionInfo, user_id: str, org_id: str | None) -> 
     if route == "platform":
         await enforce_entitlement(user_id, org_id)
         await enforce_platform_allowance(user_id, org_id)
-    elif route == "codex":
+        return
+    # The person's own connection needs no plan, but an organization whose
+    # plan has ended is read-only whatever the connection.
+    await refuse_if_org_plan_ended(org_id, action="send messages")
+    if route == "codex":
         await enforce_codex_access_http(user_id)
     elif route == "microsoft_365_copilot":
         # Microsoft 365 Copilot answers plain messages: it has none of

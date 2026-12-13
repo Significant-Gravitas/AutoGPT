@@ -16,10 +16,14 @@ from fastapi.responses import StreamingResponse
 
 from backend.api.features.store import exceptions as store_exceptions
 from backend.api.features.store import media as store_media
-from backend.api.live_auth import requires_live_org_permission
+from backend.api.live_auth import (
+    requires_live_org_permission,
+    requires_live_spend_view,
+)
 from backend.api.org_rollout import org_rollout_cleanup
+from backend.data import org_spend
 from backend.data.entitlement import covering_org_to_open
-from backend.data.org_credit import get_org_spend_by_team
+from backend.data.spend_view import SpendView
 from backend.data.tenancy import live_org_permission_barrier
 
 from . import db as org_db
@@ -31,8 +35,6 @@ from .model import (
     OrgAliasResponse,
     OrgMemberResponse,
     OrgResponse,
-    OrgSpendResponse,
-    TeamSpendBucket,
     TransferOwnershipRequest,
     UpdateMemberRequest,
     UpdateOrgData,
@@ -470,30 +472,26 @@ async def transfer_ownership(
 
 @router.get(
     "/{org_id}/spend",
-    summary="Per-team spend breakdown",
+    summary="Spend by team and person",
     tags=["orgs"],
 )
 async def get_org_spend(
     org_id: str,
-    ctx: Annotated[
-        RequestContext,
-        requires_live_org_permission(OrgAction.MANAGE_BILLING),
-    ],
+    view: Annotated[SpendView, requires_live_spend_view()],
     from_time: Annotated[datetime | None, Query(alias="from")] = None,
     to_time: Annotated[datetime | None, Query(alias="to")] = None,
-) -> OrgSpendResponse:
-    """Credits spent by the org, grouped by the team each debit was attributed to.
-
-    Requires org-level MANAGE_BILLING (owner or billing_manager). Usage with no
-    team attribution — org-home spend and legacy personal-org migrations — is
-    reported in a single bucket with ``team_id = null``.
+) -> org_spend.OrgSpend:
+    """Credits spent in the org, by the team each charge was in and the person
+    it was for, counting the charges the caller's role covers: every charge
+    for the owner, admins and billing managers, their team's and their own for
+    a team's admin, their own for anyone else. Charges with no team (work at
+    the org's home, legacy personal-org migrations) form the bucket whose
+    ``team_id`` is null.
     """
-    await require_org_collaboration(ctx.user_id)
-    _verify_org_path(ctx, org_id)
-    buckets = await get_org_spend_by_team(
-        org_id, start_time=from_time, end_time=to_time
-    )
-    return OrgSpendResponse(teams=[TeamSpendBucket(**bucket) for bucket in buckets])
+    await require_org_collaboration(view.user_id)
+    if view.organization_id != org_id:
+        raise HTTPException(403, detail="Not a member of this organization")
+    return await org_spend.get_org_spend(view, start_time=from_time, end_time=to_time)
 
 
 # --- Aliases ---
