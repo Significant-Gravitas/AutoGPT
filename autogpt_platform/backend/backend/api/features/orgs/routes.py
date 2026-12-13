@@ -77,8 +77,8 @@ async def list_orgs(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> list[OrgResponse]:
     orgs = await org_db.list_user_orgs(user_id)
-    # An account whose only organization is its personal one gets it as
-    # before, without the gate being asked.
+    # A personal-only list is returned without asking the gate, so the common
+    # case reads nothing more.
     if all(org.is_personal for org in orgs):
         return orgs
     if await org_collaboration_enabled(user_id):

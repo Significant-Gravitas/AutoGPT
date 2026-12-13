@@ -23,7 +23,10 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi import FastAPI, HTTPException, Request, Security
 
 from backend.api.features.orgs.db import get_user_default_team
-from backend.api.features.orgs.rollout import org_collaboration_enabled
+from backend.api.features.orgs.rollout import (
+    COLLABORATION_REFUSED,
+    org_collaboration_enabled,
+)
 
 _Endpoint = TypeVar("_Endpoint", bound=Callable[..., object])
 _cleanup_endpoints: set[Callable[..., object]] = set()
@@ -78,5 +81,5 @@ async def require_personal_scope_without_collaboration(
         return
     raise HTTPException(
         status_code=403,
-        detail="Organization collaboration is not enabled for this account",
+        detail=COLLABORATION_REFUSED,
     )

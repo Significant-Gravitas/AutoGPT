@@ -10,15 +10,15 @@ from backend.data.org_access import (
 )
 from backend.util.feature_flag import Flag, _env_flag_override, evaluate_feature_flag
 
+# The one refusal both the route checks and the request boundary give.
+COLLABORATION_REFUSED = "Organization collaboration is not enabled for this account"
+
 
 async def require_org_collaboration(
     user_id: str, *, recheck_refusal: bool = False
 ) -> None:
     if not await org_collaboration_enabled(user_id, recheck_refusal=recheck_refusal):
-        raise HTTPException(
-            status_code=403,
-            detail="Organization collaboration is not enabled for this account",
-        )
+        raise HTTPException(status_code=403, detail=COLLABORATION_REFUSED)
 
 
 async def org_collaboration_enabled(
