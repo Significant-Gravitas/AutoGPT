@@ -1246,18 +1246,24 @@ _USAGE_WAIT_SPREAD_SECONDS = 300
 # runs within the hour of the renewal; it gives up after 90 days.
 _PLAN_ENDED_RECHECK = timedelta(hours=1)
 _MAX_PLAN_ENDED_WAITS = 24 * 90
-# Every retry count but the plan's own, which each hourly re-check starts
-# over: only the re-checks count toward the hold's 90 days.
-_RETRIES_EACH_PLAN_RECHECK_STARTS_OVER = {
-    "cap_retry_count": 0,
-    "expert_lookup_retry_count": 0,
-    "plan_lookup_retry_count": 0,
-    "limits_retry_count": 0,
-    "usage_wait_count": 0,
-}
 _RetryKind = Literal[
     "cap", "expert_lookup", "plan_lookup", "limits", "usage", "plan_ended"
 ]
+# The job field that counts each kind of retry: the one list the retry path,
+# the plan hold and the record of a new follow-up all read.
+_RETRY_COUNT_FIELDS: dict[_RetryKind, str] = {
+    "cap": "cap_retry_count",
+    "expert_lookup": "expert_lookup_retry_count",
+    "plan_lookup": "plan_lookup_retry_count",
+    "limits": "limits_retry_count",
+    "usage": "usage_wait_count",
+    "plan_ended": "plan_ended_wait_count",
+}
+# Every retry count but the plan's own, which each hourly re-check starts
+# over: only the re-checks count toward the hold's 90 days.
+_RETRIES_EACH_PLAN_RECHECK_STARTS_OVER = {
+    field: 0 for kind, field in _RETRY_COUNT_FIELDS.items() if kind != "plan_ended"
+}
 _MAX_RETRIES: dict[_RetryKind, int] = {
     "cap": _MAX_CAP_RETRIES,
     "expert_lookup": _MAX_EXPERT_LOOKUP_RETRIES,
@@ -1363,17 +1369,11 @@ async def _reschedule_one_shot(
     a transient expert lookup does not consume the concurrency-cap budget.
     The retry fires a few minutes out, or at *run_at* when given.
     """
-    counts: dict[_RetryKind, int] = {
-        "cap": args.cap_retry_count,
-        "expert_lookup": args.expert_lookup_retry_count,
-        "plan_lookup": args.plan_lookup_retry_count,
-        "limits": args.limits_retry_count,
-        "usage": args.usage_wait_count,
-        "plan_ended": args.plan_ended_wait_count,
-    }
-    retry_count = counts[retry_kind]
+    counts = args.model_dump(include=set(_RETRY_COUNT_FIELDS.values()))
+    field = _RETRY_COUNT_FIELDS[retry_kind]
+    retry_count = counts[field]
     max_retries = _MAX_RETRIES[retry_kind]
-    counts[retry_kind] = retry_count + 1
+    counts[field] = retry_count + 1
 
     if retry_count >= max_retries:
         logger.log(
@@ -1396,12 +1396,7 @@ async def _reschedule_one_shot(
             message=args.message,
             run_at=new_run_at,
             name=f"{args.schedule_id or 'copilot'}-{name_suffix}",
-            cap_retry_count=counts["cap"],
-            expert_lookup_retry_count=counts["expert_lookup"],
-            plan_lookup_retry_count=counts["plan_lookup"],
-            limits_retry_count=counts["limits"],
-            usage_wait_count=counts["usage"],
-            plan_ended_wait_count=counts["plan_ended"],
+            **counts,
             # Preserve the user's timezone across the reschedule so the new
             # one-shot job's trigger/timezone matches the original request.
             user_timezone=args.user_timezone,
@@ -4392,14 +4387,7 @@ class Scheduler(AppService):
         # after a refused fire carries a retry count (a held one, every
         # hour): neither is recorded again.
         put_back = any(
-            (
-                cap_retry_count,
-                expert_lookup_retry_count,
-                plan_lookup_retry_count,
-                limits_retry_count,
-                usage_wait_count,
-                plan_ended_wait_count,
-            )
+            job_args.model_dump(include=set(_RETRY_COUNT_FIELDS.values())).values()
         )
         if purpose == "followup" and not put_back:
             _record_copilot_turn_schedule_created(

@@ -52,6 +52,7 @@ from backend.executor.scheduler import (
     _MAX_LIMITS_RETRIES,
     _MAX_PLAN_LOOKUP_RETRIES,
     _MAX_USAGE_WAITS,
+    _RETRY_COUNT_FIELDS,
     _USAGE_WAIT_SPREAD_SECONDS,
     CopilotTurnJobArgs,
     CopilotTurnJobInfo,
@@ -3818,6 +3819,19 @@ _RETRY_COUNTS = (
     "limits_retry_count",
     "usage_wait_count",
 )
+
+
+def test_every_retry_count_of_a_turn_job_is_in_the_one_list():
+    """The retry path, the plan hold and the record of a new follow-up all
+    read ``_RETRY_COUNT_FIELDS``: a count missing from it would carry across
+    the hold, or a follow-up put back with it would be recorded as new."""
+    counts = {
+        name
+        for name in CopilotTurnJobArgs.model_fields
+        if name.endswith(("_retry_count", "_wait_count"))
+    }
+
+    assert counts == set(_RETRY_COUNT_FIELDS.values())
 
 
 @pytest.mark.asyncio

@@ -30,6 +30,7 @@ from backend.copilot.rate_limit import (
 )
 from backend.executor.scheduler import (
     _MAX_AT_RESET_RETRIES,
+    _MAX_PLAN_ENDED_WAITS,
     CopilotTurnJobArgs,
     Jobstores,
     Scheduler,
@@ -309,6 +310,33 @@ async def test_one_in_an_org_whose_plan_ended_waits_for_the_renewal(
         await _fire(held.model_copy(update={"plan_ended_wait_count": 1}))
 
     fire_env.dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "waits, put_back",
+    [(_MAX_PLAN_ENDED_WAITS - 1, True), (_MAX_PLAN_ENDED_WAITS, False)],
+    ids=["the-last-check-of-90-days", "after-90-days"],
+)
+async def test_a_hold_ends_after_90_days_of_hourly_checks(fire_env, waits, put_back):
+    """A plan not renewed in 90 days drops the turn rather than checking
+    forever; up to then each check puts it back."""
+    chat = _chat()
+    chat.session.organization_id = "team-org"
+    chat.session.team_id = "team-1"
+    fire_env.load.return_value = chat
+    held = _args(
+        "send",
+        organization_id="team-org",
+        team_id="team-1",
+        plan_ended_wait_count=waits,
+    )
+
+    with patch(f"{_SCHEDULER}.org_plan_has_ended", AsyncMock(return_value=True)):
+        await _fire(held)
+
+    fire_env.dispatch.assert_not_awaited()
+    assert fire_env.client.add_copilot_turn_schedule.await_count == int(put_back)
 
 
 @pytest.mark.asyncio
