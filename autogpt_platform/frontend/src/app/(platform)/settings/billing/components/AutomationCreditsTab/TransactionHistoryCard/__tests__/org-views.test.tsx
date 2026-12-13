@@ -155,7 +155,7 @@ describe("An organization's history, by role", () => {
 
     expect(
       await screen.findByText(
-        /^What each charge was for is visible to the owner/,
+        "Every change to this organization's credits, with whose work each charge was and its team. What each charge was for is visible to the owner and admins.",
       ),
     ).toBeDefined();
     expect(screen.getByText("Bo · Beta")).toBeDefined();
