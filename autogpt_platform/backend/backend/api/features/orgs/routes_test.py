@@ -202,6 +202,8 @@ class TestOrgDbCreateOrg:
         self.prisma.organizationprofile.create = AsyncMock()
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
+        # The creator holds no admin's grant, so nothing switches the org on.
+        self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
         mocker.patch(
             "backend.api.features.orgs.db.transaction",
@@ -2963,6 +2965,7 @@ class TestPRReviewBugs:
         self.prisma.organizationprofile.create = AsyncMock()
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
+        self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
 
         await create_org(name="Test", slug="test", user_id=USER_ID)
 
