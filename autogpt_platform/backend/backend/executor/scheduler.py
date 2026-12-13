@@ -495,7 +495,11 @@ async def _execute_graph(**kwargs):
         # Expected while the owner has no subscription: skip quietly. The
         # schedule stays registered so it resumes on its own once they
         # subscribe, and a recurring tick is not an error worth paging on.
-        logger.info(f"Skipping scheduled run for graph #{args.graph_id}: {e}")
+        # The refusal's words are for a person, so the log names its reason.
+        logger.info(
+            f"Skipping scheduled run for graph #{args.graph_id} in org "
+            f"{args.organization_id}: refused ({e.reason or 'paywalled'})"
+        )
     except UserBannedError as e:
         # Kept registered, so the schedule resumes if the ban is lifted.
         logger.info(f"Skipping scheduled run for graph #{args.graph_id}: {e}")

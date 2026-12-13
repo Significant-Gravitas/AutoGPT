@@ -24,6 +24,7 @@ from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.copilot.response_model import StreamToolOutputAvailable
 from backend.copilot.tools.models import ExecutionStartedResponse
+from backend.data import entitlement
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.executor.direct_block_execution import DirectBlockExecutionBusyError
 from backend.util.exceptions import InsufficientBalanceError
@@ -869,6 +870,27 @@ def test_execute_graph_block_paywall_propagates(monkeypatch: pytest.MonkeyPatch)
             "/blocks/00000000-0000-0000-0000-000000000001/execute",
             json={},
         )
+
+
+def test_an_ended_plans_refusal_names_nobody_on_the_v1_api(
+    mocker: pytest_mock.MockerFixture,
+):
+    """As on v2: the External API tells an active member to ask "its owner",
+    and doesn't read the owner's name."""
+    mocker.patch.object(
+        entitlement, "paywall_reason", AsyncMock(return_value="org_plan_ended")
+    )
+    members = MagicMock(
+        query_renewal_role=AsyncMock(return_value="member"),
+        query_owner_display_name=AsyncMock(return_value="Dana"),
+    )
+    mocker.patch.object(entitlement, "org_plan_db", return_value=members)
+
+    with pytest.raises(UserPaywalledError) as refused:
+        client.post("/blocks/00000000-0000-0000-0000-000000000001/execute", json={})
+
+    assert str(refused.value).endswith("Ask its owner to renew it.")
+    members.query_owner_display_name.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
