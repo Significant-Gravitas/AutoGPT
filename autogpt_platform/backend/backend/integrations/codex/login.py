@@ -20,6 +20,7 @@ from backend.integrations.codex.models import (
 )
 from backend.integrations.credential_scope import credential_organization_id
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 logger = logging.getLogger(__name__)
 
@@ -467,7 +468,12 @@ class CodexLoginCoordinator:
         login_id: str,
         cancel_event: asyncio.Event,
     ) -> bool:
+        """Ends when the sign-in stops being pending or is cancelled by its
+        event, or when this task is cancelled, even by a cancel a check
+        dropped: `_wait_for_login` waits for it to end before it releases
+        the owner's slot."""
         while True:
+            raise_a_dropped_cancel()
             if cancel_event.is_set():
                 return True
             async with self._state_store.locked(user_id):
@@ -488,7 +494,11 @@ class CodexLoginCoordinator:
                 pass
 
     async def _keep_owner_lease_alive(self, user_id: str, login_id: str) -> None:
+        """Ends when the sign-in stops being pending, or when it is
+        cancelled, even by a cancel a refresh dropped: `start` waits for it
+        to end."""
         while True:
+            raise_a_dropped_cancel()
             await asyncio.sleep(self._state_poll_interval_seconds)
             async with self._state_store.locked(user_id):
                 state = await self._state_store.get(user_id, login_id)

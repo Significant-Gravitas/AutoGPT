@@ -23,6 +23,7 @@ from backend.data.sharing.workspace_refs import (
 )
 from backend.data.tenancy import live_resource_access_barrier
 from backend.platform_linking.models import ChatTurnHandle, TurnDenial
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
 from backend.util.settings import Settings
 from backend.util.tenancy_urls import copilot_path
@@ -741,10 +742,12 @@ async def _keep_typing(adapter: PlatformAdapter, target_id: str) -> None:
     """Re-fire the typing indicator so it doesn't expire mid-stream.
 
     Cadence is the adapter's ``typing_refresh_interval`` — platform indicators
-    auto-expire at different rates.
+    auto-expire at different rates. Ends when it is cancelled, even by a
+    cancel a call dropped: the turn waits for it to end.
     """
     try:
         while True:
+            raise_a_dropped_cancel()
             await adapter.start_typing(target_id)
             await sleep(adapter.typing_refresh_interval)
     except asyncio.CancelledError:

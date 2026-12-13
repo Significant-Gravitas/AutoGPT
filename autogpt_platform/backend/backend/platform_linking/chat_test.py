@@ -1,5 +1,6 @@
 """Tests for chat-turn orchestration — esp. the duplicate-message guard."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -13,8 +14,10 @@ from backend.copilot.bot.adapters.base import MessageContext
 from backend.copilot.bot.prompt import PendingMessage, format_batch
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
+from backend.util.testing import DroppedCancel
 
 from .chat import (
+    PlatformLinkLeaseGuard,
     ensure_chat_session,
     evaluate_turn_gate,
     list_user_chats,
@@ -66,6 +69,26 @@ def _mock_live_tenant_access():
         patch("backend.platform_linking.chat.orgs_db", return_value=orgs),
     ):
         yield
+
+
+@pytest.mark.asyncio
+async def test_a_link_guard_returns_when_its_check_drops_the_cancel():
+    """The work ends while the loop watching the link is mid-check, and that
+    check drops the cancel that stops the loop, as a service RPC opening a
+    connection does. The guard still returns, so the link's lease can be
+    released."""
+    check = DroppedCancel(armed=False)
+    guard = PlatformLinkLeaseGuard(
+        MagicMock(is_platform_link_lease_active=check.call), "lease-1"
+    )
+
+    async def work() -> str:
+        check.armed = True
+        await check.in_flight.wait()
+        return "done"
+
+    assert await asyncio.wait_for(guard.run(work()), 10) == "done"
+    assert check.dropped
 
 
 def _owns(answer: bool) -> AsyncMock:

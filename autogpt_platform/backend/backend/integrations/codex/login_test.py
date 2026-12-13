@@ -27,6 +27,7 @@ from backend.integrations.codex.models import (
     CodexLoginCompletion,
     CodexRateLimitsSnapshot,
 )
+from backend.util.testing import DroppedCancel
 
 
 class FakeSession:
@@ -561,6 +562,40 @@ async def test_redis_state_never_contains_device_code_or_verification_url():
     ):
         assert await store.refresh_active("user-123", "login-123")
     assert sorted(redis.expirations.values()) == [30, 1200]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loop", ["owner lease", "pending watch"])
+async def test_a_sign_in_loop_ends_when_a_refresh_drops_the_cancel(loop: str):
+    """`start` and `_wait_for_login` stop these loops, and wait for them,
+    while the sign-in can still be pending, before the owner's slot is
+    released. A refresh that drops that cancel, as redis-py's can on Python
+    3.11, mustn't keep the loop, and so the slot, alive."""
+    user_id, login_id = "user-123", "login-123"
+    state_store = MemoryStateStore()
+    assert await state_store.claim(
+        CodexSharedLoginState(user_id=user_id, status="pending"), login_id
+    )
+    refresh = DroppedCancel()
+    state_store.refresh_active = refresh.call
+    coordinator = CodexLoginCoordinator(
+        transport_factory=MagicMock(),
+        state_store=state_store,
+        credentials_manager=MagicMock(),
+        state_poll_interval_seconds=0.001,
+    )
+    watch = asyncio.create_task(
+        coordinator._keep_owner_lease_alive(user_id, login_id)
+        if loop == "owner lease"
+        else coordinator._wait_until_not_pending(user_id, login_id, asyncio.Event())
+    )
+    await asyncio.wait_for(refresh.in_flight.wait(), 10)
+
+    watch.cancel()
+    done, _ = await asyncio.wait([watch], timeout=10)
+
+    assert watch in done
+    assert refresh.dropped
 
 
 @pytest.mark.asyncio

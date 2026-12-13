@@ -22,6 +22,7 @@ from backend.data.lease_holder import (
 )
 from backend.data.lease_mode import is_unheld, leases_off, new_unheld_lease_id
 from backend.data.tenancy import ResourceAccess, context_without_live_tenancy_scopes
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -183,12 +184,15 @@ class _LiveGuard(ABC):
             await asyncio.shield(self._heartbeat)
 
     async def _check_until_lost(self) -> None:
-        """Ends when a check fails. A check that gets no answer, or hangs, is
+        """Ends when a check fails, or when it is cancelled, even by a cancel
+        a check dropped (`raise_a_dropped_cancel`): whoever stops the checks
+        waits for them to end. A check that gets no answer, or hangs, is
         tried again while the last good one was sent within
         `unanswered_grace_seconds`: for a lease, recently enough that the
         database manager still holds it and its locks."""
         confirmed = monotonic()
         while True:
+            raise_a_dropped_cancel()
             await asyncio.sleep(self.check_interval)
             sent = monotonic()
             try:
@@ -413,7 +417,11 @@ class AgentGraphAttachmentLeaseGuard:
             raise LiveResourceAccessRevoked("graph_attachment_lease_lost")
 
     async def _wait_for_loss(self) -> None:
+        """Ends when a check fails, or when it is cancelled, even by a cancel
+        a check dropped: `run` waits for it to end before its lease can be
+        released."""
         while True:
+            raise_a_dropped_cancel()
             await asyncio.sleep(0.1)
             await self.validate()
 

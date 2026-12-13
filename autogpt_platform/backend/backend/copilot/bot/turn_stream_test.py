@@ -1,11 +1,13 @@
 """Tests for the per-turn streaming helpers, focused on live draft previews."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from backend.copilot.prompting import NO_REPLY
 from backend.platform_linking.models import ChannelCard
+from backend.util.testing import DroppedCancel
 
 from .adapters.base import ChannelType, MessageContext, StreamDraftOutcome
 from .options import TurnOptions
@@ -181,6 +183,44 @@ class TestStreamBatchDrafts:
         adapter.send_stream_draft.assert_not_awaited()
         adapter.send_message.assert_awaited_once()
         assert adapter.send_message.await_args.args[1] == "Hello world"
+
+
+class TestTypingIndicator:
+    @pytest.mark.asyncio
+    async def test_a_turn_ends_when_its_typing_call_drops_the_cancel(self):
+        """Once the reply is out, the turn stops the typing loop and waits
+        for it. A typing call that drops that cancel, as an httpx request
+        opening a connection does (Telegram's and Teams' clients), mustn't
+        keep the loop, and so the turn, going."""
+        adapter = _adapter()
+        adapter.typing_refresh_interval = 0.01
+        typing = DroppedCancel(armed=False)
+        adapter.start_typing = typing.call
+        api = MagicMock()
+
+        async def _stream(*args, **kwargs):
+            typing.armed = True
+            await typing.in_flight.wait()
+            yield "Hello"
+            await kwargs["on_finish"]()
+
+        api.stream_chat = _stream
+        with _patch_redis():
+            turn = asyncio.create_task(
+                TurnStreamer(api).stream_batch(
+                    [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                    _ctx(),
+                    adapter,
+                    "42",
+                )
+            )
+            done, _ = await asyncio.wait([turn], timeout=10)
+
+        assert turn in done
+        turn.result()
+        assert typing.dropped
+        adapter.send_message.assert_awaited_once()
+        adapter.stop_typing.assert_awaited_once()
 
 
 class TestNoReply:
