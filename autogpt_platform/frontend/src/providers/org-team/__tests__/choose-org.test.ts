@@ -31,4 +31,10 @@ describe("chooseOrg", () => {
   it("opens the personal one when the covering one isn't listed either", () => {
     expect(chooseOrg(ORGS, null, null, "left-since")).toBe("personal");
   });
+
+  it("opens the caller's own personal organization, as the server names it, not the first personal one listed", () => {
+    const listed = [org("someone-elses", true), ...ORGS];
+
+    expect(chooseOrg(listed, null, null, null, "personal")).toBe("personal");
+  });
 });

@@ -11,6 +11,7 @@ import {
   ORG_HEADER_NAME,
   TEAM_HEADER_NAME,
 } from "@/services/org-team/header-names";
+import { handleRefusedOrganization } from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
 import type {
   AddUserCreditsResponse,
@@ -792,6 +793,11 @@ export default class BackendAPI {
     if (!response.ok) {
       const error = await handleFetchError(response);
       handleRefusedAccount(error.status, error.response);
+      handleRefusedOrganization(
+        error.status,
+        error.response,
+        tenantHeaders[ORG_HEADER_NAME],
+      );
       throw error;
     }
 
@@ -827,6 +833,7 @@ export default class BackendAPI {
     }
 
     return new Promise((resolve, reject) => {
+      const tenantHeaders = this.getTenantHeaders();
       const xhr = new XMLHttpRequest();
 
       if (onProgress) {
@@ -858,6 +865,11 @@ export default class BackendAPI {
           try {
             const errorData = JSON.parse(xhr.responseText);
             handleRefusedAccount(xhr.status, errorData);
+            handleRefusedOrganization(
+              xhr.status,
+              errorData,
+              tenantHeaders[ORG_HEADER_NAME],
+            );
             if (errorData.detail) {
               if (
                 typeof errorData.detail === "string" &&
@@ -887,7 +899,7 @@ export default class BackendAPI {
       });
 
       xhr.open("POST", url);
-      for (const [name, value] of Object.entries(this.getTenantHeaders())) {
+      for (const [name, value] of Object.entries(tenantHeaders)) {
         xhr.setRequestHeader(name, value);
       }
       xhr.withCredentials = true;
@@ -979,6 +991,11 @@ export default class BackendAPI {
     if (!response.ok) {
       const error = await handleFetchError(response);
       handleRefusedAccount(error.status, error.response);
+      handleRefusedOrganization(
+        error.status,
+        error.response,
+        tenantHeaders[ORG_HEADER_NAME],
+      );
       if (
         isAuthenticationError(response, error.message) &&
         isLogoutInProgress()

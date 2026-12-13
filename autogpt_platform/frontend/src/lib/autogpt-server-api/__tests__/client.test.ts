@@ -325,7 +325,7 @@ describe("BackendAPI on a banned account", () => {
       (api: BackendAPI) => api.uploadFile(new File(["x"], "x.txt")),
     ],
   ])("signs the user out when %s is refused", async (_, call) => {
-    vi.stubGlobal("XMLHttpRequest", RefusedXHR);
+    vi.stubGlobal("XMLHttpRequest", refusingXHR(banned));
 
     await expect(
       call(new BackendAPI("http://test", "ws://test")),
@@ -333,10 +333,91 @@ describe("BackendAPI on a banned account", () => {
 
     expect(replace).toHaveBeenCalledWith("/logout?reason=banned");
   });
+});
 
-  class RefusedXHR {
+describe("BackendAPI in a team organization the caller was removed from", () => {
+  const notAMember = JSON.stringify({
+    detail: "User is not an active member of this organization",
+  });
+  const PERSONAL = {
+    id: "personal-1",
+    name: "Personal",
+    slug: "personal",
+    avatarUrl: null,
+    isPersonal: true,
+    memberCount: 1,
+  };
+  const TEAM_ORG = {
+    ...PERSONAL,
+    id: "acme",
+    name: "Acme",
+    slug: "acme",
+    isPersonal: false,
+    memberCount: 3,
+  };
+
+  beforeEach(() => {
+    useOrgTeamStore.setState({
+      activeOrgID: TEAM_ORG.id,
+      activeTeamID: null,
+      orgs: [PERSONAL, TEAM_ORG],
+      teams: [],
+      isLoaded: true,
+      personalOrgID: PERSONAL.id,
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(notAMember, {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    useOrgTeamStore.setState({
+      activeOrgID: null,
+      orgs: [],
+      teams: [],
+      personalOrgID: null,
+    });
+    window.localStorage.clear();
+  });
+
+  it.each([
+    [
+      "a request",
+      (api: BackendAPI) => (api as any)._makeClientRequest("GET", "/x"),
+    ],
+    [
+      "an upload",
+      (api: BackendAPI) =>
+        (api as any)._uploadFile("/upload", new File(["x"], "x.txt")),
+    ],
+    [
+      "an upload with progress",
+      (api: BackendAPI) => api.uploadFile(new File(["x"], "x.txt")),
+    ],
+  ])(
+    "opens the personal organization when %s there is refused",
+    async (_, call) => {
+      vi.stubGlobal("XMLHttpRequest", refusingXHR(notAMember));
+
+      await expect(
+        call(new BackendAPI("http://test", "ws://test")),
+      ).rejects.toThrow();
+
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
+    },
+  );
+});
+
+function refusingXHR(body: string) {
+  return class RefusedXHR {
     status = 403;
-    responseText = banned;
+    responseText = body;
     withCredentials = false;
     upload = { addEventListener() {} };
     private onLoad: (() => void) | undefined;
@@ -352,8 +433,8 @@ describe("BackendAPI on a banned account", () => {
     send() {
       this.onLoad?.();
     }
-  }
-});
+  };
+}
 
 describe("BackendAPI WebSocket failure logging", () => {
   const sockets = FakeWebSocket.instances;

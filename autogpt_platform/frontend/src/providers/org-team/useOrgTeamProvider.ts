@@ -16,7 +16,7 @@ import { useMemberTeams } from "./useMemberTeams";
 import { useResetOnScopeSwitch } from "./useResetOnScopeSwitch";
 import {
   chooseOrg,
-  coveringOrgToOpen,
+  fallbackOrgs,
   fetchOrgList,
   fetchPersonalWorkspace,
   forgetSavedScope,
@@ -57,6 +57,9 @@ export function useOrgTeamProvider() {
   const isSessionUnknown = useAuthStore(selectIsSessionUnknown);
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
+  const awaitingPersonalOrg = useOrgTeamStore(
+    (state) => state.awaitingPersonalOrg,
+  );
   const [retry, setRetry] = useState(0);
   const lookupKey = `${userID}:${retry}`;
   // The lookup that failed, by user and retry: a later attempt starts clear.
@@ -74,7 +77,15 @@ export function useOrgTeamProvider() {
 
   function lookUpPersonalWorkspace(key: string) {
     if (personalLookup.current?.key !== key) {
-      personalLookup.current = { key, answer: fetchPersonalWorkspace() };
+      const answer = fetchPersonalWorkspace();
+      personalLookup.current = { key, answer };
+      // Where a lost organization gives way to: the user's own, as the
+      // server names it, never one picked from the list.
+      void answer.then((workspace) => {
+        if (workspace.ok && personalLookup.current?.key === key) {
+          useOrgTeamStore.getState().setPersonalOrgID(workspace.value.org.id);
+        }
+      });
     }
     return personalLookup.current.answer;
   }
@@ -137,7 +148,7 @@ export function useOrgTeamProvider() {
       }
       store.setOrgs(list.value);
       const saved = readSavedOrg();
-      const covering = await coveringOrgToOpen(
+      const fallback = await fallbackOrgs(
         list.value,
         store.activeOrgID,
         saved,
@@ -145,7 +156,13 @@ export function useOrgTeamProvider() {
       );
       if (cancelled) return;
       const current = useOrgTeamStore.getState().activeOrgID;
-      const target = chooseOrg(list.value, current, saved, covering);
+      const target = chooseOrg(
+        list.value,
+        current,
+        saved,
+        fallback.covering,
+        fallback.personal,
+      );
       if (target === current) return;
       store.setActiveOrg(target);
       // What loaded before any workspace opened is the personal workspace's.
@@ -204,6 +221,13 @@ export function useOrgTeamProvider() {
     activeOrgID,
     activeTeamID,
   ]);
+
+  // A lost organization closed before the server had named the personal one
+  // (a device that never needed to ask): its answer opens it.
+  useEffect(() => {
+    if (!awaitingPersonalOrg || !isLoggedIn || !userID) return;
+    void lookUpPersonalWorkspace(lookupKey);
+  }, [awaitingPersonalOrg, isLoggedIn, userID, lookupKey]);
 
   useMemberTeams({
     enabled:

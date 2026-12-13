@@ -10,7 +10,7 @@ import {
 import { normalizeOrg, normalizeTeam } from "@/services/org-team/normalize";
 import type { Org, Team } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
-import { handleIfAccountRefused } from "./helpers";
+import { handleRefusedLookup } from "./helpers";
 
 // A lookup's answer, or that it failed, and whether because the API refused
 // the account itself (closed or banned), which has no workspace to load.
@@ -22,7 +22,7 @@ const JSON_HEADERS = { "Content-Type": "application/json" };
 
 async function lookUp<T>(
   url: string,
-  init: RequestInit,
+  init: { headers: Record<string, string> },
   read: (data: unknown) => T,
 ): Promise<Lookup<T>> {
   let res: Response;
@@ -32,9 +32,15 @@ async function lookUp<T>(
     return { ok: false, refused: false };
   }
   // A refusal gets the handling every request gets (the account-closed
-  // screen, or signing a banned account out), once: an answer can be read
-  // again by a later effect run, its body can't.
-  if (!res.ok) return { ok: false, refused: await handleIfAccountRefused(res) };
+  // screen, signing a banned account out, or leaving an organization the
+  // caller lost), once: an answer can be read again by a later effect run,
+  // its body can't.
+  if (!res.ok) {
+    return {
+      ok: false,
+      refused: await handleRefusedLookup(res, init.headers[ORG_HEADER_NAME]),
+    };
+  }
   try {
     return { ok: true, value: read(await res.json()) };
   } catch {
@@ -122,37 +128,47 @@ export function fetchMemberTeams(orgID: string) {
 
 /**
  * The organization to open from the server's list: the one already open, else
- * the saved choice, else the one whose plan covers the caller, else the
- * personal one. An id the list doesn't hold is never used.
+ * the saved choice, else the one whose plan covers the caller, else their own
+ * personal one as the server names it, else the first personal one listed. An
+ * id the list doesn't hold is never used.
  */
 export function chooseOrg(
   orgs: Org[],
   current: string | null,
   saved: string | null,
   covering: string | null = null,
+  personal: string | null = null,
 ) {
   if (isListed(orgs, current)) return current;
   if (isListed(orgs, saved)) return saved;
   if (isListed(orgs, covering)) return covering;
+  if (isListed(orgs, personal)) return personal;
   return (orgs.find((org) => org.isPersonal) ?? orgs[0]).id;
 }
 
 /**
- * The organization whose plan covers the caller, when nothing open or saved
- * on this device is in the list: a company's member then opens in the
- * company's organization, not their personal one. The personal lookup, asked
- * for as the page loads, carries it; without it they open as before.
+ * Where to open when nothing open or saved on this device is in the list: the
+ * organization whose plan covers the caller (a company's member works there),
+ * else their own personal one, which the list can't tell apart from someone
+ * else's. The personal lookup, asked for as the page loads, names both;
+ * without it they open as before.
  */
-export async function coveringOrgToOpen(
+export async function fallbackOrgs(
   orgs: Org[],
   current: string | null,
   saved: string | null,
   lookUpPersonal: () => Promise<Lookup<PersonalWorkspace>>,
 ) {
-  if (isListed(orgs, current) || isListed(orgs, saved)) return null;
+  if (isListed(orgs, current) || isListed(orgs, saved)) return NO_FALLBACK;
   const workspace = await lookUpPersonal();
-  return workspace.ok ? workspace.value.coveringOrgID : null;
+  if (!workspace.ok) return NO_FALLBACK;
+  return {
+    covering: workspace.value.coveringOrgID,
+    personal: workspace.value.org.id,
+  };
 }
+
+const NO_FALLBACK = { covering: null, personal: null };
 
 function isListed(orgs: Org[], id: string | null): id is string {
   return id !== null && orgs.some((org) => org.id === id);

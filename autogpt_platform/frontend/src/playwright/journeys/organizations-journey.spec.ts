@@ -72,6 +72,8 @@ import {
   listOrgs,
   orgsOnForAccount,
   personalOrg,
+  REFUSED_AS_REMOVED_MARK,
+  refuseAsRemoved,
   removeMember,
   revokeOrgAccess,
   setTeamPlan,
@@ -134,6 +136,14 @@ const PLAIN_MEMBERS_WALLET: ExpectedResponse = {
   status: 403,
   method: "GET",
   url: /\/api\/proxy\/api\/credits(\?.*)?$/,
+};
+// What the member's open app asks in an organization they are being removed
+// from, which the journey refuses itself (refuseAsRemoved). Only those, by
+// their mark: a refusal from the backend still fails the journey.
+const REFUSED_AS_REMOVED: ExpectedResponse = {
+  status: 403,
+  url: /\/api\//,
+  header: REFUSED_AS_REMOVED_MARK,
 };
 // What the organization's read-only banner, Run and Otto's chat input say.
 const PLAN_ENDED_REASON =
@@ -233,7 +243,11 @@ const test = journeyTest.extend<{
         baseURL,
         flagOverrides,
         who: "the member",
-        expectedResponses: [...expectedResponses, PLAIN_MEMBERS_WALLET],
+        expectedResponses: [
+          ...expectedResponses,
+          PLAIN_MEMBERS_WALLET,
+          REFUSED_AS_REMOVED,
+        ],
       },
       async (person) => {
         // Granted, not left to the invitation. An invitation passes access
@@ -433,7 +447,7 @@ test.describe("organizations journey: members", () => {
     await expect(member.page).toHaveURL(/\/build\?/);
   });
 
-  test("a member removed from the organization loses it: the API refuses them its workflow, it leaves their menu, their app goes back to their personal organization, and the workflow's link is refused cleanly", async ({
+  test("a member removed from the organization while their app has it open loses it: the API refuses them its workflow, their open app goes back to their personal organization by itself and drops it from the menu, a reload stays there, and the workflow's link is refused cleanly", async ({
     page,
     journeyUser: _owner,
     teamOrgs,
@@ -461,11 +475,44 @@ test.describe("organizations journey: members", () => {
     // answered then is refused; let theirs finish before the owner acts.
     await teamRequests.settled();
 
+    // From the moment the removal starts, the backend refuses whatever their
+    // open app asks in the organization. The journey answers those asks
+    // itself, as the backend does, so the app meets the refusal at its next
+    // one (the chat lists ask every ten seconds) however long the removal
+    // takes.
+    const refusals = await refuseAsRemoved(member.page, team);
+    let wentBack = 0;
+    member.page.on("request", (request) => {
+      const inTheirOwn = request.headers()["x-org-id"] === theirs.id;
+      if (!wentBack && inTheirOwn && refusals.refusedAfter() > 0) {
+        wentBack = Date.now();
+      }
+    });
     await removeMember(owner, member);
     expect(
       (await asMember.get(`/graphs/${shared.graphID}`)).status(),
       "the backend should refuse the removed member the organization's workflow",
     ).toBe(403);
+
+    // Refused, the open app goes back to their personal organization by
+    // itself, with no reload: its requests go out there from then on.
+    await expect
+      .poll(() => wentBack > 0, {
+        message:
+          "once refused, the open app should go back to their personal organization by itself",
+        timeout: 45_000,
+      })
+      .toBe(true);
+    const inApp = await openOrgMenu(member.page);
+    await expect(orgRow(inApp, theirs)).toBeVisible();
+    await expect(
+      orgRow(inApp, team),
+      "the organization should leave the open app's menu",
+    ).toHaveCount(0);
+    await expectMarkedActive(inApp, [theirs, team], theirs);
+    await closeMenus(member.page);
+
+    // A reload stays there.
     await openLibrary(member.page);
     const after = await openOrgMenu(member.page);
     // The list has loaded once it shows their own organization.
@@ -485,6 +532,12 @@ test.describe("organizations journey: members", () => {
     await expect(member.page).toHaveURL(/\/library(\?|$)/);
     await waitForLibraryList(member.page);
     await expect(member.page.getByText(shared.name)).toHaveCount(0);
+
+    expect(
+      refusals.refusedAfter(wentBack),
+      "once back in their personal organization, the app should ask nothing more in the one they lost",
+    ).toBe(0);
+    await refusals.stop();
   });
 });
 

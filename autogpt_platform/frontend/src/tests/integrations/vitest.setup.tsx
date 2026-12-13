@@ -86,6 +86,8 @@ beforeEach(async () => {
     teams: [],
     isLoaded: true,
     switchCount: 0,
+    personalOrgID: null,
+    awaitingPersonalOrg: false,
   });
 });
 afterEach(async () => {

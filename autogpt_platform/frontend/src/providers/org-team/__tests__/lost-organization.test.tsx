@@ -1,0 +1,368 @@
+import { SESSION_LIST_REFETCH_INTERVAL_MS } from "@/app/(platform)/copilot/useSessionList";
+import { Providers } from "@/app/providers";
+import { RecentChats } from "@/components/layout/AppSidebar/components/RecentChats/RecentChats";
+import {
+  groupedRead,
+  type SidebarChat,
+} from "@/components/layout/AppSidebar/components/RecentChats/__tests__/sidebarBackend";
+import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
+import { getQueryClient } from "@/lib/react-query/queryClient";
+import { server } from "@/mocks/mock-server";
+import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { Key, storage } from "@/services/storage/local-storage";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/providers/onboarding/onboarding-provider", () => ({
+  default: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("@/providers/posthog/posthog-provider", () => ({
+  PostHogProvider: ({ children }: { children: ReactNode }) => children,
+  PostHogPageViewTracker: () => null,
+  PostHogUserTracker: () => null,
+}));
+vi.mock("@/components/monitor/SentryUserTracker", () => ({
+  SentryUserTracker: () => null,
+}));
+vi.mock("@/services/analytics/AdsConversionTracker", () => ({
+  AdsConversionTracker: () => null,
+}));
+vi.mock("@/services/analytics/AttributionReporter", () => ({
+  AttributionReporter: () => null,
+}));
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => {
+    const { user, isUserLoading } = useAuthStore();
+    return { user, isUserLoading, isLoggedIn: Boolean(user) };
+  },
+}));
+vi.mock("next-themes", () => ({
+  ThemeProvider: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("nuqs/adapters/next/app", async () => {
+  const { NuqsTestingAdapter } = await import("nuqs/adapters/testing");
+  return { NuqsAdapter: NuqsTestingAdapter };
+});
+
+const MEMBER: User = {
+  id: "member-1",
+  email: "member@example.com",
+  role: "authenticated",
+  user_metadata: {},
+};
+const PERSONAL_ORG = {
+  id: "personal-1",
+  name: "Personal",
+  slug: "personal",
+  is_personal: true,
+  avatar_url: null,
+  member_count: 1,
+};
+const TEAM_ORG = {
+  ...PERSONAL_ORG,
+  id: "acme",
+  name: "Acme",
+  slug: "acme",
+  is_personal: false,
+  member_count: 4,
+};
+// Another person's personal organization, which a member's list can hold
+// too, ahead of their own.
+const SOMEONE_ELSES_ORG = {
+  ...PERSONAL_ORG,
+  id: "personal-of-someone-else",
+  name: "Someone Else",
+  slug: "someone-else",
+};
+// What the server answers in an organization the caller can no longer act in
+// (`get_request_context`).
+const NOT_A_MEMBER = "User is not an active member of this organization";
+const DELETED = "This organization has been deleted";
+
+const CHATS: Record<string, SidebarChat[]> = {
+  [TEAM_ORG.id]: [{ id: "acme-chat", title: "Acme launch plan" }],
+  [PERSONAL_ORG.id]: [{ id: "own-chat", title: "My own notes" }],
+  [SOMEONE_ELSES_ORG.id]: [{ id: "their-chat", title: "Their notes" }],
+};
+
+// React Query retries a failed read three times, 1, 2 and 4 seconds apart.
+const RETRIES_MS = 7_000;
+
+interface SentRequest {
+  path: string;
+  orgID: string | null;
+  refused: boolean;
+}
+
+// Every request the app sent, in order, with the organization it named.
+let sent: SentRequest[] = [];
+// The organization the server refuses from now on, and why.
+let refusal: { orgID: string; detail: string } | null = null;
+// The member is removed as soon as the server has listed their organizations.
+let removedAfterListing = false;
+// Their list holds someone else's personal organization ahead of their own.
+let someoneElsesListedFirst = false;
+// Settles when the server may name the member's own personal organization
+// (`GET /api/orgs/default`); a test can hold that answer back.
+let personalNamed: Promise<void> = Promise.resolve();
+let namePersonal = () => {};
+
+function teamsOf(orgID: string) {
+  return [
+    {
+      id: `${orgID}-general`,
+      org_id: orgID,
+      is_default: true,
+      is_member: true,
+      name: "General",
+      slug: "general",
+      join_policy: "OPEN",
+    },
+  ];
+}
+
+function serveTheMember() {
+  server.use(
+    // As the server checks every request: one naming a refused organization
+    // is refused, whatever it asks for.
+    http.all("*/api/*", ({ request }) => {
+      const orgID = request.headers.get(ORG_HEADER_NAME);
+      const refused = refusal !== null && orgID === refusal.orgID;
+      sent.push({ path: new URL(request.url).pathname, orgID, refused });
+      if (refusal && refused) {
+        return HttpResponse.json({ detail: refusal.detail }, { status: 403 });
+      }
+    }),
+    http.get("*/api/feature-flags", () =>
+      HttpResponse.json({
+        flags: { SHOW_ORG_SETTINGS: true },
+        configured: false,
+      }),
+    ),
+    http.get("*/api/orgs/default", async () => {
+      await personalNamed;
+      return HttpResponse.json({
+        ...PERSONAL_ORG,
+        default_team: teamsOf(PERSONAL_ORG.id)[0],
+      });
+    }),
+    http.get("*/api/orgs", () => {
+      const personal = someoneElsesListedFirst
+        ? [SOMEONE_ELSES_ORG, PERSONAL_ORG]
+        : [PERSONAL_ORG];
+      const listed = refusal ? personal : [...personal, TEAM_ORG];
+      if (removedAfterListing) {
+        refusal = { orgID: TEAM_ORG.id, detail: NOT_A_MEMBER };
+      }
+      return HttpResponse.json(listed);
+    }),
+    http.get("*/api/orgs/:orgID/workspaces", ({ params }) =>
+      HttpResponse.json(teamsOf(String(params.orgID))),
+    ),
+    http.get("*/api/chat/session-groups", ({ request }) => {
+      const orgID = request.headers.get(ORG_HEADER_NAME) ?? PERSONAL_ORG.id;
+      const params = new URL(request.url).searchParams;
+      return HttpResponse.json(groupedRead(CHATS[orgID] ?? [], params));
+    }),
+    http.get("*/api/integrations/providers", () => HttpResponse.json([])),
+    http.get("*/api/integrations/providers/system", () =>
+      HttpResponse.json([]),
+    ),
+    http.get("*/api/integrations/credentials", () => HttpResponse.json([])),
+  );
+}
+
+function openTheApp() {
+  // A page load: the session is still being checked. (A tab that knows it is
+  // signed out clears the saved organization.)
+  useAuthStore.setState({ isUserLoading: true });
+  render(
+    <Providers>
+      <SidebarProvider>
+        <RecentChats />
+      </SidebarProvider>
+    </Providers>,
+  );
+  act(() => {
+    useAuthStore.setState({
+      user: MEMBER,
+      isUserLoading: false,
+      hasLoadedUser: true,
+    });
+  });
+}
+
+async function passTime(ms: number) {
+  await act(async () => {
+    vi.advanceTimersByTime(ms);
+  });
+  // What the timers sent is answered, and React commits it.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+}
+
+function namingTheTeamOrg(requests: SentRequest[]) {
+  return requests.filter((request) => request.orgID === TEAM_ORG.id);
+}
+
+function afterTheFirstRefusal() {
+  return sent.slice(sent.findIndex((request) => request.refused) + 1);
+}
+
+function holdBackThePersonalOrg() {
+  personalNamed = new Promise((resolve) => {
+    namePersonal = resolve;
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
+  vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
+  sent = [];
+  refusal = null;
+  removedAfterListing = false;
+  someoneElsesListedFirst = false;
+  personalNamed = Promise.resolve();
+  useAuthStore.setState({
+    user: null,
+    isUserLoading: false,
+    hasLoadedUser: false,
+  });
+  useOrgTeamStore.setState({
+    activeOrgID: null,
+    activeTeamID: null,
+    orgs: [],
+    teams: [],
+    isLoaded: false,
+    switchCount: 0,
+    personalOrgID: null,
+    awaitingPersonalOrg: false,
+  });
+  // The member had the team organization open when they last used the app.
+  storage.set(Key.ACTIVE_ORG, TEAM_ORG.id);
+  serveTheMember();
+});
+
+afterEach(() => {
+  // A held answer would stay open past the test.
+  namePersonal();
+  cleanup();
+  getQueryClient().clear();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+  window.localStorage.clear();
+});
+
+describe("an organization the server stops letting the member use", () => {
+  it.each([
+    { why: "the member is removed from it", detail: NOT_A_MEMBER },
+    { why: "it is deleted", detail: DELETED },
+  ])(
+    "when $why while it is open, its first refused read takes the app to the personal organization, and nothing asks in it again",
+    async ({ detail }) => {
+      openTheApp();
+      expect(await screen.findByText("Acme launch plan")).toBeDefined();
+
+      refusal = { orgID: TEAM_ORG.id, detail };
+      await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+
+      expect(await screen.findByText("My own notes")).toBeDefined();
+      expect(screen.queryByText("Acme launch plan")).toBeNull();
+      // Past every retry the refused read had, and the next poll.
+      await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
+
+      const firstRefusal = sent.findIndex((request) => request.refused);
+      expect(sent[firstRefusal]?.path).toBe(
+        "/api/proxy/api/chat/session-groups",
+      );
+      expect(namingTheTeamOrg(sent.slice(firstRefusal + 1))).toEqual([]);
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+      // A reload opens the personal organization too.
+      expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
+    },
+  );
+
+  it("when its team list is refused as it opens, the personal organization opens instead, and nothing else asks in it", async () => {
+    removedAfterListing = true;
+
+    openTheApp();
+
+    expect(await screen.findByText("My own notes")).toBeDefined();
+    await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
+    expect(namingTheTeamOrg(sent).map((request) => request.path)).toEqual([
+      "/api/proxy/api/orgs/acme/workspaces",
+    ]);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+  });
+
+  it("gives way to the member's own personal organization, as the server names it, though someone else's comes first in their list", async () => {
+    someoneElsesListedFirst = true;
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+
+    refusal = { orgID: TEAM_ORG.id, detail: NOT_A_MEMBER };
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+
+    expect(await screen.findByText("My own notes")).toBeDefined();
+    await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
+    expect(screen.queryByText("Their notes")).toBeNull();
+    expect(
+      sent.filter((request) => request.orgID === SOMEONE_ELSES_ORG.id),
+    ).toEqual([]);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+    expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
+  });
+
+  it("on a device that never asked for the member's own personal organization, asks once the open one is lost, with none open until the server names it", async () => {
+    // Organizations on before the first render, and the saved organization
+    // listed: the device opens it without asking for the personal one.
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    someoneElsesListedFirst = true;
+    holdBackThePersonalOrg();
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    expect(sent.map((request) => request.path)).not.toContain(
+      "/api/proxy/api/orgs/default",
+    );
+
+    refusal = { orgID: TEAM_ORG.id, detail: NOT_A_MEMBER };
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+
+    // Asked with no organization, the server answers from the member's own.
+    expect(await screen.findByText("My own notes")).toBeDefined();
+    await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
+    expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
+    const unnamed = afterTheFirstRefusal();
+    expect(unnamed.map((request) => request.path)).toContain(
+      "/api/proxy/api/orgs/default",
+    );
+    expect(unnamed.filter((request) => request.orgID !== null)).toEqual([]);
+
+    await act(async () => namePersonal());
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id),
+    );
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+    expect(storage.get(Key.ACTIVE_ORG)).toBe(PERSONAL_ORG.id);
+    expect(
+      afterTheFirstRefusal()
+        .map((request) => request.orgID)
+        .filter((orgID) => orgID !== null),
+    ).toContain(PERSONAL_ORG.id);
+    expect(
+      afterTheFirstRefusal().filter(
+        (request) =>
+          request.orgID === TEAM_ORG.id ||
+          request.orgID === SOMEONE_ELSES_ORG.id,
+      ),
+    ).toEqual([]);
+  });
+});
