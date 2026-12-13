@@ -116,6 +116,7 @@ class _RequestTransaction:
         "is_open",
         "opener",
         "joined",
+        "handed_out",
         "ended",
         "turn_holder",
     )
@@ -130,6 +131,11 @@ class _RequestTransaction:
         # one that joined it or reuses locks taken in it, with how many such
         # barriers it is in.
         self.joined: dict[asyncio.Task[object], int] = {}
+        # How many times code was handed the transaction itself to run its own
+        # statements on (`live_request_transaction`,
+        # `_request_or_direct_transaction`), the opener's task included: what
+        # such code wrote ends with the transaction (`transaction_handed_out`).
+        self.handed_out = 0
         # The tasks `end_joined_tasks` cancelled, already counted.
         self.ended: set[asyncio.Task[object]] = set()
         self.turn_holder: asyncio.Task[object] | None = None
@@ -184,6 +190,17 @@ class _RequestTransaction:
 _active_live_request_transaction: ContextVar[_RequestTransaction | None] = ContextVar(
     "active_live_request_transaction", default=None
 )
+
+
+def transaction_handed_out() -> int | None:
+    """How many times the request transaction open on this task has been
+    handed to code to run its own statements on (`_RequestTransaction`), or
+    None with none open. A checked write handed it may have written through
+    it, so its changes end with that transaction (`backend.data.scoped_writes`)."""
+    active = _active_live_request_transaction.get()
+    return active.handed_out if active is not None and active.is_open else None
+
+
 live_transaction_lease_prisma = Prisma(
     auto_register=False,
     http={"timeout": HTTP_TIMEOUT},
@@ -285,6 +302,7 @@ async def live_request_transaction(
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open:
         if active.client is request_client:
+            active.handed_out += 1
             with active.joined_by_current_task():
                 yield active.tx
             return
@@ -392,6 +410,7 @@ async def _request_or_direct_transaction(
     request_client = client or prisma
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open and active.client is request_client:
+        active.handed_out += 1
         with active.joined_by_current_task():
             yield active.tx
         return

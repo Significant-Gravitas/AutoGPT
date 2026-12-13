@@ -14,13 +14,18 @@ refused (`ScopedWriteRefused`). A personal org's owner at its home or in its
 default team takes no lock: no change can end their access there
 (`backend.data.tenancy._live_context_barrier`).
 
-The write itself commits on its own connection: none of the listed writes
-writes through the barrier's transaction. So once it returns it has happened,
-and a failure ending the barrier after that, as when the barrier's transaction
-outlived its bound and was rolled back under the write, is logged and counted
-(``overran``) rather than answered: the client would send the write again. A
-write that outlives the bound has had its locks let go before it commits, so a
-change can land first; that window is counted, not prevented.
+A write commits on its own connection unless it is handed the barrier's
+transaction, as a nested `live_request_transaction` or
+`_request_or_direct_transaction` on its task is
+(`backend.data.tenancy.transaction_handed_out`). One that wasn't has happened
+once it returns, so a failure ending the barrier after that, as when the
+barrier's transaction outlived its bound and was rolled back under the write,
+is logged and counted (``overran``) rather than answered: the client would
+send the write again. A write that outlives the bound has had its locks let go
+before it commits, so a change can land first; that window is counted, not
+prevented. A write that was handed the transaction may have written through
+it, and what it wrote ended with the transaction, so the failure is the
+call's, and sending it again is safe.
 
 That behaviour, and the bounds on its transaction (30 s, and 10 s per lock
 wait), are the checked write's own (`backend.data.checked_calls`): every other
@@ -43,7 +48,7 @@ from prometheus_client import Counter
 from backend.data.acting_for import call_scope
 from backend.data.checked_calls import checking_in_call
 from backend.data.db_accessors import LiveResourceAccessRevoked
-from backend.data.tenancy import live_resource_access_barrier
+from backend.data.tenancy import live_resource_access_barrier, transaction_handed_out
 from backend.util.exceptions import NotAuthorizedError
 
 logger = logging.getLogger(__name__)
@@ -80,7 +85,8 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
     the call names none. Work the write put off until the barrier let go
     (`after_the_check`) runs then, before the call returns; its failure is
     logged, never the write's, which has already happened. So is a failure
-    ending the barrier once *f* has returned (counted as ``overran``).
+    ending the barrier once *f* has returned (counted as ``overran``), unless
+    *f* was handed the barrier's transaction: then it is the call's failure.
 
     Raises:
         TypeError: *f* isn't a coroutine function, whose write the barrier
@@ -99,6 +105,7 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
             return await write(*args, **kwargs)
         written: Any = None
         wrote = False
+        wrote_through_the_barrier = False
         with checking_in_call() as after:
             try:
                 async with live_resource_access_barrier(
@@ -115,10 +122,15 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
                     SCOPED_WRITE_CALLS.labels(
                         name, "checked" if scope.organization_id else "no_org"
                     ).inc()
+                    handed_out = transaction_handed_out()
                     written = await write(*args, **kwargs)
                     wrote = True
+                    wrote_through_the_barrier = transaction_handed_out() != handed_out
             except Exception:
-                if not wrote:
+                # A write handed the barrier's transaction may have written
+                # through it: what it wrote ended with the transaction, so the
+                # failure is the call's, and sending it again is safe.
+                if not wrote or wrote_through_the_barrier:
                     raise
                 # The write has committed, on its own connection: only ending
                 # the barrier failed, as when its transaction outlived its
