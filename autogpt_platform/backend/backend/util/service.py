@@ -33,6 +33,7 @@ from fastapi import FastAPI, Request, responses
 from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel, TypeAdapter, ValidationError, create_model
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
+from starlette.types import ASGIApp
 from tenacity import RetryCallState
 from tenacity.stop import stop_base
 
@@ -351,6 +352,9 @@ class AppService(BaseAppService, ABC):
     fastapi_app: FastAPI
     http_server: uvicorn.Server | None = None
     log_level: str = "info"
+    # Middleware of the service's own, inside the internal key check: each
+    # takes the app it wraps, as Starlette's do.
+    call_middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
 
     def set_log_level(self, log_level: str):
         """Set the uvicorn log level. Returns self for chaining."""
@@ -498,6 +502,12 @@ class AppService(BaseAppService, ABC):
         )
         app.add_exception_handler(
             exceptions.MissingConfigError, cls._handle_internal_http_error(503)
+        )
+        # A lock a call outside a request waited out, held by a change: the
+        # call stopped there, and the clients ask again.
+        app.add_exception_handler(
+            exceptions.ScopeLocksBusyError,
+            cls._handle_internal_http_error(503, retried=True),
         )
         # A health check's failure, which logs itself when raised.
         app.add_exception_handler(
@@ -655,6 +665,8 @@ class AppService(BaseAppService, ABC):
             "/health_check_async", self.health_check, methods=["POST", "GET"]
         )
         self._register_exception_handlers(app)
+        for middleware in self.call_middleware:
+            app.add_middleware(middleware)
         remember_request_credentials(app)
         # Last, so it is the outermost middleware: every request but the health
         # checks and /metrics needs the internal key before anything reads it.
@@ -686,6 +698,13 @@ class AppServiceClient(ABC):
         """The ``host:port`` of the one replica that must answer this call, or
         None for any replica behind the service."""
         return None
+
+    @classmethod
+    def call_headers(cls) -> dict[str, str]:
+        """Headers a call made now carries besides the internal key, read as it
+        is sent: what the caller's context says about the call. A service
+        without a use for one ignores it."""
+        return {}
 
     def health_check(self):
         pass
@@ -1028,7 +1047,11 @@ def get_service_client(
             try:
                 return self._handle_call_method_response(
                     method_name=method_name,
-                    response=self.sync_client.post(method_name, json=to_dict(kwargs)),
+                    response=self.sync_client.post(
+                        method_name,
+                        json=to_dict(kwargs),
+                        headers=service_client_type.call_headers(),
+                    ),
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 self._handle_connection_error(e)
@@ -1041,7 +1064,9 @@ def get_service_client(
             return self._handle_call_method_response(
                 method_name=method_name,
                 response=self._routed_sync_client().post(
-                    f"http://{address}/{method_name}", json=to_dict(kwargs)
+                    f"http://{address}/{method_name}",
+                    json=to_dict(kwargs),
+                    headers=service_client_type.call_headers(),
                 ),
             )
 
@@ -1052,7 +1077,9 @@ def get_service_client(
             return self._handle_call_method_response(
                 method_name=method_name,
                 response=await self._routed_async_client().post(
-                    f"http://{address}/{method_name}", json=to_dict(kwargs)
+                    f"http://{address}/{method_name}",
+                    json=to_dict(kwargs),
+                    headers=service_client_type.call_headers(),
                 ),
             )
 
@@ -1062,7 +1089,9 @@ def get_service_client(
                 return self._handle_call_method_response(
                     method_name=method_name,
                     response=await self.async_client.post(
-                        method_name, json=to_dict(kwargs)
+                        method_name,
+                        json=to_dict(kwargs),
+                        headers=service_client_type.call_headers(),
                     ),
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
@@ -1213,9 +1242,13 @@ RETRYABLE_SERVICE_ERRORS: tuple[type[BaseException], ...] = (
 
 
 def _raised_on_purpose(error_class: type[BaseException]) -> bool:
-    return issubclass(error_class, UnrebuiltServerError) or not issubclass(
-        error_class, RETRYABLE_SERVICE_ERRORS
-    )
+    """Whether *error_class* is a service's answer rather than a failure to
+    get one. A refusal (``NotAuthorizedError``) always is, even one that is
+    also of a class a retry can cure, such as a live-access refusal that is a
+    ``RuntimeError`` too: asking again gets the same answer."""
+    return issubclass(
+        error_class, (UnrebuiltServerError, exceptions.NotAuthorizedError)
+    ) or not issubclass(error_class, RETRYABLE_SERVICE_ERRORS)
 
 
 def _remote_error_class(remote: RemoteCallError) -> type[BaseException] | None:

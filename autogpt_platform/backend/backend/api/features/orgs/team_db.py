@@ -286,12 +286,22 @@ async def delete_team(
     org_id: str | None = None,
     actor_user_id: str | None = None,
 ) -> None:
-    """Archive a workspace without widening its resources to org-home."""
+    """Archive a workspace without widening its resources to org-home.
+
+    Its member rows go with it, and deleting each one takes that member's
+    org-user lock, then the org's and the team's (the ``TeamMember``
+    trigger). So every member's org-user lock is taken first, in the order a
+    live-tenancy barrier takes them: org-user (the actor and the members,
+    sorted), org, team. Taken after the org's, a member's would wait on a
+    barrier holding it shared while that barrier waits on the org. Someone
+    who joins between the members' read and the org's lock makes it a
+    `ConflictError`: their lock would come too late."""
     ws = await prisma.team.find_unique(where={"id": ws_id})
     if ws is None or ws.archivedAt is not None:
         raise NotFoundError(f"Workspace {ws_id} not found")
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         effective_org_id = org_id or ws.orgId
+        member_ids = await _team_member_ids(tx, ws_id)
         if actor_user_id is not None:
             if (
                 await lock_live_org_permission_scope(
@@ -299,11 +309,19 @@ async def delete_team(
                     actor_user_id,
                     effective_org_id,
                     OrgAction.MANAGE_WORKSPACES,
+                    member_ids,
                 )
                 is None
             ):
                 raise NotAuthorizedError("Workspace management access was revoked")
+        else:
+            await lock_live_org_membership_scopes(tx, effective_org_id, member_ids)
         await _lock_team(tx, ws_id)
+        if set(await _team_member_ids(tx, ws_id)) - set(member_ids):
+            raise ConflictError(
+                f"Someone joined workspace {ws_id} while it was being deleted; "
+                "try again"
+            )
         current = await tx.team.find_unique(where={"id": ws_id})
         if (
             current is None
@@ -362,6 +380,13 @@ async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:
             data={"teamId": ws_id, "userId": user_id, "status": OrgMemberStatus.ACTIVE}
         )
     return TeamResponse.from_db(ws, is_member=True)
+
+
+async def _team_member_ids(client: Prisma, ws_id: str) -> list[str]:
+    """Everyone with a membership row in the team, whatever its status."""
+    return [
+        m.userId for m in await client.teammember.find_many(where={"teamId": ws_id})
+    ]
 
 
 async def _lock_team(client: Prisma, ws_id: str) -> None:

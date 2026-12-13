@@ -100,6 +100,7 @@ from backend.data import skill_versions as skill_versions_data
 from backend.data.account_deletion import is_account_closed
 from backend.data.account_erasure.request import stalled_user_ids
 from backend.data.account_erasure.sweep import start_account_erasure_sweep
+from backend.data.acting_for import ActingForMiddleware, acting_for_headers
 from backend.data.activity_event import create_activity_event
 from backend.data.alerts import (
     alert_condition_sources_are_live,
@@ -240,6 +241,7 @@ from backend.data.push_subscription import (
     get_user_push_subscriptions,
     increment_fail_count,
 )
+from backend.data.scoped_writes import ScopedWriteRefused, checked_in_call
 from backend.data.stripe_reconciliation import reconcile_all_stripe_tiers
 from backend.data.subscription_trial import (
     get_subscription_trial,
@@ -353,6 +355,15 @@ LEASE_HOLDER_CALLS = frozenset(
 )
 """The calls about a live lease, each sent to the replica holding the lease
 its ``lease_id`` names (`backend.data.lease_holder`). No other call routes."""
+
+SCOPED_WRITES: frozenset[str] = frozenset()
+"""The writes made for someone that the database manager checks in the call
+that makes them, when the call names the scope it writes for
+(`backend.data.acting_for`): it takes the scope's locks, reads the caller's
+access, writes and lets go, all in that call (`backend.data.scoped_writes`).
+Every other call, and one of these that names no scope, runs as it is: a
+close-out write such as a run's final status, stats or refund is made without
+a scope on purpose, so it lands whatever the caller's access is by then."""
 
 
 async def _spend_credits(
@@ -484,16 +495,30 @@ class DatabaseManager(AppService):
     def get_port(cls) -> int:
         return config.database_api_port
 
+    call_middleware = (ActingForMiddleware,)
+
+    @classmethod
+    def _register_exception_handlers(cls, app: "FastAPI") -> None:
+        super()._register_exception_handlers(app)
+        # An answer, logged where it is made (`checked_in_call`).
+        app.add_exception_handler(
+            ScopedWriteRefused, cls._handle_internal_http_error(403, log_error=False)
+        )
+
     @staticmethod
     def _(
         f: Callable[P, R], name: str | None = None
     ) -> Callable[Concatenate[object, P], R]:
         """
         Exposes a function as an RPC endpoint, and adds a virtual `self` param
-        to the function's type so it can be bound as a method.
+        to the function's type so it can be bound as a method. One on
+        `SCOPED_WRITES` is checked against the scope its call names, in the
+        call (`checked_in_call`).
         """
         if name is not None:
             f.__name__ = name
+        if f.__name__ in SCOPED_WRITES:
+            f = checked_in_call(f)
         return cast(Callable[Concatenate[object, P], R], expose(f))
 
     is_auth_session_active = _(is_auth_session_active)
@@ -1129,6 +1154,10 @@ class DatabaseManagerClient(AppServiceClient):
             return None
         return lease_holder_address(params)
 
+    @classmethod
+    def call_headers(cls) -> dict[str, str]:
+        return acting_for_headers()
+
     # Executions
     get_graph_executions = _(d.get_graph_executions)
     get_graph_executions_count = _(d.get_graph_executions_count)
@@ -1264,6 +1293,10 @@ class DatabaseManagerAsyncClient(AppServiceClient):
         if method_name not in LEASE_HOLDER_CALLS:
             return None
         return lease_holder_address(params)
+
+    @classmethod
+    def call_headers(cls) -> dict[str, str]:
+        return acting_for_headers()
 
     # ============ Graph Executions ============ #
     create_graph_execution = d.create_graph_execution

@@ -37,6 +37,8 @@ CONNECTION_ERROR_CODES = frozenset({"P1001", "P1002", "P1017"})
 # it: the message is in the server's language (lc_messages), and an error's
 # message can quote the query's own values.
 BACKEND_TERMINATED = "57P01"
+# A statement waited for a lock past its transaction's ``lock_timeout``.
+LOCK_NOT_AVAILABLE = "55P03"
 # A raw query reports a Postgres error as P2010, with the SQLSTATE in its meta.
 # Any other query reports it as an error with no code, whose message embeds the
 # error as Rust prints it. Every string in it is quoted, with its own quotes
@@ -90,6 +92,14 @@ def _cured_by_a_retry(user_facing: dict[str, Any]) -> bool:
         user_facing.get("error_code") in CONNECTION_ERROR_CODES
         or _sqlstate(user_facing) == BACKEND_TERMINATED
     )
+
+
+def sqlstate(error: DataError) -> str | None:
+    """The SQLSTATE of the Postgres error that failed *error*'s query, if the
+    engine reports one: ``LOCK_NOT_AVAILABLE`` for a wait past
+    ``lock_timeout``, for instance."""
+    # A dict: the error's own constructor reads its fields from it.
+    return _sqlstate(error.data.get("user_facing_error") or {})
 
 
 def _sqlstate(user_facing: dict[str, Any]) -> str | None:

@@ -425,6 +425,14 @@ class RequestSlotUnavailableError(Exception):
     asking again shortly is safe (HTTP 503)."""
 
 
+class ScopeLocksBusyError(DatabaseError):
+    """A call outside a request waited too long for a lock its check needs
+    (`backend.data.tenancy.OUTSIDE_REQUEST_LOCK_TIMEOUT`): a membership,
+    role, team or workflow change was holding it. The call stops at that lock,
+    before the work it guards, and its transaction is rolled back, so asking
+    again shortly is safe (HTTP 503; the RPC clients retry it)."""
+
+
 class ExpertRunPausedError(ValueError):
     """An expert-attributed run (schedule, trigger, or ``run_agent`` from her
     chat) was refused because the expert's schedules are paused (weekly credit

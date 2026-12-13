@@ -1854,6 +1854,8 @@ _RETRIED_SHARED_ERRORS = {
     "DatabaseError",
     "ExpertHireUnavailableError",
     "RedisError",
+    # A lock a call outside a request waited out: the change holding it ends.
+    "ScopeLocksBusyError",
     "WebhookSetupUnavailableError",
 }
 _ANSWERED_AT_ONCE_SHARED_ERRORS = {

@@ -261,16 +261,22 @@ async def test_only_the_requests_own_barrier_answers_from_the_record(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inside_a_request", [True, False])
-async def test_a_workflow_locks_transaction_is_shared_only_inside_a_request(
+async def test_a_workflow_locks_transaction_is_shared_inside_or_outside_a_request(
     inside_a_request: bool, monkeypatch: pytest.MonkeyPatch
 ):
-    """Inside a request, a barrier nested in another reuses its transaction;
-    outside one (the executor, the database manager), each opens its own."""
+    """A barrier nested in another reuses its transaction, in a request and
+    outside one (the database manager): one call holds one transaction, on
+    one slot, whatever its barriers."""
     client = MagicMock()
+    opened = 0
 
     @asynccontextmanager
     async def transaction(**_kwargs):
-        yield object()
+        nonlocal opened
+        opened += 1
+        tx = MagicMock()
+        tx.query_raw = AsyncMock(return_value=[])
+        yield tx
 
     client.tx = transaction
     # The request's own client: a lease's barrier passes one of its own.
@@ -279,4 +285,6 @@ async def test_a_workflow_locks_transaction_is_shared_only_inside_a_request(
     with request_scopes.request_scope_record() if inside_a_request else nullcontext():
         async with tenancy._request_or_direct_transaction() as outer:
             async with tenancy._request_or_direct_transaction() as inner:
-                assert (inner is outer) is inside_a_request
+                assert inner is outer
+
+    assert opened == 1
