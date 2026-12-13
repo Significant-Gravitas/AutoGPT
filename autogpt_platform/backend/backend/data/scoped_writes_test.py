@@ -18,14 +18,25 @@ import httpx
 import pytest
 from prometheus_client import REGISTRY
 
+from backend.data import acting_for as acting_for_module
 from backend.data import scoped_writes
-from backend.data.acting_for import acting_for, acting_for_headers, forget_acting_for
+from backend.data.acting_for import (
+    ActingFor,
+    acting_for,
+    acting_for_headers,
+    forget_acting_for,
+)
 from backend.data.db_accessors import LiveResourceAccessRevoked
-from backend.data.db_manager import DatabaseManager
+from backend.data.db_manager import SCOPED_WRITES, DatabaseManager
 from backend.data.scoped_writes import ScopedWriteRefused, checked_in_call
 from backend.util import service as service_module
 from backend.util.exceptions import ScopeLocksBusyError
-from backend.util.service import AppServiceClient, expose, get_service_client
+from backend.util.service import (
+    EXPOSED_FLAG,
+    AppServiceClient,
+    expose,
+    get_service_client,
+)
 from backend.util.service_auth import internal_auth_headers
 
 _events: list[str] = []
@@ -205,3 +216,32 @@ def test_a_write_checked_in_its_call_is_a_coroutine_function():
 
     with pytest.raises(TypeError, match="sync_write can't be checked"):
         checked_in_call(sync_write)
+
+
+@pytest.mark.parametrize("name", sorted(SCOPED_WRITES))
+async def test_each_listed_write_is_served_and_checked_in_its_call(
+    name: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Served under its own name, and refused before it runs when the scope
+    its call names says no: called with no arguments at all, it never gets
+    as far as needing them."""
+
+    @asynccontextmanager
+    async def refusing(*_scope) -> AsyncIterator[bool]:
+        yield False
+
+    monkeypatch.setattr(scoped_writes, "live_resource_access_barrier", refusing)
+    method = vars(DatabaseManager)[name]
+    token = acting_for_module._call_scope_header.set(
+        ActingFor(
+            user_id="user-1", organization_id="org-1", team_id=None, access="create"
+        ).model_dump_json()
+    )
+    try:
+        with pytest.raises(ScopedWriteRefused):
+            await method()
+    finally:
+        acting_for_module._call_scope_header.reset(token)
+
+    assert getattr(method, EXPOSED_FLAG) is True
+    assert method.__name__ == name

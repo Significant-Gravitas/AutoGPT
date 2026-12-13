@@ -356,7 +356,38 @@ LEASE_HOLDER_CALLS = frozenset(
 """The calls about a live lease, each sent to the replica holding the lease
 its ``lease_id`` names (`backend.data.lease_holder`). No other call routes."""
 
-SCOPED_WRITES: frozenset[str] = frozenset()
+SCOPED_WRITES: frozenset[str] = frozenset(
+    {
+        # A run's work: a node's output, its charge, the posts when it ends.
+        "upsert_execution_output",
+        "spend_credits",
+        "spend_org_credits",
+        "create_activity_event",
+        "append_expert_run_message",
+        # Otto's turns: their messages, a chat's title, a queued follow-up.
+        "add_chat_message",
+        "add_chat_messages_batch",
+        "update_chat_session_title",
+        "enqueue_background_followup",
+        # Workspace files.
+        "create_workspace_file",
+        "publish_workspace_skill_file",
+        "soft_delete_workspace_file",
+        # The library and graph writes Otto's tools make (`copilot/tools`).
+        "create_graph_in_library",
+        "update_graph_in_library",
+        "create_library_agent",
+        "create_preset",
+        "setup_triggered_preset",
+        "update_triggered_preset",
+        "delete_preset_with_webhook_cleanup",
+        "create_folder",
+        "update_folder",
+        "move_folder",
+        "delete_folder",
+        "bulk_move_agents_to_folder",
+    }
+)
 """The writes made for someone that the database manager checks in the call
 that makes them, when the call names the scope it writes for
 (`backend.data.acting_for`): it takes the scope's locks, reads the caller's
