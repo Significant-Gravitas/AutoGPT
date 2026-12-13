@@ -4,6 +4,7 @@ import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   ACME,
+  PERSONAL,
   PlanStateProbe,
   planStatus,
   READ_ONLY_REASON,
@@ -95,28 +96,48 @@ describe("the plan's end, as Acme's people see it", () => {
   });
 });
 
+describe("a banner given an organization", () => {
+  test("tells of that organization's plan, whichever is open", async () => {
+    workInAcme(planStatus({ state: "ended", can_renew: false }), {
+      active: PERSONAL,
+    });
+    render(<OrgPlanBanner organizationId={ACME.id} />);
+
+    expect(
+      await screen.findByText(`${READ_ONLY_REASON} Ask Dana to renew.`),
+    ).toBeDefined();
+  });
+});
+
 describe("a banner left open", () => {
   test("moves from the warning to read-only at the end date, without a reload", async () => {
-    // The plan ends a second after the page opened; staff don't renew it.
-    const endsSoon = new Date(TODAY.getTime() + 1_000);
+    // The plan ends a minute after the page opened; staff don't renew it.
+    const endsSoon = new Date(TODAY.getTime() + 60_000);
     let asked = 0;
-    workInAcme(() => {
-      asked += 1;
-      return asked === 1
-        ? planStatus({
-            state: "ending",
-            ends_at: endsSoon,
-            full_access_until: endsSoon,
-            can_renew: true,
-          })
-        : planStatus({ state: "ended", can_renew: true });
-    });
+    workInAcme(
+      () => {
+        asked += 1;
+        return asked === 1
+          ? planStatus({
+              state: "ending",
+              ends_at: endsSoon,
+              full_access_until: endsSoon,
+              can_renew: true,
+            })
+          : planStatus({ state: "ended", can_renew: true });
+      },
+      { fakeTimers: true },
+    );
     renderBanner();
 
     expect(await bannerText()).toMatch(/^Acme's plan ends on /);
-    expect(
-      await screen.findByText(READ_ONLY_REASON, undefined, { timeout: 8_000 }),
-    ).toBeDefined();
+    expect(asked).toBe(1);
+
+    // Past the end date, and the second the app waits after it.
+    await vi.advanceTimersByTimeAsync(62_000);
+
+    expect(await screen.findByText(READ_ONLY_REASON)).toBeDefined();
+    expect(asked).toBe(2);
   });
 });
 
@@ -145,7 +166,11 @@ describe("nothing is asked", () => {
     server.use(getGetV2GetOrganizationPlanStatusMockHandler(asked));
     renderBanner();
 
-    expect(await screen.findByTestId("plan-state")).toBeDefined();
+    // "none" only once the payment setting is in and no status is on its
+    // way: a status asked for shows "unknown", then the state it gets.
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("none"),
+    );
     expect(asked).not.toHaveBeenCalled();
     expect(screen.queryByTestId("org-plan-banner")).toBeNull();
   });

@@ -87,7 +87,10 @@ export function NewAgentLibraryView() {
   function renderBanners() {
     return (
       <>
-        <OrgPlanBanner className="mb-4" />
+        <OrgPlanBanner
+          className="mb-4"
+          organizationId={agent?.organization_id ?? undefined}
+        />
         <MarketplaceBanners
           hasUpdate={!!hasMarketplaceUpdate}
           latestVersion={latestMarketplaceVersion}

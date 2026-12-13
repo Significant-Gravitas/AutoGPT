@@ -6,9 +6,10 @@ import { useOrgTeamStore } from "./store";
 
 // Where a team organization's plan stands against its end date: the active
 // organization's, or `organizationOverride`'s, such as the organization a
-// chat belongs to. A personal organization, or an install with payments
-// off, has no plan to end and never asks. Asked again at the plan's next
-// boundary, and every few minutes for a change staff make.
+// chat or a workflow belongs to. A personal organization, or an install with
+// payments off, has no plan to end and never asks. Asked again at the plan's
+// next boundary, and every few minutes for a change staff make. `isLoading`
+// is true while a status is on its way and there is none yet.
 export function useOrgPlanStatus(organizationOverride?: string | null) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const organizationID =
@@ -18,25 +19,29 @@ export function useOrgPlanStatus(organizationOverride?: string | null) {
   );
   const { isPaymentEnabled } = usePlatformPayment();
   const isAsked = Boolean(organizationID) && isTeamOrg && isPaymentEnabled;
-  const { data } = useGetV2GetOrganizationPlanStatus(organizationID ?? "", {
-    request: getTenantRequestInit(organizationID, null),
-    query: {
-      enabled: isAsked,
-      select: (response) => (response.status === 200 ? response.data : null),
-      staleTime: 60_000,
-      refetchInterval: (query) => {
-        const response = query.state.data;
-        return msUntilPlanStatusChanges(
-          response?.status === 200 ? response.data : null,
-        );
+  const { data, isLoading } = useGetV2GetOrganizationPlanStatus(
+    organizationID ?? "",
+    {
+      request: getTenantRequestInit(organizationID, null),
+      query: {
+        enabled: isAsked,
+        select: (response) => (response.status === 200 ? response.data : null),
+        staleTime: 60_000,
+        refetchInterval: (query) => {
+          const response = query.state.data;
+          return msUntilPlanStatusChanges(
+            response?.status === 200 ? response.data : null,
+          );
+        },
       },
     },
-  });
+  );
   const status = isAsked && data ? data : null;
   const isReadOnly = status?.state === "ended";
   return {
     status,
     isReadOnly,
     readOnlyReason: status && isReadOnly ? readOnlyReason(status) : null,
+    isLoading,
   };
 }

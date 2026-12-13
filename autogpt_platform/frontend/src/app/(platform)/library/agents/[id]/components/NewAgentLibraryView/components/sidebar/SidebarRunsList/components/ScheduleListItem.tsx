@@ -29,7 +29,9 @@ export function ScheduleListItem({
   onRunCreated,
 }: Props) {
   const { user } = useAuth();
-  const { readOnlyReason } = useOrgPlanStatus();
+  const { readOnlyReason } = useOrgPlanStatus(
+    agent.organization_id ?? undefined,
+  );
 
   return (
     <SidebarItemCard

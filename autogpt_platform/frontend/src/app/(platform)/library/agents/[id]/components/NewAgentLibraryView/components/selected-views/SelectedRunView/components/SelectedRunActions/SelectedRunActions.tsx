@@ -2,6 +2,8 @@ import { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { ReadOnlyReasonTooltip } from "../../../../ReadOnlyReasonTooltip";
 import { AgentActionsDropdown } from "../../../AgentActionsDropdown";
 import { SelectedActionsWrap } from "../../../SelectedActionsWrap";
 import { ShareRunButton } from "../../../ShareRunButton/ShareRunButton";
@@ -43,36 +45,43 @@ export function SelectedRunActions({
 
   const isRunning = run?.status === "RUNNING";
   const isRerunBusy = isRunningAgain || isOpeningRerunForm;
+  // A rerun runs in the workflow's organization, so its plan decides.
+  const { readOnlyReason } = useOrgPlanStatus(
+    agent?.organization_id ?? undefined,
+  );
 
   if (!run || !agent) return null;
 
   return (
     <SelectedActionsWrap>
       {canRunManually && !isRunning ? (
-        <Button
-          variant="icon"
-          size="icon"
-          aria-label="Rerun task"
-          onClick={handleRunAgain}
-          disabled={isRerunBusy}
-        >
-          {isRerunBusy ? (
-            <LoadingSpinner size="small" />
-          ) : (
-            <div className="relative flex flex-col items-center justify-center">
-              <Icon
-                icon={CornerLeftUpIcon}
-                size={16}
-                className="relative bottom-[4px] z-base rotate-90"
-              />
-              <Icon
-                icon={CornerRightDownIcon}
-                size={16}
-                className="absolute bottom-[-5px] z-raised rotate-90"
-              />
-            </div>
-          )}
-        </Button>
+        <ReadOnlyReasonTooltip reason={readOnlyReason}>
+          <Button
+            variant="icon"
+            size="icon"
+            aria-label="Rerun task"
+            withTooltip={!readOnlyReason}
+            onClick={handleRunAgain}
+            disabled={isRerunBusy || readOnlyReason !== null}
+          >
+            {isRerunBusy ? (
+              <LoadingSpinner size="small" />
+            ) : (
+              <div className="relative flex flex-col items-center justify-center">
+                <Icon
+                  icon={CornerLeftUpIcon}
+                  size={16}
+                  className="relative bottom-[4px] z-base rotate-90"
+                />
+                <Icon
+                  icon={CornerRightDownIcon}
+                  size={16}
+                  className="absolute bottom-[-5px] z-raised rotate-90"
+                />
+              </div>
+            )}
+          </Button>
+        </ReadOnlyReasonTooltip>
       ) : null}
       {canStop ? (
         <Button

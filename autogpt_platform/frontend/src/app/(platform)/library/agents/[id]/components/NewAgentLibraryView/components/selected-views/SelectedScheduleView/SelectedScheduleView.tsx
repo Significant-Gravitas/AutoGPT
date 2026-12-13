@@ -49,7 +49,9 @@ export function SelectedScheduleView({
   const viewerTimezone = getViewerTimezone(useUserTimezone());
   const scheduleTimezone = schedule?.timezone || "UTC";
   const { user } = useAuth();
-  const { readOnlyReason } = useOrgPlanStatus();
+  const { readOnlyReason } = useOrgPlanStatus(
+    agent.organization_id ?? undefined,
+  );
 
   const breakpoint = useBreakpoint();
   const isLgScreenUp = isLargeScreen(breakpoint);

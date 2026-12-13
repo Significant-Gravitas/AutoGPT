@@ -102,7 +102,7 @@ describe("Otto's chat input", () => {
 
 describe("Otto's chat input follows the chat's own organization", () => {
   it("is off for a chat made in an organization whose plan ended, while another is open", async () => {
-    workInAcme(planStatus({ state: "ended" }), PERSONAL);
+    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
     renderEmptySession(ACME.id);
 
     const input = await screen.findByPlaceholderText(READ_ONLY_REASON);

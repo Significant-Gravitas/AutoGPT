@@ -23,12 +23,14 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { refetchSchedulesAfterDelete } from "../../../../helpers";
+import { ReadOnlyReasonTooltip } from "../../../ReadOnlyReasonTooltip";
 
 interface Props {
   agent: LibraryAgent;
@@ -51,6 +53,8 @@ export function ScheduleActionsDropdown({
   const organizationId =
     schedule.organization_id ?? agent.organization_id ?? null;
   const teamId = schedule.team_id ?? agent.team_id ?? null;
+  // Run now runs in the schedule's organization, so its plan decides.
+  const { readOnlyReason } = useOrgPlanStatus(organizationId ?? undefined);
 
   const [isDeleting, setIsDeleting] = useState(false);
   const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule({
@@ -148,9 +152,14 @@ export function ScheduleActionsDropdown({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onClick={handleRunNow} disabled={isRunning}>
-            {isRunning ? "Running..." : "Run now"}
-          </DropdownMenuItem>
+          <ReadOnlyReasonTooltip reason={readOnlyReason}>
+            <DropdownMenuItem
+              onClick={handleRunNow}
+              disabled={isRunning || readOnlyReason !== null}
+            >
+              {isRunning ? "Running..." : "Run now"}
+            </DropdownMenuItem>
+          </ReadOnlyReasonTooltip>
           {canDelete ? (
             <>
               <DropdownMenuSeparator />

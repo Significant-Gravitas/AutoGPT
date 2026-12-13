@@ -9,10 +9,13 @@ import { getBannerCopy } from "./helpers";
 
 interface Props {
   className?: string;
+  // The organization whose plan it tells of, such as a chat's own; the one
+  // open in the app when left out.
+  organizationId?: string | null;
 }
 
-export function OrgPlanBanner({ className }: Props) {
-  const { status } = useOrgPlanStatus();
+export function OrgPlanBanner({ className, organizationId }: Props) {
+  const { status } = useOrgPlanStatus(organizationId);
   const copy = status ? getBannerCopy(status) : null;
   if (!copy) return null;
 
