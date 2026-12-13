@@ -454,6 +454,33 @@ async def dispatch_next_for_user(user_id: str) -> bool:
     return promoted
 
 
+async def resume_queued_turns(organization_id: str) -> None:
+    """Give the turns queued in *organization_id* another look after its plan
+    changed: a renewal lets the ones an ended plan held start now, where the
+    queue would otherwise wait for one of each user's turns to end. Best
+    effort: the plan has changed already."""
+    try:
+        user_ids = await chat_db().list_chat_session_users_by_status(
+            organization_id=organization_id, status=CHAT_STATUS_QUEUED
+        )
+    except Exception:
+        logger.warning(
+            f"Could not list the queued turns of org {organization_id}", exc_info=True
+        )
+        return
+    for user_id in user_ids:
+        try:
+            # One turn a pass, as many as the user has room for.
+            while await dispatch_next_for_user(user_id):
+                pass
+        except Exception:
+            logger.warning(
+                f"Could not resume the queued turns of user {user_id[:8]} in "
+                f"org {organization_id}",
+                exc_info=True,
+            )
+
+
 async def _promote_head(user_id: str) -> bool | None:
     """One promotion attempt: whether a session was promoted, or ``None`` when
     the head was closed as one that may never start, so the next can be tried."""
@@ -978,11 +1005,21 @@ async def turn_refusal(
     ended, on every route; then access (Codex entitlement, the platform
     paywall), then the platform route's usage: its daily and weekly windows and
     a trial's total budget. Lookup errors propagate, so each caller decides what
-    an unknown means.
+    an unknown means, except the plan's, which lets the turn through.
     """
     if await is_user_refused(user_id):
         return TurnRefusal(reason="is banned or closed", kind="banned")
-    if await org_plan_has_ended(org_id):
+    try:
+        plan_ended = await org_plan_has_ended(org_id)
+    except Exception as exc:
+        # As the HTTP gate does (``refuse_if_org_plan_ended``): an outage
+        # must not lock an organization out. Held instead, a queued turn
+        # would wait for another of the user's turns to end, as the queue
+        # has no retry of its own, and the error would reach callers that
+        # don't expect one from a ChatGPT or Microsoft 365 turn.
+        logger.warning(f"Could not read whether the plan of org {org_id} ended: {exc}")
+        plan_ended = False
+    if plan_ended:
         # Read-only until the plan is renewed, whatever the turn bills to.
         return TurnRefusal(
             reason="works in an organization whose plan has ended",

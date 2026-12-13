@@ -130,6 +130,48 @@ async def test_a_chat_in_a_personal_org_needs_no_plan(
         await enter(mocker, test_user_id, "personal-org")
 
 
+@pytest.mark.parametrize(
+    "experts_org, open_org, refused",
+    [("ended", "personal-org", True), ("personal-org", "ended", False)],
+    ids=["expert-in-the-ended-org", "expert-in-the-personal-org"],
+)
+async def test_an_experts_new_chat_answers_for_the_experts_organization(
+    mocker: pytest_mock.MockerFixture,
+    ended_org_plan: str,
+    test_user_id: str,
+    experts_org: str,
+    open_org: str,
+    refused: bool,
+):
+    """An expert's chat runs in the organization the expert was hired into,
+    whichever is open: that organization's plan decides."""
+    experts_org = ended_org_plan if experts_org == "ended" else experts_org
+    open_org = ended_org_plan if open_org == "ended" else open_org
+    mocker.patch.object(
+        chat_routes,
+        "_new_session_expert",
+        AsyncMock(
+            return_value=MagicMock(organization_id=experts_org, is_archived=False)
+        ),
+    )
+    mocker.patch.object(
+        chat_routes,
+        "_resolve_new_session_llm_route",
+        AsyncMock(return_value=("platform", None)),
+    )
+    mocker.patch.object(
+        chat_routes, "create_chat_session", AsyncMock(side_effect=_PastTheGate)
+    )
+    request = chat_routes.CreateSessionRequest(
+        expert_id="3f8b0f7e-9f30-4a3b-a6a1-000000000001"
+    )
+
+    with pytest.raises(UserPaywalledError if refused else _PastTheGate):
+        await chat_routes.create_session(
+            user_id=test_user_id, ctx=_context(test_user_id, open_org), request=request
+        )
+
+
 @pytest.mark.parametrize("enter, action", ENTRY_POINTS)
 async def test_a_plan_that_cant_be_read_lets_the_chat_through(
     mocker: pytest_mock.MockerFixture,

@@ -1682,14 +1682,16 @@ async def create_session(
         raise route
     llm_auth_provider, llm_credential_id = route
 
-    # A private expert's chat runs in its owner's personal organization.
-    entitlement_org_id = None if expert_id is not None else ctx.org_id
+    # A private expert's chat runs in the organization the expert was hired
+    # into; the paywall reads the person's own plan for it.
+    chat_org_id = expert.organization_id if expert is not None else ctx.org_id
     if llm_auth_provider == "platform":
-        await enforce_entitlement(user_id, entitlement_org_id)
-    else:
-        # The person's own connection needs no plan, but an organization
-        # whose plan has ended is read-only whatever the connection.
-        await refuse_if_org_plan_ended(entitlement_org_id, action="start chats")
+        await enforce_entitlement(user_id, None if expert is not None else ctx.org_id)
+    if llm_auth_provider != "platform" or expert is not None:
+        # The person's own connection needs no plan, nor does an expert's
+        # chat pass the organization's paywall, but an organization whose
+        # plan has ended is read-only whatever the chat.
+        await refuse_if_org_plan_ended(chat_org_id, action="start chats")
 
     logger.info(
         f"Creating session with user_id: "

@@ -1054,6 +1054,7 @@ class DatabaseManager(AppService):
     # cap-count + cross-session queue (count/list/transition).
     count_chat_sessions_by_status = _(chat_db.count_chat_sessions_by_status)
     list_chat_sessions_by_status = _(chat_db.list_chat_sessions_by_status)
+    list_chat_session_users_by_status = _(chat_db.list_chat_session_users_by_status)
     update_chat_session_status = _(chat_db.update_chat_session_status)
     admit_chat_session_turn = _(chat_db.admit_chat_session_turn)
     record_chat_session_turn = _(chat_db.record_chat_session_turn)
@@ -1762,6 +1763,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     set_turn_duration = d.set_turn_duration
     count_chat_sessions_by_status = d.count_chat_sessions_by_status
     list_chat_sessions_by_status = d.list_chat_sessions_by_status
+    list_chat_session_users_by_status = d.list_chat_session_users_by_status
     update_chat_session_status = d.update_chat_session_status
     admit_chat_session_turn = d.admit_chat_session_turn
     record_chat_session_turn = d.record_chat_session_turn

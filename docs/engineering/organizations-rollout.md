@@ -98,9 +98,12 @@ The organization never disappears, and nothing in it is removed
   builder shows the reason above its toolbar; a run already going can still be
   stopped.
 - **Each page asks about the organization its work runs in:** a workflow's
-  views about the workflow's organization, a chat's about the chat's,
-  whichever organization is open in the app. One predicate,
-  `OrgPlanSnapshot.ended_plan`, decides both the banner and the refusals.
+  views about the workflow's organization (a schedule's about the
+  schedule's), a chat's about the chat's, and a new chat with an expert about
+  the organization the expert was hired into, whichever organization is open
+  in the app. Work with no organization is never read-only. One predicate,
+  `OrgPlanSnapshot.ended_plan`, decides both the banner and the refusals; a
+  plan that can't be read lets the work through.
 - **Schedules pause.** A workflow schedule skips each time before a run is
   created, so no failed runs pile up. A scheduled Otto chat skips without a
   note; a one-shot one, and a chat's "Send at reset" or "Resume at reset",
@@ -108,7 +111,8 @@ The organization never disappears, and nothing in it is removed
   starts the job's outage retries over, and a held follow-up is recorded as
   created only once.
 - **Renewal:** when an admin extends or replaces the plan, everything works
-  again at once, schedules included, with nothing for the organization to do.
+  again at once, with nothing for the organization to do: chat turns queued
+  while it had ended start then, and held schedules within the hour.
 - Otto's usage limits and workspace storage use the plan's tier for each member:
   every seat gets that tier's whole allowance, nothing is pooled. Each person's
   usage counters are their own in every organization.
