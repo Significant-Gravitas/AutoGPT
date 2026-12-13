@@ -9,9 +9,10 @@ A row's owner is its ``ownerType``:
 A row a team or its organization owns has no ``userId``, so it stays when
 anyone leaves or deletes their account, and a member acts on it by their role
 where it lives (`require_shared_role`). Someone who may only look at a team
-(`team_access`) views its rows and joins it to act on them; the one thing an
-owner or admin of the organization does there without joining is remove a
-connection. New work in a team organization belongs to its team, or to the
+(`team_access`) views its rows and joins it to act on them; without joining,
+an owner or admin of the organization may still remove a connection there,
+and see or stop a workflow's shares (`grant_access`), but not share one.
+New work in a team organization belongs to its team, or to the
 org in the org's home; a personal organization's work stays its person's
 (`owner_type_for_new_row`).
 """
@@ -29,7 +30,7 @@ from autogpt_libs.auth.permissions import (
 )
 from prisma import Prisma
 from prisma.enums import OwnerType, TeamJoinPolicy
-from prisma.models import OrgMember, TeamMember
+from prisma.models import OrgMember, Team, TeamMember
 
 from backend.data.db import prisma
 from backend.data.tenancy import org_role_grants_resources
@@ -161,7 +162,7 @@ async def shared_role_refusal(
     until they join it, except that the organization's owner and admins may
     REMOVE_CONNECTION on any of its live teams, in it or not.
     """
-    refusal, _ = await _decide(user_id, organization_id, team_id, action, client)
+    refusal, _, _ = await _decide(user_id, organization_id, team_id, action, client)
     return refusal
 
 
@@ -176,10 +177,23 @@ async def shared_access(
     their role where it lives lets them see it as one of its own; VIEW when
     they only look at it from outside the team (`team_access`); None when
     they may not see it."""
-    refusal, access = await _decide(
+    access, _ = await shared_access_in_team(user_id, organization_id, team_id, client)
+    return access
+
+
+async def shared_access_in_team(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    client: Prisma | None = None,
+) -> tuple[TeamAccess | None, Team | None]:
+    """`shared_access`, and the team *team_id* itself when it is live, as
+    the same read found it: None in the org's home, and for a team that was
+    archived or isn't the organization's."""
+    refusal, access, team = await _decide(
         user_id, organization_id, team_id, SharedAction.VIEW, client
     )
-    return None if refusal is not None else access
+    return (None if refusal is not None else access), team
 
 
 async def _decide(
@@ -188,12 +202,12 @@ async def _decide(
     team_id: str | None,
     action: SharedAction,
     client: Prisma | None,
-) -> tuple[str | None, TeamAccess | None]:
-    """`shared_role_refusal`'s answer, and how the caller stands where the
-    row lives: MEMBER for their role in its org or team, VIEW from outside
-    its team."""
+) -> tuple[str | None, TeamAccess | None, Team | None]:
+    """`shared_role_refusal`'s answer, how the caller stands where the row
+    lives (MEMBER for their role in its org or team, VIEW from outside its
+    team), and the live team it lives in, if it was read."""
     if organization_id is None:
-        return NOT_A_MEMBER, None
+        return NOT_A_MEMBER, None, None
     db = client or prisma
     org_member = await db.orgmember.find_first(
         where={
@@ -205,36 +219,37 @@ async def _decide(
         include={"Org": True},
     )
     if org_member is None:
-        return NOT_A_MEMBER, None
+        return NOT_A_MEMBER, None, None
     org_action, team_action = _ROLES[action]
     if team_id is None:
         if check_org_permission(_context(org_member), org_action):
-            return None, TeamAccess.MEMBER
-        return ROLE_REFUSES, None
+            return None, TeamAccess.MEMBER, None
+        return ROLE_REFUSES, None, None
     if not check_org_permission(_context(org_member), OrgAction.VIEW_RESOURCES):
-        return ROLE_REFUSES, None
-    team_member, access = await _team_standing(db, org_member, team_id)
+        return ROLE_REFUSES, None, None
+    team, team_member, access = await _team_standing(db, org_member, team_id)
     if access is None:
-        return NOT_IN_THE_TEAM, None
+        return NOT_IN_THE_TEAM, None, team
     if action is SharedAction.REMOVE_CONNECTION and check_org_permission(
         _context(org_member), OrgAction.MANAGE_ORG_CREDENTIALS
     ):
         # The org's owner and admins remove a team's connection, in the team
         # or not; outside it they still may not use one.
-        return None, access
+        return None, access, team
     if access is TeamAccess.VIEW:
         # Looking is all they may do there; anything else takes joining.
-        return (None if action is SharedAction.VIEW else NOT_IN_THE_TEAM), access
+        refusal = None if action is SharedAction.VIEW else NOT_IN_THE_TEAM
+        return refusal, access, team
     if check_team_permission(_context(org_member, team_member), team_action):
-        return None, access
-    return ROLE_REFUSES, access
+        return None, access, team
+    return ROLE_REFUSES, access, team
 
 
 async def _team_standing(
     db: Prisma, org_member: OrgMember, team_id: str
-) -> tuple[TeamMember | None, TeamAccess | None]:
-    """The org member's active membership of the organization's live team
-    *team_id*, and `team_access` there."""
+) -> tuple[Team | None, TeamMember | None, TeamAccess | None]:
+    """The organization's live team *team_id*, the org member's active
+    membership of it, and `team_access` there."""
     team = await db.team.find_first(
         where={"id": team_id, "orgId": org_member.orgId, "archivedAt": None},
         include={
@@ -251,7 +266,7 @@ async def _team_standing(
         team_is_open=team is not None and team.joinPolicy == TeamJoinPolicy.OPEN,
         is_active_team_member=team_member is not None,
     )
-    return team_member, access
+    return team, team_member, access
 
 
 def _context(

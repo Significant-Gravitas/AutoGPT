@@ -16991,11 +16991,7 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": { "$ref": "#/components/schemas/GrantResponse" },
-                  "title": "Response Getv2List Grants On A Graph"
-                }
+                "schema": { "$ref": "#/components/schemas/GrantListResponse" }
               }
             }
           },
@@ -32495,6 +32491,31 @@
         "required": ["credential_ids"],
         "title": "GrantCredentialsRequest"
       },
+      "GrantListResponse": {
+        "properties": {
+          "grants": {
+            "items": { "$ref": "#/components/schemas/GrantResponse" },
+            "type": "array",
+            "title": "Grants"
+          },
+          "may_share": {
+            "type": "boolean",
+            "title": "May Share",
+            "description": "Whether the caller may share the workflow, or change a share"
+          },
+          "team_to_join": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamToJoin" },
+              { "type": "null" }
+            ],
+            "description": "The workflow's team, when joining it would let them share"
+          }
+        },
+        "type": "object",
+        "required": ["grants", "may_share"],
+        "title": "GrantListResponse",
+        "description": "A workflow's shares, and whether the caller may share it."
+      },
       "GrantResponse": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -44480,6 +44501,21 @@
           "transaction_count"
         ],
         "title": "TeamSpendBucket"
+      },
+      "TeamToJoin": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "can_join": {
+            "type": "boolean",
+            "title": "Can Join",
+            "description": "Whether they may join it themselves"
+          }
+        },
+        "type": "object",
+        "required": ["id", "name", "can_join"],
+        "title": "TeamToJoin",
+        "description": "The team a workflow lives in, which the caller joins to share it."
       },
       "TestDataScriptType": {
         "type": "string",

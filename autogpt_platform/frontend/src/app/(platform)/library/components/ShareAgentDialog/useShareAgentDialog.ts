@@ -7,17 +7,18 @@ import {
   usePostV2ShareGraphWithATeam,
 } from "@/app/api/__generated__/endpoints/grants/grants";
 import { useGetV2ListWorkspaces } from "@/app/api/__generated__/endpoints/orgs/orgs";
-import type { GrantResponse } from "@/app/api/__generated__/models/grantResponse";
+import type { GrantListResponse } from "@/app/api/__generated__/models/grantListResponse";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { GrantCapability, PRINCIPAL_TYPE_TEAM } from "./helpers";
+import { GrantCapability, PRINCIPAL_TYPE_TEAM, shareView } from "./helpers";
 
 export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   const isEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
@@ -32,7 +33,7 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   const grantsQuery = useGetV2ListGrantsOnAGraph(orgId ?? "", agent.graph_id, {
     query: {
       enabled: isEnabled && Boolean(orgId) && isOpen,
-      select: (res) => res.data as GrantResponse[],
+      select: (res) => res.data as GrantListResponse,
       retry: false,
     },
   });
@@ -41,6 +42,9 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   const grantsError: unknown = grantsQuery.error;
   const isNotAllowed =
     grantsError instanceof ApiError && grantsError.status === 403;
+  // Seeing the shares, the server also says whether they may share it, and
+  // the team to join first when that would let them.
+  const listing = grantsQuery.data;
   const teamsQuery = useGetV2ListWorkspaces(orgId ?? "", {
     query: {
       enabled: isEnabled && Boolean(orgId) && isOpen,
@@ -84,7 +88,19 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
           error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
+      // A refusal can mean their standing changed, such as leaving the
+      // workflow's team, so ask the server again what they may do.
+      invalidateGrants();
     }
+  }
+
+  async function handleJoined() {
+    if (!orgId) return;
+    const [teamsResult] = await Promise.all([
+      teamsQuery.refetch(),
+      grantsQuery.refetch(),
+    ]);
+    if (teamsResult.data) syncMemberTeams(orgId, teamsResult.data);
   }
 
   async function handleRevoke(grantId: string) {
@@ -105,7 +121,10 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
 
   return {
     isEnabled,
+    orgId,
     teams: teamsQuery.data ?? [],
+    view: shareView({ isNotAllowed, isError: grantsQuery.isError, listing }),
+    teamToJoin: listing?.team_to_join ?? null,
     isLoadingTeams: teamsQuery.isLoading,
     teamId,
     setTeamId,
@@ -113,10 +132,9 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
     setCapability,
     followLatest,
     setFollowLatest,
-    grants: grantsQuery.data ?? [],
+    grants: listing?.grants ?? [],
     isLoadingGrants: grantsQuery.isLoading,
     isGrantsError: grantsQuery.isError,
-    isNotAllowed,
     isSharing,
     canShare:
       isEnabled &&
@@ -127,6 +145,7 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
       !teamsQuery.isLoading &&
       !teamsQuery.isError,
     handleShare,
+    handleJoined,
     handleRevoke,
   };
 }

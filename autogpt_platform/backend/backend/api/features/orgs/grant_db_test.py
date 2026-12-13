@@ -213,14 +213,14 @@ class TestGrantResponses:
         stored.credentialMode = "OWNER"
         mock_prisma.agentgraphgrant.find_many = AsyncMock(return_value=[stored])
 
-        grants = await grant_db.list_grants_for_graph(
+        listing = await grant_db.list_grants_for_graph(
             "org-1",
             "g1",
             requested_by_user_id="owner-1",
             requester_is_org_admin=False,
         )
 
-        assert [grant.credential_mode for grant in grants] == ["CONSUMER"]
+        assert [grant.credential_mode for grant in listing.grants] == ["CONSUMER"]
 
 
 class TestListReceivedGrants:
