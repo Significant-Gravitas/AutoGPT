@@ -20,7 +20,7 @@ from backend.copilot.desktop_browser import (
     parse_call,
     receipts_for,
 )
-from backend.util.testing import DroppedCancel
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 _LIVE = {"token": "tok", "refs": ["e1", "e2", "e12"]}
 
@@ -377,7 +377,10 @@ async def test_a_call_unlocks_when_a_renewal_drops_the_cancel(monkeypatch):
             await renewal.in_flight.wait()
 
     browser_call = asyncio.create_task(call())
-    done, _ = await asyncio.wait([browser_call], timeout=10)
+    try:
+        done, _ = await asyncio.wait([browser_call], timeout=10)
+    finally:
+        await cancel_left_running(browser_call)
 
     assert browser_call in done
     assert renewal.dropped

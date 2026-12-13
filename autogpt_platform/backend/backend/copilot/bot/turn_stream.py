@@ -743,12 +743,15 @@ async def _keep_typing(adapter: PlatformAdapter, target_id: str) -> None:
 
     Cadence is the adapter's ``typing_refresh_interval`` — platform indicators
     auto-expire at different rates. Ends when it is cancelled, even by a
-    cancel a call dropped: the turn waits for it to end.
+    cancel a call dropped: the turn waits for it to end. A cancel the typing
+    call dropped ends it as that call returns, not one interval (up to 8 s)
+    later.
     """
     try:
         while True:
             raise_a_dropped_cancel()
             await adapter.start_typing(target_id)
+            raise_a_dropped_cancel()
             await sleep(adapter.typing_refresh_interval)
     except asyncio.CancelledError:
         raise

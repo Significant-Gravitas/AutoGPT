@@ -8,7 +8,7 @@ from backend.integrations.credential_lease import (
     run_with_credential_lease_guard,
 )
 from backend.integrations.creds_manager_test import _provider_runtime_credentials
-from backend.util.testing import DroppedCancel
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 
 @pytest.mark.asyncio
@@ -81,7 +81,10 @@ async def test_release_unlocks_when_an_extension_drops_the_cancel():
     lease.start_heartbeat()
     await asyncio.wait_for(extension.in_flight.wait(), 10)
     releasing = asyncio.create_task(lease.release())
-    done, _ = await asyncio.wait([releasing], timeout=10)
+    try:
+        done, _ = await asyncio.wait([releasing], timeout=10)
+    finally:
+        await cancel_left_running(releasing)
 
     assert releasing in done
     assert extension.dropped

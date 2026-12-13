@@ -16,7 +16,7 @@ from redis.exceptions import LockNotOwnedError
 from backend.copilot import at_reset_lock
 from backend.copilot.at_reset_lock import at_reset_job_lock
 from backend.copilot.at_reset_lock_fixtures import FakeAtResetRedis
-from backend.util.testing import DroppedCancel
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 JOB = "at-reset-send-sess-1"
 KEY = f"copilot:at_reset_lock:{JOB}"
@@ -137,7 +137,10 @@ async def test_renewing_stops_when_a_renewal_drops_the_cancel(
     async with at_reset_job_lock(JOB):
         await asyncio.wait_for(renewal.in_flight.wait(), 10)
         (renewing,) = at_reset_lock._renewals - earlier
-    done, _ = await asyncio.wait([renewing], timeout=10)
+    try:
+        done, _ = await asyncio.wait([renewing], timeout=10)
+    finally:
+        await cancel_left_running(renewing)
 
     assert renewing in done
     assert renewal.dropped
