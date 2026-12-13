@@ -157,6 +157,10 @@ async def _stable_review_graphs(
 ) -> AsyncIterator[
     tuple[prisma.models.StoreListingVersion, list[prisma.models.AgentGraph]]
 ]:
+    # The content read when the review arrived: the first attempt's read. A
+    # later attempt reads the listing again, and an edit made in between must
+    # not become what the verdict is for.
+    reviewed_content: tuple | None = None
     for _ in range(3):
         submission = await prisma.models.StoreListingVersion.prisma().find_unique(
             where={"id": store_listing_version_id},
@@ -166,6 +170,8 @@ async def _stable_review_graphs(
             raise NotFoundError(
                 f"Store listing version {store_listing_version_id} not found"
             )
+        if reviewed_content is None:
+            reviewed_content = _reviewed_content(submission)
 
         if not require_publishable_composition:
             yield submission, []
@@ -215,11 +221,9 @@ async def _stable_review_graphs(
                         f"Store listing version {store_listing_version_id} not found"
                     )
                 # The verdict is for the content read when the review arrived:
-                # an edit since then is refused, as the locked check refuses one
-                # made after this point.
-                if _reviewed_content(locked_submission) != _reviewed_content(
-                    submission
-                ):
+                # an edit since then is refused, on whichever attempt it is
+                # seen, as the locked check refuses one made after this point.
+                if _reviewed_content(locked_submission) != reviewed_content:
                     raise ConflictError(_CHANGED_DURING_REVIEW)
                 locked_sub_graphs = await _get_exact_store_subgraphs(
                     locked_submission.AgentGraph

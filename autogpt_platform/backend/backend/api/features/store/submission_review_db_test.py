@@ -348,6 +348,74 @@ async def test_approval_refuses_a_submission_edited_during_review(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_approval_refuses_an_edit_made_while_the_review_starts_again(
+    server, monkeypatch
+):
+    """A sub-workflow change sends the review back to read the listing again.
+    An edit that lands before that read is still one made after the review
+    arrived, so the approval is refused, as for an edit within one attempt."""
+    tag = uuid4().hex[:12]
+    owner = await seed_creator(tag, avatar_url="")
+    graph_id = f"graph-{tag}"
+    try:
+        live, pending = await seed_listing(graph_id, owner, [APPROVED, PENDING])
+        versions = prisma.models.StoreListingVersion.prisma()
+        read = type(versions).find_unique
+        get_sub_graphs = store_db.get_sub_graphs
+        review_reads = 0
+        editing = False
+
+        async def composition_changes_under_the_first_lock(graph):
+            sub_graphs = await get_sub_graphs(graph)
+            if review_reads != 2 or editing:
+                return sub_graphs
+            # The first attempt's locked read: the creator swapped in a
+            # sub-workflow since its first read, so the review starts again.
+            return [
+                *sub_graphs,
+                graph.model_copy(update={"version": graph.version + 1}),
+            ]
+
+        async def edit_before_the_second_attempt_reads(actions, **kwargs):
+            nonlocal review_reads, editing
+            if (
+                not editing
+                and kwargs.get("where") == {"id": pending}
+                and "AgentGraph" in kwargs.get("include", {})
+            ):
+                review_reads += 1
+                if review_reads == 3:
+                    # The first attempt has let go of its locks.
+                    editing = True
+                    try:
+                        await store_db.edit_store_submission(
+                            owner, pending, name="Edited", sub_heading="Edited"
+                        )
+                    finally:
+                        editing = False
+            return await read(actions, **kwargs)
+
+        monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
+        with monkeypatch.context() as overlap:
+            overlap.setattr(
+                store_db, "get_sub_graphs", composition_changes_under_the_first_lock
+            )
+            overlap.setattr(
+                type(versions), "find_unique", edit_before_the_second_attempt_reads
+            )
+            with pytest.raises(ConflictError, match="changed during review"):
+                await approve(pending, owner)
+
+        assert review_reads >= 3, "the review never started again"
+        edited = await versions.find_unique_or_raise(where={"id": pending})
+        assert (edited.submissionStatus, edited.name) == (PENDING, "Edited")
+        page = await store_db.get_store_agent_details(owner, graph_id)
+        assert page.active_version_id == live
+    finally:
+        await clean_up(owner, [graph_id])
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_an_edit_refuses_a_submission_approved_since_its_check(
     server, monkeypatch
 ):
