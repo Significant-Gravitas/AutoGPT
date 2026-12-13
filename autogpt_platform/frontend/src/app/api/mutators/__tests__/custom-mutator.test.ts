@@ -674,6 +674,19 @@ describe("customMutator — an organization the caller can no longer act in", ()
     vi.stubGlobal("fetch", fetchMock);
   });
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useOrgTeamStore.setState({
+      activeOrgID: null,
+      activeTeamID: null,
+      orgs: [],
+      teams: [],
+      personalOrgID: null,
+      awaitingPersonalOrg: false,
+    });
+    window.localStorage.clear();
+  });
+
   async function refuse(request: Promise<unknown>) {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
     answer(jsonResponse({ detail: NOT_A_MEMBER }, { status: 403 }));

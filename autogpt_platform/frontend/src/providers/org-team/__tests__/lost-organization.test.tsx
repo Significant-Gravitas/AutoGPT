@@ -1,10 +1,12 @@
 import { SESSION_LIST_REFETCH_INTERVAL_MS } from "@/app/(platform)/copilot/useSessionList";
+import { getGetV2GetPersonalOrganizationContextQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { Providers } from "@/app/providers";
 import { RecentChats } from "@/components/layout/AppSidebar/components/RecentChats/RecentChats";
 import {
   groupedRead,
   type SidebarChat,
 } from "@/components/layout/AppSidebar/components/RecentChats/__tests__/sidebarBackend";
+import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
@@ -16,7 +18,15 @@ import { Key, storage } from "@/services/storage/local-storage";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 vi.mock("@/providers/onboarding/onboarding-provider", () => ({
   default: ({ children }: { children: ReactNode }) => children,
@@ -114,14 +124,25 @@ let refusal: { orgID: string; detail: string } | null = null;
 let removedAfterListing = false;
 // Their list holds someone else's personal organization ahead of their own.
 let someoneElsesListedFirst = false;
+// Answers a test holds back. Each is released when the test ends, if not
+// before, so a failing assertion leaves no request open.
+let heldAnswers: (() => void)[] = [];
 // Settles when the server may name the member's own personal organization
 // (`GET /api/orgs/default`); a test can hold that answer back.
 let personalNamed: Promise<void> = Promise.resolve();
-let namePersonal = () => {};
 // How many times the app has asked the server to name it, and the server's
 // answer to each ask, which a test can change.
 let personalLookups = 0;
 let answerPersonalLookup: (nth: number) => Promise<Response> = namePersonalOrg;
+
+function holdAnAnswer() {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  heldAnswers.push(release);
+  return { released, release };
+}
 
 async function namePersonalOrg() {
   await personalNamed;
@@ -194,7 +215,12 @@ function serveTheMember() {
   );
 }
 
-function openTheApp() {
+interface OpenOptions {
+  // The account menu's organization list, there while someone is signed in.
+  withAccountMenu?: boolean;
+}
+
+function openTheApp({ withAccountMenu = false }: OpenOptions = {}) {
   // A page load: the session is still being checked. (A tab that knows it is
   // signed out clears the saved organization.)
   useAuthStore.setState({ isUserLoading: true });
@@ -203,6 +229,7 @@ function openTheApp() {
       <SidebarProvider>
         <RecentChats />
       </SidebarProvider>
+      {withAccountMenu ? <AccountMenuWhileSignedIn /> : null}
     </Providers>,
   );
   act(() => {
@@ -212,6 +239,12 @@ function openTheApp() {
       hasLoadedUser: true,
     });
   });
+}
+
+// Signing back in opens it afresh, on whatever answer it has cached.
+function AccountMenuWhileSignedIn() {
+  const user = useAuthStore((state) => state.user);
+  return user ? <AccountMenuOrgList /> : null;
 }
 
 async function passTime(ms: number) {
@@ -232,10 +265,11 @@ function afterTheFirstRefusal() {
   return sent.slice(sent.findIndex((request) => request.refused) + 1);
 }
 
+// Returns what lets the server answer.
 function holdBackThePersonalOrg() {
-  personalNamed = new Promise((resolve) => {
-    namePersonal = resolve;
-  });
+  const held = holdAnAnswer();
+  personalNamed = held.released;
+  return held.release;
 }
 
 // The member signs out on this tab, then back in: no reload in between.
@@ -296,8 +330,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // A held answer would stay open past the test.
-  namePersonal();
+  for (const release of heldAnswers) release();
+  heldAnswers = [];
   cleanup();
   getQueryClient().clear();
   vi.unstubAllEnvs();
@@ -370,7 +404,7 @@ describe("an organization the server stops letting the member use", () => {
     // listed: the device opens it without asking for the personal one.
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
     someoneElsesListedFirst = true;
-    holdBackThePersonalOrg();
+    const namePersonal = holdBackThePersonalOrg();
     openTheApp();
     expect(await screen.findByText("Acme launch plan")).toBeDefined();
     expect(sent.map((request) => request.path)).not.toContain(
@@ -435,13 +469,10 @@ describe("an organization the server stops letting the member use", () => {
   it("never records an answer still out from an earlier session, even the same member's", async () => {
     // The start-up's ask is answered only after the member signed out and
     // back in, naming the personal organization they had back then.
-    let answerTheFirstAsk = () => {};
-    const firstAskAnswered = new Promise<void>((resolve) => {
-      answerTheFirstAsk = resolve;
-    });
+    const firstAsk = holdAnAnswer();
     answerPersonalLookup = async (nth) => {
       if (nth > 1) return HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
-      await firstAskAnswered;
+      await firstAsk.released;
       return HttpResponse.json(defaultOrgAnswer(EARLIER_PERSONAL_ORG));
     };
     openTheApp();
@@ -455,7 +486,7 @@ describe("an organization the server stops letting the member use", () => {
       expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id),
     );
 
-    await act(async () => answerTheFirstAsk());
+    await act(async () => firstAsk.release());
     await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
 
     expect(useOrgTeamStore.getState()).toMatchObject({
@@ -484,13 +515,10 @@ describe("an organization the server stops letting the member use", () => {
   });
 
   it("doesn't ask again for a member who signed out while the lookup a lost organization waited on was still out", async () => {
-    let failTheFirstAsk = () => {};
-    const firstAskFailed = new Promise<void>((resolve) => {
-      failTheFirstAsk = resolve;
-    });
+    const firstAsk = holdAnAnswer();
     answerPersonalLookup = async (nth) => {
       if (nth > 1) return HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
-      await firstAskFailed;
+      await firstAsk.released;
       return HttpResponse.json({ detail: "unavailable" }, { status: 503 });
     };
     openTheApp();
@@ -507,10 +535,92 @@ describe("an organization the server stops letting the member use", () => {
         hasLoadedUser: false,
       });
     });
-    await act(async () => failTheFirstAsk());
+    await act(async () => firstAsk.release());
     await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
 
     expect(personalLookups).toBe(1);
     expect(useOrgTeamStore.getState().personalOrgID).toBeNull();
+  });
+
+  it("doesn't ask again when the lookup a lost organization waits on refused the account itself", async () => {
+    // A banned account is signed out through /logout, not followed here.
+    const leave = vi
+      .spyOn(window.location, "replace")
+      .mockImplementation(() => undefined);
+    onTestFinished(() => leave.mockRestore());
+    answerPersonalLookup = async () =>
+      HttpResponse.json(
+        {
+          detail: {
+            code: "account_banned",
+            message: "This account has been banned.",
+          },
+        },
+        { status: 403 },
+      );
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await waitFor(() => expect(personalLookups).toBe(1));
+
+    await loseTheTeamOrg();
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().awaitingPersonalOrg).toBe(true),
+    );
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+
+    expect(personalLookups).toBe(1);
+  });
+
+  it("never takes the personal organization from the account menu's answer, even one an earlier session left in its cache", async () => {
+    // Organizations on before the first render, so the workspace never asks
+    // for the personal organization on its own.
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    openTheApp({ withAccountMenu: true });
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+
+    act(() => {
+      useAuthStore.setState({
+        user: null,
+        isUserLoading: false,
+        hasLoadedUser: false,
+      });
+    });
+    // The menu's answer from an earlier session of the same member, naming
+    // the personal organization they had then (converted into a team
+    // organization since). Signing out clears the query cache today; the
+    // answer is put back as if it had stayed.
+    getQueryClient().setQueryData(
+      getGetV2GetPersonalOrganizationContextQueryKey(),
+      {
+        status: 200,
+        data: {
+          ...defaultOrgAnswer(EARLIER_PERSONAL_ORG),
+          can_create_organization: true,
+        },
+        headers: new Headers(),
+      },
+    );
+    storage.set(Key.ACTIVE_ORG, TEAM_ORG.id);
+    act(() => {
+      useAuthStore.setState({
+        user: MEMBER,
+        isUserLoading: false,
+        hasLoadedUser: true,
+      });
+    });
+
+    // The menu is back, on that answer.
+    expect(useOrgTeamStore.getState().personalOrgID).toBeNull();
+
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await loseTheTeamOrg();
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id),
+    );
+    expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id);
+    expect(
+      sent.filter((request) => request.orgID === EARLIER_PERSONAL_ORG.id),
+    ).toEqual([]);
   });
 });

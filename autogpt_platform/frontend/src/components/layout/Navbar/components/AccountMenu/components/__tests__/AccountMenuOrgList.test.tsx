@@ -227,7 +227,7 @@ describe("AccountMenuOrgList", () => {
     );
   });
 
-  it("records the personal organization its answer names, for a lost organization to give way to", async () => {
+  it("leaves the personal organization its answer names to the workspace provider", async () => {
     server.use(
       getGetV2GetPersonalOrganizationContextMockHandler(
         getGetV2GetPersonalOrganizationContextResponseMock({
@@ -240,9 +240,11 @@ describe("AccountMenuOrgList", () => {
 
     render(<AccountMenuOrgList />);
 
-    await waitFor(() =>
-      expect(useOrgTeamStore.getState().personalOrgID).toBe(PERSONAL_ORG.id),
-    );
+    // Answered: the create button needs it.
+    expect(
+      await screen.findByTestId("create-organization-button"),
+    ).toBeDefined();
+    expect(useOrgTeamStore.getState().personalOrgID).toBeNull();
   });
 
   it.each([500, 401])(
