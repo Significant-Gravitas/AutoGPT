@@ -41,7 +41,7 @@ export function useSelectedScheduleActions({
   const organizationId = schedule?.organization_id ?? agent.organization_id;
   const teamId = schedule?.team_id ?? agent.team_id;
   // Run now runs in the schedule's organization, so its plan decides.
-  const { readOnlyReason } = useOrgPlanStatus(organizationId ?? undefined);
+  const { readOnlyReason } = useOrgPlanStatus(organizationId ?? null);
 
   const deleteMutation = useDeleteV1DeleteExecutionSchedule({
     mutation: {

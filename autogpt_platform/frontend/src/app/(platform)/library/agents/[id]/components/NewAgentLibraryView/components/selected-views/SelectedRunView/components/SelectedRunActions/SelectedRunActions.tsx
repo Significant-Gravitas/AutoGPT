@@ -46,9 +46,7 @@ export function SelectedRunActions({
   const isRunning = run?.status === "RUNNING";
   const isRerunBusy = isRunningAgain || isOpeningRerunForm;
   // A rerun runs in the workflow's organization, so its plan decides.
-  const { readOnlyReason } = useOrgPlanStatus(
-    agent?.organization_id ?? undefined,
-  );
+  const { readOnlyReason } = useOrgPlanStatus(agent?.organization_id ?? null);
 
   if (!run || !agent) return null;
 

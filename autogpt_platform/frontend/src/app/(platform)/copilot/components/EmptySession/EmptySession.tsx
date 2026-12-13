@@ -32,6 +32,7 @@ import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
 import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
+import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { duration } from "@/components/styles/motion";
@@ -119,9 +120,14 @@ export function EmptySession({
     selectRecipient,
   } = useRecipientPicker();
   // An organization whose plan has ended is read-only: no new chats start.
-  // The organization the new chat would be made in decides.
+  // The organization the new chat runs in decides: an expert's, where the
+  // expert was hired (the roster lists only that organization's experts),
+  // or the one a chat with Otto would be made in.
   const { organizationId } = useCopilotTenantScope();
-  const { readOnlyReason } = useOrgPlanStatus(organizationId);
+  const rosterScope = usePrivateResourceScope();
+  const { readOnlyReason } = useOrgPlanStatus(
+    selectedExpert ? rosterScope.organizationId : organizationId,
+  );
   const isComposerDisabled =
     isCreatingSession ||
     !!isInteractionLocked ||

@@ -50,7 +50,7 @@ export function SelectedScheduleView({
   const scheduleTimezone = schedule?.timezone || "UTC";
   const { user } = useAuth();
   const { readOnlyReason } = useOrgPlanStatus(
-    agent.organization_id ?? undefined,
+    schedule?.organization_id ?? agent.organization_id ?? null,
   );
 
   const breakpoint = useBreakpoint();

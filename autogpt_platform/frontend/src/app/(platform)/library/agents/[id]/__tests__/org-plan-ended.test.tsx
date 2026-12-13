@@ -304,10 +304,18 @@ describe("running a workflow again once its organization's plan ended", () => {
     fireEvent.pointerDown(screen.getByLabelText("More actions"), {
       button: 0,
     });
-    const runNow = await screen.findByRole("menuitem", { name: "Run now" });
+    const runNow = await screen.findByRole("menuitem", { name: /^Run now/ });
 
     expect(runNow.getAttribute("aria-disabled")).toBe("true");
-    expect(await reasonOnFocus()).toBe(READ_ONLY_REASON);
+    const reason = runNow.getAttribute("aria-describedby");
+    expect(document.getElementById(reason ?? "")?.textContent).toBe(
+      READ_ONLY_REASON,
+    );
+    // The arrow keys reach it, so its reason is heard, with no Tab stop of
+    // its own in the menu.
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
+    await waitFor(() => expect(document.activeElement).toBe(runNow));
+    expect(screen.queryByTestId("read-only-reason")).toBeNull();
   });
 
   test("Rerun is off and says why", async () => {
@@ -349,5 +357,44 @@ describe("running a workflow again once its organization's plan ended", () => {
     expect(isDisabled("Run now")).toBe(false);
     expect(isDisabled("Rerun task")).toBe(false);
     expect(screen.queryByTestId("read-only-reason")).toBeNull();
+  });
+});
+
+describe("a schedule answers for its own organization", () => {
+  test("its Paused label follows the schedule's organization, as its Run now does", async () => {
+    // A personal workflow's schedule kept in Acme, whose plan ended.
+    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+    render(
+      <ScheduleListItem
+        agent={personalAgent}
+        schedule={{ ...schedule, organization_id: ACME.id }}
+      />,
+    );
+
+    expect(await screen.findByText("Paused")).toBeDefined();
+  });
+
+  test("one with no organization is never read-only, whatever is open", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    const unscoped = { ...agent, organization_id: null };
+    render(
+      <>
+        <ScheduleListItem agent={unscoped} schedule={schedule} />
+        <SelectedScheduleActions
+          agent={unscoped}
+          scheduleId={schedule.id}
+          schedule={schedule}
+          canDelete={false}
+        />
+        <PlanStateProbe />
+      </>,
+    );
+
+    // Acme's status is in, so a schedule asking about Acme would be off.
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+    expect(isDisabled("Run now")).toBe(false);
+    expect(screen.queryByText("Paused")).toBeNull();
   });
 });

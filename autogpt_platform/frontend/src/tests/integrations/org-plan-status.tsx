@@ -78,9 +78,14 @@ export const READ_ONLY_REASON =
 // Shows the plan state the app has read, so a test can wait until it is known
 // before saying something is not shown, stays on, or was never asked:
 // "unknown" until the install's payment setting is in and no status is on its
-// way, then the state, or "none" when there is no status to show.
-export function PlanStateProbe() {
-  const { status, isLoading } = useOrgPlanStatus();
+// way, then the state, or "none" when there is no status to show. Reads the
+// organization open in the app, or `organizationId` when given.
+export function PlanStateProbe({
+  organizationId,
+}: {
+  organizationId?: string | null;
+}) {
+  const { status, isLoading } = useOrgPlanStatus(organizationId);
   const { isResolved } = usePlatformPayment();
   const state =
     isResolved && !isLoading ? (status?.state ?? "none") : "unknown";

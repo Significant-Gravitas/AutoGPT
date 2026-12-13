@@ -26,11 +26,10 @@ import {
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { refetchSchedulesAfterDelete } from "../../../../helpers";
-import { ReadOnlyReasonTooltip } from "../../../ReadOnlyReasonTooltip";
 
 interface Props {
   agent: LibraryAgent;
@@ -54,7 +53,8 @@ export function ScheduleActionsDropdown({
     schedule.organization_id ?? agent.organization_id ?? null;
   const teamId = schedule.team_id ?? agent.team_id ?? null;
   // Run now runs in the schedule's organization, so its plan decides.
-  const { readOnlyReason } = useOrgPlanStatus(organizationId ?? undefined);
+  const { readOnlyReason } = useOrgPlanStatus(organizationId);
+  const readOnlyReasonId = useId();
 
   const [isDeleting, setIsDeleting] = useState(false);
   const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule({
@@ -152,14 +152,29 @@ export function ScheduleActionsDropdown({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <ReadOnlyReasonTooltip reason={readOnlyReason}>
+          {readOnlyReason ? (
+            // Off, but kept in the menu's arrow-key order, unlike a disabled
+            // item, so the reason is heard as well as seen.
             <DropdownMenuItem
-              onClick={handleRunNow}
-              disabled={isRunning || readOnlyReason !== null}
+              aria-disabled
+              aria-describedby={readOnlyReasonId}
+              onClick={(e) => e.stopPropagation()}
+              onSelect={(e) => e.preventDefault()}
             >
+              <div className="flex max-w-64 flex-col gap-0.5">
+                <Text variant="body" tone="disabled">
+                  Run now
+                </Text>
+                <Text id={readOnlyReasonId} variant="small" tone="muted">
+                  {readOnlyReason}
+                </Text>
+              </div>
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem onClick={handleRunNow} disabled={isRunning}>
               {isRunning ? "Running..." : "Run now"}
             </DropdownMenuItem>
-          </ReadOnlyReasonTooltip>
+          )}
           {canDelete ? (
             <>
               <DropdownMenuSeparator />

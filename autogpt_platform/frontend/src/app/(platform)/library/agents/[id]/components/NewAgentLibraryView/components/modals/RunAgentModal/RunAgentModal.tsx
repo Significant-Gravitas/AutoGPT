@@ -129,9 +129,7 @@ export function RunAgentModal({
     keepsSkippedCredentials,
   });
 
-  const { readOnlyReason } = useOrgPlanStatus(
-    agent.organization_id ?? undefined,
-  );
+  const { readOnlyReason } = useOrgPlanStatus(agent.organization_id ?? null);
   const isBlocked = readOnlyReason !== null;
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [hasOverflow, setHasOverflow] = useState(false);

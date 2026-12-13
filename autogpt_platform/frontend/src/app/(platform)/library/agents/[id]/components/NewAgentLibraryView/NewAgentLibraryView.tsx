@@ -89,7 +89,7 @@ export function NewAgentLibraryView() {
       <>
         <OrgPlanBanner
           className="mb-4"
-          organizationId={agent?.organization_id ?? undefined}
+          organizationId={agent?.organization_id ?? null}
         />
         <MarketplaceBanners
           hasUpdate={!!hasMarketplaceUpdate}

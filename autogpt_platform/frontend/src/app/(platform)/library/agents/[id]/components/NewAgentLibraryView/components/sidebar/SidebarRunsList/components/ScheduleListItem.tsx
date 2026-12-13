@@ -30,7 +30,7 @@ export function ScheduleListItem({
 }: Props) {
   const { user } = useAuth();
   const { readOnlyReason } = useOrgPlanStatus(
-    agent.organization_id ?? undefined,
+    schedule.organization_id ?? agent.organization_id ?? null,
   );
 
   return (

@@ -1,5 +1,6 @@
 import React from "react";
 import { getGetV2GetChatShareStateMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getGetV2GetOrganizationPlanStatusMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { ChatShareStateResponse } from "@/app/api/__generated__/models/chatShareStateResponse";
 import { server } from "@/mocks/mock-server";
 import { getUsageExperience } from "@/services/usageExperience/helpers";
@@ -618,7 +619,30 @@ describe("ChatContainer", () => {
     // A lapsed plan's members have no usage left, which isn't the reason.
     mockIsUsageLimitReached.mockReturnValue(true);
     workInAcme(planStatus({ state: "ended" }));
+    // The plan's state is held back, to see the page before it arrives.
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const asked = vi.fn();
+    server.use(
+      getGetV2GetOrganizationPlanStatusMockHandler(async () => {
+        asked();
+        await answered;
+        return planStatus({ state: "ended" });
+      }),
+    );
     render(<ChatContainer {...baseProps} sessionOrganizationId={ACME.id} />);
+
+    try {
+      // Neither before the payment setting is in nor while the state is
+      // on its way.
+      expect(screen.queryByRole("alert")).toBeNull();
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      answer();
+    }
 
     const input = screen.getByTestId("chat-input") as HTMLInputElement;
     await waitFor(() => expect(input.disabled).toBe(true));

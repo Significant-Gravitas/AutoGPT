@@ -1,4 +1,5 @@
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
+import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { server } from "@/mocks/mock-server";
 import {
   ACME,
@@ -49,8 +50,16 @@ afterEach(() => {
 
 // `chatOrganizationId`: the organization the new chat would be made in, as
 // the chat page gives it, when it isn't the one open in the navigation.
-function renderEmptySession(chatOrganizationId?: string) {
-  const Wrapper = withNuqsTestingAdapter({ searchParams: "" });
+// `searchParams` and `probedOrganizationId`: the page's address, and whose
+// plan state the probe shows.
+function renderEmptySession(
+  chatOrganizationId?: string,
+  {
+    searchParams = "",
+    probedOrganizationId,
+  }: { searchParams?: string; probedOrganizationId?: string } = {},
+) {
+  const Wrapper = withNuqsTestingAdapter({ searchParams });
   const session = (
     <EmptySession
       createTeamId={null}
@@ -74,9 +83,26 @@ function renderEmptySession(chatOrganizationId?: string) {
       ) : (
         session
       )}
-      <PlanStateProbe />
+      <PlanStateProbe organizationId={probedOrganizationId} />
     </Wrapper>,
   );
+}
+
+// An expert the person hired into whichever organization lists it.
+const MAYA = {
+  id: "3f8b0f7e-9f30-4a3b-a6a1-000000000001",
+  name: "Maya",
+  avatar_url: null,
+  color: null,
+  role: "Marketing",
+  job_title: null,
+  is_archived: false,
+  autopilot_mode: null,
+  created_at: new Date("2026-12-01T00:00:00Z"),
+};
+
+function chatInput() {
+  return screen.getByRole("textbox") as HTMLTextAreaElement;
 }
 
 describe("Otto's chat input", () => {
@@ -118,5 +144,36 @@ describe("Otto's chat input follows the chat's own organization", () => {
     );
     const input = await screen.findByPlaceholderText(/What's your role/);
     expect((input as HTMLTextAreaElement).disabled).toBe(false);
+  });
+});
+
+describe("a new chat with an expert answers for the organization the expert was hired into", () => {
+  it("takes messages for an expert of the open personal organization, wherever an Otto chat would go", async () => {
+    // Otto's chat would be made in Acme, whose plan ended; Maya works in the
+    // personal organization open in the app, which lists her.
+    workInAcme(planStatus({ state: "ended" }), { active: PERSONAL });
+    server.use(getListExpertIdentitiesMockHandler([MAYA]));
+    renderEmptySession(ACME.id, {
+      searchParams: `?expertId=${MAYA.id}`,
+      probedOrganizationId: ACME.id,
+    });
+
+    expect((await screen.findAllByText("Maya")).length).toBeGreaterThan(0);
+    // Acme's status is in, so a composer asking about Acme would be off.
+    await waitFor(() =>
+      expect(screen.getByTestId("plan-state").textContent).toBe("ended"),
+    );
+    expect(chatInput().disabled).toBe(false);
+    expect(chatInput().placeholder).not.toBe(READ_ONLY_REASON);
+  });
+
+  it("is off for an expert of Acme, whose plan ended, wherever an Otto chat would go", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    server.use(getListExpertIdentitiesMockHandler([MAYA]));
+    renderEmptySession(PERSONAL.id, { searchParams: `?expertId=${MAYA.id}` });
+
+    expect((await screen.findAllByText("Maya")).length).toBeGreaterThan(0);
+    await waitFor(() => expect(chatInput().disabled).toBe(true));
+    expect(chatInput().placeholder).toBe(READ_ONLY_REASON);
   });
 });

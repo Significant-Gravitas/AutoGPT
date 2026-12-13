@@ -9,7 +9,7 @@ import { useOrgTeamStore } from "./store";
 // chat or a workflow belongs to. A personal organization, or an install with
 // payments off, has no plan to end and never asks. Asked again at the plan's
 // next boundary, and every few minutes for a change staff make. `isLoading`
-// is true while a status is on its way and there is none yet.
+// is true until the hook knows whether there is a status to show.
 export function useOrgPlanStatus(organizationOverride?: string | null) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const organizationID =
@@ -17,11 +17,11 @@ export function useOrgPlanStatus(organizationOverride?: string | null) {
   const isTeamOrg = useOrgTeamStore((state) =>
     state.orgs.some((org) => org.id === organizationID && !org.isPersonal),
   );
-  const { isPaymentEnabled } = usePlatformPayment();
+  const { isPaymentEnabled, isResolved: isPaymentResolved } =
+    usePlatformPayment();
   const isAsked = Boolean(organizationID) && isTeamOrg && isPaymentEnabled;
-  const { data, isLoading } = useGetV2GetOrganizationPlanStatus(
-    organizationID ?? "",
-    {
+  const { data, isLoading: isStatusLoading } =
+    useGetV2GetOrganizationPlanStatus(organizationID ?? "", {
       request: getTenantRequestInit(organizationID, null),
       query: {
         enabled: isAsked,
@@ -34,14 +34,17 @@ export function useOrgPlanStatus(organizationOverride?: string | null) {
           );
         },
       },
-    },
-  );
+    });
   const status = isAsked && data ? data : null;
   const isReadOnly = status?.state === "ended";
   return {
     status,
     isReadOnly,
     readOnlyReason: status && isReadOnly ? readOnlyReason(status) : null,
-    isLoading,
+    // A status on its way, or a team organization's that may yet be asked
+    // for, while the install's payment setting is still unknown.
+    isLoading:
+      isStatusLoading ||
+      (Boolean(organizationID) && isTeamOrg && !isPaymentResolved),
   };
 }

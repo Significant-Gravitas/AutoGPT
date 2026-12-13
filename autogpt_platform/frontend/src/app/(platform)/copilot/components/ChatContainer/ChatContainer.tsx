@@ -271,9 +271,15 @@ export const ChatContainer = ({
   // organization decides, not the one open in the navigation. Its members'
   // usage runs out with the plan, but that isn't the reason, so the usage
   // card, which would offer a plan to choose, stays away.
-  const { readOnlyReason } = useOrgPlanStatus(sessionOrganizationId);
+  const { readOnlyReason, isLoading: isPlanStatusLoading } = useOrgPlanStatus(
+    sessionOrganizationId,
+  );
+  // A read-only organization's members have no usage either, which isn't
+  // why they can't send: the usage card waits until the plan's state is in.
   const isLimitReached =
-    (isUsageExhausted || isUsageRefused) && readOnlyReason === null;
+    (isUsageExhausted || isUsageRefused) &&
+    readOnlyReason === null &&
+    !isPlanStatusLoading;
   const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
   const isInputDisabled =
     isSessionUnavailable ||
