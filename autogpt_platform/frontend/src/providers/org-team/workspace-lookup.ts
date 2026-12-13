@@ -53,6 +53,9 @@ export interface PersonalWorkspace {
   // Its default team, when the caller is a member of it, as the team list
   // would show it.
   defaultTeam: Team | null;
+  // The team organization whose plan covers the caller, the one they joined
+  // last if several do: where a device with nothing saved opens.
+  coveringOrgID: string | null;
 }
 
 /**
@@ -68,23 +71,24 @@ export async function fetchPersonalWorkspace(): Promise<
     (data) => toPersonalWorkspace(unwrap(data) as DefaultOrgResponse),
   );
   if (!answer.ok) return answer;
-  const { org, defaultTeam } = answer.value;
+  const { defaultTeam, ...workspace } = answer.value;
   if (defaultTeam !== undefined) {
-    return { ok: true, value: { org, defaultTeam } };
+    return { ok: true, value: { ...workspace, defaultTeam } };
   }
   // A server from before this answer carried the default team sends no
   // `default_team` at all, where a current one sends null for none: the team
   // list has it then, as before. Remove once every server sends it.
-  const teams = await fetchMemberTeams(org.id);
+  const teams = await fetchMemberTeams(workspace.org.id);
   if (!teams.ok) return teams;
   const team = teams.value.find((member) => member.isDefault) ?? null;
-  return { ok: true, value: { org, defaultTeam: team } };
+  return { ok: true, value: { ...workspace, defaultTeam: team } };
 }
 
 function toPersonalWorkspace(body: DefaultOrgResponse) {
   return {
     org: normalizeOrg(body),
     defaultTeam: toDefaultTeam(body.default_team),
+    coveringOrgID: body.covering_org_id ?? null,
   };
 }
 
@@ -118,19 +122,40 @@ export function fetchMemberTeams(orgID: string) {
 
 /**
  * The organization to open from the server's list: the one already open, else
- * the saved choice, else the personal one. A saved id the list doesn't hold is
- * never used.
+ * the saved choice, else the one whose plan covers the caller, else the
+ * personal one. An id the list doesn't hold is never used.
  */
 export function chooseOrg(
   orgs: Org[],
   current: string | null,
   saved: string | null,
+  covering: string | null = null,
 ) {
-  const listed = (id: string | null): id is string =>
-    id !== null && orgs.some((org) => org.id === id);
-  if (listed(current)) return current;
-  if (listed(saved)) return saved;
+  if (isListed(orgs, current)) return current;
+  if (isListed(orgs, saved)) return saved;
+  if (isListed(orgs, covering)) return covering;
   return (orgs.find((org) => org.isPersonal) ?? orgs[0]).id;
+}
+
+/**
+ * The organization whose plan covers the caller, when nothing open or saved
+ * on this device is in the list: a company's member then opens in the
+ * company's organization, not their personal one. The personal lookup, asked
+ * for as the page loads, carries it; without it they open as before.
+ */
+export async function coveringOrgToOpen(
+  orgs: Org[],
+  current: string | null,
+  saved: string | null,
+  lookUpPersonal: () => Promise<Lookup<PersonalWorkspace>>,
+) {
+  if (isListed(orgs, current) || isListed(orgs, saved)) return null;
+  const workspace = await lookUpPersonal();
+  return workspace.ok ? workspace.value.coveringOrgID : null;
+}
+
+function isListed(orgs: Org[], id: string | null): id is string {
+  return id !== null && orgs.some((org) => org.id === id);
 }
 
 /**

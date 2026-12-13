@@ -24,6 +24,16 @@ export async function signUpFromTheInvitation(
   });
 }
 
+/** Creates the account on the app's own sign-up page, as someone who found
+ * the product does, which takes them into onboarding. */
+export async function signUpThroughTheApp(page: Page, user: JourneyUser) {
+  await page.goto("/signup");
+  await page.getByLabel("Email").fill(user.email);
+  await page.getByLabel("Password", { exact: true }).fill(user.password);
+  await page.getByRole("button", { name: "Sign up" }).click();
+  await expect(page).toHaveURL(/\/onboarding/, { timeout: 30_000 });
+}
+
 /** Accepts the invitation on its page, which opens the organization and
  * leaves for Home. */
 export async function acceptTheInvitation(page: Page, org: Org) {
