@@ -355,6 +355,33 @@ def test_clickup_posts_deletes_and_merges_are_irreversible():
     assert "clickup_execute_operator" in effects.external
 
 
+def test_mixpanel_deletes_and_merges_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_mixpanel"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "Delete-Dashboard",
+            "Delete-Tag",
+            "Delete-Tracking-Plan",
+            "Delete-Cohort",
+            "Merge-Group",
+        ]
+    )
+    assert "Update-Feature-Flag" in effects.external
+
+
+def test_mixpanel_offers_a_server_for_each_region():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_mixpanel")
+    urls = {o.label: o.url for o in entry.mcp_server.server_url_options}
+    assert urls == {
+        "US": "https://mcp.mixpanel.com/mcp",
+        "EU": "https://mcp-eu.mixpanel.com/mcp",
+        "IN": "https://mcp-in.mixpanel.com/mcp",
+    }
+    for url in urls.values():
+        found = get_mcp_catalog_entry_for_url(url)
+        assert found is not None and found.name == "mcp_mixpanel"
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
@@ -593,6 +620,11 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.clickup.com/mcp", "clickup_send_chat_message", "irreversible"),
         ("https://mcp.clickup.com/mcp", "clickup_delete_task", "irreversible"),
         ("https://mcp.clickup.com/mcp", "not_published", None),
+        ("https://mcp.mixpanel.com/mcp", "Run-Query", "read"),
+        ("https://mcp-eu.mixpanel.com/mcp", "Update-Dashboard", "external"),
+        ("https://mcp-in.mixpanel.com/mcp", "Delete-Cohort", "irreversible"),
+        ("https://mcp.mixpanel.com/mcp", "Merge-Group", "irreversible"),
+        ("https://mcp.mixpanel.com/mcp", "not_published", None),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )
