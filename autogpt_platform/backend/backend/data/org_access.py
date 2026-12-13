@@ -172,7 +172,13 @@ async def get_org_access_status(user_id: str) -> OrgAccessStatus:
 async def list_org_access_grants(
     search: str | None, page: int, page_size: int
 ) -> OrgAccessGrantPage:
-    term = (search or "").strip()
+    """Grants, newest first, whose account's email or name holds *search*
+    literally: an ``_`` or ``%`` in it matches only itself.
+
+    Raises:
+        ValueError: if *search* holds a NUL character (the API answers 400).
+    """
+    term = escape_like((search or "").strip())
     where: prisma.types.OrgAccessGrantWhereInput = {}
     if term:
         where["User"] = {
@@ -237,6 +243,8 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
     """Take back *user_id*'s grant and switch off the team organizations it owns
     now. Organizations it only belongs to, or has handed to someone else, stay
     on; memberships and data stay as they are."""
+    if await User.prisma().find_unique(where={"id": user_id}) is None:
+        raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await organization_access.lock_account_orgs(tx, user_id)
         deleted = await OrgAccessGrant.prisma(tx).delete_many(where={"userId": user_id})

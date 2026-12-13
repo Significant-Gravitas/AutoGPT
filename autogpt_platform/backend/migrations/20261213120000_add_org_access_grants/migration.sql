@@ -2,6 +2,12 @@
 -- (backend/data/org_access.py), and a team organization switched on for the
 -- people in it (backend/data/organization_access.py). Both tables are new and
 -- start empty; nothing reads them until the organization gate does.
+--
+-- The access check also finds the invitations sent to an account, by its id
+-- or by its email without regard to case, so OrgInvitation gets an index for
+-- each. The second is on an expression, which schema.prisma can't declare.
+-- OrgInvitation is written only by organization invitations, so the brief
+-- lock CREATE INDEX takes reaches nobody else.
 
 -- CreateTable
 CREATE TABLE "OrgAccessGrant" (
@@ -29,3 +35,9 @@ ALTER TABLE "OrgAccessGrant" ADD CONSTRAINT "OrgAccessGrant_userId_fkey" FOREIGN
 
 -- AddForeignKey
 ALTER TABLE "OrganizationAccess" ADD CONSTRAINT "OrganizationAccess_organizationId_fkey" FOREIGN KEY ("organizationId") REFERENCES "Organization"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- CreateIndex
+CREATE INDEX "OrgInvitation_targetUserId_idx" ON "OrgInvitation"("targetUserId");
+
+-- CreateIndex
+CREATE INDEX "OrgInvitation_email_lower_idx" ON "OrgInvitation"(lower("email"));

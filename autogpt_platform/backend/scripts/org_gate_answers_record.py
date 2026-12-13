@@ -8,8 +8,9 @@ in the same order in both recordings) and no ``FORCE_FLAG_*`` or
 
     python -m scripts.org_gate_answers_record seed.json answers.json
 
-It refuses connections to anything but the database, Redis and RabbitMQ hosts
-in its environment, so no request reaches an outside service. It first
+As a best effort against reaching an outside service, it refuses Python
+socket connections to any host but loopback and the database, Redis and
+RabbitMQ hosts in its environment. It first
 deletes the Redis keys that name a seeded account (rate-limit counts), and
 signs the shared cache with a key of its own, so no cached answer is shared
 with another recording.
