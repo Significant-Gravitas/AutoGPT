@@ -231,5 +231,5 @@ async def test_a_save_refuses_a_nul_assigned_after_validation(field_name: str):
     graph = _graph()
     setattr(graph, field_name, "night\x00shift")
 
-    with pytest.raises(ValueError, match=f"Graph {field_name} must not contain NUL"):
+    with pytest.raises(ValueError, match=f"Workflow {field_name} must not contain NUL"):
         await _create_graph(None, graph, "user-1")
