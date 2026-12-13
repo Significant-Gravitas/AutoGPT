@@ -51,6 +51,19 @@ def _no_ended_org_plans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _organizations_on_for_schedules(mocker):
+    """A schedule's firing may start its run unless a test says otherwise.
+    Without this the start gate (`backend.api.org_rollout.background_start_allowed`)
+    looks the owner up through a DatabaseManager these tests don't run, and
+    waits out its retries. The gate's own tests are beside it, in
+    ``backend/api/org_rollout_background_*test.py``."""
+    mocker.patch(
+        "backend.executor.scheduler.background_start_allowed",
+        new=mocker.AsyncMock(return_value=True),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _default_team_untenanted(mocker):
     """Default the born-tenanted fallback to a no-op for executor tests.
 

@@ -1,8 +1,11 @@
 """Gate new explicit collaboration scopes without changing authorization.
 
 The flag is not retroactive data revocation: own-personal requests without a
-team keep their normal authorized access, and persisted background execution
-keeps its recorded scope. Explicit shared scopes are rejected, never rewritten.
+team keep their normal authorized access, and background work already running
+keeps its recorded scope and finishes. A new background start in a shared
+scope, a schedule firing or a run a trigger starts, is asked what a request
+there is (`background_start_allowed`). Explicit shared scopes are rejected,
+never rewritten.
 
 API keys and OAuth tokens are persisted with their scope too, so the flag does
 not gate them: ``credential_scope`` says where one acts, which is where it was
@@ -24,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.orgs.rollout import org_collaboration_enabled
+from backend.data.db_accessors import orgs_db
 from backend.data.request_scopes import record_request_context
 
 _Endpoint = TypeVar("_Endpoint", bound=Callable[..., object])
@@ -89,6 +93,32 @@ async def require_personal_scope_without_collaboration(
         status_code=403,
         detail="Organization collaboration is not enabled for this account",
     )
+
+
+async def background_start_allowed(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    *,
+    default_team: DefaultTeamLookup | None = None,
+) -> bool:
+    """Whether work *user_id* set up to run without them may start in this
+    scope: a schedule firing, or a run a trigger starts. It's the answer a
+    signed-in request there gets (`require_personal_scope_without_collaboration`),
+    from the same function and the same 60 s shared cache. It is asked the
+    other way round, so the common case reads no rollout: the account's own
+    personal scope first, then whether the account may use organizations.
+
+    Only starts ask. Work already running finishes, as a request already past
+    the gate finishes its handler; whether its user is still a member there is
+    checked in each of its writes (`backend.data.scoped_writes`).
+
+    *default_team* is the personal org lookup, through the DatabaseManager
+    where this process has no Prisma (`orgs_db`)."""
+    lookup = default_team or orgs_db().get_user_default_team
+    if await _personal_scope_from_lookup(user_id, organization_id, team_id, lookup):
+        return True
+    return await org_collaboration_enabled(user_id)
 
 
 def _personal_scope_from_context(

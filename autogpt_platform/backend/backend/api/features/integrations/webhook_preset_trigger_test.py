@@ -14,8 +14,9 @@ _PATH = "backend.api.features.integrations.router"
 
 @pytest.fixture(autouse=True)
 def live_trigger():
-    """The webhook's owner may still run work in the preset's scope, and the
-    preset is still attached, so the delivery reads it as it is now."""
+    """The webhook's owner may still run work in the preset's scope, may start
+    background work there, and the preset is still attached, so the delivery
+    reads it as it is now."""
 
     @asynccontextmanager
     async def attached(preset, _webhook):
@@ -23,6 +24,7 @@ def live_trigger():
 
     with (
         patch(f"{_PATH}.has_live_resource_access", AsyncMock(return_value=True)),
+        patch(f"{_PATH}.background_start_allowed", AsyncMock(return_value=True)),
         patch(f"{_PATH}._live_preset_webhook_trigger", attached),
     ):
         yield
