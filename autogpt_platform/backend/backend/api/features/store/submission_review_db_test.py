@@ -1,6 +1,7 @@
 """Direct Marketplace moderation and fallback selection against PostgreSQL."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -362,53 +363,72 @@ async def test_approval_refuses_an_edit_made_while_the_review_starts_again(
         versions = prisma.models.StoreListingVersion.prisma()
         read = type(versions).find_unique
         get_sub_graphs = store_db.get_sub_graphs
-        review_reads = 0
-        editing = False
+        attachment_barriers = store_db.agent_graph_attachment_barriers
+        # Keyed on what the review is doing, not on how many reads it makes:
+        # whether an attempt holds its locks, whether one was told the
+        # sub-workflows changed, and whether the creator has edited since.
+        locked = swapped = edited = False
+
+        @asynccontextmanager
+        async def held_by_an_attempt(graph_ids):
+            nonlocal locked
+            async with attachment_barriers(graph_ids):
+                locked = True
+                try:
+                    yield
+                finally:
+                    locked = False
 
         async def composition_changes_under_the_first_lock(graph):
+            nonlocal swapped
             sub_graphs = await get_sub_graphs(graph)
-            if review_reads != 2 or editing:
+            if not locked or swapped:
                 return sub_graphs
             # The first attempt's locked read: the creator swapped in a
             # sub-workflow since its first read, so the review starts again.
+            swapped = True
             return [
                 *sub_graphs,
                 graph.model_copy(update={"version": graph.version + 1}),
             ]
 
-        async def edit_before_the_second_attempt_reads(actions, **kwargs):
-            nonlocal review_reads, editing
+        async def edit_before_the_next_attempt_reads(actions, **kwargs):
+            nonlocal edited
             if (
-                not editing
+                swapped
+                and not locked
+                and not edited
                 and kwargs.get("where") == {"id": pending}
                 and "AgentGraph" in kwargs.get("include", {})
             ):
-                review_reads += 1
-                if review_reads == 3:
-                    # The first attempt has let go of its locks.
-                    editing = True
-                    try:
-                        await store_db.edit_store_submission(
-                            owner, pending, name="Edited", sub_heading="Edited"
-                        )
-                    finally:
-                        editing = False
+                # The first attempt has let go of its locks; the next one is
+                # about to read the listing again.
+                edited = True
+                await store_db.edit_store_submission(
+                    owner, pending, name="Edited", sub_heading="Edited"
+                )
             return await read(actions, **kwargs)
 
         monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
         with monkeypatch.context() as overlap:
             overlap.setattr(
+                store_db, "agent_graph_attachment_barriers", held_by_an_attempt
+            )
+            overlap.setattr(
                 store_db, "get_sub_graphs", composition_changes_under_the_first_lock
             )
             overlap.setattr(
-                type(versions), "find_unique", edit_before_the_second_attempt_reads
+                type(versions), "find_unique", edit_before_the_next_attempt_reads
             )
             with pytest.raises(ConflictError, match="changed during review"):
                 await approve(pending, owner)
 
-        assert review_reads >= 3, "the review never started again"
-        edited = await versions.find_unique_or_raise(where={"id": pending})
-        assert (edited.submissionStatus, edited.name) == (PENDING, "Edited")
+        assert swapped and edited, "the review never started again"
+        edited_version = await versions.find_unique_or_raise(where={"id": pending})
+        assert (edited_version.submissionStatus, edited_version.name) == (
+            PENDING,
+            "Edited",
+        )
         page = await store_db.get_store_agent_details(owner, graph_id)
         assert page.active_version_id == live
     finally:
