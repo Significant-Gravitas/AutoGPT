@@ -33,10 +33,12 @@ app.include_router(router, prefix="/orgs")
 client = fastapi.testclient.TestClient(app)
 
 VIEWS = {
-    "org": dict(every_charge=True, details_everywhere=True, own_details=True),
+    "org": dict(every_charge=True, details_everywhere=True, opens_workflows=True),
     "billing": dict(every_charge=True),
-    "teams": dict(own_details=True, team_ids=["team-a"], detail_team_ids=["team-a"]),
-    "own": dict(own_details=True),
+    "teams": dict(
+        opens_workflows=True, team_ids=["team-a"], detail_team_ids=["team-a"]
+    ),
+    "own": dict(opens_workflows=True),
 }
 
 

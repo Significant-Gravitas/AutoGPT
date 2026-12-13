@@ -7,7 +7,12 @@ from prisma._raw_query import deserialize_raw_results
 from prisma.enums import CreditTransactionType
 from pydantic import ValidationError
 
-from backend.data.credit_history.cursor import cursor_scope, decode_cursor
+from backend.data.credit_history.cursor import (
+    ORGANIZATION_CURSOR,
+    cursor_scope,
+    decode_cursor,
+    encode_cursor,
+)
 from backend.data.credit_history.service import (
     _HistoryRow,
     _to_item,
@@ -57,7 +62,7 @@ TEAM_ADMIN = SpendView(
     user_id="viewer",
     organization_id="org-1",
     kind="teams",
-    own_details=True,
+    opens_workflows=True,
     team_ids=["team-a", "team-b"],
     detail_team_ids=["team-a"],
 )
@@ -97,6 +102,7 @@ async def test_page_cursor_preserves_snapshot_and_exact_position(monkeypatch):
         "user_id": "user",
         "organization_id": None,
         "names_everywhere": False,
+        "opens_workflows": True,
     }
 
 
@@ -124,16 +130,9 @@ async def test_org_uses_same_query_contract_and_scope(monkeypatch):
     assert args[1] == "org-1"
     assert args[3] == "USAGE"
     assert args[6] == datetime(2026, 9, 5, 10, tzinfo=timezone.utc)
-    # The reader's view picks the rows, $8 to $13: every charge or not, their
+    # The reader's view picks the rows, $8 to $12: every charge or not, their
     # own, their teams', and which of those in detail.
-    assert list(args[8:]) == [
-        False,
-        "viewer",
-        ["team-a", "team-b"],
-        False,
-        True,
-        ["team-a"],
-    ]
+    assert list(args[8:]) == [False, "viewer", ["team-a", "team-b"], False, ["team-a"]]
     assert result.transactions[0].user_id == "viewer"
     assert result.view == "teams"
 
@@ -234,9 +233,74 @@ async def test_viewer_context_does_not_switch_the_wallet(monkeypatch):
         user_id="user",
         organization_id="current-context",
         names_everywhere=False,
+        opens_workflows=True,
     )
     assert page.next_cursor
     decode_cursor(page.next_cursor, cursor_scope("user", None, None))
+
+
+@pytest.mark.asyncio
+async def test_a_personal_wallet_binds_no_readers_view(monkeypatch):
+    """Its owner's alone: a view passed along with it picks nothing, and its
+    query has no place for one."""
+    query = AsyncMock(return_value=[history_row("execution:run-1")])
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.query_raw_with_schema", query
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.enrich_credit_history",
+        AsyncMock(side_effect=lambda items, **kwargs: items),
+    )
+
+    page = await get_credit_history("viewer", spend_view=TEAM_ADMIN)
+
+    sql, *arguments = query.call_args.args
+    assert '"CreditTransaction"' in sql
+    assert len(arguments) == 7
+    assert "$8" not in sql
+    assert page.view is None
+
+
+@pytest.mark.asyncio
+async def test_an_org_cursor_from_before_its_pages_were_hashed_is_refused(
+    monkeypatch,
+):
+    """It holds a group's own id where the page keys are now hashes of them,
+    so it would skip or repeat the charges sharing its time."""
+    query = AsyncMock(
+        return_value=[history_row("execution:run-2"), history_row("execution:run-1")]
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.query_raw_with_schema", query
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.enrich_credit_history",
+        AsyncMock(side_effect=lambda items, **kwargs: items),
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.name_people_and_teams",
+        AsyncMock(side_effect=lambda items, *args: items),
+    )
+
+    async def read(**params):
+        return await get_credit_history(
+            "viewer", organization_id="org-1", spend_view=TEAM_ADMIN, **params
+        )
+
+    page = await read(transaction_count_limit=1)
+    assert page.next_cursor
+    position = decode_cursor(
+        page.next_cursor, cursor_scope("viewer", "org-1", None), ORGANIZATION_CURSOR
+    )
+    old = encode_cursor(
+        position.model_copy(update={"version": 1, "group_id": "execution:run-2"})
+    )
+    with pytest.raises(ValueError, match="Invalid credit history cursor"):
+        await read(cursor=old)
+    query.assert_awaited_once()
+    # Its pages go on from the cursor it gave.
+    await read(cursor=page.next_cursor)
+    assert query.call_args.args[5] == position.group_id
 
 
 @pytest.mark.asyncio

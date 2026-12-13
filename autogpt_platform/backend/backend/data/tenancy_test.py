@@ -198,6 +198,59 @@ async def test_tasks_sharing_the_requests_transaction_take_turns(mocker):
     assert events == ["a starts", "a ends", "b starts", "b ends"]
 
 
+_LIVE_TEAMS_WHERE = {
+    "userId": "user",
+    "status": "ACTIVE",
+    "Team": {"is": {"orgId": "org", "archivedAt": None}},
+}
+
+
+@pytest.mark.asyncio
+async def test_team_memberships_are_read_on_the_requests_transaction_in_a_turn(
+    mocker,
+):
+    """Where a barrier on the organization took its locks and read the
+    caller's roles, after another task's turn there has ended."""
+    fake_prisma = _fake_transactions(mocker)
+    events: list[str] = []
+
+    async with tenancy.live_request_transaction() as tx:
+
+        async def read(**_kwargs):
+            events.append("read")
+            return ["membership"]
+
+        tx.teammember.find_many = AsyncMock(side_effect=read)
+
+        async def other_turn() -> None:
+            async with tenancy._one_at_a_time(tx):
+                events.append("other starts")
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                events.append("other ends")
+
+        _, memberships = await asyncio.gather(
+            other_turn(), tenancy.live_team_memberships("user", "org")
+        )
+
+    assert memberships == ["membership"]
+    assert events == ["other starts", "other ends", "read"]
+    tx.teammember.find_many.assert_awaited_once_with(where=_LIVE_TEAMS_WHERE)
+    fake_prisma.teammember.find_many.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_team_memberships_outside_a_request_transaction_are_read_plainly(
+    mocker,
+):
+    fake_prisma = _fake_transactions(mocker)
+    fake_prisma.teammember.find_many = AsyncMock(return_value=["membership"])
+
+    assert await tenancy.live_team_memberships("user", "org") == ["membership"]
+    fake_prisma.teammember.find_many.assert_awaited_once_with(where=_LIVE_TEAMS_WHERE)
+    fake_prisma.tx.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_the_request_ends_its_transaction_only_between_turns(mocker):
     """A turn under way when the request's barrier ends finishes first."""

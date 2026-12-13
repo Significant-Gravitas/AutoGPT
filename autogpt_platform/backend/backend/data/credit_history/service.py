@@ -8,12 +8,16 @@ from backend.data.credit_history.cursor import (
     CreditHistoryCursor,
     as_utc,
     cursor_scope,
+    cursor_version,
     decode_cursor,
     encode_cursor,
 )
 from backend.data.credit_history.enrichment import enrich_credit_history
 from backend.data.credit_history.people import name_people_and_teams
-from backend.data.credit_history.queries import credit_history_query
+from backend.data.credit_history.queries import (
+    credit_history_query,
+    organization_reader_arguments,
+)
 from backend.data.db import query_raw_with_schema
 from backend.data.model import (
     CreditHistoryCharge,
@@ -53,12 +57,15 @@ async def get_credit_history(
         spend_view is None or spend_view.organization_id != organization_id
     ):
         raise ValueError("An organization's history is read through its reader's view")
+    # A personal wallet is its owner's alone: no view applies to it.
+    view = spend_view if organization_id is not None else None
     scope = cursor_scope(user_id, organization_id, transaction_type)
-    position = decode_cursor(cursor, scope) if cursor is not None else None
+    version = cursor_version(organization_id)
+    position = decode_cursor(cursor, scope, version) if cursor is not None else None
     snapshot = position.snapshot_at if position else datetime.now(timezone.utc)
     ceiling = as_utc(transaction_time_ceiling) if transaction_time_ceiling else None
     rows = await query_raw_with_schema(
-        credit_history_query(organization=organization_id is not None),
+        credit_history_query(organization=view is not None),
         organization_id if organization_id is not None else user_id,
         snapshot,
         transaction_type,
@@ -66,7 +73,7 @@ async def get_credit_history(
         position.group_id if position else None,
         ceiling,
         limit + 1,
-        *(organization_reader_arguments(spend_view) if spend_view else []),
+        *(organization_reader_arguments(view) if view is not None else []),
         model=_HistoryRow,
     )
     page = rows[:limit]
@@ -78,12 +85,13 @@ async def get_credit_history(
             if viewer_organization_id is not None
             else organization_id
         ),
-        names_everywhere=bool(
-            organization_id is not None and spend_view and spend_view.details_everywhere
-        ),
+        names_everywhere=view is not None and view.details_everywhere,
+        opens_workflows=view is None or view.opens_workflows,
     )
-    if organization_id is not None and spend_view is not None:
-        transactions = await name_people_and_teams(transactions, spend_view.user_id)
+    if view is not None:
+        transactions = await name_people_and_teams(
+            transactions, view.user_id, view.organization_id
+        )
     has_more = len(rows) > limit
     last = rows[limit - 1] if has_more else None
     return TransactionHistory(
@@ -93,6 +101,7 @@ async def get_credit_history(
         next_cursor=(
             encode_cursor(
                 CreditHistoryCursor(
+                    version=version,
                     snapshot_at=snapshot,
                     transaction_time=as_utc(last.transaction_time),
                     group_id=last.page_key,
@@ -102,20 +111,8 @@ async def get_credit_history(
             if last is not None
             else None
         ),
-        view=spend_view.kind if organization_id is not None and spend_view else None,
+        view=view.kind if view is not None else None,
     )
-
-
-def organization_reader_arguments(view: SpendView) -> list[object]:
-    """The org history query's reader arguments, $8 to $13, in order."""
-    return [
-        view.every_charge,
-        view.user_id,
-        view.team_ids,
-        view.details_everywhere,
-        view.own_details,
-        view.detail_team_ids,
-    ]
 
 
 async def _detailed(
@@ -123,6 +120,7 @@ async def _detailed(
     user_id: str,
     organization_id: str | None,
     names_everywhere: bool,
+    opens_workflows: bool,
 ) -> list[CreditTransactionItem]:
     """Each row as an item, enriched with what it was for where its reader
     sees that, and without it where they don't."""
@@ -132,6 +130,7 @@ async def _detailed(
         user_id=user_id,
         organization_id=organization_id,
         names_everywhere=names_everywhere,
+        opens_workflows=opens_workflows,
     )
     enriched = iter(shown)
     result: list[CreditTransactionItem] = []
@@ -150,7 +149,8 @@ def _without_details(
     item: CreditTransactionItem, page_key: str
 ) -> CreditTransactionItem:
     """The money of a charge whose reader doesn't see what it was for: no
-    workflow, steps, run or chat. A usage group's own id names its run or
+    workflow, steps, run or chat, and only what identifies none of them
+    (`backend.data.spend_view`). A usage group's own id names its run or
     chat, so the item takes the key its page is ordered by instead."""
     key = f"charge:{page_key}"
     return item.model_copy(

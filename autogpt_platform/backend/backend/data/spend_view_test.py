@@ -1,13 +1,13 @@
 """Which of an organization's charges each role sees, from its live roles."""
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from contextlib import asynccontextmanager
 
 import pytest
 from autogpt_libs.auth.models import RequestContext
+from prisma.models import TeamMember
 
 from backend.data import spend_view
-from backend.data.spend_view import SpendView, read_spend_view
+from backend.data.spend_view import SpendView, live_spend_view, spend_view_for
 
 
 def _ctx(
@@ -27,31 +27,18 @@ def _ctx(
 
 
 def _membership(team: str, *, admin: bool = False, billing: bool = False):
-    return SimpleNamespace(teamId=team, isAdmin=admin, isBillingManager=billing)
-
-
-@pytest.fixture
-def teams(mocker):
-    """The reader's team memberships (none unless a test adds them), and the
-    teams whose workflows their role covers."""
-    database = mocker.patch.object(spend_view, "prisma")
-    database.teammember.find_many = AsyncMock(return_value=[])
-    return SimpleNamespace(
-        memberships=database.teammember.find_many,
-        covered=mocker.patch.object(
-            spend_view, "get_user_team_ids", AsyncMock(return_value=[])
-        ),
+    return TeamMember.model_construct(
+        teamId=team, userId="reader", isAdmin=admin, isBillingManager=billing
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "roles",
     [dict(owner=True, admin=True), dict(admin=True), dict(owner=True, billing=True)],
     ids=["owner", "admin", "owner and billing manager"],
 )
-async def test_the_owner_and_admins_see_every_charge_in_detail(teams, roles):
-    view = await read_spend_view(_ctx(**roles))
+def test_the_owner_and_admins_see_every_charge_in_detail(roles):
+    view = spend_view_for(_ctx(**roles), [_membership("alpha")])
 
     assert view == SpendView(
         user_id="reader",
@@ -59,49 +46,34 @@ async def test_the_owner_and_admins_see_every_charge_in_detail(teams, roles):
         kind="org",
         every_charge=True,
         details_everywhere=True,
-        own_details=True,
+        opens_workflows=True,
     )
-    teams.memberships.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_a_billing_manager_sees_every_charges_money_only(teams):
-    teams.memberships.return_value = [_membership("alpha", admin=True)]
-
-    view = await read_spend_view(_ctx(billing=True))
+def test_a_billing_manager_sees_every_charges_money_only():
+    view = spend_view_for(_ctx(billing=True), [_membership("alpha", admin=True)])
 
     assert view.kind == "billing"
     assert view.every_charge
     assert not view.details_everywhere
-    # Not even their own: their role covers none of the org's workflows.
-    assert not view.own_details
+    # Their own charges they see in full (the history query), but their role
+    # opens none of the organization's workflows, so nothing links to them.
+    assert not view.opens_workflows
     assert view.detail_team_ids == []
 
 
-@pytest.mark.asyncio
-async def test_a_member_sees_their_own_charges_in_detail(teams):
-    teams.memberships.return_value = [_membership("alpha"), _membership("beta")]
-    teams.covered.return_value = ["alpha", "beta"]
-
-    view = await read_spend_view(_ctx())
+def test_a_member_sees_their_own_charges_in_detail():
+    view = spend_view_for(_ctx(), [_membership("alpha"), _membership("beta")])
 
     assert view == SpendView(
-        user_id="reader", organization_id="org", kind="own", own_details=True
+        user_id="reader", organization_id="org", kind="own", opens_workflows=True
     )
-    where = teams.memberships.await_args.kwargs["where"]
-    assert where["userId"] == "reader"
-    assert where["Team"] == {"is": {"orgId": "org", "archivedAt": None}}
 
 
-@pytest.mark.asyncio
-async def test_a_team_admin_sees_their_teams_charges_in_detail(teams):
-    teams.memberships.return_value = [
-        _membership("beta"),
-        _membership("alpha", admin=True),
-    ]
-    teams.covered.return_value = ["alpha", "beta"]
-
-    view = await read_spend_view(_ctx())
+def test_a_team_admin_sees_their_teams_charges_in_detail():
+    view = spend_view_for(
+        _ctx(), [_membership("beta"), _membership("alpha", admin=True)]
+    )
 
     assert view.kind == "teams"
     assert not view.every_charge
@@ -109,15 +81,56 @@ async def test_a_team_admin_sees_their_teams_charges_in_detail(teams):
     assert view.detail_team_ids == ["alpha"]
 
 
-@pytest.mark.asyncio
-async def test_a_team_billing_manager_sees_the_teams_money_only(teams):
-    teams.memberships.return_value = [_membership("beta", billing=True)]
-    # A billing-only role in the team covers none of its workflows.
-    teams.covered.return_value = []
-
-    view = await read_spend_view(_ctx())
+def test_a_team_billing_manager_sees_the_teams_money_only():
+    view = spend_view_for(_ctx(), [_membership("beta", billing=True)])
 
     assert view.kind == "teams"
     assert view.team_ids == ["beta"]
+    # A billing-only role in the team covers none of its workflows.
     assert view.detail_team_ids == []
-    assert view.own_details
+    assert view.opens_workflows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ctx, reads_teams",
+    [(_ctx(), True), (_ctx(billing=True), False), (_ctx(admin=True), False)],
+    ids=["member", "billing manager", "admin"],
+)
+async def test_team_roles_are_read_inside_the_organizations_barrier(
+    mocker, ctx, reads_teams
+):
+    """Under the locks every team role change takes, and only for a reader who
+    doesn't see every charge anyway."""
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def barrier(user_id: str, organization_id: str, *, bounded_wait: bool):
+        events.append("locked")
+        yield ctx
+        events.append("released")
+
+    async def memberships(user_id: str, organization_id: str):
+        events.append("read")
+        return [_membership("alpha", admin=True)]
+
+    mocker.patch.object(spend_view, "live_org_context_barrier", barrier)
+    mocker.patch.object(spend_view, "live_team_memberships", memberships)
+
+    async with live_spend_view("reader", "org") as view:
+        events.append("used")
+
+    assert view == spend_view_for(ctx, [_membership("alpha", admin=True)])
+    assert events == ["locked", *(["read"] if reads_teams else []), "used", "released"]
+
+
+@pytest.mark.asyncio
+async def test_someone_who_is_no_member_gets_no_view(mocker):
+    @asynccontextmanager
+    async def barrier(user_id: str, organization_id: str, *, bounded_wait: bool):
+        yield None
+
+    mocker.patch.object(spend_view, "live_org_context_barrier", barrier)
+
+    async with live_spend_view("reader", "org") as view:
+        assert view is None

@@ -64,7 +64,9 @@ async def get_org_spend(
         count=True,
     )
     people, teams = await asyncio.gather(
-        person_names({row.get("initiatedByUserId") for row in rows}),
+        person_names(
+            {row.get("initiatedByUserId") for row in rows}, view.organization_id
+        ),
         team_names({row.get("teamId") for row in rows}),
     )
     by_team: dict[str | None, list[PersonSpend]] = defaultdict(list)

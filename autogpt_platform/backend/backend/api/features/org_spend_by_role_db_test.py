@@ -1,27 +1,33 @@
 """Each person sees the charges relevant to them; real database, real app.
 
-A team organization with two teams, Alpha and Beta, and six people: its owner,
-an admin, a billing manager, Alpha's admin (also a plain member of Beta), and
-a member of each team. Four of them ran a workflow: the two members and
-Alpha's admin in their teams, the admin at the organization's home. Through
-the app's credit history and spend routes, with its real organization checks:
+A team organization with two teams, Alpha and Beta, and seven people: its
+owner, an admin, a billing manager, Alpha's admin (also a plain member of
+Beta), a member of each team, and Beta's billing manager. Four of them ran a
+workflow: the two members and Alpha's admin in their teams (Alpha's two at
+the same moment), the admin at the organization's home. Through the app's
+credit history and spend routes, with its real organization checks:
 
 - a member sees only their own charges, with what each was for;
 - Alpha's admin sees Alpha's, per person, and their own, but nothing of Beta's;
+- Beta's billing manager sees Beta's money, but not what any charge was for;
 - the owner and the admin see every charge, by team and person, with totals;
 - the billing manager sees every charge's money and the same totals, but not
-  what any charge was for;
-- a member removed from the organization is refused on their next request;
+  what any charge was for, except their own;
+- every page of the history holds charges no other page does;
+- a team role change waits for a request that read the role before it;
+- a member removed from the organization is refused on their next request,
+  and goes by a name they gave, never their email;
 - a charge links to a run only for a reader who may open that run.
 
 Outside ``orgs/``, whose conftest stubs ``server`` and the live tenancy checks
 these tests read for real.
 """
 
+import asyncio
 import base64
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -39,6 +45,7 @@ from backend.api.features.orgs import member_removal, team_db
 from backend.api.rest_api import app
 from backend.data import credit
 from backend.data import execution as execution_db
+from backend.data import spend_view
 from backend.data.user import get_or_create_user
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
@@ -103,6 +110,7 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
             "alpha_admin",
             "alpha_member",
             "beta_member",
+            "beta_billing",
         )
     }
     ids = {role: person.user_id for role, person in people.items()}
@@ -110,7 +118,7 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
     try:
         await orgs_db.add_org_member(org.id, ids["admin"], is_admin=True)
         await orgs_db.add_org_member(org.id, ids["billing"], is_billing_manager=True)
-        for role in ("alpha_admin", "alpha_member", "beta_member"):
+        for role in ("alpha_admin", "alpha_member", "beta_member", "beta_billing"):
             await orgs_db.add_org_member(org.id, ids[role])
         alpha = await team_db.create_team(org.id, "Alpha", ids["owner"])
         beta = await team_db.create_team(org.id, "Beta", ids["owner"])
@@ -120,6 +128,9 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
         await team_db.add_team_member(alpha.id, ids["alpha_member"], org.id)
         await team_db.add_team_member(beta.id, ids["alpha_admin"], org.id)
         await team_db.add_team_member(beta.id, ids["beta_member"], org.id)
+        await team_db.add_team_member(
+            beta.id, ids["beta_billing"], org.id, is_billing_manager=True
+        )
         graphs = {
             "alpha": await _workflow(org.id, alpha.id, "Alpha notes"),
             "beta": await _workflow(org.id, beta.id, "Beta digest"),
@@ -127,14 +138,14 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
         }
         start = datetime.now(timezone.utc) - timedelta(minutes=10)
         charges: dict[str, Charge] = {}
-        for index, (role, graph, team, amount) in enumerate(
-            [
-                ("alpha_member", "alpha", alpha.id, 30),
-                ("alpha_admin", "alpha", alpha.id, 20),
-                ("beta_member", "beta", beta.id, 40),
-                ("admin", "home", None, 10),
-            ]
-        ):
+        # Alpha's two charges share their moment, so a page boundary between
+        # them is told apart by its key alone.
+        for role, graph, team, amount, seconds in [
+            ("alpha_member", "alpha", alpha.id, 30, 0),
+            ("alpha_admin", "alpha", alpha.id, 20, 0),
+            ("beta_member", "beta", beta.id, 40, 1),
+            ("admin", "home", None, 10, 2),
+        ]:
             graph_id, workflow = graphs[graph]
             charges[role] = await _charged_run(
                 org.id,
@@ -143,7 +154,7 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
                 graph_id,
                 workflow,
                 amount,
-                start + timedelta(seconds=index),
+                start + timedelta(seconds=seconds),
             )
         await prisma.models.OrgCreditTransaction.prisma().create(
             data={
@@ -277,16 +288,133 @@ async def test_a_billing_manager_gets_every_charges_money_but_not_what_it_was_fo
         assert item["usage_graph_id"] is None
         assert item["usage_execution_id"] is None
         assert item["execution_available"] is False
-    # Nothing anywhere in the answer names a workflow, a step or a run: not
-    # the items' own ids, nor the cursor that pages on from one of them.
+    _assert_names_nothing_of(history, world.charges.values())
     paged = await _history(client, world, "billing", transaction_count_limit=1)
-    cursor = base64.urlsafe_b64decode(paged["next_cursor"] + "==").decode()
-    for text in (json.dumps(history), json.dumps(paged), cursor):
-        for charge in world.charges.values():
-            assert charge.run not in text
-            assert charge.graph not in text
-            assert charge.workflow not in text
-        assert STEP not in text
+    _assert_names_nothing_of(paged, world.charges.values())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_billing_manager_sees_their_own_charge_in_full_with_nothing_to_open(
+    client: httpx.AsyncClient, world: World
+):
+    """From work of theirs before the role, say. Their role opens none of the
+    organization's workflows or runs, so the charge links to neither."""
+    home = world.charge_of("admin")
+    own = await _charged_run(
+        world.org,
+        None,
+        world.people["billing"].user_id,
+        home.graph,
+        home.workflow,
+        5,
+        datetime.now(timezone.utc) - timedelta(minutes=1),
+    )
+
+    history = await _history(client, world, "billing")
+
+    by_you = [item for item in history["transactions"] if item["initiated_by_you"]]
+    (item,) = by_you
+    assert item["details_hidden"] is False
+    assert item["usage_execution_id"] == own.run
+    assert item["agent_name"] == "Company report"
+    assert STEP in [charge["block_name"] for charge in item["charges"]]
+    assert item["library_agent_id"] is None
+    assert item["execution_available"] is False
+    # Everyone else's stays money only.
+    assert all(
+        other["details_hidden"]
+        for other in history["transactions"]
+        if other["transaction_type"] == "USAGE" and not other["initiated_by_you"]
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_team_billing_manager_gets_the_teams_money_but_not_what_it_was_for(
+    client: httpx.AsyncClient, world: World
+):
+    history = await _history(client, world, "beta_billing")
+
+    assert history["view"] == "teams"
+    (item,) = history["transactions"]
+    assert -item["amount"] == world.charge_of("beta_member").amount
+    assert item["initiated_by_name"] == world.people["beta_member"].name
+    assert item["team_name"] == "Beta"
+    assert item["details_hidden"] is True
+    assert item["agent_name"] is None
+    _assert_names_nothing_of(history, world.charges.values())
+
+    spend = await _spend(client, world, "beta_billing")
+    assert spend["view"] == "teams"
+    assert _totals(spend, world) == {("Beta", "beta_member"): 40}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("role", ["owner", "billing", "alpha_admin"])
+async def test_paging_one_charge_at_a_time_shows_each_charge_once(
+    client: httpx.AsyncClient, world: World, role: str
+):
+    whole = await _history(client, world, role)
+    ids = [item["id"] for item in whole["transactions"]]
+    assert whole["next_cursor"] is None
+
+    paged: list[str] = []
+    cursor: str | None = None
+    for _ in range(len(ids) + 1):
+        params: dict[str, object] = {"transaction_count_limit": 1}
+        if cursor:
+            params["cursor"] = cursor
+        page = await _history(client, world, role, **params)
+        paged += [item["id"] for item in page["transactions"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+
+    assert cursor is None
+    assert paged == ids
+    assert len(set(paged)) == len(paged)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_team_role_change_waits_for_a_request_that_read_the_role(
+    client: httpx.AsyncClient, world: World, mocker
+):
+    """The team roles a view comes from are read under the organization's
+    locks, which every team role change takes: demoting Alpha's admin waits
+    for the request that read them as Alpha's admin to finish with them."""
+    read = asyncio.Event()
+    release = asyncio.Event()
+    read_memberships = spend_view.live_team_memberships
+
+    async def read_then_hold(user_id: str, organization_id: str):
+        memberships = await read_memberships(user_id, organization_id)
+        read.set()
+        await release.wait()
+        return memberships
+
+    mocker.patch.object(spend_view, "live_team_memberships", read_then_hold)
+    request = asyncio.create_task(_history(client, world, "alpha_admin"))
+    try:
+        await asyncio.wait_for(read.wait(), timeout=30)
+        demotion = asyncio.create_task(
+            team_db.update_team_member(
+                world.alpha,
+                world.people["alpha_admin"].user_id,
+                is_admin=False,
+                is_billing_manager=None,
+                org_id=world.org,
+                requesting_user_id=world.people["owner"].user_id,
+            )
+        )
+        done, _ = await asyncio.wait({demotion}, timeout=2)
+        demoted_meanwhile = bool(done)
+    finally:
+        # Before waiting on either: the request holds what the demotion waits
+        # for.
+        release.set()
+    assert (await request)["view"] == "teams"
+    await demotion
+    assert not demoted_meanwhile, "the role changed under a view read from it"
+    assert (await _history(client, world, "alpha_admin"))["view"] == "own"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -304,9 +432,20 @@ async def test_a_removed_member_is_refused_on_their_next_request(
     for url in ("/api/credits/transactions", f"/api/orgs/{world.org}/spend"):
         refused = await _as(client, world, "beta_member", "GET", url)
         assert refused.status_code == 403, refused.text
-    # Their charge stays in the organization's books.
+    # Their charge stays in the organization's books, under a name they gave.
+    former = world.people["beta_member"]
+    assert _names_of(await _history(client, world, "owner"), former) == {former.name}
+    # Without one, under nothing that identifies them: never their email,
+    # which only the organization's current members' lists show.
+    await prisma.models.User.prisma().update(
+        where={"id": former.user_id}, data={"name": None}
+    )
     owners = await _history(client, world, "owner")
     assert world.charge_of("beta_member").run in json.dumps(owners)
+    assert _names_of(owners, former) == {None}
+    spend = await _spend(client, world, "owner")
+    for answer in (owners, spend):
+        assert former.email not in json.dumps(answer)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -335,6 +474,28 @@ async def test_a_charge_links_only_to_a_run_its_reader_may_open(
     assert linked == {
         role: ({world.charges[role].run} if role in world.charges else set())
         for role in world.people
+    }
+
+
+def _assert_names_nothing_of(history: dict, charges: Collection[Charge]) -> None:
+    """Nothing in *history* names a workflow, a step or a run of *charges*:
+    not the items' own ids, nor the cursor that pages on from one of them."""
+    texts = [json.dumps(history)]
+    if history["next_cursor"]:
+        texts.append(base64.urlsafe_b64decode(history["next_cursor"] + "==").decode())
+    for text in texts:
+        for charge in charges:
+            assert charge.run not in text
+            assert charge.graph not in text
+            assert charge.workflow not in text
+        assert STEP not in text
+
+
+def _names_of(history: dict, person: Person) -> set[str | None]:
+    return {
+        item["initiated_by_name"]
+        for item in history["transactions"]
+        if item["initiated_by_user_id"] == person.user_id
     }
 
 

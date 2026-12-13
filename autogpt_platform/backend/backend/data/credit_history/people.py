@@ -2,18 +2,19 @@
 
 import asyncio
 
-from prisma.models import Team, User
+from prisma.enums import OrgMemberStatus
+from prisma.models import OrgMember, Team, User
 
 from backend.data.model import CreditTransactionItem
 
 
 async def name_people_and_teams(
-    items: list[CreditTransactionItem], reader_id: str
+    items: list[CreditTransactionItem], reader_id: str, organization_id: str
 ) -> list[CreditTransactionItem]:
     """*items* with the names of the people and teams they carry ids of, and
     which of them are *reader_id*'s own."""
     people, teams = await asyncio.gather(
-        person_names({item.initiated_by_user_id for item in items}),
+        person_names({item.initiated_by_user_id for item in items}, organization_id),
         team_names({item.team_id for item in items}),
     )
     return [
@@ -28,14 +29,32 @@ async def name_people_and_teams(
     ]
 
 
-async def person_names(user_ids: set[str | None]) -> dict[str, str]:
-    """Each account's name, else its email. An account that has since been
-    deleted has none."""
+async def person_names(
+    user_ids: set[str | None], organization_id: str
+) -> dict[str, str]:
+    """Each person's name. A current member of *organization_id* without one
+    goes by their email, which its members see in its member list; a former
+    member, and a deleted account, only by a name they gave, never by their
+    email."""
     ids = sorted(user_id for user_id in user_ids if user_id)
     if not ids:
         return {}
-    users = await User.prisma().find_many(where={"id": {"in": ids}})
-    return {user.id: user.name or user.email for user in users}
+    users, members = await asyncio.gather(
+        User.prisma().find_many(where={"id": {"in": ids}}),
+        OrgMember.prisma().find_many(
+            where={
+                "orgId": organization_id,
+                "userId": {"in": ids},
+                "status": OrgMemberStatus.ACTIVE,
+            }
+        ),
+    )
+    current = {member.userId for member in members}
+    names = {
+        user.id: user.name or (user.email if user.id in current else None)
+        for user in users
+    }
+    return {user_id: name for user_id, name in names.items() if name}
 
 
 async def team_names(team_ids: set[str | None]) -> dict[str, str]:

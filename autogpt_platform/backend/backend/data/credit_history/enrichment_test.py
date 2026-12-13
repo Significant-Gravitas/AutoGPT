@@ -276,6 +276,38 @@ async def test_the_readers_own_entry_wins_over_their_teams(mocker):
 
 
 @pytest.mark.asyncio
+async def test_a_reader_whose_role_opens_no_workflows_gets_names_and_no_links(
+    mocker,
+):
+    """A billing manager's own charges: what they were for, and nothing to
+    open, since their role opens none of the organization's workflows, runs
+    or chats."""
+    actions = _database(
+        mocker,
+        executions=[_execution()],
+        libraries=[_library()],
+        graphs=[_graph(name="Company report")],
+        sessions=[MagicMock(spec=ChatSession, id="chat", title="Planning")],
+    )
+
+    run, chat = await history.enrich_credit_history(
+        [_item(), _item(execution_id=None, graph_id=None, session_id="chat")],
+        "user",
+        "org",
+        opens_workflows=False,
+    )
+
+    assert run.agent_name == "Company report"
+    assert (run.library_agent_id, run.execution_available) == (None, False)
+    assert run.execution_status is None
+    assert (chat.conversation_id, chat.conversation_title) == (None, None)
+    for name in ("AgentGraphExecution", "LibraryAgent", "ChatSession"):
+        actions[name].find_many.assert_not_called()
+    where = actions["AgentGraph"].find_many.call_args.kwargs["where"]["AND"][0]
+    assert where == visibility_filter("user", "org", ["team"])
+
+
+@pytest.mark.asyncio
 async def test_nested_runs_have_relationships_without_rolling_up_costs(mocker):
     parent = _execution()
     child = _execution("child", "child-graph", "run")

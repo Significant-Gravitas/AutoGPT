@@ -39,7 +39,9 @@ from autogpt_libs.auth.permissions import (
     check_team_permission,
 )
 from prisma import Prisma
+from prisma.enums import OrgMemberStatus
 from prisma.models import OrgMember, TeamMember
+from prisma.types import TeamMemberWhereInput
 
 from backend.data import live_leases, request_slots
 from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
@@ -398,6 +400,27 @@ async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
         for membership in memberships
         if membership.isAdmin or not membership.isBillingManager
     ]
+
+
+async def live_team_memberships(user_id: str, organization_id: str) -> list[TeamMember]:
+    """*user_id*'s active memberships of *organization_id*'s live teams, read
+    on the request's transaction, in a turn of its own, as a barrier on the
+    organization reads their roles there (`live_org_context_barrier`). Inside
+    that barrier the answer holds until it ends: every team membership, role
+    and archive change takes the organization's lock, which the barrier holds
+    shared. Without a request transaction, as for a scope that needs no locks
+    (`_unlocked_context`), they are read on the client."""
+    where: TeamMemberWhereInput = {
+        "userId": user_id,
+        "status": OrgMemberStatus.ACTIVE,
+        "Team": {"is": {"orgId": organization_id, "archivedAt": None}},
+    }
+    active = _active_live_request_transaction.get()
+    if active is None or not active.is_open:
+        return await prisma.teammember.find_many(where=where)
+    with active.joined_by_current_task():
+        async with _one_at_a_time(active.tx):
+            return await active.tx.teammember.find_many(where=where)
 
 
 async def has_live_tenancy(

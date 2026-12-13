@@ -1,3 +1,5 @@
+from backend.data.spend_view import SpendView
+
 _HISTORY_QUERY = """
 WITH wallet AS (
     SELECT "transactionKey", "createdAt", amount, type::text AS transaction_type,
@@ -115,16 +117,17 @@ _PERSONAL = {
 # An organization's wallet holds every member's charges, so its reader's view
 # (`backend.data.spend_view.SpendView`, the arguments after the first seven:
 # `organization_reader_arguments`) picks the rows they see, and which of those
-# they see in detail. Rows that aren't charges hold nothing to withhold. Pages
-# are keyed by a hash of each group's id, since a usage group's id names its
-# run or chat, which a reader without its details doesn't get.
+# they see in detail: their own always. Rows that aren't charges hold nothing
+# to withhold. Pages are keyed by a hash of each group's id, since a usage
+# group's id names its run or chat, which a reader without its details
+# doesn't get.
 _ORGANIZATION = {
     "__LEDGER__": '"OrgCreditTransaction"',
     "__OWNER__": '"orgId"',
     "__PEOPLE__": """"initiatedByUserId" AS initiated_by, "teamId" AS team_id,
            COALESCE(type::text <> 'USAGE' OR $11::boolean
-                    OR ("initiatedByUserId" = $9::text AND $12::boolean)
-                    OR "teamId" = ANY($13::text[]), FALSE) AS detailed""",
+                    OR "initiatedByUserId" = $9::text
+                    OR "teamId" = ANY($12::text[]), FALSE) AS detailed""",
     "__READER__": """
       AND ($8::boolean
            OR (type::text = 'USAGE'
@@ -138,3 +141,14 @@ def credit_history_query(*, organization: bool) -> str:
     for placeholder, text in (_ORGANIZATION if organization else _PERSONAL).items():
         query = query.replace(placeholder, text)
     return query
+
+
+def organization_reader_arguments(view: SpendView) -> list[object]:
+    """The organization query's reader arguments, $8 to $12, in order."""
+    return [
+        view.every_charge,
+        view.user_id,
+        view.team_ids,
+        view.details_everywhere,
+        view.detail_team_ids,
+    ]
