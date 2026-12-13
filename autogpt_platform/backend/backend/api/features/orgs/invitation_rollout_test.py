@@ -4,6 +4,8 @@ answer the route gave before it, a bad token's 404 included, is unchanged.
 
 An invitee's cached "no" may be older than the invitation, which can itself
 turn organizations on, so the check asks the database again before refusing.
+Listing one's own pending invitations does the same, so an invitation shows
+as soon as it turns organizations on.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -122,3 +124,25 @@ async def test_an_invitation_that_turns_organizations_on_lets_them_join(invitee)
 
     assert joined == {"orgId": "team-org", "message": "Invitation accepted"}
     org_db.add_org_member.assert_awaited_once()
+
+
+async def test_pending_invitations_stay_refused_while_organizations_are_off(
+    invitee,
+):
+    prisma, _, fresh = invitee
+
+    with pytest.raises(HTTPException) as refused:
+        await invitation_routes.list_pending_for_user("invitee")
+
+    assert (refused.value.status_code, refused.value.detail) == (403, REFUSED)
+    fresh.assert_awaited_once_with("invitee")
+    prisma.orginvitation.find_many.assert_not_awaited()
+
+
+async def test_an_invitation_that_turns_organizations_on_is_listed_at_once(invitee):
+    prisma, _, fresh = invitee
+    fresh.return_value = True
+    prisma.orginvitation.find_many.return_value = []
+
+    assert await invitation_routes.list_pending_for_user("invitee") == []
+    prisma.orginvitation.find_many.assert_awaited_once()
