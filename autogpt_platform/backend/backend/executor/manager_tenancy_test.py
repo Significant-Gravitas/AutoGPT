@@ -22,7 +22,11 @@ from backend.executor.manager import (
     _moderate_execution_inputs,
     _moderate_execution_outputs,
 )
-from backend.util.exceptions import InsufficientBalanceError, ScopeLocksBusyError
+from backend.util.exceptions import (
+    ExecutionFailureReason,
+    InsufficientBalanceError,
+    ScopeLocksBusyError,
+)
 
 
 def _graph_execution():
@@ -266,7 +270,9 @@ def _queued_node_execution() -> NodeExecutionEntry:
     )
 
 
-def _run_dispatch(processor, db_client, graph_exec, completed=None, node_status=None):
+def _run_dispatch(
+    processor, db_client, graph_exec, completed=None, node_status=None, stats=None
+):
     if completed is None:
         completed = MagicMock()
         completed.result.return_value = None
@@ -295,7 +301,7 @@ def _run_dispatch(processor, db_client, graph_exec, completed=None, node_status=
             graph_exec=graph_exec,
             cancel=threading.Event(),
             log_metadata=MagicMock(),
-            execution_stats=GraphExecutionStats(),
+            execution_stats=stats or GraphExecutionStats(),
             cluster_lock=MagicMock(),
         )[1]
 
@@ -582,3 +588,84 @@ def test_a_run_that_failed_keeps_its_failure_after_its_user_lost_access():
         )
 
     assert (status, reads) == (ExecutionStatus.FAILED, [True])
+
+
+def _one_node_run(reads: list[bool], answer) -> tuple[ExecutionProcessor, MagicMock]:
+    """A run of one node that completes, its user's access read through
+    *answer*, each answer recorded in *reads*."""
+    db_client = MagicMock()
+    queued = MagicMock()
+    queued.to_node_execution_entry.return_value = _queued_node_execution()
+    db_client.get_node_executions.return_value = [queued]
+    db_client.has_pending_reviews_for_graph_exec.return_value = False
+
+    def access(*_args) -> bool:
+        reads.append(answer(len(reads)))
+        return reads[-1]
+
+    db_client.has_live_resource_access.side_effect = access
+    processor = ExecutionProcessor()
+    processor.node_evaluation_loop = MagicMock()
+    processor.node_execution_loop = MagicMock()
+
+    async def node_execution(**_kwargs):
+        return None
+
+    processor.on_node_execution = MagicMock(side_effect=node_execution)
+    return processor, db_client
+
+
+def test_a_run_that_reported_a_typed_failure_keeps_it_after_its_user_lost_access():
+    """A node reported a typed failure (here a balance that couldn't cover
+    it), which fails the run with no error of its own. Its user losing access
+    by the end doesn't relabel it TERMINATED: the read after the last step is
+    skipped, as for a run that failed on an error."""
+    reads: list[bool] = []
+    processor, db_client = _one_node_run(reads, lambda read: read == 0)
+    node_run = MagicMock()
+    node_run.result.return_value = None
+    stats = GraphExecutionStats()
+    stats.failure_reason = ExecutionFailureReason.INSUFFICIENT_BALANCE
+
+    with (
+        patch("backend.executor.manager.billing.charge_usage", return_value=(0, 0, 0)),
+        patch(
+            "backend.executor.manager.automod_manager",
+            MagicMock(config=MagicMock(enabled=False)),
+        ),
+    ):
+        status = _run_dispatch(
+            processor, db_client, _graph_execution(), node_run, stats=stats
+        )
+
+    assert (status, reads) == (ExecutionStatus.FAILED, [True])
+
+
+def test_a_run_whose_access_cant_be_read_after_its_last_step_ends_as_it_would():
+    """Every step succeeded and each output was checked as it was written,
+    so the read after the last step only picks the run's label. When it
+    can't be made, the run ends COMPLETED, as it would have."""
+    reads: list[bool] = []
+
+    def answer(read: int) -> bool:
+        if read:
+            raise ConnectionError("The database manager is gone")
+        return True
+
+    processor, db_client = _one_node_run(reads, answer)
+    node_run = MagicMock()
+    node_run.result.return_value = None
+
+    with (
+        patch("backend.executor.manager.billing.charge_usage", return_value=(0, 0, 0)),
+        patch(
+            "backend.executor.manager.automod_manager",
+            MagicMock(config=MagicMock(enabled=False)),
+        ),
+        patch("backend.executor.manager.send_rate_limited_discord_alert") as alert,
+    ):
+        status = _run_dispatch(processor, db_client, _graph_execution(), node_run)
+
+    assert (status, reads) == (ExecutionStatus.COMPLETED, [True])
+    assert db_client.has_live_resource_access.call_count == 2
+    alert.assert_not_called()

@@ -200,10 +200,12 @@ and converting a personal organization, drop the cached copy at once.
   start only for an owner who may use organizations, so a switch-off stops new
   starts within the minute an answer is cached. A refused schedule waits for its
   next tick, which asks again; a refused delivery is dropped, as one in a scope
-  its owner has left is. Nothing is deleted, and work already running finishes,
-  billed as usual: its writes are checked against membership, not the rollout.
-  Otto turns that no request started, and turns started from a linked platform,
-  don't ask yet.
+  its owner has left is, and logged at warning. Each refusal is counted in
+  `autogpt_background_starts_refused_total`, by what was starting and why:
+  `off`, or `flag_unanswered` when PostHog gave no answer. Nothing alerts on it
+  yet. Nothing is deleted, and work already running finishes, billed as usual:
+  its writes are checked against membership, not the rollout. Otto turns that
+  no request started, and turns started from a linked platform, don't ask yet.
 - A personal organization has a single member and takes no invitations: it bills
   its owner only. Collaboration happens in a team organization.
 
