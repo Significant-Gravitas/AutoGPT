@@ -16,6 +16,8 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from prisma import Prisma
+from prisma.errors import RawQueryError
 from prisma.models import Organization, OrgCreditTransaction
 
 from backend.data.credit_history.queries import history_query
@@ -24,9 +26,12 @@ from backend.data.spend_view import SpendView
 
 READER_INDEX = "OrgCreditTransaction_orgId_initiatedByUserId_createdAt_idx"
 TEAM_INDEX = "OrgCreditTransaction_orgId_teamId_createdAt_idx"
-# Three organizations' ledgers of 9,000 charges: under the 30,000 rows ANALYZE
-# reads whole, so the statistics, and the plan, are the same every run.
-CHARGES_EACH = 9000
+# Three organizations' ledgers of 6,000 charges, 18,000 rows. That is well
+# under the 30,000 rows ANALYZE samples, so it reads every row of the table,
+# these and the few that other tests leave in it, which shift the statistics a
+# little from run to run. It is also well over the size at which the plans
+# change: at 2,000 charges each, the team half reads by teamId alone.
+CHARGES_EACH = 6000
 PEOPLE = 150
 TEAMS = 12
 
@@ -69,8 +74,47 @@ async def ledgers(server) -> AsyncIterator[list[str]]:
 async def test_a_readers_charges_are_found_by_index_within_the_organization(
     ledgers: list[str], teams: list[str]
 ):
-    org = ledgers[0]
-    view = SpendView(
+    indexes, whole_scans = await _generic_plan(_view(ledgers[0], teams))
+
+    # Their own charges by person and their teams' by team, both within the
+    # organization; never all of its charges.
+    assert {READER_INDEX, TEAM_INDEX} <= indexes, indexes
+    assert not whole_scans, whole_scans
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_plan_read_that_fails_leaves_its_connection_free_for_the_next(
+    server,
+):
+    """A prepared statement outlives a rollback. A plan read whose EXPLAIN
+    fails must still leave its connection able to prepare the next read, or
+    the next case to get that connection from the pool fails with "already
+    exists" and hides the real error."""
+    query, literals = _history_read(_view("plan-check", ["team-0"]))
+    unreadable = [
+        "'not a time'::timestamptz" if "::timestamptz" in literal else literal
+        for literal in literals
+    ]
+    async with prisma.tx() as tx:  # both reads on one connection
+        await tx.execute_raw("SAVEPOINT before_the_failure")
+        with pytest.raises(RawQueryError):
+            await _explain_generic(tx, query, unreadable)
+        await tx.execute_raw("ROLLBACK TO SAVEPOINT before_the_failure")
+
+        assert list(_nodes(await _explain_generic(tx, query, literals)))
+
+        # The failed read's statement is still there; this test made it, so
+        # it removes it.
+        for row in await tx.query_raw(
+            "SELECT name FROM pg_prepared_statements"
+            " WHERE from_sql AND name LIKE 'ledger_plan%'"
+        ):
+            await tx.execute_raw(f"DEALLOCATE {row['name']}")
+
+
+def _view(org: str, teams: list[str]) -> SpendView:
+    """A reader's view in *org*: their own charges, and *teams*' if any."""
+    return SpendView(
         user_id="person-7",
         organization_id=org,
         kind="teams" if teams else "own",
@@ -79,40 +123,13 @@ async def test_a_readers_charges_are_found_by_index_within_the_organization(
         detail_team_ids=[f"{org}-{team}" for team in teams],
     )
 
-    indexes, whole_scans = await _generic_plan(view)
-
-    # Their own charges by person and their teams' by team, both within the
-    # organization; never all of its charges.
-    assert {READER_INDEX, TEAM_INDEX} <= indexes, indexes
-    assert not whole_scans, whole_scans
-
 
 async def _generic_plan(view: SpendView) -> tuple[set[str], list[str]]:
     """The indexes the cached plan for *view*'s history reads the ledger by,
     and the ledger scans in it that read the organization's whole ledger."""
-    query, arguments = history_query(
-        view,
-        owner=view.organization_id,
-        snapshot=datetime.now(timezone.utc),
-        limit=101,
-    )
-    kinds = dict(re.findall(r"\$(\d+)::([a-z]+(?:\[\])?)", query))
-    values = [
-        _literal(value, kinds[str(number)])
-        for number, value in enumerate(arguments, start=1)
-    ]
     async with prisma.tx() as tx:
-        await tx.execute_raw("SET LOCAL plan_cache_mode = force_generic_plan")
-        await tx.execute_raw(
-            "PREPARE ledger_plan AS "
-            + query.format(schema_prefix=_prefix(), schema=get_database_schema())
-        )
-        rows = await tx.query_raw(
-            f"EXPLAIN (FORMAT JSON) EXECUTE ledger_plan({', '.join(values)})"
-        )
-        await tx.execute_raw("DEALLOCATE ledger_plan")
-    plan = rows[0]["QUERY PLAN"]
-    nodes = list(_nodes(json.loads(plan) if isinstance(plan, str) else plan))
+        plan = await _explain_generic(tx, *_history_read(view))
+    nodes = list(_nodes(plan))
     on_ledger = [
         node for node in nodes if node.get("Relation Name") == "OrgCreditTransaction"
     ]
@@ -122,6 +139,37 @@ async def _generic_plan(view: SpendView) -> tuple[set[str], list[str]]:
         if node["Node Type"] == "Seq Scan"
         or node.get("Index Name") == "OrgCreditTransaction_orgId_createdAt_idx"
     ]
+
+
+def _history_read(view: SpendView) -> tuple[str, list[str]]:
+    """*view*'s history query, and its arguments as SQL literals."""
+    query, arguments = history_query(
+        view,
+        owner=view.organization_id,
+        snapshot=datetime.now(timezone.utc),
+        limit=101,
+    )
+    kinds = dict(re.findall(r"\$(\d+)::([a-z]+(?:\[\])?)", query))
+    return query.format(schema_prefix=_prefix(), schema=get_database_schema()), [
+        _literal(value, kinds[str(number)])
+        for number, value in enumerate(arguments, start=1)
+    ]
+
+
+async def _explain_generic(tx: Prisma, query: str, literals: list[str]) -> object:
+    """The plan the database caches for *query* run with any arguments, read
+    by running it with *literals*. A prepared statement outlives a rollback,
+    so each read prepares under a name of its own: one that a failed read
+    left on its connection can't collide with the next."""
+    name = f"ledger_plan_{uuid4().hex}"
+    await tx.execute_raw("SET LOCAL plan_cache_mode = force_generic_plan")
+    await tx.execute_raw(f"PREPARE {name} AS {query}")
+    rows = await tx.query_raw(
+        f"EXPLAIN (FORMAT JSON) EXECUTE {name}({', '.join(literals)})"
+    )
+    await tx.execute_raw(f"DEALLOCATE {name}")
+    plan = rows[0]["QUERY PLAN"]
+    return json.loads(plan) if isinstance(plan, str) else plan
 
 
 def _nodes(plan: object):

@@ -205,6 +205,37 @@ describe("An organization's history, by role", () => {
     ).toBeNull();
   });
 
+  it.each(["org", "billing"])(
+    "says nothing of a run on credits someone else added, in the %s view",
+    async (view) => {
+      answer(view, [
+        {
+          ...topUp,
+          details_hidden: false,
+          initiated_by_user_id: "casey",
+          initiated_by_name: "Casey",
+          initiated_by_you: false,
+        },
+      ]);
+      render(<TransactionHistoryCard />);
+
+      await openReceipt(/^Open details for Credits added, /);
+      const receipt = screen.getByRole("region", {
+        name: "Credits added credit receipt",
+      });
+      expect(within(receipt).getByText("Last activity")).toBeDefined();
+      const runNotes = [
+        "Only the person who ran it can open the run",
+        "Only its owner can open the conversation",
+        "Your billing role doesn't open workflows or runs",
+        "Your billing role doesn't open conversations",
+      ];
+      expect(
+        runNotes.filter((note) => within(receipt).queryByText(note)),
+      ).toEqual([]);
+    },
+  );
+
   it("shows a billing manager their own charge in full, and why it opens nothing", async () => {
     answer("billing", [
       {
