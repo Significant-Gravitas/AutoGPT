@@ -46,6 +46,45 @@ class TeamAction(str, Enum):
     DELETE_AGENTS = "DELETE_AGENTS"
 
 
+class TeamAccess(str, Enum):
+    """What a person may do with one team of their organization."""
+
+    MEMBER = "member"
+    VIEW = "view"  # looking at a team they aren't in; acting there takes joining
+
+
+def team_access(
+    *,
+    is_org_owner: bool,
+    is_org_admin: bool,
+    org_role_grants_resources: bool,
+    org_is_personal: bool | None,
+    team_is_live: bool,
+    team_is_open: bool,
+    is_active_team_member: bool,
+) -> TeamAccess | None:
+    """MEMBER for an active member of a live team. VIEW for someone in a team
+    organization who isn't in the team and may look at its workflows, but not
+    act on them: its owner and admins on any team, and on an OPEN team anyone
+    whose org role covers workflows (`org_role_grants_resources`: not billing
+    alone). None for anyone else, and for an archived team.
+
+    ``org_is_personal is False``, not falsy: a caller that didn't read the
+    fact (None) never makes a viewer, and a personal organization has none.
+    """
+    if not team_is_live:
+        return None
+    if is_active_team_member:
+        return TeamAccess.MEMBER
+    if org_is_personal is not False:
+        return None
+    if is_org_owner or is_org_admin:
+        return TeamAccess.VIEW
+    if team_is_open and org_role_grants_resources:
+        return TeamAccess.VIEW
+    return None
+
+
 # Org permission map: action -> set of roles that are allowed.
 # Roles checked via RequestContext boolean flags.
 # "member" means any active org member (no special role flag required).
@@ -70,6 +109,8 @@ _ORG_PERMISSIONS: dict[OrgAction, set[str]] = {
 
 # Workspace permission map: action -> set of roles that are allowed.
 # "team_member" means any workspace member with no special workspace role.
+# "team_viewer" looks at a team they aren't in (`RequestContext.team_view_only`,
+# `team_access`): they may see its workflows, nothing more.
 _TEAM_PERMISSIONS: dict[TeamAction, set[str]] = {
     TeamAction.MANAGE_MEMBERS: {"team_admin"},
     TeamAction.MANAGE_SETTINGS: {"team_admin"},
@@ -78,7 +119,7 @@ _TEAM_PERMISSIONS: dict[TeamAction, set[str]] = {
     TeamAction.CREATE_AGENTS: {"team_admin", "team_member"},
     TeamAction.USE_CREDENTIALS: {"team_admin", "team_member"},
     TeamAction.VIEW_EXECUTIONS: {"team_admin", "team_member"},
-    TeamAction.VIEW_AGENTS: {"team_admin", "team_member"},
+    TeamAction.VIEW_AGENTS: {"team_admin", "team_member", "team_viewer"},
     TeamAction.EXECUTE_AGENTS: {"team_admin", "team_member"},
     TeamAction.PUBLISH_AGENTS: {"team_admin", "team_member"},
     TeamAction.DELETE_AGENTS: {"team_admin"},
@@ -107,6 +148,9 @@ def _get_org_roles(ctx: RequestContext) -> set[str]:
 
 def _get_team_roles(ctx: RequestContext) -> set[str]:
     """Derive the set of workspace-level role tags from a RequestContext."""
+    # A team they only view: no member role, whatever the flags say.
+    if ctx.team_view_only:
+        return {"team_viewer"}
     roles: set[str] = set()
     if ctx.is_team_admin:
         roles.add("team_admin")

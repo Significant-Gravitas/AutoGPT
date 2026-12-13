@@ -3,8 +3,9 @@
 A team admin adds an API key for the team. A teammate lists it without its
 secret; someone in another team of the organization can't see it; a plain
 teammate can neither add nor remove one. The admin is removed from the
-organization and their account erased: the key stays the team's, and the
-organization's owner removes it without joining the team.
+organization and their account erased: the key stays the team's. The
+organization's owner can't use it from outside the team, and removes it
+without joining the team.
 """
 
 import asyncio
@@ -136,13 +137,29 @@ async def test_a_teams_connection_outlives_the_admin_who_added_it(
     )
     assert [credential.id for credential in listed] == [added.id]
 
-    # The organization's owner removes it without joining the team.
+    # Outside the team, the organization's owner can't use it: no run reads
+    # it for them, and it isn't in their list.
+    assert await access.get_usable_shared_credential(owner, org.id, added.id) is None
+    assert (
+        await routes.list_shared_credentials(_ctx(owner, org.id, None), team, None)
+        == []
+    )
+    # They remove it without joining the team, and the audit log names them.
     removed = await routes.remove_shared_credential(_ctx(owner, org.id, None), added.id)
     assert removed.deleted is True
     assert (
         await routes.list_shared_credentials(_ctx(teammate, org.id, team), None, None)
         == []
     )
+    audit = await prisma.models.AuditLog.prisma().find_first_or_raise(
+        where={"entityId": added.id, "action": "SHARED_CREDENTIAL_REMOVED"}
+    )
+    assert (audit.actorUserId, audit.teamId) == (owner, team)
+    assert audit.afterJson == {
+        "ownerType": "TEAM",
+        "provider": "openai",
+        "removedFromOutsideTheTeam": True,
+    }
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -730,6 +747,14 @@ async def test_removing_a_sign_in_mid_refresh_revokes_the_token_stored_last(
         where={"id": sign_in.id}
     )
     assert row.status == "revoked"
+    # Removed by its team's admin, from inside the team.
+    audit = await prisma.models.AuditLog.prisma().find_first_or_raise(
+        where={"entityId": sign_in.id, "action": "SHARED_CREDENTIAL_REMOVED"}
+    )
+    assert (audit.actorUserId, audit.afterJson) == (
+        team_admin,
+        {"ownerType": "TEAM", "provider": "github"},
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
