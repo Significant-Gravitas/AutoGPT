@@ -51,9 +51,16 @@ workflows. They read a workflow as a shared copy (`reads_as_owner`), as
 anyone outside its owners does. Everything else there takes joining the team,
 and then their role in the team decides, the org's owner and admins included.
 Two things follow their own rule: removing a connection (below), and
-sharing (`backend/api/features/orgs/grant_db.py`). The org's owner and admins
-may share any workflow, a person may share their own, and a team's admins
-may share the team's. Personal organizations have no such view. Billing-only
+sharing (`backend/api/features/orgs/grant_access.py`). A person may share
+their own workflow, and a team's admins may share the team's. The org's
+owner and admins may share a workflow in the org's home, and one that lives
+in a team only while they're an active member of that team, in a role there
+that sees its workflows; their org role then lets them share it, so they
+needn't be the team's admin, and the team sees who shares its work. Outside
+the team they're told to join it first. Seeing a workflow's shares and
+stopping one take no joining: the org's owner and admins may do both on any
+workflow, as removing a connection does. Re-sharing counts as sharing.
+Personal organizations have no such view. Billing-only
 roles get nothing. Archived teams and deleted orgs grant nothing. Someone
 outside the org or team gets "not found", as their reads do.
 

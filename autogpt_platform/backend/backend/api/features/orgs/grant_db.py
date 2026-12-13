@@ -2,19 +2,13 @@
 
 import logging
 
-from prisma.enums import (
-    GrantCapability,
-    GrantCredentialMode,
-    GrantPrincipalType,
-    OwnerType,
-)
-from prisma.models import AgentGraph
+from prisma.enums import GrantCapability, GrantCredentialMode, GrantPrincipalType
 
-from backend.data import ownership
 from backend.data.db import prisma
 from backend.data.tenancy import agent_graph_attachment_mutation_barrier
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.exceptions import NotFoundError
 
+from .grant_access import require_may_share
 from .grant_model import GrantResponse, ReceivedGrantResponse
 
 logger = logging.getLogger(__name__)
@@ -22,18 +16,6 @@ logger = logging.getLogger(__name__)
 OWNER_CREDENTIALS_REFUSED = (
     "A shared workflow can't run on your connections. Teammates run it with "
     "their own, or with ones their team or organization lets them use."
-)
-
-# Who may share a workflow, by who owns it; {action} is what was refused.
-_WHO_MAY_SHARE = {
-    OwnerType.TEAM: (
-        "Only an admin of the team this workflow belongs to, or an organization "
-        "owner or admin, can {action}"
-    ),
-    OwnerType.ORG: "Only an organization owner or admin can {action}",
-}
-_OWNER_MAY_SHARE = (
-    "Only the workflow's owner, or an organization owner or admin, can {action}"
 )
 
 
@@ -120,8 +102,13 @@ async def _upsert_grant_locked(
             + (f" v{graph_version}" if graph_version is not None else "")
             + " not found in this organization"
         )
-    await _require_may_share(
-        graph, org_id, created_by_user_id, sharer_is_org_admin, "share it"
+    await require_may_share(
+        graph,
+        org_id,
+        created_by_user_id,
+        sharer_is_org_admin,
+        "share it",
+        sharing=True,
     )
 
     grant = await prisma.agentgraphgrant.upsert(
@@ -174,12 +161,13 @@ async def list_grants_for_graph(
     )
     if graph is None:
         raise NotFoundError(f"Workflow #{graph_id} not found")
-    await _require_may_share(
+    await require_may_share(
         graph,
         org_id,
         requested_by_user_id,
         requester_is_org_admin,
         "see who it's shared with",
+        sharing=False,
     )
     grants = await prisma.agentgraphgrant.find_many(
         where={"agentGraphId": graph_id, "organizationId": org_id},
@@ -257,8 +245,13 @@ async def _revoke_grant_locked(
         order={"version": "desc"},
     )
     if graph is not None:
-        await _require_may_share(
-            graph, org_id, revoked_by_user_id, revoker_is_org_admin, "stop sharing it"
+        await require_may_share(
+            graph,
+            org_id,
+            revoked_by_user_id,
+            revoker_is_org_admin,
+            "stop sharing it",
+            sharing=False,
         )
 
     deleted = await prisma.agentgraphgrant.delete_many(
@@ -271,28 +264,3 @@ async def _revoke_grant_locked(
     if deleted != 1:
         raise NotFoundError(f"Grant #{grant_id} not found")
     logger.info(f"Grant {grant_id} on graph {graph_id} revoked")
-
-
-async def _require_may_share(
-    graph: AgentGraph, org_id: str, user_id: str, is_org_admin: bool, action: str
-) -> None:
-    """Refuse *action* on *graph*'s shares unless *user_id* owns it, is an
-    owner or admin of the organization, or is an admin of the team that owns
-    it. The team role is their live membership, read as deleting the workflow
-    reads it (`ownership.shared_role_refusal`), under the route's organization
-    lock, which every membership change takes too.
-
-    Raises:
-        NotAuthorizedError: they may not; the message says who may.
-    """
-    if is_org_admin or graph.userId == user_id:
-        return
-    if graph.ownerType == OwnerType.TEAM and (
-        await ownership.shared_role_refusal(
-            user_id, org_id, graph.teamId, ownership.SharedAction.SHARE
-        )
-        is None
-    ):
-        return
-    who_may = _WHO_MAY_SHARE.get(graph.ownerType, _OWNER_MAY_SHARE)
-    raise NotAuthorizedError(who_may.format(action=action))

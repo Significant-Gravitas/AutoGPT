@@ -9,9 +9,10 @@ A row's owner is its ``ownerType``:
 A row a team or its organization owns has no ``userId``, so it stays when
 anyone leaves or deletes their account, and a member acts on it by their role
 where it lives (`require_shared_role`). Someone who may only look at a team
-(`team_access`) views its rows and joins it to act on them; the one thing an
-owner or admin of the organization does there without joining is remove a
-connection. New work in a team organization belongs to its team, or to the
+(`team_access`) views its rows and joins it to act on them; without joining,
+an owner or admin of the organization may still remove a connection there,
+and see or stop a workflow's shares (`grant_access`), but not share one.
+New work in a team organization belongs to its team, or to the
 org in the org's home; a personal organization's work stays its person's
 (`owner_type_for_new_row`).
 """
