@@ -1,8 +1,7 @@
+import { PlanRenewalAction } from "@/app/(platform)/components/OrgPlanBanner/components/PlanRenewalAction/PlanRenewalAction";
 import { getBannerCopy } from "@/app/(platform)/components/OrgPlanBanner/helpers";
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
-import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
-import { RENEW_PLAN_URL } from "@/services/org-team/plan-status";
 
 interface Props {
   status: OrgPlanStatus | null;
@@ -23,23 +22,7 @@ export function BuilderPlanNotice({ status }: Props) {
     >
       <Text variant="small" tone="secondary" align="center">
         {copy.message}
-        {copy.action === "contact" ? (
-          <>
-            {" "}
-            <Link href={RENEW_PLAN_URL} variant="secondary">
-              Contact us
-            </Link>{" "}
-            to renew.
-          </>
-        ) : null}
-        {copy.action === "renew" ? (
-          <>
-            {" "}
-            <Link href={RENEW_PLAN_URL} variant="secondary">
-              Renew
-            </Link>
-          </>
-        ) : null}
+        {copy.action ? <PlanRenewalAction action={copy.action} /> : null}
       </Text>
     </div>
   );

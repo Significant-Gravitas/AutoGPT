@@ -1,12 +1,14 @@
 import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
 import { formatPlanDay, readOnlyReason } from "@/services/org-team/plan-status";
 
+// The warning ends with "Contact us to renew."; the others offer Renew to
+// those who can renew (PlanRenewalAction).
+export type BannerAction = "contact" | "renew";
+
 interface BannerCopy {
   message: string;
   variant: "warning" | "error";
-  // The warning ends with "Contact us to renew."; the others offer a Renew
-  // button to those who can renew.
-  action: "contact" | "renew" | null;
+  action: BannerAction | null;
 }
 
 // What the active team organization's people read as its plan ends. Owners,

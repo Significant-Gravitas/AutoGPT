@@ -13,8 +13,10 @@ export const BuilderActions = memo(() => {
     flowID: parseAsString,
     flowVersion: parseAsInteger,
   });
-  // The workflow's own organization: while its plan has ended, the workflow
-  // stays open to read and edit, but can't run or be scheduled.
+  // The workflow's own organization's plan, as its banner tells of it: the
+  // warning before the end date and the grace days only say so, and once the
+  // plan has ended the workflow stays open to read and edit but can't run or
+  // be scheduled.
   const { organizationId } = useBuilderTenantScope();
   const { status, readOnlyReason } = useOrgPlanStatus(organizationId);
   return (
