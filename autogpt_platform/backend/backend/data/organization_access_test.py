@@ -430,18 +430,24 @@ async def test_turning_the_new_owner_off_during_the_transfer_reaches_the_organiz
 
     monkeypatch.setattr(orgs_db, "lock_account_orgs", lock_then_wait)
     transfer = asyncio.create_task(transfer_ownership(org_id, buyer_id, new_owner_id))
-    async with asyncio.timeout(10):
-        await locked.wait()
-    # The transfer holds its account locks and hasn't written yet when the
-    # admin turns the new owner's account off. The revoke waits for it;
-    # without the new owner's lock it would find no organization the new
-    # owner owns, and leave the company on.
-    revoke = asyncio.create_task(org_access.revoke_org_access(new_owner_id, admin_id))
-    await _waits_on_a_lock(revoke)
-    finish.set()
-    async with asyncio.timeout(30):
-        await transfer
-        await revoke
+    revoke: asyncio.Task | None = None
+    try:
+        async with asyncio.timeout(10):
+            await locked.wait()
+        # The transfer holds its account locks and hasn't written yet when the
+        # admin turns the new owner's account off. The revoke waits for it;
+        # without the new owner's lock it would find no organization the new
+        # owner owns, and leave the company on.
+        revoke = asyncio.create_task(
+            org_access.revoke_org_access(new_owner_id, admin_id)
+        )
+        await _waits_on_a_lock(revoke)
+        finish.set()
+        async with asyncio.timeout(30):
+            await transfer
+            await revoke
+    finally:
+        await _settle(finish, transfer, revoke)
 
     status = await organization_access.get_organization_access_status(org_id)
     assert not status.enabled
