@@ -90,12 +90,9 @@ async def test_the_external_api_answers_400_when_the_store_refuses(mocker):
 
 
 @pytest.mark.asyncio
-async def test_an_invitation_stores_each_team_once(mocker, monkeypatch):
+async def test_an_invitation_stores_each_team_once(mocker):
     from backend.api.features.orgs import invitation_routes
 
-    # Organizations are on for the inviter: with them off, the route refuses
-    # before it reads the teams.
-    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     prisma_client = MagicMock()
     prisma_client.organization.find_unique = AsyncMock(
         return_value=SimpleNamespace(isPersonal=False)
