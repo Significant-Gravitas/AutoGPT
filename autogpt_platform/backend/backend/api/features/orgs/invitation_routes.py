@@ -65,7 +65,6 @@ async def create_invitation(
         Security(requires_org_permission(OrgAction.MANAGE_MEMBERS)),
     ],
 ) -> InvitationCreateResponse:
-    await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     if request.is_billing_manager and not check_org_permission(
         ctx, OrgAction.MANAGE_BILLING
@@ -125,7 +124,6 @@ async def list_invitations(
         Security(requires_org_permission(OrgAction.MANAGE_MEMBERS)),
     ],
 ) -> list[InvitationResponse]:
-    await require_org_collaboration(ctx.user_id)
     _verify_org_path(ctx, org_id)
     invitations = await prisma.orginvitation.find_many(
         where={
@@ -339,7 +337,6 @@ async def decline_invitation(
 async def list_pending_for_user(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> list[InvitationResponse]:
-    await require_org_collaboration(user_id)
     # Get user's email
     user = await prisma.user.find_unique(where={"id": user_id})
     if user is None:
