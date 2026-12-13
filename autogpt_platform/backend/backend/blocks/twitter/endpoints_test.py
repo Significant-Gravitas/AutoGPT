@@ -62,12 +62,6 @@ RECORD = tweepy.List(
 OWNER = tweepy.List({field: f"owner.{field}" for field in ("id", "name", "username")})
 # A lookup by one id answers with one record, every other endpoint with a list.
 SINGLE_RECORD_ENDPOINTS = {"get_list", "get_space", "get_tweet", "get_user"}
-# These two serialize before their not-found check, so an empty answer crashes them.
-CRASH_ON_EMPTY = {
-    "tweets.tweet_lookup.TwitterGetTweetBlock",
-    "users.user_lookup.TwitterGetUserBlock",
-}
-
 # The answer field each output carries.
 CARRIES = {
     "id": ("id", "ids", "list_ids", "tweet_ids", "buyer_ids", "user_ids"),
@@ -140,8 +134,7 @@ async def test_a_read_block_reports_an_empty_answer_as_an_error(
     outputs = await _run(path)
 
     assert [name for name, _ in outputs] == ["error"]
-    if path not in CRASH_ON_EMPTY:
-        assert "NoneType" not in outputs[0][1]
+    assert "NoneType" not in outputs[0][1]
 
 
 async def _run(path: str) -> list[tuple[str, object]]:
