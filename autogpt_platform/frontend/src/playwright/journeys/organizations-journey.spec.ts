@@ -542,7 +542,14 @@ test.describe("organizations journey: a team organization while organizations ar
       await listOrgs(page),
       "the team organization should stay out of the list",
     ).toEqual(before);
+    // The button's absence is checked once the page's flags have been served,
+    // not against the default shown before.
+    const flagsServed = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/feature-flags") && response.ok(),
+    );
     await openLibrary(page);
+    await flagsServed;
     const menu = await openOrgMenu(page);
     await expect(orgRow(menu, personal)).toBeVisible();
     await expect(orgRow(menu, team)).toHaveCount(0);
