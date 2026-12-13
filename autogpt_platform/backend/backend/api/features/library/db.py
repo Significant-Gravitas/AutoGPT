@@ -1,7 +1,7 @@
 import asyncio
 import itertools
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from typing import Literal, LiteralString, Optional, cast
 
@@ -530,29 +530,42 @@ async def get_library_agent(
     ) as allowed:
         if not allowed:
             raise NotAuthorizedError("Resource scope is inactive")
-        async with agent_graph_view_barrier(
-            candidate.agentGraphId,
-            user_id,
-            candidate.organizationId,
-            candidate.teamId,
-        ):
-            return await _get_checked_library_agent(candidate, user_id)
+        # The schedules come from the scheduler, which can be slow: read them
+        # beside the entry, not under the workflow's lock, whose transaction
+        # holds a request slot while it is open.
+        schedules = asyncio.ensure_future(
+            _fetch_schedule_info(
+                user_id, graph_id=candidate.agentGraphId, exact_scope=True
+            )
+        )
+        try:
+            async with agent_graph_view_barrier(
+                candidate.agentGraphId,
+                user_id,
+                candidate.organizationId,
+                candidate.teamId,
+            ):
+                with_schedules = await _get_checked_library_agent(candidate, user_id)
+        except BaseException:
+            schedules.cancel()
+            raise
+    return with_schedules(await schedules)
 
 
 async def _get_checked_library_agent(
     candidate: prisma.models.LibraryAgent, user_id: str
-) -> library_model.LibraryAgent:
+) -> Callable[[library_model.ScheduleInfo], library_model.LibraryAgent]:
     """
     The library entry *candidate*, read in full, if it is still the entry
     that was checked: the same owner, organization, team and workflow, and
-    not deleted.
+    not deleted. Its schedules aren't read here (`get_library_agent`).
 
     Args:
         candidate: The entry as read before its checks.
         user_id: ID of the authenticated user.
 
     Returns:
-        The requested LibraryAgent.
+        What makes the LibraryAgent from what was read, given its schedules.
 
     Raises:
         NotFoundError: If the entry changed since, or its graph relation does
@@ -584,29 +597,26 @@ async def _get_checked_library_agent(
     if not library_agent.AgentGraph:
         raise NotFoundError(f"Agent graph for library agent #{candidate.id} not found")
 
-    (
-        store_listing,
-        schedule_info,
-        store_version_ids,
-        sub_graphs,
-    ) = await asyncio.gather(
+    store_listing, store_version_ids, sub_graphs = await asyncio.gather(
         _fetch_store_listing(library_agent.AgentGraph.id),
-        _fetch_schedule_info(
-            user_id, graph_id=library_agent.AgentGraph.id, exact_scope=True
-        ),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
     )
 
-    return library_model.LibraryAgent.from_db(
-        library_agent,
-        sub_graphs=sub_graphs,
-        store_listing=store_listing,
-        schedule_info=schedule_info,
-        store_listing_version_id=store_version_ids.get(
-            (library_agent.agentGraphId, library_agent.agentGraphVersion)
-        ),
-    )
+    def with_schedules(
+        schedule_info: library_model.ScheduleInfo,
+    ) -> library_model.LibraryAgent:
+        return library_model.LibraryAgent.from_db(
+            library_agent,
+            sub_graphs=sub_graphs,
+            store_listing=store_listing,
+            schedule_info=schedule_info,
+            store_listing_version_id=store_version_ids.get(
+                (library_agent.agentGraphId, library_agent.agentGraphVersion)
+            ),
+        )
+
+    return with_schedules
 
 
 async def _fetch_store_listing(graph_id: str) -> prisma.models.StoreListing | None:

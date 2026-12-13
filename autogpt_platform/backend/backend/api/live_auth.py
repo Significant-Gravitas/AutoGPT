@@ -11,6 +11,7 @@ from backend.data.tenancy import (
     live_actor_org_permission_barrier,
     live_org_permission_barrier,
     live_resource_permission_barrier,
+    only_views,
 )
 from backend.integrations.credential_scope import credential_scope
 
@@ -27,8 +28,25 @@ def requires_live_resource_permission(
     org_action: autogpt_auth_lib.OrgAction,
     team_action: autogpt_auth_lib.TeamAction,
     *,
-    hold_until_return: bool = True,
+    hold_until_return: bool | None = None,
 ) -> autogpt_auth_lib.RequestContext:
+    """The request's scope, checked for *org_action* and *team_action* under
+    the scope's locks (`live_resource_permission_barrier`).
+
+    *hold_until_return*: keep those locks until the handler returns, so a
+    membership change waits for it, and what it writes lands before the
+    change or not at all. By default every route holds them, except one whose
+    two actions only view (`only_views`): it lets go once checked, so a slow
+    handler keeps no request slot, and the view barriers in its handler
+    answer from that check (`tenancy._checked_read`). It writes nothing, so
+    nothing can land after a change; a view under way when one commits
+    finishes. A route that writes though it only views passes ``True``."""
+    hold = (
+        not only_views(org_action, team_action)
+        if hold_until_return is None
+        else hold_until_return
+    )
+
     async def dependency(
         user_id: str = Security(autogpt_auth_lib.get_user_id),
         ctx: autogpt_auth_lib.RequestContext = Security(
@@ -47,7 +65,7 @@ def requires_live_resource_permission(
         ) as allowed:
             if not allowed:
                 raise HTTPException(403, detail="Resource scope is inactive")
-            if hold_until_return:
+            if hold:
                 with credential_scope(ctx.org_id):
                     yield ctx
                 return

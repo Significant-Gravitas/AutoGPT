@@ -8,7 +8,14 @@ org membership proves. A live-tenancy barrier on a recorded scope that needs no
 locks (`backend.data.lease_policy.request_needs_locks`) answers from the record
 and doesn't touch the database (`backend.data.tenancy`).
 
-The record is one dict per request, made fresh for each request by
+A barrier that takes a scope's locks records what it read under them too: the
+scope was checked under the locks in this request (`record_checked_read`).
+Once those locks are let go, as a team-org read's are after its check, a
+barrier that only views the same scope answers from that read
+(`checked_context`); one that creates, runs or deletes, and a lease, take the
+locks again.
+
+The record is made fresh for each request by
 `backend.api.middleware.request_scopes`, so it dies with the request: nothing
 is kept between requests. Outside a request there is no record, and every
 barrier takes the locked path.
@@ -25,19 +32,26 @@ Scope = tuple[str, str, str | None]
 _verified: ContextVar[dict[Scope, RequestContext] | None] = ContextVar(
     "verified_request_scopes", default=None
 )
+_checked: ContextVar[dict[Scope, RequestContext] | None] = ContextVar(
+    "checked_request_scopes", default=None
+)
 
 
 @contextmanager
 def request_scope_record() -> Iterator[None]:
     """Keep a record for the request handled inside this block."""
     record: dict[Scope, RequestContext] = {}
+    checked: dict[Scope, RequestContext] = {}
     token = _verified.set(record)
+    checked_token = _checked.set(checked)
     try:
         yield
     finally:
-        # Tasks the request started hold this same dict: empty it, so none of
-        # them answers from it once the request is over.
+        # Tasks the request started hold these same dicts: empty them, so
+        # none of them answers from them once the request is over.
         record.clear()
+        checked.clear()
+        _checked.reset(checked_token)
         _verified.reset(token)
 
 
@@ -51,6 +65,7 @@ def forget_request_scopes() -> None:
     """For work that outlives the request it started in: it has no record
     (`backend.data.tenancy.context_without_live_tenancy_scopes`)."""
     _verified.set(None)
+    _checked.set(None)
 
 
 def record_request_context(ctx: RequestContext) -> None:
@@ -72,3 +87,33 @@ def verified_context(
     if record is None:
         return None
     return record.get((user_id, organization_id, team_id))
+
+
+def record_checked_read(scope: Scope, ctx: RequestContext | None) -> None:
+    """Record what one of the request's own barriers read under *scope*'s
+    locks: *ctx*, and its org's home when the scope has a team, since the
+    team's locks include the org's and the read the org membership. A read
+    that found no membership forgets both: whichever part ended, neither is
+    proven any more. Nothing is recorded outside a request."""
+    checked = _checked.get()
+    if checked is None:
+        return
+    user_id, organization_id, team_id = scope
+    home = (user_id, organization_id, None)
+    if ctx is None:
+        checked.pop(scope, None)
+        checked.pop(home, None)
+        return
+    checked[scope] = ctx
+    if team_id is not None:
+        checked[home] = ctx.at_org_home()
+
+
+def checked_context(
+    user_id: str, organization_id: str, team_id: str | None
+) -> RequestContext | None:
+    """What this request last read under the scope's locks, or None."""
+    checked = _checked.get()
+    if checked is None:
+        return None
+    return checked.get((user_id, organization_id, team_id))

@@ -162,8 +162,10 @@ async def search(
     user_id: Annotated[str, fastapi.Security(get_user_id)],
     ctx: Annotated[
         RequestContext,
+        # It records the search in the workspace (`update_search`): a write,
+        # so it holds the scope's locks until it returns.
         requires_live_resource_permission(
-            OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
+            OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS, hold_until_return=True
         ),
     ],
     search_query: Annotated[str | None, fastapi.Query()] = None,

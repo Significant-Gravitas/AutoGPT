@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, cast
 
@@ -62,10 +62,61 @@ def test_live_dependency_finalizes_before_stream_body_is_consumed() -> None:
     assert events == ["enter", "endpoint", "exit", "body"]
 
 
+def _viewer() -> RequestContext:
+    """Someone who only views the team (`team_access`), not in it."""
+    return RequestContext(
+        user_id="user",
+        org_id="org",
+        team_id="team",
+        is_org_owner=False,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+        org_is_personal=False,
+        team_view_only=True,
+    )
+
+
 @pytest.mark.asyncio
-async def test_live_resource_dependency_holds_barrier_through_consumer(
+@pytest.mark.parametrize(
+    "org_action, team_action, hold_until_return, holds",
+    [
+        (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS, None, True),
+        (OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS, None, True),
+        (OrgAction.CREATE_RESOURCES, TeamAction.DELETE_AGENTS, None, True),
+        (OrgAction.SHARE_RESOURCES, TeamAction.VIEW_EXECUTIONS, None, True),
+        (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS, None, False),
+        (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_EXECUTIONS, None, False),
+        (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS, True, True),
+        (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS, False, False),
+    ],
+    ids=[
+        "a write holds",
+        "a run holds",
+        "a delete holds",
+        "a share holds",
+        "a view lets go",
+        "a view of runs lets go",
+        "a view that writes holds",
+        "a write that checks again lets go",
+    ],
+)
+@pytest.mark.parametrize(
+    "caller", [_context, _viewer], ids=["a member", "someone who only views"]
+)
+async def test_the_live_resource_dependency_holds_its_barrier_unless_it_only_views(
     monkeypatch: pytest.MonkeyPatch,
+    org_action: OrgAction,
+    team_action: TeamAction,
+    hold_until_return: bool | None,
+    holds: bool,
+    caller: Callable[[], RequestContext],
 ) -> None:
+    """Held while the handler runs, or let go once checked: decided by the
+    route's two actions (`tenancy.only_views`), or what it passes, never by
+    who is asking."""
     active = False
     bounded = None
 
@@ -83,14 +134,14 @@ async def test_live_resource_dependency_holds_barrier_through_consumer(
         cast(
             DependsParameter,
             live_auth.requires_live_resource_permission(
-                OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS
+                org_action, team_action, hold_until_return=hold_until_return
             ),
         )
     )
-    iterator = dependency(user_id="user", ctx=_context())
+    iterator = dependency(user_id="user", ctx=caller())
 
-    assert await anext(iterator) == _context()
-    assert active is True
+    assert await anext(iterator) == caller()
+    assert active is holds
     # It admits the request, so a wait for a slot there is bounded.
     assert bounded is True
     await iterator.aclose()
