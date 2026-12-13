@@ -219,13 +219,8 @@ async def add_member(
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> TeamMemberResponse:
     await require_org_collaboration(ctx.user_id)
+    await require_org_collaboration(request.user_id)
     await _authorize_team_management(ctx, org_id, ws_id)
-    # Only someone who may manage the team learns whether the person they add
-    # has organizations on.
-    if not await org_collaboration_enabled(request.user_id):
-        raise HTTPException(
-            403, detail="Organizations are not enabled for the account you're adding"
-        )
     return await team_db.add_team_member(
         ws_id=ws_id,
         user_id=request.user_id,

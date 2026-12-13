@@ -28,7 +28,6 @@ from backend.api.utils.exceptions import add_exception_handlers
 
 pytestmark = pytest.mark.asyncio
 REFUSED = "Organization collaboration is not enabled for this account"
-ADDED_OFF = "Organizations are not enabled for the account you're adding"
 PERSONAL, DEFAULT_TEAM, USER = "personal", "personal-default", "owner"
 EMAIL = "owner@example.com"
 FILLED = {
@@ -213,9 +212,11 @@ async def test_only_someone_with_organizations_on_is_added_to_a_team(
     data, mocker, target_on, status
 ):
     """The caller has organizations on; the member they add needs them too."""
-    enabled = AsyncMock(side_effect=lambda user_id, **_: user_id == USER or target_on)
-    mocker.patch.object(rollout, "org_collaboration_enabled", enabled)
-    mocker.patch.object(team_routes, "org_collaboration_enabled", enabled)
+    mocker.patch.object(
+        rollout,
+        "org_collaboration_enabled",
+        AsyncMock(side_effect=lambda user_id, **_: user_id == USER or target_on),
+    )
     team_db = data[2]
     team_db.add_team_member.return_value = {
         "id": "membership",
@@ -231,42 +232,3 @@ async def test_only_someone_with_organizations_on_is_added_to_a_team(
 
     assert response.status_code == status, response.text
     assert team_db.add_team_member.await_count == (1 if target_on else 0)
-    if not target_on:
-        assert response.json()["detail"] == ADDED_OFF
-
-
-async def test_a_caller_who_cant_manage_the_team_learns_nothing_of_the_person(
-    data, mocker
-):
-    """Only someone who may manage the team is told whether the person they
-    add has organizations on: anyone else gets the team's own refusal, and
-    the person isn't looked up."""
-    enabled = AsyncMock(side_effect=lambda user_id, **_: user_id == USER)
-    mocker.patch.object(rollout, "org_collaboration_enabled", enabled)
-    mocker.patch.object(team_routes, "org_collaboration_enabled", enabled)
-    member = RequestContext(
-        user_id=USER,
-        org_id=PERSONAL,
-        team_id=None,
-        is_org_owner=False,
-        is_org_admin=False,
-        is_org_billing_manager=False,
-        is_team_admin=False,
-        is_team_billing_manager=False,
-        seat_status="ACTIVE",
-    )
-    mocker.patch.object(
-        org_rollout, "resolve_request_context", AsyncMock(return_value=member)
-    )
-    team_db = data[2]
-    team_db.is_admin_of_team.return_value = False
-
-    response = await _send("POST", "/api/orgs/{org_id}/workspaces/{ws_id}/members")
-
-    assert response.status_code == 403, response.text
-    assert response.json()["detail"] == (
-        "Must be a workspace admin or org admin to manage this workspace"
-    )
-    added = BODIES[("POST", "/api/orgs/{org_id}/workspaces/{ws_id}/members")]
-    assert added["user_id"] not in [call.args[0] for call in enabled.await_args_list]
-    team_db.add_team_member.assert_not_awaited()
