@@ -1562,6 +1562,7 @@ class RunAgentTool(BaseTool):
             session_id=session_id,
             schedule_id=result.id,
             next_run_time=_in_user_timezone(result.next_run_time, user_timezone),
+            # run_agent schedules only by cron, so every schedule it makes recurs.
             is_recurring=True,
             name=schedule_name,
             cron=cron,

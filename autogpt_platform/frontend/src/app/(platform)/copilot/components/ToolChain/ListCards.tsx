@@ -155,12 +155,16 @@ export function ScheduleCreatedCard({
           {title}
         </Text>
         {(detail || when) && (
-          <p className="flex items-center gap-1 text-caption text-foreground-tertiary">
+          <Text
+            variant="small"
+            tone="muted"
+            className="flex items-center gap-1"
+          >
             {recurring && <Icon icon={RepeatIcon} size={11} />}
             {detail && <span className="min-w-0 truncate">{detail}</span>}
             {detail && when && <span aria-hidden="true">·</span>}
             {when && <span className="shrink-0">{when}</span>}
-          </p>
+          </Text>
         )}
       </div>
       {href && (

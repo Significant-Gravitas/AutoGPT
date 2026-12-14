@@ -52,6 +52,7 @@ import {
   StatusPill,
 } from "./ResultCards";
 import {
+  appLink,
   asItems,
   asObject,
   dictToOutputItems,
@@ -366,7 +367,7 @@ function toolCard(
                 : undefined
             }
             href={
-              str(output, "library_agent_link") ??
+              appLink(str(output, "library_agent_link")) ??
               (graphID && executionID
                 ? `/library/agents/${graphID}?activeTab=runs&activeItem=${executionID}`
                 : undefined)

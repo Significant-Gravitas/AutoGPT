@@ -256,8 +256,14 @@ export function scheduleFromRunOutput(
     nextRunTime: str(output, "next_run_time"),
     href: libraryAgentID
       ? `/library/agents/${encodeURIComponent(libraryAgentID)}?activeTab=scheduled&activeItem=${encodeURIComponent(scheduleID)}`
-      : str(output, "library_agent_link"),
+      : appLink(str(output, "library_agent_link")),
   };
+}
+
+// A link a reply carries, kept only when it is a page of this app: a full or
+// protocol-relative URL could send the user anywhere.
+export function appLink(link: string | null): string | null {
+  return link && /^\/(?![/\\])/.test(link) ? link : null;
 }
 
 // What the schedule card says under its name: what the schedule runs, and that
