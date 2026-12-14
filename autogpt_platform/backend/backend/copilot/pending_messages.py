@@ -123,7 +123,6 @@ class PendingReport(BaseModel):
     """Who sent a report: another chat, never the user."""
 
     from_session_id: str
-    from_expert_id: str | None = None
     from_name: str
     # The row's label in the chat, such as "Bit finished".
     title: str

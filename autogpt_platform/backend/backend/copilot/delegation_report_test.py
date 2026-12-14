@@ -187,10 +187,7 @@ async def test_a_delegated_turn_end_leaves_one_report_the_delegators_next_turn_r
     assert headline(report) == "Bit finished: Opened the draft PR and CI is green."
     assert "not the user's words" in report.content
     assert report.report == PendingReport(
-        from_session_id=ids.bit,
-        from_expert_id="expert-bit",
-        from_name="Bit",
-        title="Bit finished",
+        from_session_id=ids.bit, from_name="Bit", title="Bit finished"
     )
 
 

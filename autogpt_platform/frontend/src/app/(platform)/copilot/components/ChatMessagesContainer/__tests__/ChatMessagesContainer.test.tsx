@@ -1820,7 +1820,6 @@ describe("ChatMessagesContainer — held call rows", () => {
         metadata: {
           report: {
             from_session_id: "11111111-1111-4111-8111-111111111111",
-            from_expert_id: "expert-bit",
             from_name: "Bit",
             title: "Bit finished",
             held: false,

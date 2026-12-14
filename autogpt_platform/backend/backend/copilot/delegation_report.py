@@ -83,7 +83,6 @@ async def _report(user_id: str, session_id: str, turn_id: str, *, failed: bool) 
             content=report_block(_note(name, session_id, outcome, held=held)),
             report=PendingReport(
                 from_session_id=session_id,
-                from_expert_id=session.expert_id,
                 from_name=name,
                 title=f"{name} {outcome.title}",
                 held=held,

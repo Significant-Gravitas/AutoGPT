@@ -2,7 +2,6 @@ import type { UIMessage } from "ai";
 
 export interface ChatReport {
   fromSessionID: string;
-  fromExpertID: string | null;
   fromName: string;
   title: string;
   held: boolean;
@@ -23,8 +22,6 @@ export function getChatReport(metadata: unknown): ChatReport | null {
     return null;
   return {
     fromSessionID: value.from_session_id,
-    fromExpertID:
-      typeof value.from_expert_id === "string" ? value.from_expert_id : null,
     fromName: value.from_name,
     title: value.title,
     held: value.held === true,

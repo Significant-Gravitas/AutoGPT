@@ -77,6 +77,35 @@ describe("exportChatAsMarkdown", () => {
     });
   });
 
+  it("labels a report from another chat by its sender, never as the user", () => {
+    const messages = [
+      { role: "user", content: "Open a PR.", tool_calls: null },
+      {
+        role: "user",
+        content:
+          "<report_from_another_chat>Bit finished.</report_from_another_chat>",
+        tool_calls: null,
+        metadata: {
+          report: {
+            from_session_id: "11111111-1111-4111-8111-111111111111",
+            from_name: "Bit",
+            title: "Bit finished",
+          },
+        },
+      },
+    ];
+    exportChatAsMarkdown("session-1", "Test", messages);
+
+    const blob: Blob = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock
+      .calls[0][0];
+    return blob.text().then((text) => {
+      expect(text.match(/## User/g)).toHaveLength(1);
+      expect(text).toContain(
+        "## Report from Bit\n\n<report_from_another_chat>",
+      );
+    });
+  });
+
   it("skips tool result messages (role === 'tool')", () => {
     const messages = [
       { role: "tool", content: "tool result", tool_calls: null },

@@ -34,7 +34,7 @@ export function ReportRow({ report, content, readOnly }: Props) {
             <Text as="span" variant="small" weight="medium" tone="secondary">
               {report.title}
             </Text>
-            <Text as="span" variant="small" tone="subtle">
+            <Text as="span" variant="small" tone="secondary">
               Report to Otto
             </Text>
           </span>
@@ -47,7 +47,7 @@ export function ReportRow({ report, content, readOnly }: Props) {
               Otto, so they were held back. Otto hasn&apos;t seen them.
             </Text>
           )}
-          <Text variant="small" tone="subtle">
+          <Text variant="small" tone="secondary">
             What Otto received:
           </Text>
           <Text
