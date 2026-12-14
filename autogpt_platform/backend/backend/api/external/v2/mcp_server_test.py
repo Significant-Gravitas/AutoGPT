@@ -326,6 +326,31 @@ async def test_tools_list_gives_each_tool_the_description_written_for_clients(
     assert "card" not in listed["setup_agent_webhook_trigger"]
 
 
+async def test_no_listed_description_names_a_tool_the_client_lacks(
+    mocker: pytest_mock.MockerFixture,
+):
+    """A description that names a tool the server doesn't list sends the
+    client's model after a call that answers "Unknown tool"."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
+    )
+    server = create_mcp_server()
+
+    result = await server._mcp_server.request_handlers[ListToolsRequest](
+        ListToolsRequest(method="tools/list")
+    )
+
+    listed = {tool.name: tool.description or "" for tool in result.root.tools}
+    missing = sorted(
+        f"{name} names {named}"
+        for name, description in listed.items()
+        for named in re.findall(r"tool:([a-z_]+)", description)
+        if named not in listed
+    )
+    assert not missing, missing
+
+
 def test_exposed_tools_declare_permissions_as_a_sequence():
     for name, tool in TOOL_REGISTRY.items():
         allowed, perms = tool.allow_external_use
@@ -569,26 +594,21 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
 
 
 @pytest.mark.parametrize(
-    "allowance_failure, refusal",
-    [
-        ({"paywalled": True}, "needs an active subscription"),
-        (
-            {"rate_limit": RateLimitUnavailable("redis down")},
-            "Usage limits are unavailable",
-        ),
-    ],
+    "spends", [True, False], ids=["a tool that spends", "a tool that doesn't"]
 )
-async def test_a_tool_that_spends_platform_money_checks_the_allowance_first(
-    mocker: pytest_mock.MockerFixture, allowance_failure: dict, refusal: str
+async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
+    mocker: pytest_mock.MockerFixture, spends: bool
 ):
-    # No exposed tool spends platform money today, so one stands in: the check
-    # is the server's, for whichever tool comes to need it.
+    """While usage limits can't be read, a tool that spends platform money is
+    refused and one that doesn't still runs, so an outage of the limits store
+    doesn't refuse every MCP call."""
+    # A stand-in tool: the allowance check is the server's, not any one tool's.
     tool_type = type(TOOL_REGISTRY["get_platform_info"])
     mocker.patch.object(
         tool_type,
         "spends_platform_money",
         new_callable=mock.PropertyMock,
-        return_value=True,
+        return_value=spends,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
@@ -597,7 +617,7 @@ async def test_a_tool_that_spends_platform_money_checks_the_allowance_first(
     mocker.patch(
         "backend.api.external.v2.mcp_calls.is_user_paywalled",
         new_callable=mock.AsyncMock,
-        return_value=allowance_failure.get("paywalled", False),
+        return_value=False,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_calls.get_global_rate_limits",
@@ -607,15 +627,23 @@ async def test_a_tool_that_spends_platform_money_checks_the_allowance_first(
     mocker.patch(
         "backend.api.external.v2.mcp_calls.check_rate_limit",
         new_callable=mock.AsyncMock,
-        side_effect=allowance_failure.get("rate_limit"),
+        side_effect=RateLimitUnavailable("redis down"),
     )
-    run = mocker.patch.object(tool_type, "_execute")
+    run = mocker.patch.object(
+        tool_type,
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
 
     result = await _call("get_platform_info", {"topic": "subscription"})
 
-    run.assert_not_called()
-    assert result.isError
-    assert refusal in result.content[0].text
+    if spends:
+        run.assert_not_called()
+        assert result.isError
+        assert "Usage limits are unavailable" in result.content[0].text
+    else:
+        run.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

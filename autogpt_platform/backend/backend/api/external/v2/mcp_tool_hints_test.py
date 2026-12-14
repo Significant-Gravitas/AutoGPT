@@ -12,8 +12,6 @@ from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import BaseTool
 
 # Permissions that let a credential look things up and change nothing.
-# USE_TOOLS is here because it lets a key spend on a v1 tool's lookup, not
-# change anything; no MCP tool needs it any more.
 READ_PERMISSIONS = frozenset(
     {
         APIKeyPermission.IDENTITY,
@@ -27,7 +25,6 @@ READ_PERMISSIONS = frozenset(
         APIKeyPermission.READ_RUN_REVIEW,
         APIKeyPermission.READ_CREDITS,
         APIKeyPermission.READ_FILES,
-        APIKeyPermission.USE_TOOLS,
     }
 )
 
