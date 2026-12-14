@@ -1,9 +1,8 @@
 """Scheduling and queue hand-off tests for alerts and Briefings."""
 
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from prisma.enums import BriefingFrequency
@@ -11,6 +10,7 @@ from prisma.enums import BriefingFrequency
 from backend.data.alerts import MaturedAlertPage
 from backend.data.notifications import NotificationScope, PassWorkEvent, PassWorkKind
 from backend.notifications import briefing_runner
+from backend.notifications import tenancy as notification_tenancy
 from backend.notifications.conftest import make_db_client
 
 NOW = datetime(2026, 8, 3, 7, 30, tzinfo=timezone.utc)
@@ -19,20 +19,6 @@ NOW = datetime(2026, 8, 3, 7, 30, tzinfo=timezone.utc)
 @pytest.fixture(scope="session")
 def server() -> None:
     return None
-
-
-@pytest.fixture(autouse=True)
-def condition_delivery_lease():
-    class Guard:
-        async def run(self, action):
-            return await action
-
-    @asynccontextmanager
-    async def lease(_condition_ids, *, organization_ids):
-        yield Guard()
-
-    with patch.object(briefing_runner, "alert_condition_delivery_lease", lease):
-        yield
 
 
 def _candidates(users: list) -> object:
@@ -327,6 +313,7 @@ async def test_alerts_finalize_only_after_delivery(delivered: bool):
         data=object(),
         condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     event = object()
     client = make_db_client(
@@ -352,28 +339,24 @@ async def test_alerts_finalize_only_after_delivery(delivered: bool):
 
 
 @pytest.mark.asyncio
-async def test_alert_finalizes_before_condition_lease_is_released():
+async def test_an_alert_is_sent_holding_nothing_and_then_finalized():
+    """Checked for staleness once, then sent with no lease or guard around
+    it; only once it is sent are its conditions finalized, under their own
+    locks (`finalize_alert_delivery`)."""
     order: list[str] = []
     scope = NotificationScope()
     built = SimpleNamespace(
         data=object(),
         condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
 
-    class Guard:
-        async def run(self, action):
-            return await action
+    async def stale(*_args):
+        order.append("stale checked")
+        return []
 
-    @asynccontextmanager
-    async def lease(_condition_ids, *, organization_ids):
-        order.append("lease-enter")
-        try:
-            yield Guard()
-        finally:
-            order.append("lease-exit")
-
-    async def finalize(*_args):
+    async def finalize(*_args, **_kwargs):
         order.append("finalize")
 
     async def deliver(_event):
@@ -385,20 +368,17 @@ async def test_alert_finalizes_before_condition_lease_is_released():
             return_value=SimpleNamespace(alerts_enabled=True)
         ),
         get_pending_alert_condition_scopes=AsyncMock(return_value=[scope]),
+        get_stale_alert_condition_ids=AsyncMock(side_effect=stale),
         finalize_alert_delivery=AsyncMock(side_effect=finalize),
     )
     with patch.object(briefing_runner, "_db", return_value=client), patch.object(
         briefing_runner.alerts,
         "build_alert_email",
         AsyncMock(return_value=built),
-    ), patch.object(
-        briefing_runner.alerts, "alert_event", return_value=object()
-    ), patch.object(
-        briefing_runner, "alert_condition_delivery_lease", lease
-    ):
+    ), patch.object(briefing_runner.alerts, "alert_event", return_value=object()):
         await briefing_runner._flush_user_alerts("user-1", "delivery-1", deliver)
 
-    assert order == ["lease-enter", "deliver", "finalize", "lease-exit"]
+    assert order == ["stale checked", "deliver", "finalize"]
 
 
 @pytest.mark.asyncio
@@ -409,6 +389,7 @@ async def test_stale_alert_source_is_dropped_without_delivery_or_mutation():
         data=object(),
         condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     client = make_db_client(
         get_user_notification_preference=AsyncMock(
@@ -491,6 +472,7 @@ async def test_skipped_briefing_delivery_does_not_finalize():
         data=object(),
         attention_condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     event = object()
     client = make_db_client(
@@ -522,6 +504,7 @@ async def test_delivered_briefing_finalizes_conditions_and_cadence():
         data=object(),
         attention_condition_ids=["condition-1", "condition-2"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     event = object()
     client = make_db_client(
@@ -555,7 +538,7 @@ async def test_delivered_briefing_finalizes_conditions_and_cadence():
 
 
 @pytest.mark.asyncio
-async def test_briefing_finalizes_before_condition_lease_is_released():
+async def test_a_briefing_is_sent_holding_nothing_and_then_finalized():
     order: list[str] = []
     user = _user()
     scope = NotificationScope()
@@ -563,21 +546,14 @@ async def test_briefing_finalizes_before_condition_lease_is_released():
         data=object(),
         attention_condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
 
-    class Guard:
-        async def run(self, action):
-            return await action
+    async def stale(*_args):
+        order.append("stale checked")
+        return []
 
-    @asynccontextmanager
-    async def lease(_condition_ids, *, organization_ids):
-        order.append("lease-enter")
-        try:
-            yield Guard()
-        finally:
-            order.append("lease-exit")
-
-    async def finalize(*_args):
+    async def finalize(*_args, **_kwargs):
         order.append("finalize")
 
     async def deliver(_event):
@@ -587,6 +563,7 @@ async def test_briefing_finalizes_before_condition_lease_is_released():
     client = make_db_client(
         get_briefing_candidate=AsyncMock(return_value=user),
         get_briefing_resource_scopes=AsyncMock(return_value=[scope]),
+        get_stale_alert_condition_ids=AsyncMock(side_effect=stale),
         finalize_briefing_delivery=AsyncMock(side_effect=finalize),
     )
     with patch.object(
@@ -597,14 +574,12 @@ async def test_briefing_finalizes_before_condition_lease_is_released():
         briefing_runner.briefing, "briefing_event", return_value=object()
     ), patch.object(
         briefing_runner, "_db", return_value=client
-    ), patch.object(
-        briefing_runner, "alert_condition_delivery_lease", lease
     ):
         await briefing_runner._build_and_send_briefing(
             user.id, NOW, "delivery-1", deliver
         )
 
-    assert order == ["lease-enter", "deliver", "finalize", "lease-exit"]
+    assert order == ["stale checked", "deliver", "finalize"]
 
 
 @pytest.mark.asyncio
@@ -615,6 +590,7 @@ async def test_stale_briefing_attention_is_dropped_without_delivery_or_mutation(
         data=object(),
         attention_condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     client = make_db_client(
         get_briefing_candidate=AsyncMock(return_value=user),
@@ -701,3 +677,32 @@ def test_timezone_selection_follows_each_users_local_clock():
         assert briefing_runner._briefing_hour_timezones(new_york_morning) == [
             "America/New_York"
         ]
+
+
+@pytest.mark.asyncio
+async def test_a_removed_members_conditions_in_that_scope_are_resolved():
+    """Their access to an organization's scope gone: its live conditions are
+    resolved, a close-out, and the email speaks for no scope of it."""
+    scope = NotificationScope(organization_id="org-1", team_id="team-1")
+    client = make_db_client(
+        get_user_notification_preference=AsyncMock(
+            return_value=SimpleNamespace(alerts_enabled=True)
+        ),
+        get_pending_alert_condition_scopes=AsyncMock(return_value=[scope]),
+    )
+    access = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+    build = AsyncMock(return_value=None)
+    deliver = AsyncMock()
+
+    with patch.object(briefing_runner, "_db", return_value=client), patch.object(
+        briefing_runner.alerts, "build_alert_email", build
+    ), patch.object(
+        notification_tenancy, "get_database_manager_async_client", return_value=access
+    ):
+        await briefing_runner._flush_user_alerts("user-1", "delivery-1", deliver)
+
+    client.resolve_alert_conditions_for_scopes.assert_awaited_once_with(
+        "user-1", [scope]
+    )
+    build.assert_awaited_once_with("user-1", True, [])
+    deliver.assert_not_awaited()

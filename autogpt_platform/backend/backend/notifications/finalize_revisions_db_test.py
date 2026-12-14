@@ -1,0 +1,223 @@
+"""An alert or a briefing finalizes only the conditions still at the
+revision it was built from, against Postgres, through the database manager's
+own app and the client the notification service uses
+(`backend.data.alerts.finalize_alert_delivery`, `finalize_briefing_delivery`):
+a condition raised again while its email is being sent went out with older
+content, so it stays to be reported again. One left as it was is finalized,
+its revision having come through the call unchanged."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from prisma.enums import AlertCause, AlertConditionStatus, BriefingFrequency
+
+from backend.api.request_path.conftest import Accounts
+from backend.data import alerts as alerts_db
+from backend.data.checked_writes_test_support import database_manager
+from backend.data.db import prisma
+from backend.data.db_manager import DatabaseManagerAsyncClient
+from backend.data.notifications import NotificationScope
+from backend.notifications import alerts, briefing, briefing_runner
+from backend.notifications.alert_causes import AwaitingReviewCause
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def accounts() -> AsyncIterator[Accounts]:
+    connected_here = not prisma.is_connected()
+    if connected_here:
+        await prisma.connect()
+    made = Accounts()
+    try:
+        yield made
+    finally:
+        try:
+            await made.clean_up()
+        finally:
+            if connected_here:
+                await prisma.disconnect()
+
+
+async def _a_briefed_account(accounts: Accounts) -> str:
+    """An account with alerts on and a daily briefing, in UTC."""
+    user_id = (await accounts.personal()).user_id
+    await prisma.user.update(
+        where={"id": user_id},
+        data={
+            "briefingFrequency": BriefingFrequency.DAILY,
+            "timezone": "UTC",
+            "alertsEnabled": True,
+        },
+    )
+    return user_id
+
+
+async def _awaiting_review(user_id: str, count: int) -> str:
+    """The account's review-queue condition, raised (again) with *count*
+    outputs waiting, as `sync_awaiting_review` raises it."""
+    cause = AwaitingReviewCause(
+        cta_path="/library",
+        agent="Workflow",
+        count=count,
+        since_label="1 Dec 2026, 09:00 UTC",
+    )
+    raised = await alerts_db.raise_alert_condition(
+        user_id,
+        AlertCause.AWAITING_REVIEW,
+        "awaiting_review:graph-1",
+        cause.model_dump(mode="json"),
+    )
+    return raised.id
+
+
+@asynccontextmanager
+async def _the_notification_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[DatabaseManagerAsyncClient]:
+    """The briefing runner and both builders reading and finalizing through
+    the database manager's own app, as the notification service does."""
+    async with database_manager(monkeypatch) as (client, _):
+        for module in (briefing_runner, briefing, alerts):
+            monkeypatch.setattr(module, "_db", lambda: client)
+        yield client
+
+
+async def _sent_while(send: Any, raised_again: int | None, user_id: str) -> None:
+    """Run *send* (a briefing or an alert flush, given its deliver) with its
+    delivery paused; meanwhile, the condition is raised again with
+    *raised_again* outputs waiting, unless None. Then the delivery lands.
+
+    ``updatedAt`` is stored to the millisecond, so a raise again in the same
+    millisecond as the row's last write would leave its revision as it was.
+    It lands tens of milliseconds later at least: the database manager's app
+    is built between them, and the email is built through it."""
+    sending, finish = asyncio.Event(), asyncio.Event()
+
+    async def deliver(_event: Any) -> bool:
+        sending.set()
+        await finish.wait()
+        return True
+
+    task = asyncio.create_task(send(deliver))
+    try:
+        async with asyncio.timeout(10):
+            await sending.wait()
+        if raised_again is not None:
+            await _awaiting_review(user_id, raised_again)
+        finish.set()
+        async with asyncio.timeout(10):
+            await task
+    finally:
+        finish.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("alerted", "raised_again"),
+    [(False, 2), (True, 2), (False, None)],
+    ids=["raised again", "alerted, then raised again", "as built"],
+)
+async def test_a_briefing_marks_briefed_only_a_condition_still_as_it_was_built(
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    alerted: bool,
+    raised_again: int | None,
+):
+    """Raised again with a new count while its briefing is at the email
+    provider: the condition stays unbriefed, and the next briefing reports it
+    with the new count. One already alerted today is deferred when raised
+    again, so no alert will tell of it: the next briefing is the only email
+    that can. Left as it was: it is marked briefed."""
+    user_id = await _a_briefed_account(accounts)
+    condition = await _awaiting_review(user_id, 1)
+    if alerted:
+        await alerts_db.finalize_alert_delivery(
+            user_id, [condition], [NotificationScope()], datetime.now(timezone.utc)
+        )
+    now = datetime.now(timezone.utc)
+
+    async with _the_notification_service(monkeypatch) as client:
+        await _sent_while(
+            lambda deliver: briefing_runner._build_and_send_briefing(
+                user_id, now, "briefing-1", deliver
+            ),
+            raised_again,
+            user_id,
+        )
+        next_time = await client.get_briefing_alert_conditions(
+            user_id, [NotificationScope()]
+        )
+    row = await prisma.alertcondition.find_unique_or_raise(where={"id": condition})
+
+    if raised_again is None:
+        assert {"briefed": row.briefedAt is not None, "next time": next_time} == {
+            "briefed": True,
+            "next time": [],
+        }
+    else:
+        assert {
+            "status": row.status,
+            "briefed": row.briefedAt,
+            "next time": [(c.id, c.data["count"]) for c in next_time],
+        } == {
+            "status": (
+                AlertConditionStatus.DEFERRED
+                if alerted
+                else AlertConditionStatus.PENDING
+            ),
+            "briefed": None,
+            "next time": [(condition, 2)],
+        }
+
+
+@pytest.mark.parametrize("raised_again", [2, None], ids=["raised again", "as built"])
+async def test_an_alert_marks_sent_only_a_condition_still_as_it_was_built(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, raised_again: int | None
+):
+    """Raised again while its alert is at the email provider: the condition
+    stays pending, to be alerted with the new count. Left as it was: it is
+    marked sent."""
+    user_id = await _a_briefed_account(accounts)
+    condition = await _awaiting_review(user_id, 1)
+
+    async with _the_notification_service(monkeypatch):
+        await _sent_while(
+            lambda deliver: briefing_runner._flush_user_alerts(
+                user_id, "alerts-1", deliver
+            ),
+            raised_again,
+            user_id,
+        )
+    row = await prisma.alertcondition.find_unique_or_raise(where={"id": condition})
+
+    if raised_again is None:
+        assert row.status == AlertConditionStatus.SENT
+    else:
+        assert {"status": row.status, "count": row.data["count"]} == {
+            "status": AlertConditionStatus.PENDING,
+            "count": 2,
+        }
+
+
+async def test_a_finalize_from_a_service_before_revisions_finalizes_as_before(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """A notification service from before revisions sends none: the database
+    manager finalizes its conditions as it did, comparing no revision."""
+    user_id = await _a_briefed_account(accounts)
+    condition = await _awaiting_review(user_id, 1)
+
+    async with database_manager(monkeypatch) as (client, _):
+        await client.finalize_alert_delivery(
+            user_id, [condition], [NotificationScope()], datetime.now(timezone.utc)
+        )
+    row = await prisma.alertcondition.find_unique_or_raise(where={"id": condition})
+
+    assert row.status == AlertConditionStatus.SENT

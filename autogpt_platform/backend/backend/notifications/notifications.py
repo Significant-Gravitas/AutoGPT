@@ -21,10 +21,6 @@ from postmarker.exceptions import ClientError
 from prisma.enums import NotificationType
 
 from backend.data import rabbitmq
-from backend.data.db_accessors import (
-    agent_graph_attachment_lease,
-    store_listing_version_delivery_lease,
-)
 from backend.data.notifications import (
     AudienceAction,
     AudienceEventModel,
@@ -60,12 +56,7 @@ from backend.notifications.queue import (
     queue_notification_async,
 )
 from backend.notifications.recipient import greeting_name
-from backend.notifications.tenancy import (
-    authorized_notification_scopes,
-    run_with_notification_guards,
-    scope_keys,
-    scope_org_ids,
-)
+from backend.notifications.tenancy import authorized_notification_scopes, scope_keys
 from backend.notifications.trial import trial_notice_disposition
 from backend.util.clients import get_database_manager_async_client
 from backend.util.exceptions import EmailUndeliverableError
@@ -400,62 +391,39 @@ class NotificationManager(AppService):
                 # webhook publication. Exhausted retries use the shared DLQ.
                 raise RuntimeError("Trial notice is temporarily suppressed")
 
-        async with authorized_notification_scopes(
+        # Checked once before it is sent, holding nothing: a membership change,
+        # or a new revision of a reviewed listing, never waits for an email.
+        authorized = await authorized_notification_scopes(
             event.user_id, event.authorization_scopes
-        ) as (authorized, guards):
-            if scope_keys(authorized) != scope_keys(event.authorization_scopes):
-                logger.info("Dropping notification after resource access was revoked")
+        )
+        if scope_keys(authorized) != scope_keys(event.authorization_scopes):
+            logger.info("Dropping notification after resource access was revoked")
+            return True
+
+        if event.type is NotificationType.VERDICT:
+            source_id = event.source_store_listing_version_id
+            expected_status = event.expected_store_listing_status
+            expected_reviewed_at = event.expected_store_listing_reviewed_at
+            if (
+                source_id is None
+                or expected_status is None
+                or expected_reviewed_at is None
+            ):
+                return True
+            db_client = get_database_manager_async_client(should_retry=False)
+            scope = event.authorization_scopes[0]
+            if not await db_client.is_verdict_notification_source_live(
+                event.user_id,
+                source_id,
+                scope.organization_id,
+                scope.team_id,
+                expected_status,
+                expected_reviewed_at,
+            ):
+                logger.info("Dropping verdict whose reviewed revision changed")
                 return True
 
-            if event.type is NotificationType.VERDICT:
-                source_id = event.source_store_listing_version_id
-                if source_id is None:
-                    return True
-                db_client = get_database_manager_async_client(should_retry=False)
-                graph_id = await db_client.get_verdict_notification_source_graph_id(
-                    source_id
-                )
-                if graph_id is None:
-                    logger.info("Dropping verdict whose reviewed version was removed")
-                    return True
-                scope = event.authorization_scopes[0]
-                delivered_in = scope_org_ids(event.authorization_scopes)
-                async with agent_graph_attachment_lease(
-                    [graph_id], organization_ids=delivered_in
-                ) as source_guard:
-                    async with store_listing_version_delivery_lease(
-                        source_id, organization_ids=delivered_in
-                    ) as version_guard:
-                        expected_status = event.expected_store_listing_status
-                        expected_reviewed_at = event.expected_store_listing_reviewed_at
-                        if expected_status is None or expected_reviewed_at is None:
-                            return True
-                        if not await db_client.is_verdict_notification_source_live(
-                            event.user_id,
-                            source_id,
-                            scope.organization_id,
-                            scope.team_id,
-                            expected_status,
-                            expected_reviewed_at,
-                        ):
-                            logger.info(
-                                "Dropping verdict whose reviewed revision changed"
-                            )
-                            return True
-                        await run_with_notification_guards(
-                            source_guard.run(
-                                version_guard.run(
-                                    self._deliver_user_notification(event)
-                                )
-                            ),
-                            guards,
-                        )
-                return True
-
-            await run_with_notification_guards(
-                self._deliver_user_notification(event),
-                guards,
-            )
+        await self._deliver_user_notification(event)
         return True
 
     async def _deliver_user_notification(self, event: NotificationEventModel) -> bool:
@@ -523,24 +491,18 @@ class NotificationManager(AppService):
         event = self._parse_message(message)
         if not event:
             return False
-        async with authorized_notification_scopes(
+        authorized = await authorized_notification_scopes(
             event.user_id, event.authorization_scopes
-        ) as (authorized, guards):
-            if scope_keys(authorized) != scope_keys(event.authorization_scopes):
-                logger.info(
-                    "Dropping ops notification after resource access was revoked"
-                )
-                return True
-            recipient = settings.config.refund_notification_email
-            await run_with_notification_guards(
-                self.email_sender.send_notification(
-                    notification_type=event.type,
-                    user_email=recipient,
-                    data=event.data,
-                    unsubscribe_link="",
-                ),
-                guards,
-            )
+        )
+        if scope_keys(authorized) != scope_keys(event.authorization_scopes):
+            logger.info("Dropping ops notification after resource access was revoked")
+            return True
+        await self.email_sender.send_notification(
+            notification_type=event.type,
+            user_email=settings.config.refund_notification_email,
+            data=event.data,
+            unsubscribe_link="",
+        )
         return True
 
     async def _process_pass_work(self, message: str) -> bool:

@@ -8,11 +8,12 @@ tiny email rather than a padded one.
 """
 
 import logging
+from datetime import datetime
 
 from prisma.enums import BriefingFrequency, NotificationType
 from pydantic import BaseModel
 
-from backend.data.alerts import AlertConditionDTO
+from backend.data.alerts import AlertConditionDTO, revisions_of
 from backend.data.briefing_data import AgentPeriodStats, ScoredRun
 from backend.data.notifications import (
     BriefingAttentionItem,
@@ -59,6 +60,9 @@ class BuiltBriefing(BaseModel):
     data: BriefingData
     attention_condition_ids: list[str]
     authorization_scopes: list[NotificationScope]
+    # Each reported condition's revision when the briefing was built
+    # (`revisions_of`).
+    revisions: dict[str, datetime] | None = None
 
 
 async def build_briefing(
@@ -94,6 +98,7 @@ async def build_briefing(
     if not agents and not conditions:
         return None
     attention, reported_condition_ids = _attention_block(conditions)
+    reported = set(reported_condition_ids)
     all_rows = [_ledger_row(agent, attention) for agent in agents]
     ledger, overflow = all_rows[:MAX_LEDGER_ROWS], all_rows[MAX_LEDGER_ROWS:]
 
@@ -131,6 +136,9 @@ async def build_briefing(
         ),
         attention_condition_ids=reported_condition_ids,
         authorization_scopes=authorization_scopes,
+        revisions=revisions_of(
+            condition for condition in conditions if condition.id in reported
+        ),
     )
 
 

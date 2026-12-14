@@ -11,7 +11,6 @@ whose scheduled passes failed on every single tick. Mocking here instead means
 a module that reaches past the RPC fails its test rather than passing it.
 """
 
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -129,23 +128,6 @@ def user_event(notification_type: NotificationType, **fields) -> SimpleNamespace
     for name, value in fields.items():
         setattr(event, name, value)
     return event
-
-
-@pytest.fixture(autouse=True)
-def verdict_source_leases(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A verdict's reviewed source held for its delivery, without a
-    database. A test about the leases themselves patches them again."""
-
-    class Guard:
-        async def run(self, action):
-            return await action
-
-    @asynccontextmanager
-    async def lease(*_args, **_kwargs):
-        yield Guard()
-
-    monkeypatch.setattr(delivery, "agent_graph_attachment_lease", lease)
-    monkeypatch.setattr(delivery, "store_listing_version_delivery_lease", lease)
 
 
 @pytest.fixture
