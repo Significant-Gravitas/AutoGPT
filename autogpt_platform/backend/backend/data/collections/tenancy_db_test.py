@@ -7,6 +7,7 @@ import fastapi
 import pytest
 from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from fastapi.dependencies.models import Dependant
 from httpx import ASGITransport, AsyncClient
 from prisma.models import (
     AgentGraph,
@@ -17,17 +18,24 @@ from prisma.models import (
 )
 
 from backend.api.features.collections import routes
+from backend.api.features.collections import routes as collection_routes
 from backend.api.features.orgs.db import get_user_default_team, remove_org_member
 from backend.api.features.pages import db as pages_db
+from backend.api.features.pages import routes as page_routes
 from backend.api.features.pages.design import PageDesign
 from backend.api.features.pages.sources import load_sources
 from backend.api.rest_api import app as rest_app
+from backend.blocks import collections as collection_blocks
+from backend.copilot.constants import COPILOT_SESSION_PREFIX
+from backend.copilot.model import create_chat_session
+from backend.copilot.tools import collections_tool
+from backend.data.execution import ExecutionContext
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer, acting_in, join_org
 
 from . import db, rule_store
 from .handover import LEFT_RULE
-from .model import OWNER, FieldSpec, FieldType
+from .model import OWNER, CollectionNotFoundError, FieldSpec, FieldType
 from .rule_model import RuleSpec, RuleWorkflow
 from .tenancy import acting_tenancy
 
@@ -143,6 +151,82 @@ async def test_a_chat_acts_in_its_organization_only_while_its_user_is_a_member(
     assert stranger.organization_id == personal
 
 
+async def test_a_workflow_run_reads_only_its_own_organizations_collections(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    made = await db.create_collection(
+        user_id, "Invoices", INVOICE_NO, key_field="invoice_no", organization_id=HARBOUR
+    )
+    await db.write_rows(
+        user_id,
+        made.id,
+        [{"invoice_no": "INV-1"}],
+        writer=OWNER,
+        organization_id=HARBOUR,
+    )
+    await join_org(user_id, HARBOUR)
+    await join_org(user_id, NORDKAI)
+    monkeypatch.setattr(collection_blocks, "is_feature_enabled", _enabled)
+    block = collection_blocks.GetCollectionRowBlock()
+    data = block.Input(collection="Invoices", key="INV-1")
+
+    async def run_in(organization_id: str) -> list[tuple[str, object]]:
+        return [
+            output
+            async for output in block.run(
+                data,
+                user_id=user_id,
+                graph_id=f"{COPILOT_SESSION_PREFIX}tenancy",
+                execution_context=ExecutionContext(
+                    user_id=user_id, organization_id=organization_id
+                ),
+            )
+        ]
+
+    with pytest.raises(CollectionNotFoundError):
+        await run_in(NORDKAI)
+    assert [name for name, _ in await run_in(HARBOUR)] == ["row"]
+
+
+async def test_otto_reads_only_the_chats_organizations_collections(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    await db.create_collection(user_id, "Invoices", INVOICE_NO, organization_id=HARBOUR)
+    await join_org(user_id, HARBOUR)
+    await join_org(user_id, NORDKAI)
+    monkeypatch.setattr(collections_tool, "is_feature_enabled", _enabled)
+
+    async def describe_in(organization_id: str) -> str:
+        session = await create_chat_session(
+            user_id, dry_run=False, organization_id=organization_id
+        )
+        result = await collections_tool.CollectionTool().execute(
+            user_id,
+            session,
+            f"c-{uuid.uuid4().hex[:6]}",
+            action="describe",
+            collection="Invoices",
+        )
+        return str(result.output)
+
+    assert "No collection named 'Invoices'" in await describe_in(NORDKAI)
+    assert "No collection named" not in await describe_in(HARBOUR)
+
+
+@pytest.mark.parametrize("router", [collection_routes.router, page_routes.router])
+def test_every_pages_and_collections_route_acts_in_the_requests_organization(
+    router: fastapi.APIRouter,
+):
+    unscoped = [
+        f"{sorted(route.methods)[0]} {route.path}"
+        for route in router.routes
+        if isinstance(route, fastapi.routing.APIRoute)
+        and get_request_context not in _calls(route.dependant)
+    ]
+
+    assert unscoped == []
+
+
 async def test_a_leavers_pages_and_collections_stay_with_the_organizations_owner(
     server: SpinTestServer,
 ):
@@ -187,6 +271,16 @@ async def test_a_leavers_pages_and_collections_stay_with_the_organizations_owner
     assert await pages_db.get_page(leaver, page.id, organization_id=org) is None
     left = await db.get_collection(leaver, private.id, organization_id=NORDKAI)
     assert left is not None
+
+
+async def _enabled(*_args: object, **_kwargs: object) -> bool:
+    return True
+
+
+def _calls(dependant: Dependant) -> set[object]:
+    return {dependant.call} | {
+        call for sub in dependant.dependencies for call in _calls(sub)
+    }
 
 
 def _design(title: str) -> dict:
