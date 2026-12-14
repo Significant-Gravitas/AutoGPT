@@ -54,10 +54,6 @@ def setup_app_auth(mock_jwt_user):
     app.dependency_overrides.clear()
 
 
-def _kinds(record: set[str]) -> list[str]:
-    return sorted(member.split("|")[0] for member in record)
-
-
 def _driver_returning(*query_results) -> AsyncMock:
     driver = AsyncMock()
     driver.execute_query.side_effect = [(r, None, None) for r in query_results]
@@ -409,3 +405,7 @@ class TestEraseScope:
             handled_app.dependency_overrides.clear()
         assert resp.status_code == 503
         driver.execute_query.assert_not_awaited()
+
+
+def _kinds(record: set[str]) -> list[str]:
+    return sorted(member.split("|")[0] for member in record)
