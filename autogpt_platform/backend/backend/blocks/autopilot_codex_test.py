@@ -1,4 +1,3 @@
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,16 +8,6 @@ from backend.copilot.model import ChatSessionMetadata
 from backend.data.execution import ExecutionContext
 from backend.data.graph import NodeModel
 from backend.integrations.providers import ProviderName
-
-
-class _PassthroughLeaseGuard:
-    async def run(self, action):
-        return await action
-
-
-@asynccontextmanager
-async def _allow_live_resource_lease(*_args, **_kwargs):
-    yield _PassthroughLeaseGuard()
 
 
 @pytest.fixture(autouse=True)
@@ -614,10 +603,6 @@ async def test_recovery_enqueues_with_authoritative_scope():
             new=AsyncMock(return_value=session),
         ),
         patch("backend.copilot.executor.utils.schedule_turn", new=enqueue),
-        patch(
-            "backend.blocks.autopilot.live_resource_lease",
-            _allow_live_resource_lease,
-        ),
     ):
         await _enqueue_for_recovery(
             "session-1",

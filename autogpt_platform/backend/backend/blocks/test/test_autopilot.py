@@ -1,9 +1,8 @@
 """Tests for AutoPilotBlock: recursion guard, streaming, validation, and error paths."""
 
 import asyncio
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -20,6 +19,7 @@ from backend.blocks.autopilot import (
 )
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.data.execution import ExecutionContext
+from backend.util.exceptions import BlockExecutionError
 
 
 @pytest.fixture(autouse=True)
@@ -310,8 +310,8 @@ class TestExpertScope:
         with (
             patch("backend.copilot.model.create_chat_session", create),
             patch(
-                "backend.blocks.autopilot.live_resource_lease",
-                _allow_live_resource_lease,
+                "backend.blocks.autopilot.credit_db",
+                return_value=_access_allowed(),
             ),
         ):
             assert (
@@ -321,6 +321,27 @@ class TestExpertScope:
         assert create.await_args is not None
         assert create.await_args.kwargs["expert_id"] == "e-1"
         assert create.await_args.kwargs["origin"] == "automation"
+
+    @pytest.mark.asyncio
+    async def test_create_session_asks_for_create_access_and_stops_without_it(
+        self, block
+    ):
+        """A check of the user's access to create there, not a lease: without
+        it no session is made, and the session's own call checks again."""
+        create = AsyncMock()
+        access = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+        with (
+            patch("backend.copilot.model.create_chat_session", create),
+            patch("backend.blocks.autopilot.credit_db", return_value=access),
+            pytest.raises(BlockExecutionError, match="no longer available"),
+        ):
+            await block.create_session(
+                "user-1", dry_run=False, organization_id="org-1", team_id="team-1"
+            )
+        access.has_live_resource_access.assert_awaited_once_with(
+            "user-1", "org-1", "team-1", "create"
+        )
+        create.assert_not_awaited()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -634,9 +655,10 @@ class TestRecoveryEnqueue:
         assert outputs.get("session_id") == "sess-cancel"
 
 
-@asynccontextmanager
-async def _allow_live_resource_lease(*_args, **_kwargs):
-    yield True
+def _access_allowed() -> MagicMock:
+    """Answers the block's checks of the user's access to the workspace it
+    runs in; no database manager runs here to answer them."""
+    return MagicMock(has_live_resource_access=AsyncMock(return_value=True))
 
 
 @pytest.mark.asyncio
@@ -657,10 +679,7 @@ async def test_a_recovered_turn_starts_like_any_turn_under_the_blocks_filter():
     with (
         patch("backend.copilot.executor.utils.schedule_turn", schedule_turn),
         patch("backend.copilot.model.get_chat_session", session),
-        patch(
-            "backend.blocks.autopilot.live_resource_lease",
-            _allow_live_resource_lease,
-        ),
+        patch("backend.blocks.autopilot.credit_db", return_value=_access_allowed()),
     ):
         await _enqueue_for_recovery(
             "sess-1",

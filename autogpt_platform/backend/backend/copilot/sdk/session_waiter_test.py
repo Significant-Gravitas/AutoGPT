@@ -12,7 +12,6 @@ Focuses on the queue-on-busy fallback:
 """
 
 import asyncio
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -42,11 +41,6 @@ _QR = type(
 )
 
 
-@asynccontextmanager
-async def _allow_live_resource_lease(*_args, **_kwargs):
-    yield True
-
-
 @pytest.fixture(autouse=True)
 def mock_session_lookup():
     session = MagicMock()
@@ -66,11 +60,13 @@ def mock_session_lookup():
                 record_chat_session_turn=AsyncMock(return_value=True)
             ),
         ),
-        # The dispatch holds a live lease on the chat's workspace; no database
-        # manager runs here to grant one.
+        # The dispatch checks the user's access to the chat's workspace; no
+        # database manager runs here to answer.
         patch(
-            "backend.copilot.sdk.session_waiter.live_resource_lease",
-            _allow_live_resource_lease,
+            "backend.copilot.sdk.session_waiter.credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
         ),
     ):
         yield lookup
@@ -248,10 +244,6 @@ async def test_idle_session_enqueues_normally():
         ),
         patch.object(active_turns, "chat_db", return_value=idle_db),
         patch(
-            "backend.copilot.sdk.session_waiter.live_resource_lease",
-            _allow_live_resource_lease,
-        ),
-        patch(
             "backend.copilot.sdk.session_waiter.stream_registry.create_session",
             new=create_session,
         ),
@@ -299,10 +291,6 @@ async def test_slot_race_uses_busy_fallback_without_overwriting_active_turn(
         patch("backend.copilot.turn_queue.count_inflight_turns", return_value=0),
         patch.object(active_turns, "chat_db", return_value=raced_db),
         patch("backend.copilot.sdk.session_waiter.chat_db", return_value=raced_db),
-        patch(
-            "backend.copilot.sdk.session_waiter.live_resource_lease",
-            _allow_live_resource_lease,
-        ),
         patch("backend.copilot.executor.utils.dispatch_turn", new=dispatch),
         patch("backend.copilot.sdk.session_waiter.queue_user_message", new=queued),
         patch("backend.copilot.sdk.session_waiter.wait_for_session_result", new=wait),
@@ -427,10 +415,6 @@ async def test_idle_session_concurrent_turn_cap_returns_rejected_outcome(
         patch(
             "backend.copilot.turn_queue.count_inflight_turns",
             new=AsyncMock(return_value=0),
-        ),
-        patch(
-            "backend.copilot.sdk.session_waiter.live_resource_lease",
-            _allow_live_resource_lease,
         ),
         patch(
             "backend.copilot.sdk.session_waiter.stream_registry.create_session",
