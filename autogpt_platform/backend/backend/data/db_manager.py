@@ -87,6 +87,7 @@ from backend.data import bot_installs as bot_installs_db
 from backend.data import db
 from backend.data import dream_pass as dream_pass_db
 from backend.data import memory_schedule as memory_schedule_db
+from backend.data import org_access as org_access_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
 from backend.data import skill_publication as skill_publication_data
@@ -185,6 +186,7 @@ from backend.data.execution import (
     upsert_execution_input,
     upsert_execution_output,
 )
+from backend.data.execution_cost_summary import get_expert_spend_cents
 from backend.data.feedback_prompts import claim_feedback_prompt, count_feedback_prompts
 from backend.data.graph import (
     get_connected_output_nodes,
@@ -677,6 +679,7 @@ class DatabaseManager(AppService):
     create_page = _(create_page)
     save_page_design = _(save_page_design)
     set_page_pin = _(set_page_pin)
+    get_expert_spend_cents = _(get_expert_spend_cents)
 
     # ============ Push Notifications ============ #
     get_user_push_subscriptions = _(get_user_push_subscriptions)
@@ -707,6 +710,8 @@ class DatabaseManager(AppService):
     # ============ Platform Linking ============ #
     # ============ Orgs ============ #
     get_user_default_team = _(get_user_default_team)
+    query_org_access = _(org_access_db.query_org_access)
+    query_own_org_access = _(org_access_db.query_own_org_access)
     is_active_member = _(is_active_member)
     resolve_default_tenancy = _(resolve_default_tenancy)
     resolve_member_tenancy = _(resolve_member_tenancy)
@@ -1348,6 +1353,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     create_page = d.create_page
     save_page_design = d.save_page_design
     set_page_pin = d.set_page_pin
+    get_expert_spend_cents = d.get_expert_spend_cents
 
     # ============ Push Notifications ============ #
     get_user_push_subscriptions = d.get_user_push_subscriptions
@@ -1370,6 +1376,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Platform Linking ============ #
     find_server_link_owner = d.find_server_link_owner
     get_user_default_team = d.get_user_default_team
+    query_org_access = d.query_org_access
+    query_own_org_access = d.query_own_org_access
     is_active_member = d.is_active_member
     resolve_default_tenancy = d.resolve_default_tenancy
     resolve_member_tenancy = d.resolve_member_tenancy

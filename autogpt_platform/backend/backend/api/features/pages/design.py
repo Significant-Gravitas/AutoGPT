@@ -5,7 +5,8 @@ id) or experts. Text and cards hold the only values a design stores; nothing a
 model writes is a URL or markup.
 """
 
-from datetime import date
+from collections.abc import Callable
+from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
@@ -354,7 +355,13 @@ def _section_problems(
     if isinstance(section, RunTrendSection) and section.value == "output":
         if not section.output:
             return ["an output trend names an output"]
-        return _outputs_missing([section.output], agent.output_schema)
+        if missing := _outputs_missing([section.output], agent.output_schema):
+            return missing
+        declared = _input_type(agent.output_schema["properties"][section.output])
+        if declared in ("array", "object", "boolean"):
+            return [
+                f"a trend plots numbers; the output '{section.output}' is declared as {declared}"
+            ]
     return []
 
 
@@ -474,8 +481,37 @@ def _default_fits(value: str | float | bool, schema: dict[str, Any]) -> bool:
             return False
         return kind == "number" or float(value).is_integer()
     if kind == "string" and isinstance(value, str):
-        return value in schema["enum"] if "enum" in schema else True
+        if "enum" in schema:
+            return value in schema["enum"]
+        return _parses_as(_input_format(schema), value)
     return False
+
+
+def _input_format(schema: dict[str, Any]) -> str | None:
+    if "format" in schema:
+        return schema["format"]
+    formats = {
+        s.get("format") for s in schema.get("anyOf") or [] if s.get("type") != "null"
+    } - {None}
+    return formats.pop() if len(formats) == 1 else None
+
+
+def _parses_as(declared_format: str | None, value: str) -> bool:
+    parse = _FORMAT_PARSERS.get(declared_format or "")
+    if parse is None:
+        return True
+    try:
+        parse(value)
+    except ValueError:
+        return False
+    return True
+
+
+_FORMAT_PARSERS: dict[str, Callable[[str], object]] = {
+    "date": date.fromisoformat,
+    "time": time.fromisoformat,
+    "date-time": datetime.fromisoformat,
+}
 
 
 def _input_type(schema: dict[str, Any]) -> str | None:

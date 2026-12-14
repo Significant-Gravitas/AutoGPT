@@ -24,6 +24,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
+import { FlagResolutionContext } from "../flag-resolution";
 import { Flag, useFlagStatus } from "../use-get-flag";
 
 vi.mock("@/app/(platform)/marketplace/components/HeroSection/helpers", () => ({
@@ -68,13 +69,12 @@ describe("server backend", () => {
   it("reads a flag the answer left out as left out at once, before any timeout", async () => {
     serveFlags({ flags: { [GENERIC_TRIGGER_AGENTS]: true }, configured: true });
 
+    // The 5 s fallback never starts, so the answer alone has to say left out.
     const { result } = renderHook(() => useFlagStatus(Flag.TASK_PROGRESS_BAR), {
-      wrapper: withQueryClient(),
+      wrapper: withQueryClient({ flagFallback: false }),
     });
 
-    await waitFor(() => expect(result.current.leftOut).toBe(true), {
-      timeout: 1_000,
-    });
+    await waitFor(() => expect(result.current.leftOut).toBe(true));
     expect(result.current).toMatchObject({
       enabled: false,
       ready: false,
@@ -443,13 +443,15 @@ function signIn(userID: string) {
   });
 }
 
-function withQueryClient() {
+function withQueryClient({ flagFallback = true } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <FlagResolutionContext.Provider value={flagFallback}>
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      </FlagResolutionContext.Provider>
     );
   };
 }

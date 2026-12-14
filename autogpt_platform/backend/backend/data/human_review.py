@@ -390,38 +390,6 @@ def _scope_columns(
     }
 
 
-async def get_pending_review_by_node_exec_id(
-    node_exec_id: str, user_id: str
-) -> Optional[PendingHumanReviewModel]:
-    """
-    Get a pending review by its node execution ID.
-
-    Args:
-        node_exec_id: The node execution ID to look up
-        user_id: User ID for authorization (only returns if review belongs to this user)
-
-    Returns:
-        The pending review if found and belongs to user, None otherwise
-    """
-    review = await PendingHumanReview.prisma().find_first(
-        where={
-            "nodeExecId": node_exec_id,
-            "userId": user_id,
-            "status": ReviewStatus.WAITING,
-        }
-    )
-
-    if not review:
-        return None
-
-    # Local import to avoid event loop conflicts in tests
-    from backend.data.execution import get_node_execution
-
-    node_exec = await get_node_execution(review.nodeExecId)
-    node_id = node_exec.node_id if node_exec else review.nodeExecId
-    return PendingHumanReviewModel.from_db(review, node_id=node_id)
-
-
 async def get_reviews_by_node_exec_ids(
     node_exec_ids: list[str], user_id: str
 ) -> dict[str, PendingHumanReviewModel]:
@@ -529,11 +497,11 @@ async def get_reviews(
     Returns:
         List of reviews and pagination info
     """
-    where: PendingHumanReviewWhereInput = {"userId": user_id}
+    scope: PendingHumanReviewWhereInput = {}
     if graph_exec_id:
-        where["graphExecId"] = graph_exec_id
+        scope["graphExecId"] = graph_exec_id
     if graph_id:
-        where["graphId"] = graph_id
+        scope["graphId"] = graph_id
     scopes: list[PendingHumanReviewWhereInput] = []
     if graph_exec_ids is not None:
         scopes.append({"graphExecId": {"in": graph_exec_ids}})
@@ -542,7 +510,8 @@ async def get_reviews(
         scopes.append({"chatSessionId": {"in": chats}})
     if scopes:
         # An expert's approvals come from her runs or are asked in her chats.
-        where["OR"] = scopes
+        scope["OR"] = scopes
+    where: PendingHumanReviewWhereInput = {"userId": user_id, **scope}
     if status:
         where["status"] = status
     if graph_runs_only:
@@ -555,7 +524,9 @@ async def get_reviews(
             {"OR": [{"organizationId": organization_id}, {"organizationId": None}]}
         ]
     # Left out before paging, so a page is never short of its size.
-    if not steps_waiting_in_chat and (in_chat := await _steps_waiting_in_chat(user_id)):
+    if not steps_waiting_in_chat and (
+        in_chat := await _steps_waiting_in_chat(user_id, scope)
+    ):
         where["nodeExecId"] = {"not_in": in_chat}
 
     total_count, _reviews = await asyncio.gather(
@@ -646,14 +617,18 @@ async def get_pending_reviews_for_chat_session(
     )
 
 
-async def _steps_waiting_in_chat(user_id: str) -> list[str]:
-    """A workflow step whose card waits in the chat is one decision: Home shows
-    the card, not the step's row as well."""
+async def _steps_waiting_in_chat(
+    user_id: str, scope: PendingHumanReviewWhereInput
+) -> list[str]:
+    """A workflow step whose card waits in the chat is one decision: a list
+    holding the card shows it, not the step's row as well. A list whose scope
+    leaves the card out (one workflow's) keeps the step."""
     cards = await PendingHumanReview.prisma().find_many(
         where={
             "userId": user_id,
             "status": ReviewStatus.WAITING,
             "nodeExecId": {"startswith": COPILOT_STEP_CARD_PREFIX},
+            **scope,
         }
     )
     return [step for card in cards if (step := _step_of(user_id, card))]
