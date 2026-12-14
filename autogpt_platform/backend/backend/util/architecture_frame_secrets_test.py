@@ -182,11 +182,13 @@ def _render(node: ast.AST, tainted: dict[str, object]) -> object:
     if isinstance(node, (ast.Tuple, ast.List)):
         return [_render(element, tainted) for element in node.elts]
     if isinstance(node, ast.Dict):
+        # A dynamic key gets a placeholder of its own: sharing one lets a
+        # literal entry beside it overwrite the secret-bearing one.
         return {
-            key.value if isinstance(key, ast.Constant) else "key": _render(
+            (key.value if isinstance(key, ast.Constant) else f"key #{i}"): _render(
                 value, tainted
             )
-            for key, value in zip(node.keys, node.values)
+            for i, (key, value) in enumerate(zip(node.keys, node.values))
             if key is not None
         }
     return None
@@ -299,6 +301,11 @@ def _as_sent(value: object) -> object:
         (
             'login = f\'{["" if f else "password=", c.password.get_secret_value()]}\'',
             ["login"],
+        ),
+        # A dynamic key is distinct from a literal one beside it.
+        (
+            'params = {header_name: c.key.get_secret_value(), "key": "x"}',
+            ["params"],
         ),
         ("pair = (creds.username.get_secret_value(), 'x')", ["pair"]),
         ("params = {'appkey': creds.api_key.get_secret_value()}", ["params"]),
