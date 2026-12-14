@@ -117,6 +117,14 @@ Each schedule stores at most 1 MiB of inputs, measured as JSON (for a follow-up 
 - **Counted per:** account for the number of schedules; schedule for its size; account and its organization together for what they store.
 - **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`), `MAX_SCHEDULE_PAYLOAD_BYTES` (default `1048576`), `MAX_SCHEDULE_PAYLOAD_VALUES` (default `10000`) and `MAX_SCHEDULE_STORAGE_BYTES` (default `67108864`).
 
+### Collections
+
+You can keep up to 50 collections. Each one holds up to 5,000 rows and 30 fields, and each row up to 8 KB. A write that would go past one of these is refused, whether a workflow step, Otto or you made it, and nothing from that write is kept; delete rows, fields or a collection to make room.
+
+- **Counted per:** account for collections; collection for rows and fields; row for its size.
+- **What you see:** the step fails, Otto tells you, or the page shows the message: "You have the most collections one account can keep (50)", "'Leads' holds the most rows a collection takes (5,000)", "A collection holds at most 30 fields; 'notes' would be one more" or "A row holds at most 8 KB; this one is 9 KB".
+- Not configurable.
+
 ### Generated workflow images
 
 The Platform generates a picture for each workflow you add to your library, sub-workflows included, and for a marketplace listing when you ask it to. It generates up to 25 a day.
@@ -132,6 +140,16 @@ The **Send Email To Me** block emails your own account address from the Platform
 - **Counted per:** account, from every workflow and chat that runs for it. The day starts at 00:00 UTC. A send the mail service refused doesn't count; one whose outcome it didn't confirm does, since it may have arrived.
 - **What you see:** past the limit, the block sends nothing, and its `error` output says "Already sent 20 emails to this account today, the most allowed in a day. Try again after midnight UTC."
 - **Self-hosting:** `OWNER_EMAIL_DAILY_LIMIT` (default `20`; `0` allows none).
+
+## Pages
+
+### Pages per account
+
+Otto can keep up to 50 pages for you, pinned ones included. Changing a page you already have doesn't count; a new page past that is refused, and you can delete one to add another.
+
+- **Counted per:** account.
+- **What you see:** Otto doesn't save the new page and says why: "You have the most pages one account can keep (50)".
+- Not configurable.
 
 ## Sandboxes
 

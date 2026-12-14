@@ -199,6 +199,7 @@ class _CollectionSourced(BaseModel):
     index: int
     collection_id: str
     collection_name: str
+    collection_named_from_outside: bool = False
 
 
 class PageTableColumn(BaseModel):
@@ -206,6 +207,7 @@ class PageTableColumn(BaseModel):
     type: FieldType
     options: list[str] = Field(default_factory=list)
     unit: str | None = None
+    named_from_outside: bool = False
     # A link column's target collection, which its picker searches.
     target: str | None = None
     many: bool = False
@@ -249,6 +251,7 @@ class PageCollectionBoard(_CollectionSourced):
     kind: Literal["collection_board"]
     title: str | None = None
     group_by: str
+    group_named_from_outside: bool = False
     card_title: PageTableColumn
     card_fields: list[PageTableColumn]
     columns: list[BoardColumn]

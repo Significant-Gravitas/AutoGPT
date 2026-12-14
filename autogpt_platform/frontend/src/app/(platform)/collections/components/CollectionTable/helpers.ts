@@ -15,11 +15,11 @@ export function rowText(column: TableColumn, row: TableRow): string {
       .map((ref) => ref.title)
       .join(", ");
   }
-  return cellText(column, row.values[column.field]);
+  return cellText(column, fieldValue(row, column.field));
 }
 
 export function linkedRows(row: TableRow, field: string): LinkRef[] {
-  return row.links?.[field] ?? [];
+  return own(row.links, field) ?? [];
 }
 
 /** A cell as text, the way the table shows it when it is not being edited. */
@@ -44,6 +44,16 @@ export function rowLabel(columns: TableColumn[], row: TableRow) {
   return (columns[0] ? rowText(columns[0], row) : "") || "this row";
 }
 
+/** A row's own value for *field*: a field named "constructor" must not find Object's. */
+export function fieldValue(row: TableRow, field: string): unknown {
+  return own(row.values, field);
+}
+
+/** A value read one link away ("company.domain"), by the same own-key rule. */
+export function hopValue(row: TableRow, path: string): unknown {
+  return own(row.hops, path);
+}
+
 /** "1 update waiting", "7 updates waiting". */
 export function waitingText(count: number) {
   if (count === 0) return "No updates waiting";
@@ -55,21 +65,28 @@ export function parseInput(type: FieldType, text: string): unknown {
   const trimmed = text.trim();
   if (!trimmed) return null;
   if (type === "multi_select") return splitOptions(trimmed);
+  if (type === "date" && LOCAL_DATE_TIME.test(trimmed)) {
+    return utcTimestamp(trimmed);
+  }
   return trimmed;
 }
 
 /** The text an edit box starts with. */
-export function editText(value: unknown): string {
+export function editText(value: unknown, type?: FieldType): string {
   if (value === null || value === undefined) return "";
+  if (type === "date" && hasTime(value)) return localDateTime(value);
   if (Array.isArray(value)) {
     return value.map((option) => quoteOption(String(option))).join(", ");
   }
   return String(value);
 }
 
-export function inputType(type: FieldType) {
+/** A date field can hold a timestamp, which a day-only box would show as empty. */
+export function inputType(type: FieldType, value?: unknown) {
   if (type === "number") return "number" as const;
-  if (type === "date") return "date" as const;
+  if (type === "date") {
+    return hasTime(value) ? ("datetime-local" as const) : ("date" as const);
+  }
   if (type === "url") return "url" as const;
   if (type === "email") return "email" as const;
   return "text" as const;
@@ -120,6 +137,33 @@ function splitOptions(text: string): string[] {
   }
   options.push(current.trim());
   return options.filter(Boolean);
+}
+
+// The form a datetime-local box gives: the person's own clock, no zone.
+const LOCAL_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
+
+function hasTime(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value);
+}
+
+function localDateTime(stamp: string) {
+  const moment = new Date(stamp);
+  if (Number.isNaN(moment.getTime())) return stamp;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day = `${moment.getFullYear()}-${pad(moment.getMonth() + 1)}-${pad(moment.getDate())}`;
+  const time = `${pad(moment.getHours())}:${pad(moment.getMinutes())}`;
+  const seconds = moment.getSeconds() ? `:${pad(moment.getSeconds())}` : "";
+  return `${day}T${time}${seconds}`;
+}
+
+function utcTimestamp(local: string) {
+  const moment = new Date(local);
+  if (Number.isNaN(moment.getTime())) return local;
+  return moment.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function own<T>(record: Record<string, T> | undefined, key: string) {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 function hostOf(url: string) {

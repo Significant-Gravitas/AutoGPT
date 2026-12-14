@@ -280,6 +280,8 @@ model User {
 
   ExperimentAssignments ExperimentAssignment[]
   Attribution           UserAttribution?
+
+  OrgAccessGrant OrgAccessGrant?
 }
 
 // One row per (user, experiment): the arm a user was bucketed into the first
@@ -1638,16 +1640,20 @@ model Collection {
   userId String
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  name     String
+  name             String
   // The name lowercased: names are unique per user, compared without case.
-  nameKey  String
-  // Ordered list of {name, type, options, unit, aliases}.
-  fields   Json    @default("[]")
-  keyField String?
+  nameKey          String
+  // Named by a workflow, Otto, an expert or an import, not the owner: Otto's
+  // read screen judges the name as outside content.
+  namedFromOutside Boolean @default(false)
+  // Ordered list of {name, type, options, unit, aliases, named_from_outside,
+  // target, many, owns}.
+  fields           Json    @default("[]")
+  keyField         String?
   // The field a row is shown by wherever it is linked; unset means the key field.
-  titleField String?
+  titleField       String?
   // Bumped on every schema change.
-  revision Int     @default(1)
+  revision         Int     @default(1)
 
   Rows CollectionRow[]
 
@@ -3755,6 +3761,7 @@ model Organization {
   Credentials        IntegrationCredential[]
   Profile            OrganizationProfile?
   Subscription       OrganizationSubscription?
+  Access             OrganizationAccess?
   SeatAssignments    OrganizationSeatAssignment[]
   TransfersFrom      TransferRequest[]            @relation("TransferSource")
   TransfersTo        TransferRequest[]            @relation("TransferTarget")
@@ -3839,6 +3846,10 @@ model OrgInvitation {
   @@index([email])
   @@index([token])
   @@index([orgId])
+  // The organization access check (backend/data/org_access.py) finds an
+  // account's invitations by this id, or by lower("email"), whose index the
+  // migration creates (an expression, which this file can't declare).
+  @@index([targetUserId])
 }
 
 model Team {
@@ -4219,4 +4230,32 @@ model LlmModelMigration {
   // migrations per source: UNIQUE (sourceModelSlug) WHERE isReverted = false
   @@index([targetModelSlug])
   @@index([sourceModelSlug, isReverted])
+}
+
+// An admin's grant of organizations to one account: the account may use them
+// and create team organizations. Each team organization it creates is switched
+// on (OrganizationAccess) and stays on whoever owns it later; see
+// backend/data/org_access.py.
+model OrgAccessGrant {
+  userId          String   @id
+  User            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // The admin who granted it; kept when that account goes away.
+  grantedByUserId String
+  note            String?
+  createdAt       DateTime @default(now())
+}
+
+// A team organization an admin has switched on: its active members and
+// invitees may use organizations. Written when a granted account creates the
+// organization, and by the admin switches; see
+// backend/data/organization_access.py.
+model OrganizationAccess {
+  organizationId  String       @id
+  Organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // The admin whose grant switched it on; kept when that account goes away.
+  grantedByUserId String
+  // The account whose grant it came through, if any. A record only.
+  viaUserId       String?
+  note            String?
+  createdAt       DateTime     @default(now())
 }

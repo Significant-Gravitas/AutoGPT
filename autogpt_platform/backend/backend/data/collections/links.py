@@ -15,7 +15,7 @@ from prisma.models import Collection, CollectionRow, CollectionRowLink
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
-from .fields import FieldSet, coerce, key_text, stored_fields
+from .fields import FieldSet, as_stored, coerce, key_text, stored_fields
 from .model import (
     MAX_ROWS,
     CollectionError,
@@ -473,7 +473,8 @@ def _as_key(target: Collection, ref: str) -> str | None:
     if key_field is None:
         return None
     try:
-        return key_text(coerce(key_field, ref))
+        # A lookup, as db._lookup_key: a select key matches its option in any case.
+        return key_text(as_stored(key_field, ref))
     except (TypeError, ValueError):
         return ref
 

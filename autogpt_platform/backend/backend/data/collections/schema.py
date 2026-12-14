@@ -1,6 +1,5 @@
-"""The owner's changes to a collection's shape: its name, fields and key.
-
-Never a workflow's: a block can only add fields, by writing them.
+"""Changes to a collection's shape, its name, fields and key, by the owner or
+Otto. Never a workflow's: a block can only add fields, by writing them.
 """
 
 from typing import Annotated, Any
@@ -12,7 +11,14 @@ from backend.data.db import execute_raw_with_schema
 from backend.util.json import SafeJson
 
 from . import links
-from .fields import FieldSet, check_field_name, check_key_field, key_text, stored_fields
+from .fields import (
+    FieldSet,
+    as_stored,
+    check_field_name,
+    check_key_field,
+    key_text,
+    stored_fields,
+)
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
@@ -24,6 +30,7 @@ from .model import (
 )
 
 FieldName = Annotated[str, Field(min_length=1, max_length=MAX_FIELD_NAME_CHARS)]
+_CHOICES = {FieldType.SELECT, FieldType.MULTI_SELECT}
 
 
 class FieldRename(BaseModel):
@@ -57,8 +64,9 @@ class SchemaChange(BaseModel):
 
 
 async def apply_schema_change(
-    tx: Any, locked: Collection, change: SchemaChange, user_id: str
+    tx: Any, locked: Collection, change: SchemaChange, user_id: str, *, outside: bool
 ) -> Collection:
+    """*outside*: the change is not the owner's, so a name it gives is outside text."""
     fields = FieldSet(stored_fields(locked.fields))
     key_field = locked.keyField
     title_field = locked.titleField
@@ -88,18 +96,22 @@ async def apply_schema_change(
         if title_field == old.name:
             title_field = new
         old.name = new
+        # The old name stays on as an alias, so an outside one keeps the field declared.
+        old.named_from_outside = old.named_from_outside or outside
         fields.changed = True
     key_retyped = False
     for retype in change.change_types:
         field = fields.require(retype.field)
         key_retyped |= field.name == key_field and field.type is not retype.type
-        await _retype(tx, locked.id, fields, field, retype.type)
-    for spec in change.add_fields:
-        fields.add(
-            await links.link_field(
-                tx, user_id, spec, self_id=locked.id, self_name=locked.name
-            )
+        await _retype(
+            tx, locked.id, fields, field, retype.type, key=field.name == key_field
         )
+    for spec in change.add_fields:
+        field = await links.link_field(
+            tx, user_id, spec, self_id=locked.id, self_name=locked.name
+        )
+        field.named_from_outside = outside
+        fields.add(field)
     if change.clear_key:
         key_field = None
     if change.key_field:
@@ -123,7 +135,11 @@ async def apply_schema_change(
             raise CollectionError(
                 f"A collection name is 1 to {MAX_NAME_CHARS} characters"
             )
-        data |= {"name": clean, "nameKey": clean.casefold()}
+        data |= {
+            "name": clean,
+            "nameKey": clean.casefold(),
+            "namedFromOutside": outside,
+        }
     if (
         fields.changed
         or key_field != locked.keyField
@@ -167,21 +183,26 @@ async def _retype(
     fields: FieldSet,
     field: CollectionField,
     to: FieldType,
+    *,
+    key: bool,
 ) -> None:
     """Every row's value, and every value held back on it, converted to *to*,
-    refused while any would lose data."""
+    refused while any would lose data. The value an automated write last brought
+    is converted too, or forgotten where it can't be."""
     if field.type is to:
         return
     if FieldType.LINK in (field.type, to):
         raise CollectionError(
             f"'{field.name}' can't change to or from a link; add a new field instead"
         )
-    target = CollectionField(name=field.name, type=to, unit=field.unit)
+    # A select and a multi-select keep every option, used or not, in its order.
+    options = list(field.options) if {field.type, to} <= _CHOICES else []
+    target = CollectionField(name=field.name, type=to, unit=field.unit, options=options)
     staged = FieldSet([target])
     rows = await CollectionRow.prisma(tx).find_many(
         where={"collectionId": collection_id}
     )
-    updates: list[tuple[str, dict[str, Any]]] = []
+    updates: list[tuple[CollectionRow, dict[str, Any]]] = []
     failed: list[str] = []
     for row in rows:
         update: dict[str, Any] = {}
@@ -196,19 +217,44 @@ async def _retype(
             except CollectionError:
                 failed.append(str(values[field.name]))
                 continue
+            if key:
+                # The key's own rule refuses outright: a date key keeps whole seconds.
+                staged.coerce_row(
+                    {field.name: values[field.name]}, grow=False, key_field=field.name
+                )
             update[column] = SafeJson({**values, **converted})
-        if update:
-            updates.append((row.id, update))
+        updates.append((row, update))
     if failed:
         raise CollectionError(
             f"{len(failed)} values in '{field.name}' are not {to.value}, "
             f"'{failed[0][:40]}' among them"
         )
-    for row_id, update in updates:
-        await CollectionRow.prisma(tx).update(where={"id": row_id}, data=update)
+    for row, update in updates:
+        if update:
+            # As a rename does: an edit or a choice read before this is stale.
+            update["revision"] = {"increment": 1}
+        # After every row, so the source matches the options the rows settled on.
+        source = _converted_source(target, row.sourceData)
+        if source is not None:
+            update["sourceData"] = SafeJson(source)
+        if update:
+            await CollectionRow.prisma(tx).update(where={"id": row.id}, data=update)
     field.type = to
     field.options = staged.require(field.name).options
     fields.changed = True
+
+
+def _converted_source(field: CollectionField, raw: Any) -> dict[str, Any] | None:
+    """A row's last automated values with *field*'s in its new type, or without
+    it where it can't convert, so the next write of it counts as new; None when
+    the row has none to convert."""
+    source = raw if isinstance(raw, dict) else {}
+    if source.get(field.name) is None:
+        return None
+    try:
+        return {**source, field.name: as_stored(field, source[field.name])}
+    except (TypeError, ValueError):
+        return {k: v for k, v in source.items() if k != field.name}
 
 
 async def _strip_field(tx: Any, collection_id: str, name: str) -> None:

@@ -70,6 +70,7 @@ async def resolve_collection(
         "index": index,
         "collection_id": source.id,
         "collection_name": source.name,
+        "collection_named_from_outside": source.named_from_outside,
     }
     if isinstance(section, CollectionTableSection):
         return await _table(
@@ -203,6 +204,7 @@ async def _board(
         **base,
         title=section.title,
         group_by=group.name,
+        group_named_from_outside=group.named_from_outside,
         card_title=_column(title),
         card_fields=[_column(f) for f in fields],
         columns=columns,
@@ -343,6 +345,7 @@ def _column(field: CollectionField) -> PageTableColumn:
         type=field.type,
         options=field.options,
         unit=field.unit,
+        named_from_outside=field.named_from_outside,
         target=field.target,
         many=field.many,
     )

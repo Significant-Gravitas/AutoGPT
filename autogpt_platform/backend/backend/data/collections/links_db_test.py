@@ -15,6 +15,8 @@ from backend.util.test import SpinTestServer
 
 from . import db, links
 from .model import (
+    OTTO,
+    OWNER,
     CollectionError,
     Condition,
     FieldSpec,
@@ -57,8 +59,11 @@ async def crm(user_id: str) -> dict[str, str]:
         "Companies",
         [FieldSpec(name="domain", type=TEXT), FieldSpec(name="name", type=TEXT)],
         key_field="domain",
+        writer=OWNER,
     )
-    await db.change_schema(user_id, companies.id, SchemaChange(title_field="name"))
+    await db.change_schema(
+        user_id, companies.id, SchemaChange(title_field="name"), writer=OWNER
+    )
     await db.write_rows(
         user_id,
         "Companies",
@@ -78,6 +83,7 @@ async def crm(user_id: str) -> dict[str, str]:
             FieldSpec(name="partners", type=LINK, target="companies", many=True),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     ids = {row.key: row.id for row in (await _rows(user_id, "Companies"))}
     return {"companies": companies.id, "deals": deals.id, **ids}
@@ -143,6 +149,7 @@ async def test_two_writers_naming_one_missing_key_at_once_add_one_row(
             FieldSpec(name="employer", type=LINK, target="Companies"),
         ],
         key_field="email",
+        writer=OWNER,
     )
     barrier = asyncio.Barrier(2)
     real = links._add_by_key
@@ -182,6 +189,75 @@ async def test_two_writers_naming_one_missing_key_at_once_add_one_row(
     assert deal.rows[0].values["company"] == acme[0].id
     assert contact.rows[0].values["employer"] == acme[0].id
     assert acme[0].values == {"domain": "acme.com"}
+
+
+async def test_a_link_finds_a_select_keyed_row_in_any_case(user_id: str):
+    await db.create_collection(
+        user_id,
+        "Stages",
+        [FieldSpec(name="stage", type=FieldType.SELECT, options=["Booked"])],
+        key_field="stage",
+        writer=OWNER,
+    )
+    await db.write_rows(user_id, "Stages", [{"stage": "Booked"}], writer=SYNC)
+    await db.create_collection(
+        user_id,
+        "Jobs",
+        [
+            FieldSpec(name="job", type=TEXT),
+            FieldSpec(name="stage", type=LINK, target="Stages"),
+        ],
+        key_field="job",
+        writer=OWNER,
+    )
+    (booked,) = await _rows(user_id, "Stages")
+
+    result = await db.write_rows(
+        user_id,
+        "Jobs",
+        [{"job": "Move", "stage": "BOOKED"}],
+        writer=SYNC,
+        create_missing_links=True,
+    )
+
+    # Matched as a write stores the option, so no second "BOOKED" row is added.
+    assert result.rows[0].values["stage"] == booked.id
+    assert [row.key for row in await _rows(user_id, "Stages")] == ["Booked"]
+
+
+@pytest.mark.parametrize(
+    "writer,outside", [(OWNER, False), (OTTO, True)], ids=["the owner's", "Otto's"]
+)
+async def test_fields_declared_beside_a_link_are_named_by_who_declared_them(
+    user_id: str, crm: dict[str, str], writer: str, outside: bool
+):
+    created = await db.create_collection(
+        user_id,
+        "Referrals",
+        [
+            FieldSpec(name="note", type=TEXT),
+            FieldSpec(name="from", type=LINK, target="Companies"),
+        ],
+        writer=writer,
+    )
+    changed = await db.change_schema(
+        user_id,
+        created.id,
+        SchemaChange(
+            add_fields=[
+                FieldSpec(name="stage", type=TEXT),
+                FieldSpec(name="to", type=LINK, target="Companies"),
+            ]
+        ),
+        writer=writer,
+    )
+
+    assert {f.name: f.named_from_outside for f in changed.fields} == {
+        "note": outside,
+        "from": outside,
+        "stage": outside,
+        "to": outside,
+    }
 
 
 async def test_deleting_a_linked_row_clears_its_links_and_keeps_the_rows(
@@ -246,7 +322,11 @@ async def test_deleting_a_parent_deletes_the_rows_it_owns_and_nothing_else(
     user_id: str,
 ):
     await db.create_collection(
-        user_id, "Invoices", [FieldSpec(name="invoice_no", type=TEXT)], "invoice_no"
+        user_id,
+        "Invoices",
+        [FieldSpec(name="invoice_no", type=TEXT)],
+        "invoice_no",
+        writer=OWNER,
     )
     await db.create_collection(
         user_id,
@@ -256,6 +336,7 @@ async def test_deleting_a_parent_deletes_the_rows_it_owns_and_nothing_else(
             FieldSpec(name="invoice", type=LINK, target="Invoices", owns=True),
         ],
         "line",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -294,6 +375,7 @@ async def test_a_row_can_belong_to_neither_itself_nor_a_row_below_it(user_id: st
             FieldSpec(name="related", type=LINK, target="Tasks", many=True),
         ],
         "task",
+        writer=OWNER,
     )
     await db.write_rows(user_id, "Tasks", [{"task": "Launch"}], writer=SYNC)
     await db.write_rows(
@@ -329,6 +411,7 @@ async def test_an_ownership_chain_deeper_than_fifty_rows_is_walked_to_its_end(
             FieldSpec(name="after", type=LINK, target="Steps", owns=True),
         ],
         "step",
+        writer=OWNER,
     )
     chain = [{"step": "s0"}] + [
         {"step": f"s{i}", "after": f"s{i - 1}"} for i in range(1, 52)
@@ -354,6 +437,7 @@ async def test_a_row_a_missing_self_link_adds_counts_toward_the_row_limit(
             FieldSpec(name="after", type=LINK, target="Tasks"),
         ],
         "task",
+        writer=OWNER,
     )
     await db.write_rows(user_id, "Tasks", [{"task": "Plan"}], writer=SYNC)
 
@@ -374,7 +458,7 @@ async def test_another_users_collection_and_rows_are_no_link_target(
 ):
     other = await _user()
     theirs = await db.create_collection(
-        other, "Vendors", [FieldSpec(name="vendor", type=TEXT)], "vendor"
+        other, "Vendors", [FieldSpec(name="vendor", type=TEXT)], "vendor", writer=OWNER
     )
     written = await db.write_rows(
         other, "Vendors", [{"vendor": "Nordkai"}], writer=SYNC
@@ -388,6 +472,7 @@ async def test_another_users_collection_and_rows_are_no_link_target(
                 SchemaChange(
                     add_fields=[FieldSpec(name="vendor", type=LINK, target=target)]
                 ),
+                writer=OWNER,
             )
     with pytest.raises(CollectionError, match="has no row"):
         await _deal(user_id, {"deal": "Pilot", "company": written.rows[0].id})
@@ -431,9 +516,12 @@ async def test_the_link_table_follows_the_cells_through_every_write(
         user_id,
         deals,
         SchemaChange(rename_fields=[FieldRename(field="company", to="account")]),
+        writer=OWNER,
     )
     assert await _link_triples(deals) == await _cell_triples(deals)
-    await db.change_schema(user_id, deals, SchemaChange(remove_fields=["account"]))
+    await db.change_schema(
+        user_id, deals, SchemaChange(remove_fields=["account"]), writer=OWNER
+    )
     assert {t[1] for t in await _link_triples(deals)} == {"partners"}
 
 
@@ -444,7 +532,10 @@ async def test_a_collection_others_link_to_is_kept_until_they_stop(
         await db.delete_collection(user_id, "Companies")
 
     await db.change_schema(
-        user_id, "Deals", SchemaChange(remove_fields=["company", "partners"])
+        user_id,
+        "Deals",
+        SchemaChange(remove_fields=["company", "partners"]),
+        writer=OWNER,
     )
     assert await db.delete_collection(user_id, "Companies") is True
 
@@ -560,6 +651,7 @@ async def test_accepting_a_held_parent_cannot_close_an_ownership_cycle(user_id: 
             FieldSpec(name="parent", type=LINK, target="Tasks", owns=True),
         ],
         "task",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id, "Tasks", [{"task": "Launch"}, {"task": "Brief"}], writer=SYNC
