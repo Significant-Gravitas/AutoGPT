@@ -28,6 +28,7 @@ from backend.copilot.tools.base import BaseTool, without_card_hints
 from backend.copilot.tools.run_agent import RunAgentInput
 from backend.data.credit import get_credit_model
 
+from .idempotency import MAX_KEY_LENGTH
 from .rate_limit import file_upload_limiter, graph_exec_limiter, search_limiter
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ SERVER_ARGUMENTS: dict[str, dict[str, dict[str, Any]]] = {
     "run_agent": {
         RETRY_KEY: {
             "type": "string",
-            "maxLength": 255,
+            "maxLength": MAX_KEY_LENGTH,
             "description": (
                 "A value you choose so a retry can't start a second run. Repeating "
                 "a call with the same value returns the run the first call started. "

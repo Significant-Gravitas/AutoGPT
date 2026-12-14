@@ -30,6 +30,8 @@ from .tenancy import TenantContext, in_tenant
 logger = logging.getLogger(__name__)
 
 IDEMPOTENCY_HEADER = "Idempotency-Key"
+# The longest key either surface takes: the REST header and MCP's argument.
+MAX_KEY_LENGTH = 255
 
 # Long enough to cover any sane retry window, short enough that a key is not a
 # permanent reservation on a name the caller picked.
@@ -40,7 +42,7 @@ def idempotency_key(
     key: Optional[str] = Header(
         default=None,
         alias=IDEMPOTENCY_HEADER,
-        max_length=255,
+        max_length=MAX_KEY_LENGTH,
         description=(
             "Retry-safety token. Repeating a request with the same value returns "
             "the run the first one started instead of starting another. Scoped to "

@@ -12,7 +12,7 @@ call is still running is refused, and the key sent with other arguments is
 refused. Refusals come back as the tool's own error JSON.
 """
 
-import json
+import logging
 from typing import Any, Awaitable, Callable, Protocol
 
 from fastapi import HTTPException
@@ -24,16 +24,16 @@ from backend.api.features.library import db as library_db
 from backend.copilot.tools.models import (
     ErrorResponse,
     ExecutionStartedResponse,
-    ResponseType,
     ToolResponseBase,
     answering_external_caller,
 )
 from backend.data import execution as execution_db
+from backend.executor.run_started import reporting_started_runs
 
-from .idempotency import RunClaim, claim_key, request_fingerprint
+from .idempotency import MAX_KEY_LENGTH, RunClaim, claim_key, request_fingerprint
 from .mcp_calls import RETRY_KEY, starts_a_paid_run
 
-_MAX_KEY_LENGTH = 255
+logger = logging.getLogger(__name__)
 
 
 class ToolReply(BaseModel):
@@ -55,9 +55,9 @@ def retry_key(value: Any) -> str | None:
     """The key a call sent, or None for none; a blank value is no key."""
     if value is None:
         return None
-    if not isinstance(value, str) or len(value) > _MAX_KEY_LENGTH:
+    if not isinstance(value, str) or len(value) > MAX_KEY_LENGTH:
         raise ToolError(
-            f"{RETRY_KEY} must be a string of at most {_MAX_KEY_LENGTH} characters"
+            f"{RETRY_KEY} must be a string of at most {MAX_KEY_LENGTH} characters"
         )
     return value.strip() or None
 
@@ -73,7 +73,8 @@ async def run_with_retry_key(
 
     Only a call that starts a paid run takes the key: a schedule is safe to
     repeat already, since the duplicate check returns the existing schedule.
-    A call refused or failed before it started a run frees the key.
+    The key points at the run from the moment it is queued, so a call that
+    fails or is cancelled after that keeps it; one that queued nothing frees it.
     """
     if key is None or not starts_a_paid_run(args):
         return await run()
@@ -87,19 +88,20 @@ async def run_with_retry_key(
     try:
         await claim_key(claim)
     except HTTPException as e:
-        return _refusal(e, key)
+        return _refusal(_REFUSALS.get(e.status_code, _UNAVAILABLE), key)
     if claim.existing_run_id is not None:
-        return await _replay(claim.existing_run_id, tenant)
+        try:
+            return await _replay(claim.existing_run_id, tenant)
+        except Exception:
+            # As for the tool itself: the caller gets no internal error text.
+            logger.exception("Could not read back the run a retry key started")
+            return _refusal(_UNAVAILABLE, key)
     try:
-        reply = await run()
-    except BaseException:
+        with reporting_started_runs(claim.record):
+            return await run()
+    finally:
+        # A no-op once the run was recorded, however the call ended.
         await claim.release()
-        raise
-    if run_id := _started_run(reply):
-        await claim.record(run_id)
-    else:
-        await claim.release()
-    return reply
 
 
 _REFUSALS = {
@@ -119,8 +121,8 @@ _UNAVAILABLE = (
 )
 
 
-def _refusal(error: HTTPException, key: str) -> ToolReply:
-    code, message = _REFUSALS.get(error.status_code, _UNAVAILABLE)
+def _refusal(refusal: tuple[str, str], key: str) -> ToolReply:
+    code, message = refusal
     return _error(message.format(key=f"{RETRY_KEY} '{key}'"), code)
 
 
@@ -136,9 +138,13 @@ async def _replay(run_id: str, tenant: Tenant) -> ToolReply:
             f"The run this {RETRY_KEY} started, {run_id}, no longer exists.",
             "execution_not_found",
         )
+    # The entry the first call ran: `run_agent` reuses it even when archived,
+    # and never one in another organization.
     agent = await library_db.get_library_agent_by_graph_id(
-        tenant.client_id, run.graph_id
+        tenant.client_id, run.graph_id, include_archived=True
     )
+    if agent and agent.organization_id not in (None, tenant.organization_id):
+        agent = None
     started = ExecutionStartedResponse(
         message=(
             f"A call with this {RETRY_KEY} already started run {run_id}, so it "
@@ -153,22 +159,6 @@ async def _replay(run_id: str, tenant: Tenant) -> ToolReply:
         session_id=None,
     )
     return ToolReply(text=_as_text(started))
-
-
-def _started_run(reply: ToolReply) -> str | None:
-    """The run a reply says the call started, if it started one."""
-    if reply.is_error:
-        return None
-    try:
-        payload = json.loads(reply.text)
-    except ValueError:
-        return None
-    if not isinstance(payload, dict):
-        return None
-    if payload.get("type") != ResponseType.EXECUTION_STARTED.value:
-        return None
-    run_id = payload.get("execution_id")
-    return run_id if isinstance(run_id, str) and run_id else None
 
 
 def _error(message: str, code: str) -> ToolReply:

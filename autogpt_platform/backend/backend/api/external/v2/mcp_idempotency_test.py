@@ -24,6 +24,7 @@ from backend.copilot.tools.models import (
     ExecutionStartedResponse,
 )
 from backend.data.execution import ExecutionStatus
+from backend.executor.run_started import report_started_run
 
 RUN = {"library_agent_id": "agent-1", "inputs": {"topic": "mail"}}
 RUN_SCOPES = [APIKeyPermission.RUN_AGENT, APIKeyPermission.WRITE_SCHEDULE]
@@ -108,14 +109,19 @@ def tool(mocker: pytest_mock.MockFixture, key_store: dict[str, str]) -> mock.Asy
         "backend.api.external.v2.mcp_idempotency.library_db"
         ".get_library_agent_by_graph_id",
         new_callable=mock.AsyncMock,
-        return_value=SimpleNamespace(id="agent-1", name="Mail digest"),
+        return_value=SimpleNamespace(
+            id="agent-1", name="Mail digest", organization_id="org-1"
+        ),
     )
     runs = count(1)
 
     async def start(*_args: Any, **_kwargs: Any) -> ExecutionStartedResponse:
+        run_id = f"run-{next(runs)}"
+        # As `add_graph_execution` does once the run is on the queue.
+        await report_started_run(run_id)
         return ExecutionStartedResponse(
             message="Started",
-            execution_id=f"run-{next(runs)}",
+            execution_id=run_id,
             graph_id="graph-1",
             graph_name="Mail digest",
             session_id=None,
@@ -174,12 +180,15 @@ async def test_a_retry_while_the_first_call_still_runs_is_refused(
 
     tool.side_effect = start_slowly
     first = asyncio.create_task(_call({**RUN, RETRY_KEY: "k-1"}))
-    async with asyncio.timeout(30):
-        await held.wait()
-
-    failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
-    release.set()
-    first_failed, started = await first
+    try:
+        async with asyncio.timeout(30):
+            await held.wait()
+            failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+    finally:
+        # Every way out lets the first call finish, so no request outlives the test.
+        release.set()
+        async with asyncio.timeout(30):
+            first_failed, started = await first
 
     assert failed
     assert retry["type"] == "error"
@@ -302,3 +311,138 @@ async def test_only_run_agents_mcp_schema_offers_the_key():
     ]
     assert offering == ["run_agent"]
     assert RETRY_KEY not in TOOL_REGISTRY["run_agent"].parameters["properties"]
+
+
+async def _queue_then_answer_an_error(*_args: Any, **_kwargs: Any) -> ErrorResponse:
+    """A run queued, then a later step failed, as a preset that can't be saved."""
+    await report_started_run("run-queued")
+    return ErrorResponse(message="An unexpected error occurred", session_id=None)
+
+
+async def _queue_then_raise(*_args: Any, **_kwargs: Any) -> ExecutionStartedResponse:
+    await report_started_run("run-queued")
+    raise RuntimeError("the preset could not be saved")
+
+
+@pytest.mark.parametrize(
+    "first_call",
+    [_queue_then_answer_an_error, _queue_then_raise],
+    ids=["error-reply", "exception"],
+)
+async def test_a_call_that_fails_after_queueing_its_run_keeps_its_key(
+    tool: mock.AsyncMock, first_call
+):
+    """Its retry gets the queued run back: starting another would charge twice."""
+    tool.side_effect = first_call
+
+    first_failed, _ = await _call({**RUN, RETRY_KEY: "k-1"})
+    retry_failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert first_failed
+    assert not retry_failed and retry["execution_id"] == "run-queued"
+    assert tool.await_count == 1
+
+
+async def test_a_call_cancelled_after_queueing_its_run_keeps_its_key(
+    tool: mock.AsyncMock,
+):
+    """A client that hangs up once the run is queued gets that run on retry."""
+    starts = tool.side_effect
+    calls: list[str] = []
+    queued = asyncio.Event()
+
+    async def queue_then_hang(*args: Any, **kwargs: Any) -> ExecutionStartedResponse:
+        calls.append("call")
+        if len(calls) > 1:
+            return await starts(*args, **kwargs)
+        await report_started_run("run-queued")
+        queued.set()
+        await asyncio.Event().wait()  # the client hangs up while this waits
+        raise AssertionError("the call should have been cancelled")
+
+    tool.side_effect = queue_then_hang
+    first = asyncio.create_task(_call({**RUN, RETRY_KEY: "k-1"}))
+    try:
+        async with asyncio.timeout(30):
+            await queued.wait()
+    finally:
+        first.cancel()
+        await asyncio.wait([first], timeout=30)
+    async with asyncio.timeout(30):
+        retry_failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert first.done()
+    assert not retry_failed and retry["execution_id"] == "run-queued"
+    assert calls == ["call"]
+
+
+async def test_a_retry_for_a_run_that_is_gone_says_so(
+    tool: mock.AsyncMock, mocker: pytest_mock.MockFixture
+):
+    await _call({**RUN, RETRY_KEY: "k-1"})
+    mocker.patch(
+        "backend.api.external.v2.mcp_idempotency.execution_db.get_graph_execution",
+        new_callable=mock.AsyncMock,
+        return_value=None,
+    )
+
+    failed, reply = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert failed and reply["error"] == "execution_not_found"
+    assert tool.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "entry, named",
+    [
+        (
+            SimpleNamespace(id="agent-1", name="Mail digest", organization_id="org-1"),
+            True,
+        ),
+        (SimpleNamespace(id="agent-1", name="Mail digest", organization_id=None), True),
+        (SimpleNamespace(id="agent-9", name="Theirs", organization_id="org-2"), False),
+        (None, False),
+    ],
+    ids=["this-organization", "untagged", "another-organization", "none"],
+)
+async def test_a_retry_names_only_the_library_entry_the_first_call_could_run(
+    tool: mock.AsyncMock, mocker: pytest_mock.MockFixture, entry, named
+):
+    """`run_agent` reuses an archived entry, and never one in another organization."""
+    lookup = mocker.patch(
+        "backend.api.external.v2.mcp_idempotency.library_db"
+        ".get_library_agent_by_graph_id",
+        new_callable=mock.AsyncMock,
+        return_value=entry,
+    )
+    await _call({**RUN, RETRY_KEY: "k-1"})
+
+    failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert not failed and retry["execution_id"] == "run-1"
+    lookup.assert_awaited_once_with("user-1", "graph-1", include_archived=True)
+    if named:
+        assert retry["graph_name"] == "Mail digest"
+        assert retry["library_agent_id"] == "agent-1"
+    else:
+        assert retry["graph_name"] == "graph-1"
+        assert "library_agent_id" not in retry
+        assert "library_agent_link" not in retry
+
+
+async def test_a_retry_whose_run_cant_be_read_says_to_retry_shortly(
+    tool: mock.AsyncMock, mocker: pytest_mock.MockFixture
+):
+    """Never the error's own text, which can name the platform's internals."""
+    await _call({**RUN, RETRY_KEY: "k-1"})
+    mocker.patch(
+        "backend.api.external.v2.mcp_idempotency.execution_db.get_graph_execution",
+        new_callable=mock.AsyncMock,
+        side_effect=RuntimeError("could not reach db-internal:5432"),
+    )
+
+    failed, reply = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert failed and reply["error"] == "idempotency_unavailable"
+    assert "db-internal" not in json.dumps(reply)
+    assert tool.await_count == 1
