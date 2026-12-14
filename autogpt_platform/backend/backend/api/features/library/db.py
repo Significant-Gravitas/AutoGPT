@@ -26,7 +26,7 @@ from backend.api.features.store.store_listing_versions import (
     installable_store_version_where,
 )
 from backend.api.utils.validation_errors import bounded_validation_errors
-from backend.data.db import get_database_schema, query_raw_with_schema, transaction
+from backend.data.db import get_database_schema, transaction
 from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
 from backend.data.graph import GraphSettings
@@ -2941,29 +2941,28 @@ async def migrate_webhook_presets_to_new_version(
     # Resolve the trigger block of each pinned version once. A preset is
     # compatible only if its pinned version uses the same trigger block as the
     # new version — that's what guarantees the registered webhook still matches.
-    old_trigger_block_by_version: dict[int, str | None] = {}
+    old_trigger_by_version: dict[int, graph_db.NodeModel] = {}
     for version in {preset.agentGraphVersion for preset in candidates}:
         old_graph = await graph_db.get_graph(new_graph.id, version, user_id=user_id)
-        old_trigger_node = old_graph.webhook_input_node if old_graph else None
-        old_trigger_block_by_version[version] = (
-            old_trigger_node.block_id if old_trigger_node else None
-        )
+        if old_graph and (old_trigger_node := old_graph.webhook_input_node):
+            old_trigger_by_version[version] = old_trigger_node
 
     compatible_ids = {
         preset.id
         for preset in candidates
-        if old_trigger_block_by_version.get(preset.agentGraphVersion)
-        == new_trigger_node.block_id
+        if (old_trigger := old_trigger_by_version.get(preset.agentGraphVersion))
+        and old_trigger.block_id == new_trigger_node.block_id
     }
 
     skipped_presets: list[library_model.SkippedWebhookPreset] = []
     for preset in candidates:
         if preset.id in compatible_ids:
             continue
+        old_trigger = old_trigger_by_version.get(preset.agentGraphVersion)
         logger.warning(
             f"Not migrating preset #{preset.id} for graph #{new_graph.id} to "
             f"v{new_graph.version}: its trigger block "
-            f"({old_trigger_block_by_version.get(preset.agentGraphVersion)}) "
+            f"({old_trigger.block_id if old_trigger else None}) "
             f"differs from the new trigger block ({new_trigger_node.block_id}). "
             f"Preset left pinned to v{preset.agentGraphVersion}; trigger needs "
             f"reconfiguration."
@@ -2986,6 +2985,14 @@ async def migrate_webhook_presets_to_new_version(
     # already bumped a preset past new_graph.version can't be downgraded
     # between the find_many above and this update.
     ids_to_migrate = [preset.id for preset in candidates if preset.id in compatible_ids]
+    # Each preset stores its trigger config under the key of its own pinned
+    # version's trigger node, so the re-key is one update per old version.
+    ids_by_old_version: dict[int, list[str]] = {}
+    for preset in candidates:
+        if preset.id in compatible_ids:
+            ids_by_old_version.setdefault(preset.agentGraphVersion, []).append(
+                preset.id
+            )
     migrate_where: prisma.types.AgentPresetWhereInput = {
         "id": {"in": ids_to_migrate},
         "userId": user_id,
@@ -3007,16 +3014,21 @@ async def migrate_webhook_presets_to_new_version(
             where=migrate_where,
             data={"agentGraphVersion": new_graph.version},
         )
-        # Scoped to presets now pinned to this version so a preset that a
-        # concurrent activation already bumped past it isn't re-keyed to the
+        # The old trigger node names the row, so no stored config is read to
+        # find it. Scoped to presets now pinned to this version so a preset that
+        # a concurrent activation already bumped past it isn't re-keyed to the
         # wrong node.
-        mask_row_ids = await _trigger_mask_row_ids(
-            tx, ids_to_migrate, new_graph.version
-        )
-        await prisma.models.AgentNodeExecutionInputOutput.prisma(tx).update_many(
-            where={"id": {"in": mask_row_ids}},
-            data={"name": library_model.node_input_mask_key(new_trigger_node.id)},
-        )
+        for version, preset_ids in ids_by_old_version.items():
+            await prisma.models.AgentNodeExecutionInputOutput.prisma(tx).update_many(
+                where={
+                    "agentPresetId": {"in": preset_ids},
+                    "name": library_model.node_input_mask_key(
+                        old_trigger_by_version[version].id
+                    ),
+                    "AgentPreset": {"is": {"agentGraphVersion": new_graph.version}},
+                },
+                data={"name": library_model.node_input_mask_key(new_trigger_node.id)},
+            )
 
     if count > 0:
         logger.info(
@@ -3028,31 +3040,6 @@ async def migrate_webhook_presets_to_new_version(
         migrated_count=count,
         skipped_presets=skipped_presets,
     )
-
-
-async def _trigger_mask_row_ids(
-    tx: prisma.Prisma, preset_ids: list[str], graph_version: int
-) -> list[str]:
-    """Each preset's trigger-config row, picked as `stored_trigger_mask_key` picks it
-    (a graph input may use the mask prefix too), without loading any config."""
-    rows = await query_raw_with_schema(
-        """
-        SELECT DISTINCT ON (io."agentPresetId") io."id"
-        FROM {schema_prefix}"AgentNodeExecutionInputOutput" AS io
-        JOIN {schema_prefix}"AgentPreset" AS preset
-            ON preset."id" = io."agentPresetId"
-        WHERE preset."id" = ANY($1::text[])
-            AND preset."agentGraphVersion" = $2
-            AND starts_with(io."name", $3)
-            AND jsonb_typeof(io."data") = 'object'
-        ORDER BY io."agentPresetId", io."time", io."id"
-        """,
-        preset_ids,
-        graph_version,
-        library_model.NODE_INPUT_MASK_PREFIX,
-        client=tx,
-    )
-    return [row["id"] for row in rows]
 
 
 async def delete_preset(user_id: str, preset_id: str) -> None:

@@ -2585,9 +2585,6 @@ async def test_migrate_webhook_presets_rekeys_input_mask(mocker):
     preset_prisma.update_many = AsyncMock(return_value=1)
     mocker.patch("prisma.models.AgentPreset.prisma", return_value=preset_prisma)
 
-    mask_rows = mocker.patch.object(
-        db, "query_raw_with_schema", AsyncMock(return_value=[{"id": "row-1"}])
-    )
     io_prisma = MagicMock()
     io_prisma.update_many = AsyncMock(return_value=1)
     mocker.patch(
@@ -2598,13 +2595,12 @@ async def test_migrate_webhook_presets_rekeys_input_mask(mocker):
 
     await db.migrate_webhook_presets_to_new_version("user-1", new_graph)
 
-    assert mask_rows.await_args.args[1:] == (
-        ["preset-1"],
-        new_graph.version,
-        library_model.NODE_INPUT_MASK_PREFIX,
-    )
     io_prisma.update_many.assert_awaited_once_with(
-        where={"id": {"in": ["row-1"]}},
+        where={
+            "agentPresetId": {"in": ["preset-1"]},
+            "name": library_model.node_input_mask_key(old_trigger.id),
+            "AgentPreset": {"is": {"agentGraphVersion": new_graph.version}},
+        },
         data={"name": library_model.node_input_mask_key(new_trigger.id)},
     )
 
@@ -2613,7 +2609,7 @@ async def test_migrate_webhook_presets_rekeys_input_mask(mocker):
 async def test_a_version_move_rekeys_only_the_trigger_config_row(
     server: SpinTestServer,
 ):
-    """On Postgres: a graph input named with the mask prefix is not trigger
+    """On Postgres: a graph input named with the mask prefix is not the trigger
     config, so it keeps its name while the config row moves to the new node, and
     a preset another activation moved past this version keeps its key."""
     user_id = str(uuid.uuid4())
@@ -2650,7 +2646,8 @@ async def test_a_version_move_rekeys_only_the_trigger_config_row(
         for name in ("p", "bumped")
     ]
     old_key = library_model.node_input_mask_key("oldnode1-x")
-    # The graph input is the older row, so only the object check picks the config.
+    # A mask-prefixed graph input that the old trigger node does not name: only
+    # the exact key tells it from the config row.
     for preset_id, name, value, minute in (
         (preset.id, "_node_input_mask_note", "hello", 0),
         (preset.id, old_key, {"repo": "a/b"}, 1),
@@ -2669,7 +2666,9 @@ async def test_a_version_move_rekeys_only_the_trigger_config_row(
         version=2,
         webhook_input_node=MagicMock(id="newnode2-x", block_id="block-github"),
     )
-    old_graph = MagicMock(webhook_input_node=MagicMock(block_id="block-github"))
+    old_graph = MagicMock(
+        webhook_input_node=MagicMock(id="oldnode1-x", block_id="block-github")
+    )
 
     # A preset may hold up to MAX_PRESET_INPUT_BYTES per config, so the move must
     # never load the stored inputs to find the row it renames.
@@ -2944,7 +2943,9 @@ async def test_presets_move_and_rekey_in_one_transaction_within_the_organization
     mask re-key rides the same transaction, so neither lands without the other."""
     new_trigger = MagicMock(id="newnode1-aaaa", block_id="block-github")
     new_graph = MagicMock(id="graph-1", version=2, webhook_input_node=new_trigger)
-    old_graph = MagicMock(webhook_input_node=MagicMock(block_id="block-github"))
+    old_graph = MagicMock(
+        webhook_input_node=MagicMock(id="oldnode1-bbbb", block_id="block-github")
+    )
     mocker.patch.object(db.graph_db, "get_graph", AsyncMock(return_value=old_graph))
 
     tx = object()
@@ -2965,9 +2966,6 @@ async def test_presets_move_and_rekey_in_one_transaction_within_the_organization
     rows_prisma = mocker.patch(
         "prisma.models.AgentNodeExecutionInputOutput.prisma", return_value=rows
     )
-    mask_rows = mocker.patch.object(
-        db, "query_raw_with_schema", AsyncMock(return_value=[])
-    )
 
     await db.migrate_webhook_presets_to_new_version(
         "user-1", new_graph, organization_ids=frozenset({"org-a"})
@@ -2981,7 +2979,6 @@ async def test_presets_move_and_rekey_in_one_transaction_within_the_organization
     }
     assert preset_prisma.call_args_list[-1] == call(tx)
     assert rows_prisma.call_args_list == [call(tx)]
-    assert mask_rows.await_args.kwargs["client"] is tx
 
 
 @pytest.mark.asyncio
