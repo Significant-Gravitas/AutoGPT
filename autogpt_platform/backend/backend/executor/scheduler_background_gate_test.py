@@ -1,5 +1,5 @@
 """A schedule's firing asks the start gate (`backend.api.org_rollout.
-background_start_allowed`) about the scope its run would start in. The gate's
+background_start_refusal`) about the scope its run would start in. The gate's
 own cases are in ``backend/api/org_rollout_background_*test.py``."""
 
 from types import SimpleNamespace
@@ -15,14 +15,16 @@ async def test_a_legacy_unscoped_schedule_is_gated_with_the_scope_it_resolves_to
     asked about that scope, never about none: asked about none, it would
     refuse every legacy schedule of an account with organizations off."""
     gate = mocker.patch(
-        "backend.executor.scheduler.background_start_allowed",
-        new=mocker.AsyncMock(return_value=True),
+        "backend.executor.scheduler.background_start_refusal",
+        new=mocker.AsyncMock(return_value=None),
     )
-    db = scheduler.get_database_manager_async_client()
+    db = mocker.MagicMock()
     db.resolve_unique_library_agent_scope = mocker.AsyncMock(
         return_value=("org-1", "team-1")
     )
+    db.has_live_resource_access = mocker.AsyncMock(return_value=True)
     db.increment_onboarding_runs = mocker.AsyncMock()
+    mocker.patch.object(scheduler, "get_database_manager_async_client", return_value=db)
     started = mocker.patch.object(
         scheduler.execution_utils,
         "add_graph_execution",
