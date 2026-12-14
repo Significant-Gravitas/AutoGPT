@@ -1235,6 +1235,9 @@ async def test_a_burst_of_messages_looks_the_account_up_once(
     banned = mocker.patch(
         "backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False)
     )
+    # Infinite, so no recheck falls due however long the runner pauses: the
+    # first message still checks, since the socket has no earlier check.
+    mocker.patch.object(ws_api, "ACCOUNT_RECHECK_INTERVAL_S", float("inf"))
     heartbeat = WSMessage(method=WSMethod.HEARTBEAT).model_dump_json()
     mock_websocket.receive_text.side_effect = [heartbeat] * 50 + [WebSocketDisconnect()]
 
@@ -1343,9 +1346,7 @@ async def test_an_error_message_from_the_client_is_logged_below_warning(
 @pytest.mark.parametrize(
     "recheck_interval, replies, close_code",
     [
-        pytest.param(
-            ws_api.ACCOUNT_RECHECK_INTERVAL_S, 5, None, id="inside-the-interval"
-        ),
+        pytest.param(float("inf"), 5, None, id="inside-the-interval"),
         pytest.param(0, 1, 1013, id="recheck-due"),
     ],
 )
@@ -1417,6 +1418,7 @@ async def test_messages_buffered_behind_the_sign_in_are_handled_after_it_in_turn
     banned = mocker.patch(
         "backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False)
     )
+    mocker.patch.object(ws_api, "ACCOUNT_RECHECK_INTERVAL_S", float("inf"))
     ws = _unsigned_socket()
     heartbeat = WSMessage(method=WSMethod.HEARTBEAT).model_dump_json()
     ws.receive_text.side_effect = (
