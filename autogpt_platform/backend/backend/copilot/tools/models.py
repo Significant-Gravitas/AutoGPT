@@ -202,13 +202,20 @@ _APP_PAGES = (
     r"settings/[\w-]+",
     r"marketplace/agent/[\w{}-]+(?:/[\w{}-]+)?",
 )
-# One of those pages in a tool's text, not inside a file path; or a full link,
-# such as one a fetched page carried, which is left as it is with any path in
-# it. Matching the link first keeps a page inside it from being taken.
+# One of those pages in a tool's text, not inside a file path, nor opening a
+# quoted value, which is how tools quote what the caller sent ('{query}', a
+# folder's name) and never a page of their own; or a full link, such as one a
+# fetched page carried, which is left as it is with any path in it. Matching the
+# link first keeps a page inside it from being taken. The scheme is bounded: an
+# MCP caller's own text is rewritten here, on the event loop, and an unbounded
+# one rescans a long run of scheme characters from every position in it.
 _LINK_OR_PAGE = re.compile(
-    r"(?P<link>\b[A-Za-z][A-Za-z0-9+.-]*://\S+)"
-    rf"|(?P<page>(?<![\w/.:~])/(?:{'|'.join(_APP_PAGES)})(?![\w/-]|\.\w))"
+    r"(?P<link>\b[A-Za-z][A-Za-z0-9+.-]{0,31}://\S+)"
+    rf"|(?P<page>(?<![\w/.:~'])/(?:{'|'.join(_APP_PAGES)})(?![\w/-]|\.\w))"
 )
+# Longer text is sent as written: a tool's own text is far shorter, so text this
+# long is mostly what the caller sent, echoed back.
+_MAX_REWRITTEN_CHARS = 100_000
 # The app's Files page (the frontend's `src/app/(platform)/artifacts` route),
 # where a signed-in user finds a workspace file. An external client gets it in
 # place of a `workspace://` reference only the chat resolves; a signed download
@@ -255,6 +262,8 @@ def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _pages_in_full(text: str, app: str) -> str:
+    if len(text) > _MAX_REWRITTEN_CHARS:
+        return text
     return _LINK_OR_PAGE.sub(lambda m: m.group("link") or app + m.group("page"), text)
 
 

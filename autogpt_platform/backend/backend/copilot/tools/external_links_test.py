@@ -3,6 +3,7 @@ a path in the app, so it gets a full link where the chat gets the path, and the
 Files page for a workspace file, never a signed download link."""
 
 import json
+import time
 
 import pytest
 import pytest_mock
@@ -155,12 +156,16 @@ def test_an_external_caller_reads_a_page_in_the_text_as_a_full_link(
         "A full link elsewhere: https://example.com/library/agents/la-1",
         "A page inside a full link: https://example.com/?next=/library",
         "The /settings command, which no tool names as a page",
+        "Folder '/library' created successfully!",
+        "No workflows matching '/library/agents/la-1' found in your library.",
+        "A scheme after a run: 1-https://example.com/?next=/library",
     ],
 )
 def test_text_that_names_no_page_in_the_app_reaches_an_external_caller_as_is(
     text: str,
 ):
-    """A file path or a full link is not a page in the app."""
+    """A file path or a full link is not a page in the app, and a quoted value
+    is what the caller sent, such as a folder's name or a search."""
     assert _as_sent(ErrorResponse(message=text), external=True)["message"] == text
 
 
@@ -208,12 +213,51 @@ def test_a_tool_that_echoes_the_callers_paths_keeps_its_text_as_written():
         ("read_workspace_file", True),
         ("write_workspace_file", True),
         ("delete_workspace_file", True),
+        ("create_folder", True),
+        ("update_folder", True),
+        ("move_folder", True),
+        ("delete_folder", True),
+        ("move_agents_to_folder", True),
+        ("get_doc_page", True),
         ("find_library_agent", False),
         ("view_agent_output", False),
     ],
 )
-def test_only_the_workspace_file_tools_echo_the_callers_paths(tool: str, echoes: bool):
+def test_the_tools_that_echo_what_the_caller_chose_say_so(tool: str, echoes: bool):
+    """Their text holds the caller's own paths and names, which can read as a
+    page in the app; the search tools write pages of their own beside the
+    query, which they quote."""
     assert TOOL_REGISTRY[tool].echoes_caller_paths is echoes
+
+
+def test_an_inner_opt_out_leaves_the_reply_around_it_rewritten():
+    """The opt-out lasts only while the tool that echoes paths answers."""
+    with answering_external_caller(True):
+        with answering_external_caller(True, text_names_pages=False):
+            pass
+        sent = json.loads(ErrorResponse(message="Open /library.").model_dump_json())
+
+    assert sent["message"] == f"Open {APP}/library."
+
+
+def test_a_long_run_without_spaces_is_rewritten_in_one_pass():
+    """An MCP caller's own text is echoed into replies and rewritten on the
+    event loop, so a long run of scheme characters costs one pass rather than
+    one per position in it: unbounded, this took seconds."""
+    text = "a-" * 45_000 + " Open /library."
+
+    started = time.perf_counter()
+    sent = _as_sent(ErrorResponse(message=text), external=True)["message"]
+    elapsed = time.perf_counter() - started
+
+    assert sent.endswith(f" Open {APP}/library.")
+    assert elapsed < 1.0
+
+
+def test_text_past_the_cap_reaches_an_external_caller_as_written():
+    text = "Open /library. " + "x" * models._MAX_REWRITTEN_CHARS
+
+    assert _as_sent(ErrorResponse(message=text), external=True)["message"] == text
 
 
 def test_a_python_dump_for_an_external_caller_has_the_full_links():

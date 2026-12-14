@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 class GetDocPageTool(BaseTool):
     """Tool for fetching full content of a documentation page."""
 
+    echoes_caller_paths = True  # the docs path the caller asked for
+
     @property
     def name(self) -> str:
         return "get_doc_page"

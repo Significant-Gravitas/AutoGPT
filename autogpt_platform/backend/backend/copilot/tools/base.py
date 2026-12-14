@@ -409,9 +409,12 @@ class BaseTool:
     # run such a call on its own, in the order the model wrote it, so a copy
     # made beside the command building the file never stores half of it.
     writes_files: bool = False
-    # True where the tool's text echoes the caller's own paths (the workspace
-    # file tools): an External API client then gets it as written, since a
-    # file at /library is a path there, not the Library page.
+    # True where the tool's text echoes values the caller chose that can read
+    # as a page in the app (workspace paths, folder names, a docs path): an
+    # External API client then gets that text as written, since a file or
+    # folder named /library is not the Library page. `execute` reads it, so a
+    # tool another tool's `_execute` calls directly answers under the outer
+    # tool's setting.
     echoes_caller_paths: bool = False
 
     @property
