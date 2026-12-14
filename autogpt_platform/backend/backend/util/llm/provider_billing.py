@@ -12,12 +12,18 @@ This is deliberately separate from the platform's own credit checks
 balance and must keep telling the user so; nothing here matches their text.
 """
 
+from __future__ import annotations
+
 import logging
 import re
+import sys
+from typing import TYPE_CHECKING
 
-import anthropic
-import openai
 import sentry_sdk
+
+if TYPE_CHECKING:
+    import anthropic
+    import openai
 
 logger = logging.getLogger(__name__)
 
@@ -79,29 +85,53 @@ def is_provider_out_of_credits(error: BaseException | str | None) -> bool:
 def _typed_provider_error(
     error: BaseException,
 ) -> openai.APIError | anthropic.APIError | None:
+    openai_loaded = "openai" in sys.modules
+    anthropic_loaded = "anthropic" in sys.modules
+    if not (openai_loaded or anthropic_loaded):
+        return None
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
-        if isinstance(current, (openai.APIError, anthropic.APIError)):
-            return current
+        if openai_loaded:
+            import openai
+
+            if isinstance(current, openai.APIError):
+                return current
+        if anthropic_loaded:
+            import anthropic
+
+            if isinstance(current, anthropic.APIError):
+                return current
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return None
 
 
 def _typed_error_is_billing(error: openai.APIError | anthropic.APIError) -> bool:
-    if isinstance(error, (openai.APIStatusError, anthropic.APIStatusError)):
-        if error.status_code == 402:
+    if "openai" in sys.modules:
+        import openai
+
+        if isinstance(error, openai.APIStatusError) and error.status_code == 402:
             return True
-    # A mid-stream OpenAI SDK error has no status, only the error object.
-    if isinstance(error, openai.APIError) and error.code in (402, "402"):
-        return True
+        # A mid-stream OpenAI SDK error has no status, only the error object.
+        if isinstance(error, openai.APIError) and error.code in (402, "402"):
+            return True
+    if "anthropic" in sys.modules:
+        import anthropic
+
+        if isinstance(error, anthropic.APIStatusError) and error.status_code == 402:
+            return True
     nested = _error_object(error.body)
     if {nested.get("code"), nested.get("type")} & _BILLING_ERROR_CODES:
         return True
-    if isinstance(error, anthropic.APIError):
-        message = nested.get("message")
-        return isinstance(message, str) and _ANTHROPIC_LOW_BALANCE in message.lower()
+    if "anthropic" in sys.modules:
+        import anthropic
+
+        if isinstance(error, anthropic.APIError):
+            message = nested.get("message")
+            return (
+                isinstance(message, str) and _ANTHROPIC_LOW_BALANCE in message.lower()
+            )
     return False
 
 

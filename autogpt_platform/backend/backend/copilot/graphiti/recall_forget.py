@@ -13,11 +13,11 @@ made before it) and, for forgets made before the marker existed, by
 ``migrations/backfill_legacy_forgets.py``; nothing else writes it.
 """
 
+from __future__ import annotations
+
 import logging
 from datetime import datetime, timezone
-from typing import Any
-
-from graphiti_core.driver.driver import GraphDriver
+from typing import TYPE_CHECKING, Any
 
 from backend.copilot.dream.forget_copies import blank_dream_copies
 
@@ -37,6 +37,9 @@ from .recall_hide import hide
 from .recall_orphans import purge
 from .scope import MemoryScope
 from .scope_lock import FORGET_LOCK_WAIT_SECONDS, LockState, graph_write_lock
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 logger = logging.getLogger(__name__)
 

@@ -11,12 +11,15 @@ a confirmed forget is ``recall_forget.retract``, with the guarantees and
 limits ``graphiti/AGENTS.md`` lists.
 """
 
+from __future__ import annotations
+
 import logging
 from asyncio import sleep
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from graphiti_core.edges import EntityEdge
+if TYPE_CHECKING:
+    from graphiti_core.edges import EntityEdge
 
 from backend.copilot.graphiti.memory_model import (
     ForgetResult,

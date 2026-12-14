@@ -3,7 +3,6 @@ import logging
 from enum import Enum
 from typing import Any, Literal
 
-import openai
 from pydantic import SecretStr, field_validator
 
 from backend.blocks._base import (
@@ -185,6 +184,12 @@ class PerplexityBlock(Block):
         max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """Call Perplexity via OpenRouter and extract annotations."""
+        import openai
+
+        from backend.util.metrics import enable_sentry_sdk_integration
+
+        enable_sentry_sdk_integration("openai")
+
         client = openai.AsyncOpenAI(
             base_url=OPENROUTER_BASE_URL,
             api_key=credentials.api_key.get_secret_value(),

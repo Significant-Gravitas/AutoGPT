@@ -24,13 +24,16 @@ Each write is idempotent, so forgetting again finishes a forget whose
 clean-up failed. The legacy-forget backfill hides through ``scrub`` too.
 """
 
-import logging
-from typing import Any
+from __future__ import annotations
 
-from graphiti_core.driver.driver import GraphDriver
+import logging
+from typing import TYPE_CHECKING, Any
 
 from .memory_model import ForgetResult, MemoryForgetFailure
 from .recall import FORGOTTEN_FACT, forgotten_facts_clause, recallable_episode_predicate
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 logger = logging.getLogger(__name__)
 

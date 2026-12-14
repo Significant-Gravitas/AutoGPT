@@ -25,11 +25,14 @@ Each write is idempotent, so a hard forget repeated after a failure erases
 what the first one left.
 """
 
-from typing import Any
+from __future__ import annotations
 
-from graphiti_core.driver.driver import GraphDriver
+from typing import TYPE_CHECKING, Any
 
 from .recall import FORGOTTEN_FACT
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 
 async def erase(

@@ -25,29 +25,25 @@ episode a dream write placed and is still writing (``write_pending``,
 ``marked_write.py``): graphiti's save of it clears that.
 """
 
-import asyncio
-from datetime import datetime, timezone
-from typing import Any
+from __future__ import annotations
 
-from graphiti_core.driver.driver import GraphDriver
-from graphiti_core.edges import EntityEdge, get_entity_edge_from_record
-from graphiti_core.graph_queries import get_vector_cosine_func_query
-from graphiti_core.models.edges.edge_db_queries import get_entity_edge_return_query
-from graphiti_core.nodes import EpisodicNode, get_episodic_node_from_record
-from graphiti_core.search.search_config import SearchConfig
-from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_RRF
-from graphiti_core.search.search_filters import (
-    ComparisonOperator,
-    DateFilter,
-    SearchFilters,
-)
-from graphiti_core.search.search_utils import DEFAULT_MIN_SCORE
+import asyncio
+import functools
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any
 
 from backend.copilot.dream.ratification_hits import record_memory_hit
 
 from .client import get_graphiti_client
 from .memory_model import MemoryStatus
 from .scope import MemoryScope
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
+    from graphiti_core.edges import EntityEdge
+    from graphiti_core.nodes import EpisodicNode
+    from graphiti_core.search.search_config import SearchConfig
+    from graphiti_core.search.search_filters import SearchFilters
 
 # The ``expiration_reason`` a user's forget records (``recall_forget.retract``).
 USER_FORGET_REASON = "user_signal"
@@ -62,13 +58,28 @@ _LIVE_STATUSES = (MemoryStatus.active, MemoryStatus.tentative)
 # fit text-embedding-3-small's 8,192 tokens: at most one per UTF-8 byte, 4 per character.
 _MAX_QUERY_CHARS = 2_000
 
-# The ``expired_at`` half of the live test, applied inside every graphiti
-# search method so a retired fact never takes one of the ``limit`` slots. The
-# ``status`` half runs in Python (``is_live``): graphiti 0.30 builds no Cypher
-# from ``SearchFilters.property_filters``.
-_LIVE_SEARCH_FILTER = SearchFilters(
-    expired_at=[[DateFilter(comparison_operator=ComparisonOperator.is_null)]]
-)
+
+@functools.cache
+def _live_search_filter() -> SearchFilters:
+    from graphiti_core.search.search_filters import (
+        ComparisonOperator,
+        DateFilter,
+        SearchFilters,
+    )
+
+    # The ``expired_at`` half of the live test, applied inside every graphiti
+    # search method so a retired fact never takes one of the ``limit`` slots. The
+    # ``status`` half runs in Python (``is_live``): graphiti 0.30 builds no Cypher
+    # from ``SearchFilters.property_filters``.
+    return SearchFilters(
+        expired_at=[[DateFilter(comparison_operator=ComparisonOperator.is_null)]]
+    )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_LIVE_SEARCH_FILTER":
+        return _live_search_filter()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def live_fact_predicate(alias: str = "e", *, include_tentative: bool = True) -> str:
@@ -191,13 +202,15 @@ async def search_facts(
     facts again by uuid (``live_now``): a forget that answered meanwhile is
     not returned.
     """
+    from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_RRF
+
     client = await get_graphiti_client(scope.group_id)
     config = (recipe or EDGE_HYBRID_SEARCH_RRF).model_copy(update={"limit": limit})
     results = await client.search_(
         query=query[:_MAX_QUERY_CHARS],
         config=config,
         group_ids=[scope.group_id],
-        search_filter=_LIVE_SEARCH_FILTER,
+        search_filter=_live_search_filter(),
     )
     tentative = include_tentative
     found = [f for f in results.edges if is_live(f, include_tentative=tentative)]
@@ -226,6 +239,11 @@ async def search_forgotten_facts(
 async def _forgotten_by_meaning(
     driver: GraphDriver, group_id: str, vector: list[float], limit: int
 ) -> list[EntityEdge]:
+    from graphiti_core.edges import get_entity_edge_from_record
+    from graphiti_core.graph_queries import get_vector_cosine_func_query
+    from graphiti_core.models.edges.edge_db_queries import get_entity_edge_return_query
+    from graphiti_core.search.search_utils import DEFAULT_MIN_SCORE
+
     provider = driver.provider
     score = get_vector_cosine_func_query("e.fact_embedding", "$search_vector", provider)
     records, _, _ = await driver.execute_query(
@@ -269,6 +287,8 @@ async def recent_episodes(scope: MemoryScope, n: int) -> list[EpisodicNode]:
     qualifying chat turn, and a driver per read would build and connect a
     FalkorDB client each time (``falkordb_driver.open_driver``).
     """
+    from graphiti_core.nodes import get_episodic_node_from_record
+
     client = await get_graphiti_client(scope.group_id)
     records = await recallable_episodes(
         client.driver, scope.group_id, datetime.now(timezone.utc), n

@@ -13,6 +13,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import tempfile
 import uuid
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
@@ -21,11 +22,11 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 import orjson
-from openai import APIConnectionError, APIError
-from openai import omit as openai_omit
-from openai.types import CompletionUsage
-from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from openai.types import CompletionUsage
+    from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
 
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot import engine_switch
@@ -426,7 +427,7 @@ _MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024
 _OPENROUTER_INCLUDE_USAGE_COST = {"usage": {"include": True}}
 
 
-def _extract_usage_cost(usage: CompletionUsage) -> float | None:
+def _extract_usage_cost(usage: "CompletionUsage") -> float | None:
     """Return the provider-reported USD cost on a streaming usage chunk.
 
     OpenRouter piggybacks a ``cost`` field on the OpenAI-compatible usage
@@ -536,9 +537,9 @@ async def _prepare_baseline_attachments(
 
 
 def _filter_tools_by_permissions(
-    tools: list[ChatCompletionToolParam],
+    tools: "list[ChatCompletionToolParam]",
     permissions: "CopilotPermissions",
-) -> list[ChatCompletionToolParam]:
+) -> "list[ChatCompletionToolParam]":
     """Filter OpenAI-format tools based on CopilotPermissions.
 
     Uses short tool names (the ``function.name`` field) to compute the
@@ -1040,7 +1041,7 @@ async def _baseline_llm_caller(
         else:
             final_messages = messages
             extra_headers = None
-        typed_messages = cast(list[ChatCompletionMessageParam], final_messages)
+        typed_messages = cast("list[ChatCompletionMessageParam]", final_messages)
         # The wire format must match the endpoint ``main_client_credentials``
         # actually dialed — ``baseline_provider`` is the shared truth for both
         # (local → openrouter_active → anthropic). Keying on
@@ -1085,6 +1086,8 @@ async def _baseline_llm_caller(
             if thinking_param:
                 extra_body.update(thinking_param)
         # Direct: Anthropic requires max_tokens > budget_tokens explicitly; OR injects a default.
+        from openai import omit as openai_omit
+
         max_tokens_arg: int | Any = openai_omit
         if (
             not is_openrouter_transport
@@ -1239,10 +1242,12 @@ async def _baseline_llm_caller(
                 unreported = False
             # The SDK uses bare APIError for an error SSE event. Transport and
             # response-validation subclasses do not establish provider failure.
+            openai_mod = sys.modules.get("openai")
             if (
                 baseline_provider == "anthropic"
-                and type(error) is APIError
-                and error.body is not None
+                and openai_mod is not None
+                and type(error) is openai_mod.APIError
+                and getattr(error, "body", None) is not None
             ):
                 # Anthropic doesn't bill a request it failed itself.
                 unreported = False
@@ -1795,7 +1800,12 @@ def _humanize_baseline_error(e: Exception) -> str:
     operator's LLM backend (Ollama/vLLM/…) isn't running — say so, instead of
     surfacing a bare "Connection error.".
     """
-    if isinstance(e, APIConnectionError) and config.effective_transport == "local":
+    openai_mod = sys.modules.get("openai")
+    if (
+        openai_mod is not None
+        and isinstance(e, openai_mod.APIConnectionError)
+        and config.effective_transport == "local"
+    ):
         return (
             f"Can't reach the local LLM backend at {config.base_url}. Make sure "
             "your model server is running — for Ollama, start it with "
@@ -2916,7 +2926,7 @@ async def stream_chat_completion_baseline(
     # the gate stays narrow (see :func:`_supports_prompt_cache_markers`).
     if _supports_prompt_cache_markers(active_model):
         tools = cast(
-            list[ChatCompletionToolParam], _mark_tools_with_cache_control(tools)
+            "list[ChatCompletionToolParam]", _mark_tools_with_cache_control(tools)
         )
 
     try:

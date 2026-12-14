@@ -34,17 +34,22 @@ stamps compare by time as plain strings in Cypher, in the dedupe below and in
 ``spared_by_recall``.
 """
 
+from __future__ import annotations
+
 import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
-from graphiti_core.driver.driver import GraphDriver
 from pydantic import BaseModel, ConfigDict
 
 from .falkordb_driver import open_driver
 from .memory_model import RecallStamp as RecallStamp
 from .recall import live_fact_predicate, record_hit
 from .scope import MemoryScope
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 logger = logging.getLogger(__name__)
 

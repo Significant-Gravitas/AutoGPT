@@ -193,6 +193,9 @@ WORKDIR /app/autogpt_platform/backend
 # The .venv includes the generated Prisma client
 COPY --from=builder /app/autogpt_platform/backend/.venv ./.venv
 ENV PATH="/app/autogpt_platform/backend/.venv/bin:$PATH"
+# Cap glibc per-thread malloc arenas so FastAPI's worker thread pool does not
+# retain dozens of fragmented 64 MiB arenas in Linux containers.
+ENV MALLOC_ARENA_MAX=2
 
 # Dependencies end here; AutoGPT code starts below. The single-container
 # image builds on server-base so its own dependencies sit under the code.

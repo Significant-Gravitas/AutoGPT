@@ -5,15 +5,13 @@ group_id. This module provides one asyncio.Queue per resolved memory group so
 Otto and each hired expert serialize their own writes independently.
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import weakref
 from datetime import datetime, timezone
-from typing import Any
-
-from graphiti_core import Graphiti
-from graphiti_core.graphiti import AddEpisodeResults
-from graphiti_core.nodes import EpisodeType
+from typing import TYPE_CHECKING, Any
 
 from backend.copilot.chat_platform_header import (
     attribute_chat_platform_speakers,
@@ -27,10 +25,13 @@ from . import marked_write
 from .client import ensure_indices_once, get_graphiti_client
 from .memory_model import MemoryStatus
 from .recall_citations import Citations, rests_on_a_forget
-from .recall_ingest import previous_episode_uuids
 from .scope import MemoryScope
 from .scope_lock import INGEST_LOCK_WAIT_SECONDS, LockState, graph_write_lock
 from .types import EDGE_TYPE_MAP, EDGE_TYPES, ENTITY_TYPES
+
+if TYPE_CHECKING:
+    from graphiti_core import Graphiti
+    from graphiti_core.graphiti import AddEpisodeResults
 
 logger = logging.getLogger(__name__)
 
@@ -627,6 +628,8 @@ async def _add_episode(
     placed under it first (``marked_write.placed``), after the earlier
     episodes are read, and graphiti writes over it.
     """
+    from .recall_ingest import previous_episode_uuids
+
     previous = await previous_episode_uuids(
         client.driver, group_id, payload["reference_time"], payload["source"]
     )
@@ -686,6 +689,8 @@ async def enqueue_conversation_turn(
         episode_body_for_graphiti = f"{user_display_name}: {own_words}"
 
     source_description = f"User message in session {session_id}"
+
+    from graphiti_core.nodes import EpisodeType
 
     queued = await _enqueue_payload(
         scope,
@@ -768,6 +773,8 @@ async def enqueue_episode(
             f"rejecting episode {name!r}"
         )
         return False
+
+    from graphiti_core.nodes import EpisodeType
 
     source = EpisodeType.json if is_json else EpisodeType.text
 

@@ -7,18 +7,12 @@ retrieving, listing, deleting, and bulk operations on webset items.
 
 import time
 from asyncio import sleep
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from exa_py import AsyncExa
-from exa_py.websets.types import WebsetItem as SdkWebsetItem
-from exa_py.websets.types import (
-    WebsetItemArticleProperties,
-    WebsetItemCompanyProperties,
-    WebsetItemCustomProperties,
-    WebsetItemPersonProperties,
-    WebsetItemResearchPaperProperties,
-)
 from pydantic import AnyUrl, BaseModel
+
+if TYPE_CHECKING:
+    from exa_py.websets.types import WebsetItem as SdkWebsetItem
 
 from backend.blocks._platform_credentials import refuse_platform_credentials
 from backend.sdk import (
@@ -36,6 +30,13 @@ from backend.sdk import (
 from ._config import exa
 from .helpers import merge_exa_cost
 from .websets_api import ExaWebsetsBlockBase
+
+
+def AsyncExa(*args: Any, **kwargs: Any) -> Any:
+    from exa_py import AsyncExa as _AsyncExa
+
+    return _AsyncExa(*args, **kwargs)
+
 
 # GET /v0/websets/{id}/items returns at most this many items per page.
 ITEMS_PAGE_MAX = 100
@@ -91,8 +92,16 @@ class WebsetItemModel(BaseModel):
     source_id: str | None = None
 
     @classmethod
-    def from_sdk(cls, item: SdkWebsetItem) -> "WebsetItemModel":
+    def from_sdk(cls, item: "SdkWebsetItem") -> "WebsetItemModel":
         """Convert SDK WebsetItem to our stable model."""
+        from exa_py.websets.types import (
+            WebsetItemArticleProperties,
+            WebsetItemCompanyProperties,
+            WebsetItemCustomProperties,
+            WebsetItemPersonProperties,
+            WebsetItemResearchPaperProperties,
+        )
+
         # Extract properties from the union type
         properties_dict = {}
         url_value = None

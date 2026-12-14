@@ -44,11 +44,11 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
-from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver, open_driver
+from backend.copilot.graphiti.falkordb_driver import open_driver
 from backend.copilot.graphiti.guarded_writes import (
     WriteOutcome,
     invalidate_entity_direct_neighbors,
@@ -56,6 +56,9 @@ from backend.copilot.graphiti.guarded_writes import (
     supersede_unless_recalled,
 )
 from backend.copilot.graphiti.scope import MemoryScope
+
+if TYPE_CHECKING:
+    from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .batch_submit import read_input_bundle

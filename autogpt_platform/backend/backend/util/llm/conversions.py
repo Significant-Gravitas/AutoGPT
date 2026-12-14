@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
-import anthropic
-from anthropic.types import ToolParam
-from openai.types.chat import ChatCompletion as OpenAIChatCompletion
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    import anthropic
+    from anthropic.types import ToolParam
+    from openai.types.chat import ChatCompletion as OpenAIChatCompletion
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +65,8 @@ def convert_openai_tool_fmt_to_anthropic(
     rejects an empty tools array with HTTP 400).
     """
     if not openai_tools or len(openai_tools) == 0:
+        import anthropic
+
         return anthropic.NOT_GIVEN
 
     anthropic_tools: list[ToolParam] = []

@@ -349,3 +349,192 @@ assert not errors, f"Unexpected errors: {errors}"
 """,
         timeout=120,
     )
+
+
+def test_heavy_sdk_imports_are_deferred_at_module_import_time() -> None:
+    _run_python_in_clean_subprocess(
+        """
+import sys
+
+modules_to_import = [
+    "backend.copilot.graphiti.falkordb_driver",
+    "backend.copilot.graphiti.falkordb_projection",
+    "backend.copilot.graphiti.fact_attributes",
+    "backend.copilot.graphiti.recall",
+    "backend.copilot.graphiti.context",
+    "backend.copilot.graphiti.context_refresh",
+    "backend.copilot.graphiti.guarded_writes",
+    "backend.copilot.graphiti.ingest",
+    "backend.copilot.dream.ratification",
+    "backend.copilot.dream.demotions",
+    "backend.api.features.experts.avatar_generation",
+    "backend.api.features.onboarding_dump.interview_details",
+    "backend.copilot.onboarding_interview_details",
+    "backend.util.llm.providers",
+    "backend.util.llm.conversions",
+    "backend.util.llm.prompt_refusal",
+    "backend.util.llm.provider_billing",
+    "backend.util.llm.request_too_large",
+    "backend.copilot.model",
+    "backend.copilot.provider_failure",
+    "backend.copilot.provider_failure_wording",
+    "backend.copilot.service",
+    "backend.copilot.baseline.service",
+    "backend.copilot.tools.graphiti_forget",
+    "backend.copilot.tools.graphiti_search",
+    "backend.copilot.tools.web_search",
+    "backend.blocks.llm",
+    "backend.blocks.llm_errors",
+    "backend.blocks.codex",
+    "backend.blocks.perplexity",
+    "backend.blocks.exa.websets_enrichment",
+    "backend.blocks.exa.websets_import_export",
+    "backend.blocks.exa.websets_items",
+    "backend.blocks.exa.websets_polling",
+]
+for mod_name in modules_to_import:
+    __import__(mod_name)
+
+forbidden = (
+    "graphiti_core",
+    "neo4j",
+    "pandas",
+    "pyarrow",
+    "google.genai",
+    "anthropic",
+    "openai",
+    "groq",
+)
+loaded = [name for name in forbidden if name in sys.modules]
+assert not loaded, f"Heavy SDKs eagerly imported: {loaded}"
+
+# Cold-state helpers must work without triggering SDK imports.
+from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.provider_failure import classify
+from backend.copilot.provider_failure_wording import chatgpt_message
+from backend.util.llm.prompt_refusal import is_prompt_refused
+from backend.util.llm.provider_billing import is_provider_out_of_credits
+from backend.util.llm.request_too_large import is_request_too_large
+
+probe_err = ValueError("not an sdk error")
+assert classify(probe_err) is None
+assert chatgpt_message(probe_err) is None
+assert is_prompt_refused(probe_err) is False
+assert is_request_too_large(probe_err) is False
+assert is_provider_out_of_credits(probe_err) is False
+
+session = ChatSession.model_construct(
+    messages=[
+        ChatMessage(role="system", content="hi"),
+        ChatMessage(role="user", content="hello"),
+        ChatMessage(
+            role="assistant",
+            content="calling",
+            tool_calls=[
+                {"id": "tc1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+            ],
+        ),
+        ChatMessage(role="tool", content="ok", tool_call_id="tc1"),
+    ],
+)
+wire = session.to_openai_messages()
+assert [m["role"] for m in wire] == ["system", "user", "assistant", "tool"]
+assert wire[2]["tool_calls"][0]["function"]["name"] == "f"
+
+loaded_after = [name for name in forbidden if name in sys.modules]
+assert not loaded_after, f"Heavy SDKs imported during cold helper checks: {loaded_after}"
+"""
+    )
+
+
+def test_lazy_sdk_compatibility_exports_resolve_on_demand() -> None:
+    _run_python_in_clean_subprocess(
+        """
+import sys
+from unittest.mock import patch
+
+import httpx
+
+import backend.copilot.graphiti.context_refresh as context_refresh
+import backend.copilot.graphiti.fact_attributes as fact_attributes
+import backend.copilot.graphiti.falkordb_driver as falkordb_driver
+import backend.copilot.graphiti.recall as recall
+import backend.copilot.provider_failure as provider_failure
+import backend.copilot.provider_failure_wording as provider_failure_wording
+import backend.util.llm.providers as providers
+
+assert "openai" not in sys.modules
+assert "anthropic" not in sys.modules
+assert "graphiti_core" not in sys.modules
+
+# providers.openai / providers.anthropic preserve patch() compatibility.
+with patch("backend.util.llm.providers.openai.AsyncOpenAI") as mock_oai:
+    assert providers.openai.AsyncOpenAI is mock_oai
+with patch("backend.util.llm.providers.anthropic.AsyncAnthropic") as mock_ant:
+    assert providers.anthropic.AsyncAnthropic is mock_ant
+assert "openai" in sys.modules
+assert "anthropic" in sys.modules
+
+# Once openai is loaded, error classifiers recognize real OpenAI exceptions.
+import openai
+
+req = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+resp = httpx.Response(401, request=req)
+auth_err = openai.AuthenticationError("bad key", response=resp, body=None)
+failure = provider_failure.classify(auth_err, auth_provider="codex")
+assert failure is not None
+assert failure.kind is provider_failure.ProviderFailureKind.AUTH_EXPIRED
+assert provider_failure_wording.chatgpt_message(auth_err) is not None
+
+# Graphiti lazy compatibility exports preserve identity and types.
+assert context_refresh.REFRESH_RECIPE is context_refresh.REFRESH_RECIPE
+assert falkordb_driver.AutoGPTFalkorDriver is falkordb_driver.AutoGPTFalkorDriver
+assert fact_attributes.SAVE_CLAUSES is fact_attributes.SAVE_CLAUSES
+assert fact_attributes.MERGING_SAVES is fact_attributes.MERGING_SAVES
+assert fact_attributes.EdgeMergingSession is fact_attributes.EdgeMergingSession
+assert recall._LIVE_SEARCH_FILTER is recall._LIVE_SEARCH_FILTER
+assert "graphiti_core" in sys.modules
+"""
+    )
+
+
+def test_sentry_init_disables_auto_enabling_integrations_and_attaches_sdk_lazily() -> (
+    None
+):
+    _run_python_in_clean_subprocess(
+        """
+import os
+import sys
+
+# Clean subprocess has no pytest loaded, so sentry_init() actually runs.
+os.environ.pop("PYTEST_CURRENT_TEST", None)
+os.environ["SENTRY_DSN"] = "https://key@sentry.invalid/1"
+
+import sentry_sdk
+from backend.util import clients, metrics
+
+metrics.sentry_init()
+client = sentry_sdk.get_client()
+assert client.is_active()
+assert {"fastapi", "starlette", "httpx", "redis", "aiohttp"} <= set(client.integrations)
+
+for heavy in ("anthropic", "openai", "google.genai", "sqlalchemy", "mcp"):
+    assert heavy not in sys.modules, f"sentry_init eagerly imported {heavy}"
+
+# Shared OpenAI client factory attaches the deferred OpenAI integration.
+clients._openai_client("sk-test")
+assert "openai" in client.integrations
+from sentry_sdk.integrations.openai import OpenAIIntegration
+oai_inst = client.get_integration(OpenAIIntegration)
+assert oai_inst is not None
+assert oai_inst.include_prompts is False
+
+# Lazily enabling Anthropic attaches it with prompts disabled.
+metrics.enable_sentry_sdk_integration("anthropic")
+assert "anthropic" in client.integrations
+from sentry_sdk.integrations.anthropic import AnthropicIntegration
+inst = client.get_integration(AnthropicIntegration)
+assert inst is not None
+assert inst.include_prompts is False
+"""
+    )

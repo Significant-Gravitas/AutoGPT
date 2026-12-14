@@ -1,10 +1,11 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from openai import AsyncOpenAI
-from openai.types.responses import Response as OpenAIResponse
 from pydantic import SecretStr
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI as _AsyncOpenAI
 
 from backend.blocks._base import (
     DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
@@ -34,6 +35,17 @@ from backend.integrations.codex.transport import get_codex_transport
 from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.providers import ProviderName
 from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
+
+
+# Kept at module scope so tests can patch ``backend.blocks.codex.AsyncOpenAI``
+# without eagerly importing the OpenAI SDK at module import time.
+def AsyncOpenAI(*args: Any, **kwargs: Any) -> "_AsyncOpenAI":
+    from openai import AsyncOpenAI as _RealAsyncOpenAI
+
+    from backend.util.metrics import enable_sentry_sdk_integration
+
+    enable_sentry_sdk_integration("openai")
+    return _RealAsyncOpenAI(*args, **kwargs)
 
 
 @dataclass
@@ -329,6 +341,8 @@ class CodeGenerationBlock(Block):
         reasoning_effort: CodexReasoningEffort,
     ) -> CodexCallResult:
         """Invoke the OpenAI Responses API."""
+        from openai.types.responses import Response as OpenAIResponse
+
         client = AsyncOpenAI(api_key=credentials.api_key.get_secret_value())
 
         request_payload: dict[str, Any] = {

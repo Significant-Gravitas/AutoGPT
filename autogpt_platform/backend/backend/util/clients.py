@@ -12,6 +12,7 @@ import httpx
 
 from backend.util.cache import thread_cached
 from backend.util.exceptions import SchedulerUnavailableError
+from backend.util.metrics import enable_sentry_sdk_integration
 from backend.util.per_loop_cache import per_loop_cached, same_loop_hooks
 from backend.util.settings import Settings
 
@@ -250,6 +251,8 @@ def _get_local_openai_client() -> "AsyncOpenAI":
     """
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
+    enable_sentry_sdk_integration("openai")
+
     # Reuse the module-level ``ChatConfig`` singleton from
     # ``copilot.sdk.env`` rather than constructing a fresh one — that
     # config object already exists for the SDK env builder, runs the full
@@ -328,6 +331,8 @@ def get_openai_client(*, prefer_openrouter: bool = False) -> "AsyncOpenAI | None
 def _openai_client(api_key: str, base_url: str | None = None) -> "AsyncOpenAI":
     """A ``get_openai_client`` client, which refuses to send from a second loop."""
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+
+    enable_sentry_sdk_integration("openai")
 
     return AsyncOpenAI(
         api_key=api_key,
@@ -427,6 +432,7 @@ def get_anthropic_client() -> "AsyncAnthropic | None":
 
     anthropic_key = settings.secrets.anthropic_api_key
     if anthropic_key:
+        enable_sentry_sdk_integration("anthropic")
         return AsyncAnthropic(
             api_key=anthropic_key,
             http_client=DefaultAsyncHttpxClient(

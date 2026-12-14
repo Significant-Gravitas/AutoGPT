@@ -28,9 +28,10 @@ check before a write drops it (``recall_citations.rests_on_a_forget``), the
 settle after one lands retracts it (``recall_landing.settle``).
 """
 
-from typing import Any
+from __future__ import annotations
 
-from graphiti_core.driver.driver import GraphDriver
+from typing import TYPE_CHECKING, Any
+
 from pydantic import BaseModel, Field
 
 from .recall import (
@@ -41,6 +42,9 @@ from .recall import (
 )
 from .recall_cascade import CASCADE_MAX_ITEMS, CASCADE_MAX_ROUNDS
 from .recall_cascade_walk import DERIVED_FROM_FORGOTTEN
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 _PREFIX = f"{DERIVED_FROM_FORGOTTEN}:"
 

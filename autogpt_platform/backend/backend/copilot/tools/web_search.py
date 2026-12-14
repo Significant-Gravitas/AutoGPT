@@ -24,24 +24,40 @@ drift.  ``_extract_cost_usd`` mirrors the baseline service's
 ``_extract_usage_cost`` logic; keep the two in sync if one changes.
 """
 
+from __future__ import annotations
+
 import logging
 import math
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from openai import AsyncOpenAI
-from openai.types import CompletionUsage
-from openai.types.chat import ChatCompletion
 from prisma.enums import APIKeyPermission
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI as _AsyncOpenAI
+    from openai.types import CompletionUsage
+    from openai.types.chat import ChatCompletion
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.credit_billing import tool_spend_refusal
 from backend.copilot.model import ChatSession
 from backend.copilot.token_tracking import persist_and_record_usage
+from backend.util.metrics import enable_sentry_sdk_integration
 
 from .base import BaseTool
 from .external_scope import error_detail
 from .models import ErrorResponse, ToolResponseBase, WebSearchResponse, WebSearchResult
+
+
+# Kept at module scope so tests can patch
+# ``backend.copilot.tools.web_search.AsyncOpenAI`` and AST spend checks see
+# the ``AsyncOpenAI(...)`` call without eagerly importing the OpenAI SDK.
+def AsyncOpenAI(*args: Any, **kwargs: Any) -> _AsyncOpenAI:
+    from openai import AsyncOpenAI as _RealAsyncOpenAI
+
+    enable_sentry_sdk_integration("openai")
+    return _RealAsyncOpenAI(*args, **kwargs)
+
 
 logger = logging.getLogger(__name__)
 

@@ -22,10 +22,12 @@ stopped at its bound (``recall_sources.ancestry``), the settle fails closed
 and cascades from it under its own name.
 """
 
+from __future__ import annotations
+
 import logging
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
-from graphiti_core.driver.driver import GraphDriver
 from pydantic import BaseModel, Field
 
 from .memory_model import ForgetResult
@@ -39,6 +41,9 @@ from .recall_sources import (
     reached_episodes,
     walkable,
 )
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 logger = logging.getLogger(__name__)
 

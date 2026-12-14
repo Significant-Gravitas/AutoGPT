@@ -18,21 +18,12 @@ worse than saying nothing, because the user plans around it.
 
 import logging
 import re
+import sys
 import time
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
-from openai import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-    AuthenticationError,
-    InternalServerError,
-    NotFoundError,
-    PermissionDeniedError,
-    RateLimitError,
-)
 from pydantic import BaseModel, Field
 
 from backend.copilot.provider_failure_wording import (
@@ -227,26 +218,41 @@ def _kind_of(
         ),
     ):
         return ProviderFailureKind.TRANSIENT
-    if isinstance(exc, AuthenticationError):
-        return ProviderFailureKind.AUTH_EXPIRED
-    if isinstance(exc, PermissionDeniedError):
-        return ProviderFailureKind.POLICY_DENIED
-    if isinstance(exc, RateLimitError):
-        # ChatGPT says which 429 it is. Requests arriving too fast clear in
-        # seconds, so only a spent quota is named a limit; the turn stops on
-        # that one, and retries the other.
-        if auth_provider == "codex" and not quota_spent(exc.response.headers, exc.body):
+    openai = sys.modules.get("openai")
+    if openai is not None:
+        if isinstance(exc, openai.AuthenticationError):
+            return ProviderFailureKind.AUTH_EXPIRED
+        if isinstance(exc, openai.PermissionDeniedError):
+            return ProviderFailureKind.POLICY_DENIED
+        if isinstance(exc, openai.RateLimitError):
+            # ChatGPT says which 429 it is. Requests arriving too fast clear in
+            # seconds, so only a spent quota is named a limit; the turn stops on
+            # that one, and retries the other.
+            rate_exc: Any = exc
+            if auth_provider == "codex" and not quota_spent(
+                rate_exc.response.headers, rate_exc.body
+            ):
+                return ProviderFailureKind.TRANSIENT
+            return ProviderFailureKind.USAGE_LIMIT
+        if isinstance(exc, openai.NotFoundError):
+            return ProviderFailureKind.MODEL_UNAVAILABLE
+        if isinstance(
+            exc,
+            (
+                openai.APIConnectionError,
+                openai.APITimeoutError,
+                openai.InternalServerError,
+            ),
+        ):
             return ProviderFailureKind.TRANSIENT
-        return ProviderFailureKind.USAGE_LIMIT
-    if isinstance(exc, NotFoundError):
-        return ProviderFailureKind.MODEL_UNAVAILABLE
-    if isinstance(exc, (APIConnectionError, APITimeoutError, InternalServerError)):
-        return ProviderFailureKind.TRANSIENT
-    if isinstance(exc, APIStatusError):
-        # Any other 5xx is worth another attempt; a 4xx we have not named
-        # above is a request we built wrong, which is ours, not the
-        # provider's, and must not be dressed up as a provider refusal.
-        return ProviderFailureKind.TRANSIENT if exc.status_code >= 500 else None
+        if isinstance(exc, openai.APIStatusError):
+            # Any other 5xx is worth another attempt; a 4xx we have not named
+            # above is a request we built wrong, which is ours, not the
+            # provider's, and must not be dressed up as a provider refusal.
+            status_exc: Any = exc
+            return (
+                ProviderFailureKind.TRANSIENT if status_exc.status_code >= 500 else None
+            )
     return None
 
 
@@ -259,8 +265,14 @@ def _resets_at(exc: BaseException, auth_provider: str | None = None) -> int | No
     approximated -- a wrong time is worse than no time, because the user
     schedules around it.
     """
-    if auth_provider == "codex" and isinstance(exc, RateLimitError):
-        reported = usage_limit_resets_at(exc.response.headers, exc.body)
+    openai = sys.modules.get("openai")
+    if (
+        auth_provider == "codex"
+        and openai is not None
+        and isinstance(exc, openai.RateLimitError)
+    ):
+        rate_exc: Any = exc
+        reported = usage_limit_resets_at(rate_exc.response.headers, rate_exc.body)
         if reported is not None:
             return reported
     response = getattr(exc, "response", None)

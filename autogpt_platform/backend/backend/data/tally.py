@@ -1,13 +1,15 @@
 """Tally form integration: cache submissions, match by email, extract business understanding."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from openai import omit
-from openai.types.chat import ChatCompletionUserMessageParam
+if TYPE_CHECKING:
+    from openai.types.chat import ChatCompletionUserMessageParam
 
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import as_str
@@ -400,6 +402,8 @@ async def extract_business_understanding(
     # ``local_request_timeout_s`` instead — the same knob that gates the
     # AsyncOpenAI client timeout, so the two stay aligned.
     timeout_s = chat_cfg.local_request_timeout_s if is_local else _LLM_TIMEOUT
+
+    from openai import omit
 
     messages: list[ChatCompletionUserMessageParam] = [
         {

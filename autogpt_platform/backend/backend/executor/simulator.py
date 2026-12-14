@@ -28,16 +28,16 @@ The LLM simulation is grounded by:
 Inspired by https://github.com/Significant-Gravitas/agent-simulator
 """
 
+from __future__ import annotations
+
 import inspect
 import json
 import logging
 import math
 from collections.abc import AsyncGenerator, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jsonschema
-from openai.types import CompletionUsage
-from openai.types.chat import ChatCompletionMessageParam
 
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
@@ -48,6 +48,10 @@ from backend.copilot.token_tracking import persist_and_record_usage
 from backend.copilot.trial_cost_context import attributed_usage
 from backend.data.model import NodeExecutionStats
 from backend.util.clients import get_openai_client, openrouter_helper_cost_provider
+
+if TYPE_CHECKING:
+    from openai.types import CompletionUsage
+    from openai.types.chat import ChatCompletionMessageParam
 
 logger = logging.getLogger(__name__)
 

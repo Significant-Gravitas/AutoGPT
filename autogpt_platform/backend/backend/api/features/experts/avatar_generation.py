@@ -4,12 +4,14 @@ import hashlib
 import io
 import json
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from google.genai import Client, types
-from openai import AsyncOpenAI
 from PIL import Image
 from pydantic import BaseModel, ConfigDict
+
+if TYPE_CHECKING:
+    from google.genai import Client as GeminiClient
+    from openai import AsyncOpenAI as OpenAIAsyncClient
 
 from backend.api.features.experts.avatar_catalog import PALETTE
 from backend.api.features.experts.avatar_design import (
@@ -21,7 +23,23 @@ from backend.api.features.experts.avatar_design import (
     AvatarInlay,
     AvatarShape,
 )
+from backend.util.metrics import enable_sentry_sdk_integration
 from backend.util.settings import Settings
+
+
+def Client(*args: Any, **kwargs: Any) -> "GeminiClient":
+    from google.genai import Client as _RealClient
+
+    enable_sentry_sdk_integration("google_genai")
+    return _RealClient(*args, **kwargs)
+
+
+def AsyncOpenAI(*args: Any, **kwargs: Any) -> "OpenAIAsyncClient":
+    from openai import AsyncOpenAI as _RealAsyncOpenAI
+
+    enable_sentry_sdk_integration("openai")
+    return _RealAsyncOpenAI(*args, **kwargs)
+
 
 # A candidate may belong to a work category or, with none chosen, to the
 # warm-stone General family. Otto's lavender is never available.
@@ -112,6 +130,8 @@ async def generate_avatar(request: ExpertAvatarRequest) -> io.BytesIO:
 async def _generate_with_gemini(
     settings: Settings, model: str, request: ExpertAvatarRequest
 ) -> bytes:
+    from google.genai import types
+
     references = [
         types.Part.from_bytes(data=content, mime_type=mime_type)
         for _, content, mime_type in reference_images(request.category)

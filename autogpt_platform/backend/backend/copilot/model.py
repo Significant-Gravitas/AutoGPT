@@ -3,26 +3,28 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Any, AsyncIterator, Literal, Self, cast
+from typing import TYPE_CHECKING, Annotated, Any, AsyncIterator, Literal, Self, cast
 
-from openai.types.chat import (
-    ChatCompletionAssistantMessageParam,
-    ChatCompletionDeveloperMessageParam,
-    ChatCompletionFunctionMessageParam,
-    ChatCompletionMessageParam,
-    ChatCompletionSystemMessageParam,
-    ChatCompletionToolMessageParam,
-    ChatCompletionUserMessageParam,
-)
-from openai.types.chat.chat_completion_assistant_message_param import FunctionCall
-from openai.types.chat.chat_completion_message_tool_call_param import (
-    ChatCompletionMessageToolCallParam,
-    Function,
-)
 from prisma.enums import APIKeyPermission
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr
+
+if TYPE_CHECKING:
+    from openai.types.chat import (
+        ChatCompletionAssistantMessageParam,
+        ChatCompletionDeveloperMessageParam,
+        ChatCompletionFunctionMessageParam,
+        ChatCompletionMessageParam,
+        ChatCompletionSystemMessageParam,
+        ChatCompletionToolMessageParam,
+        ChatCompletionUserMessageParam,
+    )
+    from openai.types.chat.chat_completion_assistant_message_param import FunctionCall
+    from openai.types.chat.chat_completion_message_tool_call_param import (
+        ChatCompletionMessageToolCallParam,
+        Function,
+    )
 
 from backend.data.db_accessors import chat_db, chat_db_is_local, experts_db, library_db
 from backend.data.graph import GraphSettings
@@ -898,45 +900,46 @@ class ChatSession(ChatSessionInfo):
             ChatMessage(role="assistant", content="", tool_calls=[tool_call])
         )
 
-    def to_openai_messages(self) -> list[ChatCompletionMessageParam]:
-        messages = []
+    def to_openai_messages(self) -> "list[ChatCompletionMessageParam]":
+        messages: list[ChatCompletionMessageParam] = []
         for message in self.messages:
             if message.role == "developer":
-                m = ChatCompletionDeveloperMessageParam(
-                    role="developer",
-                    content=message.content or "",
-                )
+                dev_msg: ChatCompletionDeveloperMessageParam = {
+                    "role": "developer",
+                    "content": message.content or "",
+                }
                 if message.name:
-                    m["name"] = message.name
-                messages.append(m)
+                    dev_msg["name"] = message.name
+                messages.append(dev_msg)
             elif message.role == "system":
-                m = ChatCompletionSystemMessageParam(
-                    role="system",
-                    content=message.content or "",
-                )
+                sys_msg: ChatCompletionSystemMessageParam = {
+                    "role": "system",
+                    "content": message.content or "",
+                }
                 if message.name:
-                    m["name"] = message.name
-                messages.append(m)
+                    sys_msg["name"] = message.name
+                messages.append(sys_msg)
             elif message.role == "user":
-                m = ChatCompletionUserMessageParam(
-                    role="user",
-                    content=message.content or "",
-                )
+                user_msg: ChatCompletionUserMessageParam = {
+                    "role": "user",
+                    "content": message.content or "",
+                }
                 if message.name:
-                    m["name"] = message.name
-                messages.append(m)
+                    user_msg["name"] = message.name
+                messages.append(user_msg)
             elif message.role == "assistant":
-                m = ChatCompletionAssistantMessageParam(
-                    role="assistant",
-                    content=message.content or "",
-                )
+                asst_msg: ChatCompletionAssistantMessageParam = {
+                    "role": "assistant",
+                    "content": message.content or "",
+                }
                 if message.function_call:
-                    m["function_call"] = FunctionCall(
-                        arguments=message.function_call["arguments"],
-                        name=message.function_call["name"],
-                    )
+                    fn_call: FunctionCall = {
+                        "arguments": message.function_call["arguments"],
+                        "name": message.function_call["name"],
+                    }
+                    asst_msg["function_call"] = fn_call
                 if message.refusal:
-                    m["refusal"] = message.refusal
+                    asst_msg["refusal"] = message.refusal
                 if message.tool_calls:
                     t: list[ChatCompletionMessageToolCallParam] = []
                     for tool_call in message.tool_calls:
@@ -954,42 +957,40 @@ class ChatSession(ChatSessionInfo):
                         # Arguments are stored as a JSON string
                         arguments_str = function_data.get("arguments", "{}")
 
-                        t.append(
-                            ChatCompletionMessageToolCallParam(
-                                id=tool_call["id"],
-                                type="function",
-                                function=Function(
-                                    arguments=arguments_str,
-                                    name=function_data["name"],
-                                ),
-                            )
-                        )
-                    m["tool_calls"] = t
+                        fn: Function = {
+                            "arguments": arguments_str,
+                            "name": function_data["name"],
+                        }
+                        tc_param: ChatCompletionMessageToolCallParam = {
+                            "id": tool_call["id"],
+                            "type": "function",
+                            "function": fn,
+                        }
+                        t.append(tc_param)
+                    asst_msg["tool_calls"] = t
                 if message.name:
-                    m["name"] = message.name
-                messages.append(m)
+                    asst_msg["name"] = message.name
+                messages.append(asst_msg)
             elif message.role == "tool":
-                messages.append(
-                    ChatCompletionToolMessageParam(
-                        role="tool",
-                        content=message.content or "",
-                        tool_call_id=message.tool_call_id or "",
-                    )
-                )
+                tool_msg: ChatCompletionToolMessageParam = {
+                    "role": "tool",
+                    "content": message.content or "",
+                    "tool_call_id": message.tool_call_id or "",
+                }
+                messages.append(tool_msg)
             elif message.role == "function":
-                messages.append(
-                    ChatCompletionFunctionMessageParam(
-                        role="function",
-                        content=message.content,
-                        name=message.name or "",
-                    )
-                )
+                fn_msg: ChatCompletionFunctionMessageParam = {
+                    "role": "function",
+                    "content": message.content,
+                    "name": message.name or "",
+                }
+                messages.append(fn_msg)
         return self._merge_consecutive_assistant_messages(messages)
 
     @staticmethod
     def _merge_consecutive_assistant_messages(
-        messages: list[ChatCompletionMessageParam],
-    ) -> list[ChatCompletionMessageParam]:
+        messages: "list[ChatCompletionMessageParam]",
+    ) -> "list[ChatCompletionMessageParam]":
         """Merge consecutive assistant messages into single messages.
 
         Long-running tool flows can create split assistant messages: one with
@@ -1007,8 +1008,8 @@ class ChatSession(ChatSessionInfo):
                 result.append(msg)
                 continue
 
-            prev = cast(ChatCompletionAssistantMessageParam, prev)
-            curr = cast(ChatCompletionAssistantMessageParam, msg)
+            prev = cast("ChatCompletionAssistantMessageParam", prev)
+            curr = cast("ChatCompletionAssistantMessageParam", msg)
 
             curr_content = curr.get("content") or ""
             if curr_content:

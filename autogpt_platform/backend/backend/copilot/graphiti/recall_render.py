@@ -5,14 +5,19 @@ writes out what it returns. A fact line always says when the fact holds, so
 an ended or retired fact never reads as a current one.
 """
 
-import re
+from __future__ import annotations
 
-from graphiti_core.edges import EntityEdge
-from graphiti_core.nodes import EpisodicNode
+import re
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel, ValidationError
 
 from .memory_model import MemoryStatus
 from .recall import fact_status, is_live
+
+if TYPE_CHECKING:
+    from graphiti_core.edges import EntityEdge
+    from graphiti_core.nodes import EpisodicNode
 
 # Scope of an episode that is not a ``MemoryEnvelope`` (plain conversation).
 GLOBAL_SCOPE = "real:global"

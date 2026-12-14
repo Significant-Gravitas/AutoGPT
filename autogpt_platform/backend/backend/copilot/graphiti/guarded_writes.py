@@ -28,13 +28,15 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
-from .falkordb_driver import AutoGPTFalkorDriver
 from .recall import live_fact_predicate
 from .recall_stamp import RecallProtection, spared_by_recall
+
+if TYPE_CHECKING:
+    from .falkordb_driver import AutoGPTFalkorDriver
 
 logger = logging.getLogger(__name__)
 

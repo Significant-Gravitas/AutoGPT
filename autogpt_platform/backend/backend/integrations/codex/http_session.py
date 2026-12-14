@@ -14,14 +14,14 @@ reasoning models:
   back in a form that can be replayed at all.
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
-
-from openai import AsyncOpenAI
+from typing import TYPE_CHECKING, Any
 
 from backend.data.model import OAuth2Credentials
 from backend.integrations.codex.http_client import build_client, parse_rate_limits
@@ -35,6 +35,9 @@ from backend.integrations.codex.models import (
     CodexStreamEvent,
     CodexTokenUsage,
 )
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
 
 logger = logging.getLogger(__name__)
 

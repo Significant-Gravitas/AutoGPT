@@ -19,8 +19,10 @@ account erase also deletes the business understanding, which the
 ``/understanding`` routes show and forget on their own.
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import autogpt_libs.auth as autogpt_auth_lib
 from fastapi import APIRouter, HTTPException, Path, Query, Security
@@ -37,11 +39,14 @@ from backend.api.features.memory.models import (
     MemoryUnderstanding,
 )
 from backend.copilot.graphiti.erase import erase_scope
-from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver, open_driver
+from backend.copilot.graphiti.falkordb_driver import open_driver
 from backend.copilot.graphiti.memory_model import MemoryForgetFailureCode
 from backend.copilot.graphiti.recall import live_fact_predicate
 from backend.copilot.graphiti.recall_forget import retract
 from backend.copilot.graphiti.scope import MemoryScope
+
+if TYPE_CHECKING:
+    from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver
 from backend.data.understanding import (
     clear_business_understanding,
     get_business_understanding,

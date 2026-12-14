@@ -5,7 +5,7 @@ against their usage policy. That is the user's prompt to reword, not a fault
 of ours, so it reaches them as one plain sentence and stays out of Sentry.
 """
 
-import openai
+import sys
 
 PROMPT_REFUSED_MESSAGE = (
     "The AI model's provider refused this prompt as possibly violating its "
@@ -33,11 +33,19 @@ def is_prompt_refused(error: BaseException) -> bool:
     Judged on the SDK error's structured fields only, never its text, which
     can quote the prompt itself.
     """
-    if not isinstance(error, openai.APIStatusError):
+    openai_mod = sys.modules.get("openai")
+    status_error_cls = (
+        getattr(openai_mod, "APIStatusError", None) if openai_mod is not None else None
+    )
+    if not isinstance(status_error_cls, type) or not isinstance(
+        error, status_error_cls
+    ):
         return False
-    if error.code in _OPENAI_REFUSAL_CODES:
+    if getattr(error, "code", None) in _OPENAI_REFUSAL_CODES:
         return True
-    return error.status_code == 403 and _is_openrouter_moderation(error.body)
+    return getattr(error, "status_code", None) == 403 and _is_openrouter_moderation(
+        getattr(error, "body", None)
+    )
 
 
 def _is_openrouter_moderation(body: object) -> bool:

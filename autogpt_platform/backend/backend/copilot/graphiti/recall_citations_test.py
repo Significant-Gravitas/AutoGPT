@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from graphiti_core.nodes import EpisodeType
 
-from . import ingest, recall, recall_sources
+from . import ingest, recall, recall_ingest, recall_sources
 from .recall_citations import Citations, rests_on_a_forget
 from .recall_fake_redis import FakeRedis
 from .recall_sources_fake import fact
@@ -175,7 +175,9 @@ async def _work(client: MagicMock, monkeypatch: pytest.MonkeyPatch, payload: dic
     with (
         patch.object(ingest, "get_graphiti_client", AsyncMock(return_value=client)),
         patch.object(ingest, "ensure_indices_once", AsyncMock()),
-        patch.object(ingest, "previous_episode_uuids", AsyncMock(return_value=[])),
+        patch.object(
+            recall_ingest, "previous_episode_uuids", AsyncMock(return_value=[])
+        ),
     ):
         await ingest._ingestion_worker("test-user", "user_test", queue)
 

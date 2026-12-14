@@ -35,15 +35,22 @@ a turn the substance gate skips ("ok, do it") recalls nothing, and a fact
 forgotten after an earlier turn is not in any later one.
 """
 
-import asyncio
-import logging
+from __future__ import annotations
 
-from graphiti_core.search.search_config import EdgeReranker, SearchConfig
-from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_CROSS_ENCODER
+import asyncio
+import functools
+import logging
+from typing import TYPE_CHECKING, Any
+
 from pydantic import BaseModel, ConfigDict
 
 from .config import graphiti_config
 from .context import fetch_warm_context
+
+if TYPE_CHECKING:
+    from graphiti_core.search.search_config import SearchConfig
+
+    REFRESH_RECIPE: SearchConfig
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +74,7 @@ WARM_CONTEXT_REFRESH_MIN_WORDS = 3
 _pending_refresh_tasks: set[asyncio.Task] = set()
 
 
+@functools.cache
 def _refresh_recipe() -> SearchConfig:
     """The refresh's edge search: the first turn's recipe with its reranker
     swapped to reciprocal rank fusion.
@@ -83,6 +91,11 @@ def _refresh_recipe() -> SearchConfig:
     ``recall.search_facts`` replaces the recipe's default ``limit=10`` with
     ``context_max_facts`` on its own copy.
     """
+    from graphiti_core.search.search_config import EdgeReranker
+    from graphiti_core.search.search_config_recipes import (
+        EDGE_HYBRID_SEARCH_CROSS_ENCODER,
+    )
+
     base_edge_config = EDGE_HYBRID_SEARCH_CROSS_ENCODER.edge_config
     if base_edge_config is None:
         # The recipe always carries an edge_config; this satisfies the type
@@ -94,7 +107,10 @@ def _refresh_recipe() -> SearchConfig:
     )
 
 
-REFRESH_RECIPE = _refresh_recipe()
+def __getattr__(name: str) -> Any:
+    if name == "REFRESH_RECIPE":
+        return _refresh_recipe()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class PendingRefresh(BaseModel):
@@ -198,7 +214,7 @@ async def refresh_warm_context(
         user_id,
         message or "",
         expert_id,
-        recipe=REFRESH_RECIPE,
+        recipe=_refresh_recipe(),
         # No ratification hits. The first turn's results passed a
         # per-candidate classifier, so promoting a tentative edge on a hit is
         # earned there; a refresh has no classifier and defaults

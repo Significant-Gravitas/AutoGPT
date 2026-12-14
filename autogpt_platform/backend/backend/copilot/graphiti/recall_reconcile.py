@@ -40,15 +40,19 @@ backfill for every graph it writes. Idempotent: a marker completed twice
 stamps the same record.
 """
 
+from __future__ import annotations
+
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from graphiti_core.driver.driver import GraphDriver
 from pydantic import BaseModel
 
 from .recall_citations import Citations
 from .recall_derivation import ABORTED, EXPIRED, MARKER_LABEL, PENDING, record
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 logger = logging.getLogger(__name__)
 

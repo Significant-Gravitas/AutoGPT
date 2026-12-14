@@ -21,20 +21,24 @@ notes the graph and counts as ``provenance_pending``. The counts land on
 the pass's ``ingest.IngestionCompletion``.
 """
 
+from __future__ import annotations
+
 import logging
 import uuid as uuidlib
 from collections.abc import Awaitable
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-from graphiti_core import Graphiti
-from graphiti_core.driver.driver import GraphDriver
-from graphiti_core.graphiti import AddEpisodeResults
 from pydantic import BaseModel
 
 from .provenance_pending import note_pending
 from .recall_citations import Citations
 from .recall_derivation import abort, mark, record, withdraw
+
+if TYPE_CHECKING:
+    from graphiti_core import Graphiti
+    from graphiti_core.driver.driver import GraphDriver
+    from graphiti_core.graphiti import AddEpisodeResults
 
 logger = logging.getLogger(__name__)
 

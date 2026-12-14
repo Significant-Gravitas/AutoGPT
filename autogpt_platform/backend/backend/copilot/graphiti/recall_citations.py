@@ -35,7 +35,10 @@ Once written, what a dream write cites is recorded where a later forget
 finds it (``recall_derivation.py``).
 """
 
-from graphiti_core.driver.driver import GraphDriver
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel, Field
 
 from .recall import (
@@ -44,6 +47,9 @@ from .recall import (
     recallable_episode_predicate,
 )
 from .recall_sources import ancestry, fact_states
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 
 class Citations(BaseModel):

@@ -13,11 +13,11 @@ The dream's Anthropic batch path does not come through here: it submits via
 """
 
 import logging
+import sys
 from collections.abc import Awaitable, Callable
 from typing import Generic, TypeVar
 from urllib.parse import urlparse, urlunparse
 
-import anthropic
 from pydantic import BaseModel
 
 from backend.copilot.transport_routing import ProviderRoutingKwargs
@@ -150,8 +150,19 @@ async def _with_forced_tool_fallback(
     the provider's forced-tool list. A second failure is final."""
     try:
         return await send(request)
-    except anthropic.BadRequestError as exc:
-        if not (request.forces_output_tool and is_forced_tool_choice_rejection(exc)):
+    except Exception as exc:
+        anthropic_mod = sys.modules.get("anthropic")
+        bad_request = (
+            getattr(anthropic_mod, "BadRequestError", None)
+            if anthropic_mod is not None
+            else None
+        )
+        if not (
+            isinstance(bad_request, type)
+            and isinstance(exc, bad_request)
+            and request.forces_output_tool
+            and is_forced_tool_choice_rejection(exc)
+        ):
             raise
         logger.warning(
             "Model %s rejected the forced output tool (%s); retrying once "

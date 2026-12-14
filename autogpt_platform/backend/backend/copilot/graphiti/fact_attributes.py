@@ -51,18 +51,25 @@ before it only adds the episode of a statement repeating its ``[forgotten]``
 text.
 """
 
+from __future__ import annotations
+
+import functools
 import logging
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from graphiti_core.driver.driver import GraphProvider
-from graphiti_core.driver.falkordb_driver import FalkorDriverSession
-from graphiti_core.models.edges.edge_db_queries import (
-    get_entity_edge_save_bulk_query,
-    get_entity_edge_save_query,
-)
-from graphiti_core.prompts.models import Message
 from pydantic import TypeAdapter, ValidationError
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.falkordb_driver import FalkorDriverSession
+    from graphiti_core.prompts.models import Message
+
+    SAVE_CLAUSES: dict[str, dict[str, str]]
+    MERGING_SAVES: dict[str, str]
+
+    class EdgeMergingSession(FalkorDriverSession):
+        async def run(self, query: str | list, **kwargs: Any) -> Any: ...
+
 
 logger = logging.getLogger(__name__)
 
@@ -84,15 +91,25 @@ def _save_clauses(edge: str, data: str) -> dict[str, str]:
     }
 
 
-# graphiti's fact saves on FalkorDB, each with its clauses that write the
-# edge (graphiti's map replacing its properties, then its embedding) and
-# what the driver runs in their place.
-SAVE_CLAUSES: dict[str, dict[str, str]] = {
-    get_entity_edge_save_query(GraphProvider.FALKORDB): _save_clauses(
-        "e", "$edge_data"
-    ),
-    get_entity_edge_save_bulk_query(GraphProvider.FALKORDB): _save_clauses("r", "edge"),
-}
+@functools.cache
+def _save_clauses_map() -> dict[str, dict[str, str]]:
+    from graphiti_core.driver.driver import GraphProvider
+    from graphiti_core.models.edges.edge_db_queries import (
+        get_entity_edge_save_bulk_query,
+        get_entity_edge_save_query,
+    )
+
+    # graphiti's fact saves on FalkorDB, each with its clauses that write the
+    # edge (graphiti's map replacing its properties, then its embedding) and
+    # what the driver runs in their place.
+    return {
+        get_entity_edge_save_query(GraphProvider.FALKORDB): _save_clauses(
+            "e", "$edge_data"
+        ),
+        get_entity_edge_save_bulk_query(GraphProvider.FALKORDB): _save_clauses(
+            "r", "edge"
+        ),
+    }
 
 
 def _rewritten(query: str, clauses: dict[str, str]) -> str:
@@ -101,10 +118,41 @@ def _rewritten(query: str, clauses: dict[str, str]) -> str:
     return query
 
 
-# Each save as the driver runs it.
-MERGING_SAVES: dict[str, str] = {
-    query: _rewritten(query, clauses) for query, clauses in SAVE_CLAUSES.items()
-}
+@functools.cache
+def _merging_saves() -> dict[str, str]:
+    # Each save as the driver runs it.
+    return {
+        query: _rewritten(query, clauses)
+        for query, clauses in _save_clauses_map().items()
+    }
+
+
+@functools.cache
+def _edge_merging_session_class() -> type[FalkorDriverSession]:
+    from graphiti_core.driver.falkordb_driver import FalkorDriverSession
+
+    class EdgeMergingSession(FalkorDriverSession):
+        """graphiti's FalkorDB session (``add_episode``'s bulk save runs in it),
+        running graphiti's fact saves as merges."""
+
+        async def run(self, query: str | list, **kwargs: Any) -> Any:
+            merges = [
+                merge for save, merge in _merging_saves().items() if query == save
+            ]
+            return await super().run(merges[0] if merges else query, **kwargs)
+
+    return EdgeMergingSession
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SAVE_CLAUSES":
+        return _save_clauses_map()
+    if name == "MERGING_SAVES":
+        return _merging_saves()
+    if name == "EdgeMergingSession":
+        return _edge_merging_session_class()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 _EXISTING = re.compile(
     r"<EXISTING ATTRIBUTES>\s*(.*?)\s*</EXISTING ATTRIBUTES>", re.DOTALL
@@ -116,16 +164,7 @@ _REPORTED: set[str] = set()
 def merging_save(query: str) -> str:
     """``query``, as a merge when it is one of graphiti's fact saves
     (``MERGING_SAVES``)."""
-    return MERGING_SAVES.get(query, query)
-
-
-class EdgeMergingSession(FalkorDriverSession):
-    """graphiti's FalkorDB session (``add_episode``'s bulk save runs in it),
-    running graphiti's fact saves as merges."""
-
-    async def run(self, query: str | list, **kwargs: Any) -> Any:
-        merges = [merge for save, merge in MERGING_SAVES.items() if query == save]
-        return await super().run(merges[0] if merges else query, **kwargs)
+    return _merging_saves().get(query, query)
 
 
 def stored_fact(messages: list[Message]) -> bool:

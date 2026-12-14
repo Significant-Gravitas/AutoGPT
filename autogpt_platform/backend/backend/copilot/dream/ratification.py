@@ -26,18 +26,22 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from graphiti_core.driver.driver import GraphDriver
 from pydantic import BaseModel, Field
 
-from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver, open_driver
+from backend.copilot.graphiti.falkordb_driver import open_driver
 from backend.copilot.graphiti.guarded_writes import (
     WriteOutcome,
     supersede_unless_recalled,
 )
 from backend.copilot.graphiti.recall_stamp import RecallProtection, stamp_recalls
 from backend.copilot.graphiti.scope import HIT_TRACKER_KEY_PREFIX, MemoryScope
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
+
+    from backend.copilot.graphiti.falkordb_driver import AutoGPTFalkorDriver
 
 from .ratification_hits import (
     RATIFICATION_GRACE_PERIOD,

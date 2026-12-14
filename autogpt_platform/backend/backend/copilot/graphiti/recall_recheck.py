@@ -14,12 +14,17 @@ check began earlier can still carry them while it is delivered (rendering,
 scheduling, network), and no later read will.
 """
 
-from graphiti_core.driver.driver import GraphDriver
-from graphiti_core.edges import EntityEdge
-from graphiti_core.nodes import EpisodicNode
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from . import recall
 from .scope import MemoryScope
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
+    from graphiti_core.edges import EntityEdge
+    from graphiti_core.nodes import EpisodicNode
 
 
 async def recheck(

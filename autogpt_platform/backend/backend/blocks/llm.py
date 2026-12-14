@@ -5,6 +5,7 @@ import hashlib
 import logging
 import math
 import re
+import sys
 import time
 from abc import ABC
 from collections.abc import Callable, Iterable
@@ -12,14 +13,15 @@ from enum import Enum
 from json import JSONDecodeError
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast, get_args
 
-import anthropic
-import groq
-import openai
-from anthropic.types import ToolParam
-from openai.types.chat import ChatCompletion as OpenAIChatCompletion
 from pydantic import BaseModel, SecretStr
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticUndefined
+
+if TYPE_CHECKING:
+    import anthropic
+    import openai
+    from anthropic.types import ToolParam
+    from openai.types.chat import ChatCompletion as OpenAIChatCompletion
 
 from backend.blocks._base import (
     DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
@@ -245,16 +247,30 @@ class LLMResponse(BaseModel):
     provider_cost: float | None = None
 
 
+def _loaded_sdk_error_types(
+    mod_names: tuple[str, ...], attr_name: str
+) -> tuple[type[BaseException], ...]:
+    return tuple(
+        cls
+        for mod_name in mod_names
+        if (mod := sys.modules.get(mod_name)) is not None
+        and isinstance(cls := getattr(mod, attr_name, None), type)
+        and issubclass(cls, BaseException)
+    )
+
+
 def convert_openai_tool_fmt_to_anthropic(
     openai_tools: list[dict] | None = None,
-) -> Iterable[ToolParam] | anthropic.NotGiven:
+) -> "Iterable[ToolParam] | anthropic.NotGiven":
     """
     Convert OpenAI tool format to Anthropic tool format.
     """
     if not openai_tools or len(openai_tools) == 0:
+        import anthropic
+
         return anthropic.NOT_GIVEN
 
-    anthropic_tools = []
+    anthropic_tools: list[ToolParam] = []
     for tool in openai_tools:
         if "function" in tool:
             # Handle case where tool is already in OpenAI format with "type" and "function"
@@ -263,7 +279,7 @@ def convert_openai_tool_fmt_to_anthropic(
             # Handle case where tool is just the function definition
             function_data = tool
 
-        anthropic_tool: anthropic.types.ToolParam = {
+        anthropic_tool: ToolParam = {
             "name": function_data["name"],
             "description": function_data.get("description", ""),
             "input_schema": {
@@ -277,7 +293,7 @@ def convert_openai_tool_fmt_to_anthropic(
     return anthropic_tools
 
 
-def extract_openrouter_cost(response: OpenAIChatCompletion) -> float | None:
+def extract_openrouter_cost(response: "OpenAIChatCompletion") -> float | None:
     """Extract OpenRouter's per-request USD cost from a chat-completion response.
 
     OpenRouter populates a ``cost`` field on the standard ``usage`` object (a
@@ -344,9 +360,11 @@ def extract_openai_tool_calls(response) -> list[ToolContentBlock] | None:
 
 def get_parallel_tool_calls_param(
     llm_model: LLMModel, parallel_tool_calls: bool | None
-) -> bool | openai.Omit:
+) -> "bool | openai.Omit":
     """Get the appropriate parallel_tool_calls parameter for OpenAI-compatible APIs."""
     if llm_model.startswith("o") or parallel_tool_calls is None:
+        import openai
+
         return openai.omit
     return parallel_tool_calls
 
@@ -428,28 +446,29 @@ async def llm_call(
             raise
         # SDK-native timeouts never reach the wait_for, so they are caught here
         # to keep this the single place that reports burned spend.
-        except (
-            asyncio.TimeoutError,
-            openai.APITimeoutError,
-            anthropic.APITimeoutError,
-            groq.APITimeoutError,
-        ) as e:
-            _log_timeout_outcome(
-                started=started,
-                # The deadline, not when wait_for raises: it waits for the
-                # cancelled call to unwind and close its HTTP client first, and
-                # that cleanup was not time in flight.
-                cut_off=min(_now(), started + timeout),
-                attempts=attempts,
-                timeout_seconds=timeout,
-                llm_model=llm_model,
-                execution_context=execution_context,
-                error=e,
-            )
-            if isinstance(e, asyncio.TimeoutError):
-                raise _block_timeout_error(llm_model, max_tokens, timeout) from e
-            raise
         except Exception as e:
+            timeout_types = (
+                asyncio.TimeoutError,
+                *_loaded_sdk_error_types(
+                    ("openai", "anthropic", "groq"), "APITimeoutError"
+                ),
+            )
+            if isinstance(e, timeout_types):
+                _log_timeout_outcome(
+                    started=started,
+                    # The deadline, not when wait_for raises: it waits for the
+                    # cancelled call to unwind and close its HTTP client first, and
+                    # that cleanup was not time in flight.
+                    cut_off=min(_now(), started + timeout),
+                    attempts=attempts,
+                    timeout_seconds=timeout,
+                    llm_model=llm_model,
+                    execution_context=execution_context,
+                    error=e,
+                )
+                if isinstance(e, asyncio.TimeoutError):
+                    raise _block_timeout_error(llm_model, max_tokens, timeout) from e
+                raise
             if is_provider_out_of_credits(e) and _is_platform_credential(credentials):
                 ctx = execution_context
                 report_provider_out_of_credits(
@@ -1098,9 +1117,13 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                 # Invalid models cannot recover on retry; other 400s can still
                 # use the context-length recovery below.
                 invalid_model_error = is_invalid_model_error(e)
+                status_error_types = _loaded_sdk_error_types(
+                    ("anthropic", "openai"), "APIStatusError"
+                )
                 is_user_error = invalid_model_error or (
-                    isinstance(e, (anthropic.APIStatusError, openai.APIStatusError))
-                    and e.status_code in USER_ERROR_STATUS_CODES
+                    bool(status_error_types)
+                    and isinstance(e, status_error_types)
+                    and getattr(e, "status_code", None) in USER_ERROR_STATUS_CODES
                 )
                 if is_user_error:
                     error_feedback_message = format_llm_error_message(
@@ -1115,9 +1138,9 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                     e,
                     (
                         TimeoutError,
-                        openai.APITimeoutError,
-                        anthropic.APITimeoutError,
-                        groq.APITimeoutError,
+                        *_loaded_sdk_error_types(
+                            ("openai", "anthropic", "groq"), "APITimeoutError"
+                        ),
                     ),
                 ):
                     # Already classified and logged at the llm_call seam.
