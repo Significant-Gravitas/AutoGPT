@@ -339,6 +339,25 @@ def _scalar(value: Any, limit: int | None) -> str:
     return text if limit is None or len(text) <= limit else text[: limit - 1] + "…"
 
 
+# How much each access asks of a member, by the roles that have it
+# (`autogpt_libs.auth.permissions`): a team's viewer may only view, running and
+# creating ask the same of a member, and only a team admin may delete.
+_ACCESS_STRICTNESS: dict[ResourceAccess, int] = {
+    "view": 0,
+    "execute": 1,
+    "create": 1,
+    "delete": 2,
+}
+
+
+def _write_access(accesses: Sequence[ResourceAccess]) -> ResourceAccess:
+    """The access a tool run's writes are checked against: the strictest of
+    those the tool declared and its turn's own, ``execute``, which the turn
+    needs to run at all. Of two that ask the same, the tool's own."""
+    candidates: tuple[ResourceAccess, ...] = (*accesses, "execute")
+    return max(candidates, key=_ACCESS_STRICTNESS.__getitem__)
+
+
 async def _record_activity(
     tool: "BaseTool",
     user_id: str,
@@ -359,6 +378,13 @@ async def _record_activity(
         draft.expert_id = draft.expert_id or session.expert_id
         draft.organization_id = draft.organization_id or session.organization_id
         await activity_event_db().create_activity_event(user_id=user_id, draft=draft)
+    except LiveResourceAccessRevoked:
+        # Refused in its call: the user's access there ended as the tool ran.
+        logger.info(
+            "Skipped the activity event for tool %s: the user's access to the "
+            "chat's workspace is gone",
+            tool.name,
+        )
     except Exception:
         logger.warning(
             "Failed to record activity event for tool %s", tool.name, exc_info=True
@@ -614,11 +640,13 @@ class BaseTool:
             return await self._execute_authorized(
                 user_id, session, tool_call_id, **kwargs
             )
-        # Checks, not leases: a tool can run for minutes, and a lease held that
-        # long holds up membership changes and the lease slots. What the tool
-        # writes is checked in the call that writes it: it acts for the user
-        # there, for the access it needs (`acting_for`), so each write on the
-        # database manager's list is refused once that access is gone.
+        # The tool's accesses are checked before it runs and once a second while
+        # it does; a tool can run for minutes, and a lease held that long would
+        # hold up membership changes and the lease slots. What the tool writes
+        # is checked in the call that writes it: it acts for the user there
+        # (`acting_for`), for the strictest of its accesses and its turn's
+        # (`_write_access`), so each write on the database manager's list is
+        # refused once that access is gone.
         scope_db = credit_db()
         scope = (user_id, session.organization_id, session.team_id)
         accesses = (self.resource_access, *self.additional_resource_accesses(**kwargs))
@@ -636,7 +664,10 @@ class BaseTool:
         for guard in reversed(guards):
             action = guard.run(action, validated=True)
         with acting_for(
-            user_id, session.organization_id, session.team_id, self.resource_access
+            user_id,
+            session.organization_id,
+            session.team_id,
+            _write_access(accesses),
         ):
             return await action
 

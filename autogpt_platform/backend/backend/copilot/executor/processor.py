@@ -488,12 +488,19 @@ async def _refuse_turn(
     engines end a landed turn with. A scheduled turn's watch sees it too, so
     its streak counts the run as not run rather than as one that tried
     nothing. PostHog hears of it as ``chat_blocked`` for *surface*.
+
+    The save acts for the user in the chat's scope, as the turn's own writes
+    do (`_guard_stream_with_live_access`), so it is refused once their access
+    there is gone: best effort, as the save always is (`record_refusal`).
     """
     track_turn_pause(entry.user_id, pause, surface=surface)
     maybe_append_user_message(
         session, entry.message or None, entry.is_user_message, entry.message_metadata
     )
-    await record_refusal(session, pause)
+    with acting_for(
+        session.user_id, session.organization_id, session.team_id, "execute"
+    ):
+        await record_refusal(session, pause)
     for chunk in (
         StreamStart(messageId=str(uuid.uuid4()), sessionId=entry.session_id),
         StreamTurnPaused.of(pause),
@@ -986,8 +993,9 @@ class CoPilotProcessor:
                 session.team_id,
             ):
                 raise RuntimeError("copilot_session_tenancy_mismatch")
-            # A check, not a lease: the turn's writes are each checked in the
-            # call that makes them (`_guard_stream_with_live_access`).
+            # Checked once here, before anything starts; each of the turn's
+            # writes is checked again in the call that makes it
+            # (`_guard_stream_with_live_access`).
             if not await credit_db().has_live_resource_access(
                 session.user_id,
                 session.organization_id,

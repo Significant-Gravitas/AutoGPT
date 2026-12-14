@@ -1268,8 +1268,10 @@ async def _update_title_async(
     For a signed-in user, the model call runs while their access to the
     chat's workspace is checked once a second, and stops when it ends. The
     title is written acting for them there (`acting_for`), so the write is
-    refused once that access is gone. The model call's cost is a close-out,
-    recorded whatever their access is by then.
+    refused once that access is gone. The model call's cost is a close-out:
+    once the call has finished, the provider has charged for it, so its cost
+    is recorded whatever their access is by then, even when the check after
+    the call says no.
     """
     prompt = strip_chat_platform_header(message, bridge_origin=bridge_origin)
     if user_id is None:
@@ -1282,13 +1284,20 @@ async def _update_title_async(
         return
     scope = (user_id, session.organization_id, session.team_id)
     guard = LiveResourceAccessGuard(credit_db(), *scope, "execute")
+    finished: list[ChatCompletion | None] = []
+
+    async def generate() -> tuple[str, ChatCompletion | None]:
+        generated = await _generate_session_title(prompt, user_id, session_id)
+        finished.append(generated[1])
+        return generated
+
     try:
         await require_exact_chat_session_scope(session_id, *scope)
-        title, response = await guard.run(
-            _generate_session_title(prompt, user_id, session_id)
-        )
+        title, response = await guard.run(generate())
     except LiveResourceAccessRevoked:
         logger.info("Skipped session title after resource access was revoked")
+        if finished:
+            await _record_title_cost(finished[0], user_id, session_id)
         return
     try:
         with acting_for(*scope, "execute"):
@@ -1306,7 +1315,9 @@ async def _record_title_cost(
     response: ChatCompletion | None, user_id: str | None, session_id: str
 ) -> None:
     """Record what a title's model call cost: a close-out, for a call already
-    made, so it is sent without the user's scope (`closing_out`)."""
+    made, so it is sent without the user's scope (`closing_out`). Defensive
+    today: none of the writes it makes is on the database manager's list, so
+    none is checked; this keeps it landing if one is added."""
     if response is None:
         return
     try:

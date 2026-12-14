@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from backend.data import ownership
 from backend.data.db_accessors import (
+    LiveResourceAccessRevoked,
     chat_db,
     chat_db_is_local,
     chat_participants_db,
@@ -1277,7 +1278,10 @@ async def upsert_chat_session(
     Raises:
         DatabaseError: If the database write fails. Ordinary upserts still update
             the cache as a best-effort optimization. Tenancy-changing upserts
-            evict instead, so an uncommitted scope cannot become authoritative.
+            evict instead, so an uncommitted scope cannot become authoritative,
+            and so does a write refused because the user's access to the
+            chat's workspace is gone: its rows never landed, and a cached copy
+            would show them, and save them again with a later turn.
         RedisError: If the cache write fails (after successful DB write).
     """
     async with _get_session_lock(session.session_id) as _:
@@ -1300,7 +1304,8 @@ async def upsert_chat_session(
             )
             db_error = e
 
-        if db_error is not None and persist_tenancy:
+        refused = isinstance(db_error, LiveResourceAccessRevoked)
+        if db_error is not None and (persist_tenancy or refused):
             try:
                 await asyncio.wait_for(
                     invalidate_session_cache(session.session_id),
@@ -1316,7 +1321,7 @@ async def upsert_chat_session(
             ) from db_error
 
         # Ordinary upserts keep best-effort cache-on-DB-error behavior;
-        # tenancy changes return above after eviction instead.
+        # tenancy changes and refused writes return above after eviction.
         # Title and pin state are mutated outside this lock. Connection route
         # updates use this same lock, but a route update that completed before
         # this upsert acquired it may still be newer than this turn's in-memory

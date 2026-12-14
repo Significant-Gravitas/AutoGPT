@@ -17,7 +17,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from prisma.enums import OrgMemberStatus
-from prisma.models import ChatMessage, OrgBalance, OrgCreditTransaction, PlatformCostLog
+from prisma.models import ChatMessage, OrgBalance, OrgCreditTransaction
 
 from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import credit_billing
@@ -26,11 +26,10 @@ from backend.copilot.credit_billing import CreditBilledTurn
 from backend.copilot.turn_pause import TurnPause
 from backend.data import credit
 from backend.data.acting_for import acting_for
-from backend.data.checked_writes_test_helpers import database_manager
+from backend.data.checked_writes_test_support import database_manager
 from backend.data.db import prisma
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.db_manager import DatabaseManager
-from backend.data.platform_cost import PlatformCostEntry
 from backend.data.scoped_writes_test import AnotherProcess
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -149,8 +148,8 @@ async def test_a_removal_mid_turn_refuses_its_next_messages_and_bills_its_usage(
     """A member's turn saves a batch of messages and records cost, then the
     member is removed from the org. The turn's next batch is refused in the
     call that writes it. What the turn's model used is still debited, before
-    and after the removal, and its cost row still lands: the turn's charged
-    credits are what the ledger holds."""
+    and after the removal: the turn's charged credits are what the ledger
+    holds."""
     member, org_id, team_id, chat_id = await _a_member_with_a_chat(
         accounts, billed_orgs, 1_000
     )
@@ -179,29 +178,18 @@ async def test_a_removal_mid_turn_refuses_its_next_messages_and_bills_its_usage(
                 )
             await turn.record(155_000)
             await turn.end()
-            await client.log_platform_cost(
-                PlatformCostEntry(
-                    user_id=member.user_id,
-                    chat_session_id=chat_id,
-                    provider="openrouter",
-                    cost_microdollars=405_000,
-                )
-            )
 
     messages = await ChatMessage.prisma().find_many(where={"sessionId": chat_id})
-    costs = await PlatformCostLog.prisma().count(where={"chatSessionId": chat_id})
     assert {
         "messages": [message.content for message in messages],
         "debits": await _ledger(org_id),
         "charged": turn.charged_credits,
-        "cost rows": costs,
     } == {
         "messages": ["before"],
         # 25 credits as the first cost landed, 15 more, then the half credit
         # rounded up as the turn ended.
         "debits": [-25, -15, -1],
         "charged": 41,
-        "cost rows": 1,
     }
 
 

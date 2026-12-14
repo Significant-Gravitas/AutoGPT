@@ -344,13 +344,15 @@ class TestExecuteAsyncScheduledTurnContext:
 
     @pytest.mark.asyncio
     async def test_a_turn_whose_user_has_lost_access_never_starts(self, mocker) -> None:
-        """A check, not a lease, before the turn starts: without its user's
-        access to the session's workspace, no model is asked and the turn
-        ends refused. Its writes are checked again as each is made."""
+        """Checked before the turn starts: without its user's access to the
+        session's workspace, no model is asked, and the turn ends with an
+        error the client is sent as its last event. Its writes are checked
+        again as each is made."""
         store = _make_credit_store()
         store.has_live_resource_access = AsyncMock(return_value=False)
         mocker.patch("backend.copilot.executor.processor.credit_db", return_value=store)
         stream = MagicMock()
+        completed = AsyncMock()
 
         with (
             patch(
@@ -363,7 +365,7 @@ class TestExecuteAsyncScheduledTurnContext:
             ),
             patch(
                 "backend.copilot.executor.processor.stream_registry.mark_session_completed",
-                new=AsyncMock(),
+                new=completed,
             ),
             patch(
                 "backend.copilot.model.get_chat_session",
@@ -381,6 +383,12 @@ class TestExecuteAsyncScheduledTurnContext:
             "user-1", None, None, "execute"
         )
         stream.assert_not_called()
+        ended = completed.await_args
+        assert ended is not None
+        assert {
+            "error": ended.kwargs["error_message"],
+            "published": not ended.kwargs["skip_error_publish"],
+        } == {"error": "workspace_access_revoked", "published": True}
 
     @pytest.mark.asyncio
     async def test_a_typed_turn_is_watched_and_has_no_pins(self) -> None:

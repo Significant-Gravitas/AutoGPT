@@ -602,6 +602,48 @@ class TestUpdateTitleAsync:
         update.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_title_call_finished_as_access_ended_still_records_its_cost(
+        self, live_title_scope
+    ):
+        """The member is removed while the title call is in flight: the check
+        after it says no, so no title is written. The call was made, and the
+        provider charged for it, so its cost row and the usage counter still
+        land, as a close-out."""
+        resp = _build_completion(usage=_usage_with_cost(0.0001))
+        live_title_scope.side_effect = [True, False]
+        update = AsyncMock()
+        cost_rows = MagicMock()
+        usage_counter = AsyncMock()
+        with (
+            patch(
+                "backend.copilot.service._generate_session_title",
+                new=AsyncMock(return_value=("Title", resp)),
+            ),
+            patch("backend.copilot.service.update_session_title", new=update),
+            patch("backend.copilot.token_tracking._schedule_cost_log", new=cost_rows),
+            patch(
+                "backend.copilot.token_tracking.record_cost_usage", new=usage_counter
+            ),
+            patch(
+                "backend.copilot.token_tracking.record_credit_billed_cost",
+                new=AsyncMock(return_value=False),
+            ),
+        ):
+            await _update_title_async("sess-removed", "msg", user_id="u")
+
+        update.assert_not_awaited()
+        assert {
+            "cost rows": [
+                (entry.args[0].block_name, entry.args[0].cost_microdollars)
+                for entry in cost_rows.call_args_list
+            ],
+            "counted": [
+                counted.kwargs["cost_microdollars"]
+                for counted in usage_counter.await_args_list
+            ],
+        } == {"cost rows": [("copilot:title", 100)], "counted": [100]}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("started_in", ["the stream's scope", "no scope"])
     async def test_the_title_acts_for_the_user_and_its_cost_is_a_close_out(
         self, started_in: str

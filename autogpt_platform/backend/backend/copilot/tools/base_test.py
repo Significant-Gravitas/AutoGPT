@@ -1,6 +1,7 @@
 """Tests for BaseTool large-output persistence in execute()."""
 
 import asyncio
+import itertools
 import json
 import re
 from contextlib import nullcontext
@@ -8,6 +9,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from autogpt_libs.auth import OrgAction, TeamAction, permissions
 
 from backend.blocks.google.gmail import GmailReadBlock
 from backend.blocks.search import GetWikipediaSummaryBlock
@@ -24,6 +26,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import (
+    _ACCESS_STRICTNESS,
     _DIGEST_PREVIEW_CHARS,
     _DIGEST_THRESHOLD,
     _LARGE_OUTPUT_THRESHOLD,
@@ -90,6 +93,19 @@ class _AuthenticatedTool(_HugeOutputTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+
+class _DeclaredAccessTool(_AuthenticatedTool):
+    def __init__(self, access: str, additional: tuple[str, ...]) -> None:
+        super().__init__(output_size=100)
+        self._access, self._additional = access, additional
+
+    @property
+    def resource_access(self):
+        return self._access
+
+    def additional_resource_accesses(self, **kwargs):
+        return self._additional
 
 
 class _MultiAccessTool(_AuthenticatedTool):
@@ -246,6 +262,62 @@ class TestBaseToolAuthorization:
             user_id="user-1", organization_id="org-1", team_id="team-1", access="create"
         ).model_dump_json()
         assert (seen, acting_for_headers()) == ([{ACTING_FOR_HEADER: scope}], {})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("access", "additional", "writes_as"),
+        [
+            ("view", (), "execute"),
+            ("view", ("create",), "create"),
+            ("create", ("execute",), "create"),
+            ("execute", ("delete",), "delete"),
+            ("delete", (), "delete"),
+        ],
+        ids=[
+            "a view tool",
+            "a view tool that also creates",
+            "a creating tool that also runs",
+            "a running tool that also deletes",
+            "a deleting tool",
+        ],
+    )
+    async def test_a_tools_writes_are_checked_for_the_strictest_access(
+        self,
+        monkeypatch,
+        access: str,
+        additional: tuple[str, ...],
+        writes_as: str,
+    ):
+        """A tool's writes are checked for the strictest of the accesses it
+        declared and its turn's own, execute: a view tool's writes ask what
+        the turn asks, never view alone, and an access a tool adds counts."""
+        tool = _DeclaredAccessTool(access, additional)
+        seen: list[dict[str, str]] = []
+        original = tool._execute
+
+        async def execute(*args, **kwargs):
+            seen.append(acting_for_headers())
+            return await original(*args, **kwargs)
+
+        tool._execute = execute
+        session = MagicMock(
+            session_id="session-1",
+            organization_id="org-1",
+            team_id="team-1",
+            external_caller=False,
+        )
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+
+        await tool.execute("user-1", session, "call-1")
+
+        scope = ActingFor(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            access=writes_as,
+        ).model_dump_json()
+        assert seen == [{ACTING_FOR_HEADER: scope}]
 
     @pytest.mark.asyncio
     async def test_additional_access_denial_blocks_tool(self, monkeypatch):
@@ -1594,3 +1666,34 @@ class TestPersistedGoogleOutputIsFlagged:
 
         metadata = manager.write_file.await_args.kwargs["metadata"]
         assert metadata.get(GOOGLE_DATA_METADATA_KEY, False) is google
+
+
+def test_each_access_asks_as_much_as_the_roles_that_have_it_say():
+    """The order a tool's writes are checked in (`_ACCESS_STRICTNESS`) follows
+    who may use each access (`autogpt_libs.auth.permissions`): one asks more
+    than another when it is had by fewer roles, and the same when by the same
+    roles. A change to those roles that breaks the order fails here."""
+    actions = {
+        "view": (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS),
+        "create": (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS),
+        "execute": (OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS),
+        "delete": (OrgAction.CREATE_RESOURCES, TeamAction.DELETE_AGENTS),
+    }
+    roles = {
+        access: (
+            frozenset(permissions._ORG_PERMISSIONS[org_action]),
+            frozenset(permissions._TEAM_PERMISSIONS[team_action]),
+        )
+        for access, (org_action, team_action) in actions.items()
+    }
+    disagreements = []
+    for a, b in itertools.product(roles, repeat=2):
+        same = roles[a] == roles[b]
+        b_asks_more = (
+            not same and roles[b][0] <= roles[a][0] and roles[b][1] <= roles[a][1]
+        )
+        ranked = _ACCESS_STRICTNESS[b] - _ACCESS_STRICTNESS[a]
+        if (same and ranked != 0) or (b_asks_more and ranked <= 0):
+            disagreements.append((a, b))
+
+    assert disagreements == []

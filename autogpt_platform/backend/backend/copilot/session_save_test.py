@@ -2,6 +2,8 @@
 session's own fields into their transaction, and where the fields keep an
 update of their own."""
 
+from unittest.mock import patch
+
 import pytest
 from pytest_mock import MockerFixture
 
@@ -16,6 +18,8 @@ from backend.copilot.model import (
     invalidate_session_cache,
     upsert_chat_session,
 )
+from backend.data.scoped_writes import ScopedWriteRefused
+from backend.util.exceptions import DatabaseError
 
 
 def _make_session_with_messages(*msgs: ChatMessage) -> ChatSession:
@@ -177,3 +181,41 @@ async def test_the_session_fields_reach_the_db_with_and_without_new_rows(
     assert len(loaded.messages) == 2
     assert loaded.successful_agent_schedules == {"graph-2": 1}
     assert loaded.successful_agent_runs == {"graph-1": 1}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_save_refused_for_access_leaves_no_cached_copy_of_its_rows(
+    setup_test_user, test_user_id
+):
+    """The user's access to the chat's workspace ends mid-turn, and the
+    database manager refuses the turn's last save. Its rows never landed, so
+    no cached copy shows them: the next read is the database's, and a later
+    turn saving from it never writes the refused reply."""
+    s = ChatSession.new(user_id=test_user_id, dry_run=False)
+    s.messages = [ChatMessage(role="user", content="hi")]
+    s = await upsert_chat_session(s)
+
+    s.messages.append(ChatMessage(role="assistant", content="refused reply"))
+    with (
+        patch.object(
+            chat_db_module,
+            "add_chat_messages_batch",
+            side_effect=ScopedWriteRefused("workspace_access_revoked"),
+        ),
+        pytest.raises(DatabaseError),
+    ):
+        await upsert_chat_session(s)
+
+    later = await get_chat_session(s.session_id, s.user_id)
+    assert later is not None
+    read_back = [m.content for m in later.messages]
+    later.messages.append(ChatMessage(role="assistant", content="next reply"))
+    await upsert_chat_session(later)
+    await invalidate_session_cache(s.session_id)
+    stored = await get_chat_session(s.session_id, s.user_id)
+    assert stored is not None
+
+    assert {
+        "read back": read_back,
+        "stored": [m.content for m in stored.messages],
+    } == {"read back": ["hi"], "stored": ["hi", "next reply"]}
