@@ -54,7 +54,8 @@ async def run_all_memory_nightly(
                         organization_id=scope.organization_id,
                         include_learning=False,
                         trigger=trigger,
-                    )
+                    ),
+                    validated=True,
                 )
             result.scope_results[scope.scope_key] = outcome
             result.dream_in_flight |= outcome.dream_in_flight
@@ -90,7 +91,8 @@ async def rebuild_all_memory_communities(
                         expert_id=scope.expert_id,
                         organization_id=scope.organization_id,
                         force=force,
-                    )
+                    ),
+                    validated=True,
                 )
             scopes[scope.scope_key] = outcome
             if outcome.get("error"):

@@ -12,6 +12,7 @@ from graphiti_core.nodes import EpisodeType
 
 from . import ingest
 from .scope import MemoryScope
+from .scope_lock import LockState
 
 
 @pytest.fixture(autouse=True)
@@ -28,15 +29,8 @@ def stub_dream_registration(mocker) -> AsyncMock:
 
 @pytest.fixture(autouse=True)
 def private_memory_access(monkeypatch):
-    class Lease:
-        async def run(self, action):
-            return await action
-
-    @asynccontextmanager
-    async def access(*args):
-        yield Lease()
-
-    monkeypatch.setattr(ingest, "live_resource_lease", access)
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    monkeypatch.setattr(ingest, "credit_db", lambda: scope_db)
     monkeypatch.setattr(ingest, "owns_memory_scope", AsyncMock(return_value=True))
 
 
@@ -707,17 +701,12 @@ class TestEnqueueEpisode:
         assert enqueue_mock.await_args.kwargs["shared_group_id"] == "team_team-1"
 
 
-class TestSharedIngestionLiveBarrier:
+class TestSharedIngestionAccessCheck:
     @pytest.mark.asyncio
     async def test_worker_drops_episode_after_access_revocation(self) -> None:
         client = MagicMock()
         client.add_episode = AsyncMock()
-        barrier_calls: list[tuple] = []
-
-        @asynccontextmanager
-        async def revoked_barrier(*args):
-            barrier_calls.append(args)
-            yield False
+        revoked = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
 
         payload = {
             "name": "shared",
@@ -737,21 +726,89 @@ class TestSharedIngestionLiveBarrier:
                 ingest, "get_graphiti_client", new=AsyncMock(return_value=client)
             ),
             patch.object(ingest, "ensure_indices_once", new=AsyncMock()),
-            patch.object(ingest, "live_resource_lease", new=revoked_barrier),
+            patch.object(ingest, "credit_db", new=lambda: revoked),
         ):
             await ingest._process_ingestion_payload("user-1", "team_team-1", payload)
 
-        assert barrier_calls == [("user-1", "org-1", "team-1", "create")]
+        revoked.has_live_resource_access.assert_awaited_once_with(
+            "user-1", "org-1", "team-1", "create"
+        )
         client.add_episode.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_access_is_checked_once_the_graphs_lock_is_won(self) -> None:
+        """The access check and the governance read come once the graph's
+        lock is won, right before the episode, so a long wait for the lock
+        never leaves them stale. Nothing checks again after: the episode
+        runs in the write's own task, under no guard, and finishes."""
+        order: list[str] = []
+        episode_tasks: list[asyncio.Task | None] = []
+
+        @asynccontextmanager
+        async def graph_lock(_group_id: str, *, wait_seconds: float):
+            order.append("lock won")
+            yield LockState.HELD
+            order.append("lock let go")
+
+        async def has_live_resource_access(*_args) -> bool:
+            order.append("access checked")
+            return True
+
+        async def hold_buffer_enabled(_organization_id: str) -> bool:
+            order.append("governance read")
+            return False
+
+        async def add_episode(**_kwargs):
+            order.append("episode written")
+            episode_tasks.append(asyncio.current_task())
+            return MagicMock()
+
+        scope_db = MagicMock(has_live_resource_access=has_live_resource_access)
+        payload = {
+            "name": "shared",
+            "episode_body": "shared fact",
+            "source": EpisodeType.text,
+            "source_description": "test",
+            "reference_time": datetime.now(timezone.utc),
+            "group_id": "team_team-1",
+            "custom_extraction_instructions": "",
+            "_resource_scope": {
+                "organization_id": "org-1",
+                "team_id": "team-1",
+            },
+        }
+        with (
+            patch.object(ingest, "graph_write_lock", new=graph_lock),
+            patch.object(
+                ingest,
+                "get_graphiti_client",
+                new=AsyncMock(return_value=MagicMock(add_episode=add_episode)),
+            ),
+            patch.object(ingest, "ensure_indices_once", new=AsyncMock()),
+            patch.object(ingest, "credit_db", new=lambda: scope_db),
+            patch.object(ingest, "hold_buffer_enabled", new=hold_buffer_enabled),
+        ):
+            await ingest._process_ingestion_payload("user-1", "team_team-1", payload)
+
+        assert {
+            "order": order,
+            "episode in the write's own task": episode_tasks
+            == [asyncio.current_task()],
+        } == {
+            "order": [
+                "lock won",
+                "access checked",
+                "governance read",
+                "episode written",
+                "lock let go",
+            ],
+            "episode in the write's own task": True,
+        }
 
     @pytest.mark.asyncio
     async def test_worker_downgrades_stale_admin_memory_to_tentative(self) -> None:
         client = MagicMock()
         client.add_episode = AsyncMock(return_value=MagicMock())
-
-        @asynccontextmanager
-        async def allowed_lease(*_args):
-            yield True
 
         payload = {
             "name": "shared",
@@ -777,7 +834,6 @@ class TestSharedIngestionLiveBarrier:
                 ingest, "get_graphiti_client", new=AsyncMock(return_value=client)
             ),
             patch.object(ingest, "ensure_indices_once", new=AsyncMock()),
-            patch.object(ingest, "live_resource_lease", new=allowed_lease),
             patch.object(
                 ingest, "hold_buffer_enabled", new=AsyncMock(return_value=True)
             ),
@@ -923,10 +979,11 @@ class TestWorkerIdleTimeout:
         client = MagicMock(add_episode=AsyncMock(return_value=MagicMock()))
         seen_contexts: list[tuple] = []
 
-        @asynccontextmanager
-        async def fresh_lease(*_args, **_kwargs):
+        async def has_live_resource_access(*_args):
             seen_contexts.append(db_accessors._active_live_resource_leases.get())
-            yield True
+            return True
+
+        scope_db = MagicMock(has_live_resource_access=has_live_resource_access)
 
         def payload(name: str):
             return {
@@ -954,7 +1011,7 @@ class TestWorkerIdleTimeout:
                     new=AsyncMock(return_value=client),
                 ),
                 patch.object(ingest, "ensure_indices_once", new=AsyncMock()),
-                patch.object(ingest, "live_resource_lease", new=fresh_lease),
+                patch.object(ingest, "credit_db", new=lambda: scope_db),
                 patch.object(
                     ingest, "hold_buffer_enabled", new=AsyncMock(return_value=False)
                 ),

@@ -49,14 +49,14 @@ def experts(monkeypatch) -> MagicMock:
 def authorized(monkeypatch) -> list[MemoryScope]:
     seen: list[MemoryScope] = []
 
-    class Lease:
-        async def run(self, action):
+    class Guard:
+        async def run(self, action, **_):
             return await action
 
     @asynccontextmanager
     async def access(scope):
         seen.append(scope)
-        yield Lease()
+        yield Guard()
 
     monkeypatch.setattr(maintenance, "memory_scope_access", access)
     return seen

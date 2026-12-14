@@ -2326,6 +2326,42 @@ async def test_callback_revoked_scope_cannot_apply_or_chain(fake_redis):
     handle.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_a_dream_pass_the_rollout_refuses_ends_failed(fake_redis):
+    """A pass in an organization where the rollout no longer lets work its
+    owner set up run without them (`memory_scope_access`): it applies and
+    chains nothing, and ends failed."""
+    from backend.copilot.graphiti import scope_resolution
+
+    await _persist_autopilot_bundle()
+    resolution = "backend.copilot.graphiti.scope_resolution"
+    mark_errored = AsyncMock()
+
+    with (
+        # The real check, in place of the one every other test here allows.
+        patch(
+            "backend.copilot.dream.batch_callbacks.memory_scope_access",
+            scope_resolution.memory_scope_access,
+        ),
+        patch(f"{resolution}.owns_memory_scope", AsyncMock(return_value=True)),
+        patch(f"{resolution}.memory_organization_id", AsyncMock(return_value="org-1")),
+        patch(f"{resolution}.background_start_refusal", AsyncMock(return_value="off")),
+        # Access stands: only the rollout refuses the pass.
+        patch(
+            f"{resolution}.credit_db",
+            lambda: MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+        ),
+        patch(
+            "backend.copilot.dream.batch_callbacks._handle_phase_result", AsyncMock()
+        ) as handle,
+        patch("backend.copilot.dream.job_status.mark_errored", mark_errored),
+    ):
+        await handle_dream_batch_result(_entry(), [])
+
+    handle.assert_not_awaited()
+    assert mark_errored.call_args.kwargs["error"] == "consolidate: crashed"
+
+
 async def _a_pass_with_consolidate_landed(fake_redis) -> None:
     """Pass ``p1`` of u1 at sanitize: its bundle, its lock, its admin job and
     consolidate landed in its state."""
