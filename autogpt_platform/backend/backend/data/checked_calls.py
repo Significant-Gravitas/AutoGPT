@@ -12,8 +12,9 @@ on only when its writes move onto the check.
 There too, a transaction the call opens that was never borrowed for data
 can't fail the call once the work it guarded has returned: what that work
 wrote committed on its own connections. A failure ending it is recorded on
-the call instead (`transaction_overran`), which logs and counts it, and one
-recorded after the call has closed is logged at once.
+the call instead (`transaction_overran`), which logs and counts it. One
+recorded after the call has answered, by a task it started, is logged at
+once, at error, without the call's method or scope, and isn't counted.
 
 Slow work outside the database that a checked write starts, such as charging
 a card, waits until the barrier has let go (`after_the_check`): inside it, it
@@ -68,10 +69,12 @@ def in_a_checked_call() -> bool:
 async def after_the_check(work: Callable[[], Awaitable[None]]) -> None:
     """Run *work*, slow work outside the database, once the checked write this
     runs in has let go of its barrier, before its call returns; anywhere else,
-    now. Put off, it runs as any other call's work, not as a checked write,
-    and its failure is logged rather than the write's."""
+    now, and so in a task that outlived its call, whose barrier has let go
+    and which would never run it. Put off, it runs as any other call's work,
+    not as a checked write, and its failure is logged rather than the
+    write's."""
     call = _checked_call.get()
-    if call is None:
+    if call is None or call.closed:
         await work()
         return
     call.after.append(work)

@@ -67,7 +67,7 @@ FORWARDERS: dict[tuple[str, str], str] = {
         "the transaction it opens, or the one it joins, for its caller"
     ),
     ("data/tenancy.py", "_request_or_direct_transaction"): (
-        "the request's transaction it joins, or the one it opens, for its " "caller"
+        "the request's transaction it joins, or the one it opens, for its caller"
     ),
 }
 
@@ -147,7 +147,7 @@ def test_each_listed_function_still_borrows_as_listed():
             "    async with _request_or_direct_transaction(client, borrow='locks'):\n"
             "        async def inner():\n"
             "            await live_request_transaction(borrow='locks')\n",
-            {"locks": ["barrier", "inner"], "passed on": []},
+            {"locks": ["barrier", "barrier.inner"], "passed on": []},
         ),
         (
             "async def twice():\n"
@@ -180,6 +180,21 @@ def test_each_listed_function_still_borrows_as_listed():
             "        pass\n",
             {"locks": [], "passed on": []},
         ),
+        (
+            "async def wrapper(**options):\n"
+            "    async with live_request_transaction(**options):\n"
+            "        pass\n",
+            {"locks": [], "passed on": ["wrapper"]},
+        ),
+        (
+            "class First:\n"
+            "    async def lock(self):\n"
+            "        await live_request_transaction(borrow='locks')\n"
+            "class Second:\n"
+            "    async def lock(self):\n"
+            "        await live_request_transaction(borrow='locks')\n",
+            {"locks": ["First.lock", "Second.lock"], "passed on": []},
+        ),
     ],
     ids=[
         "a borrow",
@@ -188,6 +203,8 @@ def test_each_listed_function_still_borrows_as_listed():
         "a hand-out's",
         "borrows passed on",
         "borrows for data",
+        "keyword arguments unpacked",
+        "methods of one name, apart",
     ],
 )
 def test_the_rule_sees_each_borrow(source: str, found: dict[str, list[str]]):
@@ -197,15 +214,21 @@ def test_the_rule_sees_each_borrow(source: str, found: dict[str, list[str]]):
 
 def borrows(tree: ast.AST) -> dict[str, list[tuple[str, int]]]:
     """Each borrow in *tree* for "locks", and each passed on (not spelled
-    out), with the innermost function it is made in ("<module>" outside any)
-    and its line. A borrow spelled out as anything else is for data, which
-    fails safe, and isn't listed."""
+    out), with the innermost function it is made in, by qualified name
+    (``Class.method``, ``outer.inner``; "<module>" outside any), and its line.
+    A borrow spelled out as anything else is for data, which fails safe, and
+    isn't listed."""
     found: dict[str, list[tuple[str, int]]] = {"locks": [], "passed on": []}
 
-    def visit(node: ast.AST, function: str) -> None:
+    def visit(node: ast.AST, function: str, scope: str) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                visit(child, child.name)
+                name = f"{scope}.{child.name}" if scope else child.name
+                visit(child, name, name)
+                continue
+            if isinstance(child, ast.ClassDef):
+                name = f"{scope}.{child.name}" if scope else child.name
+                visit(child, function, name)
                 continue
             if isinstance(child, ast.Call):
                 borrow = _borrow_of(child)
@@ -213,15 +236,22 @@ def borrows(tree: ast.AST) -> dict[str, list[tuple[str, int]]]:
                     found["passed on"].append((function, child.lineno))
                 elif borrow is not None and borrow.value == "locks":
                     found["locks"].append((function, child.lineno))
-            visit(child, function)
+            visit(child, function, scope)
 
-    visit(tree, "<module>")
+    visit(tree, "<module>", "")
     return found
 
 
+# The calls that take a borrow, so that keyword arguments unpacked into one
+# (``**kwargs``) may carry it.
+_BORROW_TAKERS = {"live_request_transaction", "_request_or_direct_transaction"}
+
+
 def _borrow_of(call: ast.Call) -> ast.expr | None:
-    """What *call* borrows a transaction for: its ``borrow=`` argument, or the
-    first one ``hand_out`` takes. None for a call that borrows nothing."""
+    """What *call* borrows a transaction for: its ``borrow=`` argument, the
+    first one ``hand_out`` takes, or keyword arguments unpacked into a call
+    that takes a borrow (passed on, as no constant says what). None for a
+    call that borrows nothing."""
     for keyword in call.keywords:
         if keyword.arg == "borrow":
             return keyword.value
@@ -231,4 +261,8 @@ def _borrow_of(call: ast.Call) -> ast.expr | None:
         name = callee.id
     if name == "hand_out" and call.args:
         return call.args[0]
+    if name in _BORROW_TAKERS:
+        for keyword in call.keywords:
+            if keyword.arg is None:
+                return keyword.value
     return None

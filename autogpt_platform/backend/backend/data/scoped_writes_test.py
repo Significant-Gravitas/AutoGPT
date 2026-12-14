@@ -453,6 +453,12 @@ def test_the_writes_checked_in_their_call_are_these():
         "move_folder",
         "delete_folder",
         "bulk_move_agents_to_folder",
+        "create_routine",
+        "update_soul_if_current",
+        "update_soul_fields_if_current",
+        "add_expert_skill_name",
+        "add_expert_skill_names",
+        "remove_expert_skill_name",
     }
 
 

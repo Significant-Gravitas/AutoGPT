@@ -210,8 +210,9 @@ async def test_queue_user_message_rejects_revoked_workspace_before_redis_push(
 async def test_queue_user_message_checks_access_before_the_redis_push(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A check, not a lease: the message goes to Redis, and the drain writes
-    its row in a call that checks it again."""
+    """Checked before the message goes to Redis; the drain writes its row
+    acting for the user, checked again where it writes through the database
+    manager."""
     order: list[str] = []
 
     async def check(*scope):

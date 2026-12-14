@@ -5,7 +5,11 @@ import logging
 
 import pytest
 
-from backend.data.checked_calls import checking_in_call, transaction_overran
+from backend.data.checked_calls import (
+    after_the_check,
+    checking_in_call,
+    transaction_overran,
+)
 
 
 @pytest.mark.asyncio
@@ -52,3 +56,30 @@ async def test_an_overrun_recorded_while_its_call_runs_is_the_calls(
             transaction_overran(late)
 
     assert (call.overruns, caplog.records) == ([late], [])
+
+
+@pytest.mark.asyncio
+async def test_work_put_off_by_a_task_that_outlived_its_call_runs_at_once():
+    """A task the write started outlives the write's call, then puts slow work
+    off until the check has let go. It has: the work runs at once, rather
+    than waiting on a list the answered call never reads."""
+    let_go = asyncio.Event()
+    ran: list[str] = []
+
+    async def follow_up() -> None:
+        ran.append("follow-up")
+
+    async def outlive_the_call() -> None:
+        await let_go.wait()
+        await after_the_check(follow_up)
+
+    with checking_in_call() as call:
+        left_running = asyncio.create_task(outlive_the_call())
+    let_go.set()
+    async with asyncio.timeout(10):
+        await left_running
+
+    assert {"ran": ran, "left on the call": call.after} == {
+        "ran": ["follow-up"],
+        "left on the call": [],
+    }

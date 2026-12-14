@@ -952,6 +952,47 @@ async def test_a_head_taken_since_it_was_listed_does_not_stop_promotion() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_claimed_head_whose_owner_lost_access_is_put_back_unstarted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The head is claimed, but its owner may no longer run things in its
+    workspace: it is put back queued, its cached copy dropped, and nothing
+    starts; the turn would check again when it started anyway."""
+    head = _queued_row("head")
+    head.metadata.llm_auth_provider = "codex"
+    db = MagicMock()
+    db.get_latest_user_message_in_session = AsyncMock(return_value=_pyd_message())
+    db.update_chat_session_status = AsyncMock()
+    dispatched = AsyncMock()
+    evicted = AsyncMock()
+    denied = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+    monkeypatch.setattr(turn_queue, "credit_db", lambda: denied)
+
+    with (
+        patch.object(
+            turn_queue, "list_queued_sessions", new=AsyncMock(return_value=[head])
+        ),
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "has_codex_access", new=AsyncMock(return_value=True)),
+        patch.object(
+            turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
+        ),
+        patch.object(turn_queue, "invalidate_session_cache", new=evicted),
+        patch("backend.copilot.executor.utils.dispatch_turn", new=dispatched),
+    ):
+        promoted = await turn_queue.dispatch_next_for_user("u1")
+
+    dispatched.assert_not_awaited()
+    db.update_chat_session_status.assert_awaited_once_with(
+        session_id="head",
+        expect_status=turn_queue.CHAT_STATUS_RUNNING,
+        status=turn_queue.CHAT_STATUS_QUEUED,
+    )
+    evicted.assert_awaited_once_with("head")
+    assert promoted is False
+
+
+@pytest.mark.asyncio
 async def test_a_turn_the_access_gate_refuses_does_not_hold_up_the_next() -> None:
     """A wake that may never start is closed; a turn the shared access gate
     refuses stays queued, unclaimed, and the next one that may start does."""

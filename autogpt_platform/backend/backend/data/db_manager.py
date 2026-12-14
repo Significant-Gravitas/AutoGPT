@@ -386,6 +386,15 @@ SCOPED_WRITES: frozenset[str] = frozenset(
         "move_folder",
         "delete_folder",
         "bulk_move_agents_to_folder",
+        # The expert writes Otto's tools make: a routine set up, an expert's
+        # soul rewritten, its skills named. A routine switched on or off asks
+        # the scheduler first, so it joins once it can check where it writes.
+        "create_routine",
+        "update_soul_if_current",
+        "update_soul_fields_if_current",
+        "add_expert_skill_name",
+        "add_expert_skill_names",
+        "remove_expert_skill_name",
     }
 )
 """The writes made for someone that the database manager checks in the call

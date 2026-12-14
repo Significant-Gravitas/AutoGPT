@@ -301,8 +301,9 @@ async def queue_user_message(
     :class:`~backend.copilot.service.EmptyUserMessage` and queues nothing.
     """
     message = normalise_user_message(message)
-    # A check, not a lease: the message goes to Redis, and the drain writes its
-    # row in a call that checks it.
+    # Checked here: the message goes to Redis, and the drain writes its row
+    # acting for the user, which the database manager checks in its call
+    # where the drain writes through it, as Otto's executor does.
     if not await credit_db().has_live_resource_access(
         user_id, organization_id, team_id, "execute"
     ):

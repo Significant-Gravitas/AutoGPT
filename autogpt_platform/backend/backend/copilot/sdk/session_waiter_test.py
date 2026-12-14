@@ -220,6 +220,54 @@ async def test_queue_branch_positive_timeout_rides_inflight_turn():
 
 
 @pytest.mark.asyncio
+async def test_an_idle_session_whose_user_lost_access_starts_no_turn():
+    """Checked before the turn is scheduled: without the user's access to the
+    chat's workspace, no stream is opened, nothing is enqueued, and the call
+    fails as not dispatched, as the turn would when it started."""
+    create_session = AsyncMock()
+    enqueue = AsyncMock()
+    denied = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+    # As an idle session admits a turn, so nothing here waits on a database
+    # manager were the check skipped.
+    idle_db = MagicMock(
+        admit_chat_session_turn=AsyncMock(return_value="admitted"),
+        update_chat_session_status=AsyncMock(return_value=True),
+        list_chat_sessions_by_status=AsyncMock(return_value=[]),
+        get_chat_session_status=AsyncMock(return_value="idle"),
+    )
+
+    with (
+        patch(
+            "backend.copilot.sdk.session_waiter.is_turn_in_flight",
+            new=AsyncMock(return_value=False),
+        ),
+        patch(
+            "backend.copilot.turn_queue.count_inflight_turns",
+            new=AsyncMock(return_value=0),
+        ),
+        patch.object(active_turns, "chat_db", return_value=idle_db),
+        patch("backend.copilot.sdk.session_waiter.credit_db", return_value=denied),
+        patch(
+            "backend.copilot.sdk.session_waiter.stream_registry.create_session",
+            new=create_session,
+        ),
+        patch("backend.copilot.executor.utils.enqueue_copilot_turn", new=enqueue),
+        pytest.raises(TurnNotDispatched, match="workspace_access_revoked"),
+    ):
+        await run_copilot_turn_via_queue(
+            session_id="sess-gone",
+            user_id="u1",
+            message="kick off",
+            timeout=0.1,
+            tool_call_id="autopilot_block",
+            tool_name="autopilot_block",
+        )
+
+    create_session.assert_not_awaited()
+    enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_idle_session_enqueues_normally():
     """Idle session → registry session created, enqueued, drain waits."""
     create_session = AsyncMock()

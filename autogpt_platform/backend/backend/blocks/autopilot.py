@@ -442,8 +442,8 @@ class AutoPilotBlock(Block):
         """Create a new chat session and return its ID (mockable for tests)."""
         from backend.copilot.model import create_chat_session  # avoid circular import
 
-        # A check, not a lease: the session is made in a call that checks the
-        # user's access there again (`backend.copilot.db.create_chat_session`).
+        # Checked here; the session is made in a call that checks the user's
+        # access there again (`backend.copilot.db.create_chat_session`).
         if not await credit_db().has_live_resource_access(
             user_id, organization_id, team_id, "create"
         ):
@@ -1091,7 +1091,7 @@ async def _enqueue_for_recovery(
             )
             return
 
-        # A check, not a lease: the turn checks again when it starts.
+        # Checked here; the turn checks again when it starts.
         if not await credit_db().has_live_resource_access(
             user_id, organization_id, team_id, "execute"
         ):
