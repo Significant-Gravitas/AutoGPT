@@ -113,6 +113,48 @@ def test_optimize_actions_defers_impl_import_and_replaces_slotted_subclass(
         _cleanup_modules("prisma_actions_case")
 
 
+def test_lazy_action_class_forwards_setattr_and_delattr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prisma_dir = tmp_path / "prisma_actions_patch_case"
+    prisma_dir.mkdir()
+    (prisma_dir / "__init__.py").write_text("", encoding="utf-8")
+    (prisma_dir / "actions.py").write_text(
+        "class UserActions:\n"
+        "    def __class_getitem__(cls, model):\n"
+        "        return cls\n"
+        "    def __init__(self, client, model):\n"
+        "        self.client = client\n"
+        "        self.model = model\n"
+        "    def upsert(self):\n"
+        "        return 'orig'\n",
+        encoding="utf-8",
+    )
+    assert optimize_prisma_runtime.optimize_actions(prisma_dir) is True
+
+    sys.path.insert(0, str(tmp_path))
+    try:
+        actions_mod = importlib.import_module("prisma_actions_patch_case.actions")
+        # Bind proxy before _actions_impl is loaded (mirrors `from prisma.actions import ...`).
+        user_actions_proxy = actions_mod.UserActions
+        assert "prisma_actions_patch_case._actions_impl" not in sys.modules
+
+        monkeypatch.setattr(user_actions_proxy, "upsert", lambda self: "patched")
+        inst = actions_mod.UserActions["User"](None, "User")
+        assert inst.upsert() == "patched"
+
+        user_actions_proxy.custom_flag = True
+        assert user_actions_proxy.custom_flag is True
+        del user_actions_proxy.custom_flag
+        assert not hasattr(user_actions_proxy, "custom_flag")
+
+        monkeypatch.undo()
+        assert inst.upsert() == "orig"
+    finally:
+        sys.path.remove(str(tmp_path))
+        _cleanup_modules("prisma_actions_patch_case")
+
+
 def test_optimize_actions_handles_regeneration_and_atomic_publish_failure(
     tmp_path: Path,
 ) -> None:
@@ -153,9 +195,16 @@ def test_optimize_actions_handles_regeneration_and_atomic_publish_failure(
 
     assert (prisma_dir / "actions.py").read_text(encoding="utf-8") == v2_source
 
-    # Retry succeeds and refreshes _actions_impl.py to v2.
+    # Simulate a stale compiled .pyc for _actions_impl before regenerating.
+    pycache_dir = prisma_dir / "__pycache__"
+    pycache_dir.mkdir(exist_ok=True)
+    stale_pyc = pycache_dir / "_actions_impl.cpython-311.pyc"
+    stale_pyc.write_bytes(b"stale-bytecode")
+
+    # Retry succeeds, refreshes _actions_impl.py to v2, and invalidates stale .pyc.
     assert optimize_prisma_runtime.optimize_actions(prisma_dir) is True
     assert optimize_prisma_runtime.optimize_actions(prisma_dir) is False
+    assert not stale_pyc.exists()
 
     sys.path.insert(0, str(tmp_path))
     try:
@@ -219,6 +268,12 @@ def test_optimize_models_splits_and_replaces_stale_package_on_regenerate(
         inst = parent_cls.model_validate({"id": "p1", "children": [{"id": "c1"}]})
         assert inst.id == "p1"
         assert inst.children is not None and inst.children[0].id == "c1"
+
+        # Cold wildcard import resolves all generated model names via __all__.
+        _cleanup_modules("prisma_models_case")
+        ns: dict[str, Any] = {}
+        exec("from prisma_models_case.models import *", ns)
+        assert "Parent" in ns and "Child" in ns
     finally:
         sys.path.remove(str(tmp_path))
         _cleanup_modules("prisma_models_case")

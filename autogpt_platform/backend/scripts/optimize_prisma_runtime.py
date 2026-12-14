@@ -14,9 +14,14 @@ import time:
    models at import time, even though Pydantic v2 builds each model's validator
    lazily on first use.
 
-Note: because eager ``model_rebuild()`` calls are removed, any custom subclass
-of a relational Prisma model defined outside ``prisma.models`` should call
-``model_rebuild()`` explicitly before validation.
+Note:
+- ``prisma.types`` serves stripped ``TypedDict`` names as ``dict`` at runtime
+  (full static types live in ``types.pyi`` from ``gen-prisma-stub``). As a
+  result, ``prisma.validate()`` on stripped ``TypedDict``s is intentionally not
+  supported in optimized backend images (AutoGPT does not call ``prisma.validate``).
+- Because eager ``model_rebuild()`` calls are removed, any custom subclass of a
+  relational Prisma model defined outside ``prisma.models`` should call
+  ``model_rebuild()`` explicitly before validation.
 
 Run right after ``prisma generate && gen-prisma-stub`` during backend image
 builds (``poetry run optimize-prisma-runtime``). Idempotent and pure stdlib,
@@ -54,6 +59,20 @@ _FALLBACK_CLIENT_EXPORTS = (
 _FALLBACK_FIELD_EXPORTS = ("Json", "Base64")
 
 
+def _invalidate_pycache(path: Path) -> None:
+    """Remove cached ``.pyc`` bytecode for *path* so regenerated sources are never shadowed."""
+    pycache_dir = path.parent / "__pycache__"
+    if not pycache_dir.is_dir():
+        return
+    prefix = f"{path.stem}."
+    for entry in pycache_dir.iterdir():
+        if entry.name.startswith(prefix) and entry.suffix == ".pyc":
+            try:
+                entry.unlink()
+            except OSError:
+                pass
+
+
 def _atomic_write_text(path: Path, content: str) -> None:
     """Write *content* to a temp file in ``path.parent`` and atomically replace *path*.
 
@@ -73,6 +92,7 @@ def _atomic_write_text(path: Path, content: str) -> None:
             handle.flush()
         os.chmod(tmp_name, target_mode)
         os.replace(tmp_name, path)
+        _invalidate_pycache(path)
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -321,8 +341,8 @@ class _LazyActionClass:
     __slots__ = ("_name", "_model_param")
 
     def __init__(self, name: str, model_param: Any = None) -> None:
-        self._name = name
-        self._model_param = model_param
+        object.__setattr__(self, "_name", name)
+        object.__setattr__(self, "_model_param", model_param)
 
     def __getitem__(self, model_param: Any) -> Any:
         if _impl is not None:
@@ -342,6 +362,18 @@ class _LazyActionClass:
         if self._model_param is not None:
             cls = cls[self._model_param]
         return getattr(cls, attr)
+
+    def __setattr__(self, attr: str, value: Any) -> None:
+        if attr in _LazyActionClass.__slots__:
+            object.__setattr__(self, attr, value)
+            return
+        setattr(getattr(_load_impl(), self._name), attr, value)
+
+    def __delattr__(self, attr: str) -> None:
+        if attr in _LazyActionClass.__slots__:
+            object.__delattr__(self, attr)
+            return
+        delattr(getattr(_load_impl(), self._name), attr)
 
 
 _proxies: dict[str, _LazyActionClass] = {{}}
@@ -497,7 +529,8 @@ def optimize_models(prisma_dir: Path) -> int:
         "log: _logging.Logger = _logging.getLogger(__name__)\n"
         "_created_partial_types: Set[str] = set()\n\n"
         f"_MODEL_NAMES = frozenset({model_names!r})\n"
-        f"_HELPER_TO_MODEL = {helper_to_model!r}\n\n\n"
+        f"_HELPER_TO_MODEL = {helper_to_model!r}\n"
+        f"__all__ = {model_names!r}\n\n\n"
         "def _load_model_module(model_name: str) -> Any:\n"
         "    try:\n"
         "        return _importlib.import_module(f'._m_{model_name}', __name__)\n"
