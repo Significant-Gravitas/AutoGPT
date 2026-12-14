@@ -1,3 +1,10 @@
+---
+description: One Docker container runs the whole AutoGPT Platform with PostgreSQL, Valkey, RabbitMQ and FalkorDB; install it, connect models, back it up and upgrade it.
+layout:
+  description:
+    visible: false
+---
+
 # Run AutoGPT in One Docker Container
 
 The image packages the AutoGPT Platform frontend and backend together with

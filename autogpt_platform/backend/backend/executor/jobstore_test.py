@@ -1,9 +1,11 @@
 import logging
 import os
 import pickle
+import re
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -13,11 +15,17 @@ import pytest
 from apscheduler.jobstores.memory import MemoryJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.util import datetime_to_utc_timestamp
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 
-from backend.executor.jobstore import ResilientSQLAlchemyJobStore
+from backend.executor.jobstore import (
+    ResilientSQLAlchemyJobStore,
+    limited_reads,
+    stored_job,
+    write_job_if_unchanged,
+)
 from backend.executor.jobstore_backfill import _strip_enums
-from backend.executor.scheduler import Jobstores, Scheduler
+from backend.executor.scheduler import Jobstores, Scheduler, _extract_schema_from_url
 
 _SCHEDULER_PATH = "backend.executor.scheduler"
 
@@ -415,6 +423,109 @@ def test_a_held_wake_is_one_job_per_chat_and_runs_after_its_scheduler_is_lost():
         wake.assert_called_once_with("user-1", "chat-1")
     finally:
         os.unlink(path)
+
+
+def _postgres_url() -> str | None:
+    """The test database's SQLAlchemy URL, as the scheduler builds it, when
+    the run has a PostgreSQL one."""
+    direct = os.getenv("DIRECT_URL") or ""
+    if not direct.startswith("postgresql"):
+        return None
+    return _extract_schema_from_url(direct)[1]
+
+
+@pytest.mark.skipif(_postgres_url() is None, reason="needs the PostgreSQL test DB")
+def test_a_compare_and_set_write_gives_up_on_a_row_another_transaction_holds():
+    """Its caller holds the process's jobstore lock, which every pause,
+    resume, edit and tick there waits on: on PostgreSQL the write fails once
+    it has waited its timeout for a row another transaction keeps, instead
+    of keeping that lock for as long as the other does."""
+    name = f"apscheduler_jobs_cas_{os.getpid()}"
+    store = ResilientSQLAlchemyJobStore(url=_postgres_url(), tablename=name)
+    apscheduler = BackgroundScheduler()
+    apscheduler.add_jobstore(store, "cas")
+    apscheduler.start(paused=True)
+    locker = store.engine.connect()
+    try:
+        apscheduler.add_job(noop, "interval", hours=1, id="a", jobstore="cas")
+        found = stored_job(store, "a")
+        assert found is not None
+        job, read = found
+        hold = locker.begin()
+        locker.execute(text(f"SELECT id FROM {name} WHERE id = 'a' FOR UPDATE")).all()
+        raised: list[BaseException] = []
+
+        def write() -> None:
+            try:
+                write_job_if_unchanged(store, job, read, timeout=0.2)
+            except BaseException as exc:
+                raised.append(exc)
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        writer.join(timeout=10)
+        assert not writer.is_alive(), "the write waited on the row"
+        [error] = raised
+        assert isinstance(error, OperationalError)
+        assert re.search("(lock|statement) timeout", str(error))
+        hold.rollback()
+    finally:
+        locker.close()
+        apscheduler.remove_jobstore("cas", shutdown=False)
+        apscheduler.shutdown(wait=False)
+        store.jobs_t.drop(store.engine, checkfirst=True)
+        store.engine.dispose()
+
+
+@pytest.mark.skipif(_postgres_url() is None, reason="needs the PostgreSQL test DB")
+def test_a_limited_read_gives_up_on_a_table_another_transaction_locks():
+    """A skipped-runs notice's write reads the job twice while it holds the
+    process's jobstore lock, which every pause, resume, edit and tick there
+    waits on. Within ``limited_reads`` each read fails once it has waited
+    its timeout on PostgreSQL, instead of keeping that lock for as long as
+    the other transaction does."""
+    name = f"apscheduler_jobs_read_{os.getpid()}"
+    store = ResilientSQLAlchemyJobStore(url=_postgres_url(), tablename=name)
+    apscheduler = BackgroundScheduler()
+    apscheduler.add_jobstore(store, "reads")
+    apscheduler.start(paused=True)
+    locker = store.engine.connect()
+    try:
+        apscheduler.add_job(noop, "interval", hours=1, id="a", jobstore="reads")
+        hold = locker.begin()
+        locker.execute(text(f"LOCK TABLE {name} IN ACCESS EXCLUSIVE MODE"))
+        raised: dict[str, BaseException] = {}
+
+        def read(what: str, call: Callable[[], object]) -> None:
+            try:
+                with limited_reads(0.2):
+                    call()
+            except BaseException as exc:
+                raised[what] = exc
+
+        readers = [
+            threading.Thread(target=read, args=(what, call))
+            for what, call in (
+                ("lookup_job", lambda: store.lookup_job("a")),
+                ("stored_job", lambda: stored_job(store, "a")),
+            )
+        ]
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join(timeout=10)
+        assert not any(reader.is_alive() for reader in readers), "a read waited"
+        assert sorted(raised) == ["lookup_job", "stored_job"]
+        for error in raised.values():
+            assert isinstance(error, OperationalError)
+            assert re.search("(lock|statement) timeout", str(error))
+        hold.rollback()
+    finally:
+        locker.close()
+        apscheduler.remove_jobstore("reads", shutdown=False)
+        apscheduler.shutdown(wait=False)
+        store.jobs_t.drop(store.engine, checkfirst=True)
+        store.engine.dispose()
 
 
 def _production_like(url: str) -> BackgroundScheduler:

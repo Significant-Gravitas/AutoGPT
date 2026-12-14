@@ -46,7 +46,7 @@ def test_run_opens_its_port_before_loading_blocks_and_taking_turns() -> None:
             side_effect=lambda *_, **__: order.append("open_port"),
         ),
         patch.object(CoPilotExecutor, "_update_metrics"),
-        patch("backend.copilot.executor.manager.time.sleep", side_effect=_StopRunLoop),
+        patch("backend.copilot.executor.manager.sleep", side_effect=_StopRunLoop),
         pytest.raises(_StopRunLoop),
     ):
         executor.run()

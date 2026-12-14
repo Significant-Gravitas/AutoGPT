@@ -94,13 +94,18 @@ class RenderFailed(Exception):
     """The render failed, timed out or crashed."""
 
 
+class RenderUnavailable(RenderFailed):
+    """No child could render here: it could not start, or could not set its
+    memory cap. A problem of the host, not of the file."""
+
+
 async def render_in_child(renderer: Renderer, content: bytes, width: int) -> bytes:
     """Run ``renderer(content, width)`` in a child process and return its output."""
     try:
         process = await _start_child(renderer, width)
     except OSError as e:
         logger.warning(f"Preview render process could not start: {e}")
-        raise RenderFailed() from e
+        raise RenderUnavailable() from e
     try:
         stdout = await asyncio.wait_for(
             _exchange(process, content), timeout=RENDER_TIMEOUT_SECONDS
@@ -188,7 +193,7 @@ def _result(returncode: int | None, stdout: bytes) -> bytes:
     if returncode == _EXIT_NO_MEMORY_CAP:
         if not _check_memory_cap():
             _warn_child_could_not_cap_memory()
-        raise RenderFailed()
+        raise RenderUnavailable()
     logger.warning(f"Preview render exited with code {returncode}")
     raise RenderFailed()
 

@@ -131,14 +131,21 @@ interface Props {
   type: "scheduled" | "triggers";
 }
 
+// The API lists a schedule once it's made. A page whose list lacks the
+// selected schedule reads it again, and drops the schedule if that read lacks
+// it too.
+const madeSchedule = getPostV1CreateExecutionScheduleResponseMock({
+  id: "new-item",
+});
+let scheduleMade = false;
+
 function CreatedItemProbe({ type }: Props) {
   const view = useNewAgentLibraryView();
 
   function createItem() {
     if (type === "scheduled") {
-      view.onScheduleCreated(
-        getPostV1CreateExecutionScheduleResponseMock({ id: "new-item" }),
-      );
+      scheduleMade = true;
+      view.onScheduleCreated(madeSchedule);
     } else {
       view.onTriggerSetup(
         getGetV2GetASpecificPresetResponseMock({
@@ -174,6 +181,7 @@ function CreatedItemProbe({ type }: Props) {
 test.each(["scheduled", "triggers"] as const)(
   "keeps a newly created %s item selected when empty counts arrive",
   async (type) => {
+    scheduleMade = false;
     server.use(
       getGetV2GetLibraryAgentMockHandler(
         getGetV2GetLibraryAgentResponseMock({
@@ -181,7 +189,9 @@ test.each(["scheduled", "triggers"] as const)(
           graph_id: "graph-1",
         }),
       ),
-      getGetV1ListExecutionSchedulesForAGraphMockHandler([]),
+      getGetV1ListExecutionSchedulesForAGraphMockHandler(() =>
+        scheduleMade ? [madeSchedule] : [],
+      ),
       getGetV2ListPresetsMockHandler({
         presets: [],
         pagination: {

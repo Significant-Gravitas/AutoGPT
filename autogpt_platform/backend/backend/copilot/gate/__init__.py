@@ -2,7 +2,9 @@
 
 Ordering is the design, cheapest and most certain first:
 
-1. gate inactive                          -> ALLOW (today's behaviour)
+1. gate inactive                          -> ALLOW (today's behaviour); in
+   shadow the steps below are judged after the call is let through, and
+   recorded instead of enforced (``action_shadow.py``)
 2. an approval for exactly these args     -> ALLOW, consumed single-use;
    a proposal card's Approve of the id a confirm applies counts as one
 3. what the call acts on: a block, workflow or MCP tool's own effect, or
@@ -15,6 +17,7 @@ a run into a question, never the reverse.
 """
 
 import logging
+from functools import partial
 from typing import Any, Awaitable, Callable, Literal
 
 from prisma.enums import ReviewStatus
@@ -26,9 +29,9 @@ from backend.copilot.model import ChatSession, chat_of_origin
 from backend.copilot.tree import raise_ceiling, spent_past_ceiling
 from backend.copilot.trial_cost_context import capture_cost_context
 from backend.platform_linking.models import Platform
-from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.util.feature_flag import Flag, get_flag_variant, read_as_boolean
 
-from . import chat_rules, held
+from . import action_shadow, chat_rules, held
 from . import review as review_store
 from .card_approval import approved_on_card
 from .classifier import DecidedBy, Judgement, supervise
@@ -105,7 +108,7 @@ class Decision(BaseModel):
     # The user approved this exact call on a card, so nothing downstream asks again.
     approved: bool = False
     # An active gate reached a verdict on this call: a card, a rule, the mode
-    # or the supervisor. With unified approvals on, nothing downstream asks again.
+    # or the supervisor. Nothing downstream asks again.
     decided: bool = False
 
 
@@ -126,11 +129,24 @@ class Ruling(BaseModel):
 ALLOW = Decision(allowed=True)
 DECIDED = Decision(allowed=True, decided=True)
 
+GateMode = Literal["enforce", "shadow", "off"]
+SHADOW_VARIANT = "shadow"
+
 
 async def gate_active(user_id: str | None, session: ChatSession) -> bool:
+    return await gate_mode(user_id, session) == "enforce"
+
+
+async def gate_mode(user_id: str | None, session: ChatSession) -> GateMode:
+    """``copilot-auto-mode`` enforces when true or "enforce"; its "shadow"
+    variant judges and records every call, holding nothing. Every tool call
+    asks, so the flag is read once, as its boolean readers read it."""
     if not user_id or not await answered_from_chat_of_origin(user_id, session):
-        return False
-    return await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False)
+        return "off"
+    served = await get_flag_variant(Flag.COPILOT_AUTO_MODE, user_id)
+    if read_as_boolean(Flag.COPILOT_AUTO_MODE, served):
+        return "enforce"
+    return "shadow" if served == SHADOW_VARIANT else "off"
 
 
 async def answered_from_chat_of_origin(
@@ -151,17 +167,6 @@ async def answered_from_chat_of_origin(
         origin.origin == "interactive"
         and origin.source_platform not in CARDLESS_PLATFORMS
     )
-
-
-async def unified_approvals(user_id: str) -> bool:
-    """On by decision, so a read that fails means on."""
-    try:
-        return await is_feature_enabled(
-            Flag.COPILOT_UNIFIED_APPROVALS, user_id, default=True
-        )
-    except Exception:
-        logger.warning("Unified approvals flag unreadable; on", exc_info=True)
-        return True
 
 
 def resolve_mode(session: ChatSession) -> AutopilotMode:
@@ -201,7 +206,11 @@ async def check_action(
     approval answers the call, so an approved call is never re-derived.
     ``context_of`` reads the files the call runs, for the supervisor only.
     ``args_bound``: the tool already resolved ``args``, which a held call keeps
-    so its replay does not resolve them again."""
+    so its replay does not resolve them again.
+
+    Shadow walks these same steps in ``_shadow_inputs`` and ``_shadow_finding``
+    without spending anything; a step added or moved here must be mirrored
+    there."""
     if user_id and passing():
         fold_pass = take_pass(
             review_store.review_id_for(session.session_id, user_id, tool_name, args)
@@ -209,14 +218,34 @@ async def check_action(
         if fold_pass is not None:
             return await _on_fold_pass(fold_pass, user_id, session)
         unmatched()
-    if not await gate_active(user_id, session):
+    gating = await gate_mode(user_id, session)
+    if gating == "off":
         return ALLOW
     assert user_id is not None
+    if gating == "shadow":
+        await action_shadow.judge_later(
+            user_id,
+            session,
+            mode=resolve_mode(session),
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            inputs=partial(
+                _shadow_inputs,
+                tool_name,
+                args,
+                user_id,
+                session,
+                subject_of,
+                context_of,
+            ),
+            judge=partial(_shadow_finding, tool_name, args, user_id, session),
+        )
+        return ALLOW
 
     # Reads, workspace work and the ungated tools run in every mode and can
     # never have been parked, so they skip the review and rule lookups; a paid
     # step can be parked over the ceiling, so it cannot.
-    if effect_for(tool_name) not in PARKABLE and not estimate_for(tool_name):
+    if _never_gated(tool_name):
         return ALLOW
 
     session_id = session.session_id
@@ -274,32 +303,9 @@ async def check_action(
             spend=_spend_shown(estimate, *spend),
         )
 
-    async def judge() -> Judgement:
-        files = await context_of() if context_of is not None else None
-        if unread := [path for path, text in (files or {}).items() if text is None]:
-            return Judgement(
-                allowed=False,
-                reason=(
-                    f"Could not read {', '.join(unread)}, so this could not be "
-                    "checked."
-                ),
-            )
-        outward_judged = effect is Effect.EXTERNAL_JUDGED
-        # A workflow's name is its author's free text; only a block's is vouched for.
-        runs = (
-            subject.name
-            if outward_judged
-            and subject is not None
-            and subject.key.startswith("block:")
-            else None
-        )
-        return await supervise(
-            tool_name=tool_name,
-            args=_judged_args(args, files, runs),
-            user_messages=_typed_messages(session),
-            outward_judged=outward_judged,
-        )
-
+    judge = partial(
+        _supervisor_judgement, tool_name, args, session, subject, effect, context_of
+    )
     ruling = await rule_on(
         session, user_id, rule_key, effect, subject, judge, over_ceiling
     )
@@ -355,20 +361,25 @@ async def rule_on(
     over_ceiling: Callable[[], Awaitable[Ruling | None]] | None = None,
     *,
     floor: bool = False,
+    mode: AutopilotMode | None = None,
+    read_rule: Callable[[], Awaitable[chat_rules.RuleHit | None]] | None = None,
 ) -> Ruling:
     """The user's rule on the subject in this chat, else the mode's verdict for
     its effect, the supervisor deciding where either says judge. ``floor``
-    turns the mode's run into an ask; a rule still decides."""
-    mode = resolve_mode(session)
+    turns the mode's run into an ask; a rule still decides. ``mode`` stands in
+    for the chat's own. ``read_rule`` reads the rule in place of the store, so
+    several rulings can share one reading."""
+    mode = mode or resolve_mode(session)
     # Only a subject that can be parked can carry a rule, so reads and
     # workspace work skip the Redis round trip.
-    hit = (
-        await chat_rules.rule_for(
+    if effect not in PARKABLE:
+        hit = None
+    elif read_rule is not None:
+        hit = await read_rule()
+    else:
+        hit = await chat_rules.rule_for(
             session.session_id, rule_key, user_id, session.expert_id
         )
-        if effect in PARKABLE
-        else None
-    )
     rule = hit.rule if hit else None
     if hit and rule in ("ask", "unreadable"):
         return Ruling(run=False, reason=hit.reason, reason_kind="rule", by="rule")
@@ -400,6 +411,162 @@ async def rule_on(
         by="supervisor",
         decided_by=judgement.decided_by,
     )
+
+
+async def _supervisor_judgement(
+    tool_name: str,
+    args: dict[str, Any],
+    session: ChatSession,
+    subject: Subject | None,
+    effect: Effect,
+    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
+    user_messages: list[str] | None = None,
+) -> Judgement:
+    """``user_messages``: what the user had typed when the call was made, in
+    place of the chat as it stands now."""
+    files = await context_of() if context_of is not None else None
+    if unread := [path for path, text in (files or {}).items() if text is None]:
+        return Judgement(
+            allowed=False,
+            reason=f"Could not read {', '.join(unread)}, so this could not be checked.",
+            code="files_unreadable",
+        )
+    outward_judged = effect is Effect.EXTERNAL_JUDGED
+    # A workflow's name is its author's free text; only a block's is vouched for.
+    runs = (
+        subject.name
+        if outward_judged and subject is not None and subject.key.startswith("block:")
+        else None
+    )
+    return await supervise(
+        tool_name=tool_name,
+        args=_judged_args(args, files, runs),
+        user_messages=(
+            user_messages if user_messages is not None else _typed_messages(session)
+        ),
+        outward_judged=outward_judged,
+    )
+
+
+def _never_gated(tool_name: str) -> bool:
+    """Reads, workspace work and the ungated tools run in every mode, and only
+    a paid one can be parked over the spend ceiling. The enforcing gate and
+    shadow both ask this one question, so they can't disagree on it."""
+    return effect_for(tool_name) not in PARKABLE and not estimate_for(tool_name)
+
+
+async def _shadow_inputs(
+    tool_name: str,
+    args: dict[str, Any],
+    user_id: str,
+    session: ChatSession,
+    subject_of: Callable[[], Awaitable[Subject | None]] | None,
+    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
+) -> action_shadow.Inputs:
+    """What shadow judges a call on that the call's own run could change, read
+    before it runs as the enforcing gate reads it: what the user had typed, a
+    proposal card's approval, what the call acts on and the files it runs.
+    Nothing is read for a call no mode gates, and nothing past the approval for
+    an approved one. The approval is only looked at, never spent."""
+    if _never_gated(tool_name):
+        return action_shadow.Inputs(user_messages=[])
+    effect = effect_for(tool_name)
+    # Taken before any await, so neither a later message nor a rolled-back
+    # turn can change what the judge reads.
+    user_messages = _typed_messages(session)
+    if await approved_on_card(
+        tool_name, args, user_id, session.session_id, spend=False
+    ):
+        return action_shadow.Inputs(user_messages=user_messages, approved=True)
+    subject = await subject_of() if subject_of is not None else None
+    effect = subject.effect if subject is not None else effect
+    files = None
+    if context_of is not None and effect is not Effect.UNGATED:
+        read = await context_of()
+        files = dict(read) if read is not None else None
+    return action_shadow.Inputs(
+        user_messages=user_messages, subject=subject, files=files
+    )
+
+
+async def _shadow_finding(
+    tool_name: str,
+    args: dict[str, Any],
+    user_id: str,
+    session: ChatSession,
+    inputs: action_shadow.Inputs,
+) -> action_shadow.Finding:
+    """What the enforcing gate would decide about this call in each mode, on
+    ``inputs`` as they were before it ran, with nothing spent: a card approval
+    is only looked at, no review is read, as shadow never opens one, and the
+    spend ceiling is not read, which would open the chat's ledger."""
+    effect = effect_for(tool_name)
+    if _never_gated(tool_name):
+        return action_shadow.unjudged(effect, None)
+    if inputs.approved:
+        return action_shadow.unjudged(effect, None, approved=True)
+    subject = inputs.subject
+    effect = subject.effect if subject is not None else effect
+    if effect is Effect.UNGATED:
+        return action_shadow.unjudged(effect, subject)
+    judged: list[Judgement] = []
+
+    async def files_before_the_run() -> dict[str, str | None] | None:
+        return inputs.files
+
+    async def judge_once() -> Judgement:
+        # Every mode that judges reads the same answer, so it is asked once.
+        if not judged:
+            judged.append(
+                await _supervisor_judgement(
+                    tool_name,
+                    args,
+                    session,
+                    subject,
+                    effect,
+                    files_before_the_run,
+                    user_messages=inputs.user_messages,
+                )
+            )
+        return judged[0]
+
+    rule_key = subject.key if subject is not None else tool_name
+    rule_read: list[chat_rules.RuleHit | None] = []
+
+    async def rule_once() -> chat_rules.RuleHit | None:
+        # Every mode is ruled on one reading of the user's rule.
+        if not rule_read:
+            rule_read.append(
+                await chat_rules.rule_for(
+                    session.session_id, rule_key, user_id, session.expert_id
+                )
+            )
+        return rule_read[0]
+
+    rulings: dict[AutopilotMode, Ruling] = {
+        mode: await rule_on(
+            session,
+            user_id,
+            rule_key,
+            effect,
+            subject,
+            judge_once,
+            mode=mode,
+            read_rule=rule_once,
+        )
+        for mode in action_shadow.MODES
+    }
+    judgement = judged[0] if judged else None
+    verdicts: dict[AutopilotMode, action_shadow.ModeVerdict] = {
+        mode: action_shadow.mode_verdict(
+            run=ruling.run,
+            by=ruling.by,
+            reason_kind=ruling.reason_kind,
+            judgement=judgement,
+        )
+        for mode, ruling in rulings.items()
+    }
+    return action_shadow.finding(effect, subject, verdicts, judgement)
 
 
 def _mode_asks(mode: AutopilotMode, subject: Subject | None, floor: bool) -> bool:
@@ -526,8 +693,8 @@ __all__ = [
     "check_action",
     "child_autopilot_mode",
     "gate_active",
+    "gate_mode",
     "refusal_message",
     "resolve_mode",
     "rule_on",
-    "unified_approvals",
 ]

@@ -23,6 +23,8 @@ from backend.util.architecture_test import (
     BACKEND_ROOT,
     _is_test_file,
     _iter_backend_py_files,
+    _parsed,
+    _source,
 )
 
 _KEEP_ALIVE = "timeout_keep_alive"
@@ -171,14 +173,13 @@ def _backend_modules() -> _Modules:
         rel = py.relative_to(BACKEND_ROOT)
         if _is_test_file(rel):
             continue
-        source = py.read_text(encoding="utf-8")
+        source = _source(py)
         # Only a file naming one or the other holds a server or its options.
         if "uvicorn" not in source and _KEEP_ALIVE not in source:
             continue
         parts = ("backend", *rel.with_suffix("").parts)
         name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
-        tree = ast.parse(source, filename=str(py))
-        modules[name] = (f"backend/{rel.as_posix()}", tree)
+        modules[name] = (f"backend/{rel.as_posix()}", _parsed(py))
     return modules
 
 

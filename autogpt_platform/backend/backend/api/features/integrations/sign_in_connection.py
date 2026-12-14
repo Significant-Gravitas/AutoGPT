@@ -39,6 +39,10 @@ from backend.data.model import OAuth2Credentials
 from backend.data.org_migration import has_personal_org
 from backend.data.redis_client import get_redis_async
 from backend.integrations.credentials_store import is_system_credential
+from backend.integrations.inbox_discovery.service import (
+    credential_has_mail_read_scope,
+    trigger_inbox_discovery_in_background,
+)
 from backend.integrations.oauth.google import GoogleOAuthHandler
 from backend.integrations.oauth.microsoft_tokens import (
     credentials_from_tokens,
@@ -50,6 +54,7 @@ from backend.integrations.oauth.sign_in import (
 )
 from backend.integrations.providers import ProviderName
 from backend.util.encryption import JSONCryptor
+from backend.util.product_analytics import track_integration_connected
 from backend.util.settings import Settings
 
 from .router import (
@@ -348,10 +353,59 @@ async def keep_sign_in_connection(
     for saved in existing:
         if set(credentials.scopes).issuperset(saved.scopes):
             await _upgrade_existing_credential(user_id, saved.id, credentials)
+            trigger_inbox_discovery_in_background(
+                user_id,
+                credentials.provider,
+                scopes=credentials.scopes,
+                trigger="sign_in",
+            )
             return "updated"
     if existing:
+        # The kept connection stays as it is. When only this sign-in can read
+        # mail, its own token does the scan, as for one that can't be kept.
+        if credential_has_mail_read_scope(
+            credentials.provider, credentials.scopes
+        ) and not credential_has_mail_read_scope(
+            credentials.provider, existing[0].scopes
+        ):
+            trigger_inbox_discovery_in_background(
+                user_id,
+                credentials.provider,
+                scopes=credentials.scopes,
+                trigger="sign_in",
+                credentials=credentials,
+            )
+        else:
+            trigger_inbox_discovery_in_background(
+                user_id,
+                credentials.provider,
+                scopes=existing[0].scopes,
+                trigger="sign_in",
+            )
         return "kept"
     if not credentials.refresh_token:
+        # Google omits refresh_token on repeat consent so we can't persist a
+        # renewable connection, but the short-lived access_token is still valid
+        # for a one-shot inbox discovery scan (held only in memory for the scan).
+        trigger_inbox_discovery_in_background(
+            user_id,
+            credentials.provider,
+            scopes=credentials.scopes,
+            trigger="sign_in",
+            credentials=credentials,
+        )
         return "skipped"
     await creds_manager.create(user_id, credentials)
+    track_integration_connected(
+        user_id=user_id,
+        provider=credentials.provider,
+        credential_type=credentials.type,
+        method="sign_in",
+    )
+    trigger_inbox_discovery_in_background(
+        user_id,
+        credentials.provider,
+        scopes=credentials.scopes,
+        trigger="sign_in",
+    )
     return "created"

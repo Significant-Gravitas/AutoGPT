@@ -243,6 +243,7 @@ def capture_turn(
     origin: str,
     tool_call_count: int,
     load_test: str | None = None,
+    surface: str | None = None,
 ) -> None:
     """Send the end of a turn: the ``$ai_trace`` of a reply, or the
     ``$ai_span`` of a subtask in the trace of the reply it works for.
@@ -251,6 +252,9 @@ def capture_turn(
     is an error, and *error_code* (a code, never a message) says which.
     *load_test* names the engine of a load-test account's turn
     (``backend/copilot/load_test.py``), so analytics can leave those out.
+    *surface* names a chat that is not ordinary chat, such as the onboarding
+    interview (``onboarding_interview.analytics_surface``); unset, the event
+    carries no ``surface``.
 
     A redelivered turn ends twice; the turn id is the event's dedup key, so
     PostHog keeps one root (or one subtask span) per turn."""
@@ -274,6 +278,8 @@ def capture_turn(
             properties["$ai_error"] = error_code
         if load_test is not None:
             properties["load_test"] = load_test
+        if surface is not None:
+            properties["surface"] = surface
         if trace_id == entry.turn_id:
             properties["$ai_span_name"] = TRACE_NAME
             event = PostHogEvent.AI_TRACE

@@ -3,9 +3,9 @@ import inspect
 import logging
 import os
 import threading
-import time
 from collections.abc import Callable
 from functools import wraps
+from time import time
 from uuid import uuid4
 
 from tenacity import (
@@ -60,7 +60,7 @@ def should_send_alert(func_name: str, exception: Exception, context: str = "") -
     error_signature = (
         f"{context}:{func_name}:{type(exception).__name__}:{str(exception)[:100]}"
     )
-    current_time = time.time()
+    current_time = time()
 
     with _rate_limiter_lock:
         last_alert_time = _alert_rate_limiter.get(error_signature, 0)

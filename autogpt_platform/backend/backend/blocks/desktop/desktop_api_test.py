@@ -20,7 +20,7 @@ _OWNER = EgressOwner(kind="session", id="sess-1", user_id="user-1")
 
 @pytest.fixture(autouse=True)
 def _no_real_waits():
-    with patch(f"{_M}.asyncio.sleep", AsyncMock()):
+    with patch(f"{_M}.sleep", AsyncMock()):
         yield
 
 
