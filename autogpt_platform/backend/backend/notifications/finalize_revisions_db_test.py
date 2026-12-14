@@ -13,7 +13,7 @@ the conditions still pending: one resolved meanwhile stays resolved."""
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -240,6 +240,22 @@ async def test_a_finalize_from_a_service_before_revisions_finalizes_as_before(
         assert row.briefedAt is not None
 
 
+# Mid-day, well away from midnight, and fixed: the day the alert cap counts
+# on can't turn over while a test makes its claims and stamps.
+_CAP_DAY_STARTS = datetime(2026, 8, 3, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def cap_day(monkeypatch: pytest.MonkeyPatch) -> date:
+    """The alert cap's day, pinned (`alerts._start_of_day`, which the stamps'
+    count and `alert_cap_day` both read), so a test run across midnight UTC
+    doesn't start a new day's cap partway through. Its stamps, made now,
+    count as made since then; each test's account is new, so no other
+    stamp counts."""
+    monkeypatch.setattr(alerts, "_start_of_day", lambda: _CAP_DAY_STARTS)
+    return _CAP_DAY_STARTS.date()
+
+
 async def _flushed(user_id: str, flushes: int, during_send: Any = None) -> list[int]:
     """The account's alerts flushed *flushes* times, each a pass of its own;
     *during_send*, given the pass's number, runs while that pass's email is
@@ -257,6 +273,7 @@ async def _flushed(user_id: str, flushes: int, during_send: Any = None) -> list[
     return sent
 
 
+@pytest.mark.usefixtures("cap_day")
 async def test_an_alert_whose_conditions_are_raised_again_still_counts_toward_the_cap(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
@@ -281,6 +298,7 @@ async def test_an_alert_whose_conditions_are_raised_again_still_counts_toward_th
     }
 
 
+@pytest.mark.usefixtures("cap_day")
 async def test_with_the_alert_counter_out_of_reach_the_stamps_still_cap(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
@@ -368,13 +386,13 @@ async def test_a_condition_resolved_as_the_cap_refuses_its_alert_stays_resolved(
     ids=["alert cap", "daily limit"],
 )
 async def test_a_claim_refused_while_another_is_held_takes_none_of_the_cap(
-    claim: Any, release: Any
+    claim: Any, release: Any, cap_day: date
 ):
     """Against Redis, two sends a day: one email went, and another's claim
     is held while it is sent, so a third is refused. The held one isn't
     delivered and gives its claim back, and the next email goes: the refusal
     took none of the day's cap."""
-    user_id, day = f"cap-{uuid4()}", alerts.alert_cap_day()
+    user_id, day = f"cap-{uuid4()}", cap_day
     assert await claim(user_id, 2, day, "sent")
     assert await claim(user_id, 2, day, "held")
     refused = await claim(user_id, 2, day, "refused")

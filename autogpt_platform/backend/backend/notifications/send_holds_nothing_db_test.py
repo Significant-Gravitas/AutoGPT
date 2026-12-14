@@ -1,9 +1,10 @@
 """An email is sent holding nothing, against Postgres (`briefing_runner`,
 `tenancy.authorized_notification_scopes`): the user's access is read before
 it is built and again just before it is sent, so a member's removal while it
-is built drops it, and one while it is sent commits at once and the email
-goes. Its conditions are finalized after it, under their own locks, and only
-while still live (`backend.data.alerts`)."""
+is built drops it (a briefing's pass then runs again, for the scopes left),
+and one while it is sent commits at once and the email goes. Its conditions
+are finalized after it, under their own locks, and only while still live
+(`backend.data.alerts`)."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -16,14 +17,14 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from prisma import Json
-from prisma.enums import AlertCause, AlertConditionStatus
+from prisma.enums import AlertCause, AlertConditionStatus, BriefingFrequency
 
 from backend.api.features.orgs.db import start_org_member_removal
 from backend.api.request_path.conftest import Accounts
 from backend.data import alerts as alerts_db
 from backend.data import db_manager
 from backend.data.db import prisma
-from backend.data.notifications import NotificationScope
+from backend.data.notifications import NotificationScope, PassWorkEvent, PassWorkKind
 from backend.data.tenancy import alert_condition_mutation_barriers
 from backend.notifications import briefing_runner
 from backend.notifications import tenancy as notification_tenancy
@@ -207,6 +208,95 @@ async def test_a_removal_while_an_alert_email_is_built_drops_it(
         "first pass": {"sent": 0, "finalized": 0},
         "resolved": (user_id, [scope]),
         "next pass spoke for": [own],
+    }
+
+
+async def test_a_removal_while_a_briefing_is_built_drops_it_and_its_pass_runs_again(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Every lease held, as tests run: an admin removes a member while their
+    briefing is being built. Their access, read again just before the send,
+    no longer covers it: nothing is sent or finalized, and the pass gives its
+    claim back and raises. No other pass comes in the briefing hour, so it is
+    the consumer's retry of that pass, the claim taken again, that resolves
+    the scope's conditions and sends the briefing for the rest."""
+    user_id, owner_id, org_id, team_id = await _a_member(accounts)
+    scope, own = NotificationScope(organization_id=org_id, team_id=team_id), (
+        NotificationScope()
+    )
+    building, let_go = asyncio.Event(), asyncio.Event()
+
+    async def build(*args: Any) -> Any:
+        if not building.is_set():
+            building.set()
+            await let_go.wait()
+        return SimpleNamespace(
+            data=MagicMock(),
+            attention_condition_ids=[],
+            authorization_scopes=args[-1],
+            revisions=None,
+        )
+
+    db = SimpleNamespace(
+        get_briefing_candidate=AsyncMock(
+            return_value=SimpleNamespace(
+                briefing_frequency=BriefingFrequency.DAILY, timezone="UTC"
+            )
+        ),
+        get_briefing_resource_scopes=AsyncMock(return_value=[own, scope]),
+        get_briefing_alert_condition_scopes=AsyncMock(return_value=[scope]),
+        resolve_alert_conditions_for_scopes=AsyncMock(),
+        get_stale_alert_condition_ids=AsyncMock(return_value=[]),
+        finalize_briefing_delivery=AsyncMock(),
+    )
+    email = MagicMock(return_value=MagicMock())
+    deliver = AsyncMock(return_value=True)
+    monkeypatch.setattr(briefing_runner, "_db", lambda: db)
+    monkeypatch.setattr(briefing_runner.briefing, "build_briefing", build)
+    monkeypatch.setattr(briefing_runner.briefing, "briefing_event", email)
+    monkeypatch.setattr(
+        notification_tenancy,
+        "get_database_manager_async_client",
+        lambda **_: db_manager,
+    )
+    # The pass's claim is the real one, on this account's own key: the run
+    # again has to find it given back.
+    event = PassWorkEvent(
+        kind=PassWorkKind.BRIEFING, user_id=user_id, scheduled_for=NOW
+    )
+
+    first = asyncio.create_task(briefing_runner.run_pass_work(event, deliver))
+    try:
+        async with asyncio.timeout(10):
+            await building.wait()
+            await start_org_member_removal(org_id, user_id, owner_id)
+        let_go.set()
+        async with asyncio.timeout(10):
+            (outcome,) = await asyncio.gather(first, return_exceptions=True)
+    finally:
+        let_go.set()
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+    dropped = {
+        "raised": type(outcome).__name__,
+        "sent": deliver.await_count,
+        "finalized": db.finalize_briefing_delivery.await_count,
+    }
+
+    await briefing_runner.run_pass_work(event, deliver)
+
+    assert {
+        "first run": dropped,
+        "resolved": db.resolve_alert_conditions_for_scopes.await_args.args,
+        "run again, spoke for": email.call_args.args[2],
+        "run again, sent": deliver.await_count,
+        "finalized": db.finalize_briefing_delivery.await_count,
+    } == {
+        "first run": {"raised": "BriefingScopeLost", "sent": 0, "finalized": 0},
+        "resolved": (user_id, [scope]),
+        "run again, spoke for": [own],
+        "run again, sent": 1,
+        "finalized": 1,
     }
 
 

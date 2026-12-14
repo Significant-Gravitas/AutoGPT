@@ -26,13 +26,17 @@ def alert_claims() -> SimpleNamespace:
     """The alert cap's claim at delivery (`claim_alert_send`), granted, with
     nothing kept: every flush here is one stand-in account's, so the real
     counter would cap them across tests. The claim itself is
-    `daily_cap_test`'s, and the cap it keeps `finalize_revisions_db_test`'s."""
+    `daily_cap_test`'s, and the cap it keeps `finalize_revisions_db_test`'s.
+    The day it counts on is pinned, so a test run across midnight UTC claims,
+    gives back and asserts on the same day."""
     claim, release = AsyncMock(return_value=True), AsyncMock()
+    day = NOW.date()
     with (
         patch.object(briefing_runner, "claim_alert_send", claim),
         patch.object(briefing_runner, "release_alert_send", release),
+        patch.object(briefing_runner.alerts, "alert_cap_day", return_value=day),
     ):
-        yield SimpleNamespace(claim=claim, release=release)
+        yield SimpleNamespace(claim=claim, release=release, day=day)
 
 
 def _candidates(users: list) -> object:
@@ -439,7 +443,7 @@ async def test_an_alert_over_the_daily_cap_at_delivery_is_deferred(alert_claims)
     alert_claims.claim.assert_awaited_once_with(
         "user-1",
         briefing_runner.alerts.MAX_ALERT_EMAILS_PER_DAY,
-        briefing_runner.alerts.alert_cap_day(),
+        alert_claims.day,
         "delivery-1",
     )
 
@@ -475,7 +479,7 @@ async def test_an_alert_not_delivered_gives_its_claim_back(
             await briefing_runner._flush_user_alerts("user-1", "delivery-1", deliver)
 
     alert_claims.release.assert_awaited_once_with(
-        "user-1", briefing_runner.alerts.alert_cap_day(), "delivery-1"
+        "user-1", alert_claims.day, "delivery-1"
     )
     client.finalize_alert_delivery.assert_not_awaited()
 
@@ -685,7 +689,8 @@ async def test_a_briefing_is_sent_holding_nothing_and_then_finalized():
 async def test_a_briefing_for_a_scope_lost_while_it_was_built_is_dropped():
     """Access is read again just before the send, on its own read: a
     briefing with no attention conditions makes no stale check. The member
-    is removed while it is built, so it isn't sent or finalized."""
+    is removed while it is built, so it isn't sent or finalized, and the
+    drop raises, so its pass runs again (`BriefingScopeLost`)."""
     user = _user()
     scope = NotificationScope(organization_id="org-1", team_id="team-1")
     access = {"stands": True}
@@ -713,6 +718,7 @@ async def test_a_briefing_for_a_scope_lost_while_it_was_built_is_dropped():
         patch.object(briefing_runner.briefing, "briefing_event", return_value=object()),
         patch.object(briefing_runner, "_db", return_value=client),
         patch.object(briefing_runner, "authorized_notification_scopes", authorized),
+        pytest.raises(briefing_runner.BriefingScopeLost),
     ):
         await briefing_runner._build_and_send_briefing(
             user.id, NOW, "delivery-1", deliver

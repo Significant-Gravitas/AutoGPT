@@ -225,6 +225,15 @@ async def _flush_user_alerts(
     )
 
 
+class BriefingScopeLost(Exception):
+    """A briefing dropped just before its send: the user lost a scope it
+    speaks for while it was built. Raised, not returned, so `run_pass_work`
+    gives its claim back and the consumer runs the pass again, which builds
+    it for the scopes left. No other pass would come for it this period:
+    `send_due_briefings` publishes once an hour, and only in the user's
+    briefing hour (`is_briefing_due`)."""
+
+
 async def _build_and_send_briefing(
     user_id: str,
     now: datetime,
@@ -262,10 +271,10 @@ async def _build_and_send_briefing(
         logger.info("Dropping briefing whose attention condition changed")
         return
     if not await _still_authorized(user_id, built.authorization_scopes):
-        logger.info(
-            "Dropping briefing for a scope the user may no longer be told about"
+        raise BriefingScopeLost(
+            "Dropped a briefing for a scope the user may no longer be told "
+            "about; its pass runs again for the scopes left"
         )
-        return
     delivered = await deliver_notification(
         briefing.briefing_event(
             user_id, built.data, built.authorization_scopes, delivery_id
@@ -287,7 +296,9 @@ async def _still_authorized(user_id: str, scopes: list[NotificationScope]) -> bo
     for: the plain read again (`authorized_notification_scopes`), just before
     the send, holding nothing. A removal that commits while the email is built
     drops it, and the next pass resolves that scope's conditions and sends for
-    the rest; one that commits while it is sent doesn't stop it."""
+    the rest: the next alert flush, or the briefing's own pass run again
+    (`BriefingScopeLost`). One that commits while it is sent doesn't stop
+    it."""
     still = await authorized_notification_scopes(user_id, scopes)
     return scope_keys(still) >= scope_keys(scopes)
 
