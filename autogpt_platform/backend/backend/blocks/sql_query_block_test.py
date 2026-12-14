@@ -9,6 +9,7 @@ import socket
 import sys
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from time import perf_counter
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from weakref import WeakKeyDictionary
@@ -464,6 +465,33 @@ class TestSanitizeError:
         result = _sanitize_error(error, conn, **kwargs)
 
         assert first_word not in result
+
+    def test_credentials_holding_an_encoded_slash_are_scrubbed(self):
+        """A userinfo carries ``/`` percent-encoded, so the scan still spans it."""
+        error = (
+            "connection to postgresql://u%2Fser:p%2Fss@db.test.invalid:5432/db failed"
+        )
+
+        result = _sanitize_error(
+            error,
+            "postgresql://user:pass@host:5432/db",
+            host="db.test.invalid",
+            port=5432,
+        )
+
+        assert "p%2Fss" not in result
+        assert "://***:***@" in result
+
+    def test_credential_scan_stays_linear_on_a_long_message(self):
+        """A run of "://" with no "@" once backtracked from every one of them."""
+        # A driver echoes the query, which may be _MAX_QUERY_LENGTH characters.
+        message = "://" * 33_000
+
+        started = perf_counter()
+        result = _sanitize_error(message, "postgresql://user:pass@host:5432/db")
+
+        assert perf_counter() - started < 5.0
+        assert result.endswith("... [truncated]")
 
 
 # ---------------------------------------------------------------------------
