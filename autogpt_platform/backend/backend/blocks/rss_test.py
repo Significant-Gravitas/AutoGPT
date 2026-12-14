@@ -177,6 +177,36 @@ async def test_continuous_mode_outputs_each_entry_once(monkeypatch, polls, expec
     assert polled == expected
 
 
+async def test_a_poll_outputs_two_entries_that_share_a_key():
+    """A feed can carry two entries with one id, link, title and summary that
+    differ only by date; the record of entries output holds back neither."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    both = {"title": "Daily digest", "summary": "Same body"}
+    dates = [now - timedelta(minutes=2), now - timedelta(minutes=1)]
+    block = ReadRSSFeedBlock()
+    parse_feed = AsyncMock(
+        return_value={
+            "entries": [{**both, "published_parsed": d.timetuple()} for d in dates]
+        }
+    )
+
+    with patch.object(block, "parse_feed", parse_feed):
+        outputs = [
+            value
+            async for name, value in block.run(
+                ReadRSSFeedBlock.Input(
+                    rss_url="https://example.com/rss",
+                    time_period=60,
+                    polling_rate=60,
+                    run_continuously=False,
+                )
+            )
+            if name == "entry"
+        ]
+
+    assert [entry.pub_date for entry in outputs] == dates
+
+
 async def test_continuous_mode_outputs_each_entry_once_with_missing_fields(
     monkeypatch,
 ):

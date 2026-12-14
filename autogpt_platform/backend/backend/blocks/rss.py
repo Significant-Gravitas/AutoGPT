@@ -150,8 +150,8 @@ class ReadRSSFeedBlock(Block):
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         keep_going = True
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=input_data.time_period)
-        # Entries already output and dated at or after the cutoff, by a hash of
-        # their id, link, title and summary, so a later poll skips them.
+        # Entries earlier polls output, by a hash of their id, link, title and
+        # summary; a poll's own join at its end, so it keeps its own duplicates.
         output: dict[int, datetime] = {}
         while keep_going:
             keep_going = input_data.run_continuously
@@ -159,6 +159,7 @@ class ReadRSSFeedBlock(Block):
             polled_at = datetime.now(timezone.utc)
             feed = await self.parse_feed(input_data.rss_url)
             all_entries = []
+            this_poll: dict[int, datetime] = {}
             undated_count = 0
 
             for entry in feed["entries"]:
@@ -186,7 +187,7 @@ class ReadRSSFeedBlock(Block):
                     ],
                 )
                 all_entries.append(rss_entry)
-                output[key] = pub_date
+                this_poll[key] = pub_date
                 yield "entry", rss_entry
 
             if undated_count:
@@ -195,6 +196,7 @@ class ReadRSSFeedBlock(Block):
                 )
 
             yield "entries", all_entries
+            output.update(this_poll)
             # Later polls skip what is older than the newest entry output; a
             # future-dated one is remembered instead, so it holds back nothing.
             cutoff = max((d for d in output.values() if d <= polled_at), default=cutoff)
