@@ -191,13 +191,20 @@ async def test_baseline_dispatch_is_recorded_as_the_inner_call(inner, name, call
 
 
 @pytest.mark.parametrize(
-    "inner, name, call",
+    "inner, name, call, args",
     [
-        (INNER, "run_capability", {"id": f"tool:{INNER}", "input": ARGS}),
-        ("enter_agent_building_mode", "workflow", {"action": "start_building"}),
+        (INNER, "run_capability", {"id": f"tool:{INNER}", "input": ARGS}, ARGS),
+        ("enter_agent_building_mode", "workflow", {"action": "start_building"}, {}),
+        pytest.param(
+            "list_presets",
+            "workflow",
+            {"action": "preset.list", "input": json.dumps({"n": 2**64})},
+            {"n": 2**64},
+            id="input-past-64-bits",
+        ),
     ],
 )
-def test_baseline_history_row_names_the_inner_call(inner, name, call):
+def test_baseline_history_row_names_the_inner_call(inner, name, call, args):
     """A later turn reads history, not this turn's announce, so the row a
     round persists names the tool that ran, as on the SDK engine."""
     state = _BaselineStreamState()
@@ -213,6 +220,8 @@ def test_baseline_history_row_names_the_inner_call(inner, name, call):
     later_turn = ChatSession.new(USER, dry_run=False)
     later_turn.messages = list(state.session_messages)
     assert later_turn.has_tool_been_called(inner)
+    [row] = state.session_messages[-1].tool_calls or []
+    assert json.loads(row["function"]["arguments"]) == args
 
 
 @pytest.mark.asyncio

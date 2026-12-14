@@ -8,6 +8,7 @@ shared tool registry as the SDK path.
 
 import asyncio
 import base64
+import json
 import logging
 import math
 import os
@@ -1724,7 +1725,8 @@ def _history_tool_call(tool_call: LLMToolCall) -> dict[str, Any]:
     except orjson.JSONDecodeError:
         args = None
     if dispatch := resolve_tool_dispatch(name, args):
-        name, arguments = dispatch.name, orjson.dumps(dispatch.args).decode()
+        # Not orjson: ``input`` text decodes integers past its 64-bit limit.
+        name, arguments = dispatch.name, json.dumps(dispatch.args)
     return {
         "id": tool_call.id,
         "type": "function",
