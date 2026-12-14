@@ -483,6 +483,41 @@ def test_roam_effect_map_names_exactly_the_published_tools():
     assert sorted(effects.irreversible) == ROAM_IRREVERSIBLE_TOOLS
 
 
+def test_datadog_deletes_cancels_and_outbound_actions_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_datadog"]
+    assert "delete_datadog_dashboard" in effects.irreversible
+    assert "delete_datadog_workflow" in effects.irreversible
+    assert "execute_datadog_workflow" in effects.irreversible
+    assert "send_message_to_chat" in effects.irreversible
+    assert "create_oncall_page" in effects.irreversible
+    assert "cancel_fleet_deployment" in effects.irreversible
+    every_tool = {*effects.read, *effects.external, *effects.irreversible}
+    assert all(
+        t in effects.irreversible
+        for t in every_tool
+        if t.startswith(("delete_", "cancel_"))
+    )
+    assert "create_datadog_monitor" in effects.external
+    assert "search_datadog_logs" in effects.read
+
+
+def test_datadog_offers_a_server_for_each_site():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_datadog")
+    urls = {o.label: o.url for o in entry.mcp_server.server_url_options}
+    assert urls == {
+        "US1": "https://mcp.datadoghq.com/v1/mcp",
+        "US3": "https://mcp.us3.datadoghq.com/v1/mcp",
+        "US5": "https://mcp.us5.datadoghq.com/v1/mcp",
+        "EU1": "https://mcp.datadoghq.eu/v1/mcp",
+        "AP1": "https://mcp.ap1.datadoghq.com/v1/mcp",
+        "AP2": "https://mcp.ap2.datadoghq.com/v1/mcp",
+        "UK1": "https://mcp.uk1.datadoghq.com/v1/mcp",
+    }
+    for url in urls.values():
+        found = get_mcp_catalog_entry_for_url(url)
+        assert found is not None and found.name == "mcp_datadog"
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
@@ -731,6 +766,14 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://api.ro.am/mcp", "chat_post", "irreversible"),
         ("https://api.ro.am/mcp", "meeting_share_link", "irreversible"),
         ("https://api.ro.am/mcp", "agents_sessions_start", None),
+        ("https://mcp.datadoghq.com/v1/mcp", "search_datadog_logs", "read"),
+        ("https://mcp.datadoghq.eu/v1/mcp", "update_datadog_monitor", None),
+        ("https://mcp.ap1.datadoghq.com/v1/mcp", "create_datadog_monitor", "external"),
+        (
+            "https://mcp.us5.datadoghq.com/v1/mcp",
+            "delete_datadog_dashboard",
+            "irreversible",
+        ),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )
