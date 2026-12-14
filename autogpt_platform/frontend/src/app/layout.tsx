@@ -20,6 +20,8 @@ import { environment } from "@/services/environment";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { headers } from "next/headers";
 import Script from "next/script";
+import { NextIntlClientProvider } from "next-intl";
+import { getLocale, getMessages } from "next-intl/server";
 import { getSiteUrl } from "@/lib/metadata";
 
 const isDev = environment.isDev();
@@ -73,10 +75,12 @@ export default async function RootLayout({
   const host = headersList.get("host") || "";
   const cookiebotCBID = environment.getCookiebotCBID();
   const cookiebotGeoRegions = environment.getCookiebotGeoRegions();
+  const locale = await getLocale();
+  const messages = await getMessages();
 
   return (
     <html
-      lang="en"
+      lang={locale}
       className={`${fonts.poppins.variable} ${fonts.sans.variable} ${fonts.mono.variable}`}
       suppressHydrationWarning
     >
@@ -117,27 +121,29 @@ export default async function RootLayout({
           </>
         ) : null}
         <ErrorBoundary context="application">
-          <Providers>
-            <SetupAnalytics
-              host={host}
-              ga={{ gaId: environment.getGAMeasurementID() }}
-            />
-            <div className="flex min-h-screen flex-col items-stretch justify-items-stretch supports-[min-height:100dvh]:min-h-dvh">
-              {children}
-              <VercelSpeedInsights />
+          <NextIntlClientProvider locale={locale} messages={messages}>
+            <Providers>
+              <SetupAnalytics
+                host={host}
+                ga={{ gaId: environment.getGAMeasurementID() }}
+              />
+              <div className="flex min-h-screen flex-col items-stretch justify-items-stretch supports-[min-height:100dvh]:min-h-dvh">
+                {children}
+                <VercelSpeedInsights />
 
-              {/* React Query DevTools is only available in development */}
-              {process.env.NEXT_PUBLIC_REACT_QUERY_DEVTOOL && (
-                <ReactQueryDevtools
-                  initialIsOpen={false}
-                  buttonPosition={"bottom-left"}
-                />
-              )}
-            </div>
-            <Toaster />
-            <TrackerCookieCleanup />
-            <ConsentWithdrawalReload />
-          </Providers>
+                {/* React Query DevTools is only available in development */}
+                {process.env.NEXT_PUBLIC_REACT_QUERY_DEVTOOL && (
+                  <ReactQueryDevtools
+                    initialIsOpen={false}
+                    buttonPosition={"bottom-left"}
+                  />
+                )}
+              </div>
+              <Toaster />
+              <TrackerCookieCleanup />
+              <ConsentWithdrawalReload />
+            </Providers>
+          </NextIntlClientProvider>
         </ErrorBoundary>
       </body>
     </html>

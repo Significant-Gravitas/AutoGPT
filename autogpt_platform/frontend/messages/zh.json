@@ -1,0 +1,33 @@
+{
+  "sidebar": {
+    "home": "首页",
+    "workflows": "工作流",
+    "marketplace": "市场",
+    "build": "构建",
+    "library": "工作流库",
+    "settings": "设置",
+    "profile": "个人资料",
+    "admin": "管理",
+    "workspace": "工作空间",
+    "files": "文件",
+    "team": "团队"
+  },
+  "common": {
+    "signIn": "登录",
+    "signOut": "退出登录",
+    "loading": "加载中…",
+    "error": "发生错误",
+    "save": "保存",
+    "cancel": "取消",
+    "delete": "删除",
+    "create": "创建",
+    "search": "搜索"
+  },
+  "language": {
+    "label": "语言",
+    "switch": "切换语言",
+    "english": "English",
+    "spanish": "Español",
+    "chinese": "中文"
+  }
+}
