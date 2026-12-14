@@ -5,8 +5,9 @@ bound parameter; the SQL text holds nothing a design, a block input or a
 person typed.
 """
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .fields import FieldSet, coerce
 from .model import (
@@ -19,12 +20,12 @@ from .model import (
     Sort,
 )
 
-_TEXTUAL = {FieldType.TEXT, FieldType.URL, FieldType.EMAIL, FieldType.SELECT}
 _ORDERED = {FieldType.NUMBER, FieldType.DATE}
-_SEARCHED = _TEXTUAL | {FieldType.MULTI_SELECT}
 RELATIVE_OPS = frozenset(
     {"today", "before_today", "last_days", "next_days", "this_month"}
 )
+# A time as fields.py stores it; anything else in a date cell is a calendar date.
+_STORED_TIME = "____-__-__T__:__:__Z"
 
 
 class Params:
@@ -32,10 +33,13 @@ class Params:
         self,
         *initial: Any,
         today: date | None = None,
+        zone: str = "UTC",
         link_titles: dict[str, str | None] | None = None,
     ):
         self.values: list[Any] = list(initial)
-        self.today = today or datetime.now(UTC).date()
+        # The owner's time zone, which a stored time's day and today are read in.
+        self.zone = zone
+        self.today = today or datetime.now(ZoneInfo(zone)).date()
         # Per link field, the field its target's rows are titled by.
         self.link_titles = link_titles or {}
 
@@ -56,7 +60,7 @@ def where_clause(fields: FieldSet, query: RowQuery | None, params: Params) -> st
             f'WHERE l."toRowId" = {params.add(query.links_to)} AND l."userId" = $1)'
         )
     if query.search and query.search.strip():
-        searched = [f for f in fields.fields if f.type in _SEARCHED]
+        searched = [f for f in fields.fields if _searched(f)]
         if searched:
             pattern = params.add(f"%{_escape_like(query.search.strip())}%")
             parts.append(
@@ -126,7 +130,7 @@ def group_expr(field: CollectionField, bucket: str | None, params: Params) -> st
             f"A chart groups by a select or a date field; '{field.name}' is "
             f"{field.type.value}"
         )
-    day = f"left({_text(name)}, 10)"
+    day = _day(name, params)
     if bucket == "month":
         return f"left({day}, 7)"
     if bucket == "week":
@@ -158,17 +162,20 @@ def _equals(field: CollectionField, value: Any, params: Params) -> str:
         return _links_to(field, value, params)
     name = params.add(field.name)
     if field.type is FieldType.NUMBER:
-        return f"{_number(name)} = {params.add(str(_value(field, value)))}::numeric"
+        return f"{_number(name)} = {params.add(str(_value(field, value, params)))}::numeric"
     if field.type is FieldType.CHECKBOX:
-        flag = "true" if _value(field, value) else "false"
+        flag = "true" if _value(field, value, params) else "false"
         return f"{_bool(name)} = {params.add(flag)}::boolean"
     if field.type is FieldType.DATE:
-        day = _value(field, value)
+        day = _value(field, value, params)
         if len(day) == 10:
-            return f"left({_text(name)}, 10) = {params.add(day)}"
+            return f"{_day(name, params)} = {params.add(day)}"
         return f"{_text(name)} = {params.add(day)}"
     if field.type is FieldType.MULTI_SELECT:
         return _has_option(name, _one_option(field, value), params)
+    if field.type.is_text:
+        # Converted as a write is, so an email matches in the case it was stored in.
+        value = _value(field, value, params)
     return f"lower({_text(name)}) = lower({params.add(str(value).strip())})"
 
 
@@ -176,7 +183,7 @@ def _contains(field: CollectionField, value: Any, params: Params) -> str:
     name = params.add(field.name)
     if field.type is FieldType.MULTI_SELECT:
         return _has_option(name, _one_option(field, value), params)
-    if field.type not in _TEXTUAL:
+    if not _searched(field):
         raise CollectionError(f"'contains' does not apply to {field.type.value} fields")
     pattern = params.add(f"%{_escape_like(str(value).strip())}%")
     return f"{_text(name)} ILIKE {pattern} ESCAPE '\\'"
@@ -189,11 +196,11 @@ def _compare(field: CollectionField, op: str, value: Any, params: Params) -> str
         )
     sign = {"gt": ">", "lt": "<", "gte": ">=", "lte": "<="}[op]
     name = params.add(field.name)
-    converted = _value(field, value)
+    converted = _value(field, value, params)
     if field.type is FieldType.NUMBER:
         return f"{_number(name)} {sign} {params.add(str(converted))}::numeric"
     if len(converted) == 10:
-        return f"left({_text(name)}, 10) {sign} {params.add(converted)}"
+        return f"{_day(name, params)} {sign} {params.add(converted)}"
     return f"{_text(name)} {sign} {params.add(converted)}"
 
 
@@ -202,7 +209,7 @@ def _relative(field: CollectionField, op: str, value: Any, params: Params) -> st
         raise CollectionError(
             f"'{op}' applies to date fields; '{field.name}' is {field.type.value}"
         )
-    day = f"left({_text(params.add(field.name))}, 10)"
+    day = _day(params.add(field.name), params)
     today = params.today
     if op == "today":
         return f"{day} = {params.add(today.isoformat())}"
@@ -276,15 +283,23 @@ def _sortable(field: CollectionField, params: Params) -> str:
     if field.type is FieldType.CHECKBOX:
         return _bool(name)
     if field.type is FieldType.DATE:
-        return _text(name)
+        # The owner's wall time, so a date sorts among the times of its day.
+        return _local(name, params, 'YYYY-MM-DD"T"HH24:MI:SS', _text(name))
     return f"lower({_text(name)})"
 
 
-def _value(field: CollectionField, value: Any) -> Any:
+def _value(field: CollectionField, value: Any, params: Params) -> Any:
     try:
-        return coerce(field, value)
+        return coerce(field, value, zone=params.zone)
     except (TypeError, ValueError) as e:
         raise CollectionError(f"Filter on '{field.name}': {e}") from e
+
+
+def _searched(field: CollectionField) -> bool:
+    return field.type.is_text or field.type in (
+        FieldType.SELECT,
+        FieldType.MULTI_SELECT,
+    )
 
 
 def _one_option(field: CollectionField, value: Any) -> str:
@@ -294,6 +309,20 @@ def _one_option(field: CollectionField, value: Any) -> str:
 
 def _text(name: str) -> str:
     return f'(r."data" ->> {name})'
+
+
+def _day(name: str, params: Params) -> str:
+    """A date cell's day: a calendar date as written, a time's day where the owner is."""
+    return _local(name, params, "YYYY-MM-DD", f"left({_text(name)}, 10)")
+
+
+def _local(name: str, params: Params, shape: str, otherwise: str) -> str:
+    text = _text(name)
+    zone = params.add(params.zone)
+    return (
+        f"(CASE WHEN {text} LIKE '{_STORED_TIME}' THEN to_char(({text})::timestamptz "
+        f"AT TIME ZONE {zone}::text, '{shape}') ELSE {otherwise} END)"
+    )
 
 
 def _number(name: str) -> str:

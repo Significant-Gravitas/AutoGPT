@@ -61,8 +61,8 @@ Makes the collection with the fields and types you list and, optionally, a key f
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | name | The collection's name. | str | Yes |
-| fields | Each field's name and type: text, number, date, select, multi_select, checkbox, url or email. | List[FieldSpec] | Yes |
-| key_field | A field whose value identifies one row. | str | No |
+| fields | Each field's name and type: text, number, date, select, multi_select, checkbox, text.url, text.email or text.phone. | List[FieldSpec] | Yes |
+| key_field | A field whose value identifies one row: a text, number, text.url, text.email or text.phone field. | str | No |
 
 ### Outputs
 

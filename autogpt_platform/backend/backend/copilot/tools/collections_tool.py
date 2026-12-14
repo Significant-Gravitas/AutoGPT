@@ -8,6 +8,7 @@ from backend.copilot.gate.policy import Effect, is_irreversible
 from backend.copilot.gate.subject import Subject
 from backend.copilot.model import ChatSession
 from backend.data.collections.model import (
+    KEY_TYPES,
     MAX_COLLECTIONS_PER_USER,
     MAX_CONDITIONS,
     MAX_FIELDS,
@@ -385,6 +386,7 @@ def catalogue() -> dict[str, Any]:
             "delete_collection": "collection; asks the user first",
         },
         "field_types": [t.value for t in FieldType],
+        "key_field_types": [t.value for t in FieldType if t in KEY_TYPES],
         "ops": [
             "is",
             "is_not",

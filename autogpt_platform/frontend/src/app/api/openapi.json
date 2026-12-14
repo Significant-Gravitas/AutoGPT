@@ -26262,7 +26262,7 @@
           "change_types": {
             "items": { "$ref": "#/components/schemas/TypeChange" },
             "type": "array",
-            "maxItems": 30,
+            "maxItems": 5,
             "title": "Change Types"
           },
           "title_field": {
@@ -31397,8 +31397,9 @@
           "select",
           "multi_select",
           "checkbox",
-          "url",
-          "email",
+          "text.url",
+          "text.email",
+          "text.phone",
           "link"
         ],
         "title": "FieldType"
@@ -38011,7 +38012,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Target"
           },
-          "many": { "type": "boolean", "title": "Many", "default": false }
+          "many": { "type": "boolean", "title": "Many", "default": false },
+          "zone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Zone"
+          }
         },
         "type": "object",
         "required": ["field", "type"],

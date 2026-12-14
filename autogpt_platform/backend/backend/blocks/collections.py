@@ -474,10 +474,12 @@ class CreateCollectionBlock(CollectionBlockBase):
         name: str = SchemaField(description="The collection's name.")
         fields: list[FieldSpec] = SchemaField(
             description="Each field's name and type: text, number, date, select, "
-            "multi_select, checkbox, url or email.",
+            "multi_select, checkbox, text.url, text.email or text.phone.",
         )
         key_field: str | None = SchemaField(
-            description="A field whose value identifies one row.", default=None
+            description="A field whose value identifies one row: a text, number, "
+            "text.url, text.email or text.phone field.",
+            default=None,
         )
 
     class Output(BlockSchemaOutput):

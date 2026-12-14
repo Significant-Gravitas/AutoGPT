@@ -8,7 +8,7 @@ import math
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
@@ -37,6 +37,7 @@ from backend.data.db_accessors import (
     user_db,
 )
 from backend.data.execution import ExecutionStatus, GraphExecution, GraphExecutionMeta
+from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .collection_design import section_collection
 from .collection_resolve import resolve_collection
@@ -225,6 +226,7 @@ async def _resolve(
             sources,
             reader.user_id,
             await reader.today(),
+            await reader.zone(),
         )
     workflow, expert = section_workflow(section), section_expert(section)
     if workflow:
@@ -254,6 +256,10 @@ class _Reader:
     def today(self) -> Awaitable[date]:
         """The owner's date where they are, for filters like "due today"."""
         return self._once(("today", ""), lambda: owner_today(self.user_id))
+
+    def zone(self) -> Awaitable[str]:
+        """The owner's time zone, which a collection's times are shown in."""
+        return self._once(("zone", ""), lambda: owner_zone(self.user_id))
 
     def recent(self, graph_id: str) -> Awaitable[list[GraphExecutionMeta]]:
         return self._once(("recent", graph_id), lambda: self._recent(graph_id))
@@ -1020,9 +1026,9 @@ def _later(run: GraphExecutionMeta, than: GraphExecutionMeta) -> bool:
 
 async def owner_today(user_id: str) -> date:
     """The owner's date where they are; UTC's when their time zone is unknown."""
-    user = await user_db().get_user_by_id(user_id)
-    try:
-        zone = ZoneInfo(user.timezone)
-    except (ValueError, ZoneInfoNotFoundError):
-        zone = ZoneInfo("UTC")
-    return datetime.now(zone).date()
+    return datetime.now(ZoneInfo(await owner_zone(user_id))).date()
+
+
+async def owner_zone(user_id: str) -> str:
+    """The owner's time zone, which their times are shown and their days read in."""
+    return get_user_timezone_or_utc((await user_db().get_user_by_id(user_id)).timezone)

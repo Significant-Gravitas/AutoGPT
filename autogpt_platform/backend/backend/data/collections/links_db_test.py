@@ -195,38 +195,33 @@ async def test_two_writers_naming_one_missing_key_at_once_add_one_row(
     assert acme[0].values == {"domain": "acme.com"}
 
 
-async def test_a_link_finds_a_select_keyed_row_in_any_case(user_id: str):
+async def test_a_link_finds_an_email_keyed_row_in_any_case(user_id: str):
     await db.create_collection(
         user_id,
-        "Stages",
-        [FieldSpec(name="stage", type=FieldType.SELECT, options=["Booked"])],
-        key_field="stage",
+        "People",
+        [FieldSpec(name="email", type=FieldType.EMAIL)],
+        key_field="email",
         writer=OWNER,
     )
-    await db.write_rows(user_id, "Stages", [{"stage": "Booked"}], writer=SYNC)
+    await db.write_rows(user_id, "People", [{"email": "Ana@Acme.com"}], writer=SYNC)
     await db.create_collection(
         user_id,
-        "Jobs",
+        "Tasks",
         [
-            FieldSpec(name="job", type=TEXT),
-            FieldSpec(name="stage", type=LINK, target="Stages"),
+            FieldSpec(name="task", type=TEXT),
+            FieldSpec(name="owner", type=LINK, target="People"),
         ],
-        key_field="job",
+        key_field="task",
         writer=OWNER,
     )
-    (booked,) = await _rows(user_id, "Stages")
+    (ana,) = await _rows(user_id, "People")
 
     result = await db.write_rows(
-        user_id,
-        "Jobs",
-        [{"job": "Move", "stage": "BOOKED"}],
-        writer=SYNC,
-        create_missing_links=True,
+        user_id, "Tasks", [{"task": "Call back", "owner": "ANA@acme.COM"}], writer=SYNC
     )
 
-    # Matched as a write stores the option, so no second "BOOKED" row is added.
-    assert result.rows[0].values["stage"] == booked.id
-    assert [row.key for row in await _rows(user_id, "Stages")] == ["Booked"]
+    assert result.rows[0].values["owner"] == ana.id
+    assert [row.key for row in await _rows(user_id, "People")] == ["ana@acme.com"]
 
 
 @pytest.mark.parametrize(
@@ -837,21 +832,20 @@ async def test_a_hop_whose_collection_is_gone_is_left_out(
 
 
 @pytest.mark.parametrize(
-    "key_type,options,ref,expected",
+    "key_type,ref,expected",
     [
-        (FieldType.MULTI_SELECT, ["blue"], "blue", ["blue"]),
-        (FieldType.SELECT, ["Booked"], "Lost", "not one of the options"),
-        (FieldType.NUMBER, [], "ABC-1", "Field 'ref'"),
+        (FieldType.EMAIL, "Ana@Acme.com", "ana@acme.com"),
+        (FieldType.NUMBER, "ABC-1", "Field 'ref'"),
     ],
-    ids=["a multi-select key", "a new select option", "a number key"],
+    ids=["an email key", "a number key"],
 )
 async def test_a_row_added_for_a_missing_link_keeps_its_key_type(
-    user_id: str, key_type: FieldType, options: list[str], ref: str, expected: Any
+    user_id: str, key_type: FieldType, ref: str, expected: str
 ):
     await db.create_collection(
         user_id,
         "Targets",
-        [FieldSpec(name="ref", type=key_type, options=options)],
+        [FieldSpec(name="ref", type=key_type)],
         "ref",
         writer=OWNER,
     )
@@ -873,7 +867,7 @@ async def test_a_row_added_for_a_missing_link_keeps_its_key_type(
         create_missing_links=True,
     )
 
-    if isinstance(expected, str):
+    if key_type is FieldType.NUMBER:
         with pytest.raises(CollectionError, match=expected):
             await write
         assert await _rows(user_id, "Targets") == []
@@ -881,7 +875,7 @@ async def test_a_row_added_for_a_missing_link_keeps_its_key_type(
     (source,) = (await write).rows
     (target,) = await _rows(user_id, "Targets")
     assert source.values["target"] == target.id
-    assert target.values == {"ref": expected}
+    assert (target.key, target.values) == (expected, {"ref": expected})
 
 
 async def test_a_link_target_is_found_by_any_spacing_of_its_name(user_id: str):

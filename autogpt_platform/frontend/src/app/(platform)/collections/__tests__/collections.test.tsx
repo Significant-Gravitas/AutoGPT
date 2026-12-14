@@ -208,6 +208,40 @@ test("editing a cell sends the value and the version it was edited on", async ()
   );
 });
 
+test("a time shows and edits where the owner is, naming their zone", async () => {
+  const writes: { method: string; url: string; body: unknown }[] = [];
+  serve(writes);
+  const standup = row("r3", { what: "Standup", due: "2026-11-18T02:00:00Z" });
+  server.use(
+    http.get(`${BASE}/rows`, () =>
+      HttpResponse.json({ rows: [standup], total: 1, waiting: 0 }),
+    ),
+    http.get("/api/proxy/api/auth/user/timezone", () =>
+      HttpResponse.json({ timezone: "America/New_York" }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  expect(await screen.findByText("2026-11-17 21:00 EST")).toBeDefined();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit due of Standup" }),
+  );
+  const box = screen.getByLabelText("due of Standup") as HTMLInputElement;
+  expect([box.type, box.value]).toEqual(["datetime-local", "2026-11-17T21:00"]);
+  fireEvent.change(box, { target: { value: "2026-11-17T22:30" } });
+  fireEvent.blur(box);
+
+  await waitFor(() =>
+    expect(writes).toEqual([
+      {
+        method: "PATCH",
+        url: expect.stringContaining("/rows/r3"),
+        body: { values: { due: "2026-11-17T22:30" }, based_on: 3 },
+      },
+    ]),
+  );
+});
+
 test("opening a cell and leaving it unchanged saves nothing", async () => {
   const writes: { method: string; url: string; body: unknown }[] = [];
   serve(writes);
@@ -810,7 +844,7 @@ test("a date cell holding a timestamp opens with it and keeps the time when save
       collectionID="col-1"
       columns={[
         { field: "label", type: "text" },
-        { field: "due", type: "date" },
+        { field: "due", type: "date", zone: "America/New_York" },
       ]}
       rows={[row("r8", { label: "Oko", due: "2026-11-22T14:00:00Z" })]}
       total={1}
@@ -823,13 +857,13 @@ test("a date cell holding a timestamp opens with it and keeps the time when save
   );
   const box = screen.getByLabelText("due of Oko") as HTMLInputElement;
   expect(box.type).toBe("datetime-local");
-  expect(box.value).toBe("2026-11-22T14:00");
+  expect(box.value).toBe("2026-11-22T09:00");
   fireEvent.change(box, { target: { value: "2026-11-23T09:30" } });
   await userEvent.type(box, "{Enter}");
 
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0].body).toEqual({
-    values: { due: "2026-11-23T09:30:00Z" },
+    values: { due: "2026-11-23T09:30" },
     based_on: 3,
   });
 });
@@ -858,4 +892,29 @@ test("a collection that fails to load offers a retry instead of reading as gone"
   expect(
     await screen.findByRole("heading", { name: "Follow-ups" }),
   ).toBeDefined();
+});
+
+test("a phone cell shows the number as typed and offers to call it", async () => {
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={[
+        { field: "what", type: "text" },
+        { field: "phone", type: "text.phone" },
+      ]}
+      rows={[
+        row("r7", { what: "Ring Nordkai back", phone: "+31 20 555 0134" }),
+      ]}
+      total={1}
+      readOnly={false}
+    />,
+  );
+
+  const call = await screen.findByRole("link", { name: "Call" });
+  expect(call.getAttribute("href")).toBe("tel:+31205550134");
+  expect(call.getAttribute("target")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Edit phone of Ring Nordkai back" })
+      .textContent,
+  ).toBe("+31 20 555 0134");
 });

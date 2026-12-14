@@ -1,5 +1,6 @@
 import { heldOf } from "@/app/(platform)/collections/components/CollectionTable/components/HeldValue/helpers";
 import {
+  cellLink,
   cellText,
   editText,
   fieldValue,
@@ -70,20 +71,72 @@ test("a link or a value one link away named like an object method reads as empty
   ).toBe("Acme");
 });
 
-test("a date holding a timestamp edits on the person's clock and saves the same instant", () => {
-  process.env.TZ = "Europe/Amsterdam";
+test("a date holding a timestamp shows and edits on the owner's clock, whatever the browser's", () => {
+  process.env.TZ = "America/New_York";
+  const due: TableColumn = {
+    field: "due",
+    type: "date",
+    zone: "Europe/Amsterdam",
+  };
   const stamp = "2026-11-22T14:00:00Z";
 
   expect(inputType("date", stamp)).toBe("datetime-local");
-  expect(editText(stamp, "date")).toBe("2026-11-22T15:00");
-  expect(parseInput("date", editText(stamp, "date"))).toBe(stamp);
-  expect(parseInput("date", "2026-11-22T16:30")).toBe("2026-11-22T15:30:00Z");
-  expect(editText("2026-11-22T14:00:30Z", "date")).toBe("2026-11-22T15:00:30");
+  expect(cellText(due, stamp)).toBe("2026-11-22 15:00 GMT+1");
+  expect(editText(stamp, due)).toBe("2026-11-22T15:00");
+  expect(editText("2026-11-22T14:00:30Z", due)).toBe("2026-11-22T15:00:30");
+  // Sent as typed: the store reads a time without a zone in the owner's.
+  expect(parseInput("date", "2026-11-22T16:30")).toBe("2026-11-22T16:30");
+});
+
+test("a time shows without its zone's name when the browser is in it", () => {
+  process.env.TZ = "Europe/Amsterdam";
+  const due: TableColumn = {
+    field: "due",
+    type: "date",
+    zone: "Europe/Amsterdam",
+  };
+
+  expect(cellText(due, "2026-11-22T14:00:00Z")).toBe("2026-11-22 15:00");
 });
 
 test("a day-only date stays a day", () => {
   expect(inputType("date", "2026-11-22")).toBe("date");
   expect(inputType("date")).toBe("date");
-  expect(editText("2026-11-22", "date")).toBe("2026-11-22");
+  expect(editText("2026-11-22", { field: "due", type: "date" })).toBe(
+    "2026-11-22",
+  );
   expect(parseInput("date", "2026-11-22")).toBe("2026-11-22");
+});
+
+test.each([
+  ["https://oko.example/pricing", "https://oko.example/pricing"],
+  [" HTTP://lumen.example ", "HTTP://lumen.example"],
+  ["mailto:ap@oko.example", null],
+  ["ftp://oko.example/price.csv", null],
+  ["oko.example", null],
+  [42, null],
+])("a url cell links only a web address: %s", (value, linked) => {
+  const link = cellLink({ field: "site", type: "text.url" }, value);
+
+  expect(link?.href ?? null).toBe(linked);
+  expect(cellLink({ field: "site", type: "text" }, value)).toBeNull();
+});
+
+test.each([
+  ["+31 20 555 0134", "tel:+31205550134"],
+  ["(040) 555-0199", "tel:0405550199"],
+  ["(+44) 20 7946 0958", "tel:+442079460958"],
+  ["", null],
+])("a phone cell calls the number it shows: %s", (value, called) => {
+  const phone: TableColumn = { field: "phone", type: "text.phone" };
+
+  expect(cellLink(phone, value)?.href ?? null).toBe(called);
+  expect(cellText(phone, value)).toBe(value);
+  expect(cellLink({ field: "phone", type: "text" }, value)).toBeNull();
+});
+
+test("a url, email or phone cell edits in the box its browser keyboard suits", () => {
+  expect(inputType("text.url")).toBe("url");
+  expect(inputType("text.email")).toBe("email");
+  expect(inputType("text.phone")).toBe("tel");
 });

@@ -21,10 +21,10 @@ from backend.util.timezone_utils import get_user_timezone_or_utc
 from . import links
 from .fields import (
     FieldSet,
-    as_stored,
     check_field_name,
     check_key_field,
     check_row_size,
+    coerce,
     key_text,
     name_key,
     stored_fields,
@@ -74,6 +74,7 @@ from .query import (
 )
 from .schema import SchemaChange, apply_schema_change
 from .writers import name_held
+from .zones import owner_zone
 
 MAX_GROUPS = 100
 TITLE_RESULTS = 10
@@ -128,9 +129,10 @@ async def write_rows(
     add the rest. A field no row had before is added with an inferred type;
     *write_id* makes a retried add of a keyless row a no-op. A link names a
     row by key or id; with *create_missing_links* a key no row has is added."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=create, writer=writer)
-        fields = FieldSet(_fields(locked))
+        fields = FieldSet(_fields(locked), zone=zone)
         key_field = _key_field(fields, locked.keyField)
         if match_on_key and key_field is None:
             raise CollectionError(
@@ -141,7 +143,7 @@ async def write_rows(
         result = WriteResult(collection=_info(locked, count), rows=[])
         written: list[CollectionRow] = []
         for index, raw in enumerate(rows):
-            values = fields.coerce_row(raw, grow=True, key_field=key_field)
+            values = fields.coerce_row(raw, grow=True)
             key = key_text(values.get(key_field)) if key_field else None
             step = f"{write_id}#{index}" if write_id and len(rows) > 1 else write_id
             existing = await _existing(tx, locked.id, key, None if key else step)
@@ -209,16 +211,17 @@ async def update_row(
     row_id: str | None = None,
 ) -> CollectionRowRecord:
     """An automated change to the named fields of one row, found by key or id."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
-        fields = FieldSet(_fields(locked))
+        fields = FieldSet(_fields(locked), zone=zone)
         row = await _one(tx, locked, key=key, row_id=row_id)
         key_field = _key_field(fields, locked.keyField)
         coerced = await links.resolve(
             tx,
             locked,
             fields,
-            fields.coerce_row(values, grow=True, key_field=key_field),
+            fields.coerce_row(values, grow=True),
             writer=writer,
             row_id=row.id,
         )
@@ -388,15 +391,16 @@ async def add_row(
     user_id: str, collection_id: str, values: dict[str, Any]
 ) -> CollectionRowRecord:
     """A row the owner adds by hand: every field they fill is theirs."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection_id, create=False)
-        fields = FieldSet(_fields(locked))
+        fields = FieldSet(_fields(locked), zone=zone)
         key_field = _key_field(fields, locked.keyField)
         coerced = await links.resolve(
             tx,
             locked,
             fields,
-            fields.coerce_row(values, grow=False, key_field=key_field),
+            fields.coerce_row(values, grow=False),
             writer=OWNER,
             row_id=None,
         )
@@ -423,9 +427,10 @@ async def edit_row(
     based_on: int,
 ) -> CollectionRowRecord:
     """The owner's edit, refused when the row changed after the version they saw."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection_id, create=False)
-        fields = FieldSet(_fields(locked))
+        fields = FieldSet(_fields(locked), zone=zone)
         row = await _one(tx, locked, row_id=row_id)
         if row.revision != based_on:
             raise StaleRowError(
@@ -437,7 +442,7 @@ async def edit_row(
             tx,
             locked,
             fields,
-            fields.coerce_row(values, grow=False, key_field=key_field),
+            fields.coerce_row(values, grow=False),
             writer=OWNER,
             row_id=row.id,
         )
@@ -519,12 +524,13 @@ async def change_schema(
     user_id: str, collection: str, change: SchemaChange, *, writer: Writer
 ) -> CollectionInfo:
     """A change to a collection's name, fields or key, by the owner or Otto."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
         if change.rename and name_key(change.rename) != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)
         updated = await apply_schema_change(
-            tx, locked, change, user_id, outside=writer != OWNER
+            tx, locked, change, user_id, outside=writer != OWNER, zone=zone
         )
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
     return _info(updated, count)
@@ -807,6 +813,7 @@ async def _params(
         user_id,
         collection_id,
         today=today,
+        zone=await owner_zone(user_id),
         link_titles={f.name: titles.get(f.target or "") for f in fields.links()},
     )
 
@@ -867,7 +874,7 @@ def _lookup_key(row: Collection, key: str | None) -> str | None:
     if key_field is None:
         raise CollectionError(f"'{row.name}' has no key field; name the row by its id")
     try:
-        return key_text(as_stored(fields.require(key_field), key))
+        return key_text(coerce(fields.require(key_field), key))
     except (TypeError, ValueError):
         return key
 

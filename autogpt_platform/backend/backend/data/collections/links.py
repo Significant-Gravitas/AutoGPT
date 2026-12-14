@@ -16,7 +16,7 @@ from prisma.models import Collection, CollectionRow, CollectionRowLink
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
-from .fields import FieldSet, as_stored, key_text, name_key, stored_fields
+from .fields import FieldSet, coerce, key_text, name_key, stored_fields
 from .model import (
     MAX_ROWS,
     CollectionError,
@@ -352,12 +352,6 @@ async def _add_by_key(tx: Any, target: Collection, ref: str, writer: Writer) -> 
             f"'{target.name}' has no key field, so a missing row can't be added to it"
         )
     values = fields.coerce_row({key_field.name: ref}, grow=False)
-    if fields.changed:
-        # Storing a new option means writing the target under the source's lock.
-        raise CollectionError(
-            f"'{ref}' is not one of the options of '{target.name}'.'{key_field.name}'; "
-            f"add the row in '{target.name}' first"
-        )
     key = key_text(values[key_field.name])
     if key is None:
         raise CollectionError(f"A link to '{target.name}' names no row")
@@ -516,8 +510,8 @@ def _as_key(target: Collection, ref: str) -> str | None:
     if key_field is None:
         return None
     try:
-        # A lookup, as db._lookup_key: a select key matches its option in any case.
-        return key_text(as_stored(key_field, ref))
+        # Read as db._lookup_key reads a key, so an email key matches in any case.
+        return key_text(coerce(key_field, ref))
     except (TypeError, ValueError):
         return ref
 

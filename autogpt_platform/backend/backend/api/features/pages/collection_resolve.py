@@ -58,6 +58,7 @@ async def resolve_collection(
     sources: PageSources,
     user_id: str,
     today: date,
+    zone: str,
 ) -> PageSection:
     by_name = _by_name(source.fields)
     buttons = _buttons(section_buttons(section), sources, by_name)
@@ -74,17 +75,17 @@ async def resolve_collection(
     }
     if isinstance(section, CollectionTableSection):
         return await _table(
-            section, source, user_id, today, by_name, keep, buttons, base
+            section, source, user_id, today, zone, by_name, keep, buttons, base
         )
     if isinstance(section, CollectionNumbersSection):
         return await _numbers(section, source, user_id, today, by_name, base)
     if isinstance(section, CollectionBoardSection):
         return await _board(
-            section, source, user_id, today, by_name, keep, buttons, base
+            section, source, user_id, today, zone, by_name, keep, buttons, base
         )
     if isinstance(section, CollectionCardsSection):
         return await _cards(
-            section, source, user_id, today, by_name, keep, buttons, base
+            section, source, user_id, today, zone, by_name, keep, buttons, base
         )
     assert isinstance(section, CollectionChartSection)
     return await _chart(section, source, user_id, today, by_name, base)
@@ -95,6 +96,7 @@ async def _table(
     source: RowSource,
     user_id: str,
     today: date,
+    zone: str,
     by_name: dict[str, CollectionField],
     keep: set[str],
     buttons: list[PageButton],
@@ -116,7 +118,7 @@ async def _table(
         kind="collection_table",
         **base,
         title=section.title,
-        columns=[_column(f) for f in shown],
+        columns=[_column(f, zone) for f in shown],
         dropped_columns=[c for c in section.columns if c.casefold() not in by_name],
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
@@ -166,6 +168,7 @@ async def _board(
     source: RowSource,
     user_id: str,
     today: date,
+    zone: str,
     by_name: dict[str, CollectionField],
     keep: set[str],
     buttons: list[PageButton],
@@ -205,8 +208,8 @@ async def _board(
         title=section.title,
         group_by=group.name,
         group_named_from_outside=group.named_from_outside,
-        card_title=_column(title),
-        card_fields=[_column(f) for f in fields],
+        card_title=_column(title, zone),
+        card_fields=[_column(f, zone) for f in fields],
         columns=columns,
         read_only=not (section.editable and source.writable),
         buttons=buttons,
@@ -218,6 +221,7 @@ async def _cards(
     source: RowSource,
     user_id: str,
     today: date,
+    zone: str,
     by_name: dict[str, CollectionField],
     keep: set[str],
     buttons: list[PageButton],
@@ -240,8 +244,8 @@ async def _cards(
         kind="collection_cards",
         **base,
         title=section.title,
-        card_title=_column(title),
-        card_fields=[_column(f) for f in fields],
+        card_title=_column(title, zone),
+        card_fields=[_column(f, zone) for f in fields],
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
         buttons=buttons,
@@ -339,10 +343,11 @@ def _with_count(title: str | None, shown: int, total: int) -> str | None:
     return f"{title} · {note}"[:120] if title else note
 
 
-def _column(field: CollectionField) -> PageTableColumn:
+def _column(field: CollectionField, zone: str) -> PageTableColumn:
     return PageTableColumn(
         field=field.name,
         type=field.type,
+        zone=zone if field.type is FieldType.DATE else None,
         options=field.options,
         unit=field.unit,
         named_from_outside=field.named_from_outside,

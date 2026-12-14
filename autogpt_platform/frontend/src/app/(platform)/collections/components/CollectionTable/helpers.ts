@@ -4,6 +4,7 @@ import type { FieldType } from "@/app/api/__generated__/models/fieldType";
 import type { LinkRef } from "@/app/api/__generated__/models/linkRef";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
 import { withUnit } from "@/lib/number-unit";
+import { isStoredTime, timeText, wallTime } from "./times";
 
 export type TableColumn = PageTableColumn;
 export type TableRow = CollectionRowRecord;
@@ -35,8 +36,29 @@ export function cellText(column: TableColumn, value: unknown): string {
       column.unit,
     );
   }
-  if (column.type === "url" && typeof value === "string") return hostOf(value);
+  if (column.type === "text.url" && typeof value === "string") {
+    return hostOf(value);
+  }
+  if (column.type === "date" && isStoredTime(value)) {
+    return timeText(value, column.zone ?? "UTC");
+  }
   return String(value);
+}
+
+/** Where a cell links: a url cell to a web address, a phone cell to a call. */
+export function cellLink(column: TableColumn, value: unknown) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (column.type === "text.url" && /^https?:\/\//i.test(text)) {
+    return { href: text, action: "Open", external: true };
+  }
+  const digits = text.replace(/\D/g, "");
+  if (column.type === "text.phone" && digits) {
+    // A tel: link takes no spaces or brackets; the cell still shows it as typed.
+    const plus = text.includes("+") ? "+" : "";
+    return { href: `tel:${plus}${digits}`, action: "Call", external: false };
+  }
+  return null;
 }
 
 /** "INV-2003": the row as its first column names it. */
@@ -65,16 +87,15 @@ export function parseInput(type: FieldType, text: string): unknown {
   const trimmed = text.trim();
   if (!trimmed) return null;
   if (type === "multi_select") return splitOptions(trimmed);
-  if (type === "date" && LOCAL_DATE_TIME.test(trimmed)) {
-    return utcTimestamp(trimmed);
-  }
   return trimmed;
 }
 
-/** The text an edit box starts with. */
-export function editText(value: unknown, type?: FieldType): string {
+/** The text an edit box starts with: a time as the owner's wall time. */
+export function editText(value: unknown, column?: TableColumn): string {
   if (value === null || value === undefined) return "";
-  if (type === "date" && hasTime(value)) return localDateTime(value);
+  if (column?.type === "date" && isStoredTime(value)) {
+    return wallTime(value, column.zone ?? "UTC");
+  }
   if (Array.isArray(value)) {
     return value.map((option) => quoteOption(String(option))).join(", ");
   }
@@ -85,10 +106,13 @@ export function editText(value: unknown, type?: FieldType): string {
 export function inputType(type: FieldType, value?: unknown) {
   if (type === "number") return "number" as const;
   if (type === "date") {
-    return hasTime(value) ? ("datetime-local" as const) : ("date" as const);
+    return isStoredTime(value)
+      ? ("datetime-local" as const)
+      : ("date" as const);
   }
-  if (type === "url") return "url" as const;
-  if (type === "email") return "email" as const;
+  if (type === "text.url") return "url" as const;
+  if (type === "text.email") return "email" as const;
+  if (type === "text.phone") return "tel" as const;
   return "text" as const;
 }
 
@@ -137,29 +161,6 @@ function splitOptions(text: string): string[] {
   }
   options.push(current.trim());
   return options.filter(Boolean);
-}
-
-// The form a datetime-local box gives: the person's own clock, no zone.
-const LOCAL_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
-
-function hasTime(value: unknown): value is string {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value);
-}
-
-function localDateTime(stamp: string) {
-  const moment = new Date(stamp);
-  if (Number.isNaN(moment.getTime())) return stamp;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const day = `${moment.getFullYear()}-${pad(moment.getMonth() + 1)}-${pad(moment.getDate())}`;
-  const time = `${pad(moment.getHours())}:${pad(moment.getMinutes())}`;
-  const seconds = moment.getSeconds() ? `:${pad(moment.getSeconds())}` : "";
-  return `${day}T${time}${seconds}`;
-}
-
-function utcTimestamp(local: string) {
-  const moment = new Date(local);
-  if (Number.isNaN(moment.getTime())) return local;
-  return moment.toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
 function own<T>(record: Record<string, T> | undefined, key: string) {

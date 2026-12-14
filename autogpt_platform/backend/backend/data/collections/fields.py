@@ -7,10 +7,12 @@ import re
 from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from backend.util.json import sanitize_string
 
 from .model import (
+    KEY_TYPES,
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
     MAX_LINK_FIELDS,
@@ -25,7 +27,10 @@ from .model import (
 
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 _INTEGER = re.compile(r"[+-]?\d+")
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MAX_EMAIL_CHARS = 320
+_PHONE = re.compile(r"[0-9 ()+\-]+")
+# Fewer digits is a short code or a stray number, not a number to call back.
+MIN_PHONE_DIGITS = 5
 # Only the extended form: fromisoformat also reads "20261122-1" and "2026-W47-1".
 _EXTENDED_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}.*)?")
 _TRUE = {"true", "yes", "1"}
@@ -36,9 +41,11 @@ class FieldSet:
     """A collection's fields, found by name or alias without case, and grown
     as writers name new ones."""
 
-    def __init__(self, fields: list[CollectionField]):
+    def __init__(self, fields: list[CollectionField], *, zone: str = "UTC"):
         self.fields = [f.model_copy(deep=True) for f in fields]
         self.changed = False
+        # The owner's time zone: a time typed without one is read in it.
+        self.zone = zone
 
     def find(self, name: str) -> CollectionField | None:
         wanted = name.strip().casefold()
@@ -78,9 +85,7 @@ class FieldSet:
     def links(self) -> list[CollectionField]:
         return [f for f in self.fields if f.type is FieldType.LINK]
 
-    def coerce_row(
-        self, values: dict[str, Any], *, grow: bool, key_field: str | None = None
-    ) -> dict[str, Any]:
+    def coerce_row(self, values: dict[str, Any], *, grow: bool) -> dict[str, Any]:
         """*values* keyed by canonical field name and converted to each type;
         with *grow*, an unknown name becomes a field of the inferred type. Only
         an automated write grows a collection, so such a name is from outside."""
@@ -99,14 +104,12 @@ class FieldSet:
                         named_from_outside=True,
                     )
                 )
-            row[field.name] = self._coerce(field, value, key=field.name == key_field)
+            row[field.name] = self._coerce(field, value)
         return row
 
-    def _coerce(self, field: CollectionField, value: Any, *, key: bool) -> Any:
+    def _coerce(self, field: CollectionField, value: Any) -> Any:
         try:
-            if key and field.type is FieldType.DATE:
-                _whole_seconds(value)
-            converted = coerce(field, value)
+            converted = coerce(field, value, zone=self.zone)
         except (TypeError, ValueError) as e:
             raise CollectionError(f"Field '{field.name}': {e}") from e
         if field.type in (FieldType.SELECT, FieldType.MULTI_SELECT):
@@ -144,11 +147,14 @@ def stored_fields(raw: Any) -> list[CollectionField]:
     )
 
 
-def coerce(field: CollectionField, value: Any) -> Any:
-    """*value* as *field*'s type, converted only where nothing is lost; None clears."""
+def coerce(field: CollectionField, value: Any, *, zone: str = "UTC") -> Any:
+    """*value* as *field*'s type, converted only where nothing is lost; None clears.
+    A time without a zone is read in *zone*, the owner's."""
     value = _without_control_chars(value)
     if value is None:
         return None
+    if field.type is FieldType.DATE:
+        return _date(value, zone)
     if field.type is FieldType.LINK:
         return _link_refs(field, value)
     if field.type is FieldType.MULTI_SELECT:
@@ -159,13 +165,7 @@ def coerce(field: CollectionField, value: Any) -> Any:
 
 def as_stored(field: CollectionField, value: Any) -> Any:
     """*value* in the form a write to *field* stores it, options matched without
-    case but never added: what a key lookup compares."""
-    if field.type is FieldType.MULTI_SELECT and isinstance(value, str):
-        # A multi-select key comes back from a row as JSON text.
-        try:
-            value = json.loads(value) if value.strip().startswith("[") else value
-        except ValueError:
-            pass
+    case but never added."""
     converted = coerce(field, value)
     if field.type not in (FieldType.SELECT, FieldType.MULTI_SELECT):
         return converted
@@ -187,6 +187,7 @@ def infer_type(value: Any) -> FieldType:
             return FieldType.DATE
         if _is_http_url(text):
             return FieldType.URL
+    # Email and phone stay text unless declared: an order number reads like a phone.
     return FieldType.TEXT
 
 
@@ -199,10 +200,18 @@ def check_field_name(name: str) -> None:
 
 
 def check_key_field(fields: FieldSet, name: str) -> str:
-    """The key field's canonical name; a row's key is its own value, never a link."""
+    """The name of the field *name* finds, refused unless its type can key a row."""
     field = fields.require(name)
-    if field.type is FieldType.LINK:
-        raise CollectionError(f"'{field.name}' is a link field, which can't be the key")
+    if field.type not in KEY_TYPES:
+        example = (
+            " (a date can be written as text, like 2026-12-14)"
+            if field.type is FieldType.DATE
+            else ""
+        )
+        raise CollectionError(
+            f"'{field.name}' is a {_TYPE_NAMES.get(field.type, field.type.value)} "
+            f"field, which can't be the key; key by a text field instead{example}"
+        )
     return field.name
 
 
@@ -276,8 +285,8 @@ def _number(value: Any) -> int | float:
     raise ValueError(f"'{_short(value)}' is not a number")
 
 
-def _date(value: Any) -> str:
-    if not isinstance(value, str) or (parsed := _as_date(value.strip())) is None:
+def _date(value: Any, zone: str) -> str:
+    if not isinstance(value, str) or (parsed := _as_date(value.strip(), zone)) is None:
         raise ValueError(
             f"'{_short(value)}' is not a date; use 2026-11-22 or 2026-11-22T14:00"
         )
@@ -301,9 +310,29 @@ def _url(value: Any) -> str:
 
 
 def _email(value: Any) -> str:
-    if not isinstance(value, str) or not _EMAIL.fullmatch(value.strip()):
+    if not isinstance(value, str) or not is_email(value.strip()):
         raise ValueError(f"'{_short(value)}' is not an email address")
-    return _text(value.strip())
+    # One case, so a key, a filter and a match on key find it however it was typed.
+    return _text(value.strip().lower())
+
+
+def _phone(value: Any) -> str:
+    # Kept as typed, under a loose check: a number is written many ways.
+    whole = isinstance(value, int) and not isinstance(value, bool)
+    text = str(value) if whole else value
+    if not isinstance(text, str) or not _is_phone(text.strip()):
+        raise ValueError(
+            f"'{_short(value)}' is not a phone number; use digits, spaces and + - ( )"
+        )
+    return _text(text.strip())
+
+
+def is_email(text: str) -> bool:
+    """name@domain.tld with no spaces, read in one pass whatever its length."""
+    if len(text) > MAX_EMAIL_CHARS or any(c.isspace() for c in text):
+        return False
+    local, at, domain = text.partition("@")
+    return bool(local and at) and "@" not in domain and "." in domain[1:-1]
 
 
 def _option(value: Any) -> str:
@@ -343,15 +372,16 @@ def _link_ref(value: Any) -> str:
 _COERCERS = {
     FieldType.TEXT: _text,
     FieldType.NUMBER: _number,
-    FieldType.DATE: _date,
     FieldType.SELECT: _option,
     FieldType.CHECKBOX: _checkbox,
     FieldType.URL: _url,
     FieldType.EMAIL: _email,
+    FieldType.PHONE: _phone,
 }
+_TYPE_NAMES = {FieldType.MULTI_SELECT: "multi-select"}
 
 
-def _as_date(text: str) -> str | None:
+def _as_date(text: str, zone: str = "UTC") -> str | None:
     if not _EXTENDED_DATE.fullmatch(text):
         return None
     try:
@@ -360,7 +390,9 @@ def _as_date(text: str) -> str | None:
         moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
-    moment = moment.astimezone(UTC) if moment.tzinfo else moment.replace(tzinfo=UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=ZoneInfo(zone))
+    moment = moment.astimezone(UTC)
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -374,6 +406,12 @@ def _is_http_url(text: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
+def _is_phone(text: str) -> bool:
+    return bool(_PHONE.fullmatch(text)) and (
+        sum(c.isdigit() for c in text) >= MIN_PHONE_DIGITS
+    )
+
+
 def _known_option(field: CollectionField, option: str) -> str | None:
     return next((o for o in field.options if o.casefold() == option.casefold()), None)
 
@@ -385,20 +423,6 @@ def _storable(number: int) -> int:
     except OverflowError:
         raise ValueError("too large a number to store") from None
     return number
-
-
-def _whole_seconds(value: Any) -> None:
-    """Refuse a timestamp with fractions of a second for a key, where cutting
-    them would merge two rows."""
-    if not isinstance(value, str) or _as_date(text := value.strip()) is None:
-        return
-    if len(text) > 10:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        if moment.microsecond:
-            raise ValueError(
-                f"'{_short(value)}' has fractions of a second, and a date key "
-                "keeps whole seconds"
-            )
 
 
 def _without_control_chars(value: Any) -> Any:

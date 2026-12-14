@@ -656,30 +656,51 @@ async def test_the_owner_lock_leaves_the_users_other_inserts_alone(user_id: str)
     assert made.userId == user_id
 
 
-async def test_a_select_key_is_found_in_any_case(user_id: str):
-    for name, kind, stored in [
-        ("Bookings", FieldType.SELECT, "Booked"),
-        ("Tags", FieldType.MULTI_SELECT, ["Red", "Blue"]),
-    ]:
-        await db.create_collection(
-            user_id,
-            name,
-            [FieldSpec(name="state", type=kind)],
-            key_field="state",
-            writer=OWNER,
-        )
-        await db.write_rows(user_id, name, [{"state": stored}], writer=INTAKE)
-    booked = await db.get_row(user_id, "Bookings", key="booked")
-    tagged = await db.get_row(user_id, "Tags", key='["red", "BLUE"]')
-
-    updated = await db.update_row(
-        user_id, "Bookings", {"note": "paid"}, writer=INTAKE, key="BOOKED"
+async def test_an_email_key_matches_however_the_address_is_cased(user_id: str):
+    await db.create_collection(
+        user_id,
+        "Contacts",
+        [
+            FieldSpec(name="email", type=FieldType.EMAIL),
+            FieldSpec(name="name", type=FieldType.TEXT),
+        ],
+        key_field="email",
+        writer=OWNER,
     )
-    deleted = await db.delete_rows(user_id, "Tags", keys=['["Red", "Blue"]'])
 
-    assert booked is not None and booked.values["state"] == "Booked"
-    assert tagged is not None and tagged.values["state"] == ["Red", "Blue"]
-    assert updated.values == {"state": "Booked", "note": "paid"}
+    first = await db.write_rows(
+        user_id,
+        "Contacts",
+        [{"email": "Bob@Example.com", "name": "Bob"}],
+        writer=INTAKE,
+    )
+    again = await db.write_rows(
+        user_id,
+        "Contacts",
+        [{"email": "bob@example.com", "name": "Robert"}],
+        writer=INTAKE,
+        match_on_key=True,
+    )
+    found = await db.get_row(user_id, "Contacts", key="BOB@EXAMPLE.COM")
+    updated = await db.update_row(
+        user_id, "Contacts", {"name": "Rob"}, writer=INTAKE, key="bob@Example.com"
+    )
+    filtered = await db.query_rows(
+        user_id,
+        "Contacts",
+        RowQuery(
+            conditions=[Condition(field="email", op="is", value="BOB@example.com")]
+        ),
+    )
+    deleted = await db.delete_rows(user_id, "Contacts", keys=["Bob@EXAMPLE.com"])
+
+    row_id = first.rows[0].id
+    assert first.rows[0].values["email"] == "bob@example.com"
+    assert first.rows[0].key == "bob@example.com"
+    assert again.added == 0 and again.rows[0].id == row_id
+    assert found is not None and found.id == row_id
+    assert updated.id == row_id and updated.values["name"] == "Rob"
+    assert [r.id for r in filtered.rows] == [row_id]
     assert deleted == 1
 
 
@@ -729,32 +750,116 @@ async def test_an_integer_filter_matches_text_and_long_ids(user_id: str):
     assert await matching("order_id", 9007199254740993) == ["1042"]
 
 
-async def test_two_timestamps_a_fraction_of_a_second_apart_never_share_a_key(
+KEYABLE = {
+    FieldType.TEXT,
+    FieldType.NUMBER,
+    FieldType.URL,
+    FieldType.EMAIL,
+    FieldType.PHONE,
+}
+
+
+@pytest.mark.parametrize("kind", list(FieldType), ids=[t.value for t in FieldType])
+async def test_only_text_and_number_fields_can_be_the_key(
+    user_id: str, kind: FieldType
+):
+    link = kind is FieldType.LINK
+    if link:
+        await db.create_collection(
+            user_id,
+            "Places",
+            [FieldSpec(name="place", type=FieldType.TEXT)],
+            writer=OWNER,
+        )
+    fields = [
+        FieldSpec(name="name", type=FieldType.TEXT),
+        FieldSpec(name="Due", type=kind, target="Places" if link else None),
+    ]
+
+    async def key_at_create() -> str | None:
+        made = await db.create_collection(
+            user_id, "Keyed at create", fields, key_field="due", writer=OWNER
+        )
+        return made.key_field
+
+    async def key_changed() -> str | None:
+        await db.create_collection(
+            user_id, "Rekeyed", fields, key_field="name", writer=OWNER
+        )
+        changed = await db.change_schema(
+            user_id, "Rekeyed", SchemaChange(key_field="due"), writer=OWNER
+        )
+        return changed.key_field
+
+    for keyed in (key_at_create, key_changed):
+        if kind in KEYABLE:
+            assert await keyed() == "Due"
+            continue
+        with pytest.raises(CollectionError) as refused:
+            await keyed()
+        assert "'Due' is a" in str(refused.value)
+        assert "which can't be the key; key by a text field instead" in str(
+            refused.value
+        )
+        if kind is FieldType.DATE:
+            assert "like 2026-12-14" in str(refused.value)
+    if kind not in KEYABLE:
+        assert await db.get_collection(user_id, "Keyed at create") is None
+        rekeyed = await db.get_collection(user_id, "Rekeyed")
+        assert rekeyed is not None and rekeyed.key_field == "name"
+
+
+async def test_a_url_email_or_phone_field_is_searched_and_matched_as_text(
     user_id: str,
 ):
     await db.create_collection(
         user_id,
-        "Readings",
+        "Suppliers",
         [
-            FieldSpec(name="taken_at", type=FieldType.DATE),
-            FieldSpec(name="seen_at", type=FieldType.DATE),
+            FieldSpec(name="name", type=FieldType.TEXT),
+            FieldSpec(name="site", type=FieldType.URL),
+            FieldSpec(name="email", type=FieldType.EMAIL),
+            FieldSpec(name="phone", type=FieldType.PHONE),
         ],
-        key_field="taken_at",
         writer=OWNER,
     )
-    later = "2026-11-22T14:00:00.200Z"
-
-    first = await db.write_rows(
+    await db.write_rows(
         user_id,
-        "Readings",
-        [{"taken_at": "2026-11-22T14:00:00Z", "seen_at": later}],
+        "Suppliers",
+        [
+            {
+                "name": "Harbour Pallets",
+                "site": "https://harbour.example",
+                "email": "ap@harbour.example",
+                "phone": "+31 20 555 0134",
+            },
+            {
+                "name": "Nordkai Customs",
+                "site": "https://nordkai.example",
+                "email": "desk@nordkai.example",
+                "phone": "(040) 555-0199",
+            },
+        ],
         writer=INTAKE,
     )
-    with pytest.raises(CollectionError, match="whole seconds"):
-        await db.write_rows(
-            user_id, "Readings", [{"taken_at": later}], writer=INTAKE, match_on_key=True
-        )
 
-    assert first.rows[0].values["seen_at"] == "2026-11-22T14:00:00Z"
-    page = await db.query_rows(user_id, "Readings", RowQuery())
-    assert page.total == 1
+    async def names(query: RowQuery) -> list[str]:
+        page = await db.query_rows(user_id, "Suppliers", query)
+        return [r.values["name"] for r in page.rows]
+
+    def where(field: str, op: Any, value: str) -> RowQuery:
+        return RowQuery(conditions=[Condition(field=field, op=op, value=value)])
+
+    assert await names(RowQuery(search="555-0199")) == ["Nordkai Customs"]
+    assert await names(RowQuery(search="nordkai.example")) == ["Nordkai Customs"]
+    assert await names(where("phone", "contains", "0134")) == ["Harbour Pallets"]
+    assert await names(where("site", "contains", "harbour")) == ["Harbour Pallets"]
+    assert await names(where("phone", "is", "+31 20 555 0134")) == ["Harbour Pallets"]
+    assert await names(RowQuery(sort=Sort(field="phone"))) == [
+        "Nordkai Customs",
+        "Harbour Pallets",
+    ]
+    with pytest.raises(CollectionError, match="compares numbers and dates"):
+        await names(where("phone", "gt", "0"))
+    with pytest.raises(CollectionError, match="not a phone number"):
+        await names(where("phone", "is", "call me"))
