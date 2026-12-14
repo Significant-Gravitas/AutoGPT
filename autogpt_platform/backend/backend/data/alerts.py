@@ -21,6 +21,7 @@ from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
 
+from prisma import Prisma
 from prisma.enums import AlertCause, AlertConditionStatus
 from prisma.models import AgentGraphExecution, AlertCondition
 from prisma.types import AlertConditionWhereInput
@@ -70,8 +71,8 @@ class AlertConditionDTO(BaseModel):
     organization_id: str | None = None
     team_id: str | None = None
     source_graph_execution_id: str | None = None
-    # The row's revision: what a finalize compares (`revisions_of`). None
-    # from a database manager from before it.
+    # The row's updatedAt when read; None means finalize skips the revision
+    # compare (`revisions_of`).
     updated_at: datetime | None = None
 
     @staticmethod
@@ -96,9 +97,8 @@ class AlertConditionDTO(BaseModel):
 def revisions_of(conditions: Iterable[AlertConditionDTO]) -> dict[str, datetime] | None:
     """Each condition's revision, its row's ``updatedAt`` when an email about
     it was built, for the email's finalize to compare (`finalize_alert_delivery`,
-    `finalize_briefing_delivery`). None when any lacks one, as one read from
-    a database manager from before revisions does: then it finalizes as
-    before."""
+    `finalize_briefing_delivery`). None when any lacks one: the finalize then
+    skips the revision compare."""
     revisions: dict[str, datetime] = {}
     for condition in conditions:
         if condition.updated_at is None:
@@ -112,12 +112,16 @@ def _still_these_revisions(
 ) -> AlertConditionWhereInput:
     """The rows of *condition_ids* still at the revision the email was built
     from: one raised again since went out with older content, so it stays
-    to be reported again."""
+    to be reported again. An id with no revision, which no builder gives, is
+    matched by its id alone, as with no revisions at all."""
     return {
         "OR": [
-            {"id": condition_id, "updatedAt": revisions[condition_id]}
+            (
+                {"id": condition_id, "updatedAt": revisions[condition_id]}
+                if condition_id in revisions
+                else {"id": condition_id}
+            )
             for condition_id in condition_ids
-            if condition_id in revisions
         ]
     }
 
@@ -423,8 +427,8 @@ async def finalize_alert_delivery(
     the conditions' locks (`alert_condition_delivery_barriers`), in every
     organization, so a change to one either lands first and is kept, or
     waits for this: a condition resolved, or raised again, while the email
-    was on its way stays as that left it. Without *revisions*, as from a
-    caller from before them, the revision isn't compared."""
+    was on its way stays as that left it. Without *revisions*, the finalize
+    skips the revision compare."""
     if not condition_ids:
         return
     where: AlertConditionWhereInput = {
@@ -500,7 +504,9 @@ async def finalize_briefing_delivery(
     """Mark a briefing sent: the attention conditions it reported, those
     still live and unbriefed in the scopes it was sent in and, given
     *revisions*, still at the revision it was built from, under their locks
-    as `finalize_alert_delivery` takes them; and the user's last briefing."""
+    as `finalize_alert_delivery` takes them; and the user's last briefing.
+    Both in the locks' own transaction, or in none when there is no
+    condition to lock."""
     where: AlertConditionWhereInput = {
         "id": {"in": condition_ids},
         "userId": user_id,
@@ -511,26 +517,31 @@ async def finalize_briefing_delivery(
     if revisions is not None:
         where["AND"] = [_still_these_revisions(condition_ids, revisions)]
     try:
-        async with (
-            alert_condition_delivery_barriers(condition_ids),
-            prisma.tx() as tx,
-        ):
-            if condition_ids:
-                await tx.alertcondition.update_many(
-                    where=where, data={"briefedAt": delivered_at}
-                )
-            await tx.user.update_many(
-                where={
-                    "id": user_id,
-                    "OR": [
-                        {"lastBriefingAt": None},
-                        {"lastBriefingAt": {"lt": scheduled_for}},
-                    ],
-                },
-                data={"lastBriefingAt": scheduled_for},
+        if not condition_ids:
+            await _stamp_last_briefing(prisma, user_id, scheduled_for)
+            return
+        async with alert_condition_delivery_barriers(condition_ids) as tx:
+            await tx.alertcondition.update_many(
+                where=where, data={"briefedAt": delivered_at}
             )
+            await _stamp_last_briefing(tx, user_id, scheduled_for)
     except Exception as e:
         raise DatabaseError(f"Failed to finalize briefing delivery: {e}") from e
+
+
+async def _stamp_last_briefing(
+    client: Prisma, user_id: str, scheduled_for: datetime
+) -> None:
+    await client.user.update_many(
+        where={
+            "id": user_id,
+            "OR": [
+                {"lastBriefingAt": None},
+                {"lastBriefingAt": {"lt": scheduled_for}},
+            ],
+        },
+        data={"lastBriefingAt": scheduled_for},
+    )
 
 
 async def get_alert_condition_source_graph_ids(

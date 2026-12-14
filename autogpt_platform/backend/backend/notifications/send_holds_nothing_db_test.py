@@ -1,8 +1,9 @@
 """An email is sent holding nothing, against Postgres (`briefing_runner`,
-`tenancy.authorized_notification_scopes`): the user's access is read once
-before it, so a member's removal while their email is being sent commits at
-once, and the email goes. Its conditions are finalized after it, under their
-own locks, and only while still live (`backend.data.alerts`)."""
+`tenancy.authorized_notification_scopes`): the user's access is read before
+it is built and again just before it is sent, so a member's removal while it
+is built drops it, and one while it is sent commits at once and the email
+goes. Its conditions are finalized after it, under their own locks, and only
+while still live (`backend.data.alerts`)."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -133,6 +134,82 @@ async def test_a_removal_during_an_alert_email_commits_at_once_and_the_email_goe
     } == {"removed while the email was sent": True, "finalized": 1}
 
 
+async def test_a_removal_while_an_alert_email_is_built_drops_it(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Every lease held, as tests run: an admin removes a member while their
+    alert email is being built. Their access, read again just before the
+    send, no longer covers the email: nothing is sent or finalized. The next
+    pass resolves that scope's conditions and sends for the rest."""
+    user_id, owner_id, org_id, team_id = await _a_member(accounts)
+    scope, own = NotificationScope(organization_id=org_id, team_id=team_id), (
+        NotificationScope()
+    )
+    building, let_go = asyncio.Event(), asyncio.Event()
+
+    async def build(_user_id: str, _enabled: bool, authorized: list) -> Any:
+        if not building.is_set():
+            building.set()
+            await let_go.wait()
+        return SimpleNamespace(
+            data=MagicMock(),
+            condition_ids=[str(uuid4())],
+            authorization_scopes=authorized,
+            revisions=None,
+        )
+
+    db = SimpleNamespace(
+        get_user_notification_preference=AsyncMock(
+            return_value=SimpleNamespace(alerts_enabled=True)
+        ),
+        get_pending_alert_condition_scopes=AsyncMock(return_value=[own, scope]),
+        resolve_alert_conditions_for_scopes=AsyncMock(),
+        get_stale_alert_condition_ids=AsyncMock(return_value=[]),
+        finalize_alert_delivery=AsyncMock(),
+    )
+    email = MagicMock(return_value=MagicMock())
+    deliver = AsyncMock(return_value=True)
+    monkeypatch.setattr(briefing_runner, "_db", lambda: db)
+    monkeypatch.setattr(briefing_runner.alerts, "build_alert_email", build)
+    monkeypatch.setattr(briefing_runner.alerts, "alert_event", email)
+    monkeypatch.setattr(
+        notification_tenancy,
+        "get_database_manager_async_client",
+        lambda **_: db_manager,
+    )
+
+    first = asyncio.create_task(
+        briefing_runner._flush_user_alerts(user_id, f"alerts-{uuid4()}", deliver)
+    )
+    try:
+        async with asyncio.timeout(10):
+            await building.wait()
+            await start_org_member_removal(org_id, user_id, owner_id)
+        let_go.set()
+        async with asyncio.timeout(10):
+            await first
+    finally:
+        let_go.set()
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+    dropped = {
+        "sent": deliver.await_count,
+        "finalized": db.finalize_alert_delivery.await_count,
+    }
+
+    await briefing_runner._flush_user_alerts(user_id, f"alerts-{uuid4()}", deliver)
+
+    assert {
+        "first pass": dropped,
+        "resolved": db.resolve_alert_conditions_for_scopes.await_args.args,
+        "next pass spoke for": email.call_args.args[2],
+    } == {
+        "first pass": {"sent": 0, "finalized": 0},
+        "resolved": (user_id, [scope]),
+        "next pass spoke for": [own],
+    }
+
+
 async def _a_condition(user_id: str) -> str:
     """A pending alert condition of *user_id*'s own account (an
     organization's names the run it came from)."""
@@ -175,15 +252,20 @@ async def test_a_finalize_after_a_resolve_marks_nothing(accounts: Accounts):
     }
 
 
-async def _until_an_advisory_lock_is_awaited() -> bool:
-    """Whether a session comes to wait for an advisory lock within 10 s,
-    read live from `pg_locks`."""
+async def _until_its_lock_is_awaited(scope: str) -> bool:
+    """Whether a session comes to wait for *scope*'s advisory lock within
+    10 s, read live from `pg_locks`: no other lock waited on counts. A
+    bigint lock's key is its `classid` and `objid`, the high and low 32
+    bits."""
     try:
         async with asyncio.timeout(10):
             while True:
                 (row,) = await prisma.query_raw(
                     "SELECT count(*)::int AS n FROM pg_locks "
-                    "WHERE locktype = 'advisory' AND NOT granted"
+                    "WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 "
+                    "AND ((classid::bigint << 32) | objid::bigint) "
+                    "= hashtextextended($1, 0)",
+                    scope,
                 )
                 if row["n"]:
                     return True
@@ -213,7 +295,7 @@ async def test_a_finalize_waits_for_a_change_to_its_conditions(accounts: Account
         finalize = asyncio.create_task(
             alerts_db.finalize_alert_delivery(user_id, [condition], [scope], NOW)
         )
-        waited = await _until_an_advisory_lock_is_awaited()
+        waited = await _until_its_lock_is_awaited(f"alert-condition:{condition}")
         release.set()
         async with asyncio.timeout(10):
             await changer

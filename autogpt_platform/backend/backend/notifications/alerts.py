@@ -16,7 +16,7 @@ keep them worth reading live here:
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from prisma.enums import AlertCause, NotificationType
 from pydantic import BaseModel
@@ -112,7 +112,8 @@ class BuiltAlert(BaseModel):
     data: AlertData
     condition_ids: list[str]
     authorization_scopes: list[NotificationScope]
-    # Each condition's revision when the email was built (`revisions_of`).
+    # Each condition's updatedAt when the email was built (`revisions_of`);
+    # None means finalize skips the revision compare.
     revisions: dict[str, datetime] | None = None
 
 
@@ -294,6 +295,13 @@ def alert_event(
 def _start_of_day() -> datetime:
     now = datetime.now(tz=timezone.utc)
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def alert_cap_day() -> date:
+    """The day an alert email counts toward `MAX_ALERT_EMAILS_PER_DAY` on, as
+    its claim at delivery keys it (`backend.notifications.dedupe`): the UTC
+    day `count_alerts_sent_since` counts the stamps from."""
+    return _start_of_day().date()
 
 
 def _timestamp_label() -> str:
