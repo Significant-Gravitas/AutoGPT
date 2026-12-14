@@ -31,8 +31,8 @@ def _redis():
             if reservation_key in reservations:
                 return reservations[reservation_key]
             limit = int(args[0])
-            counts[counter_key] = counts.get(counter_key, 0) + 1
-            allowed = int(counts[counter_key] <= limit)
+            allowed = int(counts.get(counter_key, 0) < limit)
+            counts[counter_key] = counts.get(counter_key, 0) + allowed
             reservations[reservation_key] = allowed
             return allowed
         if reservations.pop(reservation_key, 0) == 1:

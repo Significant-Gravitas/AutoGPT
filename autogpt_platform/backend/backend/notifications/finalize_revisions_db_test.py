@@ -7,7 +7,8 @@ content, so it stays to be reported again. One left as it was is finalized,
 its revision having come through the call unchanged. An email whose
 conditions were all raised again stamps none, so the daily alert cap is
 claimed as each email goes, and the stamps still cap the alerts when that
-claim can't be made."""
+claim can't be made. A claim the cap refuses takes none of it, and defers only
+the conditions still pending: one resolved meanwhile stays resolved."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -315,3 +316,71 @@ async def test_with_the_alert_counter_out_of_reach_the_stamps_still_cap(
             AlertConditionStatus.DEFERRED,
         ],
     }
+
+
+async def test_a_condition_resolved_as_the_cap_refuses_its_alert_stays_resolved(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """One of the email's two conditions is resolved while the day's alert
+    cap is being claimed, and the claim is refused. That one stays resolved,
+    so the briefing never reports a solved problem; only the one still
+    pending is deferred into it. No email goes."""
+    user_id = await _a_briefed_account(accounts)
+    resolved = await _awaiting_review(user_id, 1, graph="graph-1")
+    pending = await _awaiting_review(user_id, 1, graph="graph-2")
+
+    async def resolved_as_the_cap_refuses(*_args: Any) -> bool:
+        assert await alerts_db.resolve_alert_condition(
+            user_id, "awaiting_review:graph-1"
+        )
+        return False
+
+    monkeypatch.setattr(
+        briefing_runner, "claim_alert_send", resolved_as_the_cap_refuses
+    )
+    deliver = AsyncMock(return_value=True)
+    async with _the_notification_service(monkeypatch):
+        await briefing_runner._flush_user_alerts(user_id, f"alerts-{uuid4()}", deliver)
+    rows = {
+        row.id: row.status
+        for row in await prisma.alertcondition.find_many(
+            where={"id": {"in": [resolved, pending]}}
+        )
+    }
+
+    assert {
+        "emails": deliver.await_count,
+        "resolved": rows[resolved],
+        "pending": rows[pending],
+    } == {
+        "emails": 0,
+        "resolved": AlertConditionStatus.RESOLVED,
+        "pending": AlertConditionStatus.DEFERRED,
+    }
+
+
+@pytest.mark.parametrize(
+    ("claim", "release"),
+    [
+        (dedupe.claim_alert_send, dedupe.release_alert_send),
+        (dedupe.claim_daily_send, dedupe.release_daily_send),
+    ],
+    ids=["alert cap", "daily limit"],
+)
+async def test_a_claim_refused_while_another_is_held_takes_none_of_the_cap(
+    claim: Any, release: Any
+):
+    """Against Redis, two sends a day: one email went, and another's claim
+    is held while it is sent, so a third is refused. The held one isn't
+    delivered and gives its claim back, and the next email goes: the refusal
+    took none of the day's cap."""
+    user_id, day = f"cap-{uuid4()}", alerts.alert_cap_day()
+    assert await claim(user_id, 2, day, "sent")
+    assert await claim(user_id, 2, day, "held")
+    refused = await claim(user_id, 2, day, "refused")
+    await release(user_id, day, "held")
+
+    assert {
+        "refused": refused,
+        "next": await claim(user_id, 2, day, "next"),
+    } == {"refused": False, "next": True}

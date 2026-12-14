@@ -94,17 +94,19 @@ async def release_claim(key: str) -> None:
 # the right day, and are dropped well before they could be reused.
 _DAILY_COUNTER_TTL_SECONDS = 60 * 60 * 48
 
+# Counts only a claim it allows. A refused one takes nothing, so once a claim
+# it was refused behind is given back (`_RELEASE_DAILY_SEND_SCRIPT`), the
+# next send may go.
 _CLAIM_DAILY_SEND_SCRIPT = """
 local existing = redis.call('GET', KEYS[2])
 if existing then
   return tonumber(existing)
 end
-local sent = redis.call('INCR', KEYS[1])
-if sent == 1 then
-  redis.call('EXPIRE', KEYS[1], ARGV[2])
-end
 local allowed = 0
-if sent <= tonumber(ARGV[1]) then
+if tonumber(redis.call('GET', KEYS[1]) or '0') < tonumber(ARGV[1]) then
+  if redis.call('INCR', KEYS[1]) == 1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[2])
+  end
   allowed = 1
 end
 redis.call('SET', KEYS[2], allowed, 'EX', ARGV[2])

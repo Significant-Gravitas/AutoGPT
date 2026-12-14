@@ -454,13 +454,20 @@ async def finalize_alert_delivery(
 
 async def mark_alert_conditions_deferred(condition_ids: list[str]) -> None:
     """Overflow past the daily cap folds into the Briefing rather than being
-    dropped — nothing actionable is ever silently lost."""
+    dropped — nothing actionable is ever silently lost.
+
+    Only conditions still pending are deferred, under their locks: one
+    resolved, or sent, since it was read stays as that left it, so a solved
+    problem never comes back in a Briefing."""
     if not condition_ids:
         return
     try:
         async with alert_condition_mutation_barriers(condition_ids):
             await AlertCondition.prisma().update_many(
-                where={"id": {"in": condition_ids}},
+                where={
+                    "id": {"in": condition_ids},
+                    "status": AlertConditionStatus.PENDING,
+                },
                 data={"status": AlertConditionStatus.DEFERRED},
             )
     except Exception as e:
