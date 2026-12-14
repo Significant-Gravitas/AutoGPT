@@ -17,7 +17,7 @@ import {
 } from "../helpers";
 import type { useCreateExpertDialog } from "../useCreateExpertDialog";
 import { useSkillsAvailability } from "../useSkillsAvailability";
-import { AttachmentField } from "./AttachmentField/AttachmentField";
+import { AttachmentTile } from "./AttachmentField/AttachmentTile";
 
 const VOICE_SAMPLE_ID = "create-expert-voice-sample";
 const BUDGET_HINT_ID = "create-expert-budget-hint";
@@ -35,10 +35,10 @@ export function AdvancedFields({ dialog }: Props) {
     <div className="flex flex-col gap-5">
       <Button
         type="button"
-        variant="ghost"
+        variant="secondary"
         size="small"
         leadingIcon={ArrowLeft02Icon}
-        onClick={dialog.openBasic}
+        onClick={() => dialog.openView("basic")}
         data-stage-focus="advanced"
         className="self-start"
       >
@@ -47,6 +47,7 @@ export function AdvancedFields({ dialog }: Props) {
       <Input
         id="create-expert-job-title"
         label="Job title"
+        labelVariant="body"
         size="small"
         value={form.jobTitle}
         onChange={(event) => update({ jobTitle: event.target.value })}
@@ -59,6 +60,7 @@ export function AdvancedFields({ dialog }: Props) {
         <Select
           id="create-expert-voice"
           label="Writing voice"
+          labelVariant="body"
           size="small"
           value={form.voice}
           onValueChange={(value) => {
@@ -79,6 +81,7 @@ export function AdvancedFields({ dialog }: Props) {
           id="create-expert-custom-voice"
           type="textarea"
           label="A sample of your writing"
+          labelVariant="body"
           size="small"
           value={form.customVoice}
           onChange={(event) => update({ customVoice: event.target.value })}
@@ -92,6 +95,7 @@ export function AdvancedFields({ dialog }: Props) {
         <Select
           id="create-expert-budget"
           label="Weekly budget"
+          labelVariant="body"
           size="small"
           value={form.budget}
           onValueChange={(value) => {
@@ -109,6 +113,7 @@ export function AdvancedFields({ dialog }: Props) {
         <Input
           id="create-expert-custom-budget"
           label="Weekly budget in dollars"
+          labelVariant="body"
           size="small"
           inputMode="decimal"
           value={form.customBudget}
@@ -119,26 +124,25 @@ export function AdvancedFields({ dialog }: Props) {
           wrapperClassName="mb-0"
         />
       ) : null}
-      <AttachmentField
-        scope="workflows"
-        label="Workflows"
-        searchPlaceholder="Search marketplace and library workflows"
-        emptyResultsHint="No matching workflows."
-        attachments={dialog.workflows}
-        setAttachments={dialog.setWorkflows}
-        otherCount={dialog.skills.length}
-      />
-      {hasSkillsToOffer ? (
-        <AttachmentField
-          scope="skills"
-          label="Skills"
-          searchPlaceholder="Search library and marketplace skills"
-          emptyResultsHint="No matching skills."
-          attachments={dialog.skills}
-          setAttachments={dialog.setSkills}
-          otherCount={dialog.workflows.length}
-        />
-      ) : null}
+      <div className="flex flex-col gap-2">
+        <Text variant="body" weight="medium" as="span">
+          What they start with
+        </Text>
+        <div className="grid grid-cols-2 gap-3">
+          <AttachmentTile
+            scope="workflows"
+            attachments={dialog.workflows}
+            onOpen={() => dialog.openView("workflows")}
+          />
+          {hasSkillsToOffer || dialog.skills.length > 0 ? (
+            <AttachmentTile
+              scope="skills"
+              attachments={dialog.skills}
+              onOpen={() => dialog.openView("skills")}
+            />
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

@@ -1,9 +1,11 @@
 "use client";
 
-import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
-import { FlowIcon, SparklesIcon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { cn } from "@/lib/utils";
+import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { KIND_LOOK } from "./AttachmentTile";
 import { MAX_ATTACHMENTS, type SearchHit } from "./helpers";
 
 interface Props {
@@ -11,45 +13,78 @@ interface Props {
   selected: boolean;
   atCap: boolean;
   isPending: boolean;
-  onAdd: () => void;
+  onToggle: () => void;
 }
 
-export function ResultRow({ hit, selected, atCap, isPending, onAdd }: Props) {
+export function ResultRow({
+  hit,
+  selected,
+  atCap,
+  isPending,
+  onToggle,
+}: Props) {
+  const look = KIND_LOOK[hit.kind];
+  const isFull = atCap && !selected;
+
   return (
-    <li className="flex items-center gap-3 px-3 py-2">
-      <span
-        aria-hidden
-        className="grid size-8 shrink-0 place-items-center rounded-lg border border-border-base bg-surface-muted"
-      >
-        <Icon
-          icon={hit.kind === "skill" ? SparklesIcon : FlowIcon}
-          size={16}
-          tone="muted"
-        />
-      </span>
-
-      <div className="min-w-0 flex-1">
-        <Text variant="body" weight="medium" className="truncate">
-          {hit.name}
-        </Text>
-        <Text variant="small" tone="muted" className="truncate">
-          {hit.subtitle}
-        </Text>
-      </div>
-
-      <Button
+    <li>
+      <button
         type="button"
-        variant={selected ? "ghost" : "secondary"}
-        size="small"
-        disabled={selected || atCap}
-        loading={isPending}
-        leadingIcon={selected ? Tick02Icon : undefined}
-        aria-label={`${selected ? "Added" : "Add"} ${hit.name}`}
-        onClick={onAdd}
-        className="shrink-0"
+        role="checkbox"
+        aria-checked={selected}
+        aria-label={hit.name}
+        aria-busy={isPending}
+        disabled={isFull || isPending}
+        onClick={onToggle}
+        className="flex w-full items-center gap-3 px-3 py-2 text-left transition-colors duration-fast outline-none hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-60"
       >
-        {selected ? "Added" : atCap ? `${MAX_ATTACHMENTS} max` : "Add"}
-      </Button>
+        <span
+          aria-hidden
+          className={cn(
+            "grid size-8 shrink-0 place-items-center rounded-lg",
+            look.tile,
+          )}
+        >
+          <Icon icon={look.icon} size={16} />
+        </span>
+
+        <span className="min-w-0 flex-1">
+          <Text
+            variant="body"
+            weight="medium"
+            as="span"
+            className="block truncate"
+          >
+            {hit.name}
+          </Text>
+          <Text
+            variant="small"
+            tone="muted"
+            as="span"
+            className="block truncate"
+          >
+            {isFull
+              ? `${MAX_ATTACHMENTS} is the most you can add`
+              : hit.subtitle}
+          </Text>
+        </span>
+
+        {isPending ? (
+          <LoadingSpinner size="small" tone="muted" className="shrink-0" />
+        ) : (
+          <span
+            aria-hidden
+            className={cn(
+              "grid size-5 shrink-0 place-items-center rounded-full border transition-colors duration-fast",
+              selected
+                ? "border-action bg-action text-action-foreground"
+                : "border-border-strong bg-surface",
+            )}
+          >
+            {selected ? <Icon icon={Tick02Icon} size={12} /> : null}
+          </span>
+        )}
+      </button>
     </li>
   );
 }

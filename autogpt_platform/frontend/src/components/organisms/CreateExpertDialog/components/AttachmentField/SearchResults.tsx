@@ -1,30 +1,39 @@
 "use client";
 
 import { Text } from "@/components/atoms/Text/Text";
+import { scrollbarStyles } from "@/components/styles/scrollbars";
+import { cn } from "@/lib/utils";
 import { isHitSelected } from "./helpers";
 import { ResultRow } from "./ResultRow";
 import type { useAttachmentField } from "./useAttachmentField";
 
 interface Props {
   field: ReturnType<typeof useAttachmentField>;
-  emptyResultsHint: string;
+  emptyHint: string;
 }
 
-export function SearchResults({ field, emptyResultsHint }: Props) {
+// One fixed height whatever it holds, so the dialog keeps still while the
+// list changes under a search.
+export function SearchResults({ field, emptyHint }: Props) {
   if (field.hits.length === 0) {
-    // Nothing typed and nothing to suggest leaves just the search box.
-    if (field.isSearching || !field.hasQuery) return null;
     return (
-      <Text variant="small" tone="muted">
-        {emptyResultsHint}
-      </Text>
+      <div className="grid h-72 place-items-center rounded-xl border border-border-base bg-canvas px-4">
+        {field.isSearching ? null : (
+          <Text variant="small" tone="muted" align="center">
+            {emptyHint}
+          </Text>
+        )}
+      </div>
     );
   }
 
   return (
     <ul
       aria-label="Search results"
-      className="divide-y divide-separator overflow-hidden rounded-xl border border-border-base bg-canvas"
+      className={cn(
+        "h-72 divide-y divide-separator overflow-y-auto rounded-xl border border-border-base bg-canvas",
+        scrollbarStyles,
+      )}
     >
       {field.hits.map((hit) => (
         <ResultRow
@@ -32,8 +41,8 @@ export function SearchResults({ field, emptyResultsHint }: Props) {
           hit={hit}
           selected={isHitSelected(field.attachments, hit)}
           atCap={field.atCap}
-          isPending={field.pendingKey === hit.key}
-          onAdd={() => field.addHit(hit)}
+          isPending={field.pendingKeys.includes(hit.key)}
+          onToggle={() => field.toggleHit(hit)}
         />
       ))}
     </ul>

@@ -31,6 +31,7 @@ export function UploadSkillButton({ onUploaded }: Props) {
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
+            type="button"
             variant="secondary"
             size="small"
             onClick={openFilePicker}

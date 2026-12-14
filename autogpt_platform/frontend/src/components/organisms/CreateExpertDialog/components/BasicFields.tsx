@@ -27,6 +27,7 @@ export function BasicFields({ dialog }: Props) {
       <Input
         id="create-expert-name"
         label="Name"
+        labelVariant="body"
         size="small"
         value={form.name}
         onChange={(event) => update({ name: event.target.value })}
@@ -39,6 +40,7 @@ export function BasicFields({ dialog }: Props) {
       <Select
         id="create-expert-role"
         label="Role"
+        labelVariant="body"
         size="small"
         value={form.category}
         onValueChange={(value) => {
@@ -51,6 +53,7 @@ export function BasicFields({ dialog }: Props) {
         id="create-expert-about"
         type="textarea"
         label="Description"
+        labelVariant="body"
         size="small"
         value={form.about}
         onChange={(event) => update({ about: event.target.value })}
@@ -64,7 +67,7 @@ export function BasicFields({ dialog }: Props) {
         variant="link"
         size="inline"
         rightIcon={<Icon icon={ArrowRight02Icon} size={14} aria-hidden />}
-        onClick={dialog.openAdvanced}
+        onClick={() => dialog.openView("advanced")}
         data-stage-focus="basic"
         className="self-start"
       >

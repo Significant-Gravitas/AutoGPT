@@ -192,6 +192,17 @@ describe("AppSidebar", () => {
     expect(await screen.findByText(/no conversations yet/i)).toBeDefined();
   });
 
+  it("opens the create-expert dialog from the button beside Team", async () => {
+    renderSidebar();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create an Expert" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Create an Expert" }),
+    ).toBeDefined();
+    expect(await screen.findByLabelText("Name")).toBeDefined();
+  });
+
   it("does not nest the team roster under Team", async () => {
     useGetFlagMock.mockReturnValue(true);
     server.use(

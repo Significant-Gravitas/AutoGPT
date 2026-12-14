@@ -7,24 +7,48 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
   failedAttachmentMessage,
   type AttachmentDraft,
 } from "./components/AttachmentField/helpers";
 import { getExpertLimitCode } from "./helpers";
 
-export function useCreateExpert() {
+type Phase = "idle" | "creating" | "leaving" | "left";
+
+interface Args {
+  open: boolean;
+  /** The chat page has taken over: time to close the dialog. */
+  onHandedOver: () => void;
+}
+
+export function useCreateExpert({ open, onHandedOver }: Args) {
   const queryClient = useQueryClient();
   const router = useRouter();
   const { mutateAsync: createRaisedExpert, isPending } =
     useCreateRaisedExpert();
   // The latch survives re-renders so a double click cannot fire two POSTs
   // before `isPending` has flipped; it is released again on failure so the
-  // user can retry. A success keeps it: the dialog shows its loader until the
-  // chat page takes over, rather than a form that could be sent twice.
+  // user can retry. A success keeps the loader up until the chat page has
+  // taken over, rather than a form that could be sent twice.
   const submitLatch = useRef(false);
-  const [isLocked, setIsLocked] = useState(false);
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [isNavigating, startNavigation] = useTransition();
+
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    if (open && phase === "left") setPhase("idle");
+  }
+
+  // The sidebar's dialog outlives the page change, so nothing unmounts it:
+  // it has to close itself once the navigation has landed.
+  useEffect(() => {
+    if (phase !== "leaving" || isNavigating) return;
+    submitLatch.current = false;
+    setPhase("left");
+    onHandedOver();
+  }, [phase, isNavigating, onHandedOver]);
 
   async function create(
     request: CreateRaisedExpertRequest,
@@ -32,7 +56,7 @@ export function useCreateExpert() {
   ) {
     if (submitLatch.current) return;
     submitLatch.current = true;
-    setIsLocked(true);
+    setPhase("creating");
     const activeUserId = useAuthStore.getState().user?.id;
     let accountChanged = false;
     const stopWatchingAccount = useAuthStore.subscribe(({ user }) => {
@@ -59,23 +83,30 @@ export function useCreateExpert() {
       if (accountChanged) return;
       // kickoff=1 has the expert open the thread itself: introduce who it is,
       // say what it can take on, and start or ask for its first job.
-      router.push(
-        `/copilot?expertId=${encodeURIComponent(result.expert.id)}&kickoff=1`,
-      );
+      startNavigation(() => {
+        router.push(
+          `/copilot?expertId=${encodeURIComponent(result.expert.id)}&kickoff=1`,
+        );
+      });
+      setPhase("leaving");
     } catch (error) {
       submitLatch.current = false;
-      setIsLocked(false);
+      setPhase("idle");
       if (!accountChanged) reportFailure(error, request.name);
     } finally {
       stopWatchingAccount();
       if (accountChanged) {
         submitLatch.current = false;
-        setIsLocked(false);
+        setPhase("idle");
       }
     }
   }
 
-  return { create, isCreating: isPending || isLocked };
+  return {
+    create,
+    isCreating: isPending || phase !== "idle",
+    isHeldOpen: isPending || phase === "creating" || phase === "leaving",
+  };
 }
 
 function reportFailure(error: unknown, name: string) {

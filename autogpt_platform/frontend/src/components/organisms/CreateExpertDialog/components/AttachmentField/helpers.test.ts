@@ -7,7 +7,11 @@ import {
   failedAttachmentMessage,
   limitSearchHits,
   scoreSearchHit,
+  MAX_ATTACHMENTS,
+  MAX_SEARCH_RESULTS,
   toRaiseAttachments,
+  updateScope,
+  type AttachmentDraft,
   type SearchHit,
 } from "./helpers";
 
@@ -110,18 +114,18 @@ describe("attachment helpers", () => {
       "my-skill",
       "seo-playbook",
       "cold-outreach",
+      "brand-voice",
     ]);
   });
 
-  test("limits default marketplace results to three items", () => {
+  test("keeps the user's own workflows in a list the marketplace could fill", () => {
     const hits = combineSearchHits({
       query: "",
-      storeAgents: [
-        { ...storeAgent, agent_name: "Workflow 1", slug: "wf-1" },
-        { ...storeAgent, agent_name: "Workflow 2", slug: "wf-2" },
-        { ...storeAgent, agent_name: "Workflow 3", slug: "wf-3" },
-        { ...storeAgent, agent_name: "Workflow 4", slug: "wf-4" },
-      ],
+      storeAgents: Array.from({ length: MAX_SEARCH_RESULTS }, (_, index) => ({
+        ...storeAgent,
+        agent_name: `Workflow ${index + 1}`,
+        slug: `wf-${index + 1}`,
+      })),
       libraryAgents: [
         { id: "lib-1", name: "Library 1" } as LibraryAgent,
         { id: "lib-2", name: "Library 2" } as LibraryAgent,
@@ -131,38 +135,33 @@ describe("attachment helpers", () => {
       scope: "workflows",
     });
 
-    expect(hits).toHaveLength(3);
-    expect(hits.map((hit) => hit.name)).toEqual([
+    expect(hits).toHaveLength(MAX_SEARCH_RESULTS);
+    expect(hits.slice(0, 4).map((hit) => hit.name)).toEqual([
+      "Library 1",
       "Workflow 1",
+      "Library 2",
       "Workflow 2",
-      "Workflow 3",
     ]);
   });
 
-  test("limits default skills results to three library skills", () => {
+  test("caps the skills listed when nothing is typed", () => {
     const hits = combineSearchHits({
       query: "",
       storeAgents: [],
       libraryAgents: [],
-      skills: [
-        { name: "skill-a", description: "A" },
-        { name: "skill-b", description: "B" },
-        { name: "skill-c", description: "C" },
-        { name: "skill-d", description: "D" },
-      ],
+      skills: Array.from({ length: MAX_SEARCH_RESULTS + 2 }, (_, index) => ({
+        name: `skill-${index + 1}`,
+        description: "A skill",
+      })),
       marketplaceSkills: [],
       scope: "skills",
     });
 
-    expect(hits).toHaveLength(3);
-    expect(hits.map((hit) => hit.id)).toEqual([
-      "skill-a",
-      "skill-b",
-      "skill-c",
-    ]);
+    expect(hits).toHaveLength(MAX_SEARCH_RESULTS);
+    expect(hits[0].id).toBe("skill-1");
   });
 
-  test("ranks search hits by relevance and keeps the top three", () => {
+  test("ranks search hits by relevance", () => {
     const hits: SearchHit[] = [
       {
         key: "1",
@@ -209,6 +208,7 @@ describe("attachment helpers", () => {
       "seo-audit",
       "writer",
       "content-helper",
+      "unrelated",
     ]);
   });
 
@@ -284,5 +284,57 @@ describe("attachment helpers", () => {
     ).toBe(
       "SEO Blog Writer is no longer available. SEO audit couldn't be installed",
     );
+  });
+});
+
+function drafts(kind: AttachmentDraft["kind"], count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    kind,
+    source: "library",
+    id: `${kind}-${index + 1}`,
+    name: `${kind} ${index + 1}`,
+  })) as AttachmentDraft[];
+}
+
+describe("updateScope", () => {
+  test("turns down a workflow that lands after a skill took the last place", () => {
+    const current = {
+      workflows: drafts("workflow", MAX_ATTACHMENTS - 1),
+      skills: drafts("skill", 1),
+    };
+
+    const next = updateScope(current, "workflows", (list) => [
+      ...list,
+      ...drafts("workflow", MAX_ATTACHMENTS).slice(-1),
+    ]);
+
+    expect(next).toBe(current);
+    expect(next.workflows).toHaveLength(MAX_ATTACHMENTS - 1);
+  });
+
+  test("takes an addition that still fits under the shared cap", () => {
+    const current = {
+      workflows: drafts("workflow", MAX_ATTACHMENTS - 2),
+      skills: drafts("skill", 1),
+    };
+
+    const next = updateScope(current, "skills", (list) => [
+      ...list,
+      ...drafts("skill", 2).slice(-1),
+    ]);
+
+    expect(next.skills).toHaveLength(2);
+    expect(next.workflows).toBe(current.workflows);
+  });
+
+  test("always lets one be removed, even from a full list", () => {
+    const current = {
+      workflows: drafts("workflow", MAX_ATTACHMENTS),
+      skills: [],
+    };
+
+    const next = updateScope(current, "workflows", (list) => list.slice(1));
+
+    expect(next.workflows).toHaveLength(MAX_ATTACHMENTS - 1);
   });
 });

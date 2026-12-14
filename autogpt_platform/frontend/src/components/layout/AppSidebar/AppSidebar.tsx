@@ -33,6 +33,7 @@ import { getSidebarItemVariants, sidebarContainerVariants } from "./animations";
 import { AppSidebarHeader } from "./components/AppSidebarHeader/AppSidebarHeader";
 import { ChatsNavSection } from "./components/ChatsNavSection/ChatsNavSection";
 import { CollapsibleNavGroup } from "./components/CollapsibleNavGroup/CollapsibleNavGroup";
+import { CreateExpertAction } from "./components/CreateExpertAction/CreateExpertAction";
 import { ShortcutHint } from "./components/ShortcutHint/ShortcutHint";
 import { SidebarUserActions } from "./components/SidebarUserActions/SidebarUserActions";
 
@@ -42,6 +43,8 @@ type NavLink = {
   icon: IconSvgElement;
   /** Pointed at by the first-run walkthrough. */
   tourTarget?: TourTarget;
+  /** A button at the row's right edge, shown on hover and focus. */
+  action?: ReactNode;
 };
 
 const MAIN_LINKS: NavLink[] = [
@@ -148,6 +151,7 @@ function NavItem({ link }: NavItemProps) {
           <NavLinkLoader />
         </Link>
       </SidebarMenuButton>
+      {link.action}
     </SidebarMenuItem>
   );
 }
@@ -186,6 +190,7 @@ export function AppSidebar(props: Props) {
       href: "/team",
       icon: AddTeamIcon,
       tourTarget: "team" as const,
+      action: isLoggedIn ? <CreateExpertAction /> : null,
     },
     ...WORKSPACE_LINKS,
   ];

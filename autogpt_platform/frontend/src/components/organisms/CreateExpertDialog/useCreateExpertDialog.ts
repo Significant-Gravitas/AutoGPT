@@ -1,32 +1,42 @@
 import { useExpertAvatarPicker } from "@/components/molecules/ExpertAvatarPicker/useExpertAvatarPicker";
-import { useState, type FormEvent } from "react";
-import type { AttachmentDraft } from "./components/AttachmentField/helpers";
+import { useState, type FormEvent, type SetStateAction } from "react";
+import {
+  updateScope,
+  type AttachmentDraft,
+  type AttachmentsByScope,
+} from "./components/AttachmentField/helpers";
 import {
   budgetErrorFor,
   formForRole,
   toCreateRequest,
   type CreateExpertForm,
 } from "./helpers";
-import { useCreateExpert } from "./useCreateExpert";
+import type { useCreateExpert } from "./useCreateExpert";
+import type { CreateExpertView } from "./useCreateExpertView";
 
 interface Args {
   initialRole?: string | null;
+  view: CreateExpertView;
+  onViewChange: (view: CreateExpertView) => void;
+  creation: ReturnType<typeof useCreateExpert>;
 }
 
-export function useCreateExpertDialog({ initialRole }: Args) {
+export function useCreateExpertDialog({
+  initialRole,
+  view,
+  onViewChange,
+  creation,
+}: Args) {
   const [form, setForm] = useState(() => formForRole(initialRole));
-  const [view, setView] = useState<"basic" | "advanced">("basic");
-  // The advanced view searches the marketplace and library as soon as it
-  // renders, so it is only mounted once asked for. After that it stays, to
-  // keep what was typed there when the user steps back.
-  const [hasOpenedAdvanced, setHasOpenedAdvanced] = useState(false);
-  const [workflows, setWorkflows] = useState<AttachmentDraft[]>([]);
-  const [skills, setSkills] = useState<AttachmentDraft[]>([]);
+  const [{ workflows, skills }, setAttachments] = useState<AttachmentsByScope>({
+    workflows: [],
+    skills: [],
+  });
   const [hasTriedToCreate, setHasTriedToCreate] = useState(false);
   // The starting avatar follows the area alone: seeding it with the name too
   // would swap the picture on every keystroke.
   const avatar = useExpertAvatarPicker({ name: "", category: form.category });
-  const { create, isCreating } = useCreateExpert();
+  const { create, isCreating } = creation;
 
   const trimmedName = form.name.trim();
   const budgetError = budgetErrorFor(form);
@@ -35,9 +45,12 @@ export function useCreateExpertDialog({ initialRole }: Args) {
     setForm((current) => ({ ...current, ...changes }));
   }
 
-  function openAdvanced() {
-    setHasOpenedAdvanced(true);
-    setView("advanced");
+  function setWorkflows(update: SetStateAction<AttachmentDraft[]>) {
+    setAttachments((current) => updateScope(current, "workflows", update));
+  }
+
+  function setSkills(update: SetStateAction<AttachmentDraft[]>) {
+    setAttachments((current) => updateScope(current, "skills", update));
   }
 
   function submit(event: FormEvent) {
@@ -46,7 +59,7 @@ export function useCreateExpertDialog({ initialRole }: Args) {
     if (budgetError) {
       // The amount to fix is on the advanced view, wherever Create was hit.
       setHasTriedToCreate(true);
-      openAdvanced();
+      onViewChange("advanced");
       return;
     }
     const attachments = [...workflows, ...skills];
@@ -60,9 +73,7 @@ export function useCreateExpertDialog({ initialRole }: Args) {
     form,
     update,
     view,
-    hasOpenedAdvanced,
-    openAdvanced,
-    openBasic: () => setView("basic"),
+    openView: onViewChange,
     avatar,
     workflows,
     setWorkflows,

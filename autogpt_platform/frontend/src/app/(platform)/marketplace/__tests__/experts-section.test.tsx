@@ -15,6 +15,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { MainMarkeplacePage } from "../components/MainMarketplacePage/MainMarketplacePage";
@@ -190,6 +191,35 @@ describe("Marketplace ExpertsSection", () => {
         expect(screen.queryByText("Meet the AI Experts")).toBeNull();
       },
       { timeout: 5_000 },
+    );
+  });
+
+  test("a form opened while the shelf loads survives it coming back empty", async () => {
+    let finishLoading = () => {};
+    const held = new Promise<void>((resolve) => {
+      finishLoading = resolve;
+    });
+    server.use(
+      getListExpertTemplatesMockHandler(async () => {
+        await held;
+        return [];
+      }),
+      getListExpertsMockHandler([]),
+    );
+
+    render(<MainMarkeplacePage />);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Create an Expert" }),
+    );
+    await userEvent.type(await screen.findByLabelText("Name"), "Nova");
+
+    finishLoading();
+    await waitFor(() =>
+      expect(screen.queryByText("Meet the AI Experts")).toBeNull(),
+    );
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(
+      "Nova",
     );
   });
 

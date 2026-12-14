@@ -3,6 +3,7 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { useState, type Dispatch, type SetStateAction } from "react";
 import {
   attachmentKey,
+  hitsMatch,
   isHitSelected,
   MAX_ATTACHMENTS,
   toDraft,
@@ -15,10 +16,11 @@ import { useAttachmentSearch } from "./useAttachmentSearch";
 interface Args {
   scope: AttachmentScope;
   attachments: AttachmentDraft[];
-  // The form's own state setter: adding waits on a request, so it updates
-  // from the list as it is then, not as it was when the row was clicked.
+  // The form's own setter: adding waits on a request, so it updates from the
+  // list as it is then, and the form turns down an addition past the cap it
+  // shares with the other field.
   setAttachments: Dispatch<SetStateAction<AttachmentDraft[]>>;
-  // Attachments picked in the form's other field count towards the same cap.
+  // What the other field holds, to show the shared cap as reached.
   otherCount: number;
 }
 
@@ -29,12 +31,13 @@ export function useAttachmentField({
   otherCount,
 }: Args) {
   const search = useAttachmentSearch(scope);
-  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  // Several can be on their way at once: choosing is a matter of ticking rows,
+  // and a second tick should not wait for the first to come back.
+  const [pendingKeys, setPendingKeys] = useState<string[]>([]);
   const atCap = otherCount + attachments.length >= MAX_ATTACHMENTS;
 
   function add(hit: SearchHit, id: string) {
     setAttachments((current) => {
-      if (otherCount + current.length >= MAX_ATTACHMENTS) return current;
       if (isHitSelected(current, hit)) return current;
       return [...current, toDraft(hit, id)];
     });
@@ -44,6 +47,30 @@ export function useAttachmentField({
     setAttachments((current) =>
       current.filter((attachment) => attachmentKey(attachment) !== key),
     );
+  }
+
+  // A skill uploaded from the picker is in the library by now, so it is
+  // chosen straight away rather than left for the user to find in the list.
+  function addUploadedSkill(name: string) {
+    setAttachments((current) => {
+      const isChosen = current.some(
+        (attachment) =>
+          attachment.kind === "skill" &&
+          attachment.source === "library" &&
+          attachment.id.toLowerCase() === name.toLowerCase(),
+      );
+      if (isChosen) return current;
+      return [...current, { kind: "skill", source: "library", id: name, name }];
+    });
+  }
+
+  async function toggleHit(hit: SearchHit) {
+    const chosen = attachments.find((attachment) => hitsMatch(attachment, hit));
+    if (chosen) {
+      removeAttachment(attachmentKey(chosen));
+      return;
+    }
+    await addHit(hit);
   }
 
   // Only a marketplace workflow needs resolving: a listing card carries a
@@ -57,8 +84,8 @@ export function useAttachmentField({
   }
 
   async function addMarketplaceWorkflow(hit: SearchHit) {
-    if (!hit.creator || !hit.slug || pendingKey) return;
-    setPendingKey(hit.key);
+    if (!hit.creator || !hit.slug || pendingKeys.includes(hit.key)) return;
+    setPendingKeys((keys) => [...keys, hit.key]);
     try {
       const details = await getV2GetSpecificAgent(
         hit.creator.toLowerCase(),
@@ -75,16 +102,17 @@ export function useAttachmentField({
         variant: "destructive",
       });
     } finally {
-      setPendingKey(null);
+      setPendingKeys((keys) => keys.filter((key) => key !== hit.key));
     }
   }
 
   return {
     ...search,
     attachments,
-    pendingKey,
+    pendingKeys,
     atCap,
-    addHit,
+    toggleHit,
+    addUploadedSkill,
     removeAttachment,
   };
 }

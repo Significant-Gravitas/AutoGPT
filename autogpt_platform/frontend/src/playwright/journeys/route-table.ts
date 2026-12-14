@@ -250,6 +250,11 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
       "an OAuth app's integrations setup: opened without the app's request, it says what's missing",
     ...MISSING_OAUTH_PARAMETERS,
   },
+  "/raise": {
+    reason:
+      "an old link: creating an expert is a dialog on the Team page now, which this opens",
+    landsOn: "/team",
+  },
   "/admin/impersonation": {
     reason: "opens Users, where an admin starts impersonating",
     landsOn: "/admin/users",

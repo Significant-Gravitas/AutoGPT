@@ -3,12 +3,30 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { MarketplaceSkill } from "@/app/api/__generated__/models/marketplaceSkill";
 import type { RaiseAttachment } from "@/app/api/__generated__/models/raiseAttachment";
 import type { StoreAgent } from "@/app/api/__generated__/models/storeAgent";
+import type { SetStateAction } from "react";
 
 export const MAX_ATTACHMENTS = 20;
 export const SEARCH_DEBOUNCE_MS = 300;
-export const MAX_SEARCH_RESULTS = 3;
+export const MAX_SEARCH_RESULTS = 8;
 
 export type AttachmentScope = "workflows" | "skills";
+
+export type AttachmentsByScope = Record<AttachmentScope, AttachmentDraft[]>;
+
+// Workflows and skills share one cap, and adding either can wait on a
+// request, so an addition is checked against both lists as they are when it
+// lands, not as they were when its row was clicked.
+export function updateScope(
+  current: AttachmentsByScope,
+  scope: AttachmentScope,
+  update: SetStateAction<AttachmentDraft[]>,
+): AttachmentsByScope {
+  const next = typeof update === "function" ? update(current[scope]) : update;
+  const other = scope === "workflows" ? current.skills : current.workflows;
+  const isAdding = next.length > current[scope].length;
+  if (isAdding && next.length + other.length > MAX_ATTACHMENTS) return current;
+  return { ...current, [scope]: next };
+}
 
 export interface AttachmentDraft {
   kind: "workflow" | "skill";
@@ -72,22 +90,25 @@ export function combineSearchHits({
   marketplaceSkills: MarketplaceSkill[];
   scope: AttachmentScope;
 }): SearchHit[] {
-  const hits: SearchHit[] = [];
+  // Browsing with nothing typed, the marketplace alone can fill the list, so
+  // putting it first would bury the user's own workflows and skills — the half
+  // they are likeliest to be after. Interleaving keeps both visible. A typed
+  // query is ranked instead, so order in equals order out there.
   if (scope === "workflows") {
-    for (const agent of storeAgents) {
-      hits.push(marketplaceWorkflowHit(agent));
-    }
-    for (const agent of libraryAgents) {
-      hits.push({
+    const libraryWorkflows = libraryAgents.map(
+      (agent): SearchHit => ({
         key: `library:workflow:${agent.id}`,
         name: agent.name,
         subtitle: "Library workflow",
         kind: "workflow",
         source: "library",
         id: agent.id,
-      });
-    }
-    return limitSearchHits(hits, query);
+      }),
+    );
+    return limitSearchHits(
+      interleave(libraryWorkflows, storeAgents.map(marketplaceWorkflowHit)),
+      query,
+    );
   }
   const needle = query.trim().toLowerCase();
   const libraryHits = skills
@@ -103,10 +124,6 @@ export function combineSearchHits({
         description: skill.description,
       }),
     );
-  // Browsing with nothing typed, the Hub asks for exactly as many listings as
-  // there are slots, so pushing it first would bury the user's own skills —
-  // the half they are likeliest to be after. Interleaving keeps both visible.
-  // A typed query is ranked instead, so order in equals order out there.
   return limitSearchHits(
     interleave(libraryHits, marketplaceSkills.map(marketplaceSkillHit)),
     query,
