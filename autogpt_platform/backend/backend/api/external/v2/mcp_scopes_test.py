@@ -35,4 +35,7 @@ def test_the_servers_own_tools_need_permissions_an_app_can_be_given():
     scopes = mcp_scopes()
 
     assert "RUN_AGENT" in scopes
+    # No MCP tool needs it since web search and fetch left the server, and the
+    # key dialog labels it v1-only on that account.
+    assert "USE_TOOLS" not in scopes
     assert [APIKeyPermission(scope).value for scope in scopes] == scopes

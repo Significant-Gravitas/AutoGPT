@@ -585,8 +585,6 @@ test.describe("API key journey", () => {
     for (const hidden of [
       "get_platform_info",
       "list_schedules",
-      "web_fetch",
-      "web_search",
       "create_agent",
     ]) {
       expect(names, `${hidden} needs more than the key has`).not.toContain(

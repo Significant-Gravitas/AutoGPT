@@ -148,7 +148,7 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "list_chat_platform_channels": "posts as the platform bot; no permission model yet",
     "create_feature_request": "writes to the platform's own Linear workspace, on "
     "the platform's key",
-    # A client has its own, or another exposed tool already does the job
+    # Not needed by an outside client, or unsafe to serve one
     "search_feature_requests": "lists the titles of feature requests other "
     "users filed",
     "web_search": "a client has its own; ours bills the platform's OpenRouter "
