@@ -10,8 +10,8 @@ import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
-from typing import NamedTuple
 
+from pydantic import BaseModel
 from vulture import Vulture
 from vulture.config import make_config
 
@@ -23,7 +23,7 @@ BASELINE = BACKEND_DIR / "dead-code-baseline.txt"
 CHECKED_TYPES = {"function", "method", "class", "property"}
 
 
-class Finding(NamedTuple):
+class Finding(BaseModel):
     path: str
     typ: str
     name: str
@@ -86,8 +86,13 @@ def compare(
     """Split unlisted findings into new and moved ones, and list the gone entries."""
     unlisted = Counter(f.key for f in findings) - Counter(baseline)
     stale = Counter(baseline) - Counter(f.key for f in findings)
-    # A definition that left one file for another is a move, not new code.
-    gone_symbols = Counter(key.split(": ", 1)[1] for key in stale.elements())
+    # A move takes its file along: only an entry whose file is gone can match a
+    # finding with the same kind and name in a file of the same name.
+    moved_from = Counter(
+        _move_key(*key.split(": ", 1))
+        for key in stale.elements()
+        if not (PLATFORM_DIR / key.split(": ", 1)[0]).exists()
+    )
 
     new: list[Finding] = []
     moved: list[Finding] = []
@@ -95,13 +100,17 @@ def compare(
         if not unlisted[finding.key]:
             continue
         unlisted[finding.key] -= 1
-        symbol = f"{finding.typ} {finding.name}"
-        if gone_symbols[symbol]:
-            gone_symbols[symbol] -= 1
+        move_key = _move_key(finding.path, f"{finding.typ} {finding.name}")
+        if moved_from[move_key]:
+            moved_from[move_key] -= 1
             moved.append(finding)
         else:
             new.append(finding)
-    return sorted(new), sorted(moved), sorted(stale.elements())
+    return (
+        sorted(new, key=lambda f: (f.path, f.line)),
+        sorted(moved, key=lambda f: (f.path, f.line)),
+        sorted(stale.elements()),
+    )
 
 
 def report(new: list[Finding], moved: list[Finding], stale: list[str]) -> None:
@@ -155,6 +164,10 @@ def write_baseline(findings: list[Finding]) -> None:
     BASELINE.write_text(
         header + "".join(f"{key}\n" for key in sorted(f.key for f in findings))
     )
+
+
+def _move_key(path: str, symbol: str) -> str:
+    return f"{Path(path).name}: {symbol}"
 
 
 def _entry_point_names() -> set[str]:

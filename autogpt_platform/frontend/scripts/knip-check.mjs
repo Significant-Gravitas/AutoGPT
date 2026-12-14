@@ -7,8 +7,10 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const BASELINE = new URL("../knip-baseline.txt", import.meta.url);
 const HEADER = [
   "# Findings that predate the check; `pnpm knip:check` fails only on what this list lacks.",
@@ -47,9 +49,13 @@ function compare(findings, baseline) {
   const stale = countBy(baseline);
   for (const key of baseline) decrement(unlisted, key);
   for (const finding of findings) decrement(stale, finding.key);
-  // A finding that left one file for another is a move, not new code.
-  const goneSymbols = countBy(
-    [...stale].flatMap(([key, n]) => Array(n).fill(symbolOf(key))),
+  const staleKeys = [...stale].flatMap(([key, n]) => Array(n).fill(key));
+  // A move takes its file along: only an entry whose file is gone can match a
+  // finding with the same type and name in a file of the same name.
+  const movedFrom = countBy(
+    staleKeys
+      .filter((key) => !existsSync(resolve(ROOT, fileOf(key))))
+      .map(moveKeyOf),
   );
 
   const added = [];
@@ -57,15 +63,14 @@ function compare(findings, baseline) {
   for (const finding of findings) {
     if (!unlisted.get(finding.key)) continue;
     decrement(unlisted, finding.key);
-    const symbol = symbolOf(finding.key);
-    if (goneSymbols.get(symbol)) {
-      decrement(goneSymbols, symbol);
+    const moveKey = moveKeyOf(finding.key);
+    if (movedFrom.get(moveKey)) {
+      decrement(movedFrom, moveKey);
       moved.push(finding);
     } else {
       added.push(finding);
     }
   }
-  const staleKeys = [...stale].flatMap(([key, n]) => Array(n).fill(key));
   return { added, moved, stale: staleKeys };
 }
 
@@ -167,8 +172,12 @@ function writeBaseline(findings) {
   writeFileSync(BASELINE, [...HEADER, ...keys, ""].join("\n"));
 }
 
-function symbolOf(key) {
-  return key.slice(key.indexOf(": ") + 2);
+function moveKeyOf(key) {
+  return `${basename(fileOf(key))}: ${key.slice(key.indexOf(": ") + 2)}`;
+}
+
+function fileOf(key) {
+  return key.slice(0, key.indexOf(": "));
 }
 
 function countBy(keys) {
