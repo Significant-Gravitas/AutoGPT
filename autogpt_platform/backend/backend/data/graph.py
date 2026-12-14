@@ -44,9 +44,12 @@ from backend.blocks import get_block, get_block_definition, get_blocks
 from backend.blocks._base import Block, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
-from backend.blocks.own_model_lists import own_model_replacement
-from backend.data.llm_registry.llm_models import is_llm_model_field
+from backend.blocks.own_model_lists import own_model_replacements
+from backend.data.llm_registry.llm_models import (
+    LEGACY_MODEL_MAPPINGS,
+    LLMModel,
+    is_llm_model_field,
+)
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
@@ -237,12 +240,8 @@ class NodeModel(Node):
         input_default = type_utils.convert(node.constantInput, BlockInput)
         # A node saved on a model its block's own list no longer offers reads
         # as the model it runs, so the builder shows, and saves, that one.
-        if (
-            moved := own_model_replacement(
-                node.agentBlockId, input_default.get("model")
-            )
-        ) is not None:
-            input_default = {**input_default, "model": moved}
+        if moved := own_model_replacements(node.agentBlockId, input_default):
+            input_default = {**input_default, **moved}
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
@@ -1402,6 +1401,7 @@ class GraphModel(Graph, GraphMeta):
 
                 sanitized_name = sanitize_pin_name(name)
                 vals = node.input_default
+                tool_arguments: dict[str, Any] = {}
                 if i == 0:
                     fields = (
                         block.output_schema.get_fields()
@@ -1421,8 +1421,16 @@ class GraphModel(Graph, GraphMeta):
                             raise ValueError(
                                 f"{prefix}, tool_input_schema is not an object"
                             )
-                        fields = {*fields, *properties}
-                if sanitized_name not in fields and not is_tool_pin(name):
+                        # Looked up, not merged into `fields`: a copy per link
+                        # would cost links x arguments.
+                        tool_arguments = properties
+                if (
+                    sanitized_name not in fields
+                    and sanitized_name not in tool_arguments
+                    and not is_tool_pin(name)
+                ):
+                    if tool_arguments:
+                        fields = {*fields, *tool_arguments}
                     fields_msg = f"Allowed fields: {fields}"
                     raise ValueError(f"{prefix}, `{name}` invalid, {fields_msg}")
 
