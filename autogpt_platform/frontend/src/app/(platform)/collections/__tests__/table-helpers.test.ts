@@ -45,21 +45,40 @@ test("a field named like an object method reads as empty when the row lacks it",
   expect(fieldValue(row({ constructor: "Acme" }), "constructor")).toBe("Acme");
 });
 
-test("a date holding a timestamp edits on the person's clock and saves the same instant", () => {
-  process.env.TZ = "Europe/Amsterdam";
+test("a date holding a timestamp shows and edits on the owner's clock, whatever the browser's", () => {
+  process.env.TZ = "America/New_York";
+  const due: TableColumn = {
+    field: "due",
+    type: "date",
+    zone: "Europe/Amsterdam",
+  };
   const stamp = "2026-11-22T14:00:00Z";
 
   expect(inputType("date", stamp)).toBe("datetime-local");
-  expect(editText(stamp, "date")).toBe("2026-11-22T15:00");
-  expect(parseInput("date", editText(stamp, "date"))).toBe(stamp);
-  expect(parseInput("date", "2026-11-22T16:30")).toBe("2026-11-22T15:30:00Z");
-  expect(editText("2026-11-22T14:00:30Z", "date")).toBe("2026-11-22T15:00:30");
+  expect(cellText(due, stamp)).toBe("2026-11-22 15:00 GMT+1");
+  expect(editText(stamp, due)).toBe("2026-11-22T15:00");
+  expect(editText("2026-11-22T14:00:30Z", due)).toBe("2026-11-22T15:00:30");
+  // Sent as typed: the store reads a time without a zone in the owner's.
+  expect(parseInput("date", "2026-11-22T16:30")).toBe("2026-11-22T16:30");
+});
+
+test("a time shows without its zone's name when the browser is in it", () => {
+  process.env.TZ = "Europe/Amsterdam";
+  const due: TableColumn = {
+    field: "due",
+    type: "date",
+    zone: "Europe/Amsterdam",
+  };
+
+  expect(cellText(due, "2026-11-22T14:00:00Z")).toBe("2026-11-22 15:00");
 });
 
 test("a day-only date stays a day", () => {
   expect(inputType("date", "2026-11-22")).toBe("date");
   expect(inputType("date")).toBe("date");
-  expect(editText("2026-11-22", "date")).toBe("2026-11-22");
+  expect(editText("2026-11-22", { field: "due", type: "date" })).toBe(
+    "2026-11-22",
+  );
   expect(parseInput("date", "2026-11-22")).toBe("2026-11-22");
 });
 

@@ -69,6 +69,7 @@ from .query import (
 )
 from .schema import SchemaChange, apply_schema_change
 from .writers import name_held
+from .zones import owner_zone
 
 MAX_GROUPS = 100
 
@@ -120,9 +121,10 @@ async def write_rows(
     """Add *rows*, or with *match_on_key* update the row each key names and
     add the rest. A field no row had before is added with an inferred type;
     *write_id* makes a retried add of a keyless row a no-op."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=create, writer=writer)
-        fields = FieldSet(_fields(locked))
+        fields = FieldSet(_fields(locked), zone=zone)
         key_field = _key_field(fields, locked.keyField)
         if match_on_key and key_field is None:
             raise CollectionError(
@@ -183,9 +185,10 @@ async def update_row(
     row_id: str | None = None,
 ) -> CollectionRowRecord:
     """An automated change to the named fields of one row, found by key or id."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
-        fields = FieldSet(_fields(locked))
+        fields = FieldSet(_fields(locked), zone=zone)
         row = await _one(tx, locked, key=key, row_id=row_id)
         key_field = _key_field(fields, locked.keyField)
         coerced = fields.coerce_row(values, grow=True)
@@ -245,7 +248,7 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     fields = FieldSet(_fields(found))
     today = await _reading_day(user_id, query.today, query.conditions)
-    params = Params(user_id, found.id, today=today)
+    params = Params(user_id, found.id, today=today, zone=await owner_zone(user_id))
     where = where_clause(fields, query, params)
     order = order_clause(fields, query.sort, params)
     limit, offset = params.add(query.limit), params.add(query.offset)
@@ -284,7 +287,7 @@ async def aggregate_rows(
         return []
     fields = FieldSet(_fields(found))
     today = await _reading_day(user_id, today, conditions or [])
-    params = Params(user_id, found.id, today=today)
+    params = Params(user_id, found.id, today=today, zone=await owner_zone(user_id))
     where = where_conditions(fields, conditions or [], params)
     columns = ", ".join(
         f"{aggregate_expr(fields, a, params)} AS a{i}" for i, a in enumerate(aggregates)
@@ -340,9 +343,10 @@ async def add_row(
     user_id: str, collection_id: str, values: dict[str, Any]
 ) -> CollectionRowRecord:
     """A row the owner adds by hand: every field they fill is theirs."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection_id, create=False)
-        fields = FieldSet(_fields(locked))
+        fields = FieldSet(_fields(locked), zone=zone)
         key_field = _key_field(fields, locked.keyField)
         coerced = fields.coerce_row(values, grow=False)
         key = key_text(coerced.get(key_field)) if key_field else None
@@ -368,9 +372,10 @@ async def edit_row(
     based_on: int,
 ) -> CollectionRowRecord:
     """The owner's edit, refused when the row changed after the version they saw."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection_id, create=False)
-        fields = FieldSet(_fields(locked))
+        fields = FieldSet(_fields(locked), zone=zone)
         row = await _one(tx, locked, row_id=row_id)
         if row.revision != based_on:
             raise StaleRowError(
@@ -673,7 +678,7 @@ async def _count_where(
     today: date | None,
 ) -> tuple[int, int]:
     """The rows *query* matches, and the held values on them."""
-    params = Params(user_id, collection_id, today=today)
+    params = Params(user_id, collection_id, today=today, zone=await owner_zone(user_id))
     where = where_clause(fields, query, params)
     (row,) = await query_raw_with_schema(
         "SELECT count(*)::int AS n, coalesce(sum(held.n), 0)::int AS waiting "

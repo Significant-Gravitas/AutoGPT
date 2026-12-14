@@ -37816,6 +37816,10 @@
             "type": "boolean",
             "title": "Named From Outside",
             "default": false
+          },
+          "zone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Zone"
           }
         },
         "type": "object",

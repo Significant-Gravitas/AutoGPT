@@ -208,6 +208,9 @@ class PageTableColumn(BaseModel):
     options: list[str] = Field(default_factory=list)
     unit: str | None = None
     named_from_outside: bool = False
+    # A date column: the owner's time zone, which its times are shown in. Left
+    # out elsewhere, so a page's output to Otto grows by nothing per column.
+    zone: str | None = Field(default=None, exclude_if=lambda zone: zone is None)
 
 
 class PageButton(BaseModel):

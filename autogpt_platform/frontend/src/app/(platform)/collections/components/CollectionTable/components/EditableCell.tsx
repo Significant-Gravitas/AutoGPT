@@ -174,7 +174,7 @@ function CellValue({
           )}
           onClick={() => {
             setBasedOn(revision);
-            setDraft(editText(value, column.type));
+            setDraft(editText(value, column));
           }}
         >
           <Display column={column} text={text} />
@@ -198,7 +198,7 @@ function CellValue({
     // Enter then Tab would send the edit twice, and the second reads as a conflict.
     if (saving.current) return;
     // Saving marks the field as the owner's, so an untouched cell saves nothing.
-    if (text.trim() === editText(value, column.type).trim()) {
+    if (text.trim() === editText(value, column).trim()) {
       close(refocus);
       return;
     }

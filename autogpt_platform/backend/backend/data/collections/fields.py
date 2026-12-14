@@ -7,6 +7,7 @@ import re
 from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from backend.util.json import sanitize_string
 
@@ -38,9 +39,11 @@ class FieldSet:
     """A collection's fields, found by name or alias without case, and grown
     as writers name new ones."""
 
-    def __init__(self, fields: list[CollectionField]):
+    def __init__(self, fields: list[CollectionField], *, zone: str = "UTC"):
         self.fields = [f.model_copy(deep=True) for f in fields]
         self.changed = False
+        # The owner's time zone: a time typed without one is read in it.
+        self.zone = zone
 
     def find(self, name: str) -> CollectionField | None:
         wanted = name.strip().casefold()
@@ -96,7 +99,7 @@ class FieldSet:
 
     def _coerce(self, field: CollectionField, value: Any) -> Any:
         try:
-            converted = coerce(field, value)
+            converted = coerce(field, value, zone=self.zone)
         except (TypeError, ValueError) as e:
             raise CollectionError(f"Field '{field.name}': {e}") from e
         if field.type in (FieldType.SELECT, FieldType.MULTI_SELECT):
@@ -125,11 +128,14 @@ class FieldSet:
         return resolved[0] if resolved else None
 
 
-def coerce(field: CollectionField, value: Any) -> Any:
-    """*value* as *field*'s type, converted only where nothing is lost; None clears."""
+def coerce(field: CollectionField, value: Any, *, zone: str = "UTC") -> Any:
+    """*value* as *field*'s type, converted only where nothing is lost; None clears.
+    A time without a zone is read in *zone*, the owner's."""
     value = _without_control_chars(value)
     if value is None:
         return None
+    if field.type is FieldType.DATE:
+        return _date(value, zone)
     if field.type is FieldType.MULTI_SELECT:
         items = value if isinstance(value, list) else [value]
         return [_option(item) for item in items if item is not None]
@@ -243,8 +249,8 @@ def _number(value: Any) -> int | float:
     raise ValueError(f"'{_short(value)}' is not a number")
 
 
-def _date(value: Any) -> str:
-    if not isinstance(value, str) or (parsed := _as_date(value.strip())) is None:
+def _date(value: Any, zone: str) -> str:
+    if not isinstance(value, str) or (parsed := _as_date(value.strip(), zone)) is None:
         raise ValueError(
             f"'{_short(value)}' is not a date; use 2026-11-22 or 2026-11-22T14:00"
         )
@@ -305,7 +311,6 @@ def _option(value: Any) -> str:
 _COERCERS = {
     FieldType.TEXT: _text,
     FieldType.NUMBER: _number,
-    FieldType.DATE: _date,
     FieldType.SELECT: _option,
     FieldType.CHECKBOX: _checkbox,
     FieldType.URL: _url,
@@ -315,7 +320,7 @@ _COERCERS = {
 _TYPE_NAMES = {FieldType.MULTI_SELECT: "multi-select"}
 
 
-def _as_date(text: str) -> str | None:
+def _as_date(text: str, zone: str = "UTC") -> str | None:
     if not _EXTENDED_DATE.fullmatch(text):
         return None
     try:
@@ -324,7 +329,9 @@ def _as_date(text: str) -> str | None:
         moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
-    moment = moment.astimezone(UTC) if moment.tzinfo else moment.replace(tzinfo=UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=ZoneInfo(zone))
+    moment = moment.astimezone(UTC)
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
