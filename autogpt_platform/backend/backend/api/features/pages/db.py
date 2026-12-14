@@ -26,17 +26,25 @@ class PageRecord(BaseModel):
     pinned_library_agent_id: str | None = None
     chat_session_id: str | None = None
     updated_at: datetime
+    organization_id: str
+    team_id: str | None = None
 
 
-async def list_pages(user_id: str) -> list[PageRecord]:
+async def list_pages(user_id: str, *, organization_id: str) -> list[PageRecord]:
     rows = await Page.prisma().find_many(
-        where={"userId": user_id}, order={"updatedAt": "desc"}, take=MAX_PAGES_PER_USER
+        where={"userId": user_id, "organizationId": organization_id},
+        order={"updatedAt": "desc"},
+        take=MAX_PAGES_PER_USER,
     )
     return [_record(row) for row in rows]
 
 
-async def get_page(user_id: str, page_id: str) -> PageRecord | None:
-    row = await Page.prisma().find_first(where={"id": page_id, "userId": user_id})
+async def get_page(
+    user_id: str, page_id: str, *, organization_id: str
+) -> PageRecord | None:
+    row = await Page.prisma().find_first(
+        where={"id": page_id, "userId": user_id, "organizationId": organization_id}
+    )
     return _record(row) if row else None
 
 
@@ -48,13 +56,17 @@ class RepeatedWorkflow(BaseModel):
 
 
 async def repeated_workflows(
-    user_id: str, since: datetime, at_least: int
+    user_id: str, since: datetime, at_least: int, *, organization_id: str
 ) -> list[RepeatedWorkflow]:
     """The user's workflows read or run *at_least* times since *since* that no page shows."""
     rows = await query_raw_with_schema(
         _REPEATED_WORKFLOWS, user_id, since.isoformat(), at_least
     )
-    shown = {ref for page in await list_pages(user_id) for ref in _page_workflows(page)}
+    shown = {
+        ref
+        for page in await list_pages(user_id, organization_id=organization_id)
+        for ref in _page_workflows(page)
+    }
     return [
         RepeatedWorkflow.model_validate(row)
         for row in rows
@@ -109,9 +121,15 @@ def _workflow_refs(value: Any) -> list[str]:
     return []
 
 
-async def get_pinned_page(user_id: str, library_agent_id: str) -> PageRecord | None:
+async def get_pinned_page(
+    user_id: str, library_agent_id: str, *, organization_id: str
+) -> PageRecord | None:
     row = await Page.prisma().find_first(
-        where={"pinnedLibraryAgentId": library_agent_id, "userId": user_id}
+        where={
+            "pinnedLibraryAgentId": library_agent_id,
+            "userId": user_id,
+            "organizationId": organization_id,
+        }
     )
     return _record(row) if row else None
 
@@ -121,6 +139,8 @@ async def create_page(
     title: str,
     design: dict[str, Any],
     *,
+    organization_id: str,
+    team_id: str | None = None,
     chat_session_id: str | None = None,
 ) -> PageRecord:
     if await Page.prisma().count(where={"userId": user_id}) >= MAX_PAGES_PER_USER:
@@ -130,6 +150,8 @@ async def create_page(
     row = await Page.prisma().create(
         data={
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "title": title,
             "design": SafeJson(design),
             **({"chatSessionId": chat_session_id} if chat_session_id else {}),
@@ -139,14 +161,25 @@ async def create_page(
 
 
 async def save_page_design(
-    user_id: str, page_id: str, title: str, design: dict[str, Any], *, based_on: int
+    user_id: str,
+    page_id: str,
+    title: str,
+    design: dict[str, Any],
+    *,
+    based_on: int,
+    organization_id: str,
 ) -> PageRecord:
     """Store *design* over revision *based_on*, keeping the one it replaces."""
-    current = await get_page(user_id, page_id)
+    current = await get_page(user_id, page_id, organization_id=organization_id)
     if current is None:
         raise NotFoundError(f"Page #{page_id} not found")
     updated = await Page.prisma().update_many(
-        where={"id": page_id, "userId": user_id, "revision": based_on},
+        where={
+            "id": page_id,
+            "userId": user_id,
+            "organizationId": organization_id,
+            "revision": based_on,
+        },
         data={
             "title": title,
             "design": SafeJson(design),
@@ -158,14 +191,16 @@ async def save_page_design(
         raise StaleRevisionError(
             f"This page changed since revision {based_on}; it is at revision {current.revision} now"
         )
-    saved = await get_page(user_id, page_id)
+    saved = await get_page(user_id, page_id, organization_id=organization_id)
     assert saved is not None
     return saved
 
 
-async def restore_previous(user_id: str, page_id: str) -> PageRecord:
+async def restore_previous(
+    user_id: str, page_id: str, *, organization_id: str
+) -> PageRecord:
     """Swap the design and the one before it, so a restore can be undone."""
-    current = await get_page(user_id, page_id)
+    current = await get_page(user_id, page_id, organization_id=organization_id)
     if current is None:
         raise NotFoundError(f"Page #{page_id} not found")
     if current.previous_design is None:
@@ -176,17 +211,18 @@ async def restore_previous(user_id: str, page_id: str) -> PageRecord:
         str(current.previous_design.get("title") or current.title),
         current.previous_design,
         based_on=current.revision,
+        organization_id=organization_id,
     )
 
 
 async def set_page_pin(
-    user_id: str, page_id: str, library_agent_id: str | None
+    user_id: str, page_id: str, library_agent_id: str | None, *, organization_id: str
 ) -> PageRecord:
     """Pin the page to the user's workflow, moving the pin off any other page,
     or unpin it with None."""
     async with transaction() as tx:
         page = await Page.prisma(tx).find_first(
-            where={"id": page_id, "userId": user_id}
+            where={"id": page_id, "userId": user_id, "organizationId": organization_id}
         )
         if page is None:
             raise NotFoundError(f"Page #{page_id} not found")
@@ -207,8 +243,10 @@ async def set_page_pin(
     return _record(row)
 
 
-async def delete_page(user_id: str, page_id: str) -> bool:
-    deleted = await Page.prisma().delete_many(where={"id": page_id, "userId": user_id})
+async def delete_page(user_id: str, page_id: str, *, organization_id: str) -> bool:
+    deleted = await Page.prisma().delete_many(
+        where={"id": page_id, "userId": user_id, "organizationId": organization_id}
+    )
     return deleted > 0
 
 
@@ -222,6 +260,8 @@ def _record(row: Page) -> PageRecord:
         pinned_library_agent_id=row.pinnedLibraryAgentId,
         chat_session_id=row.chatSessionId,
         updated_at=row.updatedAt,
+        organization_id=row.organizationId,
+        team_id=row.teamId,
     )
 
 

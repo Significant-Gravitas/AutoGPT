@@ -4,6 +4,7 @@ import autogpt_libs.auth as autogpt_auth_lib
 from fastapi import APIRouter, Depends, Path, Query, Response, Security
 from pydantic import BaseModel, Field
 
+from backend.api.features.collections.access import ReadContext, WriteContext
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.collections.import_model import ImportResult
 from backend.util.exceptions import NotFoundError
@@ -42,56 +43,73 @@ class PageEdit(BaseModel):
 
 @router.get("", operation_id="list_pages")
 async def list_pages(
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: ReadContext,
 ) -> PageListResponse:
-    await _require_flag(user_id)
-    return PageListResponse(pages=await service.list_pages(user_id))
+    await _require_flag(ctx.user_id)
+    return PageListResponse(
+        pages=await service.list_pages(ctx.user_id, organization_id=ctx.org_id)
+    )
 
 
 @router.get("/pinned/{library_agent_id}", operation_id="get_pinned_page")
 async def get_pinned_page(
+    ctx: ReadContext,
     library_agent_id: PageID,
     run_id: RunIDs = [],
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> ResolvedPage:
-    await _require_flag(user_id)
-    return await service.read_pinned_page(user_id, library_agent_id, run_ids=run_id)
+    await _require_flag(ctx.user_id)
+    return await service.read_pinned_page(
+        ctx.user_id, library_agent_id, run_ids=run_id, organization_id=ctx.org_id
+    )
 
 
 @router.get("/{page_id}", operation_id="get_page")
 async def get_page(
+    ctx: ReadContext,
     page_id: PageID,
     run_id: RunIDs = [],
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> ResolvedPage:
-    await _require_flag(user_id)
-    return await service.read_page(user_id, page_id, run_ids=run_id)
+    await _require_flag(ctx.user_id)
+    return await service.read_page(
+        ctx.user_id, page_id, run_ids=run_id, organization_id=ctx.org_id
+    )
 
 
 @router.patch("/{page_id}", operation_id="edit_page")
 async def edit_page(
     page_id: PageID,
     edit: PageEdit,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> ResolvedPage:
-    await _require_flag(user_id)
+    await _require_flag(ctx.user_id)
     if edit.pin_to or edit.unpin:
-        await db.set_page_pin(user_id, page_id, None if edit.unpin else edit.pin_to)
+        await db.set_page_pin(
+            ctx.user_id,
+            page_id,
+            None if edit.unpin else edit.pin_to,
+            organization_id=ctx.org_id,
+        )
     if edit.title is not None or edit.order is not None:
         return await service.edit_page(
-            user_id, page_id, title=edit.title, order=edit.order
+            ctx.user_id,
+            page_id,
+            title=edit.title,
+            order=edit.order,
+            organization_id=ctx.org_id,
         )
-    return await service.read_page(user_id, page_id)
+    return await service.read_page(ctx.user_id, page_id, organization_id=ctx.org_id)
 
 
 @router.delete("/{page_id}/sections/{index}", operation_id="remove_page_section")
 async def remove_page_section(
+    ctx: WriteContext,
     page_id: PageID,
     index: int = Path(ge=0, le=20),
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> ResolvedPage:
-    await _require_flag(user_id)
-    return await service.remove_section(user_id, page_id, index)
+    await _require_flag(ctx.user_id)
+    return await service.remove_section(
+        ctx.user_id, page_id, index, organization_id=ctx.org_id
+    )
 
 
 @router.post(
@@ -100,36 +118,43 @@ async def remove_page_section(
     dependencies=[Depends(enforce_payment_paywall)],
 )
 async def keep_page_result_table(
+    ctx: WriteContext,
     body: keep.KeepResultTable,
     page_id: PageID,
     index: int = Path(ge=0, le=20),
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> ImportResult:
     """Every row of a table the section's latest result shows, kept as a new
     collection."""
-    await _require_flag(user_id)
-    if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
+    await _require_flag(ctx.user_id)
+    if not await is_feature_enabled(Flag.COLLECTIONS, ctx.user_id, default=False):
         raise NotFoundError("Not found")
-    return await keep.keep_result_table(user_id, page_id, index, body)
+    return await keep.keep_result_table(
+        ctx.user_id,
+        page_id,
+        index,
+        body,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+    )
 
 
 @router.post("/{page_id}/restore", operation_id="restore_page")
 async def restore_page(
     page_id: PageID,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> ResolvedPage:
-    await _require_flag(user_id)
-    record = await db.restore_previous(user_id, page_id)
-    return await service.resolve_record(user_id, record)
+    await _require_flag(ctx.user_id)
+    record = await db.restore_previous(ctx.user_id, page_id, organization_id=ctx.org_id)
+    return await service.resolve_record(ctx.user_id, record)
 
 
 @router.delete("/{page_id}", operation_id="delete_page", status_code=204)
 async def delete_page(
     page_id: PageID,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> Response:
-    await _require_flag(user_id)
-    if not await db.delete_page(user_id, page_id):
+    await _require_flag(ctx.user_id)
+    if not await db.delete_page(ctx.user_id, page_id, organization_id=ctx.org_id):
         raise NotFoundError(f"Page #{page_id} not found")
     return Response(status_code=204)
 

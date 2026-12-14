@@ -11,6 +11,10 @@ from backend.copilot.tools._test_data import _ensure_db_connected, make_session
 from backend.data.collections import db
 from backend.data.collections.model import OTTO, FieldSpec, FieldType, expert_writer
 from backend.data.user import get_or_create_user
+from backend.util.test import join_org
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -25,6 +29,7 @@ async def user_id() -> str:
             "name": "Ines",
         }
     )
+    await join_org(user.id, ORG)
     return user.id
 
 
@@ -38,14 +43,24 @@ async def ledger(user_id: str) -> str:
             FieldSpec(name="amount", type=FieldType.NUMBER),
         ],
         key_field="invoice",
+        organization_id=ORG,
     )
     await db.write_rows(
-        user_id, "Invoices", [{"invoice": "INV-7", "amount": 3400}], writer=OTTO
+        user_id,
+        "Invoices",
+        [{"invoice": "INV-7", "amount": 3400}],
+        writer=OTTO,
+        organization_id=ORG,
     )
-    row = await db.get_row(user_id, created.id, key="INV-7")
+    row = await db.get_row(user_id, created.id, key="INV-7", organization_id=ORG)
     assert row is not None
     await db.edit_row(
-        user_id, created.id, row.id, {"amount": 340}, based_on=row.revision
+        user_id,
+        created.id,
+        row.id,
+        {"amount": 340},
+        based_on=row.revision,
+        organization_id=ORG,
     )
     return created.id
 
@@ -76,12 +91,13 @@ async def test_a_value_the_tool_holds_names_the_chat_that_wrote_it(
     session = make_session(
         user_id, guide_read=False, library_check=False, expert_id=expert_id
     )
+    session.organization_id = ORG
 
     await collections_tool.CollectionTool()._execute(
         user_id, session, collection="Invoices", **args
     )
 
-    held = await db.get_row(user_id, ledger, key="INV-7")
+    held = await db.get_row(user_id, ledger, key="INV-7", organization_id=ORG)
     assert held is not None and held.pending == {"amount": 3700}
     where = held.pending_from["amount"]
     writer = expert_writer(expert_id) if expert_id else OTTO
@@ -90,13 +106,14 @@ async def test_a_value_the_tool_holds_names_the_chat_that_wrote_it(
         session.session_id,
         None,
     )
-    newest = (await db.row_history(user_id, ledger, held.id))[0]
+    newest = (await db.row_history(user_id, ledger, held.id, organization_id=ORG))[0]
     assert (newest.kind, newest.session_id) == ("held", session.session_id)
 
 
 async def test_a_row_the_tool_deletes_records_the_chat(user_id: str, ledger: str):
     session = make_session(user_id, guide_read=False, library_check=False)
-    row = await db.get_row(user_id, ledger, key="INV-7")
+    session.organization_id = ORG
+    row = await db.get_row(user_id, ledger, key="INV-7", organization_id=ORG)
     assert row is not None
 
     await collections_tool.CollectionTool()._execute(

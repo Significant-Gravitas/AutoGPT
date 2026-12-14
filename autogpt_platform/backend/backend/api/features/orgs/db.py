@@ -11,6 +11,7 @@ from prisma.errors import UniqueViolationError
 from prisma.types import OrgMemberWhereInput
 
 from backend.data.auth.api_key import revoke_api_keys
+from backend.data.collections.handover import hand_over
 from backend.data.db import prisma, transaction
 from backend.data.org_credit import forget_personal_org_owner
 from backend.data.org_migration import (
@@ -700,6 +701,9 @@ async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) 
         await tx.teammember.delete_many(
             where={"userId": user_id, "Team": {"is": {"orgId": org_id}}}
         )
+        owner = await tx.orgmember.find_first(where={"orgId": org_id, "isOwner": True})
+        if owner is not None:
+            await hand_over(tx, org_id, user_id, owner.userId)
 
     # A key acts in the organization it was made in, so it goes with the
     # membership. Revoked after the delete: from then on no key can be made

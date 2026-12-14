@@ -21,9 +21,17 @@ class KeepResultTable(BaseModel):
 
 
 async def keep_result_table(
-    user_id: str, page_id: str, index: int, keep: KeepResultTable
+    user_id: str,
+    page_id: str,
+    index: int,
+    keep: KeepResultTable,
+    *,
+    organization_id: str,
+    team_id: str | None = None,
 ) -> ImportResult:
-    record = await pages_db().get_page(user_id, page_id)
+    record = await pages_db().get_page(
+        user_id, page_id, organization_id=organization_id
+    )
     if record is None:
         raise NotFoundError(f"Page #{page_id} not found")
     sections = stored_design(record).sections
@@ -40,4 +48,11 @@ async def keep_result_table(
     if table is None:
         raise CollectionError("That part of the result isn't a table")
     columns, rows = table
-    return await importing.keep_table(user_id, keep.name, columns, rows)
+    return await importing.keep_table(
+        user_id,
+        keep.name,
+        columns,
+        rows,
+        organization_id=organization_id,
+        team_id=team_id,
+    )

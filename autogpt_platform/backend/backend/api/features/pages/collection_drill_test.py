@@ -25,6 +25,9 @@ from .resolved import (
 )
 from .service import check, resolve_page
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 ROWS = [
@@ -58,12 +61,14 @@ async def invoices(server: SpinTestServer) -> tuple[str, str]:
             FieldSpec(name="due", type=FieldType.DATE),
         ],
         key_field="invoice",
+        organization_id=ORG,
     )
     await collections_db.write_rows(
         user.id,
         "Invoices",
         [{"invoice": i, "amount": a, "status": s, "due": d} for i, a, s, d in ROWS],
         writer=workflow_writer("graph-billing"),
+        organization_id=ORG,
     )
     return user.id, created.id
 
@@ -159,7 +164,7 @@ async def _resolve(user_id: str, collection: str, sections: list[dict]) -> list:
         "backend.api.features.pages.sources.is_feature_enabled",
         AsyncMock(return_value=True),
     ):
-        sources, problems = await check(user_id, design)
+        sources, problems = await check(user_id, design, organization_id=ORG)
         assert problems == []
         page = await resolve_page(user_id, design, sources)
     return page.sections
@@ -171,7 +176,10 @@ async def _found(user_id: str, collection: str, drills: list[Drill]) -> list:
     for drill in drills:
         assert drill is not None
         page = await collections_db.query_rows(
-            user_id, collection, RowQuery(conditions=drill, limit=50)
+            user_id,
+            collection,
+            RowQuery(conditions=drill, limit=50),
+            organization_id=ORG,
         )
         found.append(sorted(str(r.values["invoice"]) for r in page.rows))
     return found

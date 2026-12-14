@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 
@@ -18,9 +19,12 @@ from backend.api.rest_api import app as rest_app
 from backend.data.collections import db
 from backend.data.collections.model import FieldSpec, FieldType, workflow_writer
 from backend.data.user import get_or_create_user
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, acting_in
 
 from . import filter_text, view_routes
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -46,6 +50,7 @@ async def deals(server: SpinTestServer) -> tuple[str, str, list[str]]:
             FieldSpec(name="amount", type=FieldType.NUMBER),
         ],
         key_field="deal",
+        organization_id=ORG,
     )
     written = await db.write_rows(
         user.id,
@@ -56,6 +61,7 @@ async def deals(server: SpinTestServer) -> tuple[str, str, list[str]]:
             {"deal": "Oko", "stage": "Open", "amount": 300},
         ],
         writer=SYNC,
+        organization_id=ORG,
     )
     return user.id, created.id, [r.id for r in written.rows]
 
@@ -65,6 +71,7 @@ async def client(deals: tuple[str, str, list[str]]) -> AsyncIterator[AsyncClient
     app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
     app.include_router(view_routes.router, prefix="/api")
     app.dependency_overrides[get_jwt_payload] = lambda: _payload(deals[0])
+    app.dependency_overrides[get_request_context] = acting_in(ORG)
     with (
         patch.object(view_routes, "is_feature_enabled", return_value=True),
         patch.object(page_sources, "is_feature_enabled", return_value=True),
@@ -142,7 +149,7 @@ async def test_chosen_rows_are_set_then_deleted(
 
     assert set_.json() == {"changed": 2}
     assert deleted.json() == {"deleted": 2}
-    info = await db.get_collection(user_id, collection_id)
+    info = await db.get_collection(user_id, collection_id, organization_id=ORG)
     assert info is not None and info.row_count == 1
 
 
@@ -159,7 +166,7 @@ async def test_a_view_goes_on_a_new_page_then_on_an_existing_one(
     grown = await client.post(add, json={"view": BOARD, "page_id": page_id})
 
     assert grown.status_code == 200, grown.text
-    record = await pages_db.get_page(user_id, page_id)
+    record = await pages_db.get_page(user_id, page_id, organization_id=ORG)
     assert record is not None
     kinds = [s["kind"] for s in record.design["sections"]]
     assert kinds == ["collection_table", "collection_board"]
@@ -178,7 +185,10 @@ async def test_another_users_collection_answers_404(
         }
     )
     theirs = await db.create_collection(
-        stranger.id, "Secrets", [FieldSpec(name="note", type=FieldType.TEXT)]
+        stranger.id,
+        "Secrets",
+        [FieldSpec(name="note", type=FieldType.TEXT)],
+        organization_id=ORG,
     )
 
     listed = await client.get(f"/api/collections/{theirs.id}/views")

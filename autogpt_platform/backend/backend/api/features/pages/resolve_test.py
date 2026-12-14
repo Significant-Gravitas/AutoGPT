@@ -24,6 +24,9 @@ from .resolve import _EXPERT_KINDS, COULD_NOT_LOAD, GONE, resolve_page
 from .resolved import ResolvedPage
 from .sources import PageSources
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 _MODULE = "backend.api.features.pages.resolve"
 NOW = datetime(2026, 11, 21, 12, tzinfo=UTC)
 EXPERT = Expert.model_construct(
@@ -135,7 +138,9 @@ def fakes() -> Any:
 
 
 SOURCES = PageSources(
-    workflows={"ideas": IDEAS, "draft": DRAFT}, experts={"nadia": EXPERT}
+    workflows={"ideas": IDEAS, "draft": DRAFT},
+    experts={"nadia": EXPERT},
+    organization_id=ORG,
 )
 
 
@@ -215,7 +220,7 @@ async def test_a_form_starts_from_the_last_runs_inputs_and_keeps_optional_inputs
     (form,) = (
         await resolve(
             {"kind": "run_form", "workflow": "wide", "fields": [{"input": "a"}]},
-            sources=PageSources(workflows={"wide": wide}),
+            sources=PageSources(workflows={"wide": wide}, organization_id=ORG),
         )
     ).sections
 
@@ -460,7 +465,9 @@ async def test_one_section_that_fails_reads_couldnt_load_and_the_rest_still_show
 async def test_a_gone_source_and_one_that_failed_to_load_read_differently(
     fakes: Fakes,
 ) -> None:
-    sources = PageSources(workflows={"ideas": None, "draft": None}, failed={"draft"})
+    sources = PageSources(
+        workflows={"ideas": None, "draft": None}, failed={"draft"}, organization_id=ORG
+    )
 
     gone, failed = (
         await resolve(

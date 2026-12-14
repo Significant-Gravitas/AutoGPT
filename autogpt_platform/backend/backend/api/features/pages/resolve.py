@@ -219,7 +219,7 @@ async def _resolve(
         return await resolve_collection(
             index,
             section,
-            CollectionRowSource(info),
+            CollectionRowSource(info, sources.organization_id),
             sources,
             reader.user_id,
             await reader.today(),

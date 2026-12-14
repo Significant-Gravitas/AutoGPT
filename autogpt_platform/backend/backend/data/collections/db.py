@@ -110,18 +110,22 @@ RELATED_ROWS = 20
 MAX_ACTIVITY = 30
 
 
-async def list_collections(user_id: str) -> list[CollectionInfo]:
+async def list_collections(
+    user_id: str, *, organization_id: str
+) -> list[CollectionInfo]:
     rows = await Collection.prisma().find_many(
-        where={"userId": user_id},
+        where={"userId": user_id, "organizationId": organization_id},
         order={"updatedAt": "desc"},
         take=MAX_COLLECTIONS_PER_USER,
     )
     return [_info(row, row.rowCount) for row in rows]
 
 
-async def get_collection(user_id: str, ref: str) -> CollectionInfo | None:
+async def get_collection(
+    user_id: str, ref: str, *, organization_id: str
+) -> CollectionInfo | None:
     """The user's collection by id, or by name without case."""
-    row = await _find(user_id, ref)
+    row = await _find(user_id, ref, organization_id=organization_id)
     if row is None:
         return None
     return _info(row, row.rowCount)
@@ -132,9 +136,20 @@ async def create_collection(
     name: str,
     fields: list[FieldSpec],
     key_field: str | None = None,
+    *,
+    organization_id: str,
+    team_id: str | None = None,
 ) -> CollectionInfo:
     async with transaction() as tx:
-        row = await _create(tx, user_id, name, fields, key_field)
+        row = await _create(
+            tx,
+            user_id,
+            name,
+            fields,
+            key_field,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
     return _info(row, 0)
 
 
@@ -150,6 +165,8 @@ async def write_rows(
     create_missing_links: bool = False,
     run: str | None = None,
     session: str | None = None,
+    organization_id: str,
+    team_id: str | None = None,
 ) -> WriteResult:
     """Add *rows*, or with *match_on_key* update the row each key names and
     add the rest. A field no row had before is added with an inferred type;
@@ -158,7 +175,14 @@ async def write_rows(
     *run* is the workflow run writing, so a rule's run is known by its writes;
     *session* is the chat writing, for Otto and experts."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection, create=create)
+        locked = await _lock(
+            tx,
+            user_id,
+            collection,
+            create=create,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
         cause = await rules.cause_of_write(tx, user_id, run, session)
         fields = FieldSet(_fields(locked))
         formulas = await computed.formulas(tx, user_id, locked, fields)
@@ -256,10 +280,13 @@ async def update_row(
     row_id: str | None = None,
     run: str | None = None,
     session: str | None = None,
+    organization_id: str,
 ) -> CollectionRowRecord:
     """An automated change to the named fields of one row, found by key or id."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection, create=False)
+        locked = await _lock(
+            tx, user_id, collection, create=False, organization_id=organization_id
+        )
         cause = await rules.cause_of_write(tx, user_id, run, session)
         fields = FieldSet(_fields(locked))
         formulas = await computed.formulas(tx, user_id, locked, fields)
@@ -296,9 +323,14 @@ async def update_row(
 
 
 async def get_row(
-    user_id: str, collection: str, *, key: str | None = None, row_id: str | None = None
+    user_id: str,
+    collection: str,
+    *,
+    key: str | None = None,
+    row_id: str | None = None,
+    organization_id: str,
 ) -> CollectionRowRecord | None:
-    found = await _find(user_id, collection)
+    found = await _find(user_id, collection, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     row = await CollectionRow.prisma().find_first(
@@ -315,9 +347,10 @@ async def row_detail(
     row_id: str | None = None,
     notes_shown: int = MAX_NOTES_PER_ROW,
     changes_shown: int = MAX_CHANGES_PER_ROW,
+    organization_id: str,
 ) -> RowDetail | None:
     """One row with what links to it, its newest notes and its newest changes."""
-    found = await _find(user_id, collection)
+    found = await _find(user_id, collection, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     row = await CollectionRow.prisma().find_first(
@@ -337,10 +370,16 @@ async def row_detail(
 
 
 async def related_rows(
-    user_id: str, collection_id: str, row_id: str, *, linking: str, field: str
+    user_id: str,
+    collection_id: str,
+    row_id: str,
+    *,
+    linking: str,
+    field: str,
+    organization_id: str,
 ) -> RowPage:
     """The rows of *linking* whose *field* links to the row, the first few."""
-    await _owned_row(user_id, collection_id, row_id)
+    await _owned_row(user_id, collection_id, row_id, organization_id=organization_id)
     return await query_rows(
         user_id,
         linking,
@@ -348,6 +387,7 @@ async def related_rows(
             conditions=[Condition(field=field, op="is", value=row_id)],
             limit=RELATED_ROWS,
         ),
+        organization_id=organization_id,
     )
 
 
@@ -359,34 +399,50 @@ async def add_note(
     author: Writer,
     key: str | None = None,
     row_id: str | None = None,
+    organization_id: str,
 ) -> RowNote:
     async with transaction() as tx:
-        found = await _lock(tx, user_id, collection, create=False)
+        found = await _lock(
+            tx, user_id, collection, create=False, organization_id=organization_id
+        )
         row = await _one(tx, found, key=key, row_id=row_id)
         return await notes.add(tx, row, body, author)
 
 
-async def row_notes(user_id: str, collection_id: str, row_id: str) -> list[RowNote]:
-    await _owned_row(user_id, collection_id, row_id)
+async def row_notes(
+    user_id: str, collection_id: str, row_id: str, *, organization_id: str
+) -> list[RowNote]:
+    await _owned_row(user_id, collection_id, row_id, organization_id=organization_id)
     return await notes.of_row(user_id, row_id)
 
 
 async def delete_note(
-    user_id: str, collection_id: str, row_id: str, note_id: str
+    user_id: str,
+    collection_id: str,
+    row_id: str,
+    note_id: str,
+    *,
+    organization_id: str,
 ) -> bool:
-    await _owned_row(user_id, collection_id, row_id)
+    await _owned_row(user_id, collection_id, row_id, organization_id=organization_id)
     return await notes.delete(user_id, row_id, note_id)
 
 
-async def row_history(user_id: str, collection_id: str, row_id: str) -> list[RowChange]:
-    await _owned_row(user_id, collection_id, row_id)
+async def row_history(
+    user_id: str, collection_id: str, row_id: str, *, organization_id: str
+) -> list[RowChange]:
+    await _owned_row(user_id, collection_id, row_id, organization_id=organization_id)
     return await history.row_history(user_id, row_id)
 
 
 async def collection_activity(
-    user_id: str, collection: str, limit: int = MAX_ACTIVITY
+    user_id: str,
+    collection: str,
+    limit: int = MAX_ACTIVITY,
+    *,
+    organization_id: str,
 ) -> list[RowChange]:
-    found = await _find(user_id, collection)
+    found = await _find(user_id, collection, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     return await history_list.annotate(
@@ -406,12 +462,15 @@ async def delete_rows(
     writer: Writer,
     run: str | None = None,
     session: str | None = None,
+    organization_id: str,
 ) -> int:
     """Deletes the rows named, and the rows that belong to them; without
     *with_children* a row with children is refused, saying how many. *run* is
     the workflow run deleting."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection, create=False)
+        locked = await _lock(
+            tx, user_id, collection, create=False, organization_id=organization_id
+        )
         cause = await rules.cause_of_write(tx, user_id, run, session)
         ids = list(row_ids or [])
         if keys:
@@ -442,8 +501,9 @@ async def collection_history(
     writer: str | None = None,
     cursor: str | None = None,
     limit: int = MAX_HISTORY_PAGE,
+    organization_id: str,
 ) -> HistoryPage:
-    found = await _find(user_id, collection_id)
+    found = await _find(user_id, collection_id, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection_id}'")
     return await history_list.page(
@@ -452,27 +512,41 @@ async def collection_history(
 
 
 async def deleted_rows(
-    user_id: str, collection_id: str, *, cursor: str | None = None
+    user_id: str,
+    collection_id: str,
+    *,
+    cursor: str | None = None,
+    organization_id: str,
 ) -> TrashPage:
-    found = await _find(user_id, collection_id)
+    found = await _find(user_id, collection_id, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection_id}'")
     return await trash.page(user_id, found.id, cursor)
 
 
 async def restore_deleted(
-    user_id: str, collection_id: str, row_id: str
+    user_id: str,
+    collection_id: str,
+    row_id: str,
+    *,
+    organization_id: str,
 ) -> RestoreResult:
     """The deleted row back, with the rows that went with it."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection_id, create=False)
+        locked = await _lock(
+            tx, user_id, collection_id, create=False, organization_id=organization_id
+        )
         return await restore.restore(tx, user_id, locked, row_id)
 
 
-async def forget_deleted(user_id: str, collection_id: str, row_id: str) -> bool:
+async def forget_deleted(
+    user_id: str, collection_id: str, row_id: str, *, organization_id: str
+) -> bool:
     """Deletes a deleted row for good, with the rows that went with it."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection_id, create=False)
+        locked = await _lock(
+            tx, user_id, collection_id, create=False, organization_id=organization_id
+        )
         try:
             kept = await trash.batch(tx, user_id, row_id)
         except CollectionError:
@@ -484,12 +558,18 @@ async def forget_deleted(user_id: str, collection_id: str, row_id: str) -> bool:
 
 
 async def put_back_change(
-    user_id: str, collection_id: str, change_id: str
+    user_id: str,
+    collection_id: str,
+    change_id: str,
+    *,
+    organization_id: str,
 ) -> PutBackResult:
     """The values a change replaced, back as the owner's, in each cell that
     still holds what it wrote."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection_id, create=False)
+        locked = await _lock(
+            tx, user_id, collection_id, create=False, organization_id=organization_id
+        )
         row, values, skipped = await undo.values_to_put_back(
             tx, user_id, locked, change_id
         )
@@ -505,13 +585,15 @@ async def run_writes(user_id: str, run_id: str) -> RunWrites:
         return await undo.run_writes(tx, user_id, run_id)
 
 
-async def undo_run(user_id: str, run_id: str) -> UndoResult:
+async def undo_run(user_id: str, run_id: str, *, organization_id: str) -> UndoResult:
     """Every row the run wrote that nothing else changed since, taken back: an
     added row deleted, a deleted one restored, changed values put back."""
     async with transaction() as tx:
         plans = await undo.run_plan(tx, user_id, run_id)
         locked = {
-            cid: await _lock(tx, user_id, cid, create=False)
+            cid: await _lock(
+                tx, user_id, cid, create=False, organization_id=organization_id
+            )
             for cid in sorted({p.collection_id for p in plans})
         }
         result = UndoResult(skipped=sum(not p.undoable for p in plans))
@@ -524,8 +606,10 @@ async def undo_run(user_id: str, run_id: str) -> UndoResult:
     return result
 
 
-async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
-    found = await _find(user_id, collection)
+async def query_rows(
+    user_id: str, collection: str, query: RowQuery, *, organization_id: str
+) -> RowPage:
+    found = await _find(user_id, collection, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     fields = FieldSet(_fields(found))
@@ -593,9 +677,14 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
 
 
 async def search_titles(
-    user_id: str, collection_id: str, search: str, limit: int = TITLE_RESULTS
+    user_id: str,
+    collection_id: str,
+    search: str,
+    limit: int = TITLE_RESULTS,
+    *,
+    organization_id: str,
 ) -> list[LinkRef]:
-    found = await _find(user_id, collection_id)
+    found = await _find(user_id, collection_id, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection_id}'")
     return await links.search_titles(user_id, found, search, limit)
@@ -607,9 +696,11 @@ async def aggregate_rows(
     aggregates: list[Aggregate],
     conditions: list[Condition] | None = None,
     today: date | None = None,
+    *,
+    organization_id: str,
 ) -> list[float | None]:
     """Each aggregate over the rows that meet *conditions*, in one query."""
-    found = await _find(user_id, collection)
+    found = await _find(user_id, collection, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     if not aggregates:
@@ -636,9 +727,10 @@ async def group_rows(
     bucket: Bucket | None = None,
     conditions: list[Condition] | None = None,
     today: date | None = None,
+    organization_id: str,
 ) -> list[GroupValue]:
     """*aggregate* per group, in label order, a select's in its options' order."""
-    found = await _find(user_id, collection)
+    found = await _find(user_id, collection, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     fields = FieldSet(_fields(found))
@@ -661,11 +753,17 @@ async def group_rows(
 
 
 async def add_row(
-    user_id: str, collection_id: str, values: dict[str, Any]
+    user_id: str,
+    collection_id: str,
+    values: dict[str, Any],
+    *,
+    organization_id: str,
 ) -> CollectionRowRecord:
     """A row the owner adds by hand: every field they fill is theirs."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection_id, create=False)
+        locked = await _lock(
+            tx, user_id, collection_id, create=False, organization_id=organization_id
+        )
         fields = FieldSet(_fields(locked))
         coerced = await links.resolve(
             tx,
@@ -705,10 +803,13 @@ async def edit_row(
     values: dict[str, Any],
     *,
     based_on: int,
+    organization_id: str,
 ) -> CollectionRowRecord:
     """The owner's edit, refused when the row changed after the version they saw."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection_id, create=False)
+        locked = await _lock(
+            tx, user_id, collection_id, create=False, organization_id=organization_id
+        )
         fields = FieldSet(_fields(locked))
         row = await _one(tx, locked, row_id=row_id)
         if row.revision != based_on:
@@ -724,12 +825,20 @@ async def edit_row(
 
 
 async def edit_rows(
-    user_id: str, collection_id: str, row_ids: list[str], field: str, value: Any
+    user_id: str,
+    collection_id: str,
+    row_ids: list[str],
+    field: str,
+    value: Any,
+    *,
+    organization_id: str,
 ) -> int:
     """The owner setting one field on many rows; no version check, since that
     is the point. A formula, file or key field is refused."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection_id, create=False)
+        locked = await _lock(
+            tx, user_id, collection_id, create=False, organization_id=organization_id
+        )
         fields = FieldSet(_fields(locked))
         target = fields.require(field)
         if (
@@ -750,11 +859,19 @@ async def edit_rows(
 
 
 async def accept_pending_values(
-    user_id: str, collection_id: str, row_id: str, names: list[str], *, based_on: int
+    user_id: str,
+    collection_id: str,
+    row_id: str,
+    names: list[str],
+    *,
+    based_on: int,
+    organization_id: str,
 ) -> CollectionRowRecord:
     """Apply the newer automated values held back on *names*."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection_id, create=False)
+        locked = await _lock(
+            tx, user_id, collection_id, create=False, organization_id=organization_id
+        )
         row = await _one(tx, locked, row_id=row_id)
         if row.revision != based_on:
             raise StaleRowError(
@@ -785,11 +902,19 @@ async def accept_pending_values(
 
 
 async def keep_pending_values(
-    user_id: str, collection_id: str, row_id: str, names: list[str], *, based_on: int
+    user_id: str,
+    collection_id: str,
+    row_id: str,
+    names: list[str],
+    *,
+    based_on: int,
+    organization_id: str,
 ) -> CollectionRowRecord:
     """Decline the newer automated values held back on *names*: the owner's stay."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection_id, create=False)
+        locked = await _lock(
+            tx, user_id, collection_id, create=False, organization_id=organization_id
+        )
         row = await _one(tx, locked, row_id=row_id)
         if row.revision != based_on:
             raise StaleRowError(
@@ -816,11 +941,15 @@ async def keep_pending_values(
     return (await _with_links(user_id, [saved], fields.fields))[0]
 
 
-async def delete_collection(user_id: str, collection: str) -> bool:
+async def delete_collection(
+    user_id: str, collection: str, *, organization_id: str
+) -> bool:
     """Deletes the collection and its rows; refused while another collection links to it."""
     async with transaction() as tx:
         try:
-            found = await _lock(tx, user_id, collection, create=False)
+            found = await _lock(
+                tx, user_id, collection, create=False, organization_id=organization_id
+            )
         except CollectionNotFoundError:
             return False
         reading = [
@@ -846,38 +975,57 @@ async def delete_collection(user_id: str, collection: str) -> bool:
 
 
 async def change_schema(
-    user_id: str, collection: str, change: SchemaChange
+    user_id: str,
+    collection: str,
+    change: SchemaChange,
+    *,
+    organization_id: str,
 ) -> CollectionInfo:
     """The owner's change to a collection's name, fields or key."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection, create=False)
+        locked = await _lock(
+            tx, user_id, collection, create=False, organization_id=organization_id
+        )
         if change.rename and change.rename.strip().casefold() != locked.nameKey:
-            await _refuse_taken_name(tx, user_id, change.rename)
+            await _refuse_taken_name(tx, user_id, change.rename, locked.organizationId)
         updated = await apply_schema_change(tx, locked, change, user_id)
     if change.recomputes():
         await computed.recompute(user_id, updated.id)
     return _info(updated, updated.rowCount)
 
 
-async def list_views(user_id: str, collection: str) -> list[views.CollectionView]:
-    found = await _find(user_id, collection)
+async def list_views(
+    user_id: str, collection: str, *, organization_id: str
+) -> list[views.CollectionView]:
+    found = await _find(user_id, collection, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     return views.stored_views(found.views)
 
 
 async def save_view(
-    user_id: str, collection: str, spec: views.ViewSpec, view_id: str | None = None
+    user_id: str,
+    collection: str,
+    spec: views.ViewSpec,
+    view_id: str | None = None,
+    *,
+    organization_id: str,
 ) -> views.CollectionView:
     """A new saved view, or *view_id*'s replaced by *spec*."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection, create=False)
+        locked = await _lock(
+            tx, user_id, collection, create=False, organization_id=organization_id
+        )
         return await views.save(tx, locked, spec, view_id)
 
 
-async def delete_view(user_id: str, collection: str, view_id: str) -> bool:
+async def delete_view(
+    user_id: str, collection: str, view_id: str, *, organization_id: str
+) -> bool:
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection, create=False)
+        locked = await _lock(
+            tx, user_id, collection, create=False, organization_id=organization_id
+        )
         return await views.delete(tx, locked, view_id)
 
 
@@ -888,32 +1036,58 @@ async def graph_created_by(user_id: str, graph_id: str) -> bool:
     ) > 0
 
 
-async def _find(user_id: str, ref: str) -> Collection | None:
-    by_id = await Collection.prisma().find_first(where={"id": ref, "userId": user_id})
+async def _find(user_id: str, ref: str, *, organization_id: str) -> Collection | None:
+    by_id = await Collection.prisma().find_first(
+        where={"id": ref, "userId": user_id, "organizationId": organization_id}
+    )
     if by_id is not None:
         return by_id
     return await Collection.prisma().find_first(
-        where={"userId": user_id, "nameKey": ref.strip().casefold()}
+        where={
+            "userId": user_id,
+            "organizationId": organization_id,
+            "nameKey": ref.strip().casefold(),
+        }
     )
 
 
-async def _lock(tx: Any, user_id: str, ref: str, *, create: bool) -> Collection:
+async def _lock(
+    tx: Any,
+    user_id: str,
+    ref: str,
+    *,
+    create: bool,
+    organization_id: str,
+    team_id: str | None = None,
+) -> Collection:
     """The collection, its row locked for this transaction; with *create*, made
-    first when the user has none by that name."""
+    first in the organization (and team) when the user has none by that name."""
     found = await query_raw_with_schema(
         'SELECT "id" FROM {schema_prefix}"Collection" '
-        'WHERE "userId" = $1 AND ("id" = $2 OR "nameKey" = $3) '
+        'WHERE "userId" = $1 AND "organizationId" = $4 '
+        'AND ("id" = $2 OR "nameKey" = $3) '
         'ORDER BY ("id" = $2) DESC LIMIT 1 FOR UPDATE',
         user_id,
         ref,
         ref.strip().casefold(),
+        organization_id,
         client=tx,
     )
     if not found:
         if not create:
             raise CollectionNotFoundError(f"No collection named '{ref}'")
-        created = await _create(tx, user_id, ref, [], None)
-        return await _lock(tx, user_id, created.id, create=False)
+        created = await _create(
+            tx,
+            user_id,
+            ref,
+            [],
+            None,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
+        return await _lock(
+            tx, user_id, created.id, create=False, organization_id=organization_id
+        )
     row = await Collection.prisma(tx).find_unique(where={"id": found[0]["id"]})
     assert row is not None
     return row
@@ -925,6 +1099,9 @@ async def _create(
     name: str,
     specs: list[FieldSpec],
     key_field: str | None,
+    *,
+    organization_id: str,
+    team_id: str | None,
 ) -> Collection:
     clean = " ".join(name.split())
     if not clean or len(clean) > MAX_NAME_CHARS:
@@ -935,7 +1112,7 @@ async def _create(
         user_id,
         client=tx,
     )
-    await _refuse_taken_name(tx, user_id, clean)
+    await _refuse_taken_name(tx, user_id, clean, organization_id)
     if await Collection.prisma(tx).count(where={"userId": user_id}) >= (
         MAX_COLLECTIONS_PER_USER
     ):
@@ -949,16 +1126,25 @@ async def _create(
         check_field_name(spec.name)
         fields.add(
             await links.link_field(
-                tx, user_id, spec, self_id=collection_id, self_name=clean
+                tx,
+                user_id,
+                spec,
+                self_id=collection_id,
+                self_name=clean,
+                organization_id=organization_id,
             )
         )
     key = check_key_field(fields, key_field) if key_field else None
     if any(spec.formula for spec in specs):
-        await computed.check_change(tx, user_id, collection_id, clean, fields)
+        await computed.check_change(
+            tx, user_id, collection_id, clean, fields, organization_id
+        )
     return await Collection.prisma(tx).create(
         data={
             "id": collection_id,
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "name": clean,
             "nameKey": clean.casefold(),
             "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
@@ -967,10 +1153,16 @@ async def _create(
     )
 
 
-async def _refuse_taken_name(tx: Any, user_id: str, name: str) -> None:
+async def _refuse_taken_name(
+    tx: Any, user_id: str, name: str, organization_id: str
+) -> None:
     clean = " ".join(name.split())
     taken = await Collection.prisma(tx).find_first(
-        where={"userId": user_id, "nameKey": clean.casefold()}
+        where={
+            "userId": user_id,
+            "organizationId": organization_id,
+            "nameKey": clean.casefold(),
+        }
     )
     if taken is not None:
         raise CollectionError(f"You already have a collection named '{taken.name}'")
@@ -1271,8 +1463,10 @@ async def _with_links(
     return records
 
 
-async def _owned_row(user_id: str, collection_id: str, row_id: str) -> CollectionRow:
-    found = await _find(user_id, collection_id)
+async def _owned_row(
+    user_id: str, collection_id: str, row_id: str, *, organization_id: str
+) -> CollectionRow:
+    found = await _find(user_id, collection_id, organization_id=organization_id)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection_id}'")
     row = await CollectionRow.prisma().find_first(

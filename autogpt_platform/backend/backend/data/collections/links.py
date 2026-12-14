@@ -35,10 +35,16 @@ MAX_DEPTH = 50
 
 
 async def link_field(
-    tx: Any, user_id: str, spec: FieldSpec, *, self_id: str, self_name: str
+    tx: Any,
+    user_id: str,
+    spec: FieldSpec,
+    *,
+    self_id: str,
+    self_name: str,
+    organization_id: str,
 ) -> CollectionField:
     """The field *spec* declares, its link target resolved to a collection of
-    the same owner; a collection may link to itself."""
+    the same owner in the same organization; a collection may link to itself."""
     field = CollectionField(**spec.model_dump(exclude={"target", "many", "owns"}))
     if spec.formula and spec.type is FieldType.LINK:
         raise CollectionError(f"Formula field '{spec.name}' can't be a link")
@@ -56,7 +62,7 @@ async def link_field(
     if wanted == self_id or wanted.casefold() == self_name.strip().casefold():
         target_id = self_id
     else:
-        target = await _collection(tx, user_id, wanted)
+        target = await _collection(tx, user_id, wanted, organization_id)
         if target is None:
             raise CollectionError(
                 f"Link field '{spec.name}': no collection named '{wanted}'"
@@ -316,7 +322,9 @@ async def _row_ids(
     create_missing: bool,
 ) -> list[str]:
     assert field.target is not None
-    target = await _collection(tx, user_id, field.target)
+    target = await Collection.prisma(tx).find_first(
+        where={"id": field.target, "userId": user_id}
+    )
     if target is None:
         raise CollectionError(
             f"The collection '{field.name}' links to no longer exists"
@@ -543,12 +551,15 @@ async def _clear_links_to(
     return incoming
 
 
-async def _collection(tx: Any, user_id: str, ref: str) -> Collection | None:
-    by_id = await Collection.prisma(tx).find_first(where={"id": ref, "userId": user_id})
+async def _collection(
+    tx: Any, user_id: str, ref: str, organization_id: str
+) -> Collection | None:
+    scope = {"userId": user_id, "organizationId": organization_id}
+    by_id = await Collection.prisma(tx).find_first(where={"id": ref, **scope})
     if by_id is not None:
         return by_id
     return await Collection.prisma(tx).find_first(
-        where={"userId": user_id, "nameKey": ref.strip().casefold()}
+        where={**scope, "nameKey": ref.strip().casefold()}
     )
 
 

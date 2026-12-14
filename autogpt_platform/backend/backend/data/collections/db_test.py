@@ -29,6 +29,9 @@ from .model import (
 )
 from .schema import FieldRename, SchemaChange
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 INTAKE = workflow_writer("graph-intake")
@@ -61,13 +64,20 @@ async def _invoices(user_id: str) -> str:
             FieldSpec(name="status", type=FieldType.SELECT, options=["Booked"]),
         ],
         key_field="invoice_no",
+        organization_id=ORG,
     )
     return created.id
 
 
 async def _upsert(user_id: str, values: dict[str, Any], **kw: Any) -> WriteResult:
     return await db.write_rows(
-        user_id, "Invoices", [values], writer=INTAKE, match_on_key=True, **kw
+        user_id,
+        "Invoices",
+        [values],
+        writer=INTAKE,
+        match_on_key=True,
+        **kw,
+        organization_id=ORG,
     )
 
 
@@ -76,7 +86,12 @@ async def test_an_hourly_rerun_leaves_a_hand_corrected_amount_alone(user_id: str
     first = await _upsert(user_id, {"invoice_no": "INV-7", "amount": "3400.00"})
     row = first.rows[0]
     await db.edit_row(
-        user_id, collection, row.id, {"amount": 340}, based_on=row.revision
+        user_id,
+        collection,
+        row.id,
+        {"amount": 340},
+        based_on=row.revision,
+        organization_id=ORG,
     )
 
     again = await _upsert(
@@ -84,7 +99,7 @@ async def test_an_hourly_rerun_leaves_a_hand_corrected_amount_alone(user_id: str
         {"invoice_no": "INV-7", "supplier": "Lumen Forklift Lease", "amount": 3400},
     )
 
-    stored = await db.get_row(user_id, "invoices", key="INV-7")
+    stored = await db.get_row(user_id, "invoices", key="INV-7", organization_id=ORG)
     assert stored is not None
     assert stored.values == {
         "invoice_no": "INV-7",
@@ -99,12 +114,22 @@ async def test_a_changed_source_value_over_a_hand_edit_waits_for_a_click(user_id
     collection = await _invoices(user_id)
     row = (await _upsert(user_id, {"invoice_no": "INV-8", "amount": 3400})).rows[0]
     edited = await db.edit_row(
-        user_id, collection, row.id, {"amount": 340}, based_on=row.revision
+        user_id,
+        collection,
+        row.id,
+        {"amount": 340},
+        based_on=row.revision,
+        organization_id=ORG,
     )
 
     held = await _upsert(user_id, {"invoice_no": "INV-8", "amount": 3500})
     accepted = await db.accept_pending_values(
-        user_id, collection, row.id, ["amount"], based_on=held.rows[0].revision
+        user_id,
+        collection,
+        row.id,
+        ["amount"],
+        based_on=held.rows[0].revision,
+        organization_id=ORG,
     )
 
     assert held.held == {"amount": 1}
@@ -123,7 +148,12 @@ async def test_a_page_edit_on_an_old_version_is_refused_with_the_current_row(
 
     with pytest.raises(StaleRowError) as refused:
         await db.edit_row(
-            user_id, collection, row.id, {"amount": 12}, based_on=row.revision
+            user_id,
+            collection,
+            row.id,
+            {"amount": 12},
+            based_on=row.revision,
+            organization_id=ORG,
         )
 
     assert refused.value.current is not None
@@ -139,9 +169,10 @@ async def test_a_refused_value_writes_nothing_from_its_batch(user_id: str):
             "Invoices",
             [{"invoice_no": "A", "amount": 1}, {"invoice_no": "B", "amount": "lots"}],
             writer=INTAKE,
+            organization_id=ORG,
         )
 
-    page = await db.query_rows(user_id, "Invoices", RowQuery())
+    page = await db.query_rows(user_id, "Invoices", RowQuery(), organization_id=ORG)
     assert page.total == 0
 
 
@@ -151,6 +182,7 @@ async def test_a_first_write_creates_the_collection_with_inferred_fields(user_id
         "Follow-ups",
         [{"what": "Send Brightline the quote", "due": "2026-11-27", "done": False}],
         writer="otto",
+        organization_id=ORG,
     )
 
     types = {f.name: f.type for f in result.collection.fields}
@@ -170,9 +202,12 @@ async def test_a_retried_keyless_add_writes_once(user_id: str):
             [{"competitor": "Slotwise", "change": "raised its team plan"}],
             writer=INTAKE,
             write_id="node-exec-1",
+            organization_id=ORG,
         )
 
-    page = await db.query_rows(user_id, "Competitor changes", RowQuery())
+    page = await db.query_rows(
+        user_id, "Competitor changes", RowQuery(), organization_id=ORG
+    )
     assert page.total == 1
 
 
@@ -201,7 +236,7 @@ async def test_two_upserts_of_one_key_at_once_make_one_row_with_both_fields(
         timeout=60,
     )
 
-    page = await db.query_rows(user_id, "Invoices", RowQuery())
+    page = await db.query_rows(user_id, "Invoices", RowQuery(), organization_id=ORG)
     assert page.total == 1
     assert page.rows[0].values == {
         "invoice_no": "INV-1",
@@ -240,7 +275,9 @@ async def test_parallel_adds_at_the_row_limit_do_not_pass_it(
     refused = [o for o in outcomes if isinstance(o, CollectionError)]
     assert len(refused) == 1
     assert "most rows" in str(refused[0])
-    assert (await db.query_rows(user_id, "Invoices", RowQuery())).total == 2
+    assert (
+        await db.query_rows(user_id, "Invoices", RowQuery(), organization_id=ORG)
+    ).total == 2
 
 
 @pytest.mark.parametrize(
@@ -266,7 +303,11 @@ async def test_a_write_past_a_limit_names_it(
 
     with pytest.raises(CollectionError, match=refusal):
         await db.write_rows(
-            user_id, collection, [{"invoice_no": "INV-2"}], writer=INTAKE
+            user_id,
+            collection,
+            [{"invoice_no": "INV-2"}],
+            writer=INTAKE,
+            organization_id=ORG,
         )
 
 
@@ -277,6 +318,7 @@ async def test_an_oversized_row_is_refused(user_id: str):
             "Notes",
             [{f"part{i}": "x" * 1_900 for i in range(5)}],
             writer=INTAKE,
+            organization_id=ORG,
         )
 
 
@@ -285,22 +327,39 @@ async def test_another_users_collection_answers_as_missing(user_id: str):
     await _upsert(user_id, {"invoice_no": "INV-1", "amount": 5})
     stranger = await _user()
 
-    assert await db.get_collection(stranger, collection) is None
-    assert await db.get_collection(stranger, "Invoices") is None
+    assert await db.get_collection(stranger, collection, organization_id=ORG) is None
+    assert await db.get_collection(stranger, "Invoices", organization_id=ORG) is None
     for call in (
-        db.query_rows(stranger, collection, RowQuery()),
-        db.get_row(stranger, "Invoices", key="INV-1"),
-        db.aggregate_rows(stranger, collection, [Aggregate(op="count")]),
-        db.edit_row(stranger, collection, "x", {"amount": 1}, based_on=1),
-        db.update_row(stranger, "Invoices", {"amount": 1}, writer=INTAKE, key="INV-1"),
+        db.query_rows(stranger, collection, RowQuery(), organization_id=ORG),
+        db.get_row(stranger, "Invoices", key="INV-1", organization_id=ORG),
+        db.aggregate_rows(
+            stranger, collection, [Aggregate(op="count")], organization_id=ORG
+        ),
+        db.edit_row(
+            stranger, collection, "x", {"amount": 1}, based_on=1, organization_id=ORG
+        ),
+        db.update_row(
+            stranger,
+            "Invoices",
+            {"amount": 1},
+            writer=INTAKE,
+            key="INV-1",
+            organization_id=ORG,
+        ),
     ):
         with pytest.raises(CollectionNotFoundError):
             await call
-    assert await db.delete_collection(stranger, collection) is False
+    assert (
+        await db.delete_collection(stranger, collection, organization_id=ORG) is False
+    )
     # Writing to a name the stranger lacks makes them their own collection.
-    theirs = await db.write_rows(stranger, "Invoices", [{"x": 1}], writer=INTAKE)
+    theirs = await db.write_rows(
+        stranger, "Invoices", [{"x": 1}], writer=INTAKE, organization_id=ORG
+    )
     assert theirs.collection.id != collection
-    assert (await db.get_row(user_id, "Invoices", key="INV-1")) is not None
+    assert (
+        await db.get_row(user_id, "Invoices", key="INV-1", organization_id=ORG)
+    ) is not None
 
 
 HOSTILE = [
@@ -320,6 +379,7 @@ async def test_field_names_and_values_are_data_not_sql(user_id: str, text: str):
         "Odd",
         [{name: text, "n": 1}, {name: "plain", "n": 2}],
         writer=INTAKE,
+        organization_id=ORG,
     )
 
     found = await db.query_rows(
@@ -330,17 +390,21 @@ async def test_field_names_and_values_are_data_not_sql(user_id: str, text: str):
             search=text,
             sort=Sort(field=name, direction="desc"),
         ),
+        organization_id=ORG,
     )
     total = await db.aggregate_rows(
         user_id,
         "Odd",
         [Aggregate(op="sum", field="n")],
         [Condition(field=name, op="contains", value=text)],
+        organization_id=ORG,
     )
 
     assert [row.values["n"] for row in found.rows] == [1]
     assert total == [1.0]
-    assert (await db.query_rows(user_id, "Odd", RowQuery())).total == 2
+    assert (
+        await db.query_rows(user_id, "Odd", RowQuery(), organization_id=ORG)
+    ).total == 2
 
 
 async def test_filters_sort_search_chips_and_aggregates(user_id: str):
@@ -368,10 +432,16 @@ async def test_filters_sort_search_chips_and_aggregates(user_id: str):
             conditions=[Condition(field="amount", op="gt", value=1000)],
             sort=Sort(field="amount", direction="desc"),
         ),
+        organization_id=ORG,
     )
-    harbour = await db.query_rows(user_id, "Invoices", RowQuery(search="harbour"))
+    harbour = await db.query_rows(
+        user_id, "Invoices", RowQuery(search="harbour"), organization_id=ORG
+    )
     review = await db.query_rows(
-        user_id, "Invoices", RowQuery(chips={"status": ["needs review"]})
+        user_id,
+        "Invoices",
+        RowQuery(chips={"status": ["needs review"]}),
+        organization_id=ORG,
     )
     numbers = await db.aggregate_rows(
         user_id,
@@ -382,6 +452,7 @@ async def test_filters_sort_search_chips_and_aggregates(user_id: str):
             Aggregate(op="max", field="amount"),
         ],
         [Condition(field="status", op="is", value="Booked")],
+        organization_id=ORG,
     )
 
     assert [r.key for r in over.rows] == ["INV-3", "INV-4", "INV-2"]
@@ -400,7 +471,9 @@ async def test_the_owner_changes_the_key_fields_and_name(user_id: str):
     )
 
     with pytest.raises(CollectionError, match="cannot be the key"):
-        await db.change_schema(user_id, collection, SchemaChange(key_field="supplier"))
+        await db.change_schema(
+            user_id, collection, SchemaChange(key_field="supplier"), organization_id=ORG
+        )
     changed = await db.change_schema(
         user_id,
         collection,
@@ -410,6 +483,7 @@ async def test_the_owner_changes_the_key_fields_and_name(user_id: str):
             add_fields=[FieldSpec(name="received", type=FieldType.DATE)],
             key_field="amount",
         ),
+        organization_id=ORG,
     )
 
     assert changed.name == "Supplier invoices"
@@ -419,7 +493,7 @@ async def test_the_owner_changes_the_key_fields_and_name(user_id: str):
         "status",
         "received",
     ]
-    row = await db.get_row(user_id, "supplier invoices", key="6")
+    row = await db.get_row(user_id, "supplier invoices", key="6", organization_id=ORG)
     assert row is not None and "supplier" not in row.values
 
 
@@ -443,31 +517,58 @@ async def test_a_held_value_names_its_workflow_and_keep_mine_declines_it(
     intake = workflow_writer(graph.id)
     collection = await _invoices(user_id)
     row = (await _upsert(user_id, {"invoice_no": "INV-3", "amount": 3400})).rows[0]
-    await db.edit_row(user_id, collection, row.id, {"amount": 340}, based_on=1)
+    await db.edit_row(
+        user_id, collection, row.id, {"amount": 340}, based_on=1, organization_id=ORG
+    )
     await db.update_row(
-        user_id, "Invoices", {"amount": 3700}, writer=intake, key="INV-3"
+        user_id,
+        "Invoices",
+        {"amount": 3700},
+        writer=intake,
+        key="INV-3",
+        organization_id=ORG,
     )
 
-    held = await db.get_row(user_id, collection, key="INV-3")
+    held = await db.get_row(user_id, collection, key="INV-3", organization_id=ORG)
     assert held is not None and held.pending == {"amount": 3700}
     where = held.pending_from["amount"]
     assert (where.writer, where.writer_name) == (intake, graph.name)
     with pytest.raises(StaleRowError):
         await db.keep_pending_values(
-            user_id, collection, row.id, ["amount"], based_on=held.revision - 1
+            user_id,
+            collection,
+            row.id,
+            ["amount"],
+            based_on=held.revision - 1,
+            organization_id=ORG,
         )
     kept = await db.keep_pending_values(
-        user_id, collection, row.id, ["amount"], based_on=held.revision
+        user_id,
+        collection,
+        row.id,
+        ["amount"],
+        based_on=held.revision,
+        organization_id=ORG,
     )
     assert (kept.values["amount"], kept.pending, kept.pending_from) == (340, {}, {})
     assert kept.revision == held.revision + 1
 
     again = await db.update_row(
-        user_id, "Invoices", {"amount": 3700}, writer=intake, key="INV-3"
+        user_id,
+        "Invoices",
+        {"amount": 3700},
+        writer=intake,
+        key="INV-3",
+        organization_id=ORG,
     )
     assert again.pending == {} and again.revision == kept.revision
     newer = await db.update_row(
-        user_id, "Invoices", {"amount": 3900}, writer=intake, key="INV-3"
+        user_id,
+        "Invoices",
+        {"amount": 3900},
+        writer=intake,
+        key="INV-3",
+        organization_id=ORG,
     )
     assert newer.pending == {"amount": 3900}
     assert newer.pending_from["amount"].writer == intake
@@ -481,16 +582,30 @@ async def test_waiting_counts_held_values_and_filters_to_their_rows(user_id: str
             {"invoice_no": key, "supplier": supplier, "amount": 1, "status": None},
         )
     for key, edit in [("B", {"amount": 2}), ("C", {"amount": 2, "status": "Booked"})]:
-        row = await db.get_row(user_id, collection, key=key)
+        row = await db.get_row(user_id, collection, key=key, organization_id=ORG)
         assert row is not None
-        await db.edit_row(user_id, collection, row.id, edit, based_on=row.revision)
+        await db.edit_row(
+            user_id,
+            collection,
+            row.id,
+            edit,
+            based_on=row.revision,
+            organization_id=ORG,
+        )
     await _upsert(user_id, {"invoice_no": "B", "amount": 5})
     await _upsert(user_id, {"invoice_no": "C", "amount": None, "status": "Paid"})
 
-    everything = await db.query_rows(user_id, collection, RowQuery())
-    waiting = await db.query_rows(user_id, collection, RowQuery(waiting_only=True))
+    everything = await db.query_rows(
+        user_id, collection, RowQuery(), organization_id=ORG
+    )
+    waiting = await db.query_rows(
+        user_id, collection, RowQuery(waiting_only=True), organization_id=ORG
+    )
     oko = await db.query_rows(
-        user_id, collection, RowQuery(search="Oko", waiting_only=True)
+        user_id,
+        collection,
+        RowQuery(search="Oko", waiting_only=True),
+        organization_id=ORG,
     )
 
     assert (everything.total, everything.waiting) == (3, 3)
@@ -507,15 +622,21 @@ async def test_dropping_a_field_drops_its_held_value_and_where_it_came_from(
 ):
     collection = await _invoices(user_id)
     row = (await _upsert(user_id, {"invoice_no": "INV-4", "amount": 1})).rows[0]
-    await db.edit_row(user_id, collection, row.id, {"amount": 2}, based_on=1)
+    await db.edit_row(
+        user_id, collection, row.id, {"amount": 2}, based_on=1, organization_id=ORG
+    )
     await _upsert(user_id, {"invoice_no": "INV-4", "amount": 3})
 
-    await db.change_schema(user_id, collection, SchemaChange(remove_fields=["amount"]))
+    await db.change_schema(
+        user_id, collection, SchemaChange(remove_fields=["amount"]), organization_id=ORG
+    )
 
     stored = await CollectionRow.prisma().find_unique(where={"id": row.id})
     assert stored is not None
     assert (stored.pending, stored.pendingFrom) == ({}, {})
-    page = await db.query_rows(user_id, collection, RowQuery(waiting_only=True))
+    page = await db.query_rows(
+        user_id, collection, RowQuery(waiting_only=True), organization_id=ORG
+    )
     assert (page.total, page.waiting) == (0, 0)
 
 
@@ -524,16 +645,19 @@ async def test_renaming_a_field_moves_its_held_value_and_where_it_came_from(
 ):
     collection = await _invoices(user_id)
     row = (await _upsert(user_id, {"invoice_no": "INV-5", "amount": 1})).rows[0]
-    await db.edit_row(user_id, collection, row.id, {"amount": 2}, based_on=1)
+    await db.edit_row(
+        user_id, collection, row.id, {"amount": 2}, based_on=1, organization_id=ORG
+    )
     await _upsert(user_id, {"invoice_no": "INV-5", "amount": 3})
 
     await db.change_schema(
         user_id,
         collection,
         SchemaChange(rename_fields=[FieldRename(field="amount", to="total")]),
+        organization_id=ORG,
     )
 
-    after = await db.get_row(user_id, collection, key="INV-5")
+    after = await db.get_row(user_id, collection, key="INV-5", organization_id=ORG)
     assert after is not None
     assert after.pending == {"total": 3}
     assert after.pending_from["total"].writer == INTAKE

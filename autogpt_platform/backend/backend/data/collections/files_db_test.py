@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 from prisma.models import (
@@ -24,7 +25,7 @@ from backend.api.features.collections import routes
 from backend.api.rest_api import app as rest_app
 from backend.data.user import get_or_create_user
 from backend.data.workspace import WorkspaceFile
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, acting_in
 
 from . import db, rule_dispatch
 from .model import (
@@ -36,6 +37,9 @@ from .model import (
     workflow_writer,
 )
 from .schema import SchemaChange, TypeChange
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -85,6 +89,7 @@ async def expenses(server: SpinTestServer) -> dict[str, Any]:
             FieldSpec(name="receipt", type=FieldType.FILE),
         ],
         key_field="item",
+        organization_id=ORG,
     )
     mine = await _files(user_id, [f"receipt-{n}.pdf" for n in range(6)] + ["lunch.png"])
     theirs = await _files(await _user(), ["payslip.pdf"])
@@ -98,9 +103,10 @@ async def test_a_reference_is_checked_and_reads_back_as_the_owners_file(expenses
         "Expenses",
         [{"item": "Taxi", "receipt": f"workspace://{mine[0]}"}],
         writer=INTAKE,
+        organization_id=ORG,
     )
 
-    taxi = await db.get_row(user, "Expenses", key="Taxi")
+    taxi = await db.get_row(user, "Expenses", key="Taxi", organization_id=ORG)
     assert taxi is not None
     assert taxi.values["receipt"] == [
         {
@@ -128,15 +134,25 @@ async def test_another_users_file_is_refused(expenses, written):
             "Expenses",
             [{"item": "Payslip", "receipt": written(expenses["theirs"])}],
             writer=INTAKE,
+            organization_id=ORG,
         )
-    assert await db.get_row(expenses["user"], "Expenses", key="Payslip") is None
+    assert (
+        await db.get_row(
+            expenses["user"], "Expenses", key="Payslip", organization_id=ORG
+        )
+        is None
+    )
 
 
 async def test_five_files_fit_in_a_cell_and_a_sixth_is_refused(expenses):
     user, mine = expenses["user"], expenses["mine"]
     refs = [f"workspace://{f}" for f in mine[:6]]
     await db.write_rows(
-        user, "Expenses", [{"item": "Trip", "receipt": refs[:5]}], writer=INTAKE
+        user,
+        "Expenses",
+        [{"item": "Trip", "receipt": refs[:5]}],
+        writer=INTAKE,
+        organization_id=ORG,
     )
 
     with pytest.raises(CollectionError, match="at most 5 files"):
@@ -146,6 +162,7 @@ async def test_five_files_fit_in_a_cell_and_a_sixth_is_refused(expenses):
             [{"item": "Trip", "receipt": refs}],
             writer=INTAKE,
             match_on_key=True,
+            organization_id=ORG,
         )
     with pytest.raises(CollectionError, match="by its path"):
         await db.write_rows(
@@ -153,8 +170,9 @@ async def test_five_files_fit_in_a_cell_and_a_sixth_is_refused(expenses):
             "Expenses",
             [{"item": "Path", "receipt": "workspace:///receipt-0.pdf"}],
             writer=INTAKE,
+            organization_id=ORG,
         )
-    trip = await db.get_row(user, "Expenses", key="Trip")
+    trip = await db.get_row(user, "Expenses", key="Trip", organization_id=ORG)
     assert trip is not None and len(trip.values["receipt"]) == 5
 
 
@@ -167,12 +185,13 @@ async def test_a_deleted_file_reads_as_removed_and_clearing_a_cell_keeps_it(
         "Expenses",
         [{"item": "Hotel", "receipt": [f"workspace://{f}" for f in mine[:2]]}],
         writer=INTAKE,
+        organization_id=ORG,
     )
     await UserWorkspaceFile.prisma().update(
         where={"id": mine[0]}, data={"isDeleted": True}
     )
 
-    hotel = await db.get_row(user, "Expenses", key="Hotel")
+    hotel = await db.get_row(user, "Expenses", key="Hotel", organization_id=ORG)
     assert hotel is not None
     assert [r["removed"] for r in hotel.values["receipt"]] == [True, False]
 
@@ -182,10 +201,16 @@ async def test_a_deleted_file_reads_as_removed_and_clearing_a_cell_keeps_it(
         hotel.id,
         {"receipt": [{"file_id": mine[0]}, {"file_id": mine[1]}]},
         based_on=hotel.revision,
+        organization_id=ORG,
     )
     assert [r["file_id"] for r in kept.values["receipt"]] == mine[:2]
     cleared = await db.edit_row(
-        user, expenses["id"], hotel.id, {"receipt": None}, based_on=kept.revision
+        user,
+        expenses["id"],
+        hotel.id,
+        {"receipt": None},
+        based_on=kept.revision,
+        organization_id=ORG,
     )
 
     assert cleared.values.get("receipt") is None
@@ -200,6 +225,7 @@ async def test_history_names_the_files_added_and_removed(expenses):
         "Expenses",
         [{"item": "Dinner", "receipt": f"workspace://{mine[6]}"}],
         writer=INTAKE,
+        organization_id=ORG,
     )
     await db.write_rows(
         user,
@@ -207,13 +233,16 @@ async def test_history_names_the_files_added_and_removed(expenses):
         [{"item": "Dinner", "receipt": f"workspace://{mine[1]}"}],
         writer=INTAKE,
         match_on_key=True,
+        organization_id=ORG,
     )
 
-    dinner = await db.get_row(user, "Expenses", key="Dinner")
+    dinner = await db.get_row(user, "Expenses", key="Dinner", organization_id=ORG)
     assert dinner is not None
     changed = [
         c.changes["receipt"]
-        for c in await db.row_history(user, expenses["id"], dinner.id)
+        for c in await db.row_history(
+            user, expenses["id"], dinner.id, organization_id=ORG
+        )
         if c.kind == "changed" and "receipt" in c.changes
     ]
     assert [(c.old, c.new) for c in changed] == [(["lunch.png"], ["receipt-1.pdf"])]
@@ -232,12 +261,14 @@ async def test_a_file_field_filters_by_empty_and_is_never_a_key_title_or_retyped
         "Expenses",
         [{"item": "Fuel", "receipt": f"workspace://{mine[2]}"}, {"item": "Parking"}],
         writer=INTAKE,
+        organization_id=ORG,
     )
 
     with_receipt = await db.query_rows(
         user,
         expenses["id"],
         RowQuery(conditions=[Condition(field="receipt", op="not_empty")]),
+        organization_id=ORG,
     )
     assert [r.key for r in with_receipt.rows] == ["Fuel"]
     with pytest.raises(CollectionError, match="empty or not_empty only"):
@@ -245,6 +276,7 @@ async def test_a_file_field_filters_by_empty_and_is_never_a_key_title_or_retyped
             user,
             expenses["id"],
             RowQuery(conditions=[Condition(field="receipt", op="is", value="x")]),
+            organization_id=ORG,
         )
     for change, refusal in [
         (SchemaChange(key_field="receipt"), "can't be the key"),
@@ -257,7 +289,7 @@ async def test_a_file_field_filters_by_empty_and_is_never_a_key_title_or_retyped
         ),
     ]:
         with pytest.raises(CollectionError, match=refusal):
-            await db.change_schema(user, expenses["id"], change)
+            await db.change_schema(user, expenses["id"], change, organization_id=ORG)
 
 
 async def test_a_rule_hands_the_workflow_the_first_file_as_a_reference(expenses):
@@ -267,8 +299,9 @@ async def test_a_rule_hands_the_workflow_the_first_file_as_a_reference(expenses)
         "Expenses",
         [{"item": "Flight", "receipt": [f"workspace://{f}" for f in mine[3:5]]}],
         writer=INTAKE,
+        organization_id=ORG,
     )
-    flight = await db.get_row(user, "Expenses", key="Flight")
+    flight = await db.get_row(user, "Expenses", key="Flight", organization_id=ORG)
     assert flight is not None
     collection = await Collection.prisma().find_unique(where={"id": expenses["id"]})
     row = await CollectionRow.prisma().find_unique(where={"id": flight.id})
@@ -295,6 +328,7 @@ async def client(expenses) -> AsyncIterator[tuple[AsyncClient, dict[str, Any]]]:
         "role": "user",
         "email": "noor@example.com",
     }
+    app.dependency_overrides[get_request_context] = acting_in(ORG)
 
     async def flag(*_args: Any, **_kwargs: Any) -> bool:
         return True

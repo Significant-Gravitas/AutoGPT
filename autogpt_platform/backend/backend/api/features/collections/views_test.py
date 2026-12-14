@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 
@@ -26,7 +27,7 @@ from backend.data.collections import db as collections_db
 from backend.data.collections.model import FieldSpec, FieldType, workflow_writer
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, acting_in, join_org
 
 from . import routes
 
@@ -68,6 +69,7 @@ async def desk(server: SpinTestServer) -> dict[str, str]:
             FieldSpec(name="posted_on", type=FieldType.DATE),
         ],
         key_field="keyword",
+        organization_id=await _org(user_id),
     )
     await collections_db.write_rows(
         user_id,
@@ -89,6 +91,7 @@ async def desk(server: SpinTestServer) -> dict[str, str]:
             },
         ],
         writer=workflow_writer(graph.id),
+        organization_id=await _org(user_id),
     )
     return {
         "user_id": user_id,
@@ -116,7 +119,9 @@ def _design(desk: dict[str, str], *sections: dict[str, Any]) -> PageDesign:
 
 async def _resolve(desk: dict[str, str], design: PageDesign):
     with patch(SOURCES_FLAG, AsyncMock(return_value=True)):
-        sources, problems = await check(desk["user_id"], design)
+        sources, problems = await check(
+            desk["user_id"], design, organization_id=await _org(desk["user_id"])
+        )
         return await resolve_page(desk["user_id"], design, sources), problems
 
 
@@ -299,6 +304,7 @@ async def test_the_export_is_every_row_with_formulas_made_inert(desk):
         desk["collection"],
         [{"keyword": '=HYPERLINK("x")', "volume": -40, "status": "New"}],
         writer="otto",
+        organization_id=await _org(user_id),
     )
     app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
     app.include_router(routes.router, prefix="/api")
@@ -308,6 +314,7 @@ async def test_the_export_is_every_row_with_formulas_made_inert(desk):
         "role": "user",
         "email": "jonas@example.com",
     }
+    app.dependency_overrides[get_request_context] = acting_in()
 
     with patch.object(routes, "is_feature_enabled", AsyncMock(return_value=True)):
         async with AsyncClient(
@@ -325,3 +332,11 @@ async def test_the_export_is_every_row_with_formulas_made_inert(desk):
     assert len(rows) == 6
     assert ['\'=HYPERLINK("x")', "-40", "New", ""] in rows
     assert theirs.status_code == 404
+
+
+async def _org(user_id: str) -> str:
+    """The org ``test_create_graph`` files the user's workflows in, which the
+    user's requests, chats and runs here act in too."""
+    organization_id = f"test-org-{user_id}"
+    await join_org(user_id, organization_id)
+    return organization_id

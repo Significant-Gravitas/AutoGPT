@@ -1629,7 +1629,14 @@ model Page {
   chatSessionId String?
   ChatSession   ChatSession? @relation(fields: [chatSessionId], references: [id], onDelete: SetNull)
 
+  // The organization and team the page was made in; it is never read from another.
+  organizationId String
+  teamId         String?
+  Team           Team?   @relation(fields: [teamId], references: [id], onDelete: SetNull)
+
   @@index([userId])
+  @@index([organizationId, userId])
+  @@index([teamId])
 }
 
 // A table the user owns: named, typed fields and rows, behind `collections`.
@@ -1669,7 +1676,14 @@ model Collection {
   Notes       CollectionRowNote[]
   DeletedRows CollectionDeletedRow[]
 
-  @@unique([userId, nameKey])
+  // The organization and team the collection was made in; it is never read from another.
+  organizationId String
+  teamId         String?
+  Team           Team?   @relation(fields: [teamId], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, userId, nameKey])
+  @@index([userId])
+  @@index([teamId])
 }
 
 model CollectionRow {
@@ -4035,6 +4049,8 @@ model Team {
   LibraryAgents  LibraryAgent[]
   LibraryFolders LibraryFolder[]
   Experts        Expert[]
+  Pages          Page[]
+  Collections    Collection[]
   Webhooks       IntegrationWebhook[]
   APIKeys        APIKey[]
   Credentials    IntegrationCredential[] @relation("TeamCredentials")

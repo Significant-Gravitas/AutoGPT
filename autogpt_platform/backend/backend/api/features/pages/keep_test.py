@@ -21,6 +21,9 @@ from . import db as pages_db
 from . import keep
 from .design import PageDesign
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 INVOICES = [{"invoice": f"INV-{i}", "amount": i * 10} for i in range(1, 26)]
@@ -70,7 +73,10 @@ async def page(server: SpinTestServer) -> dict[str, str]:
         }
     )
     created = await pages_db.create_page(
-        user.id, "Invoices", design.model_dump(mode="json", exclude_none=True)
+        user.id,
+        "Invoices",
+        design.model_dump(mode="json", exclude_none=True),
+        organization_id=ORG,
     )
     return {"user": user.id, "page": created.id, "graph": graph.id}
 
@@ -92,12 +98,17 @@ async def test_the_whole_output_is_kept_not_the_rows_the_page_shows(
         executions.return_value.get_graph_execution = AsyncMock(
             return_value=_run(page["graph"])
         )
-        result = await keep.keep_result_table(page["user"], page["page"], 1, _keep(1))
+        result = await keep.keep_result_table(
+            page["user"], page["page"], 1, _keep(1), organization_id=ORG
+        )
 
     assert result.added == 25
     assert [f.name for f in result.collection.fields] == ["Invoice", "Amount"]
     rows = await collections_db.query_rows(
-        page["user"], result.collection.id, RowQuery(limit=50)
+        page["user"],
+        result.collection.id,
+        RowQuery(limit=50),
+        organization_id=ORG,
     )
     assert {r.values["Invoice"] for r in rows.rows} == {i["invoice"] for i in INVOICES}
 
@@ -108,7 +119,9 @@ async def test_a_block_that_is_no_table_is_refused(page: dict[str, str]) -> None
             return_value=_run(page["graph"])
         )
         with pytest.raises(CollectionError, match="isn't a table"):
-            await keep.keep_result_table(page["user"], page["page"], 1, _keep(0))
+            await keep.keep_result_table(
+                page["user"], page["page"], 1, _keep(0), organization_id=ORG
+            )
 
 
 async def test_a_run_of_another_workflow_or_a_section_without_one_is_not_found(
@@ -119,6 +132,10 @@ async def test_a_run_of_another_workflow_or_a_section_without_one_is_not_found(
             return_value=_run("someone-elses-graph")
         )
         with pytest.raises(NotFoundError, match="no longer available"):
-            await keep.keep_result_table(page["user"], page["page"], 1, _keep(1))
+            await keep.keep_result_table(
+                page["user"], page["page"], 1, _keep(1), organization_id=ORG
+            )
         with pytest.raises(NotFoundError, match="no workflow"):
-            await keep.keep_result_table(page["user"], page["page"], 0, _keep(1))
+            await keep.keep_result_table(
+                page["user"], page["page"], 0, _keep(1), organization_id=ORG
+            )

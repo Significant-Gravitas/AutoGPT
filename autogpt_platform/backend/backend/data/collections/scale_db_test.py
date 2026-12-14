@@ -13,6 +13,9 @@ from prisma.models import Collection
 
 from backend.api.features.collections.routes import csv_pages
 from backend.copilot.tools import collections_tool
+
+# The organization every collection and page here is made in.
+from backend.data.collections.tenancy import Tenancy
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -29,6 +32,8 @@ from .model import (
     workflow_writer,
 )
 from .query import Params, where_clause
+
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -52,7 +57,9 @@ async def test_the_stored_count_stays_true_under_concurrent_adds_and_deletes(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
     collection_id = await _tickets(user_id, 12)
-    page = await db.query_rows(user_id, collection_id, RowQuery(limit=12))
+    page = await db.query_rows(
+        user_id, collection_id, RowQuery(limit=12), organization_id=ORG
+    )
     doomed = [row.id for row in page.rows]
     # Two writers, an add and a delete, open their transactions together; the
     # pool may hold the rest back until one finishes.
@@ -70,25 +77,34 @@ async def test_the_stored_count_stays_true_under_concurrent_adds_and_deletes(
     monkeypatch.setattr(db, "_lock", all_start_together)
     await asyncio.wait_for(
         asyncio.gather(
-            db.delete_rows(user_id, "Tickets", row_ids=doomed[:4], writer=SYNC),
+            db.delete_rows(
+                user_id, "Tickets", row_ids=doomed[:4], writer=SYNC, organization_id=ORG
+            ),
             *[
                 db.write_rows(
                     user_id,
                     "Tickets",
                     [{"ticket": f"N-{batch}-{n}"} for n in range(5)],
                     writer=SYNC,
+                    organization_id=ORG,
                 )
                 for batch in range(3)
             ],
-            db.delete_rows(user_id, "Tickets", row_ids=doomed[4:7], writer=SYNC),
+            db.delete_rows(
+                user_id,
+                "Tickets",
+                row_ids=doomed[4:7],
+                writer=SYNC,
+                organization_id=ORG,
+            ),
         ),
         timeout=60,
     )
 
     assert await _real_count(collection_id) == (12 + 15 - 7, 12 + 15 - 7)
-    listed = await db.get_collection(user_id, collection_id)
+    listed = await db.get_collection(user_id, collection_id, organization_id=ORG)
     assert listed is not None and listed.row_count == 20
-    await db.delete_collection(user_id, collection_id)
+    await db.delete_collection(user_id, collection_id, organization_id=ORG)
     assert await Collection.prisma().find_unique(where={"id": collection_id}) is None
 
 
@@ -103,6 +119,7 @@ async def _tickets(user_id: str, count: int) -> str:
             FieldSpec(name="points", type=FieldType.NUMBER),
         ],
         key_field="ticket",
+        organization_id=ORG,
     )
     rows: list[dict[str, Any]] = []
     for n in range(count):
@@ -116,7 +133,7 @@ async def _tickets(user_id: str, count: int) -> str:
         if n % 4:
             row["points"] = n % 7
         rows.append(row)
-    await db.write_rows(user_id, "Tickets", rows, writer=SYNC)
+    await db.write_rows(user_id, "Tickets", rows, writer=SYNC, organization_id=ORG)
     return created.id
 
 
@@ -193,7 +210,10 @@ async def _old_ids(collection_id: str, user_id: str, sql: str, *args: Any) -> se
 
 async def _new_ids(user_id: str, collection_id: str, query: RowQuery) -> set[str]:
     page = await db.query_rows(
-        user_id, collection_id, query.model_copy(update={"limit": 200})
+        user_id,
+        collection_id,
+        query.model_copy(update={"limit": 200}),
+        organization_id=ORG,
     )
     return {row.id for row in page.rows}
 
@@ -210,14 +230,19 @@ async def test_a_cursor_visits_every_row_once_while_rows_are_added(
     before = {
         row.id
         for row in (
-            await db.query_rows(user_id, collection_id, RowQuery(limit=200))
+            await db.query_rows(
+                user_id, collection_id, RowQuery(limit=200), organization_id=ORG
+            )
         ).rows
     }
     seen: list[str] = []
     cursor: str | None = None
     for turn in range(10):
         page = await db.query_rows(
-            user_id, collection_id, RowQuery(sort=sort, limit=50, cursor=cursor)
+            user_id,
+            collection_id,
+            RowQuery(sort=sort, limit=50, cursor=cursor),
+            organization_id=ORG,
         )
         seen += [row.id for row in page.rows]
         await db.write_rows(
@@ -225,6 +250,7 @@ async def test_a_cursor_visits_every_row_once_while_rows_are_added(
             "Tickets",
             [{"ticket": f"late-{turn}-{n}", "points": n} for n in range(3)],
             writer=SYNC,
+            organization_id=ORG,
         )
         cursor = page.next_cursor
         if cursor is None:
@@ -236,7 +262,9 @@ async def test_a_cursor_visits_every_row_once_while_rows_are_added(
 
 async def test_a_cursor_from_another_order_is_refused(user_id: str):
     collection_id = await _tickets(user_id, 60)
-    page = await db.query_rows(user_id, collection_id, RowQuery(limit=50))
+    page = await db.query_rows(
+        user_id, collection_id, RowQuery(limit=50), organization_id=ORG
+    )
     assert page.next_cursor is not None
 
     with pytest.raises(db.CollectionError, match="another sort order"):
@@ -244,14 +272,17 @@ async def test_a_cursor_from_another_order_is_refused(user_id: str):
             user_id,
             collection_id,
             RowQuery(sort=Sort(field="points"), cursor=page.next_cursor),
+            organization_id=ORG,
         )
     with pytest.raises(db.CollectionError, match="isn't one this list gave"):
-        await db.query_rows(user_id, collection_id, RowQuery(cursor="not-a-cursor"))
+        await db.query_rows(
+            user_id, collection_id, RowQuery(cursor="not-a-cursor"), organization_id=ORG
+        )
 
 
 async def test_the_gin_index_serves_a_status_filter(user_id: str):
     collection_id = await _tickets(user_id, 30)
-    listed = await db.get_collection(user_id, collection_id)
+    listed = await db.get_collection(user_id, collection_id, organization_id=ORG)
     assert listed is not None
     params = Params(user_id, collection_id)
     where = where_clause(
@@ -277,19 +308,35 @@ async def test_the_gin_index_serves_a_status_filter(user_id: str):
 
 async def test_the_waiting_count_reads_only_the_rows_holding_a_value(user_id: str):
     collection_id = await _tickets(user_id, 30)
-    page = await db.query_rows(user_id, collection_id, RowQuery(limit=1))
+    page = await db.query_rows(
+        user_id, collection_id, RowQuery(limit=1), organization_id=ORG
+    )
     (first,) = page.rows
     await db.edit_row(
-        user_id, collection_id, first.id, {"points": 7}, based_on=first.revision
+        user_id,
+        collection_id,
+        first.id,
+        {"points": 7},
+        based_on=first.revision,
+        organization_id=ORG,
     )
-    await db.update_row(user_id, "Tickets", {"points": 8}, writer=SYNC, row_id=first.id)
+    await db.update_row(
+        user_id,
+        "Tickets",
+        {"points": 8},
+        writer=SYNC,
+        row_id=first.id,
+        organization_id=ORG,
+    )
 
     async with transaction() as tx:
         await tx.execute_raw("SET LOCAL enable_seqscan = off")
         plan = await query_raw_with_schema(
             "EXPLAIN " + db.WAITING_SQL, collection_id, user_id, client=tx
         )
-    whole = await db.query_rows(user_id, collection_id, RowQuery(limit=1))
+    whole = await db.query_rows(
+        user_id, collection_id, RowQuery(limit=1), organization_id=ORG
+    )
 
     assert any(
         "CollectionRow_collectionId_held_idx" in line["QUERY PLAN"] for line in plan
@@ -299,10 +346,10 @@ async def test_the_waiting_count_reads_only_the_rows_holding_a_value(user_id: st
 
 async def test_the_export_streams_every_row_a_page_at_a_time(user_id: str):
     collection_id = await _tickets(user_id, 450)
-    listed = await db.get_collection(user_id, collection_id)
+    listed = await db.get_collection(user_id, collection_id, organization_id=ORG)
     assert listed is not None
 
-    chunks = [chunk async for chunk in csv_pages(user_id, listed)]
+    chunks = [chunk async for chunk in csv_pages(user_id, listed, organization_id=ORG)]
 
     lines = "".join(chunks).splitlines()
     assert len(chunks) == 1 + 3
@@ -330,11 +377,18 @@ async def test_summarize_counts_and_groups_without_paging(user_id: str):
         },
         "",
         "session",
+        Tenancy(organization_id=ORG),
     )
-    grouped = await collections_tool._summarize(user_id, args, "", "session")
+    grouped = await collections_tool._summarize(
+        user_id, args, "", "session", Tenancy(organization_id=ORG)
+    )
 
     assert getattr(total, "value") == len([n for n in range(70) if n % 3 == 1])
     assert getattr(grouped, "groups") == await db.group_rows(
-        user_id, "Tickets", "status", Aggregate(op="sum", field="points")
+        user_id,
+        "Tickets",
+        "status",
+        Aggregate(op="sum", field="points"),
+        organization_id=ORG,
     )
     assert getattr(grouped, "groups")

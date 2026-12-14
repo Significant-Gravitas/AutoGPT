@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 
@@ -22,7 +23,7 @@ from backend.data.execution import ExecutionTrigger, create_graph_execution
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.exceptions import NotFoundError
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, acting_in, join_org
 
 from . import db as pages_db
 from . import routes
@@ -80,6 +81,7 @@ async def client(owned: tuple[str, str]) -> AsyncIterator[tuple[AsyncClient, dic
         "role": "user",
         "email": "page@example.com",
     }
+    app.dependency_overrides[get_request_context] = acting_in()
     with patch.object(routes, "is_feature_enabled", AsyncMock(return_value=True)):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -91,9 +93,19 @@ async def test_a_save_keeps_the_design_it_replaces_and_restore_swaps_them(
     owned: tuple[str, str],
 ) -> None:
     user_id, workflow = owned
-    page = await pages_db.create_page(user_id, "First", _design("First", workflow))
+    page = await pages_db.create_page(
+        user_id,
+        "First",
+        _design("First", workflow),
+        organization_id=await _org(user_id),
+    )
     saved = await pages_db.save_page_design(
-        user_id, page.id, "Second", _design("Second", workflow), based_on=1
+        user_id,
+        page.id,
+        "Second",
+        _design("Second", workflow),
+        based_on=1,
+        organization_id=await _org(user_id),
     )
 
     assert (saved.revision, saved.design["title"], saved.previous_design) == (
@@ -101,7 +113,9 @@ async def test_a_save_keeps_the_design_it_replaces_and_restore_swaps_them(
         "Second",
         _design("First", workflow),
     )
-    restored = await pages_db.restore_previous(user_id, page.id)
+    restored = await pages_db.restore_previous(
+        user_id, page.id, organization_id=await _org(user_id)
+    )
     assert (restored.revision, restored.design["title"]) == (3, "First")
     assert restored.previous_design == _design("Second", workflow)
 
@@ -110,37 +124,73 @@ async def test_a_save_based_on_an_older_revision_is_refused(
     owned: tuple[str, str]
 ) -> None:
     user_id, workflow = owned
-    page = await pages_db.create_page(user_id, "Page", _design("Page", workflow))
+    page = await pages_db.create_page(
+        user_id, "Page", _design("Page", workflow), organization_id=await _org(user_id)
+    )
     await pages_db.save_page_design(
-        user_id, page.id, "B", _design("B", workflow), based_on=1
+        user_id,
+        page.id,
+        "B",
+        _design("B", workflow),
+        based_on=1,
+        organization_id=await _org(user_id),
     )
 
     with pytest.raises(pages_db.StaleRevisionError):
         await pages_db.save_page_design(
-            user_id, page.id, "C", _design("C", workflow), based_on=1
+            user_id,
+            page.id,
+            "C",
+            _design("C", workflow),
+            based_on=1,
+            organization_id=await _org(user_id),
         )
-    stored = await pages_db.get_page(user_id, page.id)
+    stored = await pages_db.get_page(
+        user_id, page.id, organization_id=await _org(user_id)
+    )
     assert stored is not None and stored.design["title"] == "B"
 
 
 async def test_one_user_keeps_at_most_the_page_limit(owned: tuple[str, str]) -> None:
     user_id, workflow = owned
     with patch.object(pages_db, "MAX_PAGES_PER_USER", 1):
-        await pages_db.create_page(user_id, "One", _design("One", workflow))
+        await pages_db.create_page(
+            user_id,
+            "One",
+            _design("One", workflow),
+            organization_id=await _org(user_id),
+        )
         with pytest.raises(ValueError, match="most pages"):
-            await pages_db.create_page(user_id, "Two", _design("Two", workflow))
+            await pages_db.create_page(
+                user_id,
+                "Two",
+                _design("Two", workflow),
+                organization_id=await _org(user_id),
+            )
 
 
 async def test_a_pin_moves_off_the_page_that_had_it(owned: tuple[str, str]) -> None:
     user_id, workflow = owned
-    first = await pages_db.create_page(user_id, "A", _design("A", workflow))
-    second = await pages_db.create_page(user_id, "B", _design("B", workflow))
+    first = await pages_db.create_page(
+        user_id, "A", _design("A", workflow), organization_id=await _org(user_id)
+    )
+    second = await pages_db.create_page(
+        user_id, "B", _design("B", workflow), organization_id=await _org(user_id)
+    )
 
-    await pages_db.set_page_pin(user_id, first.id, workflow)
-    await pages_db.set_page_pin(user_id, second.id, workflow)
+    await pages_db.set_page_pin(
+        user_id, first.id, workflow, organization_id=await _org(user_id)
+    )
+    await pages_db.set_page_pin(
+        user_id, second.id, workflow, organization_id=await _org(user_id)
+    )
 
-    pinned = await pages_db.get_pinned_page(user_id, workflow)
-    unpinned = await pages_db.get_page(user_id, first.id)
+    pinned = await pages_db.get_pinned_page(
+        user_id, workflow, organization_id=await _org(user_id)
+    )
+    unpinned = await pages_db.get_page(
+        user_id, first.id, organization_id=await _org(user_id)
+    )
     assert pinned is not None and pinned.id == second.id
     assert unpinned is not None and unpinned.pinned_library_agent_id is None
 
@@ -151,10 +201,14 @@ async def test_a_page_cannot_be_pinned_to_another_users_workflow(
     user_id, workflow = owned
     other = await _user()
     theirs = await _workflow(server, other)
-    page = await pages_db.create_page(user_id, "A", _design("A", workflow))
+    page = await pages_db.create_page(
+        user_id, "A", _design("A", workflow), organization_id=await _org(user_id)
+    )
 
     with pytest.raises(NotFoundError):
-        await pages_db.set_page_pin(user_id, page.id, theirs)
+        await pages_db.set_page_pin(
+            user_id, page.id, theirs, organization_id=await _org(user_id)
+        )
 
 
 @pytest.mark.parametrize("reference", ["another_users", "deleted", "made_up"])
@@ -175,7 +229,9 @@ async def test_a_section_on_a_workflow_the_owner_cannot_read_says_no_longer_avai
         target = str(uuid.uuid4())
     design = _design("Page", workflow)
     design["sections"].append({"kind": "recent_runs", "workflow": target})
-    page = await pages_db.create_page(user_id, "Page", design)
+    page = await pages_db.create_page(
+        user_id, "Page", design, organization_id=await _org(user_id)
+    )
 
     response = await http.get(f"/api/pages/{page.id}")
 
@@ -199,7 +255,10 @@ async def test_a_lost_input_leaves_only_the_form_stale(
     user_id, workflow = owned
     http, _ = client
     page = await pages_db.create_page(
-        user_id, "Page", _design("Page", workflow, "input_gone")
+        user_id,
+        "Page",
+        _design("Page", workflow, "input_gone"),
+        organization_id=await _org(user_id),
     )
 
     sections = (await http.get(f"/api/pages/{page.id}")).json()["sections"]
@@ -216,8 +275,12 @@ async def test_another_users_page_and_pin_answer_404(
 ) -> None:
     user_id, workflow = owned
     http, as_user = client
-    page = await pages_db.create_page(user_id, "Mine", _design("Mine", workflow))
-    await pages_db.set_page_pin(user_id, page.id, workflow)
+    page = await pages_db.create_page(
+        user_id, "Mine", _design("Mine", workflow), organization_id=await _org(user_id)
+    )
+    await pages_db.set_page_pin(
+        user_id, page.id, workflow, organization_id=await _org(user_id)
+    )
     assert (await http.get(f"/api/pages/pinned/{workflow}")).status_code == 200
 
     as_user["id"] = await _user()
@@ -242,7 +305,9 @@ async def test_the_edit_routes_reorder_remove_rename_restore_and_delete(
 ) -> None:
     user_id, workflow = owned
     http, _ = client
-    page = await pages_db.create_page(user_id, "Page", _design("Page", workflow))
+    page = await pages_db.create_page(
+        user_id, "Page", _design("Page", workflow), organization_id=await _org(user_id)
+    )
 
     moved = await http.patch(
         f"/api/pages/{page.id}", json={"order": [2, 0, 1], "title": "Renamed"}
@@ -270,7 +335,9 @@ async def test_the_tool_previews_saves_updates_reads_and_refuses_a_stale_save(
 ) -> None:
     user_id, workflow = owned
     tool = DesignPageTool()
-    session = await create_chat_session(user_id, dry_run=False)
+    session = await create_chat_session(
+        user_id, dry_run=False, organization_id=await _org(user_id)
+    )
 
     async def call(**kwargs: Any) -> dict[str, Any]:
         result = await tool.execute(
@@ -285,7 +352,10 @@ async def test_the_tool_previews_saves_updates_reads_and_refuses_a_stale_save(
     ):
         catalogue = await call()
         preview = await call(page=_design("Preview", workflow))
-        assert await pages_db.list_pages(user_id) == []
+        assert (
+            await pages_db.list_pages(user_id, organization_id=await _org(user_id))
+            == []
+        )
         created = await call(
             page=_design("First", workflow), save=True, pin_to_workflow=workflow
         )
@@ -319,7 +389,9 @@ async def test_the_tool_previews_saves_updates_reads_and_refuses_a_stale_save(
         foreign["error"] == "invalid_page"
         and "no longer available" in foreign["message"]
     )
-    stored = await pages_db.get_page(user_id, page_id)
+    stored = await pages_db.get_page(
+        user_id, page_id, organization_id=await _org(user_id)
+    )
     assert stored is not None and stored.chat_session_id == session.session_id
 
 
@@ -327,7 +399,9 @@ async def test_the_tool_says_unavailable_without_the_flag(
     owned: tuple[str, str]
 ) -> None:
     user_id, workflow = owned
-    session = ChatSession.new(user_id=user_id, dry_run=False)
+    session = ChatSession.new(
+        user_id=user_id, dry_run=False, organization_id=await _org(user_id)
+    )
     with patch(
         "backend.copilot.tools.design_page.is_feature_enabled",
         AsyncMock(return_value=False),
@@ -339,7 +413,7 @@ async def test_the_tool_says_unavailable_without_the_flag(
         json.loads(result.output) if isinstance(result.output, str) else result.output
     )
     assert output["error"] == "unavailable"
-    assert await pages_db.list_pages(user_id) == []
+    assert await pages_db.list_pages(user_id, organization_id=await _org(user_id)) == []
 
 
 async def test_reads_and_started_runs_count_until_a_page_names_the_workflow(
@@ -360,7 +434,9 @@ async def test_reads_and_started_runs_count_until_a_page_names_the_workflow(
         )
     since = datetime.now(timezone.utc) - timedelta(days=14)
 
-    found = await pages_db.repeated_workflows(user_id, since, 2)
+    found = await pages_db.repeated_workflows(
+        user_id, since, 2, organization_id=await _org(user_id)
+    )
 
     # The scheduled run is not the user coming back for the workflow.
     assert found == [
@@ -368,9 +444,35 @@ async def test_reads_and_started_runs_count_until_a_page_names_the_workflow(
             library_agent_id=workflow, name=agent.name, reads=1, runs=1
         )
     ]
-    assert await pages_db.repeated_workflows(user_id, since, 3) == []
     assert (
-        await pages_db.repeated_workflows(user_id, datetime.now(timezone.utc), 1) == []
+        await pages_db.repeated_workflows(
+            user_id, since, 3, organization_id=await _org(user_id)
+        )
+        == []
     )
-    await pages_db.create_page(user_id, "Numbers", _design("Numbers", workflow))
-    assert await pages_db.repeated_workflows(user_id, since, 2) == []
+    assert (
+        await pages_db.repeated_workflows(
+            user_id, datetime.now(timezone.utc), 1, organization_id=await _org(user_id)
+        )
+        == []
+    )
+    await pages_db.create_page(
+        user_id,
+        "Numbers",
+        _design("Numbers", workflow),
+        organization_id=await _org(user_id),
+    )
+    assert (
+        await pages_db.repeated_workflows(
+            user_id, since, 2, organization_id=await _org(user_id)
+        )
+        == []
+    )
+
+
+async def _org(user_id: str) -> str:
+    """The org ``test_create_graph`` files the user's workflows in, which the
+    user's requests, chats and runs here act in too."""
+    organization_id = f"test-org-{user_id}"
+    await join_org(user_id, organization_id)
+    return organization_id

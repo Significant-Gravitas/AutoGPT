@@ -11,6 +11,9 @@ from backend.util.service import _build_return_adapter
 from . import db
 from .db import PageRecord
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 RECORD = PageRecord(
     id="page-1",
     title="Posts",
@@ -20,6 +23,7 @@ RECORD = PageRecord(
     pinned_library_agent_id="lib-1",
     chat_session_id="chat-1",
     updated_at=datetime(2026, 11, 21, 12, tzinfo=UTC),
+    organization_id=ORG,
 )
 
 

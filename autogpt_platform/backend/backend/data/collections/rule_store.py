@@ -33,8 +33,10 @@ GONE_WORKFLOW = "A workflow no longer in your library"
 PAUSED_NOTICES_SHOWN = 20
 
 
-async def list_rules(user_id: str, collection: str) -> list[CollectionRuleInfo]:
-    found = await _collection(user_id, collection)
+async def list_rules(
+    user_id: str, collection: str, *, organization_id: str
+) -> list[CollectionRuleInfo]:
+    found = await _collection(user_id, collection, organization_id)
     stored = await CollectionRule.prisma().find_many(
         where={"collectionId": found.id, "userId": user_id},
         order=[{"createdAt": "asc"}, {"id": "asc"}],
@@ -43,11 +45,17 @@ async def list_rules(user_id: str, collection: str) -> list[CollectionRuleInfo]:
 
 
 async def set_rule(
-    user_id: str, collection: str, spec: RuleSpec, workflow: RuleWorkflow
+    user_id: str,
+    collection: str,
+    spec: RuleSpec,
+    workflow: RuleWorkflow,
+    *,
+    organization_id: str,
 ) -> CollectionRuleInfo:
-    """Add the rule, or replace the one of the same name."""
+    """Add the rule, or replace the one of the same name; either way it then
+    runs as *user_id*."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection)
+        locked = await _lock(tx, user_id, collection, organization_id)
         fields = FieldSet(stored_fields(locked.fields))
         field = _event_field(spec, fields)
         value = _event_value(spec, field)
@@ -72,6 +80,7 @@ async def set_rule(
             "dailyCap": spec.daily_cap,
             "monthlyCapCents": spec.monthly_cap_cents,
             "failedStarts": 0,
+            "userId": user_id,
         }
         rule = (
             await CollectionRule.prisma(tx).update(where={"id": existing.id}, data=data)
@@ -80,7 +89,6 @@ async def set_rule(
                 data={
                     **data,
                     "collectionId": locked.id,
-                    "userId": user_id,
                     "name": spec.name.strip(),
                 }
             )
@@ -96,10 +104,12 @@ async def estimate_rule(
     spec: RuleSpec,
     workflow: RuleWorkflow,
     runs_per_day: float | None = None,
+    *,
+    organization_id: str,
 ) -> rule_cost.RuleEstimate:
     """What the rule would cost a month, without setting it; *runs_per_day* is
     how often the user said it would run."""
-    found = await _collection(user_id, collection)
+    found = await _collection(user_id, collection, organization_id)
     fields = FieldSet(stored_fields(found.fields))
     field = _event_field(spec, fields)
     value = _event_value(spec, field)
@@ -110,12 +120,17 @@ async def estimate_rule(
 
 
 async def update_rule(
-    user_id: str, collection: str, rule_id: str, update: RuleUpdate
+    user_id: str,
+    collection: str,
+    rule_id: str,
+    update: RuleUpdate,
+    *,
+    organization_id: str,
 ) -> CollectionRuleInfo:
     """Switch a rule on or off, lower its run caps or change its monthly limit;
     switching it on unpauses it."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection)
+        locked = await _lock(tx, user_id, collection, organization_id)
         rule = await _rule(tx, user_id, locked.id, rule_id)
         data: dict[str, Any] = {}
         if update.enabled is not None:
@@ -134,10 +149,12 @@ async def update_rule(
     return (await _infos(user_id, [saved]))[0]
 
 
-async def delete_rule(user_id: str, collection: str, rule: str) -> bool:
+async def delete_rule(
+    user_id: str, collection: str, rule: str, *, organization_id: str
+) -> bool:
     """Delete the rule named, or with this id."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection)
+        locked = await _lock(tx, user_id, collection, organization_id)
         deleted = await CollectionRule.prisma(tx).delete_many(
             where={
                 "collectionId": locked.id,
@@ -344,10 +361,11 @@ async def _rule(
     return rule
 
 
-async def _collection(user_id: str, ref: str) -> Collection:
+async def _collection(user_id: str, ref: str, organization_id: str) -> Collection:
     found = await Collection.prisma().find_first(
         where={
             "userId": user_id,
+            "organizationId": organization_id,
             "OR": [{"id": ref}, {"nameKey": ref.strip().casefold()}],
         }
     )
@@ -356,14 +374,16 @@ async def _collection(user_id: str, ref: str) -> Collection:
     return found
 
 
-async def _lock(tx: Any, user_id: str, ref: str) -> Collection:
+async def _lock(tx: Any, user_id: str, ref: str, organization_id: str) -> Collection:
     found = await query_raw_with_schema(
         'SELECT "id" FROM {schema_prefix}"Collection" '
-        'WHERE "userId" = $1 AND ("id" = $2 OR "nameKey" = $3) '
+        'WHERE "userId" = $1 AND "organizationId" = $4 '
+        'AND ("id" = $2 OR "nameKey" = $3) '
         'ORDER BY ("id" = $2) DESC LIMIT 1 FOR UPDATE',
         user_id,
         ref,
         ref.strip().casefold(),
+        organization_id,
         client=tx,
     )
     if not found:

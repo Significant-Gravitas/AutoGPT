@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 
@@ -15,9 +16,12 @@ from backend.api.rest_api import app as rest_app
 from backend.data.collections import db
 from backend.data.collections.import_model import MAX_IMPORT_BYTES
 from backend.data.user import get_or_create_user
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, acting_in
 
 from . import import_routes
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -41,6 +45,7 @@ async def client(user_id: str) -> AsyncIterator[AsyncClient]:
     app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
     app.include_router(import_routes.router, prefix="/api")
     app.dependency_overrides[get_jwt_payload] = lambda: _payload(user_id)
+    app.dependency_overrides[get_request_context] = acting_in(ORG)
     with patch.object(import_routes, "is_feature_enabled", return_value=True):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
@@ -72,7 +77,7 @@ async def test_a_file_is_previewed_then_imported(
 
     assert imported.status_code == 200, imported.text
     assert imported.json()["added"] == 2
-    info = await db.get_collection(user_id, "Invoices")
+    info = await db.get_collection(user_id, "Invoices", organization_id=ORG)
     assert info is not None and info.key_field == "invoice"
 
 
@@ -116,13 +121,16 @@ async def test_a_shown_table_is_kept(client: AsyncClient, user_id: str) -> None:
 
     assert kept.status_code == 200, kept.text
     assert kept.json()["added"] == 2
-    assert await db.get_collection(user_id, "Suppliers") is not None
+    assert (
+        await db.get_collection(user_id, "Suppliers", organization_id=ORG) is not None
+    )
 
 
 async def test_with_the_flag_off_every_route_answers_404(user_id: str) -> None:
     app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
     app.include_router(import_routes.router, prefix="/api")
     app.dependency_overrides[get_jwt_payload] = lambda: _payload(user_id)
+    app.dependency_overrides[get_request_context] = acting_in(ORG)
     with patch.object(import_routes, "is_feature_enabled", return_value=False):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"

@@ -4,10 +4,14 @@ import logging
 import time
 import uuid
 from contextlib import ExitStack
-from typing import Sequence, cast
+from typing import Any, Callable, Sequence, cast
 from unittest.mock import patch
 
+import fastapi
+import prisma.models
 from autogpt_libs.auth import get_user_id
+from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from autogpt_libs.auth.models import RequestContext
 
 from backend.api.rest_api import AgentServer
 from backend.blocks._base import Block, BlockSchema
@@ -143,6 +147,51 @@ class SpinTestServer:
         self.agent_server.set_test_dependency_overrides(
             {get_user_id: self.test_get_user_id}
         )
+
+
+def acting_in(organization_id: str | None = None) -> Callable[..., RequestContext]:
+    """A ``get_request_context`` override: the signed-in user, as the owner of
+    *organization_id*, in its org-home context. Without one, the org
+    ``AgentServer.test_create_graph`` files that user's workflows in."""
+
+    def context(
+        payload: dict[str, Any] = fastapi.Security(get_jwt_payload),
+    ) -> RequestContext:
+        return RequestContext(
+            user_id=payload["sub"],
+            org_id=organization_id or f"test-org-{payload['sub']}",
+            team_id=None,
+            is_org_owner=True,
+            is_org_admin=True,
+            is_org_billing_manager=False,
+            is_team_admin=False,
+            is_team_billing_manager=False,
+            seat_status="ACTIVE",
+        )
+
+    return context
+
+
+async def join_org(user_id: str, organization_id: str) -> None:
+    """Make *user_id* an active admin of *organization_id*, made if missing."""
+    await prisma.models.Organization.prisma().upsert(
+        where={"id": organization_id},
+        data={
+            "create": {
+                "id": organization_id,
+                "name": organization_id,
+                "slug": organization_id,
+            },
+            "update": {},
+        },
+    )
+    await prisma.models.OrgMember.prisma().upsert(
+        where={"orgId_userId": {"orgId": organization_id, "userId": user_id}},
+        data={
+            "create": {"orgId": organization_id, "userId": user_id, "isAdmin": True},
+            "update": {},
+        },
+    )
 
 
 def _services_died(died: list[str]) -> RuntimeError:

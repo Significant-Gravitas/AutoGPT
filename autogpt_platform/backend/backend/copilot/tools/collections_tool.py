@@ -46,6 +46,7 @@ from backend.data.collections.rule_model import (
     RuleSpec,
 )
 from backend.data.collections.schema import SchemaChange
+from backend.data.collections.tenancy import Tenancy, acting_tenancy
 from backend.data.db_accessors import collection_rules_db, collections_db
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
@@ -225,7 +226,10 @@ class CollectionTool(BaseTool):
         if not await is_feature_enabled(Flag.COLLECTIONS, user_id):
             return bound
         try:
-            estimate = await _estimate(user_id, args)
+            tenancy = await acting_tenancy(
+                user_id, session.organization_id, session.team_id
+            )
+            estimate = await _estimate(user_id, args, tenancy)
         except (CollectionError, NotFoundError, ValidationError):
             # set_rule refuses with its own message.
             return bound
@@ -253,25 +257,37 @@ class CollectionTool(BaseTool):
             return _error(_QUOTE_FIRST, "cost_not_shown", session_id)
         writer = expert_writer(session.expert_id) if session.expert_id else OTTO
         try:
-            return await run(user_id, kwargs, writer, session_id)
+            tenancy = await acting_tenancy(
+                user_id, session.organization_id, session.team_id
+            )
+            return await run(user_id, kwargs, writer, session_id, tenancy)
         except (CollectionError, NotFoundError) as e:
             return _error(str(e), "refused", session_id)
         except ValidationError as e:
             return _error(_describe(e), "invalid_arguments", session_id)
 
 
-async def _list(user_id: str, _a: dict, _w: str, session_id: str) -> ToolResponseBase:
-    found = await collections_db().list_collections(user_id)
+async def _list(
+    user_id: str, _a: dict, _w: str, session_id: str, tenancy: Tenancy
+) -> ToolResponseBase:
+    found = await collections_db().list_collections(
+        user_id, organization_id=tenancy.organization_id
+    )
     return CollectionsResponse(
         message=f"{len(found)} collections.", session_id=session_id, collections=found
     ).from_outside()
 
 
 async def _describe_one(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
-    collection = await _collection(user_id, args)
-    page = await collections_db().query_rows(user_id, collection.id, RowQuery(limit=5))
+    collection = await _collection(user_id, args, tenancy)
+    page = await collections_db().query_rows(
+        user_id,
+        collection.id,
+        RowQuery(limit=5),
+        organization_id=tenancy.organization_id,
+    )
     return _rows_response(
         f"'{collection.name}': {collection.row_count} rows; the newest five below.",
         session_id,
@@ -282,11 +298,16 @@ async def _describe_one(
 
 
 async def _create(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     specs = [FieldSpec.model_validate(f) for f in _list_arg(args, "fields")]
     created = await collections_db().create_collection(
-        user_id, _required(args, "collection"), specs, args.get("key_field") or None
+        user_id,
+        _required(args, "collection"),
+        specs,
+        args.get("key_field") or None,
+        organization_id=tenancy.organization_id,
+        team_id=tenancy.team_id,
     )
     return CollectionsResponse(
         message=f"Made '{created.name}'.", session_id=session_id, collection=created
@@ -294,7 +315,7 @@ async def _create(
 
 
 async def _add(
-    user_id: str, args: dict, writer: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     rows = _list_arg(args, "rows")
     if not rows or len(rows) > MAX_ROWS_PER_CALL:
@@ -307,6 +328,8 @@ async def _add(
         match_on_key=args.get("match_on_key") is True,
         create_missing_links=args.get("create_missing_links") is True,
         session=session_id,
+        organization_id=tenancy.organization_id,
+        team_id=tenancy.team_id,
     )
     kept = (
         f" A person's edit was kept over your value in: {', '.join(sorted(result.held))}."
@@ -324,7 +347,7 @@ async def _add(
 
 
 async def _update(
-    user_id: str, args: dict, writer: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     row = await collections_db().update_row(
         user_id,
@@ -334,6 +357,7 @@ async def _update(
         key=args.get("key") or None,
         row_id=args.get("row_id") or None,
         session=session_id,
+        organization_id=tenancy.organization_id,
     )
     held = (
         f" Kept the person's value in: {', '.join(row.pending)}." if row.pending else ""
@@ -342,7 +366,7 @@ async def _update(
 
 
 async def _describe_row(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     detail = await collections_db().row_detail(
         user_id,
@@ -351,6 +375,7 @@ async def _describe_row(
         row_id=args.get("row_id") or None,
         notes_shown=ROW_NOTES_SHOWN,
         changes_shown=ROW_CHANGES_SHOWN,
+        organization_id=tenancy.organization_id,
     )
     if detail is None:
         raise NotFoundError("No such row")
@@ -362,7 +387,7 @@ async def _describe_row(
 
 
 async def _add_note(
-    user_id: str, args: dict, writer: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     note = await collections_db().add_note(
         user_id,
@@ -371,6 +396,7 @@ async def _add_note(
         author=writer,
         key=args.get("key") or None,
         row_id=args.get("row_id") or None,
+        organization_id=tenancy.organization_id,
     )
     return CollectionsResponse(
         message="Added the note.", session_id=session_id, note=note
@@ -378,10 +404,12 @@ async def _add_note(
 
 
 async def _rules(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     found = await collection_rules_db().list_rules(
-        user_id, _required(args, "collection")
+        user_id,
+        _required(args, "collection"),
+        organization_id=tenancy.organization_id,
     )
     return CollectionsResponse(
         message=f"{len(found)} rules.", session_id=session_id, rules=found
@@ -389,9 +417,9 @@ async def _rules(
 
 
 async def _estimate_rule(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
-    estimate = await _estimate(user_id, args)
+    estimate = await _estimate(user_id, args, tenancy)
     ask = (
         " Ask the user how many times a day they expect it to run, then estimate "
         "again with runs_per_day."
@@ -406,12 +434,16 @@ async def _estimate_rule(
 
 
 async def _set_rule(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     spec = RuleSpec.model_validate(args.get("rule") or {})
     workflow = await rule_workflow(user_id, spec.workflow)
     rule = await collection_rules_db().set_rule(
-        user_id, _required(args, "collection"), spec, workflow
+        user_id,
+        _required(args, "collection"),
+        spec,
+        workflow,
+        organization_id=tenancy.organization_id,
     )
     cost = args.get(COST_ARG)
     return CollectionsResponse(
@@ -422,11 +454,16 @@ async def _set_rule(
     ).from_outside()
 
 
-async def _estimate(user_id: str, args: dict) -> RuleEstimate:
+async def _estimate(user_id: str, args: dict, tenancy: Tenancy) -> RuleEstimate:
     spec = RuleSpec.model_validate(args.get("rule") or {})
     workflow = await rule_workflow(user_id, spec.workflow)
     return await collection_rules_db().estimate_rule(
-        user_id, _required(args, "collection"), spec, workflow, _runs_per_day(args)
+        user_id,
+        _required(args, "collection"),
+        spec,
+        workflow,
+        _runs_per_day(args),
+        organization_id=tenancy.organization_id,
     )
 
 
@@ -489,14 +526,17 @@ def _runs_per_day(args: dict) -> float | None:
 
 
 async def _delete_rule(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     rule = args.get("rule") or {}
     name = rule.get("name") if isinstance(rule, dict) else None
     if not isinstance(name, str) or not name.strip():
         raise CollectionError("Pass rule {name}")
     if not await collection_rules_db().delete_rule(
-        user_id, _required(args, "collection"), name
+        user_id,
+        _required(args, "collection"),
+        name,
+        organization_id=tenancy.organization_id,
     ):
         raise NotFoundError(f"No rule named '{name}'")
     return CollectionsResponse(
@@ -504,13 +544,16 @@ async def _delete_rule(
     ).from_outside()
 
 
-async def _find(user_id: str, args: dict, _w: str, session_id: str) -> ToolResponseBase:
+async def _find(
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
+) -> ToolResponseBase:
     find = _Find.model_validate(args.get("find") or {})
-    collection = await _collection(user_id, args)
+    collection = await _collection(user_id, args, tenancy)
     page = await collections_db().query_rows(
         user_id,
         collection.id,
         RowQuery(conditions=find.conditions, sort=find.sort, limit=find.limit),
+        organization_id=tenancy.organization_id,
     )
     return _rows_response(
         f"{page.total} rows match; {len(page.rows)} shown.",
@@ -522,12 +565,12 @@ async def _find(user_id: str, args: dict, _w: str, session_id: str) -> ToolRespo
 
 
 async def _summarize(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     """A count, sum, average, minimum or maximum over the matching rows, so a
     large collection is answered without paging through it."""
     summary = _Summarize.model_validate(args.get("find") or {})
-    collection = await _collection(user_id, args)
+    collection = await _collection(user_id, args, tenancy)
     aggregate = Aggregate(op=summary.op, field=summary.field)
     if summary.group_by:
         groups = await collections_db().group_rows(
@@ -537,6 +580,7 @@ async def _summarize(
             aggregate,
             bucket=summary.bucket,
             conditions=summary.conditions,
+            organization_id=tenancy.organization_id,
         )
         return CollectionsResponse(
             message=f"{summary.op} by {summary.group_by}, {len(groups)} groups.",
@@ -545,7 +589,11 @@ async def _summarize(
             groups=groups,
         ).from_outside()
     (value,) = await collections_db().aggregate_rows(
-        user_id, collection.id, [aggregate], summary.conditions
+        user_id,
+        collection.id,
+        [aggregate],
+        summary.conditions,
+        organization_id=tenancy.organization_id,
     )
     return CollectionsResponse(
         message=f"{summary.op}: {value}.",
@@ -564,7 +612,7 @@ class _Summarize(BaseModel):
 
 
 async def _delete_rows(
-    user_id: str, args: dict, writer: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     ids = [str(i) for i in _list_arg(args, "row_ids")][:MAX_ROWS_PER_CALL]
     deleted = await collections_db().delete_rows(
@@ -573,6 +621,7 @@ async def _delete_rows(
         row_ids=ids,
         writer=writer,
         session=session_id,
+        organization_id=tenancy.organization_id,
     )
     return CollectionsResponse(
         message=f"Deleted {deleted} rows.", session_id=session_id
@@ -580,11 +629,14 @@ async def _delete_rows(
 
 
 async def _change_schema(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     change = SchemaChange.model_validate(args.get("change") or {})
     changed = await collections_db().change_schema(
-        user_id, _required(args, "collection"), change
+        user_id,
+        _required(args, "collection"),
+        change,
+        organization_id=tenancy.organization_id,
     )
     return CollectionsResponse(
         message=f"Changed '{changed.name}'.", session_id=session_id, collection=changed
@@ -592,10 +644,12 @@ async def _change_schema(
 
 
 async def _delete_collection(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, _w: str, session_id: str, tenancy: Tenancy
 ) -> ToolResponseBase:
     name = _required(args, "collection")
-    if not await collections_db().delete_collection(user_id, name):
+    if not await collections_db().delete_collection(
+        user_id, name, organization_id=tenancy.organization_id
+    ):
         raise NotFoundError(f"No collection named '{name}'")
     return CollectionsResponse(
         message=f"Deleted '{name}' and its rows.", session_id=session_id
@@ -730,9 +784,11 @@ async def collection_disabled_tools(session: ChatSession) -> frozenset[str]:
     return frozenset() if enabled else hidden
 
 
-async def _collection(user_id: str, args: dict) -> CollectionInfo:
+async def _collection(user_id: str, args: dict, tenancy: Tenancy) -> CollectionInfo:
     name = _required(args, "collection")
-    found = await collections_db().get_collection(user_id, name)
+    found = await collections_db().get_collection(
+        user_id, name, organization_id=tenancy.organization_id
+    )
     if found is None:
         raise NotFoundError(f"No collection named '{name}'")
     return found

@@ -8,6 +8,9 @@ from backend.api.features.library.model import LibraryAgent
 from .design import PageDesign, check_design
 from .sources import PageSources
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 
 def agent(
     library_id: str,
@@ -35,7 +38,7 @@ IDEAS = agent(
 DRAFT = agent(
     "draft", {"keyword": {"type": "string"}}, {"title": {}, "draft": {}}, ["keyword"]
 )
-SOURCES = PageSources(workflows={"ideas": IDEAS, "draft": DRAFT})
+SOURCES = PageSources(workflows={"ideas": IDEAS, "draft": DRAFT}, organization_id=ORG)
 
 
 def page(*sections: dict[str, Any]) -> PageDesign:
@@ -180,7 +183,9 @@ def test_a_bound_field_must_read_an_output_of_a_workflow_on_the_page() -> None:
 
 
 def test_a_source_that_could_not_be_read_is_not_a_design_problem() -> None:
-    sources = PageSources(workflows={"draft": None}, failed={"draft"})
+    sources = PageSources(
+        workflows={"draft": None}, failed={"draft"}, organization_id=ORG
+    )
 
     assert problems(page(DRAFT_FORM), sources) == []
 

@@ -5,6 +5,7 @@ Apart from routes.py because a view is drawn through the page's own sections."""
 from typing import Annotated, Any
 
 import autogpt_libs.auth as autogpt_auth_lib
+from autogpt_libs.auth.models import RequestContext
 from fastapi import APIRouter, Depends, Path, Response, Security
 from pydantic import BaseModel, Field
 
@@ -28,6 +29,7 @@ from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 from . import filter_text
+from .access import ReadContext, WriteContext
 from .view_sections import view_section
 
 router = APIRouter(
@@ -77,20 +79,22 @@ class SetFieldResponse(BaseModel):
 @router.get("/{collection_id}/views", operation_id="list_collection_views")
 async def list_views(
     collection_id: CollectionID,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: ReadContext,
 ) -> list[CollectionView]:
-    await _owned(user_id, collection_id)
-    return await db.list_views(user_id, collection_id)
+    await _owned(ctx, collection_id)
+    return await db.list_views(ctx.user_id, collection_id, organization_id=ctx.org_id)
 
 
 @router.post("/{collection_id}/views", operation_id="save_collection_view")
 async def save_view(
     collection_id: CollectionID,
     body: ViewSpec,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> CollectionView:
-    await _owned(user_id, collection_id)
-    return await db.save_view(user_id, collection_id, body)
+    await _owned(ctx, collection_id)
+    return await db.save_view(
+        ctx.user_id, collection_id, body, organization_id=ctx.org_id
+    )
 
 
 @router.put("/{collection_id}/views/{view_id}", operation_id="update_collection_view")
@@ -98,10 +102,12 @@ async def update_view(
     collection_id: CollectionID,
     view_id: ViewID,
     body: ViewSpec,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> CollectionView:
-    await _owned(user_id, collection_id)
-    return await db.save_view(user_id, collection_id, body, view_id)
+    await _owned(ctx, collection_id)
+    return await db.save_view(
+        ctx.user_id, collection_id, body, view_id, organization_id=ctx.org_id
+    )
 
 
 @router.delete(
@@ -112,10 +118,12 @@ async def update_view(
 async def delete_view(
     collection_id: CollectionID,
     view_id: ViewID,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> Response:
-    await _owned(user_id, collection_id)
-    if not await db.delete_view(user_id, collection_id, view_id):
+    await _owned(ctx, collection_id)
+    if not await db.delete_view(
+        ctx.user_id, collection_id, view_id, organization_id=ctx.org_id
+    ):
         raise NotFoundError(f"View #{view_id} not found")
     return Response(status_code=204)
 
@@ -124,18 +132,18 @@ async def delete_view(
 async def resolve_view(
     collection_id: CollectionID,
     body: ResolveViewRequest,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> PageSection:
     """The rows a board, cards or chart view shows, drawn as on a page."""
-    info = await _owned(user_id, collection_id)
+    info = await _owned(ctx, collection_id)
     section = view_section(views.check_view(body.view, FieldSet(info.fields)), info)
     return await resolve_collection(
         0,
         section,
-        CollectionRowSource(info),
-        PageSources(collections={info.id: info}),
-        user_id,
-        await owner_today(user_id),
+        CollectionRowSource(info, ctx.org_id),
+        PageSources(collections={info.id: info}, organization_id=ctx.org_id),
+        ctx.user_id,
+        await owner_today(ctx.user_id),
     )
 
 
@@ -145,26 +153,37 @@ async def resolve_view(
 async def add_view_to_page(
     collection_id: CollectionID,
     body: AddViewToPageRequest,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> ResolvedPage:
     """The view as a section at the end of one of your pages, or a new page."""
-    info = await _owned(user_id, collection_id)
-    if not await is_feature_enabled(Flag.PAGES, user_id, default=False):
+    info = await _owned(ctx, collection_id)
+    if not await is_feature_enabled(Flag.PAGES, ctx.user_id, default=False):
         raise NotFoundError("Not found")
     section = view_section(views.check_view(body.view, FieldSet(info.fields)), info)
-    return await pages.add_section(user_id, body.page_id, body.view.name, section)
+    return await pages.add_section(
+        ctx.user_id,
+        body.page_id,
+        body.view.name,
+        section,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+    )
 
 
 @router.post("/{collection_id}/rows/delete", operation_id="delete_collection_rows")
 async def delete_rows(
     collection_id: CollectionID,
     body: DeleteRowsRequest,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> DeleteRowsResponse:
     """The rows chosen, and the rows they own, moved to Deleted rows."""
-    await _owned(user_id, collection_id)
+    await _owned(ctx, collection_id)
     deleted = await db.delete_rows(
-        user_id, collection_id, row_ids=body.row_ids, writer=OWNER
+        ctx.user_id,
+        collection_id,
+        row_ids=body.row_ids,
+        writer=OWNER,
+        organization_id=ctx.org_id,
     )
     return DeleteRowsResponse(deleted=deleted)
 
@@ -173,12 +192,17 @@ async def delete_rows(
 async def set_field(
     collection_id: CollectionID,
     body: SetFieldRequest,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> SetFieldResponse:
     """One field set on every row chosen, as the owner's own edit."""
-    await _owned(user_id, collection_id)
+    await _owned(ctx, collection_id)
     changed = await db.edit_rows(
-        user_id, collection_id, body.row_ids, body.field, body.value
+        ctx.user_id,
+        collection_id,
+        body.row_ids,
+        body.field,
+        body.value,
+        organization_id=ctx.org_id,
     )
     return SetFieldResponse(changed=changed)
 
@@ -191,21 +215,24 @@ async def set_field(
 async def filter_from_text(
     collection_id: CollectionID,
     body: FilterFromTextRequest,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: WriteContext,
 ) -> filter_text.FilterFromText:
     """Otto's reading of a sentence as filter conditions, for the person to edit."""
-    info = await _owned(user_id, collection_id)
-    await filter_text.limiter.check(user_id)
+    info = await _owned(ctx, collection_id)
+    await filter_text.limiter.check(ctx.user_id)
     return await filter_text.filter_from_text(
-        user_id, info, body.text, await owner_today(user_id)
+        ctx.user_id, info, body.text, await owner_today(ctx.user_id)
     )
 
 
-async def _owned(user_id: str, collection_id: str) -> CollectionInfo:
-    """A name or another user's id answers 404, as on the collection routes."""
-    if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
+async def _owned(ctx: RequestContext, collection_id: str) -> CollectionInfo:
+    """A name, another user's id or another organization's answers 404, as on
+    the collection routes."""
+    if not await is_feature_enabled(Flag.COLLECTIONS, ctx.user_id, default=False):
         raise NotFoundError("Not found")
-    found = await db.get_collection(user_id, collection_id)
+    found = await db.get_collection(
+        ctx.user_id, collection_id, organization_id=ctx.org_id
+    )
     if found is None or found.id != collection_id:
         raise NotFoundError(f"Collection #{collection_id} not found")
     return found

@@ -55,6 +55,8 @@ async def _start(start: RuleStart) -> None:
             },
             trigger=ExecutionTrigger.COLLECTION,
             trigger_ref=start.fire_id,
+            organization_id=start.organization_id,
+            team_id=start.team_id,
         )
     # One rule's failed start must not hold up the rest of the batch.
     except Exception as e:
