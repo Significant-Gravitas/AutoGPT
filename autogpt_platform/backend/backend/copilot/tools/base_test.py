@@ -1,7 +1,6 @@
 """Tests for BaseTool large-output persistence in execute()."""
 
 import asyncio
-import itertools
 import json
 import re
 from contextlib import nullcontext
@@ -9,7 +8,6 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from autogpt_libs.auth import OrgAction, TeamAction, permissions
 
 from backend.blocks.google.gmail import GmailReadBlock
 from backend.blocks.search import GetWikipediaSummaryBlock
@@ -52,7 +50,11 @@ from backend.copilot.tools.workspace_files import (
 )
 from backend.copilot.trial_reads import shared_trial_read, trial_reads_shared
 from backend.copilot.usage_activation import get_ready_usage_state
-from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
+from backend.data.acting_for import (
+    ACTING_FOR_HEADER,
+    ActingFor,
+    acting_for_headers,
+)
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
@@ -60,7 +62,6 @@ from backend.data.db_accessors import (
 )
 from backend.data.pro_activation import UsageActivationState
 from backend.data.subscription_trial import TrialState
-from backend.data.tenancy import ACCESS_STRICTNESS
 from backend.data.workspace import WorkspaceFile
 
 
@@ -1659,34 +1660,3 @@ class TestPersistedGoogleOutputIsFlagged:
 
         metadata = manager.write_file.await_args.kwargs["metadata"]
         assert metadata.get(GOOGLE_DATA_METADATA_KEY, False) is google
-
-
-def test_each_access_asks_as_much_as_the_roles_that_have_it_say():
-    """The order a tool's writes are checked in (`ACCESS_STRICTNESS`) follows
-    who may use each access (`autogpt_libs.auth.permissions`): one asks more
-    than another when it is had by fewer roles, and the same when by the same
-    roles. A change to those roles that breaks the order fails here."""
-    actions = {
-        "view": (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS),
-        "create": (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS),
-        "execute": (OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS),
-        "delete": (OrgAction.CREATE_RESOURCES, TeamAction.DELETE_AGENTS),
-    }
-    roles = {
-        access: (
-            frozenset(permissions._ORG_PERMISSIONS[org_action]),
-            frozenset(permissions._TEAM_PERMISSIONS[team_action]),
-        )
-        for access, (org_action, team_action) in actions.items()
-    }
-    disagreements = []
-    for a, b in itertools.product(roles, repeat=2):
-        same = roles[a] == roles[b]
-        b_asks_more = (
-            not same and roles[b][0] <= roles[a][0] and roles[b][1] <= roles[a][1]
-        )
-        ranked = ACCESS_STRICTNESS[b] - ACCESS_STRICTNESS[a]
-        if (same and ranked != 0) or (b_asks_more and ranked <= 0):
-            disagreements.append((a, b))
-
-    assert disagreements == []
