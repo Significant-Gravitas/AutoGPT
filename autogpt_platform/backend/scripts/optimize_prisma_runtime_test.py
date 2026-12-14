@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import shutil
+import stat
 import sys
 from pathlib import Path
 from typing import Any, ForwardRef
@@ -476,3 +477,20 @@ def test_optimize_installed_prisma_package_copy(tmp_path: Path) -> None:
         0,
         False,
     )
+
+    if sys.platform != "win32":
+        for rel in (
+            "__init__.py",
+            "types.py",
+            "actions.py",
+            "_actions_impl.py",
+            "client.py",
+            "_builder.py",
+            "models/__init__.py",
+        ):
+            mode = stat.S_IMODE((copied / rel).stat().st_mode)
+            assert mode & 0o444 == 0o444, f"{rel} is not world-readable: {oct(mode)}"
+        models_dir_mode = stat.S_IMODE((copied / "models").stat().st_mode)
+        assert (
+            models_dir_mode & 0o555 == 0o555
+        ), f"models/ is not world-traversable: {oct(models_dir_mode)}"

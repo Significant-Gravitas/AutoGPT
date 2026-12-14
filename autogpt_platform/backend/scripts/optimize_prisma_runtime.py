@@ -30,6 +30,7 @@ import base64
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import zlib
@@ -54,7 +55,13 @@ _FALLBACK_FIELD_EXPORTS = ("Json", "Base64")
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
-    """Write *content* to a temp file in ``path.parent`` and atomically replace *path*."""
+    """Write *content* to a temp file in ``path.parent`` and atomically replace *path*.
+
+    Preserves the existing file mode (defaulting to ``0o644`` for newly created
+    files) because ``tempfile.mkstemp`` creates ``0o600`` files, which would be
+    unreadable by non-root runtime users inside container images.
+    """
+    target_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
         suffix=".tmp",
@@ -64,6 +71,7 @@ def _atomic_write_text(path: Path, content: str) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
             handle.flush()
+        os.chmod(tmp_name, target_mode)
         os.replace(tmp_name, path)
     except BaseException:
         try:
@@ -520,7 +528,12 @@ def optimize_models(prisma_dir: Path) -> int:
     backup_dir: Path | None = None
     try:
         for filename, content in generated_files.items():
-            (staging_dir / filename).write_text(content, encoding="utf-8")
+            out_file = staging_dir / filename
+            out_file.write_text(content, encoding="utf-8")
+            os.chmod(out_file, 0o644)
+        # tempfile.mkdtemp creates 0o700 directories; make world-traversable so
+        # non-root container runtime users can import prisma.models.
+        os.chmod(staging_dir, 0o755)
 
         if models_pkg.exists():
             backup_dir = Path(tempfile.mkdtemp(prefix=".models.old.", dir=prisma_dir))
