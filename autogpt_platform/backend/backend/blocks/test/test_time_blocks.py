@@ -11,6 +11,7 @@ from backend.blocks.time_blocks import (
     TimeStrftimeFormat,
 )
 from backend.data.execution import ExecutionContext
+from backend.util.exceptions import BlockInputError
 
 
 async def _collect_single_output(output_stream):
@@ -133,7 +134,7 @@ async def test_a_custom_format_is_bounded_in_length(block_cls, repeats, allowed)
         block.run(input_data=input_data, execution_context=ExecutionContext())
     )
     if not allowed:
-        with pytest.raises(ValueError, match="at most 1000"):
+        with pytest.raises(BlockInputError, match="at most 1000"):
             await run
         return
     _, value = await run
