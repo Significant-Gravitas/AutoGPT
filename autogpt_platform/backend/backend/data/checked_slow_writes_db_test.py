@@ -22,22 +22,28 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
+from pydantic import SecretStr
 
 from backend.api.features.library import _schedule_info
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
 from backend.api.features.library import triggers
 from backend.api.request_path.conftest import Accounts
+from backend.blocks.telegram.triggers import TelegramMessageTriggerBlock
 from backend.data import graph as graph_db
-from backend.data import tenancy
+from backend.data import integrations, tenancy
 from backend.data.acting_for import acting_for
-from backend.data.checked_writes_test_helpers import (
+from backend.data.checked_writes_test_support import (
     SHORT_BOUND,
     calls,
     database_manager,
 )
 from backend.data.db import prisma
 from backend.data.db_accessors import LiveResourceAccessRevoked
+from backend.data.model import APIKeyCredentials
+from backend.integrations.providers import ProviderName
+from backend.integrations.webhooks import utils as webhook_utils
+from backend.integrations.webhooks.telegram import TelegramWebhooksManager
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -80,6 +86,15 @@ async def _a_member(accounts: Accounts) -> tuple[str, str, str]:
     org_id, team_id = await accounts.team_org(owner)
     await accounts.join(member, org_id, team_id)
     return member.user_id, org_id, team_id
+
+
+async def _a_team_admin(accounts: Accounts) -> tuple[str, str, str]:
+    """`_a_member` who is also their team's admin, so may delete there."""
+    user_id, org_id, team_id = await _a_member(accounts)
+    await prisma.teammember.update_many(
+        where={"userId": user_id, "teamId": team_id}, data={"isAdmin": True}
+    )
+    return user_id, org_id, team_id
 
 
 async def _remove(user_id: str, org_id: str) -> None:
@@ -186,7 +201,14 @@ class _Trigger:
         )
         self.pruned: list[str] = []
         self.created: list[library_model.LibraryAgentPresetCreatable] = []
+        self.written: list[str] = []
+        self.slow_prune = False
+        self.replaced = f"wh-old-{uuid.uuid4().hex[:8]}"
         node = MagicMock(id="trigger-node")
+        # A provider that registers a webhook of its own rather than changing
+        # one already live (`CHANGES_LIVE_WEBHOOK_IN_PLACE`): it registers
+        # before the check.
+        node.block.webhook_config = SimpleNamespace(provider=ProviderName.GITHUB)
         graph = MagicMock(
             id="graph-1",
             version=1,
@@ -210,9 +232,62 @@ class _Trigger:
             AsyncMock(return_value=MagicMock(organization_id=org_id, team_id=team_id)),
         )
         monkeypatch.setattr(triggers.db, "create_preset", self._create)
+        monkeypatch.setattr(triggers.db, "get_preset", self._current)
+        monkeypatch.setattr(triggers.db, "update_preset", self._update)
+        monkeypatch.setattr(triggers.db, "set_preset_webhook", self._attach)
+        monkeypatch.setattr(triggers, "_delete_preset_locked", self._delete)
 
     async def _prune(self, _user_id: str, webhook_id: str) -> None:
+        if self.slow_prune:
+            await asyncio.sleep(SLOW)
         self.pruned.append(webhook_id)
+
+    async def _current(self, *_args: Any, **_kwargs: Any) -> Any:
+        """The preset being changed: triggered, its webhook ``replaced``."""
+        return SimpleNamespace(
+            id="preset-1",
+            webhook_id=self.replaced,
+            graph_id="graph-1",
+            graph_version=1,
+            expert_id=None,
+            organization_id=self.org_id,
+            team_id=self.team_id,
+            inputs={library_model.node_input_mask_key("trigger-node"): {}},
+        )
+
+    def _preset(self, webhook_id: str) -> library_model.LibraryAgentPreset:
+        now = datetime.now(UTC)
+        return library_model.LibraryAgentPreset(
+            id="preset-1",
+            user_id=self.user_id,
+            graph_id="graph-1",
+            graph_version=1,
+            name="On a push",
+            description="",
+            inputs={},
+            credentials={},
+            is_active=True,
+            created_at=now,
+            updated_at=now,
+            webhook_id=webhook_id,
+            webhook=None,
+            organization_id=self.org_id,
+            team_id=self.team_id,
+        )
+
+    async def _update(self, **_kwargs: Any) -> library_model.LibraryAgentPreset:
+        self.written.append("preset")
+        return self._preset(self.replaced)
+
+    async def _attach(
+        self, _user_id: str, _preset_id: str, webhook_id: str, *_args: Any
+    ) -> library_model.LibraryAgentPreset:
+        self.written.append(f"webhook {webhook_id}")
+        return self._preset(webhook_id)
+
+    async def _delete(self, **_kwargs: Any) -> str:
+        self.written.append("deleted")
+        return self.replaced
 
     async def _create(
         self, *, user_id: str, preset: Any, webhook_id: str, **kwargs: Any
@@ -230,6 +305,27 @@ class _Trigger:
             organization_id=kwargs.get("organization_id"),
             team_id=kwargs.get("team_id"),
         )
+
+    async def update(self, client: Any) -> library_model.LibraryAgentPreset:
+        """Reconfigure the preset's trigger, so a new webhook is registered."""
+        with acting_for(self.user_id, self.org_id, self.team_id, "create"):
+            return await client.update_triggered_preset(
+                user_id=self.user_id,
+                preset_id="preset-1",
+                inputs={library_model.node_input_mask_key("trigger-node"): {}},
+                credentials={},
+                organization_id=self.org_id,
+                team_id=self.team_id,
+            )
+
+    async def delete(self, client: Any) -> None:
+        with acting_for(self.user_id, self.org_id, self.team_id, "delete"):
+            await client.delete_preset_with_webhook_cleanup(
+                user_id=self.user_id,
+                preset_id="preset-1",
+                organization_id=self.org_id,
+                team_id=self.team_id,
+            )
 
     async def set_up(self, client: Any) -> library_model.LibraryAgentPreset:
         with acting_for(self.user_id, self.org_id, self.team_id, "create"):
@@ -306,6 +402,116 @@ async def test_a_trigger_refused_after_its_webhook_registered_deregisters_it(
     } == {"answers": [403], "created": [], "pruned": [registered[0].id]}
 
 
+async def test_an_update_whose_provider_takes_long_holds_no_lock_meanwhile(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """An update's new webhook takes the provider longer than the check's
+    bound to register. It registers before the check: the preset is
+    written, checked, the check's transaction never outlived its bound, and
+    the webhook it replaced is pruned after it."""
+    trigger = _Trigger(monkeypatch, *await _a_member(accounts))
+    registered = trigger.registered.return_value
+
+    async def slow_provider(*_args: Any, **_kwargs: Any) -> Any:
+        await asyncio.sleep(SLOW)
+        return registered
+
+    trigger.registered.side_effect = slow_provider
+    before = _counts("update_triggered_preset")
+
+    async with database_manager(monkeypatch) as (client, transport):
+        await trigger.update(client)
+
+    assert {
+        "answers": transport.statuses,
+        "written": trigger.written,
+        "pruned": trigger.pruned,
+        "calls": _deltas("update_triggered_preset", before),
+    } == {
+        "answers": [200],
+        "written": ["preset", f"webhook {registered[0].id}"],
+        "pruned": [trigger.replaced],
+        "calls": {"checked": 1, "overran": 0},
+    }
+
+
+async def test_an_update_refused_after_its_webhook_registered_deregisters_it(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The member is removed while the provider registers the update's new
+    webhook: the check refuses the update, nothing is written, and the new
+    webhook is deregistered while the old one is kept."""
+    user_id, org_id, team_id = await _a_member(accounts)
+    trigger = _Trigger(monkeypatch, user_id, org_id, team_id)
+    registered = trigger.registered.return_value
+
+    async def removed_meanwhile(*_args: Any, **_kwargs: Any) -> Any:
+        await _remove(user_id, org_id)
+        return registered
+
+    trigger.registered.side_effect = removed_meanwhile
+
+    async with database_manager(monkeypatch) as (client, transport):
+        with pytest.raises(LiveResourceAccessRevoked):
+            await trigger.update(client)
+
+    assert {
+        "answers": transport.statuses,
+        "written": trigger.written,
+        "pruned": trigger.pruned,
+    } == {"answers": [403], "written": [], "pruned": [registered[0].id]}
+
+
+async def test_an_update_prunes_the_webhook_it_replaced_after_its_check(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Deregistering the replaced webhook takes longer than the check's
+    bound: it runs once the check has let go, so the check never outlived
+    its bound."""
+    trigger = _Trigger(monkeypatch, *await _a_member(accounts))
+    trigger.slow_prune = True
+    before = _counts("update_triggered_preset")
+
+    async with database_manager(monkeypatch) as (client, transport):
+        await trigger.update(client)
+
+    assert {
+        "answers": transport.statuses,
+        "pruned": trigger.pruned,
+        "calls": _deltas("update_triggered_preset", before),
+    } == {
+        "answers": [200],
+        "pruned": [trigger.replaced],
+        "calls": {"checked": 1, "overran": 0},
+    }
+
+
+async def test_a_delete_prunes_its_webhook_after_its_check(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Deregistering a deleted preset's webhook takes longer than the
+    check's bound: the preset is deleted under the check, and the webhook
+    pruned once the check has let go."""
+    trigger = _Trigger(monkeypatch, *await _a_team_admin(accounts))
+    trigger.slow_prune = True
+    before = _counts("delete_preset_with_webhook_cleanup")
+
+    async with database_manager(monkeypatch) as (client, transport):
+        await trigger.delete(client)
+
+    assert {
+        "answers": transport.statuses,
+        "written": trigger.written,
+        "pruned": trigger.pruned,
+        "calls": _deltas("delete_preset_with_webhook_cleanup", before),
+    } == {
+        "answers": [200],
+        "written": ["deleted"],
+        "pruned": [trigger.replaced],
+        "calls": {"checked": 1, "overran": 0},
+    }
+
+
 async def test_a_member_already_removed_registers_no_webhook(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
@@ -324,4 +530,365 @@ async def test_a_member_already_removed_registers_no_webhook(
     assert {"answers": transport.statuses, "pruned": trigger.pruned} == {
         "answers": [403],
         "pruned": [],
+    }
+
+
+# A provider that changes a live webhook in place: Telegram, whose bot has one
+# webhook, updated in place when a trigger's events change. Its setup runs
+# inside the check, so a refused write never reaches the provider.
+
+_EDITS_AND_TEXT = {"text": True, "edited_message": True}
+# Events the live webhook doesn't cover, so Telegram is called to change it.
+_PHOTOS_ONLY = {"photo": True}
+
+
+class _TelegramBot:
+    """A member's Telegram bot, whose one webhook is live, with Telegram's
+    `setWebhook` stood in for (each call recorded, and held while ``pause``
+    is unset when given) and so is the credential lease. The Telegram
+    manager, the webhook's row, the barrier and the membership it reads are
+    real; so is the trigger block, which decides what a delivery matches."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, user_id: str, org_id: str, team_id: str
+    ) -> None:
+        self.user_id, self.org_id, self.team_id = user_id, org_id, team_id
+        self.block = TelegramMessageTriggerBlock()
+        credentials = APIKeyCredentials(
+            id=f"bot-{uuid.uuid4().hex[:8]}",
+            provider="telegram",
+            api_key=SecretStr("123456:bot-token"),
+            title="Launch bot",
+        )
+        self.credentials_input = {
+            "provider": "telegram",
+            "id": credentials.id,
+            "type": "api_key",
+            "title": credentials.title,
+        }
+        self.set_webhook: list[list[str]] = []
+        self.pause: asyncio.Event | None = None
+        self.paused = asyncio.Event()
+        self.order: list[str] = []
+        self.pruned: list[str] = []
+        self.created: list[Any] = []
+        self.written: list[dict[str, Any]] = []
+        self.webhook_id = ""
+        self.validated = AsyncMock()
+        node = SimpleNamespace(id="trigger-node", block=self.block)
+        graph = MagicMock(
+            id="graph-1",
+            version=1,
+            user_id=user_id,
+            organization_id=org_id,
+            team_id=team_id,
+            webhook_input_node=node,
+        )
+        lease = SimpleNamespace(credentials=credentials, release=AsyncMock())
+
+        async def guarded(action: Any, _leases: Any) -> Any:
+            return await action
+
+        monkeypatch.setenv("PLATFORM_BASE_URL", "https://platform.example")
+        monkeypatch.setattr(triggers, "get_graph", AsyncMock(return_value=graph))
+        monkeypatch.setattr(
+            triggers,
+            "make_node_credentials_input_map",
+            lambda *_args: {"trigger-node": {"credentials": self.credentials_input}},
+        )
+        monkeypatch.setattr(
+            triggers, "validate_and_construct_node_execution_input", self.validated
+        )
+        monkeypatch.setattr(triggers, "_prune_dangling_webhook", self._prune)
+        monkeypatch.setattr(
+            webhook_utils,
+            "credentials_manager",
+            SimpleNamespace(
+                scoped=lambda _org: SimpleNamespace(
+                    acquire_lease=AsyncMock(return_value=lease)
+                )
+            ),
+        )
+        monkeypatch.setattr(webhook_utils, "run_with_credential_lease_guard", guarded)
+        monkeypatch.setattr(TelegramWebhooksManager, "_register_webhook", self._called)
+        monkeypatch.setattr(
+            triggers.db,
+            "get_library_agent_by_graph_id",
+            AsyncMock(return_value=MagicMock(organization_id=org_id, team_id=team_id)),
+        )
+        monkeypatch.setattr(triggers.db, "create_preset", self._create)
+        monkeypatch.setattr(triggers.db, "get_preset", self._current)
+        monkeypatch.setattr(triggers.db, "update_preset", self._update)
+        monkeypatch.setattr(triggers.db, "set_preset_webhook", self._attach)
+
+    async def live_webhook(self) -> integrations.Webhook:
+        """The bot's webhook, live for edits and text, as a preset set it up."""
+        webhook = await integrations.create_webhook(
+            integrations.Webhook(
+                id=str(uuid.uuid4()),
+                user_id=self.user_id,
+                provider=ProviderName.TELEGRAM,
+                credentials_id=self.credentials_input["id"],
+                webhook_type="bot",
+                resource="bot",
+                events=["message.edited_message", "message.text"],
+                config={"allowed_updates": ["edited_message", "message"]},
+                secret="webhook-secret",
+                provider_webhook_id="",
+                organization_id=self.org_id,
+                team_id=self.team_id,
+            )
+        )
+        self.webhook_id = webhook.id
+        return webhook
+
+    async def stored(self) -> integrations.Webhook:
+        return await integrations.get_webhook(self.webhook_id)
+
+    async def _called(
+        self, _credentials: Any, _type: Any, _resource: str, events: list[str], *_: Any
+    ) -> tuple[str, dict[str, Any]]:
+        self.set_webhook.append(sorted(events))
+        self.order.append("setWebhook")
+        if self.pause is not None:
+            self.paused.set()
+            await self.pause.wait()
+        return "", {"allowed_updates": sorted(events)}
+
+    async def _prune(self, _user_id: str, webhook_id: str) -> None:
+        self.pruned.append(webhook_id)
+
+    def _mask(self, events: dict[str, bool]) -> dict[str, Any]:
+        return {"events": events, "credentials": self.credentials_input}
+
+    async def _current(self, *_args: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(
+            id="preset-1",
+            webhook_id=self.webhook_id,
+            graph_id="graph-1",
+            graph_version=1,
+            expert_id=None,
+            organization_id=self.org_id,
+            team_id=self.team_id,
+            inputs={
+                library_model.node_input_mask_key("trigger-node"): self._mask(
+                    _EDITS_AND_TEXT
+                )
+            },
+        )
+
+    def _preset(self, inputs: dict[str, Any]) -> library_model.LibraryAgentPreset:
+        now = datetime.now(UTC)
+        return library_model.LibraryAgentPreset(
+            id="preset-1",
+            user_id=self.user_id,
+            graph_id="graph-1",
+            graph_version=1,
+            name="On a message",
+            description="",
+            inputs=inputs,
+            credentials={},
+            is_active=True,
+            created_at=now,
+            updated_at=now,
+            webhook_id=self.webhook_id,
+            webhook=None,
+            organization_id=self.org_id,
+            team_id=self.team_id,
+        )
+
+    async def _create(self, *, preset: Any, **_kwargs: Any) -> Any:
+        self.created.append(preset)
+        return self._preset(preset.inputs)
+
+    async def _update(self, *, inputs: Any = None, **_kwargs: Any) -> Any:
+        self.written.append(inputs)
+        self.order.append("preset written")
+        return self._preset(inputs or {})
+
+    async def _attach(self, *_args: Any, **_kwargs: Any) -> Any:
+        return self._preset({})
+
+    async def update_to_photos_only(self, client: Any) -> Any:
+        with acting_for(self.user_id, self.org_id, self.team_id, "create"):
+            return await client.update_triggered_preset(
+                user_id=self.user_id,
+                preset_id="preset-1",
+                inputs={
+                    library_model.node_input_mask_key("trigger-node"): {
+                        "events": _PHOTOS_ONLY
+                    }
+                },
+                credentials={"credentials": self.credentials_input},
+                organization_id=self.org_id,
+                team_id=self.team_id,
+            )
+
+    async def set_up_photos_only(self, client: Any) -> Any:
+        with acting_for(self.user_id, self.org_id, self.team_id, "create"):
+            return await client.setup_triggered_preset(
+                user_id=self.user_id,
+                graph_id="graph-1",
+                graph_version=1,
+                name="On a message",
+                description="",
+                trigger_config={"events": _PHOTOS_ONLY},
+                agent_credentials={},
+                organization_id=self.org_id,
+                team_id=self.team_id,
+            )
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def bot(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[_TelegramBot]:
+    made = _TelegramBot(monkeypatch, *await _a_member(accounts))
+    await made.live_webhook()
+    try:
+        yield made
+    finally:
+        await prisma.integrationwebhook.delete_many(where={"userId": made.user_id})
+
+
+async def _remove_under_the_scopes_lock(user_id: str, org_id: str) -> None:
+    """A removal as membership changes make it: under the exclusive side of
+    the lock a check holds the shared side of."""
+    async with prisma.tx() as tx:
+        await tx.execute_raw(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"tenancy:org-user:{org_id}:{user_id}",
+        )
+        await tx.orgmember.update(
+            where={"orgId_userId": {"orgId": org_id, "userId": user_id}},
+            data={"status": "REMOVED"},
+        )
+
+
+async def _until_a_lock_is_waited_for() -> None:
+    for _ in range(200):
+        waiting = await prisma.query_raw(
+            "SELECT count(*)::int AS waiting FROM pg_locks "
+            "WHERE locktype = 'advisory' AND NOT granted"
+        )
+        if waiting[0]["waiting"]:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("Nothing waited for the check's locks")
+
+
+async def test_a_removal_while_telegram_updates_the_webhook_waits_for_the_update(
+    bot: _TelegramBot, monkeypatch: pytest.MonkeyPatch
+):
+    """The member is removed while Telegram's `setWebhook` is paused: the
+    update holds the check, so the removal waits. The update completes with
+    the preset and the webhook agreeing, then the removal lands."""
+    bot.pause = asyncio.Event()
+
+    async with database_manager(monkeypatch) as (client, transport):
+        update = asyncio.create_task(bot.update_to_photos_only(client))
+        try:
+            await asyncio.wait_for(bot.paused.wait(), timeout=30)
+            removal = asyncio.create_task(
+                _remove_under_the_scopes_lock(bot.user_id, bot.org_id)
+            )
+            await _until_a_lock_is_waited_for()
+            removed_while_paused = removal.done()
+        finally:
+            # Released whatever happens above, so a failure here never leaves
+            # the update waiting on Telegram.
+            bot.pause.set()
+        await update
+        await removal
+    bot.order.append("removed")
+    stored = await bot.stored()
+
+    assert {
+        "answers": transport.statuses,
+        "removed while paused": removed_while_paused,
+        "order": bot.order,
+        "webhook": sorted(stored.events),
+        "preset": [
+            written
+            and written.get(library_model.node_input_mask_key("trigger-node"), {}).get(
+                "events"
+            )
+            for written in bot.written
+        ],
+    } == {
+        "answers": [200],
+        "removed while paused": False,
+        "order": ["setWebhook", "preset written", "removed"],
+        "webhook": ["message.photo"],
+        "preset": [_PHOTOS_ONLY],
+    }
+
+
+async def test_a_telegram_update_refused_by_the_check_leaves_the_live_webhook(
+    bot: _TelegramBot, monkeypatch: pytest.MonkeyPatch
+):
+    """The member is removed after the plain check, before the barrier: the
+    update is refused before Telegram is called, the bot's webhook keeps its
+    events and config, and an edited message still matches the old trigger."""
+    before = await bot.stored()
+
+    async def removed_meanwhile(*_args: Any, **_kwargs: Any) -> None:
+        await _remove(bot.user_id, bot.org_id)
+
+    bot.validated.side_effect = removed_meanwhile
+
+    async with database_manager(monkeypatch) as (client, transport):
+        with pytest.raises(LiveResourceAccessRevoked):
+            await bot.update_to_photos_only(client)
+    after = await bot.stored()
+    trigger = (await bot._current()).inputs[
+        library_model.node_input_mask_key("trigger-node")
+    ]
+
+    assert {
+        "answers": transport.statuses,
+        "setWebhook": bot.set_webhook,
+        "webhook": (after.events, after.config),
+        "edits matched": "message.edited_message" in after.events
+        and bot.block.is_triggered_by_event_type(trigger, "message.edited_message"),
+        "pruned": bot.pruned,
+    } == {
+        "answers": [403],
+        "setWebhook": [],
+        "webhook": (before.events, before.config),
+        "edits matched": True,
+        "pruned": [],
+    }
+
+
+async def test_a_telegram_setup_refused_by_the_check_leaves_the_shared_webhook(
+    bot: _TelegramBot, monkeypatch: pytest.MonkeyPatch
+):
+    """A second preset on the same bot, its member removed after the plain
+    check: refused before Telegram is called, the webhook the first preset
+    uses keeps its events and config, and nothing prunes it."""
+    before = await bot.stored()
+
+    async def removed_meanwhile(*_args: Any, **_kwargs: Any) -> None:
+        await _remove(bot.user_id, bot.org_id)
+
+    bot.validated.side_effect = removed_meanwhile
+
+    async with database_manager(monkeypatch) as (client, transport):
+        with pytest.raises(LiveResourceAccessRevoked):
+            await bot.set_up_photos_only(client)
+    after = await bot.stored()
+
+    assert {
+        "answers": transport.statuses,
+        "setWebhook": bot.set_webhook,
+        "webhook": (after.events, after.config),
+        "pruned": bot.pruned,
+        "created": bot.created,
+    } == {
+        "answers": [403],
+        "setWebhook": [],
+        "webhook": (before.events, before.config),
+        "pruned": [],
+        "created": [],
     }

@@ -6,13 +6,17 @@ in one place. Exposed as a DatabaseManager RPC endpoint (see ``db_manager.py``)
 because the copilot tool runs without a connected Prisma client.
 """
 
+import asyncio
+import functools
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from backend.api.features.experts import experts_db
 from backend.api.features.orgs.db import resolve_member_tenancy
+from backend.data.db import TRANSACTION_TIMEOUT
 from backend.data.graph import get_graph
-from backend.data.integrations import get_webhook
+from backend.data.integrations import Webhook, get_webhook
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.tenancy import agent_graph_attachment_barrier
@@ -21,6 +25,7 @@ from backend.executor.utils import (
     make_node_credentials_input_map,
     validate_and_construct_node_execution_input,
 )
+from backend.integrations.webhooks import get_webhook_manager, supports_webhooks
 from backend.integrations.webhooks.utils import (
     prune_webhook_with_credential_lease,
     setup_webhook_for_block,
@@ -43,6 +48,50 @@ from .model import (
 
 logger = logging.getLogger(__name__)
 
+
+# How long a provider that changes a live webhook in place may take, inside a
+# preset write's check: well within the time a checked write's transaction may
+# stay open (`TRANSACTION_TIMEOUT`), so a removal waits at most this long, and
+# the provider call alone never outlives the check. Without it the call would
+# have `Requests()`'s own limit, aiohttp's five minutes.
+_IN_PLACE_SETUP_TIMEOUT_SECONDS = TRANSACTION_TIMEOUT.total_seconds() * 2 / 3
+
+WebhookSetup = Callable[[], Awaitable[tuple[Webhook, None] | tuple[None, str]]]
+
+
+def _changes_a_live_webhook(trigger_block: Any) -> bool:
+    """Whether setting up *trigger_block*'s webhook can change one already
+    live with its provider (`BaseWebhooksManager.CHANGES_LIVE_WEBHOOK_IN_PLACE`):
+    then it runs inside the preset write's check, so a refused write changes
+    nothing with the provider."""
+    config = trigger_block.webhook_config
+    return (
+        config is not None
+        and supports_webhooks(config.provider)
+        and get_webhook_manager(config.provider).CHANGES_LIVE_WEBHOOK_IN_PLACE
+    )
+
+
+async def _set_up(setup: WebhookSetup, *, failure: str, in_place: bool) -> Webhook:
+    """The webhook *setup* finds or makes, bounded when it changes a live one
+    in place (it runs under a check then); *failure* explains a setup the
+    provider's inputs don't allow.
+
+    Raises:
+        InvalidInputError: the setup found no webhook to use.
+        TimeoutError: an in-place setup took longer than its bound.
+    """
+    if in_place:
+        async with asyncio.timeout(_IN_PLACE_SETUP_TIMEOUT_SECONDS):
+            webhook, feedback = await setup()
+    else:
+        webhook, feedback = await setup()
+    if not webhook:
+        raise InvalidInputError(f"{failure}: {feedback}")
+    return webhook
+
+
+_UPDATE_FAILURE = "Could not update trigger configuration"
 
 _EXPERT_WORKSPACE_UNAVAILABLE = (
     "Your expert workspace is still being set up. Try again shortly."
@@ -124,10 +173,16 @@ async def _setup_triggered_preset(
 
     The webhook is registered with its provider before the preset's database
     writes and outside their barrier (`checked_writes`, for the scope the call
-    asked for, *checked_in*): only the writes run under the scope's locks,
+    asked for, *checked_in*). That scope can differ from the one the preset is
+    written in: an expert's preset lives in its owner's private tenancy,
+    resolved below, while the call is checked for the scope it named. Only
+    the writes run under the scope's locks,
     and `create_preset` reads the graph again there. A webhook registered for
     a setup that then fails, refused by that barrier among others, is
-    deregistered.
+    deregistered once nothing else uses it. A provider that changes a live
+    webhook in place (Telegram's one webhook per bot, which another preset
+    may share) is set up inside the barrier instead, bounded: a setup the
+    barrier refuses never reaches it, and changes nothing there.
 
     Raises:
         NotFoundError: if the graph no longer exists / isn't accessible.
@@ -250,18 +305,24 @@ async def _setup_triggered_preset(
     if expert_id:
         await _enforce_expert_credential_scope(user_id, expert_id, agent_credentials)
 
-    new_webhook, feedback = await setup_webhook_for_block(
+    setup: WebhookSetup = functools.partial(
+        setup_webhook_for_block,
         user_id=user_id,
         trigger_block=trigger_node.block,
         trigger_config=trigger_config_with_credentials,
         organization_id=organization_id,
         team_id=team_id,
     )
-    if not new_webhook:
-        raise InvalidInputError(f"Could not set up webhook: {feedback}")
+    in_place = _changes_a_live_webhook(trigger_node.block)
+    failure = "Could not set up webhook"
+    new_webhook = (
+        None if in_place else await _set_up(setup, failure=failure, in_place=False)
+    )
 
     try:
         async with checked_writes(user_id, *checked_in, "create"):
+            if new_webhook is None:
+                new_webhook = await _set_up(setup, failure=failure, in_place=True)
             return await db.create_preset(
                 user_id=user_id,
                 preset=models.LibraryAgentPresetCreatable(
@@ -281,7 +342,8 @@ async def _setup_triggered_preset(
             )
     except Exception:
         # Until it is attached, a webhook registered for this setup is orphaned.
-        await _prune_dangling_webhook(user_id, new_webhook.id)
+        if new_webhook is not None:
+            await _prune_dangling_webhook(user_id, new_webhook.id)
         raise
 
 
@@ -339,7 +401,10 @@ async def _update_triggered_preset(
     The new webhook is registered with its provider before the preset's
     database writes and outside their barrier (`checked_writes`, for the
     scope the call asked for, *checked_in*), and the old one deregistered
-    after it: only the writes run under the scope's locks.
+    after it: only the writes run under the scope's locks. A provider that
+    changes a live webhook in place (Telegram) is set up inside the barrier
+    instead, bounded, so an update the barrier refuses leaves the live
+    webhook as it was.
 
     Raises:
         NotFoundError: if the preset (or, when reconfiguring, its graph) is gone.
@@ -360,6 +425,7 @@ async def _update_triggered_preset(
         await _enforce_expert_credential_scope(user_id, current.expert_id, credentials)
 
     new_webhook = None
+    set_up_in_place: WebhookSetup | None = None
     if inputs is not None and credentials is not None:
         # Refused before anything is registered with the provider.
         db.check_preset_text(name, description)
@@ -444,7 +510,8 @@ async def _update_triggered_preset(
             except ValueError as e:
                 raise InvalidInputError(f"Invalid preset inputs: {e}")
 
-            new_webhook, feedback = await setup_webhook_for_block(
+            setup = functools.partial(
+                setup_webhook_for_block,
                 user_id=user_id,
                 trigger_block=trigger_node.block,
                 trigger_config=trigger_config_with_credentials,
@@ -452,14 +519,20 @@ async def _update_triggered_preset(
                 organization_id=organization_id,
                 team_id=team_id,
             )
-            if not new_webhook:
-                raise InvalidInputError(
-                    f"Could not update trigger configuration: {feedback}"
+            if _changes_a_live_webhook(trigger_node.block):
+                set_up_in_place = setup
+            else:
+                new_webhook = await _set_up(
+                    setup, failure=_UPDATE_FAILURE, in_place=False
                 )
             inputs = stored_inputs
 
     try:
         async with checked_writes(user_id, *checked_in, "create"):
+            if set_up_in_place is not None:
+                new_webhook = await _set_up(
+                    set_up_in_place, failure=_UPDATE_FAILURE, in_place=True
+                )
             async with agent_graph_attachment_barrier(current.graph_id):
                 updated = await db.update_preset(
                     user_id=user_id,

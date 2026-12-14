@@ -1670,9 +1670,12 @@ def _numbered(graph_model: graph_db.GraphModel, version: int) -> None:
 async def _deactivate_replaced_version(
     graph: graph_db.GraphModel, user_id: str
 ) -> None:
-    """Deregister the webhooks of *graph*, a version a save has replaced. The
-    save has been made, so a failure here is logged rather than failing it:
-    a webhook left registered is pruned later."""
+    """Deregister the webhooks of *graph*, a version a save has replaced, once
+    the save's check has let go. Only a legacy trigger node still has one
+    (triggers moved to presets; see `on_node_deactivate`): it is detached
+    and its webhook pruned here. The save has been made, so a failure is
+    logged rather than failing it, an ordinary save's too; nothing prunes
+    such a webhook later yet, so it stays registered with its provider."""
     try:
         await on_graph_deactivate(graph, user_id=user_id)
     except Exception:
