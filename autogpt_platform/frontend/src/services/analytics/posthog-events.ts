@@ -17,8 +17,8 @@ export const PageEvent = {
   PAGEVIEW: "$pageview",
 } as const;
 
-// Ops signal, not a user action: a tab on an older build could not load code
-// on demand after a deploy, and reloaded to pick up the current build.
+// Ops signal, not a user action: a tab on an older build could not load or
+// find code on demand after a deploy, and reloaded to pick up the current build.
 export const DeploySkewEvent = {
   CHUNK_RELOAD_TRIGGERED: "chunk_reload_triggered",
 } as const;
@@ -312,6 +312,21 @@ export const VisualAnswerEvent = {
   VISUAL_OPTION_CLICKED: "visual_option_clicked",
 } as const;
 
+export const ConnectToolsEvent = {
+  // The "Connect your tools" surface finished loading its provider list
+  // (`surface`: `onboarding_step` | `tour_dialog`, plus recommendation counts).
+  CONNECT_TOOLS_SHOWN: "connect_tools_shown",
+  // A user clicked a provider card or inbox chip to start connecting it.
+  CONNECT_TOOLS_PROVIDER_SELECTED: "connect_tools_provider_selected",
+  // A tool connection succeeded inside Connect Tools (`surface`, `provider_id`,
+  // `origin`, `auth_method`, `is_mcp`, `connected_count_in_session`).
+  CONNECT_TOOLS_CONNECTED: "connect_tools_connected",
+  // The user finished, skipped, or dismissed the Connect Tools surface.
+  CONNECT_TOOLS_COMPLETED: "connect_tools_completed",
+  // The user removed an inbox-detected tool chip during the interview.
+  DETECTED_TOOL_DISMISSED: "detected_tool_dismissed",
+} as const;
+
 export const PostHogEvent = {
   ...PageEvent,
   ...DeploySkewEvent,
@@ -326,6 +341,7 @@ export const PostHogEvent = {
   ...VoiceModeEvent,
   ...DictationEvent,
   ...VisualAnswerEvent,
+  ...ConnectToolsEvent,
   ...CredentialConnectionFailureEvent,
   ...TrialEvent,
   ...TourEvent,

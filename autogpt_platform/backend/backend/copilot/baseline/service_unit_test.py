@@ -162,14 +162,12 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope() -> None:
             session,
             "session-1",
             "private prompt",
-            "private response",
         )
 
     enqueue_mock.assert_awaited_once_with(
         "user-1",
         "session-1",
         "private prompt",
-        assistant_msg="private response",
         expert_id="expert-1",
         bridge_origin=False,
     )
@@ -4304,10 +4302,6 @@ async def test_skill_invocation_keeps_one_first_turn_context_in_transcript():
                 dict(new=AsyncMock(return_value=skills_context)),
             ),
             (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
-            (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=AsyncMock(return_value=found)),
             ),
@@ -4345,10 +4339,6 @@ async def test_a_command_runs_with_the_turns_sandbox_bound():
                 dict(new=AsyncMock(return_value=sandbox)),
             ),
             (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
-            (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=AsyncMock(side_effect=resolve)),
             ),
@@ -4379,10 +4369,6 @@ async def test_retry_keeps_persisted_skill_in_model_and_transcript(
         first_block=None,
         refresh=_refresh_nothing,
         extra=[
-            (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
             (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=resolve),

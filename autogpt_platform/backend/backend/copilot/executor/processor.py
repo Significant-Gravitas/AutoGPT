@@ -62,6 +62,7 @@ from backend.copilot.llm_attribution import (
     set_turn_impersonated,
     set_turn_origin,
     set_turn_trace_id,
+    start_turn_prompt,
 )
 from backend.copilot.load_test import LoadTestEngine, load_test_engine
 from backend.copilot.model import maybe_append_user_message
@@ -1081,7 +1082,7 @@ class CoPilotProcessor:
             else:
                 if entry.llm_credential_id is not None:
                     raise RuntimeError("codex_session_route_mismatch")
-                # Choose service based on PostHog flag.
+                # Choose service based on config.
                 # Claude Code subscription forces SDK mode (CLI subprocess auth).
                 if config.test_mode:
                     stream_fn = stream_chat_completion_dummy
@@ -1114,8 +1115,7 @@ class CoPilotProcessor:
                     engine = "baseline"
                     log.info("Using baseline service: onboarding interview")
                 else:
-                    use_sdk = await resolve_use_sdk(
-                        entry.user_id,
+                    use_sdk = resolve_use_sdk(
                         use_claude_code_subscription=(
                             config.use_claude_code_subscription
                         ),
@@ -1165,6 +1165,7 @@ class CoPilotProcessor:
             # A subtask's calls join the trace of the reply it works for.
             set_turn_trace_id(trace_id_for(entry))
             set_turn_origin(origin)
+            start_turn_prompt()
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
