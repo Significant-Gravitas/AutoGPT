@@ -117,9 +117,9 @@ def _sanitize_error(
     """
     sanitized = error_msg.replace(connection_string, "<connection_string>")
     sanitized = re.sub(r"password=[^\s&]+", "password=***", sanitized)
-    # ``\s`` keeps this linear: without it, text holding many "://" and no
-    # "@" is rescanned from each one.
-    sanitized = re.sub(r"://[^@\s]+@", "://***:***@", sanitized)
+    # ``/`` bounds the scan: a userinfo cannot hold one, so a run of "://"
+    # with no "@" stops at the next "/" instead of backtracking over the rest.
+    sanitized = re.sub(r"://[^@\s/]+@", "://***:***@", sanitized)
 
     # Replace the known host (may be an IP already) before the generic IP pass.
     # Also replace the original (pre-DNS-resolution) hostname if it differs.
