@@ -2,23 +2,36 @@
 
 from __future__ import annotations
 
-import asyncio
 import multiprocessing
 import subprocess
 import sys
 import threading
 import types
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+import backend.db as db_mod
+import backend.executor.batch_executor as be
+import backend.util.process as process_mod
 
-def _run_python_in_clean_subprocess(code: str) -> None:
+
+class _FakeDbManagerModule(types.ModuleType):
+    DatabaseManager: Any
+
+    def __init__(self, manager_cls: Any) -> None:
+        super().__init__("backend.data.db_manager")
+        self.DatabaseManager = manager_cls
+
+
+def _run_python_in_clean_subprocess(code: str, *, timeout: int = 120) -> None:
     result = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout,
     )
     assert result.returncode == 0, (
         f"Subprocess failed (exit {result.returncode}):\n"
@@ -45,10 +58,7 @@ def test_db_main_starts_swap_before_importing_db_manager() -> None:
         def __init__(self) -> None:
             events.append("db_manager.init")
 
-    fake_db_manager_mod = types.ModuleType("backend.data.db_manager")
-    fake_db_manager_mod.DatabaseManager = FakeDatabaseManager  # type: ignore[attr-defined]
-
-    import backend.db as db_mod
+    fake_db_manager_mod = _FakeDbManagerModule(FakeDatabaseManager)
 
     with (
         patch.object(db_mod, "SwapCredentialService", return_value=FakeSwap()),
@@ -95,10 +105,7 @@ def test_db_main_skips_forkserver_preload_on_spawn_only_platforms() -> None:
             nonlocal stopped
             stopped = True
 
-    fake_db_manager_mod = types.ModuleType("backend.data.db_manager")
-    fake_db_manager_mod.DatabaseManager = MagicMock()  # type: ignore[attr-defined]
-
-    import backend.db as db_mod
+    fake_db_manager_mod = _FakeDbManagerModule(MagicMock())
 
     with (
         patch.object(db_mod, "SwapCredentialService", return_value=FakeSwap()),
@@ -115,8 +122,6 @@ def test_db_main_skips_forkserver_preload_on_spawn_only_platforms() -> None:
 
 
 def test_trim_glibc_heap_is_noop_off_linux() -> None:
-    import backend.util.process as process_mod
-
     with (
         patch.object(process_mod.sys, "platform", "win32"),
         patch.object(process_mod.ctypes, "CDLL") as mock_cdll,
@@ -126,8 +131,6 @@ def test_trim_glibc_heap_is_noop_off_linux() -> None:
 
 
 def test_trim_glibc_heap_calls_malloc_trim_and_swallows_missing_libc() -> None:
-    import backend.util.process as process_mod
-
     fake_libc = MagicMock()
     with (
         patch.object(process_mod.sys, "platform", "linux"),
@@ -152,13 +155,19 @@ assert "backend.executor.manager" not in sys.modules
 assert "backend.executor.scheduler" not in sys.modules
 assert "ExecutionManager" in dir(backend.executor)
 assert "Scheduler" in dir(backend.executor)
+
+manager_cls = backend.executor.ExecutionManager
+scheduler_cls = backend.executor.Scheduler
+from backend.executor.manager import ExecutionManager
+from backend.executor.scheduler import Scheduler
+assert manager_cls is ExecutionManager
+assert scheduler_cls is Scheduler
 """
     )
 
 
-def test_batch_executor_defers_bootstrap_until_pending_entry_exists() -> None:
-    import backend.executor.batch_executor as be
-
+@pytest.mark.asyncio
+async def test_batch_executor_defers_bootstrap_until_pending_entry_exists() -> None:
     shutdown = threading.Event()
     bootstrap_calls = 0
     walk_calls = 0
@@ -186,7 +195,7 @@ def test_batch_executor_defers_bootstrap_until_pending_entry_exists() -> None:
         patch.object(be, "walk_once", side_effect=fake_walk_once),
         patch.object(be, "WALK_INTERVAL_SECONDS", 0),
     ):
-        asyncio.run(be._loop_forever(shutdown))
+        await be._loop_forever(shutdown)
 
     assert poll_count == 2
     assert bootstrap_calls == 1
@@ -202,6 +211,7 @@ assert "pyarrow" not in sys.modules
 assert "openpyxl" not in sys.modules
 assert fcp.is_parse_exception(ValueError("bad"))
 assert not fcp.is_parse_exception(RuntimeError("unexpected"))
+assert not fcp.is_parse_exception(MemoryError("plain oom"))
 
 class FakeArrowException(Exception):
     pass
@@ -213,6 +223,7 @@ fake_pa = type(sys)("pyarrow")
 fake_pa.ArrowException = FakeArrowException
 sys.modules["pyarrow"] = fake_pa
 assert fcp.is_parse_exception(FakeArrowException("corrupt"))
+assert fcp.is_parse_exception(FakeArrowMemoryError("arrow oom"))
 
 # Non-strict mode catches ArrowException but still propagates MemoryError.
 fcp._BINARY_PARSERS["parquet"] = lambda _b: (_ for _ in ()).throw(FakeArrowException("corrupt"))
@@ -258,4 +269,71 @@ assert "find_agent" in tools.TOOL_REGISTRY
 assert tools.find_agent_tool is tools.TOOL_REGISTRY["find_agent"]
 assert tools.run_agent_tool is tools.TOOL_REGISTRY["run_agent"]
 """
+    )
+
+
+def test_copilot_tools_wildcard_import_binds_lazy_exports() -> None:
+    _run_python_in_clean_subprocess(
+        """
+ns = {}
+exec("from backend.copilot.tools import *", ns)
+for name in ("TOOL_REGISTRY", "DEFERRED_TOOL_NAMES", "find_agent_tool", "run_agent_tool"):
+    assert name in ns, f"{name} missing from wildcard import"
+assert ns["find_agent_tool"] is ns["TOOL_REGISTRY"]["find_agent"]
+assert ns["run_agent_tool"] is ns["TOOL_REGISTRY"]["run_agent"]
+"""
+    )
+
+
+def test_cold_start_concurrent_tools_and_capability_registry_no_deadlock() -> None:
+    _run_python_in_clean_subprocess(
+        """
+import threading
+import backend.copilot.capabilities.registry as cap_reg
+import backend.copilot.tools as tools_mod
+
+barrier = threading.Barrier(2)
+orig_configure = cap_reg.configure_tools
+orig_ensure_cfg = cap_reg._ensure_tools_configured
+orig_ensure = tools_mod.ensure_tools_loaded
+errors = []
+
+def synced_configure(tools, groups):
+    # t1 holds tools._registry_lock here and is about to acquire cap_reg._lock.
+    barrier.wait(timeout=10)
+    return orig_configure(tools, groups)
+
+def synced_ensure_cfg():
+    # Under an AB-BA bug where get_registry() held cap_reg._lock while calling
+    # _ensure_tools_configured(), t2 would hold cap_reg._lock here and then
+    # block on tools._registry_lock -> deterministic deadlock.
+    barrier.wait(timeout=10)
+    return orig_ensure_cfg()
+
+cap_reg.configure_tools = synced_configure
+cap_reg._ensure_tools_configured = synced_ensure_cfg
+
+def run_ensure():
+    try:
+        orig_ensure()
+    except BaseException as exc:
+        errors.append(exc)
+
+def run_get_registry():
+    try:
+        idx = cap_reg.get_registry()
+        assert len(idx) > 0
+    except BaseException as exc:
+        errors.append(exc)
+
+t1 = threading.Thread(target=run_ensure)
+t2 = threading.Thread(target=run_get_registry)
+t1.start()
+t2.start()
+t1.join(timeout=30)
+t2.join(timeout=30)
+assert not t1.is_alive() and not t2.is_alive(), "Deadlock detected on concurrent cold start"
+assert not errors, f"Unexpected errors: {errors}"
+""",
+        timeout=60,
     )

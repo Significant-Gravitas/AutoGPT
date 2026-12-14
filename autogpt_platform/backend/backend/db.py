@@ -1,3 +1,4 @@
+import importlib
 import multiprocessing
 
 from backend.app import run_processes
@@ -12,16 +13,15 @@ def main():
     """
     # Start SwapCredentialService before importing DatabaseManager and keep
     # forkserver's preload list empty so the swap child does not inherit
-    # DatabaseManager's server handlers (~700+ MiB RSS).
+    # DatabaseManager's server handlers.
     if "forkserver" in multiprocessing.get_all_start_methods():
         multiprocessing.set_forkserver_preload([])
 
     swap = SwapCredentialService().set_log_level("warning")
     swap.start(background=True)
     try:
-        from backend.data.db_manager import DatabaseManager
-
-        run_processes(DatabaseManager())
+        db_manager_mod = importlib.import_module("backend.data.db_manager")
+        run_processes(db_manager_mod.DatabaseManager())
     finally:
         swap.stop()
 

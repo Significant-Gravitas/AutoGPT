@@ -28,6 +28,30 @@ _LAZY_REGISTRY_EXPORTS = frozenset(
     {"TOOL_REGISTRY", "DEFERRED_TOOL_NAMES", "find_agent_tool", "run_agent_tool"}
 )
 
+__all__ = [
+    "DEFERRED_TOOL_NAMES",
+    "INTERACTIVE_ORIGIN_TOOLS",
+    "INTERVIEW_ONLY_TOOLS",
+    "KICKOFF_TURN_TOOL",
+    "TOOL_GROUPS",
+    "TOOL_REGISTRY",
+    "ToolGroup",
+    "deferred_name_message",
+    "ensure_tools_loaded",
+    "execute_tool",
+    "expert_tool_disabled_groups",
+    "find_agent_tool",
+    "get_available_tools",
+    "get_tool",
+    "interview_disabled_tools",
+    "is_deferred_name_slip",
+    "kickoff_turn_disabled_tools",
+    "origin_disabled_tools",
+    "reachable_tool_names",
+    "run_agent_tool",
+    "tool_names_in_groups",
+]
+
 
 def ensure_tools_loaded() -> dict[str, BaseTool]:
     """Build and cache ``TOOL_REGISTRY`` on first use.
@@ -296,6 +320,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
         # Export individual tool instances for backwards compatibility
         g["find_agent_tool"] = registry["find_agent"]
         g["run_agent_tool"] = registry["run_agent"]
+        assert INTERVIEW_ONLY_TOOLS == frozenset({END_INTERVIEW_TOOL})
 
         # The capability registry indexes this registry; hand it over now that both
         # exist (the registry package cannot import them without a cycle).

@@ -670,7 +670,7 @@ async def _expand_bare_ref(
                 parse_file_content, content, fmt, strict=strict
             )
         except Exception as exc:
-            if not is_parse_exception(exc) or isinstance(exc, MemoryError):
+            if not is_parse_exception(exc):
                 raise
             raise FileRefExpansionError(f"Failed to parse {fmt} file: {exc}") from exc
         # Normalize bytes fallback to str so tools never

@@ -45,7 +45,7 @@ from collections.abc import Callable
 # posixpath.splitext handles forward-slash URI paths correctly on all platforms,
 # unlike os.path.splitext which uses platform-native separators.
 from posixpath import splitext
-from typing import IO, Any, Literal
+from typing import IO, Any, Literal, Protocol, cast
 
 import sentry_sdk
 import yaml
@@ -200,7 +200,7 @@ def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) 
 # Optional-dependency exception types (``pyarrow.ArrowException`` and
 # ``openpyxl.utils.exceptions.InvalidFileException``) are matched via
 # ``is_parse_exception`` only when those modules are already loaded in
-# ``sys.modules``, avoiding ~30 MiB of eager startup imports per process.
+# ``sys.modules``, avoiding eager startup imports per process.
 PARSE_EXCEPTIONS: tuple[type[BaseException], ...] = (
     json.JSONDecodeError,
     csv.Error,
@@ -216,19 +216,30 @@ PARSE_EXCEPTIONS: tuple[type[BaseException], ...] = (
 )
 
 
+class _PyArrowModule(Protocol):
+    ArrowException: type[BaseException]
+
+
+class _OpenPyxlExceptionsModule(Protocol):
+    InvalidFileException: type[BaseException]
+
+
 def is_parse_exception(exc: BaseException) -> bool:
     """Return True if *exc* is a structured-file parsing error."""
     if isinstance(exc, PARSE_EXCEPTIONS):
         return True
     pyarrow_mod = sys.modules.get("pyarrow")
-    if pyarrow_mod is not None:
-        arrow_exc = getattr(pyarrow_mod, "ArrowException", None)
-        if isinstance(arrow_exc, type) and isinstance(exc, arrow_exc):
+    if pyarrow_mod is not None and "ArrowException" in pyarrow_mod.__dict__:
+        typed_pyarrow = cast(_PyArrowModule, pyarrow_mod)
+        if isinstance(exc, typed_pyarrow.ArrowException):
             return True
     openpyxl_exc_mod = sys.modules.get("openpyxl.utils.exceptions")
-    if openpyxl_exc_mod is not None:
-        invalid_file_exc = getattr(openpyxl_exc_mod, "InvalidFileException", None)
-        if isinstance(invalid_file_exc, type) and isinstance(exc, invalid_file_exc):
+    if (
+        openpyxl_exc_mod is not None
+        and "InvalidFileException" in openpyxl_exc_mod.__dict__
+    ):
+        typed_openpyxl = cast(_OpenPyxlExceptionsModule, openpyxl_exc_mod)
+        if isinstance(exc, typed_openpyxl.InvalidFileException):
             return True
     return False
 

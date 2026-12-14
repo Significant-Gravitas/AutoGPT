@@ -68,9 +68,9 @@ def get_registry() -> CapabilityIndex:
     """The process-wide platform index, built on first use."""
     global _registry
     if _registry is None:
+        _ensure_tools_configured()
         with _lock:
             if _registry is None:
-                _ensure_tools_configured()
                 if _tools is None:
                     raise RuntimeError(
                         "Capability registry used before configure_tools()"
