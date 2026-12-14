@@ -1284,6 +1284,9 @@ async def _update_title_async(
         return
     scope = (user_id, session.organization_id, session.team_id)
     guard = LiveResourceAccessGuard(credit_db(), *scope, "execute")
+    # The model call's answer, once it has one. When the check after the call
+    # says no, `guard.run` raises instead of returning it, and the call's cost
+    # still has to be recorded: this is the only way out for it then.
     finished: list[ChatCompletion | None] = []
 
     async def generate() -> tuple[str, ChatCompletion | None]:
@@ -1295,7 +1298,11 @@ async def _update_title_async(
         await require_exact_chat_session_scope(session_id, *scope)
         title, response = await guard.run(generate())
     except LiveResourceAccessRevoked:
-        logger.info("Skipped session title after resource access was revoked")
+        logger.info(
+            "Dropped the title for session %s: access to its workspace ended "
+            "while the title was being generated",
+            session_id,
+        )
         if finished:
             await _record_title_cost(finished[0], user_id, session_id)
         return
@@ -1305,7 +1312,11 @@ async def _update_title_async(
             await update_session_title(session_id, user_id, title, only_if_empty=True)
         logger.debug("Generated title for session %s", session_id)
     except LiveResourceAccessRevoked:
-        logger.info("Skipped session title after resource access was revoked")
+        logger.info(
+            "Dropped the title for session %s: access to its workspace ended "
+            "after the title was generated, before it was written",
+            session_id,
+        )
     except Exception as e:
         logger.warning("Failed to persist session title for %s: %s", session_id, e)
     await _record_title_cost(response, user_id, session_id)

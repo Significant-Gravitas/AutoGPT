@@ -1,11 +1,11 @@
 """An Otto turn, taken by the copilot executor on a database manager replica
 in Kubernetes that has no pod address to route leases by.
 
-A turn starts after a check of its user's access to its chat's workspace, not
-under a lease, and its writes are each checked in the call that makes them.
-So that replica runs it whatever the lease mode, in a team org too, and no
-lease is taken. The check is made for real, against the membership tables;
-the model, the stream the browser reads and the allowance are stood in for.
+A turn starts once a check of its user's access to its chat's workspace says
+yes, and each of its writes is checked in the call that makes it. So that
+replica runs it in any lease mode, in a team org too, and the turn takes no
+lease. The check is made for real, against the membership tables; the model,
+the stream the browser reads and the allowance are stood in for.
 """
 
 import logging

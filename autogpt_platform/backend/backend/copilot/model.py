@@ -28,7 +28,6 @@ from backend.data import ownership
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
     chat_db,
-    chat_db_is_local,
     chat_participants_db,
     experts_db,
     library_db,
@@ -1313,7 +1312,8 @@ async def upsert_chat_session(
                 )
             except TimeoutError:
                 logger.warning(
-                    "Timed out evicting cache after failed tenancy update for %s",
+                    "Timed out evicting cache for %s after a failed tenancy "
+                    "update or a refused write",
                     session.session_id,
                 )
             raise DatabaseError(
@@ -1463,15 +1463,12 @@ async def _save_session_to_db(
     else:
         new_messages = [m for m in session.messages if m.sequence is None]
 
-    # The rows carry the session's fields into their own transaction only where
-    # this process writes the database itself. The database manager's RPC drops
-    # request fields it doesn't know, so a manager older than ``session_fields``
-    # would lose them, and with them any increments a cache dropped before the
-    # next save could not restore. A scope change keeps its own update too: the
-    # fields the rows carry don't include it.
-    rows_carry_fields = (
-        bool(new_messages) and not persist_tenancy and chat_db_is_local()
-    )
+    # New rows carry the session's fields into their own transaction, here or
+    # over the database manager's RPC: one write, so a save refused once the
+    # user's access is gone (`backend.data.acting_for`) leaves the fields as
+    # they were too, not updated ahead of rows that never land. A scope change
+    # keeps its own update: the fields the rows carry don't include it.
+    rows_carry_fields = bool(new_messages) and not persist_tenancy
     if not rows_carry_fields:
         update_kwargs: dict[str, Any] = {
             "session_id": session.session_id,

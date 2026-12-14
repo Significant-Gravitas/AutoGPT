@@ -188,7 +188,7 @@ async def _guard_stream_with_live_access(
         credit_db(), user_id, organization_id, team_id, "execute"
     )
     provider_context = context_without_live_leases()
-    provider_context.run(act_for, user_id, organization_id, team_id, "execute")
+    act_for(provider_context, user_id, organization_id, team_id, "execute")
     try:
         await guard.validate()
         guard.start_heartbeat()

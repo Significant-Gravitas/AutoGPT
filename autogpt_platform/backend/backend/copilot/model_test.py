@@ -1208,18 +1208,18 @@ async def test_append_and_save_message_appends_new_message(
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("saved", [1, 2])
-@pytest.mark.parametrize("local", [True, False])
 async def test_a_follow_up_message_is_saved_without_rereading_the_session(
-    mocker: MockerFixture, saved: int, local: bool
+    mocker: MockerFixture, saved: int
 ) -> None:
-    """Existing chats keep local atomic saves and the older RPC contract."""
+    """An existing chat's new message is saved in one write, the session's
+    fields with it."""
     session = _make_session_with_messages(
         *(
             ChatMessage(role=role, content=f"message {n}", sequence=n)
             for n, role in zip(range(saved), ["user", "assistant"])
         )
     )
-    db = _stub_save_path(mocker, session, next_sequence=saved, local=local)
+    db = _stub_save_path(mocker, session, next_sequence=saved)
 
     result = await append_and_save_message(
         session.session_id, ChatMessage(role="user", content="second message")
@@ -1228,15 +1228,11 @@ async def test_a_follow_up_message_is_saved_without_rereading_the_session(
     assert result is not None
     db.get_chat_session_metadata.assert_not_awaited()
     db.create_chat_session.assert_not_awaited()
+    db.update_chat_session.assert_not_awaited()
     [insert] = db.add_chat_messages_batch.await_args_list
-    if local:
-        db.update_chat_session.assert_not_awaited()
-        fields = insert.kwargs["session_fields"]
-        assert fields.credentials == session.credentials
-        assert fields.successful_agent_runs == session.successful_agent_runs
-    else:
-        db.update_chat_session.assert_awaited_once()
-        assert insert.kwargs["session_fields"] is None
+    fields = insert.kwargs["session_fields"]
+    assert fields.credentials == session.credentials
+    assert fields.successful_agent_runs == session.successful_agent_runs
     assert insert.kwargs["start_sequence"] == saved
     assert [m["content"] for m in insert.kwargs["messages"]] == ["second message"]
 
@@ -1334,7 +1330,6 @@ def _stub_save_path(
     *,
     next_sequence: int,
     row_exists: bool = True,
-    local: bool = True,
 ):
     """The session lock, cache and database behind ``append_and_save_message``;
     its ``_save_session_to_db`` runs for real against the returned database."""
@@ -1366,7 +1361,6 @@ def _stub_save_path(
         add_chat_messages_batch=mocker.AsyncMock(return_value=next_sequence),
     )
     mocker.patch("backend.copilot.model.chat_db", return_value=db)
-    mocker.patch("backend.copilot.model.chat_db_is_local", return_value=local)
     return db
 
 

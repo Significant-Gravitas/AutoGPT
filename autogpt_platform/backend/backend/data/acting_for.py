@@ -31,7 +31,7 @@ see one either.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -85,22 +85,23 @@ def acting_for(
 
 
 def act_for(
+    context: Context,
     user_id: str,
     organization_id: str | None,
     team_id: str | None,
     access: ResourceAccess,
 ) -> None:
-    """`acting_for` for a context made for work that runs in it from now on,
-    as a stream's steps do (`Context.run`). It keeps no token to undo, so run
-    it only in a copied `Context`, as `forget_acting_for` is."""
-    _acting_for.set(
-        ActingFor(
-            user_id=user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-            access=access,
-        )
+    """`acting_for` for *context*, a context made for work that runs in it
+    from now on, as a stream's steps do (`Context.run`). It keeps no token to
+    undo, so it sets the scope only there: never in the context its caller
+    runs in, which `Context.run` refuses to enter a second time."""
+    scope = ActingFor(
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        access=access,
     )
+    context.run(_acting_for.set, scope)
 
 
 @contextmanager

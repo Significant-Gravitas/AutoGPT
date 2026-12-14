@@ -386,6 +386,19 @@ def live_title_scope():
         yield check
 
 
+def _access_ends_after_the_first_check():
+    """The access check's answers: yes to the first, no to every one after,
+    however many the guard makes."""
+    calls = 0
+
+    def answer(*_args, **_kwargs) -> bool:
+        nonlocal calls
+        calls += 1
+        return calls == 1
+
+    return answer
+
+
 class TestUpdateTitleAsync:
     """``_update_title_async`` runs title persistence and cost recording
     as independent best-effort steps — a failure in one does NOT
@@ -585,7 +598,7 @@ class TestUpdateTitleAsync:
             provider_started.set()
             await asyncio.Event().wait()
 
-        live_title_scope.side_effect = [True, False]
+        live_title_scope.side_effect = _access_ends_after_the_first_check()
         update = AsyncMock()
         with (
             patch.object(LiveResourceAccessGuard, "check_interval", 0.01),
@@ -610,7 +623,7 @@ class TestUpdateTitleAsync:
         provider charged for it, so its cost row and the usage counter still
         land, as a close-out."""
         resp = _build_completion(usage=_usage_with_cost(0.0001))
-        live_title_scope.side_effect = [True, False]
+        live_title_scope.side_effect = _access_ends_after_the_first_check()
         update = AsyncMock()
         cost_rows = MagicMock()
         usage_counter = AsyncMock()

@@ -13,6 +13,7 @@ from backend.data import acting_for as acting_for_module
 from backend.data.acting_for import (
     ACTING_FOR_HEADER,
     ActingFor,
+    act_for,
     acting_for,
     acting_for_headers,
     call_scope,
@@ -58,6 +59,22 @@ def test_work_that_outlives_what_started_it_names_no_scope():
     with acting_for("user-1", "org-1", "team-1", "execute"):
         assert copy_context().run(acting_for_headers) != {}
         assert context_without_live_leases().run(acting_for_headers) == {}
+
+
+def test_a_scope_set_for_a_stream_is_set_only_in_its_context():
+    """`act_for` keeps no token to undo, so it sets the scope only in the
+    context it is given: the stream's calls name it, its caller's never do,
+    and it can't be given the context its caller runs in."""
+    stream = copy_context()
+    act_for(stream, "user-1", "org-1", "team-1", "execute")
+
+    assert _sent(stream.run(acting_for_headers)) == SCOPE
+    assert acting_for_headers() == {}
+
+    caller = copy_context()
+    with pytest.raises(RuntimeError, match="cannot enter context"):
+        caller.run(act_for, caller, "user-1", "org-1", "team-1", "execute")
+    assert caller.run(acting_for_headers) == {}
 
 
 @pytest.mark.parametrize("client", [DatabaseManagerClient, DatabaseManagerAsyncClient])
