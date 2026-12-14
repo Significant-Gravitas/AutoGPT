@@ -169,6 +169,7 @@ from backend.data.execution import (
     upsert_execution_input,
     upsert_execution_output,
 )
+from backend.data.execution_cost_summary import get_expert_spend_cents
 from backend.data.feedback_prompts import claim_feedback_prompt, count_feedback_prompts
 from backend.data.graph import (
     get_connected_output_nodes,
@@ -644,6 +645,7 @@ class DatabaseManager(AppService):
     create_page = _(create_page)
     save_page_design = _(save_page_design)
     set_page_pin = _(set_page_pin)
+    get_expert_spend_cents = _(get_expert_spend_cents)
 
     # ============ Push Notifications ============ #
     get_user_push_subscriptions = _(get_user_push_subscriptions)
@@ -1300,6 +1302,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     create_page = d.create_page
     save_page_design = d.save_page_design
     set_page_pin = d.set_page_pin
+    get_expert_spend_cents = d.get_expert_spend_cents
 
     # ============ Push Notifications ============ #
     get_user_push_subscriptions = d.get_user_push_subscriptions

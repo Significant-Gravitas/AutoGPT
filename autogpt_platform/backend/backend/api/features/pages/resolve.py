@@ -4,6 +4,7 @@ concurrently, and one that fails comes back as a notice, never as empty."""
 import asyncio
 import json
 import logging
+import math
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -26,7 +27,13 @@ from backend.copilot.tools.render_ui_models import (
     TimelineBlock,
     TimelineItem,
 )
-from backend.data.db_accessors import execution_db, experts_db, library_db, review_db
+from backend.data.db_accessors import (
+    execution_cost_db,
+    execution_db,
+    experts_db,
+    library_db,
+    review_db,
+)
 from backend.data.execution import ExecutionStatus, GraphExecution, GraphExecutionMeta
 
 from .design import (
@@ -245,10 +252,17 @@ class _Reader:
         return self._tasks[key]
 
     async def _recent(self, graph_id: str) -> list[GraphExecutionMeta]:
-        runs = await execution_db().get_graph_executions(
-            graph_id=graph_id, user_id=self.user_id, limit=_RECENT_FETCHED
-        )
-        return [run for run in runs if not run.is_dry_run]
+        # Paged past dry runs the way _newest_finished is, within the same scan.
+        kept: list[GraphExecutionMeta] = []
+        for offset in range(0, _LATEST_SCANNED, _RECENT_FETCHED):
+            limit = min(_RECENT_FETCHED, _LATEST_SCANNED - offset)
+            runs = await execution_db().get_graph_executions(
+                graph_id=graph_id, user_id=self.user_id, limit=limit, offset=offset
+            )
+            kept += [run for run in runs if not run.is_dry_run]
+            if len(kept) >= _RECENT_FETCHED or len(runs) < limit:
+                break
+        return kept[:_RECENT_FETCHED]
 
     async def _latest(self, graph_id: str) -> GraphExecution | None:
         followed = self._followed.get(graph_id)
@@ -572,25 +586,22 @@ _WORKFLOW_KINDS: dict[type, Callable[..., Awaitable[PageSection]]] = {
 async def _expert_status(
     index: int, _section: ExpertStatusSection, expert: Expert, reader: _Reader
 ) -> PageExpertStatus:
-    running, week = await asyncio.gather(
+    running, spend = await asyncio.gather(
         execution_db().get_graph_executions(
             user_id=reader.user_id,
             expert_id=expert.id,
             statuses=[ExecutionStatus.RUNNING, ExecutionStatus.QUEUED],
             limit=1,
         ),
-        execution_db().get_graph_executions(
-            user_id=reader.user_id,
-            expert_id=expert.id,
-            created_time_gte=datetime.now(UTC) - timedelta(days=7),
-            limit=500,
+        execution_cost_db().get_expert_spend_cents(
+            reader.user_id, expert.id, datetime.now(UTC) - timedelta(days=7)
         ),
     )
     (status,) = compose_agent_statuses(
         experts=[expert],
         running_expert_ids={expert.id} if running else set(),
         next_run_by_expert={},
-        spend_by_expert={expert.id: sum(r.stats.cost for r in week if r.stats)},
+        spend_by_expert={expert.id: spend},
     )
     return PageExpertStatus(
         kind="expert_status",
@@ -938,7 +949,10 @@ def _cell(row: Any, key: str | None) -> Any:
 def _number(value: Any) -> float:
     if isinstance(value, bool):
         raise TypeError("not a number")
-    return float(value)
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("not a finite number")
+    return number
 
 
 def _format(value: Any) -> str:
@@ -964,7 +978,8 @@ def _with_count(title: str | None, shown: int, total: int, noun: str) -> str | N
     if shown == total:
         return title
     note = f"{shown} of {total} {noun}"
-    return _clip(f"{title} · {note}" if title else note, 120)
+    # Only the title is shortened: the note is all that says rows were left out.
+    return f"{_clip(title, 120 - len(note) - 3)} · {note}" if title else note
 
 
 def _when(moment: datetime | None) -> str:
