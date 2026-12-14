@@ -13,21 +13,24 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
 from datetime import timedelta
+from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import pytest_asyncio
 from prisma.enums import CreditTransactionType
+from prisma.errors import RawQueryError, UniqueViolationError
 from prisma.models import CreditTransaction, OrgBalance, OrgCreditTransaction
 
 from backend.api.request_path.conftest import Accounts
 from backend.data import credit
 from backend.data.acting_for import acting_for
 from backend.data.checked_writes_test_helpers import database_manager
-from backend.data.credit import UsageTransactionMetadata
+from backend.data.credit import UsageTransactionMetadata, UserCredit
 from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
-from backend.data.org_credit import get_org_credits
+from backend.data.org_credit import get_org_credits, spend_org_credits
 from backend.data.scoped_writes_test import AnotherProcess
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -129,6 +132,34 @@ class _Ledger:
                 team_id=self.team_id,
                 transaction_key=key,
             )
+
+    async def record(self, key: str, fields: dict[str, Any]) -> None:
+        """Write a row under *key* as the spend of ``COST`` with that key
+        would, but for *fields*, as if an earlier send had made it."""
+        if self.kind == "user":
+            await CreditTransaction.prisma().create(
+                data={
+                    "transactionKey": key,
+                    "userId": self.user_id,
+                    "amount": fields.get("amount", -COST),
+                    "type": fields.get("type", CreditTransactionType.USAGE),
+                    "isActive": fields.get("isActive", True),
+                    "runningBalance": 400,
+                }
+            )
+            return
+        await OrgCreditTransaction.prisma().create(
+            data={
+                "transactionKey": key,
+                "orgId": self.org_id,
+                "initiatedByUserId": fields.get("initiatedByUserId", self.user_id),
+                "teamId": fields.get("teamId", self.team_id),
+                "amount": fields.get("amount", -COST),
+                "type": fields.get("type", CreditTransactionType.USAGE),
+                "isActive": fields.get("isActive", True),
+                "runningBalance": 400,
+            }
+        )
 
     async def balance(self) -> int:
         if self.kind == "user":
@@ -258,22 +289,13 @@ async def test_two_sends_of_one_spend_at_once_debit_it_once(
 async def test_an_org_debit_whose_row_cant_be_written_debits_nothing(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
-    """The ledger already has a row under the spend's key, so its row can't
-    be written: the debit, in the same statement, rolls back with it, and the
-    balance is left as it was. The spend answers with the balance that row
-    recorded, as a resend of a spend made earlier does."""
+    """The ledger already has this charge's row under the spend's key, so
+    its row can't be written: the debit, in the same statement, rolls back
+    with it, and the balance is left as it was. The spend answers with the
+    balance that row recorded, as a resend of a spend made earlier does."""
     ledger = await _Ledger("org", accounts).opened(1000)
     key = str(uuid.uuid4())
-    await prisma.orgcredittransaction.create(
-        data={
-            "transactionKey": key,
-            "orgId": ledger.org_id,
-            "initiatedByUserId": ledger.user_id,
-            "amount": -COST,
-            "type": CreditTransactionType.USAGE,
-            "runningBalance": 400,
-        }
-    )
+    await ledger.record(key, {})
     try:
         async with database_manager(monkeypatch) as (client, _):
             returned = await ledger.spend(client, key)
@@ -285,6 +307,122 @@ async def test_an_org_debit_whose_row_cant_be_written_debits_nothing(
         } == {"returned": 400, "balance": 1000, "rows": [-COST]}
     finally:
         await ledger.clean_up()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"amount": -COST - 1}, {"type": CreditTransactionType.GRANT}, {"isActive": False}],
+    ids=["another amount", "another kind", "inactive"],
+)
+async def test_a_key_that_names_another_charge_is_refused(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+):
+    """A resend must match the charge it repeats. The ledger's row under the
+    spend's key is another charge, so the spend is refused, neither answered
+    as already made nor debited: a key that collides never skips a charge."""
+    await ledger.opened(2 * COST)
+    key = str(uuid.uuid4())
+    await ledger.record(key, fields)
+
+    async with database_manager(monkeypatch) as (client, _):
+        with pytest.raises(ValueError, match="already names another charge"):
+            await ledger.spend(client, key)
+
+    assert {"balance": await ledger.balance(), "rows": await ledger.rows()} == {
+        "balance": 2 * COST,
+        "rows": [fields.get("amount", -COST)],
+    }
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"initiatedByUserId": "someone-else"}, {"teamId": "another-team"}],
+    ids=["another member's", "another team's"],
+)
+async def test_a_key_that_names_another_members_or_teams_charge_is_refused(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+):
+    """On the org ledger, the same charge is also the same member's in the
+    same team: a row under the key that is someone else's refuses the spend,
+    with nothing debited."""
+    ledger = await _Ledger("org", accounts).opened(2 * COST)
+    key = str(uuid.uuid4())
+    await ledger.record(key, fields)
+    try:
+        async with database_manager(monkeypatch) as (client, _):
+            with pytest.raises(ValueError, match="already names another charge"):
+                await ledger.spend(client, key)
+
+        assert await ledger.balance() == 2 * COST
+    finally:
+        await ledger.clean_up()
+
+
+async def test_an_org_spend_with_an_empty_team_records_none(accounts: Accounts):
+    """An empty team id is recorded as no team, as a spend that names none is,
+    so the org's spend by team keeps one bucket for both."""
+    ledger = await _Ledger("org", accounts).opened(1000)
+    try:
+        await spend_org_credits(
+            ledger.org_id,
+            ledger.user_id,
+            COST,
+            team_id="",
+            metadata=SPEND.model_dump(),
+            transaction_key=str(uuid.uuid4()),
+        )
+
+        rows = await OrgCreditTransaction.prisma().find_many(
+            where={"orgId": ledger.org_id}
+        )
+        assert [(row.amount, row.teamId) for row in rows] == [(-COST, None)]
+    finally:
+        await ledger.clean_up()
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "raised"),
+    [
+        (
+            "23505",
+            'ERROR: duplicate key value violates unique constraint "CreditTransaction_pkey"',
+            UniqueViolationError,
+        ),
+        (
+            "23514",
+            'ERROR: new row violates check constraint "no duplicate key here"',
+            RawQueryError,
+        ),
+    ],
+    ids=["a key already in the ledger", "another error quoting those words"],
+)
+async def test_the_user_ledger_tells_a_key_already_in_it_by_its_sqlstate(
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    message: str,
+    raised: type[Exception],
+):
+    """The spend's statement fails. Only SQLSTATE 23505 is a key already in
+    the ledger, which the spend looks up; any other error is raised as it is,
+    whatever its message says."""
+    failure = RawQueryError(
+        {
+            "user_facing_error": {
+                "error_code": "P2010",
+                "message": f"Raw query failed. Code: `{code}`. Message: `{message}`",
+                "meta": {"code": code, "message": message},
+            }
+        }
+    )
+    monkeypatch.setattr(credit, "query_raw_with_schema", AsyncMock(side_effect=failure))
+
+    with pytest.raises(raised) as error:
+        await UserCredit().spend_credits(
+            "no-such-user", COST, SPEND, transaction_key=str(uuid.uuid4())
+        )
+
+    assert type(error.value) is raised
 
 
 @asynccontextmanager

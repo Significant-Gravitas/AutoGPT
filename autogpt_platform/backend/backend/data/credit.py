@@ -13,7 +13,7 @@ from prisma.enums import (
     NotificationType,
     SubscriptionTier,
 )
-from prisma.errors import PrismaError, UniqueViolationError
+from prisma.errors import DataError, PrismaError, UniqueViolationError
 from prisma.models import CreditRefundRequest, CreditTransaction, User, UserBalance
 from prisma.types import (
     CreditRefundRequestCreateInput,
@@ -30,6 +30,7 @@ from backend.data.checked_calls import after_the_check
 from backend.data.credit_admin_lookup import search_history_keys, user_emails
 from backend.data.credit_history import get_credit_history
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db_errors import UNIQUE_VIOLATION, sqlstate
 from backend.data.includes import MAX_CREDIT_REFUND_REQUESTS_FETCH
 from backend.data.model import (
     AutoTopUpConfig,
@@ -757,21 +758,15 @@ class UserCreditBase(ABC):
                 POSTGRES_INT_MIN,  # $10 - underflow protection
                 floor_balance,  # $11 - lowest balance a checked deduction may leave
             )
-        except Exception as e:
-            # Convert raw SQL unique constraint violations to UniqueViolationError
-            # for consistent exception handling throughout the codebase
-            error_str = str(e).lower()
-            if (
-                "already exists" in error_str
-                or "duplicate key" in error_str
-                or "unique constraint" in error_str
-            ):
-                # Extract table and constraint info for better error messages
-                # Re-raise as a UniqueViolationError but with proper format
-                # Create a minimal data structure that the error constructor expects
-                raise UniqueViolationError({"error": str(e), "user_facing_error": {}})
-            # For any other error, re-raise as-is
-            raise
+        except DataError as e:
+            # A key already in the ledger, raised as the UniqueViolationError
+            # its callers handle. Told by its SQLSTATE: the message is in the
+            # server's language, and can quote the row's own values.
+            if sqlstate(e) != UNIQUE_VIOLATION:
+                raise
+            raise UniqueViolationError(
+                {"error": str(e), "user_facing_error": {}}
+            ) from e
 
         if result:
             new_balance, tx_key = result[0]["balance"], result[0]["transactionKey"]
@@ -892,7 +887,7 @@ class UserCredit(UserCreditBase):
             # The debit and its row are one statement, so a key already in
             # the ledger rolls this one back. A balance the first send spent
             # down refuses this one instead.
-            spent = await self._balance_left_by(user_id, transaction_key)
+            spent = await self._balance_left_by(user_id, transaction_key, cost)
             if spent is None:
                 raise
             # An earlier send of this spend made it, and its answer was lost:
@@ -915,10 +910,16 @@ class UserCredit(UserCreditBase):
         return balance
 
     async def _balance_left_by(
-        self, user_id: str, transaction_key: str | None
+        self, user_id: str, transaction_key: str | None, cost: int
     ) -> int | None:
-        """The balance the spend keyed *transaction_key* left, when the ledger
-        has it; None when it doesn't, or for no key."""
+        """The balance the spend of *cost* keyed *transaction_key* left, when
+        the ledger has it; None when it doesn't, or for no key.
+
+        Raises:
+            ValueError: the ledger's row under the key is another charge: a
+                resend must match the charge it repeats, so this one is
+                neither answered as made nor made.
+        """
         if transaction_key is None:
             return None
         spent = await CreditTransaction.prisma().find_unique(
@@ -931,6 +932,15 @@ class UserCredit(UserCreditBase):
         )
         if spent is None:
             return None
+        if not (
+            spent.type == CreditTransactionType.USAGE
+            and spent.amount == -cost
+            and spent.isActive
+        ):
+            raise ValueError(
+                f"Spend key {transaction_key} already names another charge on "
+                f"user {user_id}'s ledger"
+            )
         if spent.runningBalance is None:
             return (await self._get_credits(user_id))[0]
         return spent.runningBalance

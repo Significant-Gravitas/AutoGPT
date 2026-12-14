@@ -14,7 +14,6 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from prisma.actions import OrgCreditTransactionActions
 from prisma.enums import CreditTransactionType
 from prisma.errors import PrismaError
 from prisma.models import (
@@ -26,7 +25,7 @@ from prisma.models import (
     UserBalance,
 )
 
-from backend.data import credit
+from backend.data import credit, org_credit
 from backend.data.credit import UsageTransactionMetadata, UserCredit
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.data.model import AutoTopUpConfig
@@ -63,26 +62,39 @@ async def test_a_spend_is_charged_once_when_the_top_up_check_fails(
     } == {"returned": 900, "balance": 900, "usage": [-100]}
 
 
-async def test_a_team_spend_is_charged_once_when_its_ledger_write_fails(
+async def test_a_team_spend_whose_statement_fails_is_charged_once(
     team_org_id: str, monkeypatch: pytest.MonkeyPatch
 ):
+    """The org's debit and its ledger row are one statement, so a send whose
+    statement fails leaves neither, and the client's resend makes both,
+    once."""
     # An organization's spend is free where credits are off.
     monkeypatch.setattr(credit.settings.config, "enable_credit", True)
-    monkeypatch.setattr(
-        OrgCreditTransactionActions,
-        "create",
-        _fails_once(OrgCreditTransactionActions.create),
-    )
+    statement = org_credit.prisma.query_raw
+    sent: list[str] = []
+
+    async def fails_the_first_send(query: str, *args: Any) -> Any:
+        sent.append(query)
+        if len(sent) == 1:
+            raise PrismaError("Server has closed the connection.")
+        return await statement(query, *args)
+
+    monkeypatch.setattr(org_credit.prisma, "query_raw", fails_the_first_send)
 
     async with _database_manager(monkeypatch) as client:
         returned = await client.spend_org_credits(
             org_id=team_org_id, user_id="member-1", cost=100, metadata=SPEND
         )
 
+    rows = await OrgCreditTransaction.prisma().find_many(where={"orgId": team_org_id})
     assert {
+        "sends of the statement": sum(
+            'INSERT INTO "OrgCreditTransaction"' in query for query in sent
+        ),
         "returned": returned,
         "balance": await get_org_credits(team_org_id),
-    } == {"returned": 900, "balance": 900}
+        "rows": [row.amount for row in rows],
+    } == {"sends of the statement": 2, "returned": 900, "balance": 900, "rows": [-100]}
 
 
 @pytest.fixture

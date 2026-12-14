@@ -118,7 +118,8 @@ async def spend_org_credits(
     by the caller and sent again with it, keys the row
     (`UserCreditBase.spend_credits`): a spend whose key is already in the
     ledger fails on its primary key, rolling its own debit back, and returns
-    the balance the first one left.
+    the balance the first one left. The row under the key must be the same
+    charge, or the spend raises ``ValueError`` (`_balance_left_by`).
 
     Returns:
         The remaining balance.
@@ -174,7 +175,9 @@ async def spend_org_credits(
     if result:
         return result[0]["balance"]
 
-    spent = await _balance_left_by(org_id, transaction_key)
+    spent = await _balance_left_by(
+        org_id, transaction_key, user_id=user_id, team_id=team_id, amount=amount
+    )
     if spent is not None:
         # An earlier send of this spend made it, and its answer was lost.
         return spent
@@ -192,15 +195,17 @@ async def spend_org_credits(
 
 # The balance change and its ledger row, in one statement: $1 the amount
 # spent, $2 the org, $3 the transaction key (None for a fresh one), $4 who
-# spent, $5 the team, $6 the metadata as JSON. Each returns the balance left,
-# or no row when the guarded debit's balance can't cover it.
+# spent, $5 the team (none for an empty one, as a team-less spend records),
+# $6 the metadata as JSON. Each returns the balance left, or no row when the
+# guarded debit's balance can't cover it.
 _RECORD = """
     INSERT INTO "OrgCreditTransaction" (
         "transactionKey", "orgId", "initiatedByUserId", "teamId", "amount",
         "type", "runningBalance", "metadata"
     )
     SELECT
-        COALESCE($3::text, gen_random_uuid()::text), $2::text, $4::text, $5::text,
+        COALESCE($3::text, gen_random_uuid()::text), $2::text, $4::text,
+        NULLIF($5::text, ''),
         -$1::int, 'USAGE'::"CreditTransactionType", changed."balance",
         $6::jsonb
     FROM changed
@@ -232,9 +237,22 @@ _SPEND = (
 )
 
 
-async def _balance_left_by(org_id: str, transaction_key: str | None) -> int | None:
+async def _balance_left_by(
+    org_id: str,
+    transaction_key: str | None,
+    *,
+    user_id: str,
+    team_id: str | None,
+    amount: int,
+) -> int | None:
     """The balance the org spend keyed *transaction_key* left, when the ledger
-    has it; None when it doesn't, or for no key."""
+    has it; None when it doesn't, or for no key.
+
+    Raises:
+        ValueError: the ledger's row under the key is another charge: a resend
+            must match the charge it repeats (its member, its team and its
+            amount), so this one is neither answered as made nor made.
+    """
     if transaction_key is None:
         return None
     spent = await prisma.orgcredittransaction.find_unique(
@@ -247,6 +265,17 @@ async def _balance_left_by(org_id: str, transaction_key: str | None) -> int | No
     )
     if spent is None:
         return None
+    if not (
+        spent.type == CreditTransactionType.USAGE
+        and spent.amount == -amount
+        and spent.isActive
+        and spent.initiatedByUserId == user_id
+        and spent.teamId == (team_id or None)
+    ):
+        raise ValueError(
+            f"Spend key {transaction_key} already names another charge on org "
+            f"{org_id}'s ledger"
+        )
     if spent.runningBalance is None:
         return await get_org_credits(org_id)
     return spent.runningBalance
