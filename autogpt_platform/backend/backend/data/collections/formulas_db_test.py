@@ -15,13 +15,14 @@ from prisma.models import (
     CollectionRowChange,
     CollectionRule,
     CollectionRuleFire,
+    LibraryAgent,
 )
 
 from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import computed, db
+from . import computed, db, rule_dispatch, rule_store
 from .fields import stored_fields
 from .model import (
     Aggregate,
@@ -33,6 +34,7 @@ from .model import (
     Sort,
     workflow_writer,
 )
+from .rule_model import RuleSpec, RuleWorkflow
 from .schema import FieldRename, FormulaChange, SchemaChange, TypeChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -334,6 +336,46 @@ async def test_a_value_read_through_a_link_follows_the_linked_row(
     assert latest.changes["size"].old == 40 and latest.changes["size"].new == 55
 
 
+@pytest.mark.parametrize(
+    "field, change, starts",
+    [
+        ("size", "headcount", 0),
+        ("size", "company deleted", 0),
+        ("total", "line added", 1),
+        ("total", "line deleted", 1),
+        ("weighted", "own amount", 1),
+    ],
+)
+async def test_a_deals_rule_starts_on_its_own_change_or_its_total_not_on_a_lookup(
+    user_id: str, crm: dict[str, str], field: str, change: str, starts: int
+):
+    """A company every deal reads would otherwise start a run per deal."""
+    await db.write_rows(
+        user_id,
+        "Deals",
+        [
+            {
+                "deal": "Annual",
+                "amount": 1000,
+                "probability": 0.25,
+                "company": "tidewell.com",
+            }
+        ],
+        writer=SYNC,
+    )
+    await db.write_rows(
+        user_id, "Lines", [{"line": "L1", "amount": 100, "deal": "Annual"}], writer=SYNC
+    )
+    rule = await _rule(user_id, field)
+    was = (await _values(user_id, "Deals", "Annual")).get(field)
+
+    await _change(user_id, change)
+
+    assert (await _values(user_id, "Deals", "Annual")).get(field) != was
+    claimed = await rule_dispatch.claim_rule_starts()
+    assert len([s for s in claimed if s.rule_id == rule]) == starts
+
+
 async def test_a_changed_formula_recomputes_in_batches_behind_a_marker(
     user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ):
@@ -566,6 +608,56 @@ async def _fire(user_id: str, collection_id: str) -> tuple[str, str]:
         }
     )
     return fire.id, rule.id
+
+
+async def _rule(user_id: str, field: str) -> str:
+    """A rule on Deals running a new workflow when *field* changes."""
+    graph = await AgentGraph.prisma().create(
+        data={"id": str(uuid.uuid4()), "version": 1, "userId": user_id, "name": "Chase"}
+    )
+    agent = await LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": 1,
+            "isCreatedByUser": True,
+        }
+    )
+    spec = RuleSpec(
+        name="Chase",
+        event="field_changed",
+        field=field,
+        workflow=agent.id,
+    )
+    workflow = RuleWorkflow(
+        library_agent_id=agent.id, name="Chase", input_names=[], required_inputs=[]
+    )
+    return (await rule_store.set_rule(user_id, "Deals", spec, workflow)).id
+
+
+async def _change(user_id: str, change: str) -> None:
+    match change:
+        case "headcount":
+            await db.update_row(
+                user_id, "Companies", {"employees": 55}, writer=SYNC, key="tidewell.com"
+            )
+        case "company deleted":
+            await db.delete_rows(
+                user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+            )
+        case "line added":
+            await db.write_rows(
+                user_id,
+                "Lines",
+                [{"line": "L2", "amount": 250, "deal": "Annual"}],
+                writer=SYNC,
+            )
+        case "line deleted":
+            await db.delete_rows(user_id, "Lines", keys=["L1"], writer=SYNC)
+        case "own amount":
+            await db.update_row(
+                user_id, "Deals", {"amount": 2000}, writer=SYNC, key="Annual"
+            )
 
 
 async def _met_or_waited_on(met: asyncio.Barrier, pid: int) -> None:

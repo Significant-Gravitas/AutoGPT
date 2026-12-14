@@ -197,9 +197,10 @@ async def refresh_readers(
     writer: Writer,
     cause: RuleCause,
 ) -> None:
-    """The rows that read the written rows, through a link or a roll-up,
-    worked out again. They read only values a row works out from itself, so
-    their own change is read by no other row and nothing cascades."""
+    """The rows that read the written rows worked out again: those a written row
+    links to, through a roll-up, and those linking to one, through a lookup. They
+    read only values a row works out from itself, so their own change is read by
+    no other row and nothing cascades."""
     if not written:
         return
     readers = await readers_of(tx, user_id, collection.id)
@@ -208,7 +209,7 @@ async def refresh_readers(
     links = FieldSet(stored_fields(collection.fields)).links()
     written_ids = list({after.id for _, after in written})
     for reader in readers:
-        ids = {
+        rolling_up = {
             target
             for link in links
             if link.target == reader.id
@@ -220,11 +221,37 @@ async def refresh_readers(
         pointing = await CollectionRowLink.prisma(tx).find_many(
             where={"fromCollectionId": reader.id, "toRowId": {"in": written_ids}}
         )
-        ids |= {link.fromRowId for link in pointing}
-        if ids:
-            await refresh_rows(
-                tx, user_id, reader, sorted(ids), writer=writer, cause=cause
-            )
+        looking_up = {link.fromRowId for link in pointing}
+        await refresh_reading(
+            tx, user_id, reader, rolling_up, looking_up, writer=writer, cause=cause
+        )
+
+
+async def refresh_reading(
+    tx: Any,
+    user_id: str,
+    collection: Collection,
+    rolling_up: set[str],
+    looking_up: set[str],
+    *,
+    writer: Writer,
+    cause: RuleCause,
+) -> None:
+    """*collection*'s rows worked out again after a write to rows they read. A
+    changed roll-up can start the row's rules; a looked-up value starts none."""
+    if rolling_up:
+        await refresh_rows(
+            tx, user_id, collection, sorted(rolling_up), writer=writer, cause=cause
+        )
+    if looking_up - rolling_up:
+        await refresh_rows(
+            tx,
+            user_id,
+            collection,
+            sorted(looking_up - rolling_up),
+            writer=writer,
+            cause=cause.model_copy(update={"quiet": True}),
+        )
 
 
 async def refresh_rows(

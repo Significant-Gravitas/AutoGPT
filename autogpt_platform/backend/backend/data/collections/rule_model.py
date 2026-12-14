@@ -89,6 +89,9 @@ class RuleCause(BaseModel):
     depth: int = 0
     run_id: str | None = None
     session_id: str | None = None
+    # What it changes is recorded and matched by no rule: a value a row looks up
+    # from the written one.
+    quiet: bool = False
 
 
 class RuleStart(BaseModel):

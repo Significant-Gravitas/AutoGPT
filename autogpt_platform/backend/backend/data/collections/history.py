@@ -194,7 +194,9 @@ async def _record(
     *,
     ran: RuleRan | None = None,
 ) -> None:
-    watched = collection.activeRules > 0 and cause.depth < MAX_RULE_DEPTH
+    watched = (
+        collection.activeRules > 0 and cause.depth < MAX_RULE_DEPTH and not cause.quiet
+    )
     await CollectionRowChange.prisma(tx).create(
         data={
             "rowId": row.id,

@@ -162,17 +162,7 @@ async def delete_rows(
     deleted = await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
-    reading = await collections_by_id(user_id, set(readers), tx)
-    for collection_id, stale in readers.items():
-        if collection_id in reading:
-            await computed.refresh_rows(
-                tx,
-                user_id,
-                reading[collection_id],
-                sorted(stale),
-                writer=writer,
-                cause=cause,
-            )
+    await _refresh(tx, user_id, readers, writer, cause)
     return deleted
 
 
@@ -422,9 +412,9 @@ async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
 
 async def _readers_of_doomed(
     tx: Any, user_id: str, doomed: set[str]
-) -> dict[str, set[str]]:
-    """Per collection, the rows that stay and either link to a doomed row or
-    are linked from one: the rows whose formulas may read it."""
+) -> dict[str, tuple[set[str], set[str]]]:
+    """Per collection, the rows that stay and may read a doomed row: those it
+    links to, through a roll-up, and those linking to it, through a lookup."""
     either = await CollectionRowLink.prisma(tx).find_many(
         where={
             "userId": user_id,
@@ -434,13 +424,36 @@ async def _readers_of_doomed(
             ],
         }
     )
-    readers: dict[str, set[str]] = {}
+    readers: dict[str, tuple[set[str], set[str]]] = {}
     for link in either:
         if link.fromRowId not in doomed:
-            readers.setdefault(link.fromCollectionId, set()).add(link.fromRowId)
+            _, looking_up = readers.setdefault(link.fromCollectionId, (set(), set()))
+            looking_up.add(link.fromRowId)
         if link.toRowId not in doomed:
-            readers.setdefault(link.toCollectionId, set()).add(link.toRowId)
+            rolling_up, _ = readers.setdefault(link.toCollectionId, (set(), set()))
+            rolling_up.add(link.toRowId)
     return readers
+
+
+async def _refresh(
+    tx: Any,
+    user_id: str,
+    readers: dict[str, tuple[set[str], set[str]]],
+    writer: Writer,
+    cause: RuleCause,
+) -> None:
+    reading = await collections_by_id(user_id, set(readers), tx)
+    for collection_id, (rolling_up, looking_up) in readers.items():
+        if collection_id in reading:
+            await computed.refresh_reading(
+                tx,
+                user_id,
+                reading[collection_id],
+                rolling_up,
+                looking_up,
+                writer=writer,
+                cause=cause,
+            )
 
 
 async def _clear_links_to(
