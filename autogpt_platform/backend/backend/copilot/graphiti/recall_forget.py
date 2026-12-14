@@ -22,7 +22,7 @@ from graphiti_core.driver.driver import GraphDriver
 from backend.copilot.dream.forget_copies import blank_dream_copies
 
 from .falkordb_driver import open_driver
-from .forget_marker import ForgetNoteError, note_forget
+from .forget_marker import ForgetNoteError, forgetting
 from .memory_model import (
     ForgetResult,
     MemoryForgetFailure,
@@ -110,25 +110,28 @@ async def retract(
     requested = list(dict.fromkeys(uuids))
     if not requested:
         return ForgetResult()
-    # Before the forget lands, so no chat resumes a block holding the fact.
-    try:
-        await note_forget(scope.owner_user_id)
-    except ForgetNoteError:
-        logger.warning("Memory forget refused: its note could not be written")
-        return ForgetResult(failures=[MemoryForgetFailure.busy(u) for u in requested])
     wait = FORGET_LOCK_WAIT_SECONDS
-    async with graph_write_lock(scope.group_id, wait_seconds=wait) as lock:
-        if lock is LockState.BUSY:
-            busy = [MemoryForgetFailure.busy(uuid) for uuid in requested]
-            return ForgetResult(failures=busy)
-        driver = open_driver(scope)
-        try:
-            result = await _forget(driver, scope.group_id, requested, hard, reason)
-        finally:
-            await driver.close()
-    if hard:
-        await _blank_copies(scope, requested, result)
-    return result
+    try:
+        # Recorded as running until it ends, so no chat resumes a block
+        # recalled before the fact went.
+        async with forgetting(scope.owner_user_id):
+            async with graph_write_lock(scope.group_id, wait_seconds=wait) as lock:
+                if lock is LockState.BUSY:
+                    busy = [MemoryForgetFailure.busy(uuid) for uuid in requested]
+                    return ForgetResult(failures=busy)
+                driver = open_driver(scope)
+                try:
+                    result = await _forget(
+                        driver, scope.group_id, requested, hard, reason
+                    )
+                finally:
+                    await driver.close()
+            if hard:
+                await _blank_copies(scope, requested, result)
+            return result
+    except ForgetNoteError:
+        logger.warning("Memory forget refused: it could not be recorded")
+        return ForgetResult(failures=[MemoryForgetFailure.busy(u) for u in requested])
 
 
 async def _blank_copies(

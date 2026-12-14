@@ -4,28 +4,83 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from . import forget_marker
+from .recall_fake_redis import with_forget_record
+
+_LONG_AGO = datetime.now(UTC) - timedelta(days=3)
+_SPAN = forget_marker.RECALL_SPAN
 
 
 @pytest.mark.asyncio
-async def test_a_forget_keeps_only_blocks_sent_ten_minutes_after_it_started(
+async def test_a_forget_keeps_out_every_block_while_it_runs(lock_redis) -> None:
+    with_forget_record(lock_redis, "user-a", began=_LONG_AGO)
+
+    async with forget_marker.forgetting("user-a"):
+        assert await forget_marker.keep_blocks_sent_after("user-a") is None
+
+
+@pytest.mark.asyncio
+async def test_a_forget_keeps_out_blocks_sent_until_ten_minutes_after_it_ended(
     lock_redis,
 ) -> None:
-    before = datetime.now(UTC)
-    await forget_marker.note_forget("user-a")
+    """A forget that ran half an hour keeps out what was recalled while it ran,
+    not only what was sent ten minutes after it started."""
+    with_forget_record(lock_redis, "user-a", began=_LONG_AGO)
+    ended = datetime.now(UTC) - timedelta(minutes=2)
+    started = ended - timedelta(minutes=30)
+    clock = [started.isoformat(), ended.isoformat()]
+
+    with patch.object(forget_marker, "_now", side_effect=clock):
+        async with forget_marker.forgetting("user-a"):
+            pass
+
+    assert await forget_marker.keep_blocks_sent_after("user-a") == ended + _SPAN
+
+
+@pytest.mark.asyncio
+async def test_a_forget_whose_end_cannot_be_recorded_stays_running(
+    lock_redis,
+) -> None:
+    with_forget_record(lock_redis, "user-a", began=_LONG_AGO)
+
+    async with forget_marker.forgetting("user-a"):
+        lock_redis.sadd = AsyncMock(side_effect=ConnectionError("redis down"))
+
+    assert await forget_marker.keep_blocks_sent_after("user-a") is None
+
+
+@pytest.mark.asyncio
+async def test_a_forget_that_died_a_day_ago_still_keeps_blocks_out(
+    lock_redis,
+) -> None:
+    """It may have retracted facts before it died; a block recalled before
+    that is under a day old for a while yet."""
+    died = datetime.now(UTC) - timedelta(hours=30)
+    with_forget_record(lock_redis, "user-a", began=_LONG_AGO, running=[died])
+
+    assert await forget_marker.keep_blocks_sent_after("user-a") is None
+
+
+@pytest.mark.asyncio
+async def test_a_record_redis_lost_keeps_no_block_until_its_new_one_has_run(
+    lock_redis,
+) -> None:
+    """A forget the lost record held is gone with it, so the restore cannot
+    tell a session sent before it; the new record keeps blocks out for as long
+    as a recall takes to reach the session."""
+    assert await forget_marker.keep_blocks_sent_after("user-a") is None
 
     after = await forget_marker.keep_blocks_sent_after("user-a")
 
     assert after is not None
-    assert before + timedelta(minutes=10) <= after
-    assert after <= datetime.now(UTC) + timedelta(minutes=10)
-    # Outlives every block it guards, or a long turn resumes a forgotten fact.
-    lifetime = forget_marker.NOTE_LIFETIME.total_seconds()
-    assert lock_redis.ttls["copilot:memory-forgot:user-a"] >= lifetime
+    assert after >= datetime.now(UTC) + _SPAN - timedelta(minutes=1)
 
 
 @pytest.mark.asyncio
-async def test_without_a_forget_only_blocks_older_than_a_day_go() -> None:
-    await forget_marker.note_forget("user-a")
+async def test_without_a_forget_only_blocks_older_than_a_day_go(lock_redis) -> None:
+    with_forget_record(lock_redis, "user-a", began=_LONG_AGO)
+    with_forget_record(lock_redis, "user-b", began=_LONG_AGO)
+    async with forget_marker.forgetting("user-a"):
+        pass
 
     after = await forget_marker.keep_blocks_sent_after("user-b")
 
@@ -34,25 +89,15 @@ async def test_without_a_forget_only_blocks_older_than_a_day_go() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_note_older_than_a_day_counts_for_nothing(lock_redis) -> None:
-    long_ago = datetime.now(UTC) - timedelta(days=3)
-    lock_redis.values["copilot:memory-forgot:user-a"] = long_ago.isoformat()
-
-    after = await forget_marker.keep_blocks_sent_after("user-a")
-
-    assert after is not None
-    assert abs(after - (datetime.now(UTC) - timedelta(days=1))) < timedelta(minutes=1)
-
-
-@pytest.mark.asyncio
-async def test_a_garbled_note_keeps_no_block(lock_redis) -> None:
-    lock_redis.values["copilot:memory-forgot:user-a"] = "not a time"
+async def test_a_damaged_record_keeps_no_block(lock_redis) -> None:
+    with_forget_record(lock_redis, "user-a", began=_LONG_AGO)
+    lock_redis.sets[forget_marker._key("user-a")].add("ended|not a time")
 
     assert await forget_marker.keep_blocks_sent_after("user-a") is None
 
 
 @pytest.mark.asyncio
-async def test_a_note_that_cannot_be_read_keeps_no_block() -> None:
+async def test_a_record_that_cannot_be_read_keeps_no_block() -> None:
     down = AsyncMock(side_effect=ConnectionError("redis down"))
 
     with patch.object(forget_marker, "get_redis_async", down):
@@ -60,11 +105,15 @@ async def test_a_note_that_cannot_be_read_keeps_no_block() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_forget_that_cannot_be_noted_raises() -> None:
+async def test_a_forget_that_cannot_be_recorded_raises_and_runs_nothing() -> None:
     down = AsyncMock(side_effect=ConnectionError("redis down"))
+    ran = False
 
     with (
         patch.object(forget_marker, "get_redis_async", down),
         pytest.raises(forget_marker.ForgetNoteError),
     ):
-        await forget_marker.note_forget("user-a")
+        async with forget_marker.forgetting("user-a"):
+            ran = True
+
+    assert not ran

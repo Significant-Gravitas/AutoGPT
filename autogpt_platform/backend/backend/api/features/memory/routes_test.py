@@ -1,6 +1,5 @@
 """Tests for the user-facing memory routes (Settings → Memory)."""
 
-from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import fastapi
@@ -53,6 +52,10 @@ def setup_app_auth(mock_jwt_user):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
     yield
     app.dependency_overrides.clear()
+
+
+def _kinds(record: set[str]) -> list[str]:
+    return sorted(member.split("|")[0] for member in record)
 
 
 def _driver_returning(*query_results) -> AsyncMock:
@@ -361,12 +364,21 @@ class TestEraseScope:
     @pytest.mark.parametrize(
         "path", ["/memory", f"/memory/experts/{_EXPERT_ID}"], ids=["account", "expert"]
     )
-    def test_an_erase_notes_the_forget_for_every_chat_of_the_user(
+    def test_an_erase_is_recorded_as_running_until_the_graph_is_gone(
         self, path, test_user_id, note_redis
     ) -> None:
-        """A chat keeps its recalled blocks only when they were sent well
-        after the user's last forget, so the erase must note one."""
-        driver = _driver_returning([{"c": 2}], [])
+        """No chat keeps a recalled block while the erase runs, and afterwards
+        only one sent well after it ended (``forget_marker.py``)."""
+        key = f"copilot:memory-forgets:{test_user_id}"
+        recorded_during: list[list[str]] = []
+        answers = [[{"c": 2}], []]
+
+        async def query(cypher: str, **params: object):
+            recorded_during.append(_kinds(note_redis.sets.get(key, set())))
+            return answers.pop(0), None, None
+
+        driver = AsyncMock()
+        driver.execute_query.side_effect = query
         with (
             patch(_ERASE_OPEN_DRIVER, return_value=driver),
             patch(
@@ -376,8 +388,8 @@ class TestEraseScope:
         ):
             resp = client.delete(path)
         assert resp.status_code == 200
-        noted = note_redis.values[f"copilot:memory-forgot:{test_user_id}"]
-        assert datetime.now(UTC) - datetime.fromisoformat(noted) < timedelta(minutes=1)
+        assert recorded_during == [["running"], ["running"]]
+        assert _kinds(note_redis.sets[key]) == ["ended"]
 
     def test_an_erase_whose_forget_cannot_be_noted_answers_503_and_erases_nothing(
         self, mock_jwt_user

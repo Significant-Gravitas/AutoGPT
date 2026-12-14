@@ -7,7 +7,7 @@ patches; no network access is required.
 """
 
 import json as stdlib_json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -21,7 +21,7 @@ from backend.copilot.baseline.service import (
     should_upload_transcript,
 )
 from backend.copilot.graphiti.context_marker import mark_injected_memory_block
-from backend.copilot.graphiti.recall_fake_redis import FakeRedis
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
 from backend.copilot.legacy_first_turn_memory_test_data import bucket_storage
 from backend.copilot.model import ChatMessage
 from backend.copilot.service import config
@@ -249,6 +249,9 @@ class TestLoadPriorTranscript:
         query["message"]["content"][0]["text"] = f"user message 0{hint}\n\n{block}"
         query["timestamp"] = answer["timestamp"] = now
         stored = f"{stdlib_json.dumps(query)}\n{stdlib_json.dumps(answer)}\n"
+        # A record that would let the SDK engine keep the block.
+        began = datetime.now(UTC) - timedelta(days=3)
+        record = with_forget_record(FakeRedis(), "user-1", began=began)
 
         with (
             patch(
@@ -257,7 +260,7 @@ class TestLoadPriorTranscript:
             ),
             patch(
                 "backend.copilot.graphiti.forget_marker.get_redis_async",
-                new=AsyncMock(return_value=FakeRedis()),
+                new=AsyncMock(return_value=record),
             ),
         ):
             covers, dl = await _load_prior_transcript(

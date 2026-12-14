@@ -9,6 +9,7 @@ CLI (the Windows wheel ships without one); CI runs them on Linux.
 """
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -17,7 +18,7 @@ import pytest
 
 from backend.copilot.capabilities.models import CapabilityEntry
 from backend.copilot.graphiti import forget_marker
-from backend.copilot.graphiti.recall_fake_redis import FakeRedis
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.chat_text_e2e_test import _RecordingProvider
@@ -38,6 +39,8 @@ PROMPTS = (
 )
 # The second turn starts on another pod, from the session the first uploaded.
 NEW_POD_TURN = 1
+_USER = "billing-e2e-user"
+_DAYS = timedelta(days=3)
 RECALLED = "<temporal_context>\n<FACTS>\n  - Contoso prefers email\n</FACTS>\n</temporal_context>"
 
 
@@ -53,8 +56,10 @@ def no_memory_services(monkeypatch: pytest.MonkeyPatch) -> None:
         AsyncMock(return_value=RECALLED),
     )
     monkeypatch.setattr(sdk_service, "_enqueue_graphiti_turn", AsyncMock())
+    # A forget record begun long ago: one begun now keeps every block out.
+    record = with_forget_record(FakeRedis(), _USER, began=datetime.now(UTC) - _DAYS)
     monkeypatch.setattr(
-        forget_marker, "get_redis_async", AsyncMock(return_value=FakeRedis())
+        forget_marker, "get_redis_async", AsyncMock(return_value=record)
     )
     hint = skill_matching._render_matches(
         [

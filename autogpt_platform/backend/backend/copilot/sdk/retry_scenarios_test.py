@@ -47,7 +47,7 @@ from backend.copilot.graphiti.context_marker import (
     INJECTED_MEMORY_MARKER,
     strip_injected_memory_text,
 )
-from backend.copilot.graphiti.recall_fake_redis import FakeRedis
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
 from backend.copilot.legacy_first_turn_memory_test_data import (
     BUDGET_BLOCK,
     bucket_storage,
@@ -995,6 +995,8 @@ class TestTranscriptEdgeCases:
 _SVC = "backend.copilot.sdk.service"
 _STORAGE = "backend.copilot.transcript.get_workspace_storage"
 _NOTE_REDIS = "backend.copilot.graphiti.forget_marker.get_redis_async"
+# Long enough ago that the forget record keeps every block it may.
+_RECORD_BEGAN = datetime.now(UTC) - timedelta(days=3)
 
 
 def _make_lock_mock():
@@ -1952,7 +1954,7 @@ class TestFirstTurnWarmContextIsEphemeral:
         session kept the block for the prompt cache; the forget's note is
         what drops it."""
         forgotten: list[bool] = []
-        redis = FakeRedis()
+        redis = with_forget_record(FakeRedis(), "test-user", began=_RECORD_BEGAN)
         note_redis = (_NOTE_REDIS, dict(new=AsyncMock(return_value=redis)))
 
         async def _refresh(user_id, message, *, expert_id=None, force=False):
@@ -1980,7 +1982,8 @@ class TestFirstTurnWarmContextIsEphemeral:
 
         forgotten.append(True)
         with patch(_NOTE_REDIS, new=AsyncMock(return_value=redis)):
-            await forget_marker.note_forget("test-user")
+            async with forget_marker.forgetting("test-user"):
+                pass
 
         turn_two = self._second_turn(
             turn_one.messages[0].content or "", "what do you know about Nova now"
@@ -2096,7 +2099,7 @@ class TestFirstTurnWarmContextIsEphemeral:
                     _STORAGE,
                     dict(new=AsyncMock(return_value=bucket_storage(uploaded_one))),
                 ),
-                (_NOTE_REDIS, dict(new=AsyncMock(return_value=FakeRedis()))),
+                (_NOTE_REDIS, dict(new=AsyncMock(return_value=_recorded()))),
                 (f"{_SVC}.process_cli_restore", dict(new=_restore)),
             ],
         )
@@ -2124,7 +2127,7 @@ class TestFirstTurnWarmContextIsEphemeral:
             extra=[
                 (f"{_SVC}.download_transcript", dict(new=download_transcript)),
                 (_STORAGE, dict(new=AsyncMock(return_value=bucket_storage(stored)))),
-                (_NOTE_REDIS, dict(new=AsyncMock(return_value=FakeRedis()))),
+                (_NOTE_REDIS, dict(new=AsyncMock(return_value=_recorded()))),
                 (f"{_SVC}.process_cli_restore", dict(new=turn.restore)),
                 (f"{_SVC}.read_cli_session_from_disk", dict(new=turn.read_back)),
                 (f"{_SVC}.upload_transcript", dict(new=turn.upload)),
@@ -4080,3 +4083,8 @@ def _texts(session_file: bytes) -> list[str]:
         for block in json.loads(line)["message"]["content"]
         if block.get("type") == "text"
     ]
+
+
+def _recorded() -> FakeRedis:
+    """A Redis holding the test user's forget record, begun long ago."""
+    return with_forget_record(FakeRedis(), "test-user", began=_RECORD_BEGAN)

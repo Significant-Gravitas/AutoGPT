@@ -1,6 +1,10 @@
 """The recall tests' in-memory Redis. Not collected by pytest."""
 
+from collections.abc import Iterable
+from datetime import datetime
+
 from backend.copilot.dream.locks import EXTEND_SCRIPT, UNLOCK_SCRIPT
+from backend.copilot.graphiti import forget_marker
 
 
 class FakeRedis:
@@ -31,6 +35,9 @@ class FakeRedis:
 
     async def srandmember(self, name: str, number: int) -> list[str]:
         return sorted(self.sets.get(name, set()))[:number]
+
+    async def smembers(self, name: str) -> set[str]:
+        return set(self.sets.get(name, set()))
 
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
@@ -69,3 +76,21 @@ class FakeRedis:
             self.ttls[key] = int(rest[0])
             return 1
         raise NotImplementedError("FakeRedis runs only the lock scripts")
+
+
+def with_forget_record(
+    redis: FakeRedis,
+    user_id: str,
+    *,
+    began: datetime,
+    ended: Iterable[datetime] = (),
+    running: Iterable[datetime] = (),
+) -> FakeRedis:
+    """*redis* holding *user_id*'s forget record (``forget_marker.py``), begun
+    at *began*, with forgets that ended and ones still running at those
+    times."""
+    members = {f"{forget_marker._SINCE}|{began.isoformat()}"}
+    members |= {f"{forget_marker._ENDED}|{when.isoformat()}" for when in ended}
+    members |= {f"{forget_marker._RUNNING}|{when.isoformat()}|test" for when in running}
+    redis.sets[forget_marker._key(user_id)] = members
+    return redis

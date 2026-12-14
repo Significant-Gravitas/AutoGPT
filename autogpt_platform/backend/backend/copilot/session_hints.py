@@ -6,8 +6,10 @@ hint. The CLI records the query as sent, and the uploaded session keeps it so:
 the next request then begins with the previous one, and the provider's prompt
 cache holds (SECRT-4108). Every restore drops what it may not keep
 (``without_stale_send_hints``): the baseline engine keeps nothing, the SDK
-engine keeps a query's hints only while that cache is warm and the query was
-sent well after the user's last forget (``graphiti/forget_marker.py``).
+engine keeps a query's hints only while that cache is warm, no forget of the
+user's runs, and the query was sent well after the last one ended
+(``graphiti/forget_marker.py``). A query whose hints must go but cannot be
+taken out stops the restore (``SessionHintsError``).
 """
 
 import json
@@ -17,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, ValidationError
 
-from backend.copilot.cli_session_entry import rewrite_user_entry
+from backend.copilot.cli_session_entry import rewrite_user_entry, user_entry_texts
 from backend.copilot.graphiti.context_marker import (
     INJECTED_MEMORY_ATTRIBUTE,
     strip_injected_memory_text,
@@ -52,7 +54,8 @@ async def without_stale_send_hints(
     its hints while the provider still caches the previous request and the
     query was sent after ``keep_blocks_sent_after``; otherwise none does.
 
-    Raises ``SessionHintsError`` when a rewritten entry cannot be written back.
+    Raises ``SessionHintsError`` when an entry's hints must go but cannot be
+    taken out, or a rewritten entry cannot be written back.
     """
     if not any(probe in content for probe in _PROBES):
         return content
@@ -69,8 +72,12 @@ async def without_stale_send_hints(
 
 def without_send_hints_in_line(line: str) -> str:
     """*line*, one CLI session entry, with the memory block and skill hint
-    removed from its query; any other line comes back as it is."""
-    return _without_stale_hints_in_line(line, None)
+    removed from its query; any other line comes back as it is, and so does
+    one they cannot be taken out of, which the next restore refuses."""
+    try:
+        return _without_stale_hints_in_line(line, None)
+    except SessionHintsError:
+        return line
 
 
 async def _keep_after(text: str, user_id: str) -> datetime | None:
@@ -98,10 +105,15 @@ def _without_stale_hints_in_line(line: str, keep_after: datetime | None) -> str:
         return line
     try:
         entry = json.loads(line)
-    except ValueError:
-        return line
+    except ValueError as exc:
+        raise SessionHintsError("a session entry holding hints is not JSON") from exc
     rewritten = rewrite_user_entry(entry, _without_send_hints)
-    return line if rewritten is None else json.dumps(rewritten, ensure_ascii=False)
+    if rewritten is not None:
+        return json.dumps(rewritten, ensure_ascii=False)
+    # No rewrite also means one that would leave the query empty.
+    if any(_without_send_hints(text) != text for text in user_entry_texts(entry)):
+        raise SessionHintsError("a query holding only hints cannot keep them")
+    return line
 
 
 def _without_send_hints(text: str) -> str:

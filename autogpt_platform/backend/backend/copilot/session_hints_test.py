@@ -8,9 +8,13 @@ from backend.copilot.graphiti.context_marker import (
     INJECTED_MEMORY_NONCE,
     mark_injected_memory_block,
 )
-from backend.copilot.graphiti.recall_fake_redis import FakeRedis
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
 
-from .session_hints import without_stale_send_hints
+from .session_hints import (
+    SessionHintsError,
+    without_send_hints_in_line,
+    without_stale_send_hints,
+)
 
 _NOTE_REDIS = "backend.copilot.graphiti.forget_marker.get_redis_async"
 _USER = "user-1"
@@ -24,6 +28,7 @@ _HINT = (
 )
 _SENT = f"the question{_HINT}\n\n{_BLOCK}"
 _MIN = timedelta(minutes=1)
+_DAYS = 3 * 24 * 60 * _MIN
 
 
 @pytest.fixture(autouse=True)
@@ -35,17 +40,20 @@ def note_redis():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("sent_ago", "last_ago", "forgot_ago", "keep_cached", "kept"),
+    ("sent_ago", "last_ago", "record", "keep_cached", "kept"),
     [
-        (_MIN, _MIN, None, True, True),
-        (60 * _MIN, _MIN, None, True, True),
-        (6 * _MIN, 6 * _MIN, None, True, False),
-        (None, None, None, True, False),
-        (60 * _MIN, _MIN, 20 * _MIN, True, False),
-        (2 * _MIN, _MIN, 5 * _MIN, True, False),
-        (2 * _MIN, _MIN, 30 * _MIN, True, True),
-        (25 * 60 * _MIN, _MIN, None, True, False),
-        (_MIN, _MIN, None, False, False),
+        (_MIN, _MIN, {}, True, True),
+        (60 * _MIN, _MIN, {}, True, True),
+        (6 * _MIN, 6 * _MIN, {}, True, False),
+        (None, None, {}, True, False),
+        (60 * _MIN, _MIN, {"ended": 20 * _MIN}, True, False),
+        (2 * _MIN, _MIN, {"ended": 5 * _MIN}, True, False),
+        (2 * _MIN, _MIN, {"ended": 30 * _MIN}, True, True),
+        (2 * _MIN, _MIN, {"running": 30 * _MIN}, True, False),
+        (2 * _MIN, _MIN, None, True, False),
+        (2 * _MIN, _MIN, {"began": 5 * _MIN}, True, False),
+        (25 * 60 * _MIN, _MIN, {}, True, False),
+        (_MIN, _MIN, {}, False, False),
     ],
     ids=[
         "cached",
@@ -53,24 +61,31 @@ def note_redis():
         "cache-cold",
         "no-timestamp",
         "forgot-after-it-was-sent",
-        "sent-while-a-forget-ran",
+        "sent-just-after-a-forget-ended",
         "sent-well-after-a-forget",
+        "sent-while-a-forget-runs",
+        "no-forget-record",
+        "forget-record-just-begun",
         "older-than-a-day",
         "baseline-engine",
     ],
 )
 async def test_a_restore_keeps_a_query_s_hints_only_while_they_are_cached(
-    note_redis, sent_ago, last_ago, forgot_ago, keep_cached, kept
+    note_redis, sent_ago, last_ago, record, keep_cached, kept
 ) -> None:
     """A query keeps its memory block and skill hint while the provider
-    caches the previous request (SECRT-4108), and only if it was sent well
-    after the user's last forget and within the last day; otherwise the
-    restore drops both."""
+    caches the previous request (SECRT-4108), and only if no forget runs, it
+    was sent well after the last one ended and after the user's forget record
+    began, and within the last day; otherwise the restore drops both."""
     now = datetime.now(UTC)
-    if forgot_ago is not None:
-        note_redis.values[f"copilot:memory-forgot:{_USER}"] = (
-            now - forgot_ago
-        ).isoformat()
+    if record is not None:
+        with_forget_record(
+            note_redis,
+            _USER,
+            began=now - record.get("began", _DAYS),
+            ended=[now - record["ended"]] if "ended" in record else [],
+            running=[now - record["running"]] if "running" in record else [],
+        )
     content = _session(sent_ago, last_ago)
 
     result = await without_stale_send_hints(content, _USER, keep_cached=keep_cached)
@@ -79,6 +94,38 @@ async def test_a_restore_keeps_a_query_s_hints_only_while_they_are_cached(
         assert result == content
     else:
         assert _query_text(result) == "the question"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["blocks", "string"])
+async def test_a_query_holding_only_hints_it_may_not_keep_stops_the_restore(
+    shape,
+) -> None:
+    """Taking the block out would empty the query, which ``--resume``
+    rejects, so the restore declines the session rather than keep the block."""
+    text = f"\n\n{_BLOCK}"
+    content = text if shape == "string" else [{"type": "text", "text": text}]
+    query = {"type": "user", "message": {"role": "user", "content": content}}
+
+    with pytest.raises(SessionHintsError):
+        await without_stale_send_hints(
+            f"{json.dumps(query)}\n".encode(), _USER, keep_cached=True
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_line_holding_a_hint_that_is_not_json_stops_the_restore() -> None:
+    content = _session(None, None) + f'{{"type": "user", "text": "{_BLOCK}\n'.encode()
+
+    with pytest.raises(SessionHintsError):
+        await without_stale_send_hints(content, _USER, keep_cached=True)
+
+
+def test_a_retry_leaves_a_query_it_cannot_scrub_for_the_next_restore() -> None:
+    query = {"type": "user", "message": {"role": "user", "content": _BLOCK}}
+    line = json.dumps(query)
+
+    assert without_send_hints_in_line(line) == line
 
 
 @pytest.mark.asyncio
