@@ -2,8 +2,6 @@ from enum import Enum
 from typing import Literal
 
 from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
-from replicate.helpers import FileOutput
 
 from backend.blocks._base import (
     Block,
@@ -12,6 +10,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks.replicate._helper import run_prediction
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
     APIKeyCredentials,
@@ -117,6 +116,7 @@ class ImageGenModel(str, Enum):
     SD3_5 = "Stable Diffusion 3.5 Medium"
     NANO_BANANA_PRO = "Nano Banana Pro"
     NANO_BANANA_2 = "Nano Banana 2"
+    NANO_BANANA_3 = "Nano Banana 3"
 
 
 class AIImageGeneratorBlock(Block):
@@ -133,7 +133,7 @@ class AIImageGeneratorBlock(Block):
         )
         model: ImageGenModel = SchemaField(
             description="The AI model to use for image generation",
-            default=ImageGenModel.NANO_BANANA_2,
+            default=ImageGenModel.NANO_BANANA_3,
             title="Model",
         )
         size: ImageSize = SchemaField(
@@ -167,7 +167,7 @@ class AIImageGeneratorBlock(Block):
             test_input={
                 "credentials": TEST_CREDENTIALS_INPUT,
                 "prompt": "An octopus using a laptop in a snowy forest with 'AutoGPT' clearly visible on the screen",
-                "model": ImageGenModel.NANO_BANANA_2,
+                "model": ImageGenModel.NANO_BANANA_3,
                 "size": ImageSize.SQUARE,
                 "style": ImageStyle.REALISTIC,
             },
@@ -192,24 +192,14 @@ class AIImageGeneratorBlock(Block):
         self, credentials: APIKeyCredentials, model_name: str, input_params: dict
     ):
         try:
-            # Initialize Replicate client
-            client = ReplicateClient(api_token=credentials.api_key.get_secret_value())
+            prediction = await run_prediction(
+                credentials.api_key, model_name, input_params
+            )
+            output = prediction.output
 
-            # Run the model with input parameters
-            output = await client.async_run(model_name, input=input_params, wait=False)
-
-            # Process output
             if isinstance(output, list) and len(output) > 0:
-                if isinstance(output[0], FileOutput):
-                    result_url = output[0].url
-                else:
-                    result_url = output[0]
-            elif isinstance(output, FileOutput):
-                result_url = output.url
-            elif isinstance(output, str):
-                result_url = output
-            else:
-                result_url = None
+                output = output[0]
+            result_url = output if isinstance(output, str) else None
 
             return result_url
 
@@ -288,19 +278,23 @@ class AIImageGeneratorBlock(Block):
             elif input_data.model in (
                 ImageGenModel.NANO_BANANA_PRO,
                 ImageGenModel.NANO_BANANA_2,
+                ImageGenModel.NANO_BANANA_3,
             ):
                 # Use Nano Banana models (Google Gemini image variants)
                 model_map = {
                     ImageGenModel.NANO_BANANA_PRO: "google/nano-banana-pro",
                     ImageGenModel.NANO_BANANA_2: "google/nano-banana-2",
+                    ImageGenModel.NANO_BANANA_3: "google/nano-banana-3",
                 }
                 input_params = {
                     "prompt": modified_prompt,
                     "aspect_ratio": SIZE_TO_NANO_BANANA_RATIO[input_data.size],
                     "resolution": "2K",
                     "output_format": "jpg",
-                    "safety_filter_level": "block_only_high",
                 }
+                # Nano Banana 3 has no safety_filter_level input.
+                if input_data.model != ImageGenModel.NANO_BANANA_3:
+                    input_params["safety_filter_level"] = "block_only_high"
                 output = await self._run_client(
                     credentials, model_map[input_data.model], input_params
                 )

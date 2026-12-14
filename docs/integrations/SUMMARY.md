@@ -132,6 +132,7 @@
 * [Hacker News Search](block-integrations/hacker_news/search.md)
 * [Hacker News Stories](block-integrations/hacker_news/stories.md)
 * [Hacker News Users](block-integrations/hacker_news/users.md)
+* [HeyGen Avatar Video](block-integrations/heygen/avatar_video.md)
 * [HubSpot Company](block-integrations/hubspot/company.md)
 * [HubSpot Contact](block-integrations/hubspot/contact.md)
 * [HubSpot Engagement](block-integrations/hubspot/engagement.md)

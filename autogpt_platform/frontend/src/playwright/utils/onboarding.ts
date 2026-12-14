@@ -137,6 +137,9 @@ export async function completeOnboardingWizard(
   const connect = page.getByRole("heading", {
     name: "Already paying for an AI subscription?",
   });
+  const connectTools = page.getByRole("heading", {
+    name: "Connect your tools",
+  });
   const preparing = page.getByText("Preparing your workspace...", {
     exact: false,
   });
@@ -151,9 +154,20 @@ export async function completeOnboardingWizard(
   await expect(leavePlan).toBeVisible({ timeout: 10000 });
   await leavePlan.click();
   await expect(planPanel).toBeHidden({ timeout: 10000 });
-  await expect(connect.or(preparing).first()).toBeVisible({ timeout: 10000 });
+  await expect(connect.or(connectTools).or(preparing).first()).toBeVisible({
+    timeout: 10000,
+  });
   if (await connect.isVisible()) {
     await page.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(connectTools.or(preparing).first()).toBeVisible({
+      timeout: 10000,
+    });
+  }
+  // Without a paywall, tools are offered before the workspace is prepared.
+  if (await connectTools.isVisible()) {
+    await page
+      .getByRole("button", { name: "Skip for now", exact: true })
+      .click();
   }
 
   await expect(preparing).toBeVisible({ timeout: 10000 });
