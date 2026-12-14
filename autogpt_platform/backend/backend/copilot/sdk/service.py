@@ -294,7 +294,11 @@ from .compaction import (
     transcript_stats,
 )
 from .cli_io import send_user_blocks, send_user_text
-from .env import DISABLE_SLASH_COMMANDS_FLAG, cli_prompt_text
+from .env import (
+    DISABLE_SLASH_COMMANDS_FLAG,
+    SYSTEM_PROMPT_SNAPSHOT_FLAG,
+    cli_prompt_text,
+)
 from .env import build_sdk_env  # noqa: F401 — re-export for backward compat
 from .first_turn_context import FirstTurnContext, context_after_compaction
 from .governor import TurnGovernor
@@ -2072,9 +2076,8 @@ async def _apply_building_mode_restart(
         system_prompt,
         cross_user_cache=config.claude_agent_cross_user_prompt_cache,
     )
-    # Resume the CLI session the interrupted run was writing —
-    # spike-verified: --resume accepts a changed append and the
-    # new content is live on the resumed turn.
+    # Resume the CLI session the interrupted run was writing; with the
+    # prompt snapshot off, the rebuilt prompt is live on the resumed turn.
     sdk_options_restart.resume = session_id
     sdk_options_restart.session_id = None
     state.options = sdk_options_restart
@@ -4149,6 +4152,8 @@ def _dispatch_response(
             if not acc.has_appended_assistant:
                 ctx.session.messages.append(acc.assistant_response)
                 acc.has_appended_assistant = True
+                # This row follows the results; the next delta extends it.
+                acc.has_tool_results = False
 
     elif isinstance(response, StreamToolDisplayAvailable):
         display = response.data
@@ -4183,6 +4188,7 @@ def _dispatch_response(
         if not acc.has_appended_assistant:
             ctx.session.messages.append(acc.assistant_response)
             acc.has_appended_assistant = True
+            acc.has_tool_results = False
 
     elif isinstance(response, StreamToolOutputAvailable):
         # Dedupe: the response adapter can emit the same tool_use_id more than
@@ -4213,6 +4219,7 @@ def _dispatch_response(
             if isinstance(response.output, str)
             else json.dumps(response.output, ensure_ascii=False)
         )
+        _drop_unused_placeholder(acc, ctx.session)
         ctx.session.messages.append(
             ChatMessage(
                 role="tool",
@@ -4231,9 +4238,31 @@ def _dispatch_response(
         acc.has_tool_results = True
 
     elif isinstance(response, StreamFinish):
+        _drop_unused_placeholder(acc, ctx.session)
         acc.stream_completed = True
 
     return response
+
+
+def _drop_unused_placeholder(acc: "_StreamAccumulator", session: ChatSession) -> None:
+    """Remove the pre-created assistant row that no text or tool call landed in.
+
+    Saved, it is an empty row the stream never carried, so every client's
+    rows for the turn sit one off from the saved ones.
+    """
+    placeholder = acc.assistant_response
+    if (
+        not acc.has_appended_assistant
+        or placeholder.sequence is not None
+        or placeholder.content
+        or placeholder.tool_calls
+    ):
+        return
+    for index in range(len(session.messages) - 1, -1, -1):
+        if session.messages[index] is placeholder:
+            del session.messages[index]
+            acc.has_appended_assistant = False
+            return
 
 
 class _BuildingModeRestart(Exception):
@@ -5623,7 +5652,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
     # Make sure there is no more code between the lock acquisition and try-block.
     try:
-        # Build system prompt (reuses non-SDK path with Langfuse prompt
+        # Build system prompt (reuses non-SDK path with PostHog prompt
         # management).
         # Pre-compute the cwd here so the exact working directory path can be
         # injected into the supplement instead of the generic placeholder.
@@ -5651,7 +5680,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         )
 
         # --- Run independent async I/O operations in parallel ---
-        # E2B sandbox setup, system prompt build (Langfuse prompt + DB), Graphiti
+        # E2B sandbox setup, system prompt build (PostHog prompt + DB), Graphiti
         # warm-context, and CLI session restore are all independent network
         # calls. Running them concurrently saves ~500-1000ms vs sequential.
 
@@ -6183,7 +6212,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # compaction thrash on the very first turn.  Prod containers
             # have a clean HOME, so this is a no-op there.
             setting_sources=[],
-            extra_args={"strict-mcp-config": None, DISABLE_SLASH_COMMANDS_FLAG: None},
+            extra_args={
+                "strict-mcp-config": None,
+                DISABLE_SLASH_COMMANDS_FLAG: None,
+                SYSTEM_PROMPT_SNAPSHOT_FLAG: "off",
+            },
             # The CLI hands every prompt to the model exactly as written.
             verbatim_prompts=True,
             allowed_tools=allowed,

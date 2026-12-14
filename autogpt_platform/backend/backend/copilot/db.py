@@ -858,14 +858,12 @@ async def add_chat_messages_batch(
                         _save_fields_input(**session_fields.model_dump())
                     )
 
-                # Run create_many and session update in parallel within transaction
-                # Both use the same timestamp for consistency
-                await asyncio.gather(
-                    PrismaChatMessage.prisma(tx).create_many(data=messages_data),
-                    PrismaChatSession.prisma(tx).update(
-                        where={"id": session_id},
-                        data=session_data,
-                    ),
+                # In turn, never gathered: a failed insert aborts the transaction, and an
+                # update in flight would then raise in place of the insert's error.
+                await PrismaChatMessage.prisma(tx).create_many(data=messages_data)
+                await PrismaChatSession.prisma(tx).update(
+                    where={"id": session_id},
+                    data=session_data,
                 )
 
             # Return the offset actually used so callers can back-fill

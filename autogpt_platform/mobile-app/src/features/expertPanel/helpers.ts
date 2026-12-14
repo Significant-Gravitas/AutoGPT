@@ -19,6 +19,11 @@ export function computerState(info: ComputerInfo) {
   return info.screen_on ? "Awake, screen on" : "Awake";
 }
 
+/** A screen that is on in a box that is awake: there is something to watch. */
+export function canWatchComputer(info: ComputerInfo) {
+  return info.e2b_active && info.box?.state === "running" && info.screen_on;
+}
+
 export type RunTone = "done" | "failed" | "running" | "other";
 
 export function runTone(status: ExpertRunStatus): RunTone {
