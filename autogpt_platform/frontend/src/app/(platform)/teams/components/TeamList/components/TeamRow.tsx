@@ -14,7 +14,7 @@ import {
   formatMembers,
   getTeamHref,
 } from "../../../helpers";
-import { TeamTile } from "../../TeamTile/TeamTile";
+import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { teamColumns } from "../helpers";
 
 interface Props {

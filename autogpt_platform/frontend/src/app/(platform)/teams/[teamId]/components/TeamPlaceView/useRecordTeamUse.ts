@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
-import { usePostV2RecordWorkspaceUse } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { markTeamUsed } from "@/services/org-team/team-use";
 
 interface Args {
   orgID: string;
@@ -11,13 +11,11 @@ interface Args {
 }
 
 /**
- * Tells the server a member opened their team's place, once per visit, which
- * orders their teams in the sidebar. Never for a team they aren't in: the
- * server would refuse it, and looking at a team isn't using it. A failure is
- * left alone, since nothing on the page depends on it.
+ * A member opening their team's place uses it, once per visit: the sidebar
+ * orders their teams by that. Never for a team they aren't in, since looking
+ * at a team isn't using it.
  */
 export function useRecordTeamUse({ orgID, teamID, isMember }: Args) {
-  const { mutate: recordUse } = usePostV2RecordWorkspaceUse();
   const recorded = useRef<string | null>(null);
 
   useEffect(() => {
@@ -25,6 +23,6 @@ export function useRecordTeamUse({ orgID, teamID, isMember }: Args) {
     const visit = `${orgID}:${teamID}`;
     if (recorded.current === visit) return;
     recorded.current = visit;
-    recordUse({ orgId: orgID, wsId: teamID });
-  }, [isMember, orgID, teamID, recordUse]);
+    markTeamUsed(orgID, teamID);
+  }, [isMember, orgID, teamID]);
 }

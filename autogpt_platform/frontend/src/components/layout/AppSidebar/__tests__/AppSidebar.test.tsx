@@ -144,11 +144,21 @@ describe("AppSidebar", () => {
     expect(screen.getByText("Home")).toBeDefined();
   });
 
-  it("shows the experts link instead of Workflows for every signed-in user", () => {
+  it("lists Workflows beside the experts link where organizations are on", () => {
     useGetFlagMock.mockReturnValue(true);
     renderSidebar();
     const expertsLink = screen.getByRole("link", { name: "Experts" });
     expect(expertsLink.getAttribute("href")).toBe("/team");
+    const workflowsLink = screen.getByRole("link", { name: "Workflows" });
+    expect(workflowsLink.getAttribute("href")).toBe("/library");
+  });
+
+  it("leaves Workflows out while organizations are off", () => {
+    useGetFlagMock.mockImplementation(
+      (flag) => flag !== Flag.SHOW_ORG_SETTINGS,
+    );
+    renderSidebar();
+    expect(screen.getByRole("link", { name: "Team" })).toBeDefined();
     expect(screen.queryByText("Workflows")).toBeNull();
   });
 
