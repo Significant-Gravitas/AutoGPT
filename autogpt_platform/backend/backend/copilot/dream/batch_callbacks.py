@@ -41,6 +41,11 @@ from backend.copilot.inference.context import InferenceError
 from backend.copilot.inference.parse_output import parse_json_with_prose_fallback
 from backend.copilot.trial_cost_context import TrialCostContext, restore_cost_context
 from backend.copilot.usage_activation import UsageActivationUnavailable
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
+)
 
 from .batch_costs import landed_usage
 from .batch_deliveries import (
@@ -260,19 +265,69 @@ async def _handle_guarded(
             await fail_pass(scoped, pass_error("batch", "scope_mismatch"))
             return
         # The owner must still hold the scope: an expert they no longer own,
-        # or an organization they may no longer write to, ends the pass
-        # before any phase is chained or applied.
-        async with memory_scope_access(input_bundle.memory_scope) as allowed:
+        # or an organization they may no longer write to, ends the pass as
+        # refused before any phase is chained or applied. The rollout isn't
+        # asked again: the pass passed it when it was submitted and paid
+        # for (`memory_scope_access`).
+        async with memory_scope_access(
+            input_bundle.memory_scope, starting=False
+        ) as allowed:
             if not allowed:
-                raise PermissionError("Dream memory scope access was refused")
-            await allowed.run(
-                _handle_phase_result(bp, input_bundle, phase, rows), validated=True
-            )
+                logger.warning(
+                    "Dream pass %s refused at %s: its owner no longer holds "
+                    "its memory scope",
+                    bp.pass_id,
+                    phase,
+                )
+                await fail_pass(scoped, pass_error(phase, "refused"))
+                return
+            await _handle_under_guard(allowed, bp, input_bundle, phase, rows)
     except Exception:
         logger.exception(
             "Dream batch handler crashed for pass=%s phase=%s", bp.pass_id, phase
         )
         await _fail_after_crash(scoped, pass_error(phase, "crashed"))
+
+
+async def _handle_under_guard(
+    guard: LiveResourceAccessGuard,
+    bp: BatchPass,
+    input_bundle: DreamInput,
+    phase: DreamPhase,
+    rows: list[BatchResultRow],
+) -> None:
+    """Handle the phase under its scope's access guard. Access answered gone,
+    while the phase runs or once it ends, ends the pass as refused. A last
+    check that gets no answer once the phase was handled doesn't: its next
+    phase is chained, or the pass applied, and no check while it ran found
+    access gone. A phase the guard stops because no check answered for its
+    whole grace fails the pass, as a crash."""
+    handled = False
+
+    async def handle() -> None:
+        nonlocal handled
+        await _handle_phase_result(bp, input_bundle, phase, rows)
+        handled = True
+
+    try:
+        await guard.run(handle(), validated=True)
+    except LiveResourceAccessUnconfirmed:
+        if not handled:
+            raise
+        logger.warning(
+            "Dream pass %s handled %s, then its access went unconfirmed; the "
+            "pass goes on",
+            bp.pass_id,
+            phase,
+        )
+    except LiveResourceAccessRevoked:
+        logger.warning(
+            "Dream pass %s refused at %s: its owner's access to its memory "
+            "scope is gone",
+            bp.pass_id,
+            phase,
+        )
+        await fail_pass(bp, pass_error(phase, "refused"))
 
 
 async def _fail_after_crash(bp: BatchPass, error: str) -> None:

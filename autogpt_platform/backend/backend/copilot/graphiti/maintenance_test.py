@@ -4,10 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from prometheus_client import REGISTRY
 
 from backend.copilot.dream.nightly_batch import NightlyBatchResult
 
-from . import maintenance
+from . import maintenance, scope_resolution
 from .scope import MemoryScope
 
 _PERSONAL = MemoryScope.for_user("owner")
@@ -54,7 +55,8 @@ def authorized(monkeypatch) -> list[MemoryScope]:
             return await action
 
     @asynccontextmanager
-    async def access(scope):
+    async def access(scope, *, starting):
+        assert starting, "maintenance starts its work"
         seen.append(scope)
         yield Guard()
 
@@ -139,7 +141,7 @@ async def test_a_failed_organization_scope_marks_the_run_errored(
 @pytest.mark.usefixtures("persisted_scopes")
 async def test_a_revoked_organization_is_not_maintained(monkeypatch):
     @asynccontextmanager
-    async def revoked(scope):
+    async def revoked(scope, *, starting):
         yield None
 
     submit = AsyncMock(side_effect=lambda user_id, **kwargs: _result())
@@ -210,3 +212,58 @@ async def test_an_inactive_organization_expert_is_not_maintained(
     experts.get_expert.assert_awaited_once_with(
         "owner", "reviewer", include_workflows=False
     )
+
+
+def _refused(reason: str) -> float:
+    return (
+        REGISTRY.get_sample_value(
+            "autogpt_background_starts_refused_total",
+            {"start": "memory", "reason": reason},
+        )
+        or 0.0
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("persisted_scopes")
+@pytest.mark.parametrize(
+    ("rollout", "counted"),
+    [
+        (AsyncMock(return_value="off"), "off"),
+        (
+            AsyncMock(side_effect=RuntimeError("the flag could not be read")),
+            "unreadable",
+        ),
+    ],
+    ids=["off", "unreadable"],
+)
+async def test_with_organizations_off_only_the_personal_pass_is_submitted(
+    monkeypatch, rollout: AsyncMock, counted: str
+):
+    """A converted account with organizations off, or a rollout that can't
+    be read: its own memory is maintained, and no batch is submitted for a
+    saved organization's scope, each refusal counted. Nothing failed, so the
+    run reports no error."""
+    rollout.reset_mock()
+    monkeypatch.setattr(scope_resolution, "background_start_refusal", rollout)
+    monkeypatch.setattr(
+        scope_resolution, "owns_memory_scope", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        scope_resolution,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
+    submit = AsyncMock(side_effect=lambda user_id, **kwargs: _result())
+    monkeypatch.setattr(maintenance, "run_nightly_batch_submit", submit)
+    before = _refused(counted)
+
+    result = await maintenance.run_all_memory_nightly("owner")
+
+    submit.assert_awaited_once_with("owner", expert_id=None, trigger="cron")
+    assert result.scope_results == {}
+    assert result.error is None
+    assert [call.args for call in rollout.await_args_list] == [
+        ("owner", "denton", None)
+    ] * 2
+    assert _refused(counted) - before == 2

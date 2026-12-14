@@ -44,7 +44,7 @@ async def run_all_memory_nightly(
         return result
     for scope in await _organization_scopes(user_id):
         try:
-            async with memory_scope_access(scope) as allowed:
+            async with memory_scope_access(scope, starting=True) as allowed:
                 if not allowed:
                     continue
                 outcome = await allowed.run(
@@ -82,7 +82,7 @@ async def rebuild_all_memory_communities(
     scopes: dict[str, dict[str, Any]] = {}
     for scope in await _organization_scopes(user_id):
         try:
-            async with memory_scope_access(scope) as allowed:
+            async with memory_scope_access(scope, starting=True) as allowed:
                 if not allowed:
                     continue
                 outcome = await allowed.run(
