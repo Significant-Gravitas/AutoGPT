@@ -45,7 +45,9 @@ DefaultTeamLookup = Callable[[str], Awaitable[tuple[str | None, str | None]]]
 # What background work was starting when the gate refused it: a workflow's
 # schedule firing, a webhook's delivery, an Otto turn a schedule starts, or an
 # Otto follow-up to a background subtask.
-BackgroundStart = Literal["schedule", "webhook", "otto_schedule", "otto_followup"]
+BackgroundStart = Literal[
+    "schedule", "webhook", "otto_schedule", "otto_followup", "memory"
+]
 # Why the gate refused it: organizations are off for the account ("off"), or
 # the rollout flag gave no answer, because PostHog couldn't answer just then
 # ("flag_unanswered") or isn't configured on this installation at all
@@ -57,13 +59,16 @@ RefusalReason = Literal[BackgroundRefusal, "unreadable"]
 
 # Nothing alerts on this yet. A refused schedule fires again at its next tick,
 # and a refused one-shot Otto turn or follow-up waits for a later check; a
-# refused webhook delivery is dropped for good, so its count is the one to
-# watch, and "flag_unanswered" is a refusal a reachable PostHog would decide.
+# refused memory maintenance pass skips the scope until the next night, and a
+# refused dream pass fails. A refused webhook delivery is dropped for good, so
+# its count is the one to watch, and "flag_unanswered" is a refusal a
+# reachable PostHog would decide.
 BACKGROUND_STARTS_REFUSED = Counter(
     "autogpt_background_starts_refused",
     "Background starts the organization rollout refused, by what was starting "
-    "(schedule, webhook, otto_schedule or otto_followup) and why: off for the "
-    "account, flag_unanswered, flag_unconfigured or unreadable",
+    "(schedule, webhook, otto_schedule, otto_followup, or memory: a memory "
+    "maintenance or dream pass) and why: off for the account, "
+    "flag_unanswered, flag_unconfigured or unreadable",
     labelnames=["start", "reason"],
 )
 

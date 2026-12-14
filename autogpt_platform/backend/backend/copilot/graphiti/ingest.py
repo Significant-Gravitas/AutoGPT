@@ -24,7 +24,7 @@ from backend.copilot.dream.ratification import _promote_if_tentative
 from backend.copilot.dream.registry import ensure_scope_scheduled
 from backend.data.db_accessors import (
     context_without_live_leases,
-    live_resource_lease,
+    credit_db,
     memory_db,
 )
 from backend.util.background import spawn_background_task
@@ -337,9 +337,9 @@ async def _process_ingestion_payload(
     (``owns_memory_scope``); an organization's private graph is never written
     without one. ``_resource_scope`` names the organization (and team) of a
     shared-tier write, which also needs the organization rollout. Every write
-    to an organization's memory needs the actor's live access to it
-    (``live_resource_lease``), checked again on each try. An episode dropped
-    for any of these is counted failed on *completion*.
+    to an organization's memory needs the actor's live access to it, checked
+    on each try once the graph's lock is won (``_authorized_write``). An
+    episode dropped for any of these is counted failed on *completion*.
     """
     if payload.get("group_id") != group_id:
         raise MemoryScopeViolationError("Ingestion payload memory group mismatch")
@@ -392,12 +392,16 @@ async def _authorized_write(
     memory_scope: MemoryScope | None,
     resource_scope: dict[str, Any] | None,
 ) -> bool:
-    """One try at the write (``_write_locked``) under the actor's live
-    access to the episode's organization: False, writing nothing, when the
-    graph's write lock stayed another writer's; True once it was written, or
-    dropped because that access was revoked. A shared-tier write is held for
-    review as the organization's governance stands now
-    (``_apply_current_governance``)."""
+    """One try at the write (``_write_locked``): False, writing nothing, when
+    the graph's write lock stayed another writer's; True once it was
+    written, or dropped because the actor's access to the episode's
+    organization is gone.
+
+    That access is a plain check made once the lock is won, so a long wait
+    for the lock never leaves it stale, and nothing holds it after: an
+    episode under way finishes, and a removal never waits for one. A
+    shared-tier write is held for review as the organization's governance
+    stands then (``_apply_current_governance``), read beside the check."""
     if resource_scope is not None:
         organization_id = resource_scope["organization_id"]
         team_id = resource_scope["team_id"]
@@ -406,20 +410,24 @@ async def _authorized_write(
         team_id = None
     else:
         return await _write_locked(user_id, group_id, payload, completion)
-    async with live_resource_lease(
-        user_id, organization_id, team_id, "create"
-    ) as allowed:
-        if not allowed:
+
+    async def still_allowed() -> bool:
+        if not await credit_db().has_live_resource_access(
+            user_id, organization_id, team_id, "create"
+        ):
             if resource_scope is not None:
                 logger.warning(
                     "Dropping shared-memory episode after resource access was revoked"
                 )
             _count_failed(completion)
-            return True
+            return False
         if resource_scope is not None:
             await _apply_current_governance(user_id, payload, resource_scope)
-        write = _write_locked(user_id, group_id, payload, completion)
-        return await allowed.run(write) if hasattr(allowed, "run") else await write
+        return True
+
+    return await _write_locked(
+        user_id, group_id, payload, completion, still_allowed=still_allowed
+    )
 
 
 async def _apply_current_governance(
@@ -563,6 +571,8 @@ async def _write_locked(
     group_id: str,
     payload: dict[str, Any],
     completion: IngestionCompletion | None,
+    *,
+    still_allowed: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Write one episode holding the graph's write lock (``scope_lock.py``),
     so no forget lands between what graphiti reads and what it saves over
@@ -573,11 +583,16 @@ async def _write_locked(
     written is recorded after it
     (``marked_write.py``), so a forget waiting for the lock finds them. A
     user's chat turn promotes the tentative facts it states under the same
-    lock (``_promote_restated``)."""
+    lock (``_promote_restated``).
+
+    *still_allowed* is asked once the lock is won, before anything is read
+    or written under it: an episode it refuses is dropped (True)."""
     wait = INGEST_LOCK_WAIT_SECONDS
     async with graph_write_lock(group_id, wait_seconds=wait) as lock:
         if lock is LockState.BUSY:
             return False
+        if still_allowed is not None and not await still_allowed():
+            return True
         client = await get_graphiti_client(group_id)
         # Sidecars (not add_episode kwargs): the citations and the edge
         # metadata come only with a dream write, the restatement only with a

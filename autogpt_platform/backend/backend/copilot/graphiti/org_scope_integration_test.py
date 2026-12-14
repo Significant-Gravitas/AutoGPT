@@ -1,7 +1,6 @@
 import asyncio
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -51,15 +50,8 @@ async def private_orgs(falkordb_available, monkeypatch):
     monkeypatch.setattr(ingest, "ensure_indices_once", AsyncMock())
     monkeypatch.setattr(ingest, "ensure_scope_scheduled", AsyncMock())
 
-    class Lease:
-        async def run(self, action):
-            return await action
-
-    @asynccontextmanager
-    async def lease(*args):
-        yield Lease()
-
-    monkeypatch.setattr(ingest, "live_resource_lease", lease)
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    monkeypatch.setattr(ingest, "credit_db", lambda: scope_db)
     try:
         yield user_id, organizations, scopes
     finally:

@@ -1,8 +1,18 @@
 """Resolve saved organization identities before crossing memory boundaries."""
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from backend.data.db_accessors import experts_db, live_resource_lease, memory_db
+from backend.api.org_rollout import (
+    background_start_refusal,
+    count_refused_background_start,
+)
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    credit_db,
+    experts_db,
+    memory_db,
+)
 
 from .scope import MemoryScope
 
@@ -64,12 +74,30 @@ async def owns_memory_scope(scope: MemoryScope) -> bool:
 
 
 @asynccontextmanager
-async def memory_scope_access(scope: MemoryScope):
+async def memory_scope_access(
+    scope: MemoryScope,
+) -> AsyncIterator[LiveResourceAccessGuard | None]:
+    """Whether background work on *scope*'s memory may start, for its owner,
+    who set it up to run without them: a maintenance pass, or a phase of a
+    dream pass. None when they no longer own the scope, when the
+    organization rollout refuses such work there (`background_start_refusal`,
+    counted), or when their access to its organization is gone. Otherwise
+    the access guard to run it under (``run``, with ``validated=True``: it
+    was just checked), which stops it once that access goes. It holds no
+    lock, so a membership change never waits for it."""
     if not await owns_memory_scope(scope):
         yield None
         return
+    user_id = scope.owner_user_id
     organization_id = await memory_organization_id(scope)
-    async with live_resource_lease(
-        scope.owner_user_id, organization_id, None, "create"
-    ) as allowed:
-        yield allowed
+    refusal = await background_start_refusal(user_id, organization_id, None)
+    if refusal is not None:
+        count_refused_background_start("memory", refusal)
+        yield None
+        return
+    access = (user_id, organization_id, None, "create")
+    scope_db = credit_db()
+    if not await scope_db.has_live_resource_access(*access):
+        yield None
+        return
+    yield LiveResourceAccessGuard(scope_db, *access)
