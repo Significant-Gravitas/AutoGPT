@@ -64,9 +64,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
-# The access soft-deleting a file is checked for: a team admin's.
-_DELETE_NEEDS: ResourceAccess = "delete"
-
 
 class SkillPackageFile(BaseModel):
     """One file of a skill package written by :meth:`WorkspaceManager.write_skill_package`."""
@@ -506,6 +503,10 @@ class WorkspaceManager:
             content=content,
         )
 
+        # Whether a record call of this write is in flight: sent, and not yet
+        # answered. A cancel then can't know whether the record lands.
+        record_in_flight = False
+
         # Create database record - handle race condition where another request
         # created a file at the same path between our check and create
         async def _persist_db_record(
@@ -518,7 +519,9 @@ class WorkspaceManager:
             conflict, retry at the next free name when renaming, else against
             the file then at the path if overwrite=True. Returns the record
             and the file it replaced."""
+            nonlocal record_in_flight
             try:
+                record_in_flight = True
                 file = await db.create_workspace_file(
                     workspace_id=self.workspace_id,
                     file_id=file_id,
@@ -539,6 +542,8 @@ class WorkspaceManager:
                     replacing_file_id=replacing.id if replacing else None,
                 )
             except UniqueViolationError:
+                # Answered: this row was not written.
+                record_in_flight = False
                 if retries > 0 and rename_on_conflict:
                     # Another write took the free name after we looked.
                     free = await self._free_path(requested_path)
@@ -582,6 +587,7 @@ class WorkspaceManager:
                     metadata=metadata,
                     storage_limit_bytes=storage_limit,
                 )
+                record_in_flight = True
                 publication = await workspace_skill_db().publish_workspace_skill_file(
                     write
                 )
@@ -598,6 +604,13 @@ class WorkspaceManager:
                     replaced_storage_path = replaced.storage_path
                     replaced_file_id = replaced.id
         except asyncio.CancelledError:
+            if not record_in_flight:
+                # No record call of this write can still land: delete the blob,
+                # shielded from a second cancel.
+                await asyncio.shield(
+                    self._discard_unwritten(storage, file_id, [storage_path])
+                )
+                raise
             # Stopped while its record was on its way, as when its guard stops
             # it: the database manager may still commit the record after this,
             # so the blob stays rather than be deleted under a row that names
@@ -1072,7 +1085,7 @@ class WorkspaceManager:
         Returns:
             True if deleted, False if not found
         """
-        return await self._run_scoped(self._delete_file(file_id), writes=_DELETE_NEEDS)
+        return await self._run_scoped(self._delete_file(file_id), writes="create")
 
     async def _delete_file(self, file_id: str) -> bool:
         db = workspace_db()

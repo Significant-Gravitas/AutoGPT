@@ -27,7 +27,7 @@ from backend.data.db_accessors import (
 from backend.data.scoped_writes import ScopedWriteRefused
 from backend.data.workspace import WorkspaceFile
 from backend.util.workspace import WorkspaceManager
-from backend.util.workspace_test import _make_workspace_file
+from backend.util.workspace_test import _make_workspace_file, _unique_violation
 
 _CONTENT = b"notes"
 _SCANNED = [hashlib.sha256(_CONTENT).hexdigest()]
@@ -202,6 +202,51 @@ async def test_a_write_cancelled_while_its_record_may_still_land_keeps_its_blob(
     storage.delete.assert_not_awaited()
 
 
+async def test_a_write_cancelled_between_its_record_calls_deletes_the_blob(storage):
+    """Its first record call was answered (another file holds the path) and
+    the next one isn't sent yet when the write is cancelled: no record call
+    of it can still land, so the blob is deleted."""
+    database = _DatabaseManager(granted=_EVERY_ACCESS)
+    reading, never = asyncio.Event(), asyncio.Event()
+    looked_up = 0
+
+    async def by_path(*_args: Any, **_kwargs: Any) -> WorkspaceFile | None:
+        nonlocal looked_up
+        looked_up += 1
+        if looked_up == 1:
+            return None  # Free when the write first looks.
+        reading.set()
+        await never.wait()
+        raise AssertionError("never answered")
+
+    async def taken(**_row: Any) -> WorkspaceFile:
+        raise _unique_violation()
+
+    database.get_workspace_file_by_path = by_path  # type: ignore[method-assign]
+    database.create_workspace_file = taken  # type: ignore[method-assign]
+
+    with _served(database):
+        write = asyncio.create_task(
+            _manager().write_file(
+                _CONTENT, "notes.txt", overwrite=True, scanned_checksums=_SCANNED
+            )
+        )
+        try:
+            async with asyncio.timeout(10):
+                await reading.wait()
+            write.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await write
+        finally:
+            write.cancel()
+            await asyncio.gather(write, return_exceptions=True)
+
+    assert {"rows": database.rows, "blobs deleted": storage.delete.await_args_list} == {
+        "rows": {},
+        "blobs deleted": [call(_BLOB)],
+    }
+
+
 async def test_a_write_its_guard_stops_while_its_record_is_on_its_way_keeps_its_blob(
     storage, monkeypatch: pytest.MonkeyPatch
 ):
@@ -294,21 +339,22 @@ async def test_a_write_whose_reply_was_lost_keeps_its_blob(storage):
     } == {"rows": 1, "blobs deleted": []}
 
 
-async def test_a_refused_delete_leaves_the_file_and_its_blob(storage):
-    """A delete is checked for delete, in the call that soft-deletes the row,
-    before the blob is touched: refused, the file is whole."""
-    database = _DatabaseManager(granted={"view", "create", "execute"})
+async def test_a_manager_made_to_view_deletes_nothing(storage):
+    """A delete is checked like any other write, for create, in the call that
+    soft-deletes the row and before the blob is touched: from someone who
+    may only look, it is refused, and the file is whole."""
+    database = _DatabaseManager(granted={"view"})
     database.rows["file-1"] = _make_workspace_file(id="file-1", storage_path=_BLOB)
 
     with _served(database):
         with pytest.raises(ScopedWriteRefused):
-            await _manager("create").delete_file("file-1")
+            await _manager("view").delete_file("file-1")
 
     assert {
         "deleted as": [scope and scope.access for scope in database.written_as],
         "row kept": "file-1" in database.rows,
         "blobs deleted": storage.delete.await_args_list,
-    } == {"deleted as": ["delete"], "row kept": True, "blobs deleted": []}
+    } == {"deleted as": ["create"], "row kept": True, "blobs deleted": []}
 
 
 async def test_a_delete_removes_the_blob_after_its_record(storage):
