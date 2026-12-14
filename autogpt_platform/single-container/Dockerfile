@@ -47,10 +47,23 @@ RUN npm install --global "npm@${NPM_VERSION}" \
 # Pin the current supported 4.1.x patch by its multi-platform manifest.
 FROM rabbitmq:4.3.6@sha256:3e5cc23235b0eb850f604e8ace10d9a9b6d05be3e36730e53522ee9ead707a9e AS rabbitmq
 
-# FalkorDB provides the Graphiti memory store. Copy only the server and module;
-# its browser UI is not part of the appliance image.
+# FalkorDB server only (no bundled Browser UI).
 # Ahead of infra's 4.12.5 until every FalkorDB pin and the Redis license bundle move together (OPEN-3746, #16224).
 FROM falkordb/falkordb-server:v4.20.1@sha256:8b676c2e72271f5d06541136eb214b0db50180636cc86f7ee38d63287e9b8d13 AS falkordb
+
+# Compile the tiny (~16 KiB) prefork zygote client against Debian 13 glibc so
+# no compiler toolchain ships in the final appliance image.
+FROM debian:13-slim AS zygote-spawn-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG APT_REFRESH
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY autogpt_platform/single-container/zygote_spawn.c /tmp/zygote_spawn.c
+RUN gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/autogpt-zygote-spawn /tmp/zygote_spawn.c
 
 # autogpt-backend is supplied by Docker Bake from the existing backend
 # Dockerfile's server target. The appliance takes only AutoGPT's code from it
@@ -173,9 +186,11 @@ COPY autogpt_platform/single-container/bootstrap.sh \
      autogpt_platform/single-container/run-frontend.sh \
      autogpt_platform/single-container/run-optional-app.sh \
      autogpt_platform/single-container/run-service.sh \
+     autogpt_platform/single-container/run-zygote.sh \
      autogpt_platform/single-container/runtime_config.py \
      autogpt_platform/single-container/watchdog.sh \
      /opt/autogpt/single-container/
+COPY --from=zygote-spawn-builder /usr/local/bin/autogpt-zygote-spawn /opt/autogpt/single-container/autogpt-zygote-spawn
 COPY autogpt_platform/single-container/nginx /opt/autogpt/single-container/nginx
 COPY autogpt_platform/single-container/python /opt/autogpt/single-container/python
 COPY autogpt_platform/single-container/rabbitmq /opt/autogpt/single-container/rabbitmq

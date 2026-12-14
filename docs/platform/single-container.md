@@ -21,8 +21,11 @@ installation you intend to keep.
 
 - Docker Engine or Docker Desktop capable of running Linux containers on
   `linux/amd64` or `linux/arm64`. Building locally also requires Docker Buildx.
-- More than the measured 5–6 GiB of appliance memory use, with additional
-  headroom for agents, local models, and workload growth.
+- At least 3–4 GiB of memory available to the container, with additional
+  headroom for workflows, local models, and workload growth. On Linux, backend
+  Python services fork from a shared `runtime:python-zygote` process to keep
+  steady-state memory low (set `AUTOGPT_DISABLE_ZYGOTE=1` to disable the zygote
+  and start each Python service directly).
 - To build the image from source instead of pulling it, more than 8 GiB of
   memory available to Docker while it builds. The frontend build step alone
   peaks at about 7.5 GiB, so a build limited to 8 GiB can still be killed
@@ -99,8 +102,8 @@ docker run --rm "${IMAGE}"
 
 Skip this check if you want to proceed directly to a persistent installation;
 Quick start performs the same first-boot work against its named volume. The
-check runs in the foreground. First boot may take several minutes and use
-roughly 5–6 GiB of memory; press Ctrl-C to stop it. That interruption is safe
+check runs in the foreground. First boot may take several minutes; press Ctrl-C
+to stop it. That interruption is safe
 for this check because `--rm` discards its anonymous `/data` volume. Do not
 generalize it to an installation that uses a named volume. The command does not
 publish the web port. Use the full setup below for a usable installation.

@@ -26,6 +26,7 @@ check_supervised_processes() {
     fatal-exit
     state:postgres state:valkey-0 state:valkey-1 state:valkey-2
     state:rabbitmq state:falkordb
+    runtime:python-zygote
     runtime:database-manager runtime:scheduler runtime:batch-executor
     runtime:notification runtime:executor runtime:copilot-executor
     runtime:copilot-bot runtime:platform-linking-manager runtime:websocket

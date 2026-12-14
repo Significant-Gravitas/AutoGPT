@@ -134,11 +134,13 @@ lists common settings for `--env-file`. The FalkorDB service always runs, while
 Graphiti memory is enabled by the image's default feature configuration; memory
 extraction also needs a configured chat model and embedding provider.
 
-The image supports `linux/amd64` and `linux/arm64`. Test installations used
-about 5–6 GiB of memory during startup and steady-state health checks, though
-actual usage depends on enabled services and workloads. On Docker Desktop, give
-its VM more memory than that (Settings → Resources, or `.wslconfig` with the
-Windows WSL 2 backend).
+The image supports `linux/amd64` and `linux/arm64`. Backend Python services
+fork from an in-container Linux prefork zygote (`runtime:python-zygote`) to
+share read-only Python modules across services via copy-on-write (set
+`AUTOGPT_DISABLE_ZYGOTE=1` to bypass it and launch each service directly).
+Give Docker Desktop's VM at least 3–4 GiB of memory (Settings → Resources, or
+`.wslconfig` with the Windows WSL 2 backend) so there is headroom for startup,
+workflows, and bundled data stores.
 
 The quick-start command's `--shm-size 2g` raises the container's `/dev/shm`
 above Docker's 64 MB default; the bundled PostgreSQL and browser tooling both
