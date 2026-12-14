@@ -247,6 +247,16 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
       "Organizations: only a person with them on has the page, and anyone else gets the not-found page. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",
     onlyWithFlag: "SHOW_ORG_SETTINGS",
   },
+  "/teams": {
+    reason:
+      "All teams: only a person with organizations on, in a company organization, has the page (useTeamPagesGate), and anyone else gets the not-found page. The crawl's people have organizations off, as at Organization settings. With them on, a personal account still gets the not-found page, so a crawl serving them on would need a company's member",
+    onlyWithFlag: "SHOW_ORG_SETTINGS",
+  },
+  "/teams/[teamId]": {
+    reason:
+      "a team's place: as with All teams, only a person with organizations on, in a company organization, has it (useTeamPagesGate), and anyone else, the crawl's people included, gets the not-found page",
+    onlyWithFlag: "SHOW_ORG_SETTINGS",
+  },
   "/profile/dashboard": {
     reason: "an old link: the page moved to Settings",
     landsOn: "/settings/creator-dashboard",
@@ -422,6 +432,11 @@ export const DYNAMIC_ROUTES: Record<string, DynamicRoute> = {
     sampledIn: "own data",
     sample:
       "an unknown invitation link, which shows the page's own not-found state: a real one needs a team organization, which the stack's organizations-off flags can't make",
+  },
+  "/teams/[teamId]": {
+    sampledIn: "own data",
+    sample:
+      "an unknown team, which shows what the crawl's people get at any team's place, the not-found page: a real one needs a team organization, which the stack's organizations-off flags can't make",
   },
   "/share/[token]": { sampledIn: "shared", sample: "a run the journey shares" },
   "/share/chat/[token]": {
