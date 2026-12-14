@@ -70,12 +70,9 @@ async def pending_client(
 
     # Queueing re-checks live, against the membership tables, that the sender
     # may still run things in the chat's workspace; that access holds here.
-    @asynccontextmanager
-    async def access_held(*_args: Any, **_kwargs: Any) -> AsyncIterator[bool]:
-        yield True
-
     monkeypatch.setattr(
-        "backend.copilot.pending_message_helpers.live_resource_lease", access_held
+        "backend.copilot.pending_message_helpers.credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
     )
     monkeypatch.setattr(
         "backend.copilot.pending_message_helpers.require_exact_chat_session_scope",
