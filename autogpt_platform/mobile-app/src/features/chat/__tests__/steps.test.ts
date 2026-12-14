@@ -125,6 +125,24 @@ describe("groupParts", () => {
     expect(blocks[1].key).toBe("b");
   });
 
+  it("gives start_desktop's live screen a card of its own", () => {
+    const link = "/api/proxy/api/desktop-preview?token=abc";
+    const output = {
+      type: "desktop_stream",
+      desktop_stream: { kind: "desktop_stream", url: link, sandbox_id: "box" },
+    };
+    const parts = [
+      tool("a"),
+      tool("b", "start_desktop", { output } as Partial<StepPart>),
+      tool("c", "start_desktop", { state: "input-available" } as Partial<StepPart>),
+    ] as Parts;
+
+    const blocks = groupParts(parts);
+
+    expect(blocks.map((block) => block.kind)).toEqual(["steps", "desktop", "steps"]);
+    expect(blocks[1]).toEqual({ kind: "desktop", key: "b", link });
+  });
+
   it("keeps a setup result with nothing missing, or still running, as a step", () => {
     const connected = {
       type: "setup_requirements",
