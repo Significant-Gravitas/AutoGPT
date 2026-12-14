@@ -55,6 +55,7 @@ from backend.blocks.mcp.protocol import (
 )
 from backend.util.request import (
     HTTPClientError,
+    HTTPServerError,
     Requests,
     Response,
     ResponseTooLargeError,
@@ -80,6 +81,9 @@ _HTTP_RETRY_ATTEMPTS = 3
 MAX_REPLY_BYTES = 2 * 1024 * 1024
 # ``tools/call`` results carry images and embedded resources as base64.
 MAX_TOOL_RESULT_BYTES = 8 * 1024 * 1024
+# Said wherever a refused ``tools/call`` reply arrives after the tool ran, so
+# the two sites that refuse one cannot drift apart.
+_MAY_HAVE_RUN = "; the server may already have applied its side effects"
 _SUPPORTED_AUTH_SCHEMES = {
     "basic": "Basic",
     "bearer": "Bearer",
@@ -311,8 +315,13 @@ class MCPClient:
             )
         except ResponseTooLargeError as e:
             message = f"MCP server reply is too large: {e}"
+            # An oversized body doesn't unsay the status: a credential probe
+            # reads it to tell a refusal from a call that merely failed.
+            if e.status_code is not None and e.status_code >= 400:
+                refused = HTTPClientError if e.status_code < 500 else HTTPServerError
+                raise refused(message, e.status_code) from e
             if is_tool_call:
-                message += "; the server may already have applied its side effects"
+                message += _MAY_HAVE_RUN
             raise MCPClientError(message) from e
 
     def _decode_reply(self, response: Response, *, strict: bool) -> _Reply:
@@ -922,7 +931,7 @@ class MCPClient:
         if len(raw) > MAX_CONTENT_ITEMS:
             raise MCPClientError(
                 f"MCP tool result has {len(raw)} content items; "
-                f"at most {MAX_CONTENT_ITEMS} are read"
+                f"at most {MAX_CONTENT_ITEMS} are read{_MAY_HAVE_RUN}"
             )
         blocks: list[dict[str, Any]] = []
         wrapped = 0

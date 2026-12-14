@@ -823,8 +823,10 @@ class TestSloppyServerPayloads:
             }
         )
         if refused:
-            with pytest.raises(MCPClientError, match="content items"):
+            with pytest.raises(MCPClientError, match="content items") as raised:
                 await _client(transport).call_tool("echo", {})
+            # The tool ran before its result was refused.
+            assert "may already have applied its side effects" in str(raised.value)
         else:
             result = await _client(transport).call_tool("echo", {})
             assert len(result.content) == items
@@ -928,6 +930,27 @@ class TestReplySize:
                 await client._post({"jsonrpc": "2.0", "id": 1, "method": method}, {})
         assert ("may already have applied its side effects" in str(raised.value)) is (
             may_have_run
+        )
+
+    @pytest.mark.parametrize("status", [401, 503])
+    async def test_an_oversized_rejection_keeps_its_status(self, status: int):
+        """A refusal stays a refusal, so a credential probe still sees it.
+
+        Without this the probe reads an oversized 401 as "could not verify"
+        and stores the rejected credential over a working one.
+        """
+        client = MCPClient(SERVER_URL)
+        with patch("backend.blocks.mcp.client.Requests") as MockRequests:
+            MockRequests.return_value.post = AsyncMock(
+                side_effect=ResponseTooLargeError(MAX_REPLY_BYTES, status)
+            )
+            with pytest.raises((HTTPClientError, HTTPServerError)) as raised:
+                await client._post(
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize"}, {}
+                )
+        assert raised.value.status_code == status
+        assert isinstance(
+            raised.value, HTTPClientError if status < 500 else HTTPServerError
         )
 
     async def test_an_oversized_notification_reply_is_a_client_error(self):

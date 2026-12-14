@@ -731,10 +731,12 @@ class TestRepliesOverTheLimit:
         server = _OversizedReplyServer(status=429).start()
         try:
             client = _make_client(server.url)
-            with pytest.raises(MCPClientError, match="too large"):
+            # Refusing the body keeps the status: 429 still reads as throttled.
+            with pytest.raises(HTTPClientError, match="too large") as raised:
                 await client._post(
                     {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {}
                 )
+            assert raised.value.status_code == 429
         finally:
             server.stop()
         assert len(server.requests) == 1
