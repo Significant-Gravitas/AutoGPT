@@ -1,9 +1,11 @@
 """Resolve saved organization identities before crossing memory boundaries."""
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from backend.api.org_rollout import (
+    RefusalReason,
     background_start_refusal,
     count_refused_background_start,
 )
@@ -15,6 +17,8 @@ from backend.data.db_accessors import (
 )
 
 from .scope import MemoryScope
+
+logger = logging.getLogger(__name__)
 
 
 async def resolve_memory_scope(
@@ -75,29 +79,54 @@ async def owns_memory_scope(scope: MemoryScope) -> bool:
 
 @asynccontextmanager
 async def memory_scope_access(
-    scope: MemoryScope,
+    scope: MemoryScope, *, starting: bool
 ) -> AsyncIterator[LiveResourceAccessGuard | None]:
-    """Whether background work on *scope*'s memory may start, for its owner,
+    """Whether background work on *scope*'s memory may run, for its owner,
     who set it up to run without them: a maintenance pass, or a phase of a
-    dream pass. None when they no longer own the scope, when the
-    organization rollout refuses such work there (`background_start_refusal`,
-    counted), or when their access to its organization is gone. Otherwise
-    the access guard to run it under (``run``, with ``validated=True``: it
-    was just checked), which stops it once that access goes. It holds no
-    lock, so a membership change never waits for it."""
+    dream pass. None when they no longer own the scope, or when their access
+    to its organization is gone. Otherwise the access guard to run it under
+    (``run``, with ``validated=True``: it was just checked), which stops it
+    once that access goes. It holds no lock, so a membership change never
+    waits for it.
+
+    Only work *starting* in a saved organization's scope asks the
+    organization rollout (`background_start_refusal`), and a refusal is
+    counted. A phase of a dream pass doesn't: the pass passed the rollout
+    when its batch was submitted and paid for, and work already running
+    finishes. A personal scope never asks: its organization is the owner's
+    pinned personal memory organization, which an account that converted its
+    personal org keeps, and its own maintenance is never gated. A rollout
+    that can't be read refuses the start for tonight, counted as unreadable:
+    nothing has been spent yet."""
     if not await owns_memory_scope(scope):
         yield None
         return
     user_id = scope.owner_user_id
     organization_id = await memory_organization_id(scope)
-    refusal = await background_start_refusal(user_id, organization_id, None)
-    if refusal is not None:
-        count_refused_background_start("memory", refusal)
-        yield None
-        return
+    if starting and scope.organization_id is not None:
+        refusal = await _start_refusal(user_id, organization_id)
+        if refusal is not None:
+            count_refused_background_start("memory", refusal)
+            yield None
+            return
     access = (user_id, organization_id, None, "create")
     scope_db = credit_db()
     if not await scope_db.has_live_resource_access(*access):
         yield None
         return
     yield LiveResourceAccessGuard(scope_db, *access)
+
+
+async def _start_refusal(user_id: str, organization_id: str) -> RefusalReason | None:
+    """Why the organization rollout refuses background memory work starting
+    in *organization_id* (`background_start_refusal`), or "unreadable" when
+    that can't be read."""
+    try:
+        return await background_start_refusal(user_id, organization_id, None)
+    except Exception:
+        logger.warning(
+            f"Memory work for ...{user_id[-8:]} in {organization_id} skipped "
+            "tonight: could not read whether its owner may start work there",
+            exc_info=True,
+        )
+        return "unreadable"
