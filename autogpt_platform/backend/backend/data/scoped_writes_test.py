@@ -504,6 +504,8 @@ def test_the_writes_checked_in_their_call_are_these():
         "delete_folder",
         "bulk_move_agents_to_folder",
         "create_routine",
+        "enable_routine",
+        "disable_routine",
         "update_soul_if_current",
         "update_soul_fields_if_current",
         "add_expert_skill_name",
@@ -679,6 +681,8 @@ def test_the_writes_checked_where_they_write_are_these_and_listed():
         "setup_triggered_preset",
         "update_triggered_preset",
         "delete_preset_with_webhook_cleanup",
+        "enable_routine",
+        "disable_routine",
     }
     assert WRITES_CHECKED_WHERE_THEY_WRITE <= SCOPED_WRITES
 

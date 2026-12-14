@@ -53,6 +53,7 @@ from backend.api.features.experts.routine_scope import (
 from backend.copilot.credential_selection import CredentialPin, CredentialPins
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.scheduled_chats.forget import forget_routine
+from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
 from backend.util.cron import validate_cron
@@ -313,6 +314,9 @@ async def enable_routine(
         and row.sessionMode == prisma.enums.ExpertRoutineSession.THREAD
         else None
     )
+    # Its jobs are made before its check, under none of the scope's locks, so
+    # a caller already refused makes none.
+    await refuse_without_access(user_id, saved_org, None, "create")
     schedule_ids = await create_routine_schedules(
         user_id=user_id,
         expert_id=expert_id,
@@ -350,9 +354,12 @@ async def enable_routine(
     if customized:
         data["customizedAt"] = now
     try:
-        updated = await prisma.models.ExpertRoutine.prisma().update(
-            where={"id": row.id}, data=data
-        )
+        # Checked where it writes (`checked_writes`): a refusal here, the
+        # caller's access gone since, drops the jobs below like any failure.
+        async with checked_writes(user_id, saved_org, None, "create"):
+            updated = await prisma.models.ExpertRoutine.prisma().update(
+                where={"id": row.id}, data=data
+            )
     except Exception:
         # The jobs exist and nothing records them, so they would fire forever
         # with no row able to name or remove them. Undo them and leave the
@@ -469,22 +476,36 @@ async def disable_routine(
 
     The resolved prompt and cadence survive, so switching it back on later
     restores what the owner set up rather than reverting to the proposal.
+
+    The row is written first, checked where it writes (`checked_writes`), and
+    its jobs deleted after, under none of the scope's locks: a refusal leaves
+    the routine on, jobs and all. Deleting them is best effort; a job that
+    outlives it finds the routine off when it fires, and is removed then.
     """
     row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
     saved_org = await saved_personal_org(row)
     if saved_org is not None:
         await personal_routine_scope(user_id, saved_org, "create")
-    await delete_routine_schedules(user_id, row)
-    updated = await prisma.models.ExpertRoutine.prisma().update(
-        where={"id": row.id},
-        data={
-            "scheduleIds": [],
-            "enabledAt": None,
-            "pausedByExpertArchive": False,
-        },
-    )
+    async with checked_writes(user_id, saved_org, None, "create"):
+        updated = await prisma.models.ExpertRoutine.prisma().update(
+            where={"id": row.id},
+            data={
+                "scheduleIds": [],
+                "enabledAt": None,
+                "pausedByExpertArchive": False,
+            },
+        )
     if updated is None:
         raise RoutineNotFoundError(routine_id)
+    try:
+        await delete_routine_schedules(user_id, row)
+    except Exception:
+        logger.warning(
+            "Could not delete the jobs of switched-off routine %s; each is "
+            "removed when it fires",
+            row.id,
+            exc_info=True,
+        )
     # Switched off is no longer paused for failing: its jobs are gone. The
     # routine is off whatever this does, so a failure is logged, not raised;
     # a streak left behind ends on its first run once switched back on.

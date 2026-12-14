@@ -390,10 +390,11 @@ SCOPED_WRITES: frozenset[str] = frozenset(
         "move_folder",
         "delete_folder",
         "bulk_move_agents_to_folder",
-        # The expert writes Otto's tools make: a routine set up, an expert's
-        # soul rewritten, its skills named. A routine switched on or off asks
-        # the scheduler first, so it joins once it can check where it writes.
+        # The expert writes Otto's tools make: a routine set up, switched on
+        # or off, an expert's soul rewritten, its skills named.
         "create_routine",
+        "enable_routine",
+        "disable_routine",
         "update_soul_if_current",
         "update_soul_fields_if_current",
         "add_expert_skill_name",
@@ -416,11 +417,14 @@ WRITES_CHECKED_WHERE_THEY_WRITE: frozenset[str] = frozenset(
         "setup_triggered_preset",
         "update_triggered_preset",
         "delete_preset_with_webhook_cleanup",
+        "enable_routine",
+        "disable_routine",
     }
 )
 """Writes on `SCOPED_WRITES` that do slow work outside the database: they
-check credentials, refresh a token, or register a webhook with its provider
-before their database writes, and deregister one after. Their call's check is
+check credentials, refresh a token, register a webhook with its provider or a
+routine's jobs with the scheduler before their database writes, and
+deregister or delete them after. Their call's check is
 the barrier each takes around its database writes alone
 (`backend.data.scoped_writes.checked_writes`), not one around the whole call,
 so that work runs under none of the scope's locks."""
