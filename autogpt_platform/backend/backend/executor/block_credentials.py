@@ -5,7 +5,6 @@ its credentials the same way however it is run.
 """
 
 import asyncio
-import inspect
 import logging
 from typing import Any
 
@@ -19,7 +18,6 @@ from backend.data.model import (
     Credentials,
     CredentialsMetaInput,
     OAuth2Credentials,
-    is_credentials_field_name,
 )
 from backend.integrations.codex.access import enforce_codex_access
 from backend.integrations.credential_lease import CredentialLease
@@ -248,10 +246,10 @@ async def acquire_direct_block_credentials(
     """The caller's stored credentials for a block run outside any graph.
 
     Raises:
-        DirectBlockCredentialsError: A credentials field the block's ``run()``
-            requires is empty, or names one of the platform's credentials, one the
-            caller doesn't have, one of another provider or type, or one its
-            provider refreshes while the block runs. The app answers it with a 400.
+        DirectBlockCredentialsError: A credentials field names one of the
+            platform's credentials, one the caller doesn't have, one of another
+            provider or type, or one its provider refreshes while the block runs.
+            The app answers it with a 400.
         CredentialsInUseError: Another run held a credential past
             ``DIRECT_CREDENTIALS_WAIT_SECONDS``. The app answers it with a 409.
     """
@@ -295,12 +293,6 @@ async def acquire_direct_block_credentials(
             "A credential this block needs was refused by its provider. "
             "Reconnect it, then try again."
         ) from e
-    if unfilled := _unfilled_credentials_fields(block, credentials.exec_kwargs):
-        await credentials.release()
-        raise DirectBlockCredentialsError(
-            f"This block needs credentials in field {', '.join(map(repr, unfilled))}: "
-            "pass the id, provider and type of one of your stored credentials."
-        )
     # A lease lives in this process, and the block runs in a process of its own.
     if leased := list(credentials.exec_kwargs.get("credential_leases", {})):
         await credentials.release()
@@ -363,24 +355,6 @@ def _schema_defaults(input_model: type[BlockSchema]) -> BlockInput:
     return {
         name: prop["default"] for name, prop in properties.items() if "default" in prop
     }
-
-
-def _unfilled_credentials_fields(
-    block: AnyBlockSchema, exec_kwargs: dict[str, Any]
-) -> list[str]:
-    """Input fields whose credentials ``block.run`` requires but did not get."""
-    picker_fields = {
-        kwarg: info["field_name"]
-        for kwarg, info in block.input_schema.get_auto_credentials_fields().items()
-    }
-    params = inspect.signature(block.run).parameters
-    return [
-        picker_fields.get(name, name)
-        for name, param in params.items()
-        if is_credentials_field_name(name)
-        and param.default is param.empty
-        and name not in exec_kwargs
-    ]
 
 
 async def _get_node_credentials(

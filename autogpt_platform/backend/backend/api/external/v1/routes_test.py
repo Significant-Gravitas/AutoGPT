@@ -6,6 +6,7 @@ import fastapi
 import fastapi.testclient
 import pytest
 from prisma.enums import APIKeyPermission
+from pydantic import SecretStr
 
 import backend.api.external.v1.integrations as integrations_mod
 import backend.api.external.v1.routes as routes_mod
@@ -19,6 +20,7 @@ from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.data.auth.base import APIAuthorizationInfo
+from backend.data.model import APIKeyCredentials
 from backend.executor.direct_block_execution import DirectBlockExecutionBusyError
 from backend.util.exceptions import InsufficientBalanceError
 
@@ -411,35 +413,57 @@ def test_execute_block_context_carries_the_personal_organization(
     assert (ctx.organization_id, ctx.team_id) == ("personal-org", None)
 
 
+_OPENAI_KEY = APIKeyCredentials(
+    id="cred-1",
+    provider="openai",
+    api_key=SecretStr("stored-openai-key"),
+    title="Mine",
+)
+_OPENAI_KEY_META = {
+    "id": "cred-1",
+    "provider": "openai",
+    "type": "api_key",
+    "title": "Mine",
+}
+
+
 @pytest.mark.parametrize(
-    "data, refusal",
+    "data, stored, refusal",
     [
         pytest.param(
             {"prompt": "hi"},
+            None,
             "needs credentials in field 'credentials'",
             id="none-given",
         ),
         pytest.param(
-            {
-                "prompt": "hi",
-                "credentials": {
-                    "id": "cred-1",
-                    "provider": "openai",
-                    "type": "api_key",
-                    "title": "Mine",
-                },
-            },
+            {"prompt": "hi", "credentials": _OPENAI_KEY_META},
+            None,
             "field 'credentials'",
             id="not-the-callers",
+        ),
+        pytest.param(
+            {
+                "prompt": "hi",
+                "model": LLMModel.CLAUDE_4_5_OPUS.value,
+                "credentials": _OPENAI_KEY_META,
+            },
+            _OPENAI_KEY,
+            "needs credentials from anthropic in field 'credentials'",
+            id="another-providers",
         ),
     ],
 )
 def test_block_needing_credentials_is_refused_before_charging(
-    monkeypatch: pytest.MonkeyPatch, data: dict, refusal: str
+    monkeypatch: pytest.MonkeyPatch,
+    data: dict,
+    stored: APIKeyCredentials | None,
+    refusal: str,
 ):
-    """A block left without a credential it needs, or given one the caller
-    doesn't hold, is refused before the run slot and the charge."""
-    ran, charge, slot = _serve_text_generator(monkeypatch)
+    """A block left without a credential it needs, given one the caller doesn't
+    hold, or given one from another provider than its selected model takes, is
+    refused before the run slot and the charge."""
+    ran, charge, slot = _serve_text_generator(monkeypatch, stored)
 
     with _client_with_handlers() as handled:
         response = handled.post(
@@ -453,16 +477,29 @@ def test_block_needing_credentials_is_refused_before_charging(
     assert ran == []
 
 
-def test_block_with_a_credential_free_selection_charges_and_runs(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "data, stored",
+    [
+        pytest.param(
+            {"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
+            None,
+            id="credential-free-selection",
+        ),
+        pytest.param(
+            {"prompt": "hi", "credentials": _OPENAI_KEY_META},
+            _OPENAI_KEY,
+            id="key-of-the-selections-provider",
+        ),
+    ],
+)
+def test_block_with_what_its_selection_needs_charges_and_runs(
+    monkeypatch: pytest.MonkeyPatch, data: dict, stored: APIKeyCredentials | None
 ):
-    """An Ollama model needs no credential, so the LLM block still runs."""
-    ran, charge, slot = _serve_text_generator(monkeypatch)
+    """An Ollama model needs no credential, and the default OpenAI model runs on
+    the caller's OpenAI key."""
+    ran, charge, slot = _serve_text_generator(monkeypatch, stored)
 
-    response = client.post(
-        f"/blocks/{AITextGeneratorBlock().id}/execute",
-        json={"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
-    )
+    response = client.post(f"/blocks/{AITextGeneratorBlock().id}/execute", json=data)
 
     assert response.status_code == 200, f"got {response.status_code}: {response.text}"
     slot.assert_called_once()
@@ -471,10 +508,10 @@ def test_block_with_a_credential_free_selection_charges_and_runs(
 
 
 def _serve_text_generator(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, stored: APIKeyCredentials | None = None
 ) -> tuple[list, AsyncMock, MagicMock]:
     """Serve the real AI Text Generator, whose run records its input instead of
-    calling a model, from an empty credential store."""
+    calling a model, from a store holding at most *stored*."""
     ran: list = []
     block = AITextGeneratorBlock()
 
@@ -485,7 +522,7 @@ def _serve_text_generator(
     monkeypatch.setattr(block, "execute", _execute)
     monkeypatch.setattr("backend.blocks.get_block", lambda _: block)
     store = MagicMock()
-    store.get = AsyncMock(return_value=None)
+    store.get = AsyncMock(return_value=stored)
     monkeypatch.setattr(
         "backend.executor.block_credentials.IntegrationCredentialsManager",
         lambda: store,

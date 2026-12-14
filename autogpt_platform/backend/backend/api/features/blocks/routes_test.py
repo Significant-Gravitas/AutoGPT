@@ -12,6 +12,7 @@ import starlette.datastructures
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException, UploadFile
 from fastapi.routing import APIRoute
+from pydantic import SecretStr
 from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features.blocks.routes import router, upload_file
@@ -19,6 +20,7 @@ from backend.api.rest_api import app as real_app
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS, BlockSchemaInput
 from backend.blocks.llm import AITextGeneratorBlock, LLMModel
+from backend.data.model import APIKeyCredentials
 from backend.executor.direct_block_execution import claim_direct_block_execution_slot
 from backend.util.exceptions import InsufficientBalanceError
 
@@ -492,35 +494,57 @@ def test_execute_graph_block_not_found(
     assert "not found" in response.json()["detail"]
 
 
+_OPENAI_KEY = APIKeyCredentials(
+    id="cred-1",
+    provider="openai",
+    api_key=SecretStr("stored-openai-key"),
+    title="Mine",
+)
+_OPENAI_KEY_META = {
+    "id": "cred-1",
+    "provider": "openai",
+    "type": "api_key",
+    "title": "Mine",
+}
+
+
 @pytest.mark.parametrize(
-    "data, refusal",
+    "data, stored, refusal",
     [
         pytest.param(
             {"prompt": "hi"},
+            None,
             "needs credentials in field 'credentials'",
             id="none-given",
         ),
         pytest.param(
-            {
-                "prompt": "hi",
-                "credentials": {
-                    "id": "cred-1",
-                    "provider": "openai",
-                    "type": "api_key",
-                    "title": "Mine",
-                },
-            },
+            {"prompt": "hi", "credentials": _OPENAI_KEY_META},
+            None,
             "field 'credentials'",
             id="not-the-callers",
+        ),
+        pytest.param(
+            {
+                "prompt": "hi",
+                "model": LLMModel.CLAUDE_4_5_OPUS.value,
+                "credentials": _OPENAI_KEY_META,
+            },
+            _OPENAI_KEY,
+            "needs credentials from anthropic in field 'credentials'",
+            id="another-providers",
         ),
     ],
 )
 def test_execute_block_needing_credentials_is_refused_before_charging(
-    mocker: pytest_mock.MockFixture, data: dict, refusal: str
+    mocker: pytest_mock.MockFixture,
+    data: dict,
+    stored: APIKeyCredentials | None,
+    refusal: str,
 ) -> None:
-    """A block left without a credential it needs, or given one the caller
-    doesn't hold, is refused before the run slot and the charge."""
-    ran, charge, slot = _serve_text_generator(mocker)
+    """A block left without a credential it needs, given one the caller doesn't
+    hold, or given one from another provider than its selected model takes, is
+    refused before the run slot and the charge."""
+    ran, charge, slot = _serve_text_generator(mocker, stored)
 
     with _client_with_handlers() as handled:
         response = handled.post(
@@ -535,16 +559,29 @@ def test_execute_block_needing_credentials_is_refused_before_charging(
     assert ran == []
 
 
-def test_execute_block_with_a_credential_free_selection_charges_and_runs(
-    mocker: pytest_mock.MockFixture,
+@pytest.mark.parametrize(
+    "data, stored",
+    [
+        pytest.param(
+            {"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
+            None,
+            id="credential-free-selection",
+        ),
+        pytest.param(
+            {"prompt": "hi", "credentials": _OPENAI_KEY_META},
+            _OPENAI_KEY,
+            id="key-of-the-selections-provider",
+        ),
+    ],
+)
+def test_execute_block_with_what_its_selection_needs_charges_and_runs(
+    mocker: pytest_mock.MockFixture, data: dict, stored: APIKeyCredentials | None
 ) -> None:
-    """An Ollama model needs no credential, so the LLM block still runs."""
-    ran, charge, slot = _serve_text_generator(mocker)
+    """An Ollama model needs no credential, and the default OpenAI model runs on
+    the caller's OpenAI key."""
+    ran, charge, slot = _serve_text_generator(mocker, stored)
 
-    response = client.post(
-        f"/blocks/{AITextGeneratorBlock().id}/execute",
-        json={"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
-    )
+    response = client.post(f"/blocks/{AITextGeneratorBlock().id}/execute", json=data)
 
     assert response.status_code == 200, response.text
     slot.assert_called_once()
@@ -553,10 +590,10 @@ def test_execute_block_with_a_credential_free_selection_charges_and_runs(
 
 
 def _serve_text_generator(
-    mocker: pytest_mock.MockFixture,
+    mocker: pytest_mock.MockFixture, stored: APIKeyCredentials | None = None
 ) -> tuple[list[dict], AsyncMock, Mock]:
     """Serve the real AI Text Generator, whose run records its input instead of
-    calling a model, from an empty credential store."""
+    calling a model, from a store holding at most *stored*."""
     ran: list[dict] = []
     block = AITextGeneratorBlock()
 
@@ -572,7 +609,7 @@ def _serve_text_generator(
     store = mocker.patch(
         "backend.executor.block_credentials.IntegrationCredentialsManager"
     ).return_value
-    store.get = AsyncMock(return_value=None)
+    store.get = AsyncMock(return_value=stored)
     charge = mocker.patch(
         "backend.executor.utils.charge_for_direct_block_execution",
         new_callable=AsyncMock,

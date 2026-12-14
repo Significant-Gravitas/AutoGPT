@@ -38,11 +38,10 @@ async def health() -> dict[str, str]:
 
 class _Block:
     """Has Block's default deadline unless it sets its own, as a real block does,
-    and asks for no credentials."""
+    and no credentials fields, so the route runs it."""
 
     disabled = False
     input_schema = BlockSchemaInput
-    run = Block.run
 
     @property
     def direct_run_timeout_seconds(self) -> float:
