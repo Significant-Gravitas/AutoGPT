@@ -21,7 +21,7 @@ from backend.api.request_path.conftest import Account, Accounts
 from backend.data import credit, org_access
 from backend.data.acting_for import acting_for
 from backend.data.checked_spend_db_test import SPEND
-from backend.data.checked_writes_test_helpers import database_manager
+from backend.data.checked_writes_test_support import database_manager
 from backend.data.db import prisma
 from backend.data.org_credit import get_org_credits
 from backend.data.scoped_writes import ScopedWriteRefused
