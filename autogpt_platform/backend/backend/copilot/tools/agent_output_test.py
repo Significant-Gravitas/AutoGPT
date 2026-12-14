@@ -142,7 +142,8 @@ def test_a_running_result_tells_an_mcp_client_when_to_look_again(
         _agent(), execution, [], "sess-1", external_caller=external_caller
     )
 
-    assert response.check_after_seconds == 10
+    # Otto is told to wait instead, so only a client gets a time.
+    assert response.check_after_seconds == (10 if external_caller else None)
     if external_caller:
         assert (
             "Call this tool again with execution_id 'exec-1' in about 10 seconds"
@@ -202,9 +203,21 @@ async def test_past_runs_are_fetched_only_for_an_mcp_clients_running_run(
         executions.get_graph_executions.assert_not_awaited()
 
 
-async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs():
-    """A run read by its id comes without the workflow's other runs, so the
-    check-back time comes from runs fetched for it, not the default."""
+@pytest.mark.parametrize(
+    "identifiers",
+    [
+        {"execution_id": "exec-1"},
+        {"agent_name": "Digest", "execution_id": "exec-1"},
+        {"library_agent_id": "lib-1", "execution_id": "exec-1"},
+    ],
+    ids=["by its id alone", "with the workflow's name", "with its library id"],
+)
+async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs(
+    identifiers: dict[str, str],
+):
+    """A run read by its id comes without the workflow's other runs, however
+    the workflow is named, so the check-back time comes from runs fetched for
+    it, not the default."""
     running = _execution(with_nodes=False, outputs={}, node_executions=[])
     running.status = ExecutionStatus.RUNNING
     running.graph_id = "graph-1"
@@ -219,7 +232,11 @@ async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs():
     )
     agent = _agent()
     agent.organization_id = "org-1"
-    library = _library(get_library_agent_by_graph_id=AsyncMock(return_value=agent))
+    library = _library(
+        get_library_agent_by_graph_id=AsyncMock(return_value=agent),
+        get_library_agent=AsyncMock(return_value=agent),
+        list_library_agents=AsyncMock(return_value=MagicMock(agents=[agent])),
+    )
     session = MagicMock(
         session_id="sess-1",
         external_caller=True,
@@ -231,9 +248,7 @@ async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs():
         patch(f"{_MODULE}.execution_db", return_value=executions),
         patch(f"{_MODULE}.library_db", return_value=library),
     ):
-        response = await AgentOutputTool()._execute(
-            "user-1", session, execution_id="exec-1"
-        )
+        response = await AgentOutputTool()._execute("user-1", session, **identifiers)
 
     assert isinstance(response, AgentOutputResponse)
     assert response.check_after_seconds == 60

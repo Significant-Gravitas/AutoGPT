@@ -46,6 +46,8 @@ _RUN_ERROR_MAX_CHARS = 500
 _CHECK_BACK_DEFAULT = 10
 _CHECK_BACK_MIN = 5
 _CHECK_BACK_MAX = 60
+# How many of a workflow's runs a read lists, and times a run still going by.
+_RECENT_RUNS_LIMIT = 10
 
 # A run in one of these hasn't finished, so its outputs may be incomplete.
 _STILL_GOING = (
@@ -78,8 +80,6 @@ def check_back_seconds(
         else 0.0
     )
     median = statistics.median(durations)
-    # Before the median, the time left; past it, as long again as the run has
-    # overrun, so a stuck run is asked about less and less often.
     wait = median - elapsed if elapsed < median else elapsed - median
     return int(min(max(wait, _CHECK_BACK_MIN), _CHECK_BACK_MAX))
 
@@ -105,7 +105,7 @@ async def _finished_runs(
         graph_id=execution.graph_id,
         user_id=user_id,
         statuses=[ExecutionStatus.COMPLETED],
-        limit=10,
+        limit=_RECENT_RUNS_LIMIT,
         expert_id=session.expert_id,
     )
     # Filtered here, not in the query, because an untagged run counts in every
@@ -409,7 +409,7 @@ class AgentOutputTool(BaseTool):
             statuses=statuses,
             created_time_gte=time_start,
             created_time_lte=time_end,
-            limit=10,
+            limit=_RECENT_RUNS_LIMIT,
             expert_id=expert_id,
         )
         executions = [e for e in executions if in_tenant(e.organization_id, tenant)]
@@ -541,15 +541,17 @@ class AgentOutputTool(BaseTool):
                 "The user needs to approve it before it can continue."
             )
         elif execution.status in _STILL_GOING:
-            check_after_seconds = check_back_seconds(
-                execution, [*available_executions, *(finished_runs or [])]
-            )
-            then = (
-                f"Call this tool again with execution_id '{execution.id}' in "
-                f"about {check_after_seconds} seconds."
-                if external_caller
-                else "Use wait_if_running to wait for completion."
-            )
+            # Only an MCP client gets a time: Otto is told to wait instead.
+            if external_caller:
+                check_after_seconds = check_back_seconds(
+                    execution, [*available_executions, *(finished_runs or [])]
+                )
+                then = (
+                    f"Call this tool again with execution_id '{execution.id}' "
+                    f"in about {check_after_seconds} seconds."
+                )
+            else:
+                then = "Use wait_if_running to wait for completion."
             message = (
                 f"Execution for workflow '{agent.name}' is still "
                 f"{execution.status.value}. Results may be incomplete. {then}"
