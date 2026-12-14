@@ -10,9 +10,17 @@ import { getSkillUploadError, isSkillPackageFile } from "./helpers";
 
 interface Args {
   onUploaded?: (name: string) => void;
+  // Around the request itself, so a host that unmounts the button mid-upload
+  // still hears that it finished.
+  onStart?: () => void;
+  onSettled?: () => void;
 }
 
-export function useUploadSkillButton({ onUploaded }: Args = {}) {
+export function useUploadSkillButton({
+  onUploaded,
+  onStart,
+  onSettled,
+}: Args = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -33,6 +41,7 @@ export function useUploadSkillButton({ onUploaded }: Args = {}) {
     event.target.value = "";
     if (!file) return;
 
+    onStart?.();
     try {
       const result = isSkillPackageFile(file)
         ? await uploadPackage({ data: { file } })
@@ -57,6 +66,8 @@ export function useUploadSkillButton({ onUploaded }: Args = {}) {
             : "An unexpected error occurred.",
         variant: "destructive",
       });
+    } finally {
+      onSettled?.();
     }
   }
 

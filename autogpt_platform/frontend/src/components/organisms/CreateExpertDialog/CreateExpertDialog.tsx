@@ -19,17 +19,29 @@ const TITLES: Record<CreateExpertView, string> = {
 interface Props {
   open: boolean;
   onClose: () => void;
+  /** The expert exists and their chat has opened, just before `onClose`. */
+  onCreated?: () => void;
   /** A role id from a `?role=` link, to open the form on that role. */
   initialRole?: string | null;
 }
 
-export function CreateExpertDialog({ open, onClose, initialRole }: Props) {
+export function CreateExpertDialog({
+  open,
+  onClose,
+  onCreated,
+  initialRole,
+}: Props) {
   // The request and its latch live here, above the content that closing
   // unmounts, so a dialog that is creating cannot be dismissed and reopened
   // into a second request.
-  const creation = useCreateExpert({ open, onHandedOver: onClose });
+  const creation = useCreateExpert({ open, onHandedOver: handOver });
   const userId = useAuthStore((state) => state.user?.id);
   const { view, setView } = useCreateExpertView({ open, userId });
+
+  function handOver() {
+    onCreated?.();
+    onClose();
+  }
 
   return (
     <Dialog

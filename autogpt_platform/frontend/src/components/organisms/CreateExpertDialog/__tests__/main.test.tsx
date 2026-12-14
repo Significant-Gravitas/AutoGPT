@@ -500,16 +500,20 @@ test("stays up with no way to dismiss it while the expert is being created", asy
     }),
   );
   await openDialog();
-  expect(screen.getByRole("button", { name: "Close" })).toBeDefined();
-  await userEvent.type(nameField(), "Nova");
-  await userEvent.click(createButton());
 
-  await screen.findByRole("status");
-  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
-  await userEvent.keyboard("{Escape}");
-  expect(screen.getByRole("status").textContent).toContain("Creating Nova");
+  try {
+    expect(screen.getByRole("button", { name: "Close" })).toBeDefined();
+    await userEvent.type(nameField(), "Nova");
+    await userEvent.click(createButton());
 
-  finishCreate();
+    await screen.findByRole("status");
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("status").textContent).toContain("Creating Nova");
+  } finally {
+    finishCreate();
+  }
+
   await waitFor(() => expect(pushMock).toHaveBeenCalledWith(KICKOFF_URL));
   expect(requestCount).toBe(1);
 });
@@ -693,7 +697,6 @@ test("a chosen skill stays on show when the skill lists later come back empty", 
 test("a skill uploaded from the computer is chosen and sent with the expert", async () => {
   const [skill] = getListCopilotSkillsResponseMock200();
   const uploaded = { ...skill, name: "Brand voice" };
-  // Something to offer, so the advanced view shows the skills tile.
   server.use(
     getListCopilotSkillsMockHandler([{ ...skill, name: "Meeting notes" }]),
     getUploadCopilotSkillMockHandler(uploaded),
@@ -727,6 +730,99 @@ test("a skill uploaded from the computer is chosen and sent with the expert", as
     await screen.findByRole("button", { name: "Create expert" }),
   );
   await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0].attachments).toEqual([
+    { kind: "skill", source: "library", id: "Brand voice" },
+  ]);
+});
+
+test("skills can be opened with nothing to choose from, so one can still be uploaded", async () => {
+  await openDialog();
+  await userEvent.type(nameField(), "Nova");
+  await openAdvanced();
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Choose skills" }),
+  );
+
+  expect(
+    await screen.findByText(
+      "No skills to choose from yet. Upload one to add it.",
+    ),
+  ).toBeDefined();
+  expect(screen.getByRole("button", { name: "Upload skill" })).toBeDefined();
+});
+
+test("a list that fails to load says so and loads on Try Again, without sending the form", async () => {
+  const requests = captureCreate();
+  server.use(
+    http.get("*/api/library/agents", () =>
+      HttpResponse.json({ detail: "boom" }, { status: 500 }),
+    ),
+  );
+  await openDialog();
+  await userEvent.type(nameField(), "Nova");
+  await openAdvanced();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Choose workflows" }),
+  );
+
+  expect(
+    await screen.findByText("We could not load workflows to choose from."),
+  ).toBeDefined();
+  expect(screen.queryByText("No workflows to choose from yet.")).toBeNull();
+
+  server.use(libraryWorkflows(["Weekly report"]));
+  await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+  expect(await screen.findByText("Weekly report")).toBeDefined();
+  expect(
+    screen.queryByText("We could not load workflows to choose from."),
+  ).toBeNull();
+  expect(requests).toHaveLength(0);
+  expect(pushMock).not.toHaveBeenCalled();
+});
+
+test("Create waits for a skill still uploading after its picker is closed", async () => {
+  const [skill] = getListCopilotSkillsResponseMock200();
+  let finishUpload = () => {};
+  const held = new Promise<void>((resolve) => {
+    finishUpload = resolve;
+  });
+  server.use(
+    getUploadCopilotSkillMockHandler(async () => {
+      await held;
+      return { ...skill, name: "Brand voice" };
+    }),
+  );
+  const requests = captureCreate();
+  await openDialog();
+  await userEvent.type(nameField(), "Nova");
+  await openAdvanced();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Choose skills" }),
+  );
+
+  try {
+    const file = new File(
+      ["---\nname: brand-voice\ndescription: How we write\n---\nBody"],
+      "SKILL.md",
+      { type: "text/markdown" },
+    );
+    await userEvent.upload(screen.getByTestId("skill-upload-input"), file);
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    await screen.findByLabelText("Job title");
+    expect(createButton().disabled).toBe(true);
+    expect(requests).toHaveLength(0);
+  } finally {
+    finishUpload();
+  }
+
+  await screen.findByRole("button", { name: "Choose skills, 1 chosen" });
+  await waitFor(() => expect(createButton().disabled).toBe(false));
+  await userEvent.click(createButton());
+
+  await waitFor(() => expect(pushMock).toHaveBeenCalledWith(KICKOFF_URL));
   expect(requests[0].attachments).toEqual([
     { kind: "skill", source: "library", id: "Brand voice" },
   ]);

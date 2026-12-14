@@ -54,7 +54,18 @@ export function useAttachmentSearch(scope: AttachmentScope) {
     },
   });
 
+  const queries = isWorkflowScope
+    ? [storeQuery, libraryQuery]
+    : [hubQuery, skillsQuery];
+  const failedQueries = queries.filter((query) => query.isError);
+
+  function retry() {
+    failedQueries.forEach((query) => void query.refetch());
+  }
+
   return {
+    hasFailed: failedQueries.length > 0,
+    retry,
     searchQuery,
     setSearchQuery,
     hasQuery: trimmed.length > 0,

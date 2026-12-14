@@ -209,12 +209,15 @@ describe("Marketplace ExpertsSection", () => {
 
     render(<MainMarkeplacePage />);
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Create an Expert" }),
-    );
-    await userEvent.type(await screen.findByLabelText("Name"), "Nova");
+    try {
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Create an Expert" }),
+      );
+      await userEvent.type(await screen.findByLabelText("Name"), "Nova");
+    } finally {
+      finishLoading();
+    }
 
-    finishLoading();
     await waitFor(() =>
       expect(screen.queryByText("Meet the AI Experts")).toBeNull(),
     );

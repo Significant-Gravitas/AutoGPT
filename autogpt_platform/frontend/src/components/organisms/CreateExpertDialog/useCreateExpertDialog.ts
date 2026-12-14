@@ -33,6 +33,9 @@ export function useCreateExpertDialog({
     skills: [],
   });
   const [hasTriedToCreate, setHasTriedToCreate] = useState(false);
+  // Counted here, not in the picker: an upload carries on after its picker
+  // closes, and Create has to wait for what it will add.
+  const [pendingUploads, setPendingUploads] = useState(0);
   // The starting avatar follows the area alone: seeding it with the name too
   // would swap the picture on every keystroke.
   const avatar = useExpertAvatarPicker({ name: "", category: form.category });
@@ -53,9 +56,19 @@ export function useCreateExpertDialog({
     setAttachments((current) => updateScope(current, "skills", update));
   }
 
+  function beginUpload() {
+    setPendingUploads((count) => count + 1);
+  }
+
+  function endUpload() {
+    setPendingUploads((count) => Math.max(0, count - 1));
+  }
+
+  const isUploading = avatar.isUploading || pendingUploads > 0;
+
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!trimmedName || avatar.isUploading || isCreating) return;
+    if (!trimmedName || isUploading || isCreating) return;
     if (budgetError) {
       // The amount to fix is on the advanced view, wherever Create was hit.
       setHasTriedToCreate(true);
@@ -79,11 +92,13 @@ export function useCreateExpertDialog({
     setWorkflows,
     skills,
     setSkills,
+    beginUpload,
+    endUpload,
     trimmedName,
     // Left alone while the amount is still being typed for the first time.
     budgetError:
       hasTriedToCreate || form.customBudget.trim() ? budgetError : null,
-    canCreate: Boolean(trimmedName) && !avatar.isUploading,
+    canCreate: Boolean(trimmedName) && !isUploading,
     isCreating,
     submit,
   };

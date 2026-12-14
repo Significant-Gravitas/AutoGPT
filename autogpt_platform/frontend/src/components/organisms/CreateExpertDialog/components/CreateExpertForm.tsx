@@ -121,6 +121,8 @@ function FormView({ dialog }: FormViewProps) {
       attachments={isWorkflows ? dialog.workflows : dialog.skills}
       setAttachments={isWorkflows ? dialog.setWorkflows : dialog.setSkills}
       otherCount={isWorkflows ? dialog.skills.length : dialog.workflows.length}
+      onUploadStart={dialog.beginUpload}
+      onUploadSettled={dialog.endUpload}
       onBack={() => dialog.openView("advanced")}
     />
   );

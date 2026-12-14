@@ -16,7 +16,6 @@ import {
   voiceSampleFor,
 } from "../helpers";
 import type { useCreateExpertDialog } from "../useCreateExpertDialog";
-import { useSkillsAvailability } from "../useSkillsAvailability";
 import { AttachmentTile } from "./AttachmentField/AttachmentTile";
 
 const VOICE_SAMPLE_ID = "create-expert-voice-sample";
@@ -28,7 +27,6 @@ interface Props {
 
 export function AdvancedFields({ dialog }: Props) {
   const { form, update } = dialog;
-  const { hasSkillsToOffer } = useSkillsAvailability();
   const voiceSample = voiceSampleFor(form.voice);
 
   return (
@@ -134,13 +132,11 @@ export function AdvancedFields({ dialog }: Props) {
             attachments={dialog.workflows}
             onOpen={() => dialog.openView("workflows")}
           />
-          {hasSkillsToOffer || dialog.skills.length > 0 ? (
-            <AttachmentTile
-              scope="skills"
-              attachments={dialog.skills}
-              onOpen={() => dialog.openView("skills")}
-            />
-          ) : null}
+          <AttachmentTile
+            scope="skills"
+            attachments={dialog.skills}
+            onOpen={() => dialog.openView("skills")}
+          />
         </div>
       </div>
     </div>

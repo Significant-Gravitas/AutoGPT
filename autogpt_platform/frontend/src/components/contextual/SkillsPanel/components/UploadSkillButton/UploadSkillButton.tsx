@@ -12,11 +12,19 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 
 interface Props {
   onUploaded?: (name: string) => void;
+  onStart?: () => void;
+  onSettled?: () => void;
+  disabled?: boolean;
 }
 
-export function UploadSkillButton({ onUploaded }: Props) {
+export function UploadSkillButton({
+  onUploaded,
+  onStart,
+  onSettled,
+  disabled,
+}: Props) {
   const { fileInputRef, isUploading, openFilePicker, handleFileChange } =
-    useUploadSkillButton({ onUploaded });
+    useUploadSkillButton({ onUploaded, onStart, onSettled });
 
   return (
     <>
@@ -25,6 +33,7 @@ export function UploadSkillButton({ onUploaded }: Props) {
         type="file"
         accept=".md,.markdown,text/markdown,.zip,application/zip"
         className="hidden"
+        disabled={disabled}
         onChange={handleFileChange}
         data-testid="skill-upload-input"
       />
@@ -36,6 +45,7 @@ export function UploadSkillButton({ onUploaded }: Props) {
             size="small"
             onClick={openFilePicker}
             loading={isUploading}
+            disabled={disabled}
             data-testid="skill-upload-button"
           >
             <Icon icon={Upload03Icon} className="mr-1 h-4 w-4" />
