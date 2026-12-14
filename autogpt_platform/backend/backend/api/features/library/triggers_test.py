@@ -1172,8 +1172,13 @@ def _update_patches(*, current, graph=..., webhook=..., feedback=None):
             new=AsyncMock(return_value=MagicMock(id="preset-1")),
         ),
         "set_webhook": patch(
-            f"{_PATH}.db.set_preset_webhook",
-            new=AsyncMock(return_value=MagicMock(id="preset-1")),
+            f"{_PATH}.db.replace_preset_webhook",
+            new=AsyncMock(
+                return_value=(
+                    MagicMock(id="preset-1"),
+                    current.webhook_id if current is not None else None,
+                )
+            ),
         ),
         "prune": patch(f"{_PATH}._prune_dangling_webhook", new=AsyncMock()),
     }
@@ -1789,6 +1794,21 @@ async def test_delete_with_webhook_prunes():
     )
     m["prune"].assert_awaited_once_with(_USER, "wh-1")
     m["delete"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_fails_after_detaching_still_prunes_its_webhook():
+    """The preset's webhook is detached, then deleting the preset fails:
+    nothing references the webhook any more, so it is pruned all the same,
+    and the failure is raised."""
+    with _delete_patches(preset=_preset(webhook_id="wh-1")) as m:
+        m["delete"].side_effect = RuntimeError("delete failed")
+        with pytest.raises(RuntimeError, match="delete failed"):
+            await delete_preset_with_webhook_cleanup(
+                user_id=_USER, preset_id="preset-1"
+            )
+    m["set_webhook"].assert_awaited_once()
+    m["prune"].assert_awaited_once_with(_USER, "wh-1")
 
 
 @pytest.mark.asyncio

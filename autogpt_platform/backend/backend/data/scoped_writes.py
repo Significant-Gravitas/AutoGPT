@@ -74,8 +74,9 @@ SCOPED_WRITE_CALLS = Counter(
     "Calls to a database manager write checked in the call that makes it, by "
     "method and outcome: checked (allowed), refused, no_org (a scope with no "
     "organization, let through unchecked), overran (allowed and written, then "
-    "ending one of its transactions failed), or unscoped (no scope named: a "
-    "close-out write, or a caller that names none yet)",
+    "ending one of its transactions failed), unscoped (no scope named: a "
+    "close-out write, or a caller that names none yet), or unchecked (a write "
+    "that checks itself where it writes answered without making its check)",
     labelnames=["method", "outcome"],
 )
 
@@ -143,11 +144,19 @@ def checks_where_it_writes(f: Callable[P, R]) -> Callable[P, R]:
         if scope is None:
             SCOPED_WRITE_CALLS.labels(name, "unscoped").inc()
             return await write(*args, **kwargs)
-        token = _check_where_it_writes.set(_CheckWhereItWrites(name, scope))
+        check = _CheckWhereItWrites(name, scope)
+        token = _check_where_it_writes.set(check)
         try:
-            return await write(*args, **kwargs)
+            written = await write(*args, **kwargs)
         finally:
             _check_where_it_writes.reset(token)
+        if not check.made:
+            # Each such write takes its barrier around its database writes; one
+            # that answered without taking it wrote unchecked, or checks
+            # nothing any more.
+            SCOPED_WRITE_CALLS.labels(name, "unchecked").inc()
+            logger.error(f"{name} answered without making its check")
+        return written
 
     return cast(Callable[P, R], checked)
 
@@ -162,7 +171,7 @@ async def checked_writes(
     """The barrier a write that checks itself where it writes takes around
     its database writes, and only those (`checks_where_it_writes`):
     *user_id*'s *access* in the organization and team, refused with
-    `NotAuthorizedError`, as it always has been.
+    `NotAuthorizedError`.
 
     In the call of such a write that names a scope, the first one is also
     that call's check: inside the scope's barrier, a checked write
@@ -194,11 +203,11 @@ async def refuse_without_access(
     `NotAuthorizedError` as its barrier refuses. The barrier checks again,
     under the scope's locks (`checked_writes`).
 
-    In a call that names a scope whose access is gone too, the refusal is the
-    call's check's, `ScopedWriteRefused` and counted, as it would be at the
-    barrier: its clients get the same answer whichever check sees it first."""
-    if await has_live_resource_access(user_id, organization_id, team_id, access):
-        return
+    In a call that names a scope, that scope's access is read first, as the
+    barrier's check reads it: once it is gone, the refusal is the call's
+    check's, `ScopedWriteRefused` and counted, as it would be at the barrier,
+    whatever the write's own arguments allow. Its clients get the same answer
+    whichever check sees it first."""
     check = _check_where_it_writes.get()
     if check is not None and not check.made:
         scope = check.scope
@@ -207,7 +216,8 @@ async def refuse_without_access(
         ):
             check.made = True
             raise _refused(check.name, scope)
-    raise NotAuthorizedError("Resource scope is inactive")
+    if not await has_live_resource_access(user_id, organization_id, team_id, access):
+        raise NotAuthorizedError("Resource scope is inactive")
 
 
 class _CheckWhereItWrites:

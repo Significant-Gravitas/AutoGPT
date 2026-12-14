@@ -44,6 +44,7 @@ from backend.data.model import APIKeyCredentials
 from backend.integrations.providers import ProviderName
 from backend.integrations.webhooks import utils as webhook_utils
 from backend.integrations.webhooks.telegram import TelegramWebhooksManager
+from backend.util.exceptions import WebhookRegistrationError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -234,7 +235,7 @@ class _Trigger:
         monkeypatch.setattr(triggers.db, "create_preset", self._create)
         monkeypatch.setattr(triggers.db, "get_preset", self._current)
         monkeypatch.setattr(triggers.db, "update_preset", self._update)
-        monkeypatch.setattr(triggers.db, "set_preset_webhook", self._attach)
+        monkeypatch.setattr(triggers.db, "replace_preset_webhook", self._attach)
         monkeypatch.setattr(triggers, "_delete_preset_locked", self._delete)
 
     async def _prune(self, _user_id: str, webhook_id: str) -> None:
@@ -281,9 +282,9 @@ class _Trigger:
 
     async def _attach(
         self, _user_id: str, _preset_id: str, webhook_id: str, *_args: Any
-    ) -> library_model.LibraryAgentPreset:
+    ) -> tuple[library_model.LibraryAgentPreset, str]:
         self.written.append(f"webhook {webhook_id}")
-        return self._preset(webhook_id)
+        return self._preset(webhook_id), self.replaced
 
     async def _delete(self, **_kwargs: Any) -> str:
         self.written.append("deleted")
@@ -619,7 +620,7 @@ class _TelegramBot:
         monkeypatch.setattr(triggers.db, "create_preset", self._create)
         monkeypatch.setattr(triggers.db, "get_preset", self._current)
         monkeypatch.setattr(triggers.db, "update_preset", self._update)
-        monkeypatch.setattr(triggers.db, "set_preset_webhook", self._attach)
+        monkeypatch.setattr(triggers.db, "replace_preset_webhook", self._attach)
 
     async def live_webhook(self) -> integrations.Webhook:
         """The bot's webhook, live for edits and text, as a preset set it up."""
@@ -707,7 +708,7 @@ class _TelegramBot:
         return self._preset(inputs or {})
 
     async def _attach(self, *_args: Any, **_kwargs: Any) -> Any:
-        return self._preset({})
+        return self._preset({}), self.webhook_id
 
     async def update_to_photos_only(self, client: Any) -> Any:
         with acting_for(self.user_id, self.org_id, self.team_id, "create"):
@@ -751,10 +752,15 @@ async def bot(
         await prisma.integrationwebhook.delete_many(where={"userId": made.user_id})
 
 
-async def _remove_under_the_scopes_lock(user_id: str, org_id: str) -> None:
+async def _remove_under_the_scopes_lock(
+    user_id: str, org_id: str, connection: list[int]
+) -> None:
     """A removal as membership changes make it: under the exclusive side of
-    the lock a check holds the shared side of."""
+    the lock a check holds the shared side of. Its connection's backend is
+    added to *connection* before it asks for the lock."""
     async with prisma.tx() as tx:
+        backend = await tx.query_raw("SELECT pg_backend_pid() AS pid")
+        connection.append(backend[0]["pid"])
         await tx.execute_raw(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
             f"tenancy:org-user:{org_id}:{user_id}",
@@ -765,16 +771,30 @@ async def _remove_under_the_scopes_lock(user_id: str, org_id: str) -> None:
         )
 
 
-async def _until_a_lock_is_waited_for() -> None:
+async def _until_it_waits_for_a_lock(connection: list[int]) -> None:
+    """Until the removal's own connection waits for an advisory lock, so
+    another test's lock wait never stands in for it."""
     for _ in range(200):
-        waiting = await prisma.query_raw(
-            "SELECT count(*)::int AS waiting FROM pg_locks "
-            "WHERE locktype = 'advisory' AND NOT granted"
-        )
-        if waiting[0]["waiting"]:
-            return
+        if connection:
+            waiting = await prisma.query_raw(
+                "SELECT count(*)::int AS waiting FROM pg_locks "
+                "WHERE pid = $1 AND locktype = 'advisory' AND NOT granted",
+                connection[0],
+            )
+            if waiting[0]["waiting"]:
+                return
         await asyncio.sleep(0.05)
-    raise AssertionError("Nothing waited for the check's locks")
+    raise AssertionError("The removal never waited for the check's locks")
+
+
+async def _stopped(*tasks: "asyncio.Task[Any] | None") -> None:
+    """Cancel *tasks* and wait for them to end, so none outlives its test: a
+    removal waiting on a lock holds a transaction and a connection."""
+    started = [task for task in tasks if task is not None]
+    for task in started:
+        task.cancel()
+    async with asyncio.timeout(30):
+        await asyncio.gather(*started, return_exceptions=True)
 
 
 async def test_a_removal_while_telegram_updates_the_webhook_waits_for_the_update(
@@ -784,20 +804,25 @@ async def test_a_removal_while_telegram_updates_the_webhook_waits_for_the_update
     update holds the check, so the removal waits. The update completes with
     the preset and the webhook agreeing, then the removal lands."""
     bot.pause = asyncio.Event()
+    connection: list[int] = []
 
     async with database_manager(monkeypatch) as (client, transport):
         update = asyncio.create_task(bot.update_to_photos_only(client))
+        removal = None
         try:
             await asyncio.wait_for(bot.paused.wait(), timeout=30)
             removal = asyncio.create_task(
-                _remove_under_the_scopes_lock(bot.user_id, bot.org_id)
+                _remove_under_the_scopes_lock(bot.user_id, bot.org_id, connection)
             )
-            await _until_a_lock_is_waited_for()
+            await _until_it_waits_for_a_lock(connection)
             removed_while_paused = removal.done()
-        finally:
-            # Released whatever happens above, so a failure here never leaves
-            # the update waiting on Telegram.
+        except BaseException:
+            # Released, and both stopped, so a failure here never leaves the
+            # update waiting on Telegram or the removal holding its lock.
             bot.pause.set()
+            await _stopped(update, removal)
+            raise
+        bot.pause.set()
         await update
         await removal
     bot.order.append("removed")
@@ -891,4 +916,155 @@ async def test_a_telegram_setup_refused_by_the_check_leaves_the_shared_webhook(
         "webhook": (before.events, before.config),
         "pruned": [],
         "created": [],
+    }
+
+
+async def test_a_telegram_change_that_outlasts_its_bound_fails_once_and_writes_nothing(
+    bot: _TelegramBot, monkeypatch: pytest.MonkeyPatch
+):
+    """Telegram holds `setWebhook` past the in-place bound, two thirds of the
+    check's own. The update fails for good, answered once: sent again, it
+    would take the scope's locks and call Telegram again. Nothing is
+    written: the preset and the webhook's row keep what they had."""
+    bot.pause = asyncio.Event()
+
+    async with database_manager(monkeypatch) as (client, transport):
+        try:
+            # Well past the bound, so a setup the bound never stops fails here.
+            async with asyncio.timeout(SHORT_BOUND.total_seconds() * 2):
+                with pytest.raises(WebhookRegistrationError, match="too long"):
+                    await bot.update_to_photos_only(client)
+        finally:
+            bot.pause.set()
+    stored = await bot.stored()
+
+    assert {
+        "answers": len(transport.statuses),
+        "setWebhook": bot.set_webhook,
+        "preset written": bot.written,
+        "webhook": sorted(stored.events),
+    } == {
+        "answers": 1,
+        "setWebhook": [["message.photo"]],
+        "preset written": [],
+        "webhook": ["message.edited_message", "message.text"],
+    }
+
+
+async def test_two_updates_at_once_leave_one_webhook_registered_and_none_orphaned(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Two reconfigurations of one preset run at once. Both read it attached
+    to the same webhook, and each registers a new one before its check. The
+    second to attach replaces the first's: each prunes the webhook it
+    replaced, so only the attached one stays registered with the provider."""
+    user_id, org_id, team_id = await _a_member(accounts)
+    workflow, _ = await library_db.create_graph_in_library(
+        graph_db.Graph(name="On a push", description=""),
+        user_id,
+        organization_id=org_id,
+        team_id=team_id,
+    )
+
+    async def a_webhook() -> integrations.Webhook:
+        return await integrations.create_webhook(
+            integrations.Webhook(
+                id=str(uuid.uuid4()),
+                user_id=user_id,
+                provider=ProviderName.GITHUB,
+                credentials_id="",
+                webhook_type="repo",
+                resource="owner/repo",
+                events=["pull_request.opened"],
+                config={},
+                secret="webhook-secret",
+                provider_webhook_id="",
+                organization_id=org_id,
+                team_id=team_id,
+            )
+        )
+
+    first = await a_webhook()
+    preset = await prisma.agentpreset.create(
+        data={
+            "name": "On a push",
+            "description": "",
+            "userId": user_id,
+            "agentGraphId": workflow.id,
+            "agentGraphVersion": workflow.version,
+            "webhookId": first.id,
+            "organizationId": org_id,
+            "teamId": team_id,
+        }
+    )
+    node = MagicMock(id="trigger-node")
+    node.block.webhook_config = SimpleNamespace(provider=ProviderName.GITHUB)
+    graph = MagicMock(id=workflow.id, version=workflow.version, webhook_input_node=node)
+    registered: list[str] = []
+    pruned: list[str] = []
+    # Both have read the preset, and registered, before either attaches.
+    both_registered = asyncio.Barrier(2)
+
+    async def register(**_kwargs: Any) -> Any:
+        webhook = await a_webhook()
+        registered.append(webhook.id)
+        await both_registered.wait()
+        return webhook, None
+
+    async def prune(_user_id: str, webhook_id: str) -> None:
+        pruned.append(webhook_id)
+
+    monkeypatch.setattr(triggers, "get_graph", AsyncMock(return_value=graph))
+    monkeypatch.setattr(triggers, "make_node_credentials_input_map", lambda *_: {})
+    monkeypatch.setattr(
+        triggers, "validate_and_construct_node_execution_input", AsyncMock()
+    )
+    attached_webhook = library_db._attached_webhook
+    read: list[str | None] = []
+
+    async def read_and_linger(tx: Any, preset_id: str) -> str | None:
+        """What the swap read under the row lock, then a moment before it
+        writes, for the other update to read too: only a missing lock lets
+        it read before this one has written."""
+        held = await attached_webhook(tx, preset_id)
+        read.append(held)
+        for _ in range(10):
+            if len(read) > 1:
+                break
+            await asyncio.sleep(0.05)
+        return held
+
+    monkeypatch.setattr(triggers, "setup_webhook_for_block", register)
+    monkeypatch.setattr(triggers, "_prune_dangling_webhook", prune)
+    monkeypatch.setattr(library_db, "_attached_webhook", read_and_linger)
+    # The preset's other fields aren't what the two race on.
+    monkeypatch.setattr(triggers.db, "update_preset", AsyncMock())
+
+    async def reconfigure() -> Any:
+        return await triggers.update_triggered_preset(
+            user_id=user_id,
+            preset_id=preset.id,
+            inputs={library_model.node_input_mask_key("trigger-node"): {}},
+            credentials={},
+            organization_id=org_id,
+            team_id=team_id,
+        )
+
+    try:
+        async with asyncio.timeout(30):
+            await asyncio.gather(reconfigure(), reconfigure())
+        attached = (
+            await prisma.agentpreset.find_unique_or_raise(where={"id": preset.id})
+        ).webhookId
+    finally:
+        # Ahead of the accounts' clean-up: the preset holds its workflow.
+        await prisma.agentpreset.delete(where={"id": preset.id})
+        await prisma.integrationwebhook.delete_many(where={"userId": user_id})
+
+    assert {
+        "attached a new one": attached in registered,
+        "pruned": sorted(pruned),
+    } == {
+        "attached a new one": True,
+        "pruned": sorted({first.id, *registered} - {attached}),
     }

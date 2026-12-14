@@ -14,7 +14,7 @@ from typing import Any
 
 from backend.api.features.experts import experts_db
 from backend.api.features.orgs.db import resolve_member_tenancy
-from backend.data.db import TRANSACTION_TIMEOUT
+from backend.data import tenancy
 from backend.data.graph import get_graph
 from backend.data.integrations import Webhook, get_webhook
 from backend.data.model import CredentialsMetaInput, GraphInput
@@ -34,6 +34,7 @@ from backend.util.exceptions import (
     InvalidInputError,
     MissingConfigError,
     NotFoundError,
+    WebhookRegistrationError,
 )
 from backend.util.url_redaction import mask_credential
 
@@ -49,12 +50,15 @@ from .model import (
 logger = logging.getLogger(__name__)
 
 
-# How long a provider that changes a live webhook in place may take, inside a
-# preset write's check: well within the time a checked write's transaction may
-# stay open (`TRANSACTION_TIMEOUT`), so a removal waits at most this long, and
-# the provider call alone never outlives the check. Without it the call would
-# have `Requests()`'s own limit, aiohttp's five minutes.
-_IN_PLACE_SETUP_TIMEOUT_SECONDS = TRANSACTION_TIMEOUT.total_seconds() * 2 / 3
+def _in_place_setup_timeout() -> float:
+    """How long, in seconds, a provider that changes a live webhook in place
+    may take inside a preset write's check: two thirds of the time the check's
+    transaction may stay open (`tenancy.TRANSACTION_TIMEOUT`, read when the
+    setup runs), so a removal waits at most this long, and the provider call
+    alone never outlives the check. Without it the call would have
+    `Requests()`'s own limit, aiohttp's five minutes."""
+    return tenancy.TRANSACTION_TIMEOUT.total_seconds() * 2 / 3
+
 
 WebhookSetup = Callable[[], Awaitable[tuple[Webhook, None] | tuple[None, str]]]
 
@@ -77,13 +81,29 @@ async def _set_up(setup: WebhookSetup, *, failure: str, in_place: bool) -> Webho
     in place (it runs under a check then); *failure* explains a setup the
     provider's inputs don't allow.
 
+    An in-place setup that runs out of time fails for good: sent again by the
+    database manager's client, it would take the scope's locks again and call
+    the provider again. Telegram's change is its `setWebhook` call, then the
+    webhook row's update. If the bound runs out after Telegram has applied
+    the call, Telegram sends the new events while the row and the preset keep
+    the old ones. The trigger then gets only what both allow, since a delivery
+    is matched against the preset's config, until a setup or update asks for
+    events other than the row's, which calls `setWebhook` again: trying the
+    same change again does.
+
     Raises:
         InvalidInputError: the setup found no webhook to use.
-        TimeoutError: an in-place setup took longer than its bound.
+        WebhookRegistrationError: an in-place setup took longer than its bound.
     """
     if in_place:
-        async with asyncio.timeout(_IN_PLACE_SETUP_TIMEOUT_SECONDS):
-            webhook, feedback = await setup()
+        try:
+            async with asyncio.timeout(_in_place_setup_timeout()):
+                webhook, feedback = await setup()
+        except TimeoutError as e:
+            raise WebhookRegistrationError(
+                f"{failure}: the provider took too long to confirm the change. "
+                "Try again."
+            ) from e
     else:
         webhook, feedback = await setup()
     if not webhook:
@@ -313,16 +333,21 @@ async def _setup_triggered_preset(
         organization_id=organization_id,
         team_id=team_id,
     )
-    in_place = _changes_a_live_webhook(trigger_node.block)
     failure = "Could not set up webhook"
-    new_webhook = (
-        None if in_place else await _set_up(setup, failure=failure, in_place=False)
-    )
+    new_webhook = None
+    set_up_in_place: WebhookSetup | None = None
+    if _changes_a_live_webhook(trigger_node.block):
+        set_up_in_place = setup
+    else:
+        new_webhook = await _set_up(setup, failure=failure, in_place=False)
 
     try:
         async with checked_writes(user_id, *checked_in, "create"):
-            if new_webhook is None:
-                new_webhook = await _set_up(setup, failure=failure, in_place=True)
+            if set_up_in_place is not None:
+                new_webhook = await _set_up(
+                    set_up_in_place, failure=failure, in_place=True
+                )
+            assert new_webhook is not None
             return await db.create_preset(
                 user_id=user_id,
                 preset=models.LibraryAgentPresetCreatable(
@@ -527,6 +552,7 @@ async def _update_triggered_preset(
                 )
             inputs = stored_inputs
 
+    replaced = None
     try:
         async with checked_writes(user_id, *checked_in, "create"):
             if set_up_in_place is not None:
@@ -547,7 +573,7 @@ async def _update_triggered_preset(
                     enforce_team_scope=enforce_team_scope,
                 )
                 if new_webhook:
-                    updated = await db.set_preset_webhook(
+                    updated, replaced = await db.replace_preset_webhook(
                         user_id,
                         preset_id,
                         new_webhook.id,
@@ -561,9 +587,11 @@ async def _update_triggered_preset(
             await _prune_dangling_webhook(user_id, new_webhook.id)
         raise
 
-    # Clean up the old webhook if it's no longer referenced.
-    if new_webhook and current.webhook_id and current.webhook_id != new_webhook.id:
-        await _prune_dangling_webhook(user_id, current.webhook_id)
+    # Clean up the webhook this update replaced, if it's no longer referenced:
+    # the one attached just before it, which a concurrent update may have
+    # changed since `current` was read.
+    if new_webhook and replaced and replaced != new_webhook.id:
+        await _prune_dangling_webhook(user_id, replaced)
 
     return updated
 
@@ -584,27 +612,37 @@ async def delete_preset_with_webhook_cleanup(
     the provider + deletes) if no other trigger references it, once the
     barrier has let go.
 
+    A delete that fails after the webhook was detached still prunes it: the
+    preset no longer references it, so nothing else would.
+
     Raises:
         NotFoundError: if the preset doesn't exist for this user.
     """
-    async with checked_writes(user_id, organization_id, team_id, "delete"):
-        preset = await db.get_preset(
-            user_id,
-            preset_id,
-            organization_id,
-            team_id,
-            enforce_team_scope,
-        )
-        if not preset:
-            raise NotFoundError(f"Preset #{preset_id} not found")
-        async with agent_graph_attachment_barrier(preset.graph_id):
-            detached = await _delete_preset_locked(
-                user_id=user_id,
-                preset_id=preset_id,
-                organization_id=organization_id,
-                team_id=team_id,
-                enforce_team_scope=enforce_team_scope,
+    detached_before_failing: list[str] = []
+    try:
+        async with checked_writes(user_id, organization_id, team_id, "delete"):
+            preset = await db.get_preset(
+                user_id,
+                preset_id,
+                organization_id,
+                team_id,
+                enforce_team_scope,
             )
+            if not preset:
+                raise NotFoundError(f"Preset #{preset_id} not found")
+            async with agent_graph_attachment_barrier(preset.graph_id):
+                detached = await _delete_preset_locked(
+                    user_id=user_id,
+                    preset_id=preset_id,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                    enforce_team_scope=enforce_team_scope,
+                    detached=detached_before_failing,
+                )
+    except Exception:
+        for webhook_id in detached_before_failing:
+            await _prune_dangling_webhook(user_id, webhook_id)
+        raise
     if detached:
         await _prune_dangling_webhook(user_id, detached)
 
@@ -616,9 +654,11 @@ async def _delete_preset_locked(
     organization_id: str | None = None,
     team_id: str | None = None,
     enforce_team_scope: bool = False,
+    detached: list[str] | None = None,
 ) -> str | None:
     """Detach the preset's webhook and delete the preset; the webhook it was
-    attached to, for the caller to prune.
+    attached to, for the caller to prune. Once the webhook is detached, it is
+    added to *detached*, so a caller can prune it when the delete then fails.
 
     Raises:
         NotFoundError: if the preset doesn't exist for this user.
@@ -642,6 +682,8 @@ async def _delete_preset_locked(
             team_id,
             enforce_team_scope,
         )
+        if detached is not None:
+            detached.append(preset.webhook_id)
 
     await db.delete_preset(
         user_id,
