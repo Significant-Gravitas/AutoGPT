@@ -16,7 +16,9 @@ from .fields import (
     as_stored,
     check_field_name,
     check_key_field,
+    check_title_field,
     key_text,
+    name_key,
     stored_fields,
 )
 from .model import (
@@ -119,7 +121,7 @@ async def apply_schema_change(
     if change.clear_title:
         title_field = None
     if change.title_field:
-        title_field = fields.require(change.title_field).name
+        title_field = check_title_field(fields, change.title_field)
     # A key field removed and added back under its name leaves the old keys
     # behind, and a retyped key reads "0104" as 104: either way every key is rebuilt.
     if key_field != locked.keyField or key_removed or key_retyped:
@@ -137,7 +139,7 @@ async def apply_schema_change(
             )
         data |= {
             "name": clean,
-            "nameKey": clean.casefold(),
+            "nameKey": name_key(clean),
             "namedFromOutside": outside,
         }
     if (

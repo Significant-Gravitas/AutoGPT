@@ -429,8 +429,11 @@ async def test_a_value_reaches_the_judge_unless_its_owner_typed_it_in_the_app(
     assert (text is not None and _NOTE in text) is judged
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["linked", "held"])
 @pytest.mark.parametrize("action", ["find", "describe"])
-async def test_the_title_of_a_row_a_read_links_to_reaches_the_judge(ledger, action):
+async def test_the_title_of_a_row_a_read_links_to_reaches_the_judge(
+    ledger, action, held
+):
     user_id, _ = ledger
     notes = await collections_db.create_collection(
         user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)], writer=OWNER
@@ -446,19 +449,35 @@ async def test_the_title_of_a_row_a_read_links_to_reaches_the_judge(ledger, acti
     )
     workflow = workflow_writer("graph-1")
     await collections_db.write_rows(
-        user_id, notes.id, [{"note": _NOTE}], writer=workflow
+        user_id, notes.id, [{"note": _NOTE}, {"note": "Call back"}], writer=workflow
     )
-    (note,) = (await collections_db.query_rows(user_id, notes.id, RowQuery())).rows
-    await collections_db.write_rows(
-        user_id,
-        tasks.id,
-        [{"task": "Chase the supplier", "about": note.id}],
-        writer=workflow,
-    )
+    by_text = {
+        r.values["note"]: r.id
+        for r in (await collections_db.query_rows(user_id, notes.id, RowQuery())).rows
+    }
+    if held:
+        # The owner chose "Call back"; the workflow's link to the note is held.
+        task = await collections_db.add_row(
+            user_id, tasks.id, {"task": "Chase", "about": by_text["Call back"]}
+        )
+        await collections_db.update_row(
+            user_id,
+            tasks.id,
+            {"about": by_text[_NOTE]},
+            writer=workflow,
+            row_id=task.id,
+        )
+    else:
+        await collections_db.write_rows(
+            user_id,
+            tasks.id,
+            [{"task": "Chase the supplier", "about": by_text[_NOTE]}],
+            writer=workflow,
+        )
 
     text = await _judged(user_id, action=action, collection="Tasks")
 
-    # The note's text is in the task only as its link's title.
+    # The note's text is in the task only as a link's title, held or not.
     assert text is not None and _NOTE in text
 
 
@@ -661,6 +680,89 @@ async def test_a_delete_block_given_a_key_and_an_id_deletes_only_the_id(ledger):
     left = await collections_db.query_rows(user_id, collection, RowQuery())
     assert outputs == [("deleted", True)]
     assert sorted(r.key or "" for r in left.rows) == ["INV-1", "INV-3"]
+
+
+async def test_a_delete_takes_owned_rows_only_when_the_block_or_otto_asks(ledger):
+    user_id, invoices = ledger
+    await collections_db.create_collection(
+        user_id,
+        "Invoice lines",
+        [
+            FieldSpec(name="line", type=FieldType.TEXT),
+            FieldSpec(
+                name="invoice", type=FieldType.LINK, target="Invoices", owns=True
+            ),
+        ],
+        key_field="line",
+        writer=OWNER,
+    )
+    await collections_db.write_rows(
+        user_id,
+        "Invoice lines",
+        [{"line": "Pallets", "invoice": "INV-1"}, {"line": "Fee", "invoice": "INV-2"}],
+        writer=workflow_writer("graph-intake"),
+    )
+    ids = {
+        r.key: r.id
+        for r in (await collections_db.query_rows(user_id, invoices, RowQuery())).rows
+    }
+    block = DeleteCollectionRowBlock()
+    session = await create_chat_session(user_id, dry_run=False)
+
+    async def by_block(**inputs: Any) -> list[Any]:
+        data = block.input_schema(collection="Invoices", **inputs)
+        context = ExecutionContext(user_id=user_id)
+        return [
+            output
+            async for output in block.run(
+                data,
+                user_id=user_id,
+                graph_id=f"{COPILOT_SESSION_PREFIX}delete",
+                execution_context=context,
+            )
+        ]
+
+    async def by_otto(**args: Any) -> dict[str, Any]:
+        result = await CollectionTool().execute(
+            user_id,
+            session,
+            f"c-{uuid.uuid4().hex[:6]}",
+            action="delete_rows",
+            collection="Invoices",
+            **args,
+        )
+        output = result.output
+        return json.loads(output) if isinstance(output, str) else output
+
+    with (
+        patch(
+            "backend.blocks.collections.is_feature_enabled",
+            AsyncMock(return_value=True),
+        ),
+        patch(
+            f"{CollectionTool.__module__}.is_feature_enabled",
+            AsyncMock(return_value=True),
+        ),
+    ):
+        with pytest.raises(CollectionError) as block_refused:
+            await by_block(key="INV-1")
+        otto_refused = await by_otto(row_ids=[ids["INV-2"]])
+        kept = await collections_db.query_rows(user_id, "Invoice lines", RowQuery())
+        taken = await by_block(key="INV-1", with_owned_rows=True)
+        otto_took = await by_otto(row_ids=[ids["INV-2"]], with_children=True)
+
+    assert str(block_refused.value) == (
+        "Deleting the row would also delete the 1 row that belongs to it. "
+        "Turn on 'With Owned Rows' to include it."
+    )
+    assert otto_refused["error"] == "refused"
+    assert "the 1 row that belongs to it" in otto_refused["message"]
+    assert "with_children true" in otto_refused["message"]
+    assert kept.total == 2
+    assert taken == [("deleted", True)]
+    assert otto_took["message"] == "Deleted 2 rows."
+    left = await collections_db.query_rows(user_id, "Invoice lines", RowQuery())
+    assert left.total == 0
 
 
 async def test_the_get_and_update_blocks_given_a_blank_id_find_the_row_by_its_key(

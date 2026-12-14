@@ -102,11 +102,14 @@ export function EditableCell({
 const CLEAR = "__clear__";
 
 function focusControl(cell: HTMLDivElement | null) {
-  cell
-    ?.querySelector<HTMLElement>(
+  // A cell that marks its control is focused there: a link cell's first button
+  // removes a link, and the next Enter would press it.
+  const control =
+    cell?.querySelector<HTMLElement>("[data-cell-control]") ??
+    cell?.querySelector<HTMLElement>(
       "button, input, [role=combobox], [role=checkbox]",
-    )
-    ?.focus();
+    );
+  control?.focus();
 }
 
 function CellValue({

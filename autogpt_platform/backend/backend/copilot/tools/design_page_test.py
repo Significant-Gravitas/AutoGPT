@@ -17,7 +17,12 @@ from backend.copilot.gate.policy import Effect, effect_for
 from backend.copilot.gate.subject import NO_OP
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.render_ui_models import StatItem, StatsBlock
-from backend.data.collections.model import CollectionRowRecord, FieldType
+from backend.data.collections.model import (
+    CollectionRowRecord,
+    FieldType,
+    HeldFrom,
+    LinkRef,
+)
 
 from . import flag_disabled_tools, get_available_tools
 from .design_page import (
@@ -208,6 +213,29 @@ def test_an_overflowing_row_leaves_its_room_to_the_next_table() -> None:
     assert isinstance(second, PageCollectionTable)
     assert cut is True and len(first.rows) == 2
     assert len(second.rows) == 1
+
+
+def test_a_previewed_rows_link_titles_held_titles_and_hops_reach_the_judge() -> None:
+    table = _table(0, ["deal"], FieldType.TEXT, rows=1)
+    row = table.rows[0]
+    table.rows = [
+        row.model_copy(
+            update={
+                "links": {"company": [LinkRef(id="c1", title="Linked title")]},
+                "pending": {"company": "c2"},
+                "pending_from": {
+                    "company": HeldFrom(
+                        writer="workflow:g1", at=row.created_at, titles=["Held title"]
+                    )
+                },
+                "hops": {"company.domain": "hop.example"},
+            }
+        )
+    ]
+
+    parts = str(_outside_parts(ResolvedPage(title="Deals", sections=[table])))
+
+    assert all(v in parts for v in ("Linked title", "Held title", "hop.example"))
 
 
 @pytest.mark.parametrize("from_outside", [True, False], ids=["a workflow's", "owner's"])

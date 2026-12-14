@@ -165,7 +165,8 @@ export function useRowWrites(collectionID: string) {
           rowId: row.id,
           params: withChildren ? { with_children: true } : undefined,
         });
-        setOwned(null);
+        // Only its own question: another row's may have opened meanwhile.
+        setOwned((current) => (current?.row.id === row.id ? null : current));
         return true;
       } catch (error) {
         const children = ownedCount(error);

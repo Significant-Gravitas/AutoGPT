@@ -108,7 +108,7 @@ async def _table(
             sort=section.sort,
             limit=TABLE_PAGE_ROWS,
             today=today,
-            hops=_hops(keep),
+            hops=_hops(keep, by_name),
         ),
     )
     names = {field.name for field in shown} | keep
@@ -183,7 +183,7 @@ async def _board(
                     conditions=[*section.filter, _in_column(group, option)],
                     limit=BOARD_COLUMN_ROWS,
                     today=today,
-                    hops=_hops(keep),
+                    hops=_hops(keep, by_name),
                 ),
             )
             for option in options
@@ -232,7 +232,7 @@ async def _cards(
             sort=section.sort,
             limit=section.limit,
             today=today,
-            hops=_hops(keep),
+            hops=_hops(keep, by_name),
         ),
     )
     names = {title.name, *(f.name for f in fields)} | keep
@@ -370,8 +370,9 @@ def _only(row: CollectionRowRecord, names: set[str]) -> CollectionRowRecord:
     )
 
 
-def _hops(keep: set[str]) -> list[str]:
-    return sorted(name for name in keep if "." in name)
+def _hops(keep: set[str], by_name: dict[str, CollectionField]) -> list[str]:
+    # A field's own name with a dot in it ("Company.f1") is that field, not a hop.
+    return sorted(n for n in keep if "." in n and n.casefold() not in by_name)
 
 
 def _number_text(value: float | None, field: CollectionField | None, op: str) -> str:

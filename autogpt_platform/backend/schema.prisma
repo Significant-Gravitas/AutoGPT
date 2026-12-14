@@ -1716,6 +1716,7 @@ model CollectionRowLink {
   @@unique([fromRowId, field, toRowId])
   @@index([toRowId])
   @@index([fromCollectionId, field])
+  @@index([userId])
 }
 
 model LibraryFolder {

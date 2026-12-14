@@ -20,6 +20,7 @@ from backend.data.collections.model import (
     Condition,
     FieldSpec,
     FieldType,
+    OwnedRowsError,
     RowQuery,
     Sort,
     expert_writer,
@@ -147,6 +148,10 @@ class CollectionTool(BaseTool):
                     "items": {"type": "string"},
                     "description": "delete_rows: the rows' ids.",
                     "entity": None,
+                },
+                "with_children": {
+                    "type": "boolean",
+                    "description": "delete_rows: also the rows that belong to them.",
                 },
             },
         }
@@ -306,9 +311,18 @@ async def _delete_rows(
     user_id: str, args: dict, _w: str, session_id: str
 ) -> ToolResponseBase:
     ids = [str(i) for i in _list_arg(args, "row_ids")][:MAX_ROWS_PER_CALL]
-    deleted = await collections_db().delete_rows(
-        user_id, _required(args, "collection"), row_ids=ids
-    )
+    try:
+        deleted = await collections_db().delete_rows(
+            user_id,
+            _required(args, "collection"),
+            row_ids=ids,
+            with_children=args.get("with_children") is True,
+        )
+    except OwnedRowsError as e:
+        raise CollectionError(
+            f"{e}. Tell the user how many, and call again with with_children "
+            "true only if they want those deleted too."
+        ) from e
     return CollectionsResponse(
         message=f"Deleted {deleted} rows.", session_id=session_id
     ).from_outside()
@@ -362,8 +376,8 @@ def catalogue() -> dict[str, Any]:
             "update": "collection, key or row_id, values",
             "find": "collection, find {conditions [{field, op, value}], sort "
             "{field, direction}, limit}",
-            "delete_rows": "collection, row_ids; asks the user first; rows that "
-            "belong to them go too",
+            "delete_rows": "collection, row_ids, with_children?; asks the user "
+            "first; a row others belong to is refused unless with_children",
             "change_schema": "collection, change {rename?, add_fields?, "
             "remove_fields?, rename_fields [{field, to}]?, change_types "
             "[{field, type}]?, key_field?, clear_key?, title_field?}; asks the user "
@@ -402,7 +416,8 @@ def catalogue() -> dict[str, Any]:
             "A link field points at rows of another collection (target, by name): "
             "write the other row's key or id, a list when many; a row reads back "
             "with links {field: [{id, title}]}. With owns, its rows belong to the "
-            "row they link to and are deleted with it. Filter a link with is and "
+            "row they link to and go with it when it is deleted with_children. "
+            "Filter a link with is and "
             "the other row's key or title.",
         ],
     }
@@ -444,15 +459,14 @@ def _rows_response(
 
 def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[Any]:
     """What of *rows* is outside content: every value but those the owner typed
-    in the app, and those this call sent, which Otto already holds; and the
-    title of every row they link to, which is that row's value."""
+    in the app, and those this call sent, which Otto already holds; and what
+    they show of other rows, which is those rows' values."""
     parts: list[Any] = []
     for i, row in enumerate(rows):
         own = _by_name(sent[i]) if i < len(sent) else {}
         values = {k: v for k, v in row.outside_values().items() if not _sent(own, k, v)}
         pending = {k: v for k, v in row.pending.items() if not _sent(own, k, v)}
-        titles = [ref.title for refs in row.links.values() for ref in refs]
-        parts += [part for part in (values, pending, titles) if part]
+        parts += [part for part in (values, pending) if part] + row.linked_values()
     return parts
 
 

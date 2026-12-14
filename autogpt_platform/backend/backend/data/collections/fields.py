@@ -206,6 +206,21 @@ def check_key_field(fields: FieldSet, name: str) -> str:
     return field.name
 
 
+def check_title_field(fields: FieldSet, name: str) -> str:
+    """The title field's canonical name; a link's value is a row id, no title."""
+    field = fields.require(name)
+    if field.type is FieldType.LINK:
+        raise CollectionError(
+            f"'{field.name}' is a link field, which can't be the title"
+        )
+    return field.name
+
+
+def name_key(name: str) -> str:
+    """The one form a collection's name is stored and looked up in."""
+    return " ".join(name.split()).casefold()
+
+
 def check_row_size(values: dict[str, Any]) -> None:
     size = len(json.dumps(values, ensure_ascii=False).encode())
     if size > MAX_ROW_BYTES:

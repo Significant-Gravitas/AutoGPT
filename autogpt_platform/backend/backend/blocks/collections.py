@@ -25,6 +25,7 @@ from backend.data.collections.model import (
     CollectionRowRecord,
     Condition,
     FieldSpec,
+    OwnedRowsError,
     RowPage,
     RowQuery,
     Sort,
@@ -402,6 +403,9 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             description="The row's value in the key field.", default=None
         )
         row_id: str | None = SchemaField(description="Or the row's id.", default=None)
+        with_owned_rows: bool = SchemaField(
+            description="Also delete the rows that belong to it.", default=False
+        )
 
     class Output(BlockSchemaOutput):
         deleted: bool = SchemaField(description="False when no row matched.")
@@ -439,7 +443,14 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         if execution_context.dry_run:
             yield "deleted", False
             return
-        yield "deleted", await self._delete(user_id, input_data) > 0
+        try:
+            deleted = await self._delete(user_id, input_data)
+        except OwnedRowsError as e:
+            them = "it" if e.children == 1 else "them"
+            raise CollectionError(
+                f"{e}. Turn on 'With Owned Rows' to include {them}."
+            ) from e
+        yield "deleted", deleted > 0
 
     async def _delete(self, user_id: str, input_data: Input) -> int:
         # The id wins over the key, as in Get and Update; passing both would
@@ -451,6 +462,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
                 [input_data.key] if input_data.key and not input_data.row_id else None
             ),
             row_ids=[input_data.row_id] if input_data.row_id else None,
+            with_children=input_data.with_owned_rows,
         )
 
 

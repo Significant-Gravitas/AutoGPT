@@ -343,10 +343,12 @@ def _outside_fields(*columns: PageTableColumn) -> list[str]:
 
 
 def _outside_row(row: CollectionRowRecord, key_field: str | None) -> list[Any]:
-    """A shown row's key, which shows even when its field is not a column, and its
-    values, but for what only the owner typed in the app."""
+    """A shown row's key, which shows even when its field is not a column, its
+    values, but for what only the owner typed in the app, and what it shows of
+    the rows it links to."""
     key = None if key_field in row.typed_fields else row.key
-    return [p for p in (key, row.outside_values(), row.pending) if p]
+    parts = [p for p in (key, row.outside_values(), row.pending) if p]
+    return parts + row.linked_values()
 
 
 def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:

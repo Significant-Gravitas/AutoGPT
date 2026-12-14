@@ -26,6 +26,7 @@ from .fields import (
     check_key_field,
     check_row_size,
     key_text,
+    name_key,
     stored_fields,
 )
 from .merge import (
@@ -251,10 +252,10 @@ async def delete_rows(
     *,
     keys: list[str] | None = None,
     row_ids: list[str] | None = None,
-    with_children: bool = True,
+    with_children: bool = False,
 ) -> int:
-    """Deletes the rows named, and the rows that belong to them; without
-    *with_children* a row with children is refused, saying how many."""
+    """Deletes the rows named; a row other rows belong to is refused, saying how
+    many, unless *with_children* deletes them with it."""
     # Under the collection lock, so a delete waits for an edit that read the row.
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
@@ -520,7 +521,7 @@ async def change_schema(
     """A change to a collection's name, fields or key, by the owner or Otto."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
-        if change.rename and _name_key(change.rename) != locked.nameKey:
+        if change.rename and name_key(change.rename) != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)
         updated = await apply_schema_change(
             tx, locked, change, user_id, outside=writer != OWNER
@@ -534,7 +535,7 @@ async def _find(user_id: str, ref: str) -> Collection | None:
     if by_id is not None:
         return by_id
     return await Collection.prisma().find_first(
-        where={"userId": user_id, "nameKey": _name_key(ref)}
+        where={"userId": user_id, "nameKey": name_key(ref)}
     )
 
 
@@ -595,7 +596,7 @@ async def _create(
             "id": collection_id,
             "userId": user_id,
             "name": clean,
-            "nameKey": _name_key(clean),
+            "nameKey": name_key(clean),
             "namedFromOutside": outside,
             "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
             "keyField": key,
@@ -605,7 +606,7 @@ async def _create(
 
 async def _refuse_taken_name(tx: Any, user_id: str, name: str) -> None:
     taken = await Collection.prisma(tx).find_first(
-        where={"userId": user_id, "nameKey": _name_key(name)}
+        where={"userId": user_id, "nameKey": name_key(name)}
     )
     if taken is not None:
         raise CollectionError(f"You already have a collection named '{taken.name}'")
@@ -618,7 +619,7 @@ async def _select_locked(tx: Any, user_id: str, ref: str) -> list[dict]:
         'ORDER BY ("id" = $2) DESC LIMIT 1 FOR UPDATE',
         user_id,
         ref,
-        _name_key(ref),
+        name_key(ref),
         client=tx,
     )
 
@@ -650,10 +651,19 @@ async def _existing(
 async def _one(
     tx: Any, locked: Collection, *, key: str | None = None, row_id: str | None = None
 ) -> CollectionRow:
+    """The row, locked and then read: a write that waited on a delete clearing its
+    links reads the version the delete made, so a stale edit says so."""
     lookup = None if row_id else _lookup_key(locked, key)
     row = await CollectionRow.prisma(tx).find_first(
         where=_row_where(locked.userId, locked.id, key=lookup, row_id=row_id)
     )
+    if row is not None:
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"CollectionRow" WHERE "id" = $1 FOR UPDATE',
+            row.id,
+            client=tx,
+        )
+        row = await CollectionRow.prisma(tx).find_unique(where={"id": row.id})
     if row is None:
         what = f"id '{row_id}'" if row_id else f"key '{key}'"
         raise RowNotFoundError(f"'{locked.name}' has no row with {what}")
@@ -860,11 +870,6 @@ def _lookup_key(row: Collection, key: str | None) -> str | None:
         return key_text(as_stored(fields.require(key_field), key))
     except (TypeError, ValueError):
         return key
-
-
-def _name_key(name: str) -> str:
-    # The one form a name is stored and looked up in, as _create cleans it.
-    return " ".join(name.split()).casefold()
 
 
 def _key_field(fields: FieldSet, key_field: str | None) -> str | None:

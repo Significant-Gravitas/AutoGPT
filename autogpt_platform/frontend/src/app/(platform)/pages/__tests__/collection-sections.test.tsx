@@ -189,11 +189,15 @@ test("a row button on a searched table still reads its field one link away", asy
       HttpResponse.json(withButton),
     ),
     http.get("/api/proxy/api/collections/col-1/rows", ({ request }) => {
-      const asked = new URL(request.url).searchParams.getAll("hops");
+      const query = new URL(request.url).searchParams;
+      // Only the whole search finds the row, so its button is the searched one.
+      if (query.get("search") !== "nordkai") {
+        return HttpResponse.json({ rows: [], total: 0 });
+      }
       const found = row("r2", "INV-2002", 1180.5, "Booked");
       return HttpResponse.json({
         rows: [
-          asked.includes("supplier.domain")
+          query.getAll("hops").includes("supplier.domain")
             ? { ...found, hops: { "supplier.domain": "nordkai.no" } }
             : found,
         ],
@@ -217,9 +221,8 @@ test("a row button on a searched table still reads its field one link away", asy
     (await screen.findAllByLabelText("Search rows"))[0],
     "nordkai",
   );
-  await waitFor(() => expect(screen.queryByText("INV-2003")).toBeNull());
   await userEvent.click(
-    screen.getByRole("button", { name: "Check: INV-2002" }),
+    await screen.findByRole("button", { name: "Check: INV-2002" }),
   );
 
   await waitFor(() =>

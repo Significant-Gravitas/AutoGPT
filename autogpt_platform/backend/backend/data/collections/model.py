@@ -145,6 +145,13 @@ class CollectionRowRecord(BaseModel):
         """Every value but those only the owner ever typed."""
         return {k: v for k, v in self.values.items() if k not in self.typed_fields}
 
+    def linked_values(self) -> list[Any]:
+        """What this row shows of other rows: the titles of the rows it links to
+        and of those a held value would link, and its values one link away."""
+        titles = [ref.title for refs in self.links.values() for ref in refs]
+        held = [t for held in self.pending_from.values() for t in held.titles or []]
+        return [part for part in (titles, held, list(self.hops.values())) if part]
+
 
 ConditionOp = Literal[
     "is",
@@ -252,8 +259,12 @@ class OwnedRowsError(CollectionError):
     """A delete would take rows that belong to the deleted ones with it."""
 
     def __init__(self, message: str, children: int):
-        super().__init__(message)
+        # Both in args, so the error crosses the DatabaseManager RPC as itself.
+        super().__init__(message, children)
         self.children = children
+
+    def __str__(self) -> str:
+        return str(self.args[0])
 
 
 class StaleRowError(CollectionError):
