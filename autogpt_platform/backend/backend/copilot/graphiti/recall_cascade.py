@@ -42,11 +42,11 @@ the root's own episodes. The derivation backfill starts one from hidden
 episodes too (``seeds``).
 """
 
+from __future__ import annotations
+
 import logging
 from collections.abc import Mapping
-from typing import Any
-
-from graphiti_core.driver.driver import GraphDriver
+from typing import TYPE_CHECKING, Any
 
 from .memory_model import ForgetResult, MemoryForgetFailure, MemoryStatus
 from .recall_cascade_queries import (
@@ -65,6 +65,9 @@ from .recall_cascade_walk import (
 )
 from .recall_erase import erase as erase_text
 from .recall_hide import REDACT_EPISODES_QUERY, scrub, scrub_entities
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 logger = logging.getLogger(__name__)
 

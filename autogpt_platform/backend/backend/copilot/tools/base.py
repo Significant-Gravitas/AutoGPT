@@ -1,14 +1,18 @@
 """Base classes and shared utilities for chat tools."""
 
+from __future__ import annotations
+
 import json
 import logging
 from collections import deque
 from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import sentry_sdk
-from openai.types.chat import ChatCompletionToolParam
 from prisma.enums import APIKeyPermission
 from prisma.errors import ClientNotConnectedError
+
+if TYPE_CHECKING:
+    from openai.types.chat import ChatCompletionToolParam
 
 from backend.copilot.ai_spans import mark_tool_failed, mark_tool_raised, tool_span
 from backend.copilot.context import args_already_bound, get_current_envelope
@@ -532,14 +536,14 @@ class BaseTool:
 
     def as_openai_tool(self) -> ChatCompletionToolParam:
         """Convert to OpenAI tool format."""
-        return ChatCompletionToolParam(
-            type="function",
-            function={
+        return {
+            "type": "function",
+            "function": {
                 "name": self.name,
                 "description": self.description,
                 "parameters": self.model_parameters,
             },
-        )
+        }
 
     async def execute(
         self,

@@ -34,19 +34,23 @@ import asyncio
 import base64
 import binascii
 import functools
+import importlib
 import json as json_module
 import logging
+import sys
 from datetime import datetime, timezone
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
-import anthropic
 import httpx
 import ollama
-import openai
-from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
-from openai.types.shared_params import Reasoning, ResponseFormatJSONObject
 from pydantic import Field
 from pydantic.dataclasses import dataclass
+
+if TYPE_CHECKING:
+    import anthropic
+    import openai
+    from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
+    from openai.types.shared_params import Reasoning, ResponseFormatJSONObject
 
 from backend.data.llm_registry.llm_models import (
     CLAUDE_5_FAMILY_PREFIXES,
@@ -69,6 +73,7 @@ from backend.util.llm.http_attempts import (
     record_http_request,
     record_http_response,
 )
+from backend.util.metrics import enable_sentry_sdk_integration
 from backend.util.openai_responses import (
     convert_tools_to_responses_format,
     extract_responses_content,
@@ -82,6 +87,42 @@ from backend.util.settings import Settings
 
 settings = Settings()
 logger = logging.getLogger(__name__)
+
+_UNSET: Any = object()
+
+
+def _anthropic() -> Any:
+    mod = globals().get("anthropic")
+    if mod is None:
+        mod = importlib.import_module("anthropic")
+        globals()["anthropic"] = mod
+        enable_sentry_sdk_integration("anthropic")
+    return mod
+
+
+def _openai() -> Any:
+    mod = globals().get("openai")
+    if mod is None:
+        mod = importlib.import_module("openai")
+        globals()["openai"] = mod
+        enable_sentry_sdk_integration("openai")
+    return mod
+
+
+def _is_omitted(value: Any) -> bool:
+    if value is _UNSET:
+        return True
+    openai_mod = sys.modules.get("openai")
+    omit_cls = getattr(openai_mod, "Omit", None) if openai_mod is not None else None
+    return isinstance(omit_cls, type) and isinstance(value, omit_cls)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "anthropic":
+        return _anthropic()
+    if name == "openai":
+        return _openai()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # Non-streaming calls emit no bytes until the completion is done, so this
@@ -335,7 +376,13 @@ def is_forced_tool_choice_rejection(exc: BaseException) -> bool:
     ``tool_choice: type "tool" and "any" are not supported for this
     model.`` Nothing else counts, not even another error quoting that text:
     a 5xx or a failure of our own is not a reason to drop the forced tool."""
-    if not isinstance(exc, anthropic.BadRequestError):
+    anthropic_mod = sys.modules.get("anthropic")
+    bad_request = (
+        getattr(anthropic_mod, "BadRequestError", None)
+        if anthropic_mod is not None
+        else None
+    )
+    if not (isinstance(bad_request, type) and isinstance(exc, bad_request)):
         return False
     error_text = str(exc).lower()
     return "tool_choice" in error_text and "not supported" in error_text
@@ -402,7 +449,7 @@ async def call_provider(
     tools: list[dict] | None = None,
     tool_choice: dict | None = None,
     force_json_output: bool = False,
-    parallel_tool_calls: bool | openai.Omit = openai.omit,
+    parallel_tool_calls: bool | openai.Omit = _UNSET,
     ollama_host: str = "localhost:11434",
     custom_id: str | None = None,
     timeout_seconds: float | None = None,
@@ -603,7 +650,7 @@ async def _dispatch_sync(
             temperature=temperature,
             tools=None,  # AI/ML API path historically passes no tools
             force_json_output=False,
-            parallel_tool_calls=openai.omit,
+            parallel_tool_calls=_UNSET,
             timeout_seconds=timeout_seconds,
             include_openrouter_extras=False,
             default_headers={
@@ -651,11 +698,12 @@ async def _call_openai_responses(
     service_tier: str | None = None,
     max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
+    openai_mod = _openai()
     reasoning, max_tokens = small_call_openai_reasoning(
         model, max_tokens, max_tokens_ceiling
     )
-    tools_param = convert_tools_to_responses_format(tools) if tools else openai.omit
-    text_config: Any = openai.omit
+    tools_param = convert_tools_to_responses_format(tools) if tools else openai_mod.omit
+    text_config: Any = openai_mod.omit
     if force_json_output:
         text_config = {"format": {"type": "json_object"}}
 
@@ -667,20 +715,23 @@ async def _call_openai_responses(
     if service_tier:
         extra_body["service_tier"] = service_tier
 
-    http_client = attempt_logging_http_client(openai.DefaultAsyncHttpxClient)
+    resolved_parallel_tool_calls = (
+        openai_mod.omit if parallel_tool_calls is _UNSET else parallel_tool_calls
+    )
+    http_client = attempt_logging_http_client(openai_mod.DefaultAsyncHttpxClient)
     try:
-        client = openai.AsyncOpenAI(api_key=api_key, http_client=http_client)
+        client = openai_mod.AsyncOpenAI(api_key=api_key, http_client=http_client)
         response = await client.responses.create(
             model=model,
             input=messages,  # type: ignore[arg-type]
             tools=tools_param,  # type: ignore[arg-type]
             max_output_tokens=max_tokens,
-            reasoning=reasoning if reasoning is not None else openai.omit,
+            reasoning=reasoning if reasoning is not None else openai_mod.omit,
             # Reasoning models (o-series) reject ``temperature`` — same guard
             # as the Anthropic path: only send the field when the caller set
             # one, never a default.
-            temperature=temperature if temperature is not None else openai.omit,
-            parallel_tool_calls=parallel_tool_calls,
+            temperature=temperature if temperature is not None else openai_mod.omit,
+            parallel_tool_calls=resolved_parallel_tool_calls,
             text=text_config,  # type: ignore[arg-type]
             # ``store=False`` keeps conversation state out of OpenAI's servers —
             # we replay the full input on every turn instead. The cost is that a
@@ -799,12 +850,13 @@ async def _call_anthropic_messages(
             }
         ]
 
-    http_client = attempt_logging_http_client(anthropic.DefaultAsyncHttpxClient)
+    anthropic_mod = _anthropic()
+    http_client = attempt_logging_http_client(anthropic_mod.DefaultAsyncHttpxClient)
     try:
-        client = anthropic.AsyncAnthropic(api_key=api_key, http_client=http_client)
+        client = anthropic_mod.AsyncAnthropic(api_key=api_key, http_client=http_client)
         try:
             resp = await client.messages.create(**create_kwargs)
-        except anthropic.BadRequestError as exc:
+        except anthropic_mod.BadRequestError as exc:
             # Self-heal for models the deny-list doesn't know yet.
             if "temperature" not in create_kwargs or not (
                 _is_temperature_deprecation_error(exc)
@@ -852,8 +904,8 @@ async def _call_anthropic_messages(
 
     first_block = next(iter(_anthropic_answer_blocks(resp)), None)
     content_text = (
-        first_block.name
-        if isinstance(first_block, anthropic.types.ToolUseBlock)
+        getattr(first_block, "name", "")
+        if isinstance(first_block, anthropic_mod.types.ToolUseBlock)
         else getattr(first_block, "text", "")
     )
 
@@ -1183,20 +1235,26 @@ async def _call_openai_compat(
     service_tier: str | None = None,
     max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
+    openai_mod = _openai()
     client_kwargs: dict[str, Any] = {"base_url": base_url, "api_key": api_key}
     if default_headers:
         client_kwargs["default_headers"] = default_headers
 
+    resolved_parallel_tool_calls = (
+        openai_mod.omit if parallel_tool_calls is _UNSET else parallel_tool_calls
+    )
     call_kwargs: dict[str, Any] = dict(
         model=model,
-        messages=cast(list[ChatCompletionMessageParam], messages),
+        messages=cast("list[ChatCompletionMessageParam]", messages),
         max_tokens=max_tokens,
-        tools=(cast(list[ChatCompletionToolParam], tools) if tools else openai.omit),
-        parallel_tool_calls=parallel_tool_calls,
+        tools=(
+            cast("list[ChatCompletionToolParam]", tools) if tools else openai_mod.omit
+        ),
+        parallel_tool_calls=resolved_parallel_tool_calls,
         response_format=(
-            ResponseFormatJSONObject(type="json_object")
+            cast("ResponseFormatJSONObject", {"type": "json_object"})
             if force_json_output
-            else openai.omit
+            else openai_mod.omit
         ),
         timeout=request_timeout(timeout_seconds),
     )
@@ -1228,9 +1286,9 @@ async def _call_openai_compat(
     if extra_body:
         call_kwargs["extra_body"] = extra_body
 
-    http_client = attempt_logging_http_client(openai.DefaultAsyncHttpxClient)
+    http_client = attempt_logging_http_client(openai_mod.DefaultAsyncHttpxClient)
     try:
-        client = openai.AsyncOpenAI(**client_kwargs, http_client=http_client)
+        client = openai_mod.AsyncOpenAI(**client_kwargs, http_client=http_client)
         response = await client.chat.completions.create(**call_kwargs)
     finally:
         await http_client.aclose()
@@ -1325,9 +1383,9 @@ async def call_provider_stream(
     extra_headers: dict[str, str] | None = None,
     stream_options: dict[str, Any] | None = None,
     tools: list[dict] | None = None,
-    max_tokens: int | openai.Omit = openai.omit,
-    timeout: float | openai.Omit = openai.omit,
-    client_factory: type[openai.AsyncOpenAI] = openai.AsyncOpenAI,
+    max_tokens: int | openai.Omit = _UNSET,
+    timeout: float | openai.Omit = _UNSET,
+    client_factory: type[openai.AsyncOpenAI] | None = None,
 ) -> StreamResponse:
     """Open an OpenAI-compatible streaming chat completion and return
     the raw ``AsyncStream`` for the caller to iterate.
@@ -1360,20 +1418,22 @@ async def call_provider_stream(
                 "call_provider_stream: pass either `client` or both "
                 "`base_url` and `api_key`."
             )
-        client = client_factory(base_url=base_url, api_key=api_key)
+        factory = client_factory or _openai().AsyncOpenAI
+        client = factory(base_url=base_url, api_key=api_key)
+    assert client is not None
     create_kwargs: dict[str, Any] = {
         "model": model,
-        "messages": cast(list[ChatCompletionMessageParam], messages),
+        "messages": cast("list[ChatCompletionMessageParam]", messages),
         "stream": True,
     }
-    if not isinstance(timeout, openai.Omit):
+    if not _is_omitted(timeout):
         create_kwargs["timeout"] = timeout
     # Only set ``max_tokens`` when the caller passed a real value. Some
     # transports (OpenRouter on thinking routes) inject their own
     # default and 400 on a redundant client-side limit, so the chat
     # baseline path passes ``openai.omit`` to skip the field
     # entirely.
-    if not isinstance(max_tokens, openai.Omit):
+    if not _is_omitted(max_tokens):
         create_kwargs["max_tokens"] = max_tokens
     if extra_body:
         create_kwargs["extra_body"] = extra_body
@@ -1382,7 +1442,8 @@ async def call_provider_stream(
     if stream_options:
         create_kwargs["stream_options"] = stream_options
     if tools:
-        create_kwargs["tools"] = cast(list[ChatCompletionToolParam], list(tools))
+        create_kwargs["tools"] = cast("list[ChatCompletionToolParam]", list(tools))
+    assert client is not None
     return await client.chat.completions.create(**create_kwargs)
 
 
@@ -1398,7 +1459,7 @@ async def call_provider_openai_compat_sync(
     extra_headers: dict[str, str] | None = None,
     timeout_seconds: float | None = None,
     temperature: float | None = None,
-    client_factory: type[openai.AsyncOpenAI] = openai.AsyncOpenAI,
+    client_factory: type[openai.AsyncOpenAI] | None = None,
 ) -> Any:
     """Non-streaming OpenAI-compat chat call, returns the raw SDK
     ``ChatCompletion`` so callers that already navigate
@@ -1422,10 +1483,12 @@ async def call_provider_openai_compat_sync(
                 "call_provider_openai_compat_sync: pass either `client` "
                 "or both `base_url` and `api_key`."
             )
-        client = client_factory(base_url=base_url, api_key=api_key)
+        factory = client_factory or _openai().AsyncOpenAI
+        client = factory(base_url=base_url, api_key=api_key)
+    assert client is not None
     create_kwargs: dict[str, Any] = {
         "model": model,
-        "messages": cast(list[ChatCompletionMessageParam], messages),
+        "messages": cast("list[ChatCompletionMessageParam]", messages),
         "max_tokens": max_tokens,
         "timeout": request_timeout(timeout_seconds),
     }
@@ -1503,7 +1566,7 @@ def small_call_openai_reasoning(
     if effort != "none":
         max_tokens = max(max_tokens, _reasoning_floor(ceiling))
     # The API takes ``none``; this SDK's ``ReasoningEffort`` predates it.
-    return cast(Reasoning, {"effort": effort}), max_tokens
+    return cast("Reasoning", {"effort": effort}), max_tokens
 
 
 def small_call_anthropic_thinking(model: str, max_tokens: int) -> dict[str, str] | None:
@@ -1645,7 +1708,7 @@ async def _submit_anthropic_batch(
             }
         ]
 
-    client = anthropic.AsyncAnthropic(api_key=api_key)
+    client = _anthropic().AsyncAnthropic(api_key=api_key)
     # Anthropic's typed Request union is too strict for our dynamic
     # params shape (we conditionally include ``system`` / ``tools`` /
     # ``tool_choice``). The runtime contract accepts any dict matching
@@ -1676,7 +1739,7 @@ async def cancel_batch(
     """
     try:
         if provider == "anthropic":
-            client = anthropic.AsyncAnthropic(api_key=api_key)
+            client = _anthropic().AsyncAnthropic(api_key=api_key)
             await client.messages.batches.cancel(provider_batch_id)
             return True
         logger.warning(
@@ -1755,7 +1818,7 @@ async def poll_batch(
             f"poll_batch only supports provider='anthropic' today; "
             f"got {provider!r}."
         )
-    client = anthropic.AsyncAnthropic(api_key=api_key)
+    client = _anthropic().AsyncAnthropic(api_key=api_key)
     batch = await client.messages.batches.retrieve(provider_batch_id)
     status = getattr(batch, "processing_status", None)
     if status == "ended":
@@ -1793,7 +1856,7 @@ async def download_batch_results(
             f"download_batch_results only supports provider='anthropic' "
             f"today; got {provider!r}."
         )
-    client = anthropic.AsyncAnthropic(api_key=api_key)
+    client = _anthropic().AsyncAnthropic(api_key=api_key)
     rows: list[BatchResultRow] = []
     async for entry in await client.messages.batches.results(provider_batch_id):
         custom_id = getattr(entry, "custom_id", "") or ""

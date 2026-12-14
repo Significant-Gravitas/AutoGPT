@@ -1,10 +1,13 @@
 """Tool for searching the Graphiti temporal knowledge graph."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from graphiti_core.edges import EntityEdge
+if TYPE_CHECKING:
+    from graphiti_core.edges import EntityEdge
 
 from backend.copilot.graphiti.recall import recent_episodes, search_facts
 from backend.copilot.graphiti.recall_recheck import recheck

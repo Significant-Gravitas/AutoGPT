@@ -16,6 +16,8 @@ image (``backend/Dockerfile``); if it ever isn't, the split path raises
 and the caller records a ``failed`` status with the audio still stored.
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import math
@@ -24,9 +26,12 @@ import shutil
 import string
 import tempfile
 from asyncio import sleep
+from typing import TYPE_CHECKING
 
-from openai import AsyncOpenAI
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
 
 from backend.api.features.onboarding_dump.models import MAX_DURATION_SECS
 from backend.util.settings import Settings
@@ -103,6 +108,8 @@ def get_stt_client() -> AsyncOpenAI | None:
     )
     if not api_key:
         return None
+    from openai import AsyncOpenAI
+
     return AsyncOpenAI(api_key=api_key)
 
 

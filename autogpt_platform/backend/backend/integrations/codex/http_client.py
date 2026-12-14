@@ -9,11 +9,14 @@ API, so ``AsyncOpenAI`` pointed at the ChatGPT base URL streams, calls tools and
 reports usage without any bespoke SSE handling.
 """
 
+from __future__ import annotations
+
 import logging
 import uuid
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
-from openai import AsyncOpenAI
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
 
 from backend.data.model import OAuth2Credentials
 from backend.integrations.codex.auth_bundle import decode_jwt_claims
@@ -51,6 +54,8 @@ def build_client(credentials: OAuth2Credentials) -> AsyncOpenAI:
     silently bill every subsequent turn in the same worker to whichever user
     happened to create it first.
     """
+    from openai import AsyncOpenAI
+
     return AsyncOpenAI(
         api_key=credentials.access_token.get_secret_value(),
         base_url=API_BASE,

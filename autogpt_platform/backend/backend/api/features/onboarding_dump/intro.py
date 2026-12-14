@@ -9,13 +9,14 @@ so they can be tuned without a deploy; ``_LOCAL_PROMPT`` below is the
 fallback when PostHog prompts are unconfigured or unreachable.
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import os
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
-from openai import AsyncOpenAI
-from openai.types.chat import ChatCompletion
 from posthog.ai.prompts import PromptResult
 
 from backend.api.features.onboarding_dump.greeting_race import Attempt, IntroReply, race
@@ -40,6 +41,10 @@ from backend.util.posthog_prompts import (
     fetch_prompt,
     posthog_prompts_configured,
 )
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+    from openai.types.chat import ChatCompletion
 
 logger = logging.getLogger(__name__)
 

@@ -24,15 +24,19 @@ drift.  ``_extract_cost_usd`` mirrors the baseline service's
 ``_extract_usage_cost`` logic; keep the two in sync if one changes.
 """
 
+from __future__ import annotations
+
 import logging
 import math
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from openai import AsyncOpenAI
-from openai.types import CompletionUsage
-from openai.types.chat import ChatCompletion
 from prisma.enums import APIKeyPermission
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI as _AsyncOpenAI
+    from openai.types import CompletionUsage
+    from openai.types.chat import ChatCompletion
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.credit_billing import tool_spend_refusal
@@ -42,6 +46,11 @@ from backend.copilot.token_tracking import persist_and_record_usage
 from .base import BaseTool
 from .external_scope import error_detail
 from .models import ErrorResponse, ToolResponseBase, WebSearchResponse, WebSearchResult
+
+# Kept at module scope so tests can patch
+# ``backend.copilot.tools.web_search.AsyncOpenAI`` without eagerly importing
+# the OpenAI SDK at module import time.
+AsyncOpenAI: type[_AsyncOpenAI] | None = None
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +193,15 @@ class WebSearchTool(BaseTool):
                 session_id=session_id,
             ).from_outside()
 
-        client = AsyncOpenAI(
+        client_cls = AsyncOpenAI
+        if client_cls is None:
+            from openai import AsyncOpenAI as _RealAsyncOpenAI
+
+            from backend.util.metrics import enable_sentry_sdk_integration
+
+            enable_sentry_sdk_integration("openai")
+            client_cls = _RealAsyncOpenAI
+        client = client_cls(
             api_key=_chat_config.api_key, base_url=_chat_config.base_url
         )
         model_used = _DEEP_MODEL if deep else _QUICK_MODEL

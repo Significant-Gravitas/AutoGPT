@@ -14,12 +14,15 @@ provenance kept, so the dream still knows which chat session to leave out
 left with no fact and no mention.
 """
 
-import logging
-from typing import Any
+from __future__ import annotations
 
-from graphiti_core.driver.driver import GraphDriver
+import logging
+from typing import TYPE_CHECKING, Any
 
 from .memory_model import ForgetResult, MemoryForgetFailure, envelope_provenance
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 logger = logging.getLogger(__name__)
 

@@ -8,10 +8,7 @@ time, so it is not retried and the user is told to make it smaller.
 """
 
 import re
-
-import anthropic
-import groq
-import openai
+import sys
 
 # OpenAI's and Groq's wording for one request over a per-minute token limit.
 _TOO_LARGE_PHRASE = "request too large"
@@ -88,15 +85,25 @@ class ToolSchemasOverWindowError(RequestTooLargeError):
         )
 
 
+def _api_status_error_types() -> tuple[type[BaseException], ...]:
+    types: list[type[BaseException]] = []
+    for name in ("openai", "anthropic", "groq"):
+        mod = sys.modules.get(name)
+        err_cls = getattr(mod, "APIStatusError", None) if mod is not None else None
+        if isinstance(err_cls, type) and issubclass(err_cls, BaseException):
+            types.append(err_cls)
+    return tuple(types)
+
+
 def is_request_too_large(error: BaseException) -> bool:
     """True when the provider refused the request for its size."""
-    if not isinstance(
-        error, (openai.APIStatusError, anthropic.APIStatusError, groq.APIStatusError)
-    ):
+    error_types = _api_status_error_types()
+    if not error_types or not isinstance(error, error_types):
         return False
-    if error.status_code == 413:
+    status_code = getattr(error, "status_code", None)
+    if status_code == 413:
         return True
-    return error.status_code == 429 and is_request_too_large_text(str(error))
+    return status_code == 429 and is_request_too_large_text(str(error))
 
 
 def is_request_too_large_text(text: str) -> bool:

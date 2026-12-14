@@ -8,10 +8,12 @@ to complete, with progress tracking and timeout management.
 import time
 from asyncio import sleep
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from exa_py import AsyncExa
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from exa_py import AsyncExa as _AsyncExa
 
 from backend.blocks._platform_credentials import refuse_platform_credentials
 from backend.sdk import (
@@ -35,6 +37,12 @@ from .websets_api import ExaWebsetsBlockBase, segment
 # This is safe as websets_items doesn't import from websets_polling
 from .websets_items import WebsetItemModel
 from .websets_types import ApiSearchProgress, ApiWebset, ApiWebsetSearch, recall_summary
+
+
+def AsyncExa(*args: Any, **kwargs: Any) -> Any:
+    from exa_py import AsyncExa as _RealAsyncExa
+
+    return _RealAsyncExa(*args, **kwargs)
 
 
 # Model for sample enrichment data
@@ -479,7 +487,7 @@ class ExaWaitForEnrichmentBlock(Block):
             ) from None
 
     async def _get_sample_enrichments(
-        self, webset_id: str, enrichment_id: str, aexa: AsyncExa
+        self, webset_id: str, enrichment_id: str, aexa: "_AsyncExa"
     ) -> tuple[list[SampleEnrichmentModel], int]:
         """Get sample enriched data and count."""
         # Get a few items to see enrichment results using SDK

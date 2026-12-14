@@ -26,16 +26,20 @@ This module imports neither the relay's stack nor the onboarding pipeline:
 only the model's client types and pydantic.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import re
 import time
 import unicodedata
 from collections.abc import Iterable
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from google.genai import Client, types
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+if TYPE_CHECKING:
+    from google.genai import Client, types
 
 logger = logging.getLogger(__name__)
 
@@ -433,13 +437,16 @@ async def extract_details(
     model: str,
     lines: list[tuple[str, str]],
     rows: ProfileRows | None = None,
-    thinking: types.ThinkingLevel = types.ThinkingLevel.MINIMAL,
+    thinking: types.ThinkingLevel | None = None,
 ) -> DetailsRead:
     """Read the details from the conversation *lines*, each ``("user", ...)``
     or ``("otto", ...)``, with the cheap model *model*, starting from the
     profile's *rows* as they stand. Raises what the client raises; a caller
     drops the update then."""
+    from google.genai import types
+
     started = time.monotonic()
+    resolved_thinking = types.ThinkingLevel.MINIMAL if thinking is None else thinking
     response = await client.aio.models.generate_content(
         model=model,
         contents=prompt_of(lines, rows),
@@ -448,7 +455,7 @@ async def extract_details(
             max_output_tokens=2048,
             response_mime_type="application/json",
             response_json_schema=SCHEMA,
-            thinking_config=types.ThinkingConfig(thinking_level=thinking),
+            thinking_config=types.ThinkingConfig(thinking_level=resolved_thinking),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(
                 disable=True
             ),

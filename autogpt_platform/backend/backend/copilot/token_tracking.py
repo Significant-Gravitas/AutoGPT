@@ -9,13 +9,14 @@ Both the baseline (OpenRouter) and SDK (Anthropic) service layers need to:
 This module extracts that common logic so both paths stay in sync.
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import math
 import re
 import threading
-
-from openai.types.completion_usage import PromptTokensDetails
+from typing import TYPE_CHECKING
 
 from backend.copilot.credit_billing import credit_billed_turn, record_credit_billed_cost
 from backend.copilot.trial_cost_context import get_trial_cost_context
@@ -26,6 +27,9 @@ from .context import get_current_envelope
 from .model import ChatSession, Usage
 from .rate_limit import record_cost_usage
 from .tree import charge_turn
+
+if TYPE_CHECKING:
+    from openai.types.completion_usage import PromptTokensDetails
 
 logger = logging.getLogger(__name__)
 

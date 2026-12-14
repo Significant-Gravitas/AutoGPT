@@ -15,11 +15,13 @@ import re
 import threading
 import time
 from concurrent.futures import Future
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from openai import AsyncOpenAI, DefaultAsyncHttpxClient
-from openai.types.chat import ChatCompletion
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
+    from openai.types.chat import ChatCompletion
 
 from backend.copilot.chat_platform_header import strip_chat_platform_header
 from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
@@ -112,7 +114,7 @@ _USERS_INFORMATION_PLACEHOLDER = re.compile(r"\{\s*users_information\s*\}")
 # runs its own loop, and a connection pool shared across loops sends a call
 # to the provider twice (see backend/util/per_loop_cache.py).
 @per_loop_cached
-def _get_main_client() -> AsyncOpenAI:
+def _get_main_client() -> "AsyncOpenAI":
     """Main OpenAI-compat client used by the baseline path.
 
     Driven by ``config.main_client_credentials`` so a deployment can flip
@@ -121,6 +123,12 @@ def _get_main_client() -> AsyncOpenAI:
     callers (title generation, builder helpers) that still need
     OpenRouter for non-Anthropic models.
     """
+    from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+
+    from backend.util.metrics import enable_sentry_sdk_integration
+
+    enable_sentry_sdk_integration("openai")
+
     api_key, base_url = config.main_client_credentials
     kwargs: dict = {
         "api_key": api_key,
@@ -140,7 +148,7 @@ def _get_main_client() -> AsyncOpenAI:
 
 
 @per_loop_cached
-def _get_aux_client() -> AsyncOpenAI:
+def _get_aux_client() -> "AsyncOpenAI":
     """Auxiliary OpenAI-compat client.
 
     Used for non-Anthropic helpers (title generation, builder helpers)
@@ -149,6 +157,12 @@ def _get_aux_client() -> AsyncOpenAI:
     to the main client's creds when ``CHAT_AUX_API_KEY`` /
     ``CHAT_AUX_BASE_URL`` are unset (preserves single-key deployments).
     """
+    from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+
+    from backend.util.metrics import enable_sentry_sdk_integration
+
+    enable_sentry_sdk_integration("openai")
+
     api_key, base_url = config.aux_client_credentials
     kwargs: dict = {
         "api_key": api_key,
@@ -1029,7 +1043,7 @@ async def _generate_session_title(
     message: str,
     user_id: str | None = None,
     session_id: str | None = None,
-) -> tuple[str, ChatCompletion | None]:
+) -> "tuple[str, ChatCompletion | None]":
     """Generate a concise title for a chat session based on the first message.
 
     Returns ``(title, response)``.  The caller is responsible for
@@ -1148,7 +1162,7 @@ def _fallback_title_from_message(message: str) -> str:
 
 
 def _title_usage_from_response(
-    response: ChatCompletion,
+    response: "ChatCompletion",
 ) -> tuple[int, int, int, int, float | None]:
     """Extract usage counts + OR-style ``cost`` from a title response.
 
@@ -1188,7 +1202,7 @@ def _title_usage_from_response(
 
 async def _record_title_generation_cost(
     *,
-    response: ChatCompletion,
+    response: "ChatCompletion",
     user_id: str | None,
     session_id: str | None,
 ) -> None:

@@ -2,6 +2,8 @@
 Module for generating AI-based activity status for graph executions.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import math
@@ -13,8 +15,6 @@ try:
 except ImportError:
     from typing_extensions import NotRequired
 
-from openai.types import CompletionUsage
-from openai.types.chat import ChatCompletionMessageParam
 
 from backend.blocks import get_block
 from backend.data.execution import ExecutionStatus, NodeExecutionResult
@@ -24,6 +24,10 @@ from backend.executor.cost_tracking import schedule_platform_cost_log
 from backend.util.clients import get_openai_client, openrouter_helper_cost_provider
 from backend.util.exceptions import ExecutionFailureReason
 from backend.util.truncate import truncate
+
+if TYPE_CHECKING:
+    from openai.types import CompletionUsage
+    from openai.types.chat import ChatCompletionMessageParam
 
 if TYPE_CHECKING:
     from backend.data.db_manager import DatabaseManagerAsyncClient

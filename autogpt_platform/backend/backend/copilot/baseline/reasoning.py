@@ -27,9 +27,8 @@ from __future__ import annotations
 import logging
 import uuid
 from time import monotonic
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from openai.types.chat.chat_completion_chunk import ChoiceDelta
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.copilot.model import ChatMessage
@@ -43,6 +42,9 @@ from backend.data.llm_registry.llm_models import (
     CLAUDE_5_FAMILY_PREFIXES,
     strip_anthropic_vendor_prefix,
 )
+
+if TYPE_CHECKING:
+    from openai.types.chat.chat_completion_chunk import ChoiceDelta
 
 logger = logging.getLogger(__name__)
 

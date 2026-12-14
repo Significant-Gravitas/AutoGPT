@@ -8,11 +8,12 @@ allowing extraction of additional structured data from existing items.
 import time
 from asyncio import sleep
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from exa_py import AsyncExa
-from exa_py.websets.types import WebsetEnrichment as SdkWebsetEnrichment
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from exa_py.websets.types import WebsetEnrichment as SdkWebsetEnrichment
 
 from backend.blocks._platform_credentials import refuse_platform_credentials
 from backend.sdk import (
@@ -31,6 +32,13 @@ from ._config import exa
 from .helpers import merge_exa_cost
 from .websets_api import ExaWebsetsBlockBase, segment
 from .websets_payloads import options_payload
+
+
+def AsyncExa(*args: Any, **kwargs: Any) -> Any:
+    from exa_py import AsyncExa as _AsyncExa
+
+    return _AsyncExa(*args, **kwargs)
+
 
 ENRICHMENT_DONE_STATUSES = ("completed", "canceled", "failed")
 
@@ -52,7 +60,7 @@ class WebsetEnrichmentModel(BaseModel):
     updated_at: str
 
     @classmethod
-    def from_sdk(cls, enrichment: SdkWebsetEnrichment) -> "WebsetEnrichmentModel":
+    def from_sdk(cls, enrichment: "SdkWebsetEnrichment") -> "WebsetEnrichmentModel":
         """Convert SDK WebsetEnrichment to our stable model."""
         # Extract options
         options_list = []

@@ -59,14 +59,18 @@ episode it hid, and hides the dream episodes whose record does
 (``recall_cascade.py``).
 """
 
+from __future__ import annotations
+
 import logging
 import uuid as uuidlib
 from datetime import datetime, timezone
-
-from graphiti_core.driver.driver import GraphDriver
+from typing import TYPE_CHECKING
 
 from .recall_citations import Citations
 from .recall_landing import settle
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 logger = logging.getLogger(__name__)
 

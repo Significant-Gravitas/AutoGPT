@@ -1,11 +1,16 @@
 """The brain-dump pipeline's one way of asking a model for a JSON answer."""
 
-import asyncio
+from __future__ import annotations
 
-from openai import AsyncOpenAI
+import asyncio
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel
 
 from backend.api.features.onboarding_dump.parsing import parse_response_json
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
 
 # Claude 5 models think adaptively, and the thinking counts against max_tokens:
 # on a real brain dump Haiku spent the whole cap and the JSON came back cut off.

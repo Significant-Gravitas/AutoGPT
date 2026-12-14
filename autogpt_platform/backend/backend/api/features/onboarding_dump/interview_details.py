@@ -20,8 +20,10 @@ A read that comes back empty or fails never takes that one's place.
 import asyncio
 import json
 import logging
+from typing import TYPE_CHECKING
 
-from google.genai import Client
+if TYPE_CHECKING:
+    from google.genai import Client as GeminiClient
 
 from backend.api.features.onboarding_dump.interview import (
     CONFIRMED_PROFILE_KEY,
@@ -43,6 +45,8 @@ from backend.data.redis_client import AsyncRedisClient, get_redis_async
 from backend.data.redis_helpers import incr_with_ttl
 from backend.util.settings import Settings
 from backend.voice_relay.config import DETAILS_MODEL, price_of
+
+Client: type["GeminiClient"] | None = None
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -171,7 +175,15 @@ def _kept(cached: str | bytes) -> InterviewDetails | None:
 async def _read(
     session: ChatSession, lines: list[tuple[str, str]], rows: ProfileRows | None
 ) -> InterviewDetails | None:
-    client = Client(api_key=settings.secrets.gemini_api_key)
+    client_cls = Client
+    if client_cls is None:
+        from google.genai import Client as client_cls
+
+        from backend.util.metrics import enable_sentry_sdk_integration
+
+        enable_sentry_sdk_integration("google_genai")
+
+    client = client_cls(api_key=settings.secrets.gemini_api_key)
     try:
         read = await asyncio.wait_for(
             extract_details(client, model=DETAILS_MODEL, lines=lines, rows=rows),

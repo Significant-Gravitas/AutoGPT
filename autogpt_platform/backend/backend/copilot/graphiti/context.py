@@ -19,13 +19,11 @@ stored text can neither open, close nor complete the block's delimiters
 (``recall_render.neutralise_tags``).
 """
 
+from __future__ import annotations
+
 import asyncio
 import logging
-
-from graphiti_core.edges import EntityEdge
-from graphiti_core.nodes import EpisodicNode
-from graphiti_core.search.search_config import SearchConfig
-from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_CROSS_ENCODER
+from typing import TYPE_CHECKING
 
 from .config import graphiti_config
 from .recall import recent_episodes, search_facts
@@ -40,6 +38,11 @@ from .recall_render import (
 from .recall_stamp import stamp_recalls_in_scope
 from .scope import MemoryScope
 
+if TYPE_CHECKING:
+    from graphiti_core.edges import EntityEdge
+    from graphiti_core.nodes import EpisodicNode
+    from graphiti_core.search.search_config import SearchConfig
+
 logger = logging.getLogger(__name__)
 
 # Recent raw episodes shown next to the facts.
@@ -51,7 +54,7 @@ async def fetch_warm_context(
     message: str,
     expert_id: str | None = None,
     *,
-    recipe: SearchConfig = EDGE_HYBRID_SEARCH_CROSS_ENCODER,
+    recipe: SearchConfig | None = None,
     ratify: bool = True,
     timeout: float | None = None,
 ) -> str | None:
@@ -93,9 +96,15 @@ async def _fetch(
     scope: MemoryScope,
     message: str,
     *,
-    recipe: SearchConfig = EDGE_HYBRID_SEARCH_CROSS_ENCODER,
+    recipe: SearchConfig | None = None,
     ratify: bool = True,
 ) -> str | None:
+    if recipe is None:
+        from graphiti_core.search.search_config_recipes import (
+            EDGE_HYBRID_SEARCH_CROSS_ENCODER,
+        )
+
+        recipe = EDGE_HYBRID_SEARCH_CROSS_ENCODER
     # P-1.4: warm context is the single most-impactful retrieval per
     # session — the one place where the cross-encoder rerank earns its
     # ~10–15% precision lift (per the audit) at the cost of one extra

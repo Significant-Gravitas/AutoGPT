@@ -1,8 +1,6 @@
 import re
+import sys
 from typing import TYPE_CHECKING
-
-import anthropic
-import openai
 
 if TYPE_CHECKING:
     from backend.data.llm_registry.llm_models import LLMModel
@@ -45,11 +43,18 @@ _MODEL_LIST_URLS = {
 
 def is_invalid_model_error(error: Exception) -> bool:
     """Return whether a provider error looks like an invalid or retired model ID."""
-    if not isinstance(error, (anthropic.APIStatusError, openai.APIStatusError)):
+    status_error_types = tuple(
+        cls
+        for mod_name in ("anthropic", "openai")
+        if (mod := sys.modules.get(mod_name)) is not None
+        and isinstance(cls := getattr(mod, "APIStatusError", None), type)
+    )
+    if not status_error_types or not isinstance(error, status_error_types):
         return False
-    if error.status_code not in INVALID_MODEL_STATUS_CODES:
+    status_code = getattr(error, "status_code", None)
+    if status_code not in INVALID_MODEL_STATUS_CODES:
         return False
-    body = error.body
+    body = getattr(error, "body", None)
     if isinstance(body, dict):
         body = body.get("error", body)
         if not isinstance(body, dict):
@@ -58,7 +63,7 @@ def is_invalid_model_error(error: Exception) -> bool:
         message = body.get("message", "")
     elif body is None or isinstance(body, str):
         code = None
-        message = error.message
+        message = getattr(error, "message", "")
     else:
         return False
     if not isinstance(message, str):
@@ -67,8 +72,16 @@ def is_invalid_model_error(error: Exception) -> bool:
         return False
     if isinstance(code, str) and code in INVALID_MODEL_ERROR_CODES:
         return True
-    if isinstance(error, anthropic.NotFoundError) and re.fullmatch(
-        r"model:\s*\S+", message, re.IGNORECASE
+    anthropic_mod = sys.modules.get("anthropic")
+    anthropic_not_found = (
+        getattr(anthropic_mod, "NotFoundError", None)
+        if anthropic_mod is not None
+        else None
+    )
+    if (
+        isinstance(anthropic_not_found, type)
+        and isinstance(error, anthropic_not_found)
+        and re.fullmatch(r"model:\s*\S+", message, re.IGNORECASE)
     ):
         return True
     return bool(_INVALID_MODEL_MESSAGE_RE.search(message))

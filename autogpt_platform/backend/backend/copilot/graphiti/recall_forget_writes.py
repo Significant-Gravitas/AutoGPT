@@ -14,12 +14,16 @@ retry reconciles what landed meanwhile, and reports the forget done once no
 such write is left.
 """
 
-import logging
+from __future__ import annotations
 
-from graphiti_core.driver.driver import GraphDriver
+import logging
+from typing import TYPE_CHECKING
 
 from .memory_model import ForgetResult, MemoryForgetFailure
 from .recall_reconcile import in_flight, reconcile
+
+if TYPE_CHECKING:
+    from graphiti_core.driver.driver import GraphDriver
 
 logger = logging.getLogger(__name__)
 

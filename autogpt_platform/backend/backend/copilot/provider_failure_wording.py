@@ -6,9 +6,8 @@ lines, not something to show a person. These say the same thing in the
 person's terms, and say what to do.
 """
 
+import sys
 from datetime import UTC, datetime
-
-from openai import AuthenticationError, NotFoundError, PermissionDeniedError
 
 from backend.integrations.codex.transport import (
     CodexCredentialBusyError,
@@ -43,17 +42,17 @@ _CODEX_MESSAGES: dict[type[BaseException], str] = {
 
 
 # ChatGPT's refusals, whose own message is a status line and the error body.
-_CHATGPT_MESSAGES: dict[type[BaseException], str] = {
-    AuthenticationError: (
+_CHATGPT_MESSAGES_BY_NAME: dict[str, str] = {
+    "AuthenticationError": (
         "This ChatGPT connection's sign-in has expired. Reconnect the account "
         "in Settings, then send this again."
     ),
-    PermissionDeniedError: (
+    "PermissionDeniedError": (
         "ChatGPT declined this request on this account. Rewording it, or "
         "continuing on another connection, may help; sending it again "
         "unchanged won't."
     ),
-    NotFoundError: (
+    "NotFoundError": (
         "This model isn't available on this ChatGPT account. Pick another "
         "model tier, or continue on another connection."
     ),
@@ -67,7 +66,14 @@ def codex_message(exc: BaseException) -> str | None:
 
 def chatgpt_message(exc: BaseException) -> str | None:
     """A sentence for a refusal ChatGPT itself sent."""
-    return _CHATGPT_MESSAGES.get(type(exc))
+    openai = sys.modules.get("openai")
+    if openai is None:
+        return None
+    exc_type = type(exc)
+    for attr, message in _CHATGPT_MESSAGES_BY_NAME.items():
+        if exc_type is getattr(openai, attr, None):
+            return message
+    return None
 
 
 def chatgpt_usage_limit_message(resets_at: int | None) -> str:

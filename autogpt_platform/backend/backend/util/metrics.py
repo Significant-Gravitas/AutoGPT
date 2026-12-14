@@ -1,20 +1,24 @@
+import importlib
 import logging
 import os
 import re
 import sys
+import threading
 from collections import deque
 from enum import Enum
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 if TYPE_CHECKING:
     from openai import RateLimitError as _OpenAIRateLimitError
 
+import sentry_sdk
 from pydantic import BaseModel, ConfigDict, SecretStr
 from sentry_sdk._init_implementation import init as _sentry_init
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
 from sentry_sdk.api import flush as _sentry_flush
 from sentry_sdk.consts import SPANDATA
+from sentry_sdk.integrations import DidNotEnable, setup_integrations
 from sentry_sdk.integrations.asyncio import AsyncioIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.scrubber import DEFAULT_DENYLIST, DEFAULT_PII_DENYLIST
@@ -788,6 +792,85 @@ def _sentry_environment() -> str:
     )
 
 
+# Integrations enabled explicitly when a Sentry DSN is configured. Disabling
+# ``auto_enabling_integrations`` stops Sentry from eagerly importing unused or
+# heavy SDKs (sqlalchemy, mcp, openai, anthropic, google.genai, ~127 MiB/proc)
+# in every backend process at startup.
+_SENTRY_CORE_INTEGRATIONS: tuple[tuple[str, str], ...] = (
+    ("sentry_sdk.integrations.fastapi", "FastApiIntegration"),
+    ("sentry_sdk.integrations.starlette", "StarletteIntegration"),
+    ("sentry_sdk.integrations.httpx", "HttpxIntegration"),
+    ("sentry_sdk.integrations.redis", "RedisIntegration"),
+    ("sentry_sdk.integrations.aiohttp", "AioHttpIntegration"),
+)
+
+# Heavy LLM SDK integrations enabled only once the process actually imports
+# that SDK (either already loaded at ``sentry_init`` time or lazily via
+# ``enable_sentry_sdk_integration``).
+_SENTRY_SDK_INTEGRATIONS: dict[str, tuple[str, str, str, dict[str, Any]]] = {
+    "anthropic": (
+        "anthropic",
+        "sentry_sdk.integrations.anthropic",
+        "AnthropicIntegration",
+        {"include_prompts": False},
+    ),
+    "openai": (
+        "openai",
+        "sentry_sdk.integrations.openai",
+        "OpenAIIntegration",
+        {},
+    ),
+    "google_genai": (
+        "google.genai",
+        "sentry_sdk.integrations.google_genai",
+        "GoogleGenAIIntegration",
+        {},
+    ),
+}
+_SENTRY_SDK_INTEGRATION_LOCK = threading.Lock()
+
+
+def _build_sentry_integration(
+    module_path: str,
+    class_name: str,
+    kwargs: dict[str, Any] | None = None,
+) -> Any | None:
+    try:
+        mod = importlib.import_module(module_path)
+        cls = getattr(mod, class_name)
+        return cls(**(kwargs or {}))
+    except (ImportError, DidNotEnable):
+        return None
+
+
+def enable_sentry_sdk_integration(
+    sdk_name: Literal["anthropic", "openai", "google_genai"],
+) -> None:
+    """Attach a deferred LLM SDK integration to the active Sentry client."""
+    client = sentry_sdk.get_client()
+    if not client.is_active():
+        return
+    if sdk_name in client.integrations:
+        return
+    _, module_path, class_name, kwargs = _SENTRY_SDK_INTEGRATIONS[sdk_name]
+    with _SENTRY_SDK_INTEGRATION_LOCK:
+        client = sentry_sdk.get_client()
+        if not client.is_active() or sdk_name in client.integrations:
+            return
+        integration = _build_sentry_integration(module_path, class_name, kwargs)
+        if integration is None:
+            return
+        try:
+            installed = setup_integrations(
+                [integration],
+                with_defaults=False,
+                options=client.options,
+            )
+        except DidNotEnable:
+            return
+        client.integrations.update(installed)
+
+
 def sentry_init():
     if _running_under_pytest():
         return
@@ -795,14 +878,23 @@ def sentry_init():
     sentry_dsn = settings.secrets.sentry_dsn
     optional_integrations: list[Any] = []
     if sentry_dsn:
-        try:
-            from sentry_sdk.integrations.anthropic import AnthropicIntegration
-        except ImportError:
-            AnthropicIntegration = None  # type: ignore[assignment,misc]
-        if AnthropicIntegration is not None:
-            optional_integrations.append(AnthropicIntegration(include_prompts=False))
+        for module_path, class_name in _SENTRY_CORE_INTEGRATIONS:
+            integration = _build_sentry_integration(module_path, class_name)
+            if integration is not None:
+                optional_integrations.append(integration)
+        for (
+            target_mod,
+            module_path,
+            class_name,
+            kwargs,
+        ) in _SENTRY_SDK_INTEGRATIONS.values():
+            if target_mod in sys.modules:
+                integration = _build_sentry_integration(module_path, class_name, kwargs)
+                if integration is not None:
+                    optional_integrations.append(integration)
     _sentry_init(
         dsn=sentry_dsn,
+        auto_enabling_integrations=False,
         traces_sample_rate=1.0,
         traces_sampler=traces_sampler,
         # Traces reach our own services only, through the RPC client's headers
