@@ -1,3 +1,10 @@
+---
+description: Connect the OAuth accounts, API keys and passwords AutoGPT blocks need, add MCP services, and set provider keys as environment variables when self-hosting.
+layout:
+  description:
+    visible: false
+---
+
 # Integrations & Credentials
 
 ## Overview

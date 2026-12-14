@@ -295,7 +295,15 @@ function NewChatIcon() {
 
 export function GroupBody({ children }: { children: ReactNode }) {
   return (
-    <div className="relative ml-[24px] pl-1.5 before:absolute before:inset-y-0 before:left-0 before:w-px before:bg-gradient-to-b before:from-surface-active/70 before:to-transparent">
+    <div
+      className={cn(
+        "relative ml-[24px] pl-3",
+        // A branch to each chat: an elbow from the trunk under the avatar
+        // into the row's middle, and the trunk carried on to the next row.
+        "[&_[data-sidebar=menu-item]]:before:pointer-events-none [&_[data-sidebar=menu-item]]:before:absolute [&_[data-sidebar=menu-item]]:before:-top-1 [&_[data-sidebar=menu-item]]:before:-left-3 [&_[data-sidebar=menu-item]]:before:h-[calc(50%+0.25rem)] [&_[data-sidebar=menu-item]]:before:w-2.5 [&_[data-sidebar=menu-item]]:before:rounded-bl-lg [&_[data-sidebar=menu-item]]:before:border-b [&_[data-sidebar=menu-item]]:before:border-l [&_[data-sidebar=menu-item]]:before:border-border-strong",
+        "[&_[data-sidebar=menu-item]]:after:pointer-events-none [&_[data-sidebar=menu-item]]:after:absolute [&_[data-sidebar=menu-item]]:after:top-1/2 [&_[data-sidebar=menu-item]]:after:bottom-0 [&_[data-sidebar=menu-item]]:after:-left-3 [&_[data-sidebar=menu-item]]:after:border-l [&_[data-sidebar=menu-item]]:after:border-border-strong [&_[data-sidebar=menu-item]:last-child]:after:hidden",
+      )}
+    >
       {children}
     </div>
   );

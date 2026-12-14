@@ -167,3 +167,25 @@ async def test_a_repeated_message_is_measured_as_json_not_by_length(message):
     input_data = block.input_schema(input_message=message, seconds=0, repeat=1_000)
     with pytest.raises(BlockInputError, match="more than the limit"):
         await block.run(input_data=input_data).__anext__()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "block_cls", [GetCurrentTimeBlock, GetCurrentDateBlock, GetCurrentDateAndTimeBlock]
+)
+@pytest.mark.parametrize("repeats, allowed", [(500, True), (501, False)])
+async def test_a_custom_format_is_bounded_in_length(block_cls, repeats, allowed):
+    block = block_cls()
+    input_data = block.input_schema(
+        trigger="Hello",
+        format_type={"discriminator": "strftime", "format": "%d" * repeats},
+    )
+    run = _collect_single_output(
+        block.run(input_data=input_data, execution_context=ExecutionContext())
+    )
+    if not allowed:
+        with pytest.raises(BlockInputError, match="at most 1000"):
+            await run
+        return
+    _, value = await run
+    assert value

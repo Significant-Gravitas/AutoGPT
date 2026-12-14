@@ -78,6 +78,7 @@ from backend.data import bot_installs as bot_installs_db
 from backend.data import db
 from backend.data import dream_pass as dream_pass_db
 from backend.data import memory_schedule as memory_schedule_db
+from backend.data import org_access as org_access_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
 from backend.data import skill_publication as skill_publication_data
@@ -90,6 +91,7 @@ from backend.data.account_erasure.sweep import start_account_erasure_sweep
 from backend.data.activity_event import create_activity_event
 from backend.data.alerts import (
     count_alerts_sent_since,
+    get_alert_condition,
     get_briefing_alert_conditions,
     get_pending_alert_conditions,
     get_users_with_matured_alerts,
@@ -187,6 +189,12 @@ from backend.data.human_review import (
     release_review_claim,
     reopen_review,
     update_review_processed_status,
+)
+from backend.data.mobile_push_device import (
+    delete_mobile_push_device,
+    delete_mobile_push_devices_by_token,
+    get_deliverable_mobile_push_devices,
+    register_mobile_push_device,
 )
 from backend.data.onboarding import increment_onboarding_runs
 from backend.data.org_credit import get_org_credits as _get_org_credits_raw
@@ -565,6 +573,7 @@ class DatabaseManager(AppService):
     delete_content_embedding = _(delete_content_embedding)
 
     # ============ Alerts ============ #
+    get_alert_condition = _(get_alert_condition)
     raise_alert_condition = _(raise_alert_condition)
     resolve_alert_condition = _(resolve_alert_condition)
     # The notification service drives the Alert and Briefing passes from here;
@@ -627,6 +636,10 @@ class DatabaseManager(AppService):
     cleanup_failed_push_subscriptions = _(
         cleanup_failed_subscriptions, name="cleanup_failed_push_subscriptions"
     )
+    register_mobile_push_device = _(register_mobile_push_device)
+    get_deliverable_mobile_push_devices = _(get_deliverable_mobile_push_devices)
+    delete_mobile_push_device = _(delete_mobile_push_device)
+    delete_mobile_push_devices_by_token = _(delete_mobile_push_devices_by_token)
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(reconcile_all_stripe_tiers)
@@ -643,6 +656,8 @@ class DatabaseManager(AppService):
     # ============ Platform Linking ============ #
     # ============ Orgs ============ #
     get_user_default_team = _(get_user_default_team)
+    query_org_access = _(org_access_db.query_org_access)
+    query_own_org_access = _(org_access_db.query_own_org_access)
     is_active_member = _(is_active_member)
     resolve_default_tenancy = _(resolve_default_tenancy)
     resolve_member_tenancy = _(resolve_member_tenancy)
@@ -799,6 +814,7 @@ class DatabaseManager(AppService):
     # preview step uses to refuse a change that could never land.
     list_templates = _(experts_db.list_templates)
     get_template = _(experts_db.get_template)
+    get_held_template = _(experts_db.get_held_template)
     with_bundled_skills = _(experts_db.with_bundled_skills)
     hire_expert = _(experts_db.hire_expert)
     # A hire made in Otto's chat has no page to send its kickoff.
@@ -872,6 +888,10 @@ class DatabaseManager(AppService):
     update_chat_session_title = _(chat_db.update_chat_session_title)
     update_chat_session_llm_route = _(chat_db.update_chat_session_llm_route)
     update_chat_session_autopilot_mode = _(chat_db.update_chat_session_autopilot_mode)
+    update_chat_session_interview_stage = _(chat_db.update_chat_session_interview_stage)
+    update_chat_session_interview_ending = _(
+        chat_db.update_chat_session_interview_ending
+    )
     update_chat_session_pinned = _(chat_db.update_chat_session_pinned)
     set_turn_duration = _(chat_db.set_turn_duration)
     # ChatSession lifecycle primitives.  Three functions cover the
@@ -988,6 +1008,7 @@ class DatabaseManagerClient(AppServiceClient):
     get_user_email_by_id = _(d.get_user_email_by_id)
 
     # Alerts
+    get_alert_condition = _(d.get_alert_condition)
     raise_alert_condition = _(d.raise_alert_condition)
     resolve_alert_condition = _(d.resolve_alert_condition)
     count_scheduled_agents = _(d.count_scheduled_agents)
@@ -1111,6 +1132,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_user_notification_preference = d.get_user_notification_preference
 
     # ============ Alerts ============ #
+    get_alert_condition = d.get_alert_condition
     raise_alert_condition = d.raise_alert_condition
     resolve_alert_condition = d.resolve_alert_condition
     count_scheduled_agents = d.count_scheduled_agents
@@ -1255,6 +1277,10 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     delete_push_subscription = d.delete_push_subscription
     increment_push_fail_count = d.increment_push_fail_count
     cleanup_failed_push_subscriptions = d.cleanup_failed_push_subscriptions
+    register_mobile_push_device = d.register_mobile_push_device
+    get_deliverable_mobile_push_devices = d.get_deliverable_mobile_push_devices
+    delete_mobile_push_device = d.delete_mobile_push_device
+    delete_mobile_push_devices_by_token = d.delete_mobile_push_devices_by_token
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = d.reconcile_all_stripe_tiers
@@ -1267,6 +1293,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Platform Linking ============ #
     find_server_link_owner = d.find_server_link_owner
     get_user_default_team = d.get_user_default_team
+    query_org_access = d.query_org_access
+    query_own_org_access = d.query_own_org_access
     is_active_member = d.is_active_member
     resolve_default_tenancy = d.resolve_default_tenancy
     resolve_member_tenancy = d.resolve_member_tenancy
@@ -1401,6 +1429,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_expert_credentials = d.list_expert_credentials
     list_templates = d.list_templates
     get_template = d.get_template
+    get_held_template = d.get_held_template
     with_bundled_skills = d.with_bundled_skills
     hire_expert = d.hire_expert
     start_expert_kickoff = d.start_expert_kickoff
@@ -1454,6 +1483,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_chat_session_title = d.update_chat_session_title
     update_chat_session_llm_route = d.update_chat_session_llm_route
     update_chat_session_autopilot_mode = d.update_chat_session_autopilot_mode
+    update_chat_session_interview_stage = d.update_chat_session_interview_stage
+    update_chat_session_interview_ending = d.update_chat_session_interview_ending
     update_chat_session_pinned = d.update_chat_session_pinned
     set_turn_duration = d.set_turn_duration
     count_chat_sessions_by_status = d.count_chat_sessions_by_status

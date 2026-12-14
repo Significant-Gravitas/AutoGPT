@@ -1,5 +1,6 @@
 import { fetchRetryingDroppedConnection } from "@/lib/dropped-connection-retry";
 import { routeTemplate } from "@/lib/route-template";
+import { redactURL } from "@/lib/sentry-url-redaction";
 import * as Sentry from "@sentry/nextjs";
 
 interface RequestFailure {
@@ -161,7 +162,9 @@ function isExpected(failure: RequestFailure, route: string) {
 const MAX_DETAIL_LENGTH = 300;
 
 function emit(failure: RequestFailure) {
-  const route = routeTemplate(failure.url);
+  // A shared chat's or a setup link's path is its credential.
+  const url = redactURL(failure.url);
+  const route = routeTemplate(url);
   const message = summarize(failure);
 
   if (isExpected(failure, route)) {
@@ -192,7 +195,7 @@ function emit(failure: RequestFailure) {
       request_failure: {
         method: failure.method,
         route,
-        path: failure.url.split("?")[0],
+        path: url.split("?")[0],
         status: failure.status,
         detail: failure.errorMessage.slice(0, MAX_DETAIL_LENGTH),
       },
@@ -204,7 +207,7 @@ function summarize(
   { method, url, status }: RequestFailure,
   side: "client" | "server" = "client",
 ) {
-  return `Request failed on ${side}: ${method} ${routeTemplate(url)} ${status}`;
+  return `Request failed on ${side}: ${method} ${routeTemplate(redactURL(url))} ${status}`;
 }
 
 function statusClass(status: number) {

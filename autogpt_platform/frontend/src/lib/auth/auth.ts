@@ -68,7 +68,7 @@ import {
   noteSignUp,
 } from "./sign-in-code-emails";
 import { signInCode } from "./sign-in-code-plugin";
-import { JWKS_ALG } from "./service-token";
+import { SIGNING_KEY_OPTIONS } from "./signing-keys";
 import {
   isSignupAllowed,
   readSignupGateConfig,
@@ -76,6 +76,7 @@ import {
 } from "./signup-gate";
 import { supabaseBridge } from "./supabase-bridge";
 import { getMicrosoftLoginProvider } from "./microsoft-login";
+import { nativeMicrosoftIdToken } from "./microsoft-native-sign-in";
 import {
   assertSignInScopes,
   withoutProviderTokens,
@@ -86,7 +87,11 @@ import {
   microsoftLoginProvider,
 } from "./sign-in-connection";
 import { assertMicrosoftSignUpAllowed } from "./microsoft-sign-up-policy";
-import { assertTeamEmailUsesGoogle } from "./team-email-policy";
+import {
+  assertTeamEmailUsesGoogle,
+  CHANGE_EMAIL_PATH,
+  isTeamEmail,
+} from "./team-email-policy";
 import { sendVerificationLink } from "./verification-link";
 
 const baseURL = getAuthBaseURL();
@@ -110,9 +115,14 @@ function getSocialProviders() {
   if (apple) providers.apple = apple;
 
   const microsoft = getMicrosoftLoginProvider();
-  return microsoft
-    ? { ...providers, microsoft: microsoftLoginProvider(microsoft) }
-    : providers;
+  if (!microsoft) return providers;
+  return {
+    ...providers,
+    microsoft: {
+      ...microsoftLoginProvider(microsoft),
+      ...nativeMicrosoftIdToken(microsoft),
+    },
+  };
 }
 
 async function findAppleAccountUser(
@@ -219,6 +229,14 @@ export const auth = betterAuth({
       if (signUpEmail) {
         assertSignUpPolicy(signUpEmail, ctx);
       }
+      // A change of address too, as in user.update.before, but here before the
+      // lookup, so a team address is answered alike with or without an account.
+      if (
+        ctx.path === CHANGE_EMAIL_PATH &&
+        typeof ctx.body?.newEmail === "string"
+      ) {
+        await assertEmailChangePolicy(ctx, ctx.body.newEmail);
+      }
     }),
     // A reset link only reaches whoever holds the address it was mailed to,
     // so opening one verifies that address, if it is still the account's: an
@@ -306,6 +324,11 @@ export const auth = betterAuth({
         },
       },
       update: {
+        // An address an account moves to without proving it gets the same
+        // team-address rule as a sign-up (team-email-policy.ts).
+        before: async (user: { email?: string }, ctx: HookContext) => {
+          if (user.email) assertTeamEmailUsesGoogle(user.email, ctx);
+        },
         // updateUserByEmail (fired when a change-email link is confirmed)
         // runs this hook post-commit; mirror the now-verified email onto the
         // platform User row so notifications/Stripe track the confirmed
@@ -527,12 +550,13 @@ export const auth = betterAuth({
       // confirmation link sent to their CURRENT address. That's the
       // anti-takeover protection Supabase's secure-email-change gave us, so
       // the backend mailer (Postmark) must be configured for it to work in
-      // production. Unverified users (email verification is off) have the
-      // change applied immediately with no email. `sendChangeEmailVerification`
-      // is NOT a Better Auth key; the real ones are `sendChangeEmailConfirmation`
-      // (verified path) + `updateEmailWithoutVerification` (unverified path).
+      // production. An unverified user's change applies at once only with
+      // email verification off; with it on, it waits for the link Better Auth
+      // mails the new address. `sendChangeEmailVerification` is NOT a Better
+      // Auth key; the real ones are `sendChangeEmailConfirmation` (verified
+      // path) + `updateEmailWithoutVerification` (unverified path).
       enabled: true,
-      updateEmailWithoutVerification: true,
+      updateEmailWithoutVerification: !requireEmailVerification,
       sendChangeEmailConfirmation: async ({
         user,
         newEmail,
@@ -561,11 +585,8 @@ export const auth = betterAuth({
       schema: {
         jwks: { modelName: "UserAuthJwks" },
       },
-      jwks: {
-        // Shared with mintServiceToken — whichever signs first creates the
-        // JWKS keypair, so the two must never disagree.
-        keyPairConfig: { alg: JWKS_ALG },
-      },
+      // Shared with mintServiceToken, so the two never disagree on the key.
+      ...SIGNING_KEY_OPTIONS,
       jwt: {
         issuer: baseURL,
         // The Python backend validates `aud == "authenticated"` — the same
@@ -606,6 +627,21 @@ function assertSignUpPolicy(email: string, ctx: { path?: string } | null) {
       message: decision.reason ?? "Signups are not allowed.",
     });
   }
+}
+
+async function assertEmailChangePolicy(
+  ctx: { path?: string; headers?: Headers },
+  newEmail: string,
+) {
+  if (!isTeamEmail(newEmail)) return;
+  // Read as the endpoint will, a bearer token included: this hook runs before
+  // the bearer plugin's.
+  const session = await auth.api.getSession({
+    headers: ctx.headers ?? new Headers(),
+    query: { disableCookieCache: true, disableRefresh: true },
+  });
+  if (!session || session.user.emailVerified === true) return;
+  assertTeamEmailUsesGoogle(newEmail, ctx);
 }
 
 // IP and email-domain blocks from /admin/users (access-blocks.ts) and the ban

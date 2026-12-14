@@ -36,6 +36,7 @@ from typing import IO, Any
 import httpx
 import keyring
 
+from . import sign_in_pages
 from .audit import _fallback_path
 from .config import ShimConfig, _canonical_endpoint
 
@@ -141,6 +142,21 @@ class OAuthDenied(ValueError):
     show, unlike other failures, whose text can hold a token."""
 
 
+class SignInTimedOut(ValueError):
+    """Nobody finished the sign-in in the browser within the time the
+    callback waits (CALLBACK_TIMEOUT_SECONDS)."""
+
+
+class CallbackPortsBusy(RuntimeError):
+    """Every port the sign-in may come back to on this computer is taken:
+    `first` to `last`, the ones that were tried."""
+
+    def __init__(self, first: int, last: int) -> None:
+        super().__init__(f"Could not bind OAuth callback on ports {first}-{last}")
+        self.first = first
+        self.last = last
+
+
 @dataclass(frozen=True)
 class CredentialScope:
     backend_url: str
@@ -170,6 +186,22 @@ class CredentialScope:
 
 
 @dataclass(frozen=True)
+class KeptSignIn:
+    """Where a deployment's sign-in is kept on this computer, and where
+    AutoGPT is asked to end it: what ends the sign-in later with no
+    configuration to load (end_kept_sign_in). The Windows app writes one
+    down for each address it is started for, and its removal ends each
+    (tray/hooks.py): the config file that named the address may be gone by
+    then, or name another."""
+
+    # The keychain's entry: its service and the name the record is under.
+    service: str
+    entry: str
+    revoke_url: str
+    client_id: str
+
+
+@dataclass(frozen=True)
 class RefreshedTokens:
     """The pair a refresh exchange returned, and the refresh token it used up."""
 
@@ -182,6 +214,12 @@ class SignInBusyError(RuntimeError):
     """Another use of this deployment's stored sign-in, most likely another
     process's, kept its turn (KeychainTokenStore.turn) for as long as this
     one could wait. Its text is safe to show."""
+
+
+class RefreshNotSentError(RuntimeError):
+    """A refresh's caller said, at the last step before the request, that
+    nothing is to be sent (OAuthFlow's `may_send`, refresh_token). Nothing
+    was: the stored sign-in is as it was."""
 
 
 class ExchangeTimeoutError(TimeoutError):
@@ -524,6 +562,30 @@ class KeychainTokenStore:
             else:
                 await _let_go(turn)
 
+    def kept(self) -> KeptSignIn:
+        """Where this deployment's sign-in is kept and revoked, to be
+        written down."""
+        return KeptSignIn(
+            service=KEYCHAIN_SERVICE,
+            entry=self._record_key,
+            revoke_url=self.scope.revoke_url,
+            client_id=self.scope.client_id,
+        )
+
+    def signed_in(self) -> bool:
+        """Whether a sign-in for this deployment is kept on this computer,
+        read in the caller's own thread. A record that can't be verified
+        is none: a new sign-in replaces it.
+
+        Not a coroutine like the reads below, for `connect`, which reads
+        it in a thread it can stop waiting for: a keychain that waits to
+        be unlocked holds the read, and a thread of the event loop's is one
+        the program's end waits for."""
+        try:
+            return self._read_record() is not None
+        except CredentialScopeError:
+            return False
+
     async def get_access_token(self) -> str | None:
         record = await asyncio.to_thread(self._read_record)
         return record["access_token"] if record is not None else None
@@ -638,6 +700,209 @@ class KeychainTokenStore:
         return {"access_token": record["access_token"], "refresh_token": record["refresh_token"]}
 
 
+def _revocation(token: str, token_type_hint: str, client_id: str) -> dict[str, str]:
+    """What AutoGPT is sent to revoke one token. The desktop shim is a
+    public client, so it sends the well-known client id with an empty
+    secret."""
+    return {
+        "token": token,
+        "token_type_hint": token_type_hint,
+        "client_id": client_id,
+        "client_secret": "",
+    }
+
+
+# How long the end of a kept sign-in waits for the stored sign-in's turn
+# before it goes on without it: AutoGPT is asked to end what is kept at
+# once either way, and removal doesn't put that off for another process's
+# refresh.
+_END_TURN_SECONDS = 3.0
+# The least time AutoGPT is given to answer about a sign-in, whatever is
+# left of the time for all of them, counted from the moment it is asked:
+# after the wait for the sign-in's turn and the read of the keychain,
+# either of which can have used up what there was. With none left, an
+# entry was deleted with AutoGPT never asked, and nothing was left on this
+# computer to ask it with.
+_ASK_SECONDS_AT_LEAST = 3.0
+
+
+@dataclass(frozen=True)
+class Ended:
+    """What ending a kept sign-in came to (end_kept_sign_in)."""
+
+    # "none" where no sign-in was kept there, "revoked" where AutoGPT took
+    # the revocations, and "deleted" where only this computer's copy is
+    # gone (AutoGPT goes on accepting that sign-in until it runs out).
+    # Without the turn nothing is deleted: "revoked" then too, or "kept"
+    # where AutoGPT did not take them.
+    said: str
+    # Whether it was done in the stored sign-in's turn. Where not, another
+    # process had the turn, between its look at the keychain and its
+    # write: this computer's copy is still there, and what that process
+    # stores will be. The keychain is looked at again, and the entry
+    # deleted, once the turn is had (end_what_was_stored_since).
+    in_turn: bool
+
+
+def end_kept_sign_in(kept: KeptSignIn, *, seconds: float) -> Ended:
+    """End the sign-in `kept` names, with no configuration loaded: read
+    what the keychain holds for it, ask AutoGPT to revoke that within
+    `seconds`, and delete the entry whether or not AutoGPT answered. For
+    when the program is being removed: a sign-in left in the keychain
+    would outlive it, with nothing on the computer to show or delete it.
+
+    In the stored sign-in's turn where that is had within
+    _END_TURN_SECONDS, so that a refresh under way in another process (an
+    install the command made, for the same account) ends first, and the
+    pair revoked is the one it stored. Where it is not had, AutoGPT is
+    asked to end what is kept all the same, at once, and the answer says
+    so (Ended.in_turn). The entry is then not deleted here. The process
+    that has the turn is between its look at the keychain and its write,
+    and the keychain can't compare and delete in one step: a pair it
+    stored a moment before the delete went unread, and nobody asked
+    AutoGPT to end it. Nothing is written to the keychain outside the
+    turn. The entry goes at the look that follows, in the turn
+    (end_what_was_stored_since).
+
+    The tokens are sent to `kept.revoke_url` only where the stored sign-in
+    itself names that address and that client. The entry binds a sign-in to
+    the deployment it was made with, and a note of where to revoke that
+    says otherwise is not followed: the entry is deleted, and nothing is
+    sent."""
+    give_up = time.monotonic() + max(seconds, 0.0)
+    turn = _Turn(kept.entry)
+    try:
+        in_turn = _took(turn, min(max(seconds, 0.0), _END_TURN_SECONDS))
+        return Ended(_end_what_is_kept(kept, give_up, in_turn=in_turn), in_turn)
+    finally:
+        turn.release()
+
+
+def end_what_was_stored_since(kept: KeptSignIn, *, seconds: float) -> str | None:
+    """Wait for the stored sign-in's turn, for `seconds` at most, and end
+    what the keychain holds for `kept` by then, as end_kept_sign_in does:
+    what that came to, or None where the turn was another process's for
+    all of that time, and nothing more was looked at.
+
+    For a sign-in that AutoGPT was asked to end without its turn, whose
+    entry is still there. The process that had the turn was between its
+    look at the keychain and its write (a refresh whose exchange was
+    under way, a sign-in being stored), and may have stored another pair
+    since, which nobody asked AutoGPT to end. Once the turn is had here,
+    that write is over, and a refresh that waits behind this one stores
+    nothing: the token it would use up is gone (store_refreshed)."""
+    give_up = time.monotonic() + max(seconds, 0.0)
+    turn = _Turn(kept.entry)
+    try:
+        if not _took(turn, max(seconds, 0.0)):
+            return None
+        return _end_what_is_kept(kept, give_up, in_turn=True)
+    finally:
+        turn.release()
+
+
+def _took(turn: _Turn, wait: float) -> bool:
+    """Take `turn` within `wait` seconds, and say whether it was had."""
+    try:
+        turn.take(wait)
+    except SignInBusyError:
+        return False
+    return True
+
+
+def _end_what_is_kept(kept: KeptSignIn, give_up: float, *, in_turn: bool) -> str:
+    """Read what the keychain holds for `kept`, ask AutoGPT to revoke it
+    until `give_up` (time.monotonic), and, in the stored sign-in's turn,
+    delete the entry whether or not AutoGPT answered: "none", "revoked" or
+    "deleted" (Ended.said).
+
+    Without the turn (`in_turn` false) the entry is left where it is:
+    "revoked" where AutoGPT took the revocations, and "kept" where it did
+    not. It is deleted by the look that follows, in the turn
+    (end_kept_sign_in says why).
+
+    AutoGPT is asked before an entry goes, and at once where the turn is
+    another program's: for _ASK_SECONDS_AT_LEAST where `give_up` is sooner
+    than that, counted from once the keychain has been read."""
+    try:
+        stored = keyring.get_password(kept.service, kept.entry)
+    except Exception as exc:
+        # Not readable (a keychain that is locked): there is nothing to
+        # send, and in the turn the entry is still deleted where it can be.
+        logger.warning("A kept sign-in could not be read: %s", type(exc).__name__)
+        stored = ""
+    if stored is None:
+        return "none"
+    give_up = max(give_up, time.monotonic() + _ASK_SECONDS_AT_LEAST)
+    revoked = False
+    try:
+        revoked = _ask_to_revoke(kept, stored, give_up)
+    finally:
+        if in_turn:
+            try:
+                keyring.delete_password(kept.service, kept.entry)
+            except keyring.errors.PasswordDeleteError:
+                pass
+    if not in_turn:
+        return "revoked" if revoked else "kept"
+    return "revoked" if revoked else "deleted"
+
+
+def _ask_to_revoke(kept: KeptSignIn, stored: str, give_up: float) -> bool:
+    """Ask AutoGPT to revoke the tokens `stored` holds, until `give_up`
+    (time.monotonic): whether it took them all."""
+    try:
+        record = json.loads(stored)
+        scope = record["scope"]
+        its_own = (scope["revoke_url"], scope["client_id"]) == (kept.revoke_url, kept.client_id)
+        tokens = [(record[hint], hint) for hint in ("access_token", "refresh_token")]
+        if not all(isinstance(token, str) and token for token, _hint in tokens):
+            raise ValueError
+    except (ValueError, TypeError, KeyError):
+        logger.warning("What the keychain holds is not a sign-in that can be revoked")
+        return False
+    if not its_own:
+        logger.warning("The kept sign-in is for another address than was written down for it")
+        return False
+    left = give_up - time.monotonic()
+    if left <= 0:
+        logger.warning("No time left to ask AutoGPT to end a sign-in")
+        return False
+    took: list[str] = []
+
+    def ask(token: str, hint: str) -> None:
+        try:
+            with httpx.Client(timeout=left) as client:
+                answer = client.post(kept.revoke_url, json=_revocation(token, hint, kept.client_id))
+                answer.raise_for_status()
+        except Exception as exc:
+            # Its kind and not its text, which can hold a token.
+            logger.warning("AutoGPT was not asked to end a sign-in: %s", type(exc).__name__)
+        else:
+            took.append(hint)
+
+    # Each of the two in a thread of its own, and neither waits for the
+    # other: this computer's copy is deleted next, and a refresh token
+    # that was not sent, because the access token's request had failed or
+    # was still waiting for its answer, could never be sent again. AutoGPT
+    # ends the access tokens of a refresh token it revokes, so that
+    # request alone still ends the sign-in.
+    #
+    # And in threads that the wait is given up on: a timeout of the
+    # client's is for each read, and an address that answers a byte at a
+    # time would hold the removal for as long as it liked.
+    asking = [
+        threading.Thread(target=ask, args=one, name="ends-a-sign-in", daemon=True) for one in tokens
+    ]
+    for thread in asking:
+        thread.start()
+    for thread in asking:
+        thread.join(max(give_up - time.monotonic(), 0.0))
+    if any(thread.is_alive() for thread in asking):
+        logger.warning("AutoGPT gave no answer in time when asked to end a sign-in")
+    return len(took) == len(tokens)
+
+
 # The longest reason from a denied sign-in the terminal shows.
 _OAUTH_ERROR_CHARS = 300
 
@@ -661,9 +926,18 @@ class OAuthFlow:
     # and fetch through the External API.
     SCOPES = ["CONNECT_LOCAL_EXECUTOR"]
 
-    def __init__(self, config: ShimConfig, token_store: KeychainTokenStore) -> None:
+    def __init__(
+        self,
+        config: ShimConfig,
+        token_store: KeychainTokenStore,
+        *,
+        may_send: Callable[[], bool] | None = None,
+    ) -> None:
         self.config = config
         self.token_store = token_store
+        # Whether a refresh may still send its request, asked at the last
+        # step before it does (refresh_token). None: it always may.
+        self._may_send = may_send
         self._scope = CredentialScope.from_config(config)
         self._ensure_scope()
 
@@ -678,8 +952,15 @@ class OAuthFlow:
                 "Run `autogpt-shim auth` with the intended deployment configuration."
             )
 
-    def run(self) -> None:
-        """Execute the full auth flow interactively."""
+    def run(self, *, ask: Callable[[str, int], None] | None = None) -> None:
+        """Execute the full auth flow interactively.
+
+        `ask` sends the person to the sign-in page in the caller's own
+        way and words: it is given the page's address, and the port on
+        this computer the sign-in comes back to. With one, nothing is
+        printed here and no browser is opened (`connect`, which opens none
+        where there is no screen to open it on). Without, as `auth` does
+        it: the address is printed and a browser opened on it."""
         code_verifier, code_challenge = self._generate_pkce_pair()
         state = secrets.token_urlsafe(32)
         server, auth_code, oauth_error, callback_port = self._bind_callback_server(
@@ -691,18 +972,35 @@ class OAuthFlow:
             redirect_port=callback_port,
         )
 
-        print("\nOpening browser for AutoGPT authentication...")
-        print(f"If it doesn't open automatically, visit:\n  {auth_url}\n")
-        webbrowser.open(auth_url)
+        if ask is None:
+            print("\nOpening browser for AutoGPT authentication...")
+            print(f"If it doesn't open automatically, visit:\n  {auth_url}\n")
+            webbrowser.open(auth_url)
+        else:
+            try:
+                ask(auth_url, callback_port)
+            except BaseException:
+                # The wait below is what closes the port otherwise.
+                server.server_close()
+                raise
 
         code = self._wait_for_callback(server, auth_code, oauth_error)
         tokens = asyncio.run(self._exchange_code(code, code_verifier, redirect_port=callback_port))
         self._ensure_scope()
         asyncio.run(self.token_store.store_tokens(tokens["access_token"], tokens["refresh_token"]))
-        print("Authentication successful. Tokens stored in OS keychain.")
+        if ask is None:
+            print("Authentication successful. Tokens stored in OS keychain.")
 
     async def refresh_token(self) -> None:
         """Use the stored refresh token to obtain a new access token.
+
+        The flow's `may_send`, where it was given one, is asked immediately
+        before the exchange, with the record's turn held and the stored
+        token read: the last point at which nothing has been sent, however
+        long the waits before it took. Where it says no,
+        RefreshNotSentError is raised and nothing is exchanged. A pair that
+        an earlier exchange brought and that waits to be stored is stored
+        whatever it says: nothing is sent for it.
 
         The platform rotates the refresh token on every exchange, so once one
         goes through the token the keychain holds is used up, and sending it
@@ -731,6 +1029,8 @@ class OAuthFlow:
             if tokens is None:
                 if not refresh:
                     raise ValueError("No refresh token stored. Run `autogpt-shim auth` first.")
+                if self._may_send is not None and not self._may_send():
+                    raise RefreshNotSentError
                 tokens = await self._exchange_refresh_token(refresh)
                 self.token_store.unsaved_refresh = tokens
             self._ensure_scope()
@@ -792,12 +1092,7 @@ class OAuthFlow:
                     self._ensure_scope()
                     resp = await client.post(
                         self._scope.revoke_url,
-                        json={
-                            "token": token,
-                            "token_type_hint": token_type_hint,
-                            "client_id": self._scope.client_id,
-                            "client_secret": "",
-                        },
+                        json=_revocation(token, token_type_hint, self._scope.client_id),
                     )
                     resp.raise_for_status()
             self._ensure_scope()
@@ -836,6 +1131,7 @@ class OAuthFlow:
     ) -> tuple[_CallbackServer, list[str], list[str], int]:
         auth_code: list[str] = []
         oauth_error: list[str] = []
+        autogpt = sign_in_pages.autogpt_address(self._scope.authorize_url)
 
         class CallbackHandler(BaseHTTPRequestHandler):
             timeout = CALLBACK_READ_TIMEOUT_SECONDS
@@ -857,31 +1153,31 @@ class OAuthFlow:
                 state = params.get("state", [""])[0]
                 if parsed.path != "/callback":
                     self.send_response(404)
-                    message = b"Not found"
-                elif not secrets.compare_digest(state.encode(), expected_state.encode()):
+                    self.end_headers()
+                    self.wfile.write(b"Not found")
+                    return
+                if not secrets.compare_digest(state.encode(), expected_state.encode()):
                     # Not this sign-in's redirect: a tab left from an earlier
                     # attempt, or any page the browser loaded requesting this
                     # URL. Refused, and the wait goes on, so neither can end
                     # the sign-in.
-                    self.send_response(400)
-                    message = (
-                        b"This sign-in link is not from the current attempt. "
-                        b"Finish signing in from the newest browser tab."
-                    )
+                    page = sign_in_pages.NOT_THIS_SIGN_IN
                 elif "error" in params:
                     oauth_error.append(_oauth_error_text(params))
-                    self.send_response(400)
-                    message = b"Authentication was denied or failed."
+                    page = sign_in_pages.REFUSED
                 elif "code" in params and params["code"][0]:
                     auth_code.append(params["code"][0])
-                    self.send_response(200)
-                    message = b"<h1>Authenticated! You can close this tab.</h1>"
+                    page = sign_in_pages.APPROVED
                 else:
                     oauth_error.append("No authorization code received")
-                    self.send_response(400)
-                    message = b"Authentication failed: no authorization code."
+                    page = sign_in_pages.UNFINISHED
+                body = sign_in_pages.render(page, autogpt)
+                self.send_response(page.status)
+                for header, value in sign_in_pages.HEADERS:
+                    self.send_header(header, value)
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(message)
+                self.wfile.write(body)
 
             def log_message(self, *args):
                 pass
@@ -907,7 +1203,7 @@ class OAuthFlow:
                     server.server_close()
                     continue
             return server, auth_code, oauth_error, port
-        raise RuntimeError(f"Could not bind OAuth callback on ports {first_port}-{last_port}")
+        raise CallbackPortsBusy(first_port, last_port)
 
     @staticmethod
     def _wait_for_callback(
@@ -944,7 +1240,7 @@ class OAuthFlow:
         if not auth_code:
             if oauth_error:
                 raise OAuthDenied(oauth_error[0])
-            raise ValueError("OAuth callback timed out")
+            raise SignInTimedOut("OAuth callback timed out")
         return auth_code[0]
 
     async def _exchange_code(

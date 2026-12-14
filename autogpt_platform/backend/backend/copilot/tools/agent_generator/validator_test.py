@@ -2,6 +2,7 @@
 
 import pytest
 
+from backend.blocks.ayrshare.post_to_x import PostToXBlock
 from backend.blocks.data_manipulation import CreateListBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 
@@ -112,6 +113,19 @@ class TestValidateBlockExistence:
 
         assert v.validate_block_existence(agent, []) is False
         assert "missing a 'block_id'" in v.errors[0]
+
+    def test_switched_off_block_fails_and_names_its_replacement(self):
+        # The generator's block list holds switched-off blocks too, but saving
+        # refuses them, so it must hear which block to use instead.
+        x_block_id = PostToXBlock().id
+        v = AgentValidator()
+        node = _make_node(node_id="n1", block_id=x_block_id)
+        agent = _make_agent(nodes=[node])
+
+        assert v.validate_block_existence(agent, [_make_block(x_block_id)]) is False
+        assert len(v.errors) == 1
+        assert "switched off" in v.errors[0]
+        assert '"Twitter Post Tweet"' in v.errors[0]
 
 
 # ============================================================================
@@ -1092,6 +1106,42 @@ class TestMCPToolDynamicSinks:
         agent = _make_agent(nodes=[node])
         assert v.validate_sink_input_existence(agent, [self._mcp_block()]) is True
 
+    def test_many_links_into_one_node_merge_its_tool_arguments_once(self):
+        merges = 0
+
+        class CountingArguments(dict):
+            def __iter__(self):
+                nonlocal merges
+                merges += 1
+                return super().__iter__()
+
+            def keys(self):
+                nonlocal merges
+                merges += 1
+                return super().keys()
+
+        link_count = 200
+        node = self._mcp_node()
+        node["input_default"]["tool_input_schema"]["properties"] = CountingArguments(
+            {f"argument_{i}": {"type": "string"} for i in range(link_count)}
+        )
+        links = [
+            _make_link(
+                source_id="src",
+                source_name="out",
+                sink_id="mcp-1",
+                sink_name=f"argument_{i}",
+            )
+            for i in range(link_count)
+        ]
+        agent = _make_agent(nodes=[node], links=links)
+
+        assert (
+            AgentValidator().validate_sink_input_existence(agent, [self._mcp_block()])
+            is True
+        )
+        assert merges < link_count
+
 
 class TestNestedChainsThroughUntypedFields:
     """_#_ chains through untyped/Any levels are resolved dynamically at run
@@ -1528,6 +1578,19 @@ class TestListIndexLinks:
         is_valid, error = AgentValidator().validate(agent, self._blocks())
         assert error is None
         assert is_valid is True
+
+    def test_only_input_pins_spend_the_list_padding_budget(self):
+        path = "_$_0_#_items_$_10000"
+        blocks = self._blocks()
+        source = self._agent(source_name="list" + path)
+        is_valid, error = AgentValidator().validate(source, blocks)
+        assert is_valid, error
+
+        pin = "values" + path
+        for agent in (self._agent(sink_name=pin), self._agent(list_defaults={pin: 1})):
+            is_valid, error = AgentValidator().validate(agent, blocks)
+            assert not is_valid
+            assert error is not None and "dynamic list padding exceeds" in error
 
     @pytest.mark.parametrize(
         "sink_name, expected",

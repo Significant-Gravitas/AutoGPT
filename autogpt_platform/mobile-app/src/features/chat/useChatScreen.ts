@@ -28,6 +28,8 @@ export function useChatScreen(routeSessionID: unknown) {
     enabled: expertID !== null,
   });
 
+  const expert = experts.data?.find((item) => item.id === expertID);
+
   function readIdentity() {
     if (!detail.data) return null;
     if (!expertID) {
@@ -39,7 +41,6 @@ export function useChatScreen(routeSessionID: unknown) {
       };
     }
     if (experts.isPending) return null;
-    const expert = experts.data?.find((item) => item.id === expertID);
     if (!expert)
       return { name: "Expert", role: null, avatar: null, tint: null };
     return {
@@ -70,6 +71,8 @@ export function useChatScreen(routeSessionID: unknown) {
     refetch: detail.refetch,
     expertID,
     identity: readIdentity(),
+    // Never the "Expert" stand-in: an expert who is gone or still loading has no name.
+    recipientName: expertID ? (expert?.name ?? null) : OTTO_NAME,
     newChat,
     isFilesOpen,
     openFiles,

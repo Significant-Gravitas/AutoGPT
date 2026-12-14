@@ -15,7 +15,7 @@ from backend.copilot.context import get_workspace_manager
 from backend.copilot.model import ChatSession, get_chat_session_metadata
 from backend.data.db_accessors import experts_db, library_db, store_db
 from backend.data.redis_client import get_redis_async
-from backend.executor.scheduler import GraphExecutionJobInfo
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.clients import get_scheduler_client
 
@@ -498,7 +498,7 @@ def _teammate(expert: Expert) -> _Found:
 
 
 async def _template(template_id: str, user_id: str) -> ExpertTemplate | None:
-    template = await experts_db().get_template(template_id)
+    template = await experts_db().get_template(template_id, user_id)
     if template is None:
         return None
     [card] = await experts_db().with_bundled_skills([template], user_id)
