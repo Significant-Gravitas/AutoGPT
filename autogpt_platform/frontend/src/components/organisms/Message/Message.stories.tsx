@@ -80,7 +80,12 @@ export const LinkSafetyModal: Story = {
   name: "LinkSafetyModal",
   render: () => (
     <div className="flex flex-col gap-4">
-      <Text variant="body-tight" as="p" className="text-foreground-tertiary">
+      <Text
+        variant="body"
+        leading="5"
+        as="p"
+        className="text-foreground-tertiary"
+      >
         Click the external link below to trigger the link safety modal. Verify
         that both &quot;Copy link&quot; and &quot;Open link&quot; buttons are
         visible.
@@ -116,6 +121,22 @@ export const WithTable: Story = {
         ].join("")}
       </AssistantMessage>
     </div>
+  ),
+};
+
+export const WithHeadings: Story = {
+  render: () => (
+    <AssistantMessage>
+      {[
+        "# Quarterly review\n\n",
+        "Running text sits at the reply's own size, so the headings below read as section breaks.\n\n",
+        "## Revenue\n\nUp 12% on the quarter, led by renewals.\n\n",
+        "### By region\n\nEurope grew fastest.\n\n",
+        "#### Notes\n\nFigures exclude one-off credits.\n\n",
+        "##### Method\n\nBooked revenue, not billed.\n\n",
+        "###### Source\n\nFinance export, week 13.",
+      ].join("")}
+    </AssistantMessage>
   ),
 };
 

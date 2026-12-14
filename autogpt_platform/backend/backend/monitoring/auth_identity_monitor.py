@@ -10,7 +10,7 @@ when a user reports a broken account.
 """
 
 import logging
-import time
+from time import monotonic
 
 from backend.util.clients import (
     get_database_manager_client,
@@ -30,7 +30,7 @@ _collisions_paged_at: dict[str, float] = {}
 
 
 def _has_unpaged_collision(collided_ids: list[str]) -> bool:
-    now = time.monotonic()
+    now = monotonic()
     for stale in [
         identity_id
         for identity_id, paged_at in _collisions_paged_at.items()

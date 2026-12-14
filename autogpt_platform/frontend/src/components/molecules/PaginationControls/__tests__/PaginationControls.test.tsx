@@ -70,4 +70,20 @@ describe("PaginationControls", () => {
     await userEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(push).toHaveBeenCalledWith("/admin/marketplace?p=2");
   });
+
+  it("hands the page to onPageChange instead of the URL when given one", async () => {
+    const onPageChange = vi.fn();
+    render(
+      <PaginationControls
+        currentPage={2}
+        totalPages={3}
+        onPageChange={onPageChange}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    expect(onPageChange).toHaveBeenCalledWith(3);
+    expect(push).not.toHaveBeenCalled();
+  });
 });

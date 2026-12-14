@@ -52,6 +52,34 @@ describe("requireSignInCode", () => {
     ).toBeUndefined();
   });
 
+  it("refuses the app instead of emailing a code it has no page for", async () => {
+    const source: ValidateUserInfoSource = {
+      method: "oauth",
+      action: "link-account",
+      oauth: { providerId: "google", profile: {} },
+    };
+    const fromApp = new Proxy(
+      { headers: new Headers({ "X-AutoGPT-Native": "1" }) },
+      {
+        get(target, key) {
+          if (key === "headers" || key === "request") {
+            return Reflect.get(target, key);
+          }
+          throw new Error("the hook should not need the request for this");
+        },
+      },
+    ) as unknown as GenericEndpointContext;
+    expect(
+      await requireSignInCode(
+        {
+          user: { email: "pat@company.example", emailVerified: true },
+          source,
+        },
+        fromApp,
+      ),
+    ).toEqual({ error: "account_not_linked" });
+  });
+
   it("asks nothing of a sign-up or a returning sign-in", async () => {
     for (const action of ["create-user", "sign-in"] as const) {
       const source: ValidateUserInfoSource = {

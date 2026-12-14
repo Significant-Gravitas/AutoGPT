@@ -2,6 +2,8 @@
 Thanks for helping with AutoGPT! This page is the short version: what we ask of every
 pull request, and where the detailed guides are.
 
+New here? Start at [agpt.co/docs/contribute](https://agpt.co/docs/contribute), which gives a first step for each kind of contribution.
+
 [dev channel]: https://discord.com/channels/1092243196446249134/1095817829405704305
 
 ## Contributing to the AutoGPT Platform Folder
@@ -38,7 +40,7 @@ All contributions to [the autogpt_platform folder](https://github.com/Significan
 | Work on the frontend | [Frontend contributing guide](autogpt_platform/frontend/CONTRIBUTING.md) and [frontend testing](autogpt_platform/frontend/TESTING.md) |
 | Test the backend | [Backend testing guide](autogpt_platform/backend/TESTING.md) |
 | Build a block | [Build your own Blocks](docs/platform/new_blocks.md) and the [Block SDK Guide](docs/platform/block-sdk-guide.md) |
-| Change the documentation | [Contributing to the Docs](docs/platform/contributing/contributing-to-the-docs.md) |
+| Change the documentation | [Contributing to the docs](docs/contribute/contributing-to-the-docs.md) |
 | Report a security issue | [Security policy](SECURITY.md) |
 
 Everyone taking part is expected to follow our [Code of Conduct](CODE_OF_CONDUCT.md).

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
 import { ArtifactSkeleton } from "./ArtifactSkeleton";
 import {
   buildReactArtifactSrcDoc,
@@ -62,9 +63,8 @@ export function ArtifactReactPreview({ source, title }: Props) {
   }
 
   return (
-    <iframe
-      sandbox="allow-scripts"
-      srcDoc={srcDoc}
+    <SandboxedHtmlFrame
+      html={srcDoc}
       className="h-full w-full border-0"
       title={`${title} preview`}
     />
