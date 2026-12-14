@@ -280,6 +280,41 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
     assert names == (expected if from_outside else [])
 
 
+def test_learned_card_options_are_judged_even_when_no_row_matches() -> None:
+    learned = PageTableColumn(
+        field="stage", type=FieldType.SELECT, options=["Learned stage"]
+    )
+    title = PageTableColumn(field="deal", type=FieldType.TEXT)
+    source = {"collection_id": "c1", "collection_name": "Pipeline"}
+    cards = PageCollectionCards.model_validate(
+        {
+            **source,
+            "kind": "collection_cards",
+            "index": 0,
+            "card_title": title,
+            "card_fields": [learned],
+            "rows": [],
+            "total": 0,
+        }
+    )
+    board = PageCollectionBoard.model_validate(
+        {
+            **source,
+            "kind": "collection_board",
+            "index": 1,
+            "group_by": "deal",
+            "card_title": learned,
+            "card_fields": [],
+            "columns": [],
+            "read_only": True,
+        }
+    )
+
+    for section in (cards, board):
+        parts = _outside_parts(ResolvedPage(title="Leads", sections=[section]))
+        assert ["Learned stage"] in parts, section.kind
+
+
 def _table(
     index: int,
     fields: list[str],

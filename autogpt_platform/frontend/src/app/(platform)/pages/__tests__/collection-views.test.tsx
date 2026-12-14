@@ -9,11 +9,15 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { runInputs } from "../../collections/components/RowButtons/helpers";
 import PageViewPage from "../[id]/page";
 
 const mockToast = vi.hoisted(() => vi.fn());
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
   ...(await importOriginal<
@@ -118,6 +122,24 @@ function page(): ResolvedPage {
   } as unknown as ResolvedPage;
 }
 
+/** setTimeout on a clock the test can move, so a run's status check is
+ * taken when the test says rather than after the real wait. */
+function pollUnderTestClock() {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
+  return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+}
+
+/** Fires every waiting timer, the poll's whatever its delay, until *seen* holds. */
+async function untilPolled(seen: () => void) {
+  await vi.waitFor(async () => {
+    await vi.runOnlyPendingTimersAsync();
+    seen();
+  });
+}
+
 function serve() {
   const edits: { row: string; body: unknown }[] = [];
   server.use(
@@ -168,6 +190,38 @@ test("dropping a card in its own column writes nothing", async () => {
   expect(edits).toEqual([]);
 });
 
+test("a refused move says to move the card again, not to save", async () => {
+  mockToast.mockClear();
+  serve();
+  server.use(
+    http.patch("/api/proxy/api/collections/ideas/rows/:rowID", () =>
+      HttpResponse.json(
+        { detail: "This row changed since you opened it" },
+        { status: 409 },
+      ),
+    ),
+  );
+  render(<PageViewPage />);
+
+  const newColumn = await screen.findByRole("region", { name: "New" });
+  fireEvent.dragStart(
+    within(newColumn)
+      .getByText("cohort retention chart")
+      .closest("[draggable]")!,
+  );
+  const posted = screen.getByRole("region", { name: "Posted" });
+  fireEvent.dragOver(posted);
+  fireEvent.drop(posted);
+
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "This row changed since you opened it",
+      description: "Move the card again to replace it with yours.",
+    }),
+  );
+  expect(mockToast).toHaveBeenCalledTimes(1);
+});
+
 test("the move picker can take a card out of every column", async () => {
   const edits = serve();
   render(<PageViewPage />);
@@ -209,9 +263,10 @@ test("a card's button runs the workflow with that row's value and rereads when i
       return HttpResponse.json({ id: "run-1", status: "COMPLETED" });
     }),
   );
+  const user = pollUnderTestClock();
   render(<PageViewPage />);
 
-  await userEvent.click(
+  await user.click(
     await screen.findByRole("button", {
       name: "Draft: cohort retention chart",
     }),
@@ -222,36 +277,36 @@ test("a card's button runs the workflow with that row's value and rereads when i
       { inputs: { keyword: "cohort retention chart" } },
     ]),
   );
-  await waitFor(() => expect(readsAtEnd).not.toBeNull(), { timeout: 8_000 });
-  await waitFor(() => expect(pageReads).toBeGreaterThan(readsAtEnd ?? 0), {
-    timeout: 8_000,
-  });
+  await untilPolled(() => expect(readsAtEnd).not.toBeNull());
+  await waitFor(() => expect(pageReads).toBeGreaterThan(readsAtEnd ?? 0));
 });
 
 test("a run that started but can't be checked says so, not that it didn't start", async () => {
   serve();
+  let checks = 0;
   server.use(
     http.post("/api/proxy/api/graphs/graph-draft/execute/3", () =>
       HttpResponse.json({ id: "run-1", graph_id: "graph-draft" }),
     ),
-    http.get("/api/proxy/api/graphs/graph-draft/executions/run-1", () =>
-      HttpResponse.json({ detail: "Unavailable" }, { status: 503 }),
-    ),
+    http.get("/api/proxy/api/graphs/graph-draft/executions/run-1", () => {
+      checks += 1;
+      return HttpResponse.json({ detail: "Unavailable" }, { status: 503 });
+    }),
   );
+  const user = pollUnderTestClock();
   render(<PageViewPage />);
 
-  await userEvent.click(
+  await user.click(
     await screen.findByRole("button", {
       name: "Draft: cohort retention chart",
     }),
   );
 
-  await waitFor(
-    () =>
-      expect(mockToast).toHaveBeenCalledWith({
-        title: "The run started, but its progress couldn't be checked",
-      }),
-    { timeout: 8_000 },
+  await untilPolled(() => expect(checks).toBe(1));
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "The run started, but its progress couldn't be checked",
+    }),
   );
   expect(mockToast).not.toHaveBeenCalledWith(
     expect.objectContaining({ title: "Couldn't start the run" }),

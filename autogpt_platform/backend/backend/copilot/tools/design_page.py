@@ -303,6 +303,7 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
             parts += _outside_names(s, _outside_fields(*s.columns))
         elif isinstance(s, PageCollectionCards):
             parts += [p for row in s.rows for p in _outside_row(row, None)]
+            parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
             parts += _outside_names(s, _outside_fields(s.card_title, *s.card_fields))
         elif isinstance(s, PageCollectionBoard):
             # A column is one of the grouping field's learned options.
@@ -310,6 +311,7 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
             parts += [
                 p for c in s.columns for r in c.rows for p in _outside_row(r, None)
             ]
+            parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
             group = [s.group_by] if s.group_named_from_outside else []
             parts += _outside_names(
                 s, group + _outside_fields(s.card_title, *s.card_fields)

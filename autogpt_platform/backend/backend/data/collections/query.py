@@ -22,6 +22,9 @@ from .model import (
 _TEXTUAL = {FieldType.TEXT, FieldType.URL, FieldType.EMAIL, FieldType.SELECT}
 _ORDERED = {FieldType.NUMBER, FieldType.DATE}
 _SEARCHED = _TEXTUAL | {FieldType.MULTI_SELECT}
+RELATIVE_OPS = frozenset(
+    {"today", "before_today", "last_days", "next_days", "this_month"}
+)
 
 
 class Params:
@@ -123,7 +126,7 @@ def _condition(fields: FieldSet, condition: Condition, params: Params) -> str:
     if op in ("empty", "not_empty"):
         empty = _is_empty(field, params.add(field.name))
         return empty if op == "empty" else f"NOT {empty}"
-    if op in ("today", "before_today", "last_days", "next_days", "this_month"):
+    if op in RELATIVE_OPS:
         return _relative(field, op, condition.value, params)
     if condition.value is None:
         raise CollectionError(f"'{op}' on '{field.name}' needs a value")

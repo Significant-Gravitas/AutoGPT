@@ -26,7 +26,13 @@ export function useCollectionBoard({ section, canEdit, onRunStarted }: Args) {
   /** Dragging a card to another column is an edit of the field it groups by. */
   function move(row: TableRow, option: string | null) {
     if ((fieldValue(row, section.group_by) ?? null) === option) return;
-    void writes.saveCell(row, section.group_by, option);
+    void writes.saveCell(
+      row,
+      section.group_by,
+      option,
+      row.revision,
+      "Move the card again to replace it with yours.",
+    );
   }
 
   return {

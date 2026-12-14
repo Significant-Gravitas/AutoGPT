@@ -8,11 +8,14 @@ row, and parallel adds cannot pass the row limit together.
 
 from datetime import date, datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from prisma.models import Collection, CollectionRow
 
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.user import get_user_by_id
 from backend.util.json import SafeJson
+from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .fields import FieldSet, as_stored, check_field_name, check_row_size, key_text
 from .merge import (
@@ -38,6 +41,7 @@ from .model import (
     CollectionRowRecord,
     Condition,
     FieldSpec,
+    FieldType,
     GroupValue,
     HeldFrom,
     RowNotFoundError,
@@ -48,6 +52,7 @@ from .model import (
     WriteResult,
 )
 from .query import (
+    RELATIVE_OPS,
     Params,
     aggregate_expr,
     group_expr,
@@ -232,7 +237,8 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     fields = FieldSet(_fields(found))
-    params = Params(user_id, found.id, today=query.today)
+    today = await _reading_day(user_id, query.today, query.conditions)
+    params = Params(user_id, found.id, today=today)
     where = where_clause(fields, query, params)
     order = order_clause(fields, query.sort, params)
     limit, offset = params.add(query.limit), params.add(query.offset)
@@ -241,7 +247,7 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
         f"ORDER BY {order} LIMIT {limit} OFFSET {offset}",
         *params.values,
     )
-    total, waiting = await _count_where(fields, query, user_id, found.id)
+    total, waiting = await _count_where(fields, query, user_id, found.id, today)
     ordered = [row["id"] for row in ids]
     rows = (
         await CollectionRow.prisma().find_many(
@@ -270,6 +276,7 @@ async def aggregate_rows(
     if not aggregates:
         return []
     fields = FieldSet(_fields(found))
+    today = await _reading_day(user_id, today, conditions or [])
     params = Params(user_id, found.id, today=today)
     where = where_conditions(fields, conditions or [], params)
     columns = ", ".join(
@@ -292,22 +299,29 @@ async def group_rows(
     conditions: list[Condition] | None = None,
     today: date | None = None,
 ) -> list[GroupValue]:
-    """*aggregate* per group, in label order, a select's in its options' order."""
+    """*aggregate* per group, in label order, a select's in its options' order;
+    for a date, the newest MAX_GROUPS of them."""
     found = await _find(user_id, collection)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     fields = FieldSet(_fields(found))
     field = fields.require(group_by)
+    today = await _reading_day(user_id, today, conditions or [])
     params = Params(user_id, found.id, today=today)
     label = group_expr(field, bucket, params)
     value = aggregate_expr(fields, aggregate, params)
     where = where_conditions(fields, conditions or [], params)
+    # A date keeps its newest groups, so a chart past the cap still reaches today.
+    newest = field.type is FieldType.DATE
+    order = "1 DESC NULLS FIRST" if newest else "1 NULLS LAST"
     rows = await query_raw_with_schema(
         f"SELECT {label} AS label, {value} AS value "
         f'FROM {{schema_prefix}}"CollectionRow" r WHERE {where} '
-        f"GROUP BY 1 ORDER BY 1 NULLS LAST LIMIT {MAX_GROUPS}",
+        f"GROUP BY 1 ORDER BY {order} LIMIT {MAX_GROUPS}",
         *params.values,
     )
+    if newest:
+        rows.reverse()
     groups = [GroupValue(label=r["label"], value=_float(r["value"])) for r in rows]
     if field.options:
         order = {option: i for i, option in enumerate(field.options)}
@@ -645,10 +659,14 @@ async def _store_fields(tx: Any, locked: Collection, fields: FieldSet) -> Collec
 
 
 async def _count_where(
-    fields: FieldSet, query: RowQuery, user_id: str, collection_id: str
+    fields: FieldSet,
+    query: RowQuery,
+    user_id: str,
+    collection_id: str,
+    today: date | None,
 ) -> tuple[int, int]:
     """The rows *query* matches, and the held values on them."""
-    params = Params(user_id, collection_id, today=query.today)
+    params = Params(user_id, collection_id, today=today)
     where = where_clause(fields, query, params)
     (row,) = await query_raw_with_schema(
         "SELECT count(*)::int AS n, coalesce(sum(held.n), 0)::int AS waiting "
@@ -658,6 +676,17 @@ async def _count_where(
         *params.values,
     )
     return int(row["n"]), int(row["waiting"])
+
+
+async def _reading_day(
+    user_id: str, today: date | None, conditions: list[Condition]
+) -> date | None:
+    """*today*; or where a condition counts from today and none was given, the
+    owner's day where they are, UTC's when their time zone is unknown."""
+    if today is not None or not any(c.op in RELATIVE_OPS for c in conditions):
+        return today
+    user = await get_user_by_id(user_id)
+    return datetime.now(ZoneInfo(get_user_timezone_or_utc(user.timezone))).date()
 
 
 async def _row_counts(user_id: str, ids: list[str]) -> dict[str, int]:

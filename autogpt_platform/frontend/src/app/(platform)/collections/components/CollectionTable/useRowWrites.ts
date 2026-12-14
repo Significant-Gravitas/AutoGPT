@@ -54,13 +54,11 @@ export function useRowWrites(collectionID: string) {
     onSuccess: refresh,
     onError: (e: unknown) => onWriteError(e),
   };
-  // A refused edit keeps its text open, and a second save replaces the row.
+  // A refused edit's toast is its caller's: saveCell says how to try again.
   const edit = useEditCollectionRow({
     mutation: {
       onSuccess: (response, { rowId, data }) =>
         onSaved(rowId, data.based_on, okData(response)),
-      onError: (e: unknown) =>
-        onWriteError(e, "Save again to replace it with yours."),
     },
   });
   const add = useAddCollectionRow({ mutation });
@@ -119,16 +117,23 @@ export function useRowWrites(collectionID: string) {
       field: string,
       value: unknown,
       basedOn = row.revision,
+      // A refused edit keeps its text open, and a second save replaces the row.
+      conflictHint = "Save again to replace it with yours.",
     ) {
       return settled(
-        edit.mutateAsync({
-          collectionId: collectionID,
-          rowId: row.id,
-          data: {
-            values: { [field]: value },
-            based_on: basedOnLatest(row, basedOn),
-          },
-        }),
+        edit
+          .mutateAsync({
+            collectionId: collectionID,
+            rowId: row.id,
+            data: {
+              values: { [field]: value },
+              based_on: basedOnLatest(row, basedOn),
+            },
+          })
+          .catch((error: unknown) => {
+            onWriteError(error, conflictHint);
+            throw error;
+          }),
       );
     },
     addRow(values: Record<string, unknown>) {

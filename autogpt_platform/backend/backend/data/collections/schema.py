@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from backend.data.db import execute_raw_with_schema
 from backend.util.json import SafeJson
 
-from .fields import FieldSet, check_field_name, key_text
+from .fields import FieldSet, as_stored, check_field_name, key_text
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
@@ -22,6 +22,7 @@ from .model import (
 )
 
 FieldName = Annotated[str, Field(min_length=1, max_length=MAX_FIELD_NAME_CHARS)]
+_CHOICES = {FieldType.SELECT, FieldType.MULTI_SELECT}
 
 
 class FieldRename(BaseModel):
@@ -151,15 +152,18 @@ async def _retype(
     key: bool,
 ) -> None:
     """Every row's value, and every value held back on it, converted to *to*,
-    refused while any would lose data."""
+    refused while any would lose data. The value an automated write last brought
+    is converted too, or forgotten where it can't be."""
     if field.type is to:
         return
-    target = CollectionField(name=field.name, type=to, unit=field.unit)
+    # A select and a multi-select keep every option, used or not, in its order.
+    options = list(field.options) if {field.type, to} <= _CHOICES else []
+    target = CollectionField(name=field.name, type=to, unit=field.unit, options=options)
     staged = FieldSet([target])
     rows = await CollectionRow.prisma(tx).find_many(
         where={"collectionId": collection_id}
     )
-    updates: list[tuple[str, dict[str, Any]]] = []
+    updates: list[tuple[CollectionRow, dict[str, Any]]] = []
     failed: list[str] = []
     for row in rows:
         update: dict[str, Any] = {}
@@ -180,18 +184,38 @@ async def _retype(
                     {field.name: values[field.name]}, grow=False, key_field=field.name
                 )
             update[column] = SafeJson({**values, **converted})
-        if update:
-            updates.append((row.id, update))
+        updates.append((row, update))
     if failed:
         raise CollectionError(
             f"{len(failed)} values in '{field.name}' are not {to.value}, "
             f"'{failed[0][:40]}' among them"
         )
-    for row_id, update in updates:
-        await CollectionRow.prisma(tx).update(where={"id": row_id}, data=update)
+    for row, update in updates:
+        if update:
+            # As a rename does: an edit or a choice read before this is stale.
+            update["revision"] = {"increment": 1}
+        # After every row, so the source matches the options the rows settled on.
+        source = _converted_source(target, row.sourceData)
+        if source is not None:
+            update["sourceData"] = SafeJson(source)
+        if update:
+            await CollectionRow.prisma(tx).update(where={"id": row.id}, data=update)
     field.type = to
     field.options = staged.require(field.name).options
     fields.changed = True
+
+
+def _converted_source(field: CollectionField, raw: Any) -> dict[str, Any] | None:
+    """A row's last automated values with *field*'s in its new type, or without
+    it where it can't convert, so the next write of it counts as new; None when
+    the row has none to convert."""
+    source = raw if isinstance(raw, dict) else {}
+    if source.get(field.name) is None:
+        return None
+    try:
+        return {**source, field.name: as_stored(field, source[field.name])}
+    except (TypeError, ValueError):
+        return {k: v for k, v in source.items() if k != field.name}
 
 
 async def _strip_field(tx: Any, collection_id: str, name: str) -> None:
