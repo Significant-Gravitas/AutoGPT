@@ -9,7 +9,7 @@
 import logging
 import time
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -46,9 +46,6 @@ from backend.data.rabbitmq import Exchange, ExchangeType, Queue, RabbitMQConfig
 from backend.util import tracing
 from backend.util.logging import TruncatedLogger, is_structured_logging_enabled
 from backend.util.settings import Config
-
-if TYPE_CHECKING:
-    from pika.adapters.blocking_connection import BlockingChannel
 
 logger = logging.getLogger(__name__)
 
@@ -118,16 +115,9 @@ COPILOT_CANCEL_EXCHANGE = Exchange(
     durable=True,
     auto_delete=False,
 )
-# Pre-2026-09 topology: one durable queue bound to the fanout and consumed by
-# every pod, so RabbitMQ round-robined each cancel to a single arbitrary pod.
-# Old-image pods keep draining it through a rollout; the reaper below deletes it
-# once none is left, so no operator step is needed on any install.
+# The pre-2026-09 queue every pod shared, so each cancel reached one of them; the
+# executor's reaper deletes it once no old-image pod drains it.
 LEGACY_COPILOT_CANCEL_QUEUE_NAME = "copilot_cancel_queue_v2"
-COPILOT_CANCEL_QUEUE_PREFIX = "copilot_cancel.pod"
-
-# Only waits for the last old-image pod to drain, which is a rollout-scale
-# event; costs one passive declare per pod per interval.
-LEGACY_CANCEL_QUEUE_REAP_INTERVAL_SECONDS = 5 * 60
 
 
 def get_session_lock_key(session_id: str) -> str:
@@ -200,7 +190,7 @@ def create_copilot_queue_config() -> RabbitMQConfig:
     )
     # No cancel queue here: it is per-pod, exclusive to the consuming
     # connection, and declared by the consumer itself in
-    # ``declare_pod_cancel_queue``. Declaring it in the shared config would
+    # ``declare_broadcast_queue``. Declaring it in the shared config would
     # bind one queue for the whole fleet again, and every other holder of this
     # config (the API, which only publishes) would own a queue nobody drains.
     return RabbitMQConfig(
@@ -208,74 +198,6 @@ def create_copilot_queue_config() -> RabbitMQConfig:
         exchanges=[COPILOT_EXECUTION_EXCHANGE, COPILOT_CANCEL_EXCHANGE],
         queues=[run_queue],
     )
-
-
-def declare_pod_cancel_queue(channel: "BlockingChannel", executor_id: str) -> str:
-    """Give this pod its own queue on the cancel fanout and return its name.
-
-    A fanout reaches every pod only when every pod owns a queue: consumers on
-    one shared queue get round-robined, so a cancel lands on one arbitrary pod
-    and the pod actually running that session never hears it. Exclusive and
-    auto-delete, so the queue dies with the connection that declared it.
-    """
-    queue_name = f"{COPILOT_CANCEL_QUEUE_PREFIX}.{executor_id}.{uuid4().hex[:8]}"
-    channel.queue_declare(
-        queue=queue_name, durable=False, exclusive=True, auto_delete=True
-    )
-    channel.queue_bind(
-        queue=queue_name, exchange=COPILOT_CANCEL_EXCHANGE.name, routing_key=""
-    )
-    return queue_name
-
-
-def start_legacy_cancel_queue_reaper(channel: "BlockingChannel") -> None:
-    """Delete the retired fleet-wide cancel queue once no pod is draining it.
-
-    Runs now and every few minutes after, on the consumer's own connection:
-    a pika ``BlockingConnection`` is not thread-safe, and ``call_later`` fires
-    from inside ``start_consuming``. An old-image pod that reconnects declares
-    that queue again, so the pass repeats for as long as this consumer lives.
-    """
-    reap_legacy_cancel_queue(channel)
-    try:
-        channel.connection.call_later(
-            LEGACY_CANCEL_QUEUE_REAP_INTERVAL_SECONDS,
-            lambda: start_legacy_cancel_queue_reaper(channel),
-        )
-    except Exception as e:
-        logger.debug(f"Legacy cancel queue reaper not re-armed: {e}")
-
-
-def reap_legacy_cancel_queue(channel: "BlockingChannel") -> bool:
-    """Delete the legacy cancel queue if it exists and nothing consumes it.
-
-    The consumer count is the rollout gate: while an old-image pod still drains
-    that queue, deleting it would take its cancels away. Runs on a scratch
-    channel because a 404 from the passive declare closes the channel it
-    arrives on, and the caller's is carrying the consumer.
-    """
-    try:
-        scratch = channel.connection.channel()
-    except Exception:
-        logger.warning("Could not open a channel to reap the legacy cancel queue")
-        return False
-    try:
-        queue = scratch.queue_declare(
-            queue=LEGACY_COPILOT_CANCEL_QUEUE_NAME, passive=True
-        ).method
-        if queue.consumer_count:
-            return False
-        # Check-then-act, because RabbitMQ refuses `if_unused` on a quorum queue:
-        # a pod that re-consumes in the gap re-declares it when it reconnects.
-        scratch.queue_delete(queue=LEGACY_COPILOT_CANCEL_QUEUE_NAME)
-        logger.info(f"Deleted retired queue {LEGACY_COPILOT_CANCEL_QUEUE_NAME}")
-        return True
-    except Exception as e:
-        logger.debug(f"{LEGACY_COPILOT_CANCEL_QUEUE_NAME} not reaped: {e}")
-        return False
-    finally:
-        if scratch.is_open:
-            scratch.close()
 
 
 # ============ Message Models ============ #
@@ -929,6 +851,7 @@ async def schedule_chat_turn(
     expert_id: str | None = None,
     session_origin: str | None = None,
     session_source_platform: str | None = None,
+    session_surface: str | None = None,
     context: dict[str, str] | None = None,
     voice: bool = False,
     file_ids: list[str] | None = None,
@@ -1023,6 +946,7 @@ async def schedule_chat_turn(
                     expert_id=expert_id,
                     origin=session_origin,
                     source_platform=session_source_platform,
+                    surface=session_surface,
                 )
 
         if is_duplicate:
@@ -1045,6 +969,9 @@ async def schedule_chat_turn(
             llm_credential_id=llm_credential_id,
             permissions=permissions,
             request_arrival_at=request_arrival_at,
+            # The row's metadata rides with the turn, so the engine knows a
+            # row it finds stored, such as a hidden kickoff, for what it is.
+            message_metadata=message_metadata,
             impersonated=impersonated,
         )
         return turn_id

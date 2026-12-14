@@ -367,6 +367,9 @@ export function useChatMentions({
     bindInput: (input: MentionInput) => {
       textareaRef.current = input;
     },
+    /** Puts the caret at `offset` in the message once a change made from
+     *  outside the box (not typed in it) has reached it, and focuses it. */
+    placeCaret: setPendingCaret,
     detect,
     close,
     accept,

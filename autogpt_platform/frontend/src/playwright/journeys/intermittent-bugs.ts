@@ -32,25 +32,10 @@ export interface IntermittentBug {
   problem: RegExp;
 }
 
-export const INTERMITTENT_BUGS: IntermittentBug[] = [
-  {
-    issue: 16925,
-    what: "a page throws React error #418 (HTML) while it hydrates, now and then",
-    // Where it has been seen, each written up in #16925:
-    // - /home, a new account's first load (job 134776091017);
-    // - /tour, signed in, in the route crawl (run 45175675061);
-    // - /, on a full load from /account-closed, in the route crawl (run
-    //   45193348985);
-    // - /build, a member opening a shared workflow from its link
-    //   (/build?flowID=…): #17546's run 46242563089 and #17545's job
-    //   141294035299.
-    pages: /^(\/|\/home|\/tour|\/build)$/,
-    // A prefix of React's message: a production build adds a second, empty
-    // argument ("418?args[]=HTML&args[]= for the full message").
-    problem:
-      /Minified React error #418; visit https:\/\/react\.dev\/errors\/418\?args\[\]=HTML/,
-  },
-];
+// Open bugs only, by the rules above. The tests don't depend on what this list
+// holds: they note an example entry, #16925's former one
+// (__tests__/example-intermittent-bug.ts).
+export const INTERMITTENT_BUGS: IntermittentBug[] = [];
 
 /** The type of the annotation a test notes a known bug it saw with. */
 export const KNOWN_BUG_SEEN = "known bug seen";

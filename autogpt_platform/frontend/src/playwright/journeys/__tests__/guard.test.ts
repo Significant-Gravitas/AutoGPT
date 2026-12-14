@@ -9,6 +9,7 @@ import {
   watchForUnexpectedErrors,
   watchPageForUnexpectedErrors,
 } from "../guard";
+import { listExampleBug } from "./example-intermittent-bug";
 
 const activationURL =
   "http://localhost:3000/api/proxy/api/credits/pro-activation/current";
@@ -259,8 +260,10 @@ describe("the guard on one page", () => {
 });
 
 describe("an open intermittent bug's error", () => {
-  // React's hydration mismatch (#16925), as a production build throws it: the
-  // second argument is always there, and empty.
+  listExampleBug();
+
+  // The example bug's error, React's hydration mismatch as a production build
+  // throws it: the second argument is always there, and empty.
   function hydrationError(args: string) {
     return (
       `Minified React error #418; visit https://react.dev/errors/418?${args} ` +

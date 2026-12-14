@@ -316,6 +316,72 @@ def test_hubspot_effect_map_names_exactly_the_published_tools():
     assert mcp_tool_effect("https://mcp.hubspot.com", "manage_onboarding") is None
 
 
+def test_mercury_money_movement_and_deletes_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_mercury"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "requestSendMoney",
+            "requestTransferMoney",
+            "archiveBudget",
+            "approveReimbursement",
+            "cancelReimbursement",
+            "denyReimbursement",
+            "markReimbursementPaid",
+            "deleteBooksCategorizationRule",
+            "bulkDeleteBooksJournalEntries",
+            "deleteBooksLedgers",
+            "deleteBooksPaymentApplications",
+            "createBooksClose",
+        ]
+    )
+
+
+def test_clickup_posts_deletes_and_merges_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_clickup"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "clickup_delete_task",
+            "clickup_merge_tasks",
+            "clickup_attach_task_file",
+            "clickup_create_comment",
+            "clickup_create_task_comment",
+            "clickup_update_comment",
+            "clickup_delete_comment",
+            "clickup_update_document_page",
+            "clickup_send_chat_message",
+            "clickup_update_chat_message",
+        ]
+    )
+    assert "clickup_execute_operator" in effects.external
+
+
+def test_mixpanel_deletes_and_merges_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_mixpanel"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "Delete-Dashboard",
+            "Delete-Tag",
+            "Delete-Tracking-Plan",
+            "Delete-Cohort",
+            "Merge-Group",
+        ]
+    )
+    assert "Update-Feature-Flag" in effects.external
+
+
+def test_mixpanel_offers_a_server_for_each_region():
+    entry = next(e for e in get_mcp_catalog() if e.name == "mcp_mixpanel")
+    urls = {o.label: o.url for o in entry.mcp_server.server_url_options}
+    assert urls == {
+        "US": "https://mcp.mixpanel.com/mcp",
+        "EU": "https://mcp-eu.mixpanel.com/mcp",
+        "IN": "https://mcp-in.mixpanel.com/mcp",
+    }
+    for url in urls.values():
+        found = get_mcp_catalog_entry_for_url(url)
+        assert found is not None and found.name == "mcp_mixpanel"
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
@@ -537,6 +603,28 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.supabase.com/mcp", "list_tables", "read"),
         ("https://mcp.supabase.com/mcp", "execute_sql", "external"),
         ("https://mcp.supabase.com/mcp", "merge_branch", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_get_transactions", "read"),
+        ("https://mcp.ramp.com/mcp", "ramp_edit_transaction", "external"),
+        ("https://mcp.ramp.com/mcp", "ramp_pay_with_x402", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_issue_one_off_funds", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_approve_or_reject_bill", "irreversible"),
+        ("https://mcp.ramp.com/mcp", "ramp_redeem_statement_credit", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "listTransactions", "read"),
+        ("https://mcp.mercury.com/mcp", "updateTransaction", "external"),
+        ("https://mcp.mercury.com/mcp", "requestSendMoney", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "approveReimbursement", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "cancelReimbursement", "irreversible"),
+        ("https://mcp.mercury.com/mcp", "not_published", None),
+        ("https://mcp.clickup.com/mcp", "clickup_get_task", "read"),
+        ("https://mcp.clickup.com/mcp", "clickup_update_task", "external"),
+        ("https://mcp.clickup.com/mcp", "clickup_send_chat_message", "irreversible"),
+        ("https://mcp.clickup.com/mcp", "clickup_delete_task", "irreversible"),
+        ("https://mcp.clickup.com/mcp", "not_published", None),
+        ("https://mcp.mixpanel.com/mcp", "Run-Query", "read"),
+        ("https://mcp-eu.mixpanel.com/mcp", "Update-Dashboard", "external"),
+        ("https://mcp-in.mixpanel.com/mcp", "Delete-Cohort", "irreversible"),
+        ("https://mcp.mixpanel.com/mcp", "Merge-Group", "irreversible"),
+        ("https://mcp.mixpanel.com/mcp", "not_published", None),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )

@@ -7,7 +7,7 @@ approves it; then reviews land and the store's materialized views refresh.
 Skills go through the same submit-and-approve path. It also registers the
 Local PC companion's public OAuth app, owned by the seed's admin, so a computer
 can be linked to the preview (see
-:mod:`backend.api.features.local_executor.preview_seed`).
+:mod:`backend.api.features.local_executor.oauth_app`).
 
 Identities come from the content (uuid5), so every run addresses the same
 rows. A run creates what is missing, approves a submission an earlier run left
@@ -29,7 +29,7 @@ import prisma.enums
 import prisma.models
 from pydantic import BaseModel, ConfigDict
 
-from backend.api.features.local_executor.preview_seed import (
+from backend.api.features.local_executor.oauth_app import (
     ensure_local_executor_oauth_app,
 )
 from backend.api.features.orgs.db import get_user_default_team

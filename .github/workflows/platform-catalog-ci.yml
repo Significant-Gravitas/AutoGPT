@@ -1,0 +1,59 @@
+name: AutoGPT Platform - Skills Catalog CI
+
+on:
+  push:
+    branches: [master, dev, ci-test*]
+    paths:
+      - ".github/workflows/platform-catalog-ci.yml"
+      - "autogpt_platform/catalog/**"
+  pull_request:
+    branches: [master, dev, release-*]
+    paths:
+      - ".github/workflows/platform-catalog-ci.yml"
+      - "autogpt_platform/catalog/**"
+  merge_group:
+  # On-demand run for a branch whose base is not master/dev (a stacked PR), where the
+  # pull_request trigger above never fires:
+  #   gh workflow run platform-catalog-ci.yml --ref <branch>
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ format('catalog-ci-{0}', github.head_ref && format('{0}-{1}', github.event_name, github.event.pull_request.number) || github.sha) }}
+  cancel-in-progress: ${{ startsWith(github.event_name, 'pull_request') }}
+
+jobs:
+  # The catalog's own checks: every skill and expert file the way the platform
+  # will read it, and the release manifest against every byte and file mode.
+  # Backend CI loads the same catalog with the publisher's own checks.
+  check:
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: autogpt_platform/catalog
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Install PyYAML
+        run: python -m pip install "pyyaml==6.0.3"
+
+      - name: Check skills and expert files
+        run: python tools/check.py
+
+      - name: Check the release manifest
+        run: python tools/release.py check
+
+      - name: Test the release tool
+        run: python -m unittest discover -s tools -p "test_*.py"
