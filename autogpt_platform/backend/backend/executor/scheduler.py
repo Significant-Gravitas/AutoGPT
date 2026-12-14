@@ -3597,6 +3597,27 @@ def _index_entry(
     )
 
 
+def _require_creator_may_run_it(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> None:
+    """Refuse a new schedule whose creator may no longer run workflows where
+    it is made: one check, asked of the database manager just before its job
+    is written. Nothing is held across the validation before it, or across
+    the call that asked for the schedule, so a membership change never waits
+    for a create. A change that lands between this check and the write leaves
+    a job that can't run: every fire checks its run again, in one call
+    (`create_graph_execution`)."""
+    if not run_async(
+        get_database_manager_async_client().has_live_resource_access(
+            user_id, organization_id, team_id, "execute"
+        )
+    ):
+        raise NotAuthorizedError(
+            "You can no longer run workflows in this workspace, so the "
+            "schedule wasn't created."
+        )
+
+
 class Scheduler(AppService):
     # Built by `run_service`, so a scheduler stopped before then has none.
     _scheduler: BackgroundScheduler | None = None
@@ -4414,6 +4435,7 @@ class Scheduler(AppService):
                     user_id, expert_id, input_credentials
                 )
             )
+        _require_creator_may_run_it(user_id, organization_id, team_id)
 
         try:
             job = self._persist_schedule(

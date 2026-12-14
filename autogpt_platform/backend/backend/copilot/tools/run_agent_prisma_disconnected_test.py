@@ -35,10 +35,6 @@ def copilot_executor_db(mocker):
     db_manager.get_user_default_team = AsyncMock(
         return_value=("personal-org", "personal-team")
     )
-    # A schedule is attached to its graph under a lease the manager grants.
-    db_manager.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease")
-    db_manager.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
-    db_manager.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
     mocker.patch(
         "backend.util.clients.get_database_manager_async_client",
         return_value=db_manager,
@@ -133,7 +129,8 @@ async def test_scheduled_turn_schedules_agent_without_prisma(
 
     # Read for the duplicate check, through the RPC client.
     copilot_executor_db.get_user_default_team.assert_awaited_once_with("user-1")
-    copilot_executor_db.release_agent_graph_attachment_lease.assert_awaited_once()
+    # Nothing is held across the scheduler call: no attachment lease.
+    copilot_executor_db.acquire_agent_graph_attachment_lease.assert_not_called()
     kwargs = scheduler.add_execution_schedule.await_args.kwargs
     assert kwargs["organization_id"] is None
     assert kwargs["team_id"] is None
