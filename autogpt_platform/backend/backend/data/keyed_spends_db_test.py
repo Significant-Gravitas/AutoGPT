@@ -11,7 +11,7 @@ the balance the first one left.
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import timedelta
 
 import httpx
@@ -102,10 +102,18 @@ class _Ledger:
     def method(self) -> str:
         return "spend_credits" if self.kind == "user" else "spend_org_credits"
 
-    async def spend(self, client: DatabaseManagerAsyncClient, key: str) -> int:
+    async def spend(
+        self, client: DatabaseManagerAsyncClient, key: str, *, scoped: bool = True
+    ) -> int:
         """Spend ``COST`` with *key*, as the run's pre-flight charge does: in
-        the run's scope, so the database manager checks it in its call."""
-        with acting_for(self.user_id, self.org_id, self.team_id, "execute"):
+        the run's scope, so the database manager checks it in its call, unless
+        not *scoped*."""
+        scope = (
+            acting_for(self.user_id, self.org_id, self.team_id, "execute")
+            if scoped
+            else nullcontext()
+        )
+        with scope:
             if self.kind == "user":
                 return await client.spend_credits(
                     user_id=self.user_id,
@@ -223,17 +231,21 @@ async def test_two_sends_of_one_spend_at_once_debit_it_once(
     """Two sends of one spend reach the ledger together: both wait on the
     balance's row lock, held here until both are waiting. The first debits;
     the second, under the same key, is rolled back and answers with the
-    balance the first left, though the balance has room for both."""
+    balance the first left, though the balance has room for both. They are
+    sent without a scope: the ledger's statement is the same either way, and
+    each check would hold a connection of a pool that has five in CI."""
     await ledger.opened(2 * COST)
     key = str(uuid.uuid4())
 
     async with database_manager(monkeypatch) as (client, _):
-        async with _the_balance_held(ledger) as release:
-            sends = asyncio.gather(ledger.spend(client, key), ledger.spend(client, key))
+        async with _the_balance_held(ledger, waiters=2) as let_go:
+            sends = asyncio.gather(
+                ledger.spend(client, key, scoped=False),
+                ledger.spend(client, key, scoped=False),
+            )
             try:
-                await _until_waiting_on_the_balance(2)
+                await let_go()
             finally:
-                release()
                 returned = await sends
 
     assert {
@@ -276,10 +288,13 @@ async def test_an_org_debit_whose_row_cant_be_written_debits_nothing(
 
 
 @asynccontextmanager
-async def _the_balance_held(ledger: _Ledger):
-    """Hold the ledger's balance row locked, in a transaction of its own, as
-    a spend under way does, until the yielded call lets it go."""
-    held, release = asyncio.Event(), asyncio.Event()
+async def _the_balance_held(ledger: _Ledger, waiters: int):
+    """Hold the ledger's balance row locked, in a transaction of its own, as a
+    spend under way does. The yielded call returns once *waiters* statements
+    wait for that lock, and lets it go. The waits are read on the holder's own
+    connection, from `pg_locks`: live on every read, where `pg_stat_activity`
+    keeps one snapshot for the transaction."""
+    held, waiting, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     table, column, owner = (
         ("UserBalance", "userId", ledger.user_id)
         if ledger.kind == "user"
@@ -287,33 +302,38 @@ async def _the_balance_held(ledger: _Ledger):
     )
 
     async def hold() -> None:
-        async with prisma.tx(timeout=WAIT * 2) as tx:
+        async with prisma.tx(timeout=WAIT * 3) as tx:
             await tx.query_raw(
                 f'SELECT "balance" FROM "{table}" WHERE "{column}" = $1 FOR UPDATE',
                 owner,
             )
             held.set()
+            async with asyncio.timeout(WAIT.total_seconds()):
+                while True:
+                    # The first waits on this transaction, the second on the
+                    # first's lock on the row.
+                    (row,) = await tx.query_raw(
+                        "SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted "
+                        "AND locktype IN ('transactionid', 'tuple')"
+                    )
+                    if row["n"] >= waiters:
+                        break
+                    await asyncio.sleep(0.05)
+            waiting.set()
             await release.wait()
+
+    async def let_go() -> None:
+        try:
+            async with asyncio.timeout(2 * WAIT.total_seconds()):
+                await waiting.wait()
+        finally:
+            release.set()
 
     holding = asyncio.create_task(hold())
     try:
         async with asyncio.timeout(WAIT.total_seconds()):
             await held.wait()
-        yield release.set
+        yield let_go
     finally:
         release.set()
         await holding
-
-
-async def _until_waiting_on_the_balance(count: int) -> None:
-    """Return once *count* statements are waiting for a balance row's lock."""
-    async with asyncio.timeout(WAIT.total_seconds()):
-        while True:
-            (waiting,) = await prisma.query_raw(
-                "SELECT count(*)::int AS n FROM pg_stat_activity "
-                "WHERE wait_event_type = 'Lock' "
-                "AND (query LIKE '%\"UserBalance\"%' OR query LIKE '%\"OrgBalance\"%')"
-            )
-            if waiting["n"] >= count:
-                return
-            await asyncio.sleep(0.05)
