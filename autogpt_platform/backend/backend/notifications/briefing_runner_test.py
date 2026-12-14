@@ -313,6 +313,7 @@ async def test_alerts_finalize_only_after_delivery(delivered: bool):
         data=object(),
         condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     event = object()
     client = make_db_client(
@@ -348,13 +349,14 @@ async def test_an_alert_is_sent_holding_nothing_and_then_finalized():
         data=object(),
         condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
 
     async def stale(*_args):
         order.append("stale checked")
         return []
 
-    async def finalize(*_args):
+    async def finalize(*_args, **_kwargs):
         order.append("finalize")
 
     async def deliver(_event):
@@ -387,6 +389,7 @@ async def test_stale_alert_source_is_dropped_without_delivery_or_mutation():
         data=object(),
         condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     client = make_db_client(
         get_user_notification_preference=AsyncMock(
@@ -469,6 +472,7 @@ async def test_skipped_briefing_delivery_does_not_finalize():
         data=object(),
         attention_condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     event = object()
     client = make_db_client(
@@ -500,6 +504,7 @@ async def test_delivered_briefing_finalizes_conditions_and_cadence():
         data=object(),
         attention_condition_ids=["condition-1", "condition-2"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     event = object()
     client = make_db_client(
@@ -541,13 +546,14 @@ async def test_a_briefing_is_sent_holding_nothing_and_then_finalized():
         data=object(),
         attention_condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
 
     async def stale(*_args):
         order.append("stale checked")
         return []
 
-    async def finalize(*_args):
+    async def finalize(*_args, **_kwargs):
         order.append("finalize")
 
     async def deliver(_event):
@@ -584,6 +590,7 @@ async def test_stale_briefing_attention_is_dropped_without_delivery_or_mutation(
         data=object(),
         attention_condition_ids=["condition-1"],
         authorization_scopes=[scope],
+        revisions=None,
     )
     client = make_db_client(
         get_briefing_candidate=AsyncMock(return_value=user),

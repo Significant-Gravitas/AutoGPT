@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from prisma.enums import AlertCause, NotificationType
 from pydantic import BaseModel
 
-from backend.data.alerts import AlertConditionDTO, MaturedAlertPage
+from backend.data.alerts import AlertConditionDTO, MaturedAlertPage, revisions_of
 from backend.data.notifications import (
     AlertData,
     AlertPrimary,
@@ -112,6 +112,8 @@ class BuiltAlert(BaseModel):
     data: AlertData
     condition_ids: list[str]
     authorization_scopes: list[NotificationScope]
+    # Each condition's revision when the email was built (`revisions_of`).
+    revisions: dict[str, datetime] | None = None
 
 
 async def build_alert_email(
@@ -177,6 +179,7 @@ async def build_alert_email(
     return BuiltAlert(
         data=data,
         condition_ids=condition_ids,
+        revisions=revisions_of(pending),
         authorization_scopes=[
             NotificationScope(organization_id=organization_id, team_id=team_id)
             for organization_id, team_id in sorted(

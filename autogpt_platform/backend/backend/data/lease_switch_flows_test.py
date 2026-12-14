@@ -145,6 +145,7 @@ class _Briefing:
                 data=MagicMock(),
                 attention_condition_ids=[str(uuid4())],
                 authorization_scopes=authorized,
+                revisions=None,
             )
 
         with (

@@ -194,6 +194,7 @@ async def _flush_user_alerts(
             built.condition_ids,
             built.authorization_scopes,
             datetime.now(tz=timezone.utc),
+            revisions=built.revisions,
         )
 
 
@@ -245,6 +246,7 @@ async def _build_and_send_briefing(
             built.authorization_scopes,
             datetime.now(tz=timezone.utc),
             now,
+            revisions=built.revisions,
         )
 
 

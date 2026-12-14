@@ -142,6 +142,7 @@ async def test_a_notification_holds_no_lease_in_any_org(
             attention_condition_ids=[str(uuid4())],
             condition_ids=[str(uuid4())],
             authorization_scopes=args[-1],
+            revisions=None,
         )
 
     with (

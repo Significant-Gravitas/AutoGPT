@@ -82,7 +82,10 @@ async def test_a_removal_during_an_alert_email_commits_at_once_and_the_email_goe
         finalize_alert_delivery=AsyncMock(),
     )
     built = SimpleNamespace(
-        data=MagicMock(), condition_ids=[str(uuid4())], authorization_scopes=[scope]
+        data=MagicMock(),
+        condition_ids=[str(uuid4())],
+        authorization_scopes=[scope],
+        revisions=None,
     )
     monkeypatch.setattr(briefing_runner, "_db", lambda: db)
     monkeypatch.setattr(
