@@ -288,10 +288,14 @@ async def complete_background_task(
 
 
 async def list_background_tasks() -> list[BackgroundTask]:
+    """The next tasks the sweep looks at, least recently looked at first. A
+    follow-up put off until later (`defer_background_followup`) is left out
+    until then, so the batch is left to the ones that may go now."""
     return await db.query_raw_with_schema(
         """WITH due AS (
             SELECT id FROM {schema_prefix}"ChatBackgroundTask"
             WHERE "followupState" IN ('waiting','queued')
+              AND "updatedAt" <= CURRENT_TIMESTAMP
             ORDER BY "updatedAt" LIMIT 100 FOR UPDATE SKIP LOCKED
         ) UPDATE {schema_prefix}"ChatBackgroundTask" task
         SET "updatedAt"=CURRENT_TIMESTAMP FROM due WHERE task.id=due.id RETURNING task.*""",
@@ -361,6 +365,20 @@ async def enqueue_background_followup(
 
 async def suppress_background_followup(task_id: str, user_id: str) -> None:
     await _close(db.prisma, task_id, user_id)
+
+
+async def defer_background_followup(task_id: str, user_id: str, seconds: float) -> None:
+    """Leave a waiting follow-up out of the sweep for *seconds*
+    (`list_background_tasks`), as one the organization rollout refused waits
+    to be asked again."""
+    await db.execute_raw_with_schema(
+        """UPDATE {schema_prefix}"ChatBackgroundTask"
+        SET "updatedAt"=CURRENT_TIMESTAMP + make_interval(secs => $3::float8)
+        WHERE id=$1 AND "userId"=$2 AND "followupState"='waiting'""",
+        task_id,
+        user_id,
+        seconds,
+    )
 
 
 async def release_deleted_background_turn(

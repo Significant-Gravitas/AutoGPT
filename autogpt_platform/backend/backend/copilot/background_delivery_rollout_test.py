@@ -5,6 +5,7 @@ chat it runs in, as a schedule's firing does. Refused, it stays waiting, and
 a later sweep delivers it once organizations are on for its owner there
 again."""
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 
@@ -43,6 +44,7 @@ def sweep(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     tasks: list[SimpleNamespace] = []
     listing = MagicMock()
     listing.list_background_tasks = AsyncMock(side_effect=lambda: list(tasks))
+    listing.defer_background_followup = AsyncMock()
     chat = SimpleNamespace(organization_id="team-org", team_id="team")
     chats = MagicMock()
     chats.get_chat_session_status = AsyncMock(return_value="idle")
@@ -59,7 +61,12 @@ def sweep(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(background_delivery, "_deliver", delivered)
     monkeypatch.setattr(background_delivery, "_refused_followups", {})
     return SimpleNamespace(
-        tasks=tasks, chat=chat, chats=chats, gate=gate, delivered=delivered
+        tasks=tasks,
+        chat=chat,
+        chats=chats,
+        gate=gate,
+        delivered=delivered,
+        put_off=listing.defer_background_followup,
     )
 
 
@@ -164,3 +171,53 @@ async def test_a_follow_up_already_queued_carries_on_unasked(sweep, monkeypatch)
 
     sweep.gate.assert_not_awaited()
     recovered.assert_awaited_once_with(task)
+
+
+@pytest.mark.parametrize(
+    "reason, seconds",
+    [("off", 3600.0), ("flag_unconfigured", 3600.0), ("flag_unanswered", 60.0)],
+)
+async def test_a_refused_follow_up_is_left_out_of_the_sweep_until_asked_again(
+    sweep, reason: str, seconds: float
+):
+    """Refused, it is left out of the sweep's batch until it is worth asking
+    again: an hour for an answer that holds, a minute for a flag PostHog
+    couldn't answer just then. The batch goes to follow-ups that may go."""
+    sweep.tasks.append(_waiting_task())
+    sweep.gate.return_value = reason
+
+    await background_delivery.reconcile_background_subtasks()
+
+    assert sweep.put_off.await_args_list == [call("task-1", USER_ID, seconds)]
+
+
+async def test_a_follow_up_whose_gate_read_fails_waits_counted_as_unreadable(
+    sweep, caplog: pytest.LogCaptureFixture
+):
+    """The gate's read fails, as it does while the database manager or the
+    flag service is down. The follow-up isn't delivered and waits, as a
+    scheduled turn's does: counted as unreadable and logged at warning once,
+    not on each sweep, and asked again a minute on."""
+    sweep.tasks.append(_waiting_task())
+    sweep.gate.side_effect = ConnectionError("The database manager is gone")
+    counted_before = _refused("unreadable")
+
+    with caplog.at_level(logging.WARNING, logger=background_delivery.__name__):
+        await background_delivery.reconcile_background_subtasks()
+        await background_delivery.reconcile_background_subtasks()
+
+    assert {
+        "delivered": sweep.delivered.await_count,
+        "counted": _refused("unreadable") - counted_before,
+        "logged": [
+            record.levelname
+            for record in caplog.records
+            if record.name == background_delivery.__name__
+        ],
+        "asked again": sweep.put_off.await_args_list,
+    } == {
+        "delivered": 0,
+        "counted": 1,
+        "logged": ["WARNING"],
+        "asked again": [call("task-1", USER_ID, 60.0)] * 2,
+    }

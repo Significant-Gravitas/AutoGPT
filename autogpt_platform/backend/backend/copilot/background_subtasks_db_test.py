@@ -2125,3 +2125,28 @@ async def test_result_tool_reports_why_a_background_child_was_refused(
     )
     assert response.status == "error"
     assert "Budget limit" in response.message
+
+
+async def _in_the_sweep(task: BackgroundTask) -> bool:
+    swept = await background_task_db.list_background_tasks()
+    return task.id in {each.id for each in swept}
+
+
+async def test_a_follow_up_put_off_is_left_out_of_the_sweep_until_then(world: World):
+    """A follow-up waiting for its busy chat, put off for an hour, isn't in
+    the sweep's batch, which goes to follow-ups that may go now. Put off for
+    no time, it is back in it."""
+    task = await world.launch()
+    await world.finish_child(task)
+
+    before = await _in_the_sweep(task)
+    await background_task_db.defer_background_followup(task.id, world.user_id, 3600)
+    while_put_off = await _in_the_sweep(task)
+    await background_task_db.defer_background_followup(task.id, world.user_id, 0)
+    after = await _in_the_sweep(task)
+
+    assert {"before": before, "put off": while_put_off, "after": after} == {
+        "before": True,
+        "put off": False,
+        "after": True,
+    }

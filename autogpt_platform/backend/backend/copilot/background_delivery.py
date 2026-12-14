@@ -3,9 +3,10 @@
 import logging
 from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
-from typing import Literal, cast
+from typing import cast
 
 from backend.api.org_rollout import (
+    RefusalReason,
     background_start_refusal,
     count_refused_background_start,
 )
@@ -39,6 +40,18 @@ logger = logging.getLogger(__name__)
 # again when next refused).
 _REFUSED_FOLLOWUPS_KEPT = 10_000
 _refused_followups: dict[str, None] = {}
+
+# How long a follow-up the organization rollout refused is left out of the
+# sweep before it is asked again (`defer_background_followup`), so refused
+# ones leave the sweep's batch to follow-ups that may go now: an hour for an
+# answer that holds until someone changes it, as a held one-shot turn checks
+# again hourly, and a minute for one that couldn't be had just then.
+_ASK_AGAIN_AFTER: dict[RefusalReason, timedelta] = {
+    "off": timedelta(hours=1),
+    "flag_unconfigured": timedelta(hours=1),
+    "flag_unanswered": timedelta(minutes=1),
+    "unreadable": timedelta(minutes=1),
+}
 
 
 async def reconcile_background_subtasks() -> None:
@@ -125,18 +138,25 @@ async def _organizations_allow(
 ) -> bool:
     """Whether a follow-up may start in its chat's scope, where it runs: the
     answer a signed-in request there gets (`background_start_refusal`). A
-    refused one stays waiting, and the next sweep asks again, so it is
-    delivered once organizations are on for its owner there again. It waits
-    with no bound, unlike a held one-shot's 90 days: it is the end of work
-    already done, its subtask's tree open meanwhile, and it goes only as its
-    chat or owner does. A follow-up already queued or running carries on. A
-    chat that names no scope is its owner's own, and one that is gone is
-    left to the delivery, which stops at it."""
+    refused one stays waiting, left out of the sweep until it is asked again
+    (`_ASK_AGAIN_AFTER`), so it is delivered once its owner may start work
+    there again. So does one whose answer couldn't be read ("unreadable"),
+    as a scheduled turn's does. It waits with no bound, unlike a held
+    one-shot's 90 days: it is the end of work already done, its subtask's
+    tree open meanwhile, and it goes only as its chat or owner does. A
+    follow-up already queued or running carries on. A chat that names no
+    scope is its owner's own, and one that is gone is left to the delivery,
+    which stops at it."""
     if chat is None or chat.organization_id is None:
         return True
-    refusal = await background_start_refusal(
-        task.user_id, chat.organization_id, chat.team_id
-    )
+    unread: Exception | None = None
+    refusal: RefusalReason | None
+    try:
+        refusal = await background_start_refusal(
+            task.user_id, chat.organization_id, chat.team_id
+        )
+    except Exception as e:
+        refusal, unread = "unreadable", e
     if refusal is None:
         _refused_followups.pop(task.id, None)
         return True
@@ -145,12 +165,36 @@ async def _organizations_allow(
         if len(_refused_followups) > _REFUSED_FOLLOWUPS_KEPT:
             del _refused_followups[next(iter(_refused_followups))]
         count_refused_background_start("otto_followup", refusal)
-        logger.info(
-            f"Follow-up of background subtask {task.id} waits: organizations "
-            f"are off for its owner in {chat.organization_id}/{chat.team_id} "
-            f"({refusal})"
-        )
+        where = f"{chat.organization_id}/{chat.team_id}"
+        if unread is not None:
+            logger.warning(
+                f"Follow-up of background subtask {task.id} waits: could not "
+                f"read whether its owner may start work in {where}",
+                exc_info=unread,
+            )
+        else:
+            logger.info(
+                f"Follow-up of background subtask {task.id} waits: the "
+                f"organization rollout refused it for its owner in {where} "
+                f"({refusal})"
+            )
+    await _ask_again_later(task, refusal)
     return False
+
+
+async def _ask_again_later(task: BackgroundTask, refusal: RefusalReason) -> None:
+    """Leave a refused follow-up out of the sweep until it is worth asking
+    again (`_ASK_AGAIN_AFTER`). Best effort: a database manager from before
+    this, or a failed write, leaves it in the sweep, asked each time."""
+    try:
+        await background_task_db().defer_background_followup(
+            task.id, task.user_id, _ASK_AGAIN_AFTER[refusal].total_seconds()
+        )
+    except Exception:
+        logger.debug(
+            f"Could not put off the follow-up of background subtask {task.id}",
+            exc_info=True,
+        )
 
 
 async def _settle_child(
@@ -206,16 +250,8 @@ async def _settle_child(
     return await background_task_db().get_background_task(task.id, task.user_id)
 
 
-async def _deliver(
-    task: BackgroundTask, chat: ChatSessionInfo | None | Literal["unread"] = "unread"
-) -> None:
-    """Queue the follow-up into its chat, *chat* as the sweep read it (read
-    here when it wasn't)."""
-    parent = (
-        await chat_db().get_chat_session_metadata(task.parent_session_id)
-        if chat == "unread"
-        else chat
-    )
+async def _deliver(task: BackgroundTask, parent: ChatSessionInfo | None) -> None:
+    """Queue the follow-up into its chat, *parent* as the sweep read it."""
     if parent is None:
         return
     # Queued as every queued turn is (``enqueue_turn``): checked first, then
