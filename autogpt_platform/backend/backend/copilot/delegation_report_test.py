@@ -138,47 +138,6 @@ async def world(monkeypatch, ids):
         )
 
 
-def add_session(
-    world,
-    session_id: str,
-    *,
-    delegated_by: str | None,
-    reply: str = "Opened the draft PR and CI is green.",
-    handed_off: bool = False,
-) -> None:
-    session = ChatSession.new(
-        USER,
-        dry_run=False,
-        session_id=session_id,
-        expert_id="expert-bit",
-        delegated_by_session_id=delegated_by,
-        handed_off_from_expert_id="expert-otto" if handed_off else None,
-    )
-    session.messages = [
-        ChatMessage(role="user", content="Open a draft PR for the fix."),
-        ChatMessage(role="assistant", content=reply),
-    ]
-    world.sessions[session_id] = session
-
-
-async def end_turn(session_id: str, turn_id: str, error: str | None = None) -> None:
-    await stream_registry.create_session(session_id, USER, "", "", turn_id=turn_id)
-    await stream_registry.mark_session_completed(
-        session_id, error_message=error, turn_id=turn_id
-    )
-
-
-async def next_turn(session_id: str) -> list[PendingMessage]:
-    """What the session's next turn takes at its first look, as both engines do."""
-    return await drain_pending_safe(session_id, drain_backlog=True)
-
-
-def headline(report: PendingMessage) -> str:
-    """The note's first line, inside the block the model reads."""
-    assert report.content.startswith(REPORT_OPEN_TAG)
-    return report.content.split("\n\n", 1)[1].split("\n")[0]
-
-
 async def test_a_delegated_turn_end_leaves_one_report_the_delegators_next_turn_reads(
     world, ids
 ):
@@ -698,3 +657,44 @@ async def test_a_waiter_whose_registration_fails_is_not_left_counted(monkeypatch
         assert not await is_result_awaited(ids.bit)
     finally:
         await real.delete(result_waiters._key(ids.bit))
+
+
+def add_session(
+    world,
+    session_id: str,
+    *,
+    delegated_by: str | None,
+    reply: str = "Opened the draft PR and CI is green.",
+    handed_off: bool = False,
+) -> None:
+    session = ChatSession.new(
+        USER,
+        dry_run=False,
+        session_id=session_id,
+        expert_id="expert-bit",
+        delegated_by_session_id=delegated_by,
+        handed_off_from_expert_id="expert-otto" if handed_off else None,
+    )
+    session.messages = [
+        ChatMessage(role="user", content="Open a draft PR for the fix."),
+        ChatMessage(role="assistant", content=reply),
+    ]
+    world.sessions[session_id] = session
+
+
+async def end_turn(session_id: str, turn_id: str, error: str | None = None) -> None:
+    await stream_registry.create_session(session_id, USER, "", "", turn_id=turn_id)
+    await stream_registry.mark_session_completed(
+        session_id, error_message=error, turn_id=turn_id
+    )
+
+
+async def next_turn(session_id: str) -> list[PendingMessage]:
+    """What the session's next turn takes at its first look, as both engines do."""
+    return await drain_pending_safe(session_id, drain_backlog=True)
+
+
+def headline(report: PendingMessage) -> str:
+    """The note's first line, inside the block the model reads."""
+    assert report.content.startswith(REPORT_OPEN_TAG)
+    return report.content.split("\n\n", 1)[1].split("\n")[0]
