@@ -7,8 +7,8 @@ beside the trial: the trial's subscription is the one that changes.
 
 import logging
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
-import stripe
 from prisma.enums import SubscriptionTier
 from pydantic import BaseModel
 
@@ -33,6 +33,11 @@ from backend.data.subscription_trial_payment import (
     Invoice,
     subscription_card_can_be_charged,
 )
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 
@@ -200,8 +205,8 @@ async def _convert_locked(
 
 
 def _plan_changes(
-    subscription: stripe.Subscription, tier: SubscriptionTier, price_id: str | None
-) -> stripe.Subscription.ModifyParams:
+    subscription: "stripe.Subscription", tier: SubscriptionTier, price_id: str | None
+) -> "stripe.Subscription.ModifyParams":
     changes: stripe.Subscription.ModifyParams = {
         "cancel_at_period_end": False,
         "trial_end": "now",
@@ -224,7 +229,7 @@ def _plan_changes(
 async def _confirm_with_bank(
     trial: TrialState,
     subscription_id: str,
-    changes: stripe.Subscription.ModifyParams,
+    changes: "stripe.Subscription.ModifyParams",
 ) -> str | None:
     """Hold the same change for the customer to pay on Stripe's invoice page.
 
@@ -255,7 +260,7 @@ async def _confirm_with_bank(
     return page
 
 
-async def _save_conversion(trial: TrialState, converted: stripe.Subscription) -> None:
+async def _save_conversion(trial: TrialState, converted: "stripe.Subscription") -> None:
     # The tier is saved first; dropping the billing page's cached lookup is
     # bounded, never raises, and comes after so it can't delay the plan.
     try:
@@ -288,7 +293,7 @@ def _is_cancel_pending(trial: TrialState) -> bool:
 
 async def _live_cancel_pending_subscription(
     trial: TrialState,
-) -> stripe.Subscription | None:
+) -> "stripe.Subscription | None":
     """The trial's subscription while it is still cancel-pending, or None
     once Stripe shows it converted (an earlier request whose answer was lost)."""
     if not trial.subscription_id:

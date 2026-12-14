@@ -8,9 +8,8 @@ subscription status, invoices, and execution cost summary.
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-import stripe
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
 from prisma.enums import APIKeyPermission, SubscriptionTier
 from starlette.concurrency import run_in_threadpool
@@ -40,6 +39,11 @@ from .models import (
 from .pagination import Page, PageRequest, page_request, single_page_request
 from .rate_limit import enforce, subscription_limiter
 from .tenancy import TenantContext, require_billing_permission, require_permission
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

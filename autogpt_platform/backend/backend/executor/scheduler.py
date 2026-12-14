@@ -2745,7 +2745,7 @@ _PARKED_SCAN_LIMIT = 1000
 _SCHEDULE_INDEX_SETTLE_S = 600
 
 
-def get_blocks() -> dict[str, type["AnyBlockSchema"]]:
+def get_blocks() -> Mapping[str, type["AnyBlockSchema"]]:
     from backend.blocks import get_blocks as _impl
 
     return _impl()

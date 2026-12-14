@@ -10,7 +10,7 @@ its sole orgs. The customers and their invoices and payments
 stay in Stripe: they are the billing records accounting keeps.
 """
 
-import stripe
+from typing import TYPE_CHECKING
 
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.credit import (
@@ -21,6 +21,11 @@ from backend.data.credit import (
 from backend.data.stripe_client import stripe_call, stripe_list_items
 from backend.data.subscription_checkout import expire_all_open_checkouts
 from backend.util.settings import Settings
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 
 async def cancel_subscriptions(subject: Subject, *, dry_run: bool) -> StepReport:

@@ -14,8 +14,8 @@ Other unchanged tiers need no writes. Manual grants (no customer) remain exclude
 """
 
 import logging
+from typing import TYPE_CHECKING
 
-import stripe
 from prisma.enums import SubscriptionTier
 from prisma.models import PaidUsageActivation, User
 from pydantic import BaseModel, Field
@@ -28,6 +28,11 @@ from backend.data.credit import (
     sync_subscription_from_stripe,
 )
 from backend.data.stripe_client import stripe_call
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 
@@ -397,7 +402,7 @@ async def _collect_status_page(
 
 
 def _record_subscription(
-    sub: stripe.Subscription,
+    sub: "stripe.Subscription",
     price_to_tier: dict[str, SubscriptionTier],
     tiers: dict[str, SubscriptionTier],
     pro_subscriptions: dict[str, dict] | None = None,

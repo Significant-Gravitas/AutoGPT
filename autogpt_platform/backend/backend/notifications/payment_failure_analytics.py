@@ -10,9 +10,7 @@ properties, from :func:`payment_failure_properties`.
 import asyncio
 import logging
 from datetime import UTC, datetime
-from typing import Any
-
-import stripe
+from typing import TYPE_CHECKING, Any
 
 from backend.data.credit import _invoice_subscription_id
 from backend.data.stripe_client import stripe_call
@@ -20,6 +18,11 @@ from backend.data.stripe_invoice_payments import payment_failure
 from backend.notifications.lifecycle_plan import tier_and_cycle_from_subscription
 from backend.util.posthog_events import PostHogEvent
 from backend.util.product_analytics import track
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

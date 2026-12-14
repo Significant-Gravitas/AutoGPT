@@ -1,13 +1,18 @@
 """Read the effective customer billing card without changing payment defaults."""
 
 from datetime import datetime
+from typing import TYPE_CHECKING
 
-import stripe
 from prisma.enums import SubscriptionTier
 from pydantic import BaseModel, Field
 
 from backend.data.stripe_client import stripe_call
 from backend.data.subscription_trial_config import AcceptedTrialOffer
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 # A trial that ends on a plan other than the accepted one is moved onto that
 # plan's price with these beside it; the reconcile grants no other price.

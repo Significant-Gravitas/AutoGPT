@@ -10,12 +10,16 @@ read a missing field as "no".
 """
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import stripe
 from pydantic import BaseModel
 
 from backend.data.stripe_client import stripe_call
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

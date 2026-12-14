@@ -1,13 +1,18 @@
 """Refresh owned trials when Stripe billing-card details change."""
 
 import logging
+from typing import TYPE_CHECKING
 
-import stripe
 from pydantic import BaseModel, Field
 
 from backend.data.credit import sync_subscription_from_stripe
 from backend.data.db import query_raw_with_schema
 from backend.data.stripe_client import stripe_call
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 

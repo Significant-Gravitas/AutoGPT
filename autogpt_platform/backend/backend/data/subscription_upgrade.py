@@ -1,9 +1,9 @@
 """Preview and revalidate an owned Pro-to-Max invoice before charging."""
 
 from time import time
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
-import stripe
 from prisma.enums import SubscriptionTier
 
 from backend.data.credit import _get_active_subscription, get_subscription_price_id
@@ -21,6 +21,11 @@ from backend.data.subscription_upgrade_models import (
     UpgradeSubscription,
 )
 from backend.data.user import get_user_by_id
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 PREVIEW_TTL = 15 * 60
 

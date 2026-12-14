@@ -1,8 +1,10 @@
 """Reconcile trial entitlements from current Stripe state, never event order."""
 
-from datetime import UTC, datetime
+from __future__ import annotations
 
-import stripe
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
 from prisma import Prisma
 from prisma.enums import SubscriptionTier
 
@@ -19,6 +21,11 @@ from backend.data.subscription_trial_payment import (
 )
 from backend.data.subscription_trial_payment import get_customer_default_payment_method
 from backend.data.subscription_trial_rejection import TrialRejectionReason
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 # Our clock may trail Stripe's: a trial Stripe ended "now" can read as ending
 # a moment from now here.

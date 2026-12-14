@@ -1,10 +1,15 @@
 """A crashed webhook claim must not suppress authoritative activation recovery."""
 
-import stripe
+from typing import TYPE_CHECKING
 
 from backend.data import credit
 from backend.data.stripe_client import stripe_call
 from backend.data.subscription_activation_evidence import invoice_subscription
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 
 async def recover_claimed_billing_event(event_type: str, payload: dict) -> None:

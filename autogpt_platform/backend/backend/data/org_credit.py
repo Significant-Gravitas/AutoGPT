@@ -8,8 +8,8 @@ All balance mutations use atomic SQL to prevent race conditions.
 
 import logging
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
-import stripe
 from prisma.enums import CreditTransactionType
 from prisma.types import OrgCreditTransactionWhereInput
 from pydantic import BaseModel
@@ -28,6 +28,11 @@ from backend.data.stripe_client import stripe_call
 from backend.util.cache import cached
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.json import SafeJson
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 logger = logging.getLogger(__name__)
 
@@ -470,10 +475,10 @@ class OrgCreditModel(UserCreditBase):
     ) -> int:
         raise NotImplementedError("Org-level top-up refund not yet implemented")
 
-    async def deduct_credits(self, request: stripe.Refund | stripe.Dispute):
+    async def deduct_credits(self, request: "stripe.Refund | stripe.Dispute"):
         raise NotImplementedError("Org-level credit deduction not yet implemented")
 
-    async def handle_dispute(self, dispute: stripe.Dispute):
+    async def handle_dispute(self, dispute: "stripe.Dispute"):
         raise NotImplementedError("Org-level dispute handling not yet implemented")
 
     async def fulfill_checkout(

@@ -7,12 +7,16 @@ in Redis (see :mod:`backend.data.versioned_cache` for how a change reaches
 every worker on its next read).
 """
 
-from typing import Awaitable, Callable
+from typing import TYPE_CHECKING, Awaitable, Callable
 
-import stripe
 from pydantic import BaseModel
 
 from backend.data.versioned_cache import VersionedCache
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 SUBSCRIPTION_LOOKUP_TTL_SECONDS = 15
 
@@ -39,7 +43,7 @@ ACTIVE_SUBSCRIPTIONS: VersionedCache[ActiveSubscription | None] = VersionedCache
 
 
 def summarize_subscription(
-    subscription: stripe.Subscription | dict | None,
+    subscription: "stripe.Subscription | dict | None",
 ) -> ActiveSubscription | None:
     if subscription is None:
         return None
@@ -55,7 +59,7 @@ def summarize_subscription(
 
 async def read_active_subscription(
     customer_id: str,
-    fetch: Callable[[], Awaitable[stripe.Subscription | dict | None]],
+    fetch: "Callable[[], Awaitable[stripe.Subscription | dict | None]]",
 ) -> ActiveSubscription | None:
     """The cached lookup, or ``fetch``'s answer when it isn't cached."""
 

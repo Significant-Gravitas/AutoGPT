@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
 
-import stripe
 from prisma.enums import (
     CreditRefundRequestStatus,
     CreditTransactionType,
@@ -24,6 +23,7 @@ from pydantic import BaseModel
 
 from backend.api.features.admin.model import UserHistoryResponse
 from backend.data import subscription_activation, subscription_trial_stripe
+from backend.data._lazy_stripe import register_stripe_initializer
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.credit_admin_lookup import search_history_keys, user_emails
@@ -84,15 +84,26 @@ from backend.util.retry import func_retry
 from backend.util.settings import Settings
 
 if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
+
+if TYPE_CHECKING:
     from backend.blocks._base import Block, BlockCost
     from backend.data.onboarding import OnboardingStep
 
 settings = Settings()
-stripe.api_key = settings.secrets.stripe_api_key
-if api_base := api_base_override(
-    settings.config.stripe_api_base, settings.secrets.stripe_api_key
-):
-    stripe.api_base = api_base
+
+
+def _configure_stripe(stripe_mod: Any) -> None:
+    stripe_mod.api_key = settings.secrets.stripe_api_key
+    if api_base := api_base_override(
+        settings.config.stripe_api_base, settings.secrets.stripe_api_key
+    ):
+        stripe_mod.api_base = api_base
+
+
+register_stripe_initializer(_configure_stripe)
 logger = logging.getLogger(__name__)
 base_url = settings.config.frontend_base_url or settings.config.platform_base_url
 
@@ -371,7 +382,7 @@ class UserCreditBase(ABC):
     @abstractmethod
     async def deduct_credits(
         self,
-        request: stripe.Refund | stripe.Dispute,
+        request: "stripe.Refund | stripe.Dispute",
     ):
         """
         Deduct the credits for the user based on the dispute or refund of the top-up.
@@ -382,7 +393,7 @@ class UserCreditBase(ABC):
         pass
 
     @abstractmethod
-    async def handle_dispute(self, dispute: stripe.Dispute):
+    async def handle_dispute(self, dispute: "stripe.Dispute"):
         """
         Handle the dispute for the user based on the dispute request.
 
@@ -1029,7 +1040,7 @@ class UserCredit(UserCreditBase):
             raise
         return refund.amount
 
-    async def deduct_credits(self, request: stripe.Refund | stripe.Dispute):
+    async def deduct_credits(self, request: "stripe.Refund | stripe.Dispute"):
         if isinstance(request, stripe.Refund) and request.status != "succeeded":
             logger.warning(
                 f"Skip processing refund #{request.id} with status {request.status}"
@@ -1101,7 +1112,7 @@ class UserCredit(UserCreditBase):
             balance_cents=balance,
         )
 
-    async def handle_dispute(self, dispute: stripe.Dispute):
+    async def handle_dispute(self, dispute: "stripe.Dispute"):
         transaction = await self._find_top_up(dispute)
         if not transaction or await _top_up_of_an_erased_account(transaction, dispute):
             return
@@ -1228,7 +1239,7 @@ class UserCredit(UserCreditBase):
             pass
 
     async def _find_top_up(
-        self, request: stripe.Refund | stripe.Dispute
+        self, request: "stripe.Refund | stripe.Dispute"
     ) -> CreditTransaction | None:
         transaction = await CreditTransaction.prisma().find_first(
             where={
@@ -1676,7 +1687,7 @@ def _refund_hold_key(payment_intent: str) -> str:
 
 
 async def _top_up_of_an_erased_account(
-    transaction: CreditTransaction, request: stripe.Refund | stripe.Dispute
+    transaction: CreditTransaction, request: "stripe.Refund | stripe.Dispute"
 ) -> bool:
     """The top-up's account was erased (SECRT-2854): its ledger stays for tax,
     but there is no User row left to credit, debit or name in evidence, so the
@@ -2063,7 +2074,7 @@ async def _cancel_listed_subscriptions(
 
 def _cancel_params(
     cancellation_comment: str | None, *, trial: bool
-) -> stripe.Subscription.CancelParams:
+) -> "stripe.Subscription.CancelParams":
     """A trial ends without an invoice or proration; a comment, when given,
     becomes ``cancellation_details.comment``."""
     params: stripe.Subscription.CancelParams = {}
@@ -2202,7 +2213,7 @@ class PendingChangeUnknown(Exception):
     request retries instead of serving a stale `None` for the TTL window."""
 
 
-async def _get_active_subscription(customer_id: str) -> stripe.Subscription | None:
+async def _get_active_subscription(customer_id: str) -> "stripe.Subscription | None":
     """Return the customer's active or trialing subscription, or None."""
     for status in ("active", "trialing"):
         subs = await stripe_call(
@@ -2362,7 +2373,7 @@ async def _release_schedule_ignoring_terminal(
 
 
 async def _schedule_downgrade_at_period_end(
-    sub: stripe.Subscription,
+    sub: "stripe.Subscription",
     new_price_id: str,
     user_id: str,
     tier: SubscriptionTier,
@@ -2857,7 +2868,7 @@ async def _fetch_pending_subscription_change(customer_id: str) -> PendingChange 
 
 
 def _next_phase_tier_and_start(
-    schedule: stripe.SubscriptionSchedule,
+    schedule: "stripe.SubscriptionSchedule",
     price_to_tier: dict[str, SubscriptionTier],
     price_to_cycle: dict[str, BillingCycle],
 ) -> tuple[SubscriptionTier, datetime, BillingCycle | None] | None:

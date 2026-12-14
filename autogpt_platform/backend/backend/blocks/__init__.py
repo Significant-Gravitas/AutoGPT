@@ -1,9 +1,12 @@
 import importlib
+import json
 import logging
 import os
 import re
+import threading
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Sequence, Type, TypeVar
+from typing import NamedTuple, TypeVar
 
 from backend.blocks._base import AnyBlockSchema, BlockType
 from backend.util.cache import cached
@@ -12,20 +15,130 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
+MANIFEST_VERSION = 1
+MANIFEST_PATH = Path(__file__).parent / "_manifest.json"
 
-@cached(ttl_seconds=3600)
-def load_all_blocks() -> dict[str, type["AnyBlockSchema"]]:
+
+class _ManifestEntry(NamedTuple):
+    module: str
+    class_name: str
+    block_type: str
+
+
+class LazyBlockRegistry(Mapping[str, type["AnyBlockSchema"]]):
+    """Manifest-backed block registry that imports each block module on demand.
+
+    Light operations (``len``, ``in``, ``keys``, ``get_io_block_ids``,
+    ``get_webhook_block_ids``) read directly from the build-time manifest
+    without importing any block modules. Single-block lookups
+    (``registry[block_id]``, ``get_block(block_id)``) import only that block's
+    module and sync its provider base costs once. Iterating ``.values()`` or
+    ``.items()`` materializes all enabled blocks identically to eager loading.
+    """
+
+    def __init__(self, entries: dict[str, _ManifestEntry]) -> None:
+        self._entries = entries
+        self._loaded: dict[str, type["AnyBlockSchema"]] = {}
+        self._lock = threading.RLock()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._entries)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._entries
+
+    def __getitem__(self, block_id: str) -> type["AnyBlockSchema"]:
+        if (cached_cls := self._loaded.get(block_id)) is not None:
+            return cached_cls
+
+        entry = self._entries[block_id]
+        with self._lock:
+            if (cached_cls := self._loaded.get(block_id)) is not None:
+                return cached_cls
+
+            module = importlib.import_module(entry.module)
+            block_cls: type["AnyBlockSchema"] = getattr(module, entry.class_name)
+            from backend.sdk.cost_integration import register_provider_costs_for_block
+
+            register_provider_costs_for_block(block_cls)
+            self._loaded[block_id] = block_cls
+            return block_cls
+
+    def block_ids_of_type(self, *block_types: BlockType) -> list[str]:
+        wanted = {bt.value for bt in block_types}
+        return [
+            block_id
+            for block_id, entry in self._entries.items()
+            if entry.block_type in wanted
+        ]
+
+
+def _load_lazy_registry_from_manifest(
+    manifest_path: Path, *, load_examples: bool
+) -> LazyBlockRegistry | None:
+    if not manifest_path.is_file():
+        return None
+
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Failed to read block manifest %s (%s); falling back to eager scan",
+            manifest_path,
+            exc,
+        )
+        return None
+
+    if not isinstance(data, dict) or data.get("version") != MANIFEST_VERSION:
+        logger.warning(
+            "Unsupported block manifest version in %s; falling back to eager scan",
+            manifest_path,
+        )
+        return None
+
+    provider_modules = data.get("provider_modules", [])
+    raw_blocks = data.get("blocks", {})
+    if not isinstance(provider_modules, list) or not isinstance(raw_blocks, dict):
+        return None
+
+    # Import only the lightweight ProviderBuilder config modules (~4.4 MiB) so
+    # AutoRegistry has every SDK provider, OAuth config, and webhook manager
+    # registered before filtering blocks by runtime auth config.
+    for mod_name in provider_modules:
+        importlib.import_module(mod_name)
+
+    from ._utils import is_credential_inputs_auth_configured
+
+    enabled: dict[str, _ManifestEntry] = {}
+    for block_id, raw in raw_blocks.items():
+        if raw.get("is_example") and not load_examples:
+            continue
+        cred_specs = [
+            (spec["field"], spec["providers"], spec["supported_types"])
+            for spec in raw.get("credential_providers", ())
+        ]
+        if not is_credential_inputs_auth_configured(raw["class_name"], cred_specs):
+            continue
+        enabled[block_id] = _ManifestEntry(
+            module=raw["module"],
+            class_name=raw["class_name"],
+            block_type=raw["block_type"],
+        )
+
+    return LazyBlockRegistry(enabled)
+
+
+def _discover_all_blocks(*, load_examples: bool) -> dict[str, type["AnyBlockSchema"]]:
+    """Eagerly import and validate all block modules under ``backend.blocks``."""
     from backend.blocks._base import Block
-    from backend.util.settings import Config
-
-    # Check if example blocks should be loaded from settings
-    config = Config()
-    load_examples = config.enable_example_blocks
 
     # Dynamically load all modules under backend.blocks
     current_dir = Path(__file__).parent
     modules = []
-    for f in current_dir.rglob("*.py"):
+    for f in sorted(current_dir.rglob("*.py")):
         if (
             not f.is_file()
             or f.name in {"__init__.py", "conftest.py"}
@@ -108,6 +221,30 @@ def load_all_blocks() -> dict[str, type["AnyBlockSchema"]]:
 
         available_blocks[block.id] = block_cls
 
+    return available_blocks
+
+
+@cached(ttl_seconds=3600)
+def load_all_blocks() -> Mapping[str, type["AnyBlockSchema"]]:
+    from backend.util.settings import Config
+
+    config = Config()
+    load_examples = config.enable_example_blocks
+
+    eager_override = os.getenv("AUTOGPT_EAGER_LOAD_BLOCKS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if not eager_override:
+        lazy_registry = _load_lazy_registry_from_manifest(
+            MANIFEST_PATH, load_examples=load_examples
+        )
+        if lazy_registry is not None:
+            return lazy_registry
+
+    available_blocks = _discover_all_blocks(load_examples=load_examples)
+
     # Filter out blocks with incomplete auth configs, e.g. missing OAuth server secrets
     from ._utils import is_block_auth_configured
 
@@ -135,7 +272,7 @@ def _all_subclasses(cls: type[T]) -> list[type[T]]:
 # ============== Block access helper functions ============== #
 
 
-def get_blocks() -> dict[str, Type["AnyBlockSchema"]]:
+def get_blocks() -> Mapping[str, type["AnyBlockSchema"]]:
     return load_all_blocks()
 
 
@@ -164,22 +301,31 @@ _block_definitions: dict[str, "AnyBlockSchema"] = {}
 
 @cached(ttl_seconds=3600)
 def get_webhook_block_ids() -> Sequence[str]:
+    blocks = get_blocks()
+    if isinstance(blocks, LazyBlockRegistry):
+        return blocks.block_ids_of_type(BlockType.WEBHOOK, BlockType.WEBHOOK_MANUAL)
     return [
         id
-        for id, B in get_blocks().items()
+        for id, B in blocks.items()
         if B().block_type in (BlockType.WEBHOOK, BlockType.WEBHOOK_MANUAL)
     ]
 
 
 @cached(ttl_seconds=3600)
 def get_io_block_ids() -> Sequence[str]:
+    blocks = get_blocks()
+    if isinstance(blocks, LazyBlockRegistry):
+        return blocks.block_ids_of_type(BlockType.INPUT, BlockType.OUTPUT)
     return [
         id
-        for id, B in get_blocks().items()
+        for id, B in blocks.items()
         if B().block_type in (BlockType.INPUT, BlockType.OUTPUT)
     ]
 
 
 @cached(ttl_seconds=3600)
 def get_output_block_ids() -> Sequence[str]:
-    return [id for id, B in get_blocks().items() if B().block_type == BlockType.OUTPUT]
+    blocks = get_blocks()
+    if isinstance(blocks, LazyBlockRegistry):
+        return blocks.block_ids_of_type(BlockType.OUTPUT)
+    return [id for id, B in blocks.items() if B().block_type == BlockType.OUTPUT]

@@ -5,10 +5,10 @@ sends a notice here: the customer.subscription.updated webhook does, once per
 flip, keyed by the trial's notification revision.
 """
 
-from datetime import UTC, datetime
-from typing import Literal
+from __future__ import annotations
 
-import stripe
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Literal
 
 from backend.data.credit import sync_subscription_from_stripe
 from backend.data.feedback_prompts import TrialCancelReason
@@ -22,6 +22,11 @@ from backend.data.subscription_checkout import (
 )
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_payment import subscription_card_can_be_charged
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 TRIAL_ENDED = "This trial has ended. Manage the plan in billing."
 NOTHING_TO_RESUME = "Nothing to resume."

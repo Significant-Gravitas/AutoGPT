@@ -2,9 +2,8 @@
 
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
-import stripe
 from autogpt_libs.auth.closed_accounts import ACCOUNT_CLOSED_DETAIL
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -13,6 +12,11 @@ from backend.data import account_deletion
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.stripe_client import stripe_call, stripe_list_items
 from backend.data.subscription_trial import get_subscription_trial
+
+if TYPE_CHECKING:
+    import stripe
+else:
+    from backend.data._lazy_stripe import stripe
 
 _ENDED_STATUSES = ("canceled", "incomplete_expired")
 _ACCESS_STATUSES = ("active", "trialing")
@@ -151,7 +155,7 @@ async def ensure_no_unconverted_trial(user_id: str, customer_id: str) -> None:
         raise AnotherPlanLive(ANOTHER_PLAN_LIVE)
 
 
-def _ends_without_converting(subscription: stripe.Subscription) -> bool:
+def _ends_without_converting(subscription: "stripe.Subscription") -> bool:
     """A cancel-pending trial never bills, and the stale-subscription cleanup
     ends it as soon as the new plan's subscription is active."""
     if subscription.status in _ENDED_STATUSES:
