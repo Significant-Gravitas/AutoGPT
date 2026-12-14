@@ -729,13 +729,18 @@ describe("refusals no retry can change", () => {
     expect(snapshot().phase).toBe("live");
   });
 
-  it("a send while the server cannot mint a token says to try again, not to sign in", async () => {
+  it("a send while the server cannot mint a token says at once to try again, not to sign in", async () => {
+    const onError = vi.fn();
     mintToken(() => false);
+    // The outage that fails the mint fails the session read too.
+    runtime.bind({ onError }, async () => null);
     void runtime.send({ text: PROMPT }, undefined);
-    await advance(120_000);
+    await advance(2_000);
 
     expect(backend.requests.filter((r) => r.method === "POST")).toHaveLength(0);
     expect(snapshot().error).toBeInstanceOf(AuthTokenUnavailableError);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(snapshot().error, null);
+    expect(snapshot().notice).toBeNull();
     expect(describeChatError(snapshot().error as Error).action).toBeNull();
   });
 

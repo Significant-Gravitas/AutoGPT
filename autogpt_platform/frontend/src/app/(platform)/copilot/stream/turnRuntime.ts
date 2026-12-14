@@ -774,6 +774,17 @@ export class TurnRuntime {
       this.refusedSend(end);
       return;
     }
+    // No token could be minted, so the send never left: nothing to look for.
+    if (
+      conn.kind === "post" &&
+      end.kind === "failed" &&
+      end.error instanceof AuthTokenUnavailableError
+    ) {
+      this.error = end.error;
+      this.emitNow();
+      this.handlers.onError?.(end.error, null);
+      return;
+    }
     if (!seg) {
       // The page shows a queued follow-up as a chip; the prompt drawn at
       // send would sit above the running turn and take that turn's prompt row.
