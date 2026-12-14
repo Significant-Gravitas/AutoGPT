@@ -250,9 +250,13 @@ async def enqueue_turn(
         # Promotion replays this row as the turn's message and later turns
         # replay it as history, so it is normalised before it is stored.
         message = normalise_user_message(message)
-    # A check, not a lease; the row is checked again in the call that writes
-    # it, acting for the user there (`acting_for`). The status flip isn't: a
-    # queued chat whose owner has lost access is put back when promoted.
+    # Checked here. The row is written acting for the user there
+    # (`acting_for`), which the database manager checks again in its call
+    # when this process writes through it, as Otto's executor does; the chat
+    # route writes with its own Prisma client, where the scope checks
+    # nothing (the in-request sites are a later PR). The status flip isn't
+    # checked: a queued chat whose owner has lost access is put back when
+    # promoted.
     if not await credit_db().has_live_resource_access(
         user_id, organization_id, team_id, "execute"
     ):
@@ -613,7 +617,7 @@ async def _promote_head(user_id: str) -> bool | None:
         # ``mark_session_completed`` → ``release_turn_slot``.
         slot = TurnSlot(user_id, head.session_id)
         slot.admitted = True
-        # A check, not a lease: the turn checks again when it starts.
+        # Checked here; the turn checks again when it starts.
         if not await credit_db().has_live_resource_access(
             user_id, head.organization_id, head.team_id, "execute"
         ):

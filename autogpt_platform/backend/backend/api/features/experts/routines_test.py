@@ -7,9 +7,11 @@ ship unattended standing work fails in a fast test rather than on someone's
 account.
 """
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import prisma.enums
+import prisma.models
 import pytest
 from apscheduler.triggers.cron import CronTrigger
 
@@ -23,6 +25,7 @@ from backend.api.features.experts.routines import (
     _credential_pins,
     _session_mode,
     create_routine,
+    disable_routine,
     enable_routine,
 )
 from backend.copilot.credential_selection import CredentialPin
@@ -33,6 +36,7 @@ from backend.copilot.permissions import (
     routine_disabled_tools,
 )
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.data.scoped_writes import ScopedWriteRefused
 from backend.executor.scheduler import CopilotTurnJobInfo
 
 # Every routine the roster ships, as (expert, key). A routine fires unattended
@@ -510,3 +514,96 @@ def _row() -> MagicMock:
         sessionMode=prisma.enums.ExpertRoutineSession.FRESH,
         sessionId=None,
     )
+
+
+@asynccontextmanager
+async def _refused_at_its_check(*_args):
+    """The routine write's check, finding the caller's access gone."""
+    raise ScopedWriteRefused("workspace_access_revoked")
+    yield
+
+
+async def test_enable_routine_refused_before_its_jobs_makes_none():
+    """A caller whose access is already gone is refused before the scheduler
+    is asked for any job."""
+    schedules = AsyncMock(return_value=["job-1"])
+    refused = AsyncMock(side_effect=ScopedWriteRefused("workspace_access_revoked"))
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
+        patch(f"{_ROUTINES}.get_user_by_id", AsyncMock(return_value=None)),
+        patch(f"{_ROUTINES}.refuse_without_access", refused),
+        patch(f"{_ROUTINES}.create_routine_schedules", schedules),
+    ):
+        with pytest.raises(ScopedWriteRefused):
+            await enable_routine("user-1", None, "routine-1", crons=["0 9 * * *"])
+    schedules.assert_not_awaited()
+
+
+async def test_enable_routine_refused_at_its_check_drops_the_jobs_it_made():
+    """Its jobs are made before its check, under none of the scope's locks.
+    Refused there, the caller's access gone since, they are dropped and the
+    row is never written."""
+    dropped = AsyncMock()
+    routines = MagicMock(update=AsyncMock())
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
+        patch(f"{_ROUTINES}.get_user_by_id", AsyncMock(return_value=None)),
+        patch(f"{_ROUTINES}.refuse_without_access", AsyncMock()),
+        patch(
+            f"{_ROUTINES}.create_routine_schedules",
+            AsyncMock(return_value=["job-1"]),
+        ),
+        patch(f"{_ROUTINES}._drop_schedules", dropped),
+        patch(f"{_ROUTINES}.checked_writes", _refused_at_its_check),
+        patch.object(prisma.models.ExpertRoutine, "prisma", return_value=routines),
+    ):
+        with pytest.raises(ScopedWriteRefused):
+            await enable_routine("user-1", None, "routine-1", crons=["0 9 * * *"])
+    dropped.assert_awaited_once_with("user-1", ["job-1"])
+    routines.update.assert_not_awaited()
+
+
+async def test_disable_routine_refused_at_its_check_keeps_the_routine_and_its_jobs():
+    deleted = AsyncMock()
+    routines = MagicMock(update=AsyncMock())
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
+        patch(f"{_ROUTINES}.delete_routine_schedules", deleted),
+        patch(f"{_ROUTINES}.checked_writes", _refused_at_its_check),
+        patch.object(prisma.models.ExpertRoutine, "prisma", return_value=routines),
+    ):
+        with pytest.raises(ScopedWriteRefused):
+            await disable_routine("user-1", None, "routine-1")
+    routines.update.assert_not_awaited()
+    deleted.assert_not_awaited()
+
+
+async def test_disable_routine_writes_the_row_under_its_check_then_deletes_jobs():
+    """The row first, checked where it writes; its jobs after the check has
+    let go, under none of the scope's locks."""
+    order: list[str] = []
+
+    @asynccontextmanager
+    async def check(*_args):
+        order.append("check")
+        yield
+        order.append("check ends")
+
+    async def written(**_kwargs):
+        order.append("row")
+        return MagicMock()
+
+    async def deleted(*_args):
+        order.append("jobs deleted")
+
+    routines = MagicMock(update=AsyncMock(side_effect=written))
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
+        patch(f"{_ROUTINES}.delete_routine_schedules", deleted),
+        patch(f"{_ROUTINES}.checked_writes", check),
+        patch(f"{_ROUTINES}.forget_routine", AsyncMock()),
+        patch(f"{_ROUTINES}.to_model", AsyncMock()),
+        patch.object(prisma.models.ExpertRoutine, "prisma", return_value=routines),
+    ):
+        await disable_routine("user-1", None, "routine-1")
+    assert order == ["check", "row", "check ends", "jobs deleted"]

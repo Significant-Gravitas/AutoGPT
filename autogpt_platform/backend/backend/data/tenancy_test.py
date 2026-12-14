@@ -839,6 +839,39 @@ async def test_in_a_checked_write_a_transaction_that_fails_to_end_fails_the_call
     )
 
 
+# The two openers, with what the transaction is borrowed for left unsaid, as
+# most callers leave it.
+_OPENED_UNSAID = {
+    "opened directly": lambda: tenancy.live_request_transaction(),
+    "opened by a barrier": lambda: tenancy._request_or_direct_transaction(),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opener", list(_OPENED_UNSAID))
+async def test_a_transaction_opened_without_saying_what_for_is_borrowed_for_data(
+    mocker, opener: str
+):
+    """Left unsaid, a transaction is opened for data, which fails safe: in a
+    checked write, its failure to end fails the call rather than being
+    recorded as an overrun. A default of "locks" would let a write through
+    it stand when its transaction rolled back."""
+    _transactions_failing_to_end(mocker)
+    failure: str | None = None
+
+    with checking_in_call() as call:
+        try:
+            async with _OPENED_UNSAID[opener]():
+                pass
+        except RuntimeError as error:
+            failure = str(error)
+
+    assert {"the call failed with": failure, "recorded": call.overruns} == {
+        "the call failed with": "Transaction already closed",
+        "recorded": [],
+    }
+
+
 @pytest.mark.asyncio
 async def test_a_transaction_whose_work_failed_fails_with_that_work(mocker):
     """Only work that has returned is answered for: in a checked write too, a

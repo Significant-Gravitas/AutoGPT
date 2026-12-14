@@ -255,7 +255,9 @@ async def _deliver(task: BackgroundTask, parent: ChatSessionInfo | None) -> None
     if parent is None:
         return
     # Queued as every queued turn is (``enqueue_turn``): checked first, then
-    # in the call that queues it, acting for the owner in the chat's scope.
+    # in the call that queues it, acting for the owner in the chat's scope,
+    # which the database manager checks as the scheduler's sweep writes
+    # through it.
     # While its owner may not run work there, the continuation waits for the
     # next sweep. A chat whose scope no longer matches the task's is closed by
     # the enqueue below.
@@ -283,8 +285,9 @@ async def _deliver(task: BackgroundTask, parent: ChatSessionInfo | None) -> None
                     task.id, task.user_id, continuation_message(task), metadata
                 )
         except LiveResourceAccessRevoked:
-            # Refused in its call: its owner lost access meanwhile, so it
-            # waits for the next sweep, as above.
+            # Refused in its call, its owner's access gone meanwhile or the
+            # check unanswered (`LiveResourceAccessUnconfirmed`): it waits for
+            # the next sweep, as above.
             return
     if queued in ("queued", "delivered"):
         await invalidate_session_cache(task.parent_session_id)

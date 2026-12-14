@@ -3,7 +3,7 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 import stripe
@@ -17,7 +17,6 @@ from prisma.errors import DataError, PrismaError, UniqueViolationError
 from prisma.models import (
     CreditRefundRequest,
     CreditTransaction,
-    OrgCreditTransaction,
     User,
     UserBalance,
 )
@@ -166,9 +165,21 @@ CHECKOUT_SESSION_ID_PLACEHOLDER = "{CHECKOUT_SESSION_ID}"
 MAX_TOP_UP_AMOUNT = 99_999_900
 
 
-def repeats_the_charge(
-    spent: CreditTransaction | OrgCreditTransaction, cost: int
-) -> bool:
+class LedgerRow(Protocol):
+    """What either credit ledger's row says of a charge: the user's
+    (`CreditTransaction`) or an organization's (`OrgCreditTransaction`)."""
+
+    @property
+    def type(self) -> CreditTransactionType: ...
+
+    @property
+    def amount(self) -> int: ...
+
+    @property
+    def isActive(self) -> bool: ...
+
+
+def repeats_the_charge(spent: LedgerRow, cost: int) -> bool:
     """Whether *spent*, the ledger's row under a spend's key, is the charge a
     resend of that spend repeats: a usage row for the same amount, still
     active. The org ledger also asks for the same member and team

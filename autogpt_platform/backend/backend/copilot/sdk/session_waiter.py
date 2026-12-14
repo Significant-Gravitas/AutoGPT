@@ -288,7 +288,7 @@ async def run_copilot_turn_via_queue(
     try:
         if in_flight:
             raise SessionNotIdle(session_id)
-        # A check, not a lease: the turn checks again when it starts.
+        # Checked here; the turn checks again when it starts.
         if not await credit_db().has_live_resource_access(
             user_id, session.organization_id, session.team_id, "execute"
         ):

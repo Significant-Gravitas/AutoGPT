@@ -662,6 +662,45 @@ def _access_allowed() -> MagicMock:
 
 
 @pytest.mark.asyncio
+async def test_a_recovery_for_a_user_who_lost_access_starts_nothing(monkeypatch):
+    """Checked before the recovered turn is scheduled: without the user's
+    access to the workspace any more, nothing is scheduled; the turn would
+    check again when it started."""
+    schedule_turn = AsyncMock()
+    denied = SimpleNamespace(has_live_resource_access=AsyncMock(return_value=False))
+    monkeypatch.setattr("backend.blocks.autopilot.credit_db", lambda: denied)
+    session = AsyncMock(
+        return_value=SimpleNamespace(
+            organization_id="org-1",
+            team_id="team-1",
+            expert_id=None,
+            metadata=SimpleNamespace(
+                llm_auth_provider="platform", llm_credential_id=None
+            ),
+        )
+    )
+    with (
+        patch("backend.copilot.executor.utils.schedule_turn", schedule_turn),
+        patch("backend.copilot.model.get_chat_session", session),
+    ):
+        await _enqueue_for_recovery(
+            "sess-1",
+            "user-1",
+            "resume",
+            dry_run=False,
+            organization_id="org-1",
+            team_id="team-1",
+            expert_id=None,
+            permissions=None,
+        )
+
+    schedule_turn.assert_not_awaited()
+    denied.has_live_resource_access.assert_awaited_once_with(
+        "user-1", "org-1", "team-1", "execute"
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_recovered_turn_starts_like_any_turn_under_the_blocks_filter():
     """Through ``schedule_turn``, which applies the turn cap, and with the
     filter the first run had, ``render_ui`` still withheld."""
