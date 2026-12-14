@@ -102,6 +102,13 @@ export interface ConnectorRow {
    *  reports the FIRST target's value, so without this a second card asking
    *  for the same provider reads as answered while its field is still empty. */
   hasUnansweredTarget: boolean;
+  /** Selections on a merged row can lose access independently when scopes widen. */
+  selectedTargets?: {
+    requestId: string;
+    field: string;
+    credentialId: string;
+    clear: () => void;
+  }[];
   /** Copy a shared selection to unanswered fields without reporting a sign-in. */
   fillMissing?: () => void;
   /** Saved credentials a merged card reported refused. None is usable until
@@ -135,7 +142,13 @@ export function toConnectorRows(
       // A Discord bot token and a Discord OAuth account cannot answer
       // each other's cards. Only merge identical sets of accepted types.
       const types = [...new Set<string>(schema.credentials_types ?? [])].sort();
-      const rowKey = JSON.stringify([provider, hosts, types]);
+      // MCP OAuth matches the full server URL, including the path. Unlike
+      // host-scoped credentials, two servers can share the same host.
+      const servers =
+        provider === "mcp" && (!types.length || types.includes("oauth2"))
+          ? [...new Set<string>(schema.discriminator_values ?? [])].sort()
+          : undefined;
+      const rowKey = JSON.stringify([provider, hosts, types, servers]);
       const row = rows.get(rowKey);
       if (!row) {
         rows.set(rowKey, {
@@ -163,15 +176,26 @@ export function toConnectorRows(
     const provider = row.schema.credentials_provider![0];
     const service = credentialService(row.schema);
     const selected = row.selected;
+    const selectedTargets = row.targets.flatMap(({ request, key }) => {
+      const credential = request.selected[key];
+      if (!credential) return [];
+      return [
+        {
+          requestId: request.id,
+          field: key,
+          credentialId: credential.id,
+          clear: () => request.onChange(key, undefined),
+        },
+      ];
+    });
     const missing = row.targets.filter(
       ({ request, key }) => !request.selected[key],
     );
     // A later card may already hold a different account. Leave that choice
     // to the user rather than silently changing which account a tool uses.
-    const conflict = row.targets.some(({ request, key }) => {
-      const current = request.selected[key];
-      return current && current.id !== selected?.id;
-    });
+    const conflict = selectedTargets.some(
+      ({ credentialId }) => credentialId !== selected?.id,
+    );
     return {
       key,
       iconId: service?.icon,
@@ -185,6 +209,7 @@ export function toConnectorRows(
       selected: row.selected,
       expertGrant: row.expertGrant,
       hasUnansweredTarget: conflict || (!!selected && missing.length > 0),
+      selectedTargets: row.targets.length > 1 ? selectedTargets : undefined,
       fillMissing:
         selected && missing.length > 0 && !conflict && !row.expertGrant
           ? () =>

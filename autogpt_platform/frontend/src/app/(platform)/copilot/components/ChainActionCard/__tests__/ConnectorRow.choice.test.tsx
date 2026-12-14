@@ -241,6 +241,53 @@ describe("ConnectorRow with several saved accounts for one provider", () => {
     for (const card of cards) expect(card.onChange).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "clears only the account missing a new scope (narrow account first: %s)",
+    async (narrowFirst) => {
+      const narrow = { ...work, type: "oauth2" as const, scopes: ["repo"] };
+      const wide = {
+        ...personal,
+        type: "oauth2" as const,
+        scopes: ["repo", "workflow"],
+      };
+      function card(
+        id: string,
+        scopes: string[],
+        selected?: typeof narrow,
+      ): ConnectorRequest {
+        return {
+          id,
+          fields: [
+            [
+              "account",
+              {
+                credentials_provider: ["github"],
+                credentials_types: ["oauth2"],
+                credentials_scopes: scopes,
+              },
+            ],
+          ],
+          selected: selected ? { account: selected } : {},
+          onChange: vi.fn(),
+          onConnected: vi.fn(),
+        };
+      }
+      const a = card("a", ["repo"], narrow);
+      const b = card("b", ["repo"], wide);
+      const late = card("late", ["workflow"]);
+      const cards = narrowFirst ? [a, b] : [b, a];
+      const [initial] = toConnectorRows(cards, []);
+      const view = renderRow(initial, [narrow, wide]);
+      const [merged] = toConnectorRows([...cards, late], []);
+      view.rerender(<StatefulRow current={merged} />);
+      await waitFor(() =>
+        expect(a.onChange).toHaveBeenCalledWith("account", undefined),
+      );
+      expect(b.onChange).not.toHaveBeenCalled();
+      expect(late.onChange).not.toHaveBeenCalled();
+    },
+  );
+
   it("still connects a single saved account on its own", () => {
     const current = row();
     renderRow(current, [work]);

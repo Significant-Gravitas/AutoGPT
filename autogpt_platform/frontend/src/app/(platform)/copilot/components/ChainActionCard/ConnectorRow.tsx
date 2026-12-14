@@ -146,8 +146,18 @@ export function ConnectorRow({ row }: Props) {
       ).flatMap((saved) => grantableAmong(row, [saved]) ?? []);
   // The selected credential itself must still fit: that another account
   // does is no reason to keep this one and call it Connected.
-  const selectedStillFits = pickable.some(
-    (credential) => credential.id === row.selected?.id,
+  const pickableIds = new Set(pickable.map(({ id }) => id));
+  const selectedStillFits = !!row.selected && pickableIds.has(row.selected.id);
+  const invalidTargets = row.selectedTargets?.filter(
+    ({ credentialId }) => !pickableIds.has(credentialId),
+  );
+  // The first account can still fit while a later one loses access.
+  const invalidTargetsKey = JSON.stringify(
+    invalidTargets?.map(({ requestId, field, credentialId }) => [
+      requestId,
+      field,
+      credentialId,
+    ]),
   );
 
   const syncSelection = useStableCallback(() => {
@@ -198,7 +208,16 @@ export function ConnectorRow({ row }: Props) {
     // "still loading" sentinel, where every lookup misses — clearing then
     // would drop a good selection on every mount. A refused credential never
     // fits, which is what turns a row holding one back into a Reconnect.
-    if (allProviders && row.selected && !selectedStillFits) {
+    if (allProviders && invalidTargets?.length) {
+      for (const target of invalidTargets) target.clear();
+      return;
+    }
+    if (
+      allProviders &&
+      !row.selectedTargets &&
+      row.selected &&
+      !selectedStillFits
+    ) {
       row.select(undefined);
       return;
     }
@@ -241,6 +260,7 @@ export function ConnectorRow({ row }: Props) {
     row.selected,
     canFillMissing,
     selectedStillFits,
+    invalidTargetsKey,
     allProviders,
     awaitingNewAccount,
     pendingCredentialId,

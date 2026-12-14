@@ -73,6 +73,41 @@ describe("toConnectorRows", () => {
     expect(rows[1].selected).toBeUndefined();
   });
 
+  it("fills only MCP OAuth requests for the same full server URL", () => {
+    function mcp(id: string, url: string): ConnectorRequest {
+      return connectorRequest({
+        id,
+        fields: [
+          [
+            "credentials",
+            {
+              credentials_provider: ["mcp"],
+              credentials_types: ["oauth2"],
+              discriminator_values: [url],
+            },
+          ],
+        ],
+      });
+    }
+    const url = "https://example.com/a/mcp";
+    const first = mcp("a", url);
+    const credential = {
+      id: "a-key",
+      provider: "mcp",
+      type: "oauth2" as const,
+    };
+    first.selected = { credentials: credential };
+    const same = mcp("same", url);
+    const otherPath = mcp("path", "https://example.com/b/mcp");
+    const otherHost = mcp("host", "https://other.example.com/a/mcp");
+    const rows = toConnectorRows([first, otherPath, otherHost, same], []);
+    rows[0].fillMissing?.();
+    expect(same.onChange).toHaveBeenCalledWith("credentials", credential);
+    expect(otherPath.onChange).not.toHaveBeenCalled();
+    expect(otherHost.onChange).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(3);
+  });
+
   it("keeps HTTP credentials for different hosts in separate named rows", () => {
     function httpRequest(id: string, url: string) {
       return connectorRequest({
