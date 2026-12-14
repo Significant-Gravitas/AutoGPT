@@ -390,9 +390,11 @@ def test_datadog_deletes_cancels_and_outbound_actions_are_irreversible():
     assert "send_message_to_chat" in effects.irreversible
     assert "create_oncall_page" in effects.irreversible
     assert "cancel_fleet_deployment" in effects.irreversible
+    every_tool = {*effects.read, *effects.external, *effects.irreversible}
     assert all(
-        t.startswith(("delete_", "cancel_")) or t in effects.irreversible
-        for t in effects.irreversible
+        t in effects.irreversible
+        for t in every_tool
+        if t.startswith(("delete_", "cancel_"))
     )
     assert "create_datadog_monitor" in effects.external
     assert "search_datadog_logs" in effects.read

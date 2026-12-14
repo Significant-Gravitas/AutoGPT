@@ -661,7 +661,7 @@
     "description": "Search logs, metrics, traces and monitors, investigate incidents and errors, and manage dashboards, notebooks and cases in Datadog.",
     "mcp_server": {
       "documentation_url": "https://docs.datadoghq.com/mcp_server/",
-      "setup_instructions": "Choose the Datadog site your account uses (check the address of your Datadog web app), then sign in with your Datadog account. Your existing Datadog permissions apply. Or use a Datadog Personal or Service Access Token. Only the core set of tools is on by default; to enable more, use the Custom URL option with a toolsets query parameter. Datadog for Government sites are not supported.",
+      "setup_instructions": "Choose the Datadog site your account uses (check the address of your Datadog web app), then sign in with your Datadog account. Your existing Datadog permissions apply. Or use a Datadog Personal or Service Access Token. Datadog turns on only its core set of tools by default, and Datadog for Government sites are not supported.",
       "connection_mode": "custom",
       "auth_methods": [
         "oauth",
