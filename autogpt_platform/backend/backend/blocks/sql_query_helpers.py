@@ -136,12 +136,13 @@ def _sanitize_error(
     - The database port number
     - The database name
 
-    Messages longer than ``_MAX_ERROR_LENGTH`` are cut first.
+    The scrubbed message is cut to ``_MAX_ERROR_LENGTH``.
     """
-    error_msg = _truncate_error(error_msg)
     sanitized = error_msg.replace(connection_string, "<connection_string>")
     sanitized = re.sub(r"password=[^\s&]+", "password=***", sanitized)
-    sanitized = re.sub(r"://[^@]+@", "://***:***@", sanitized)
+    # ``\s`` keeps this linear: without it, text holding many "://" and no
+    # "@" is rescanned from each one.
+    sanitized = re.sub(r"://[^@\s]+@", "://***:***@", sanitized)
 
     # Replace the known host (may be an IP already) before the generic IP pass.
     # Also replace the original (pre-DNS-resolution) hostname if it differs.
@@ -186,13 +187,13 @@ def _sanitize_error(
     if database:
         sanitized = re.sub(r"\b" + re.escape(database) + r"\b", "<database>", sanitized)
 
-    return sanitized
+    return _truncate_error(sanitized)
 
 
 def _truncate_error(error_msg: str) -> str:
     if len(error_msg) <= _MAX_ERROR_LENGTH:
         return error_msg
-    # Cut between words: a host or user name cut in half would not be scrubbed.
+    # Cut between words, so the kept text does not end mid-word.
     whole_words = re.match(r"(?s).*\s", error_msg[: _MAX_ERROR_LENGTH + 1])
     kept = whole_words.group().rstrip() if whole_words else ""
     return f"{kept} ... [truncated]".lstrip()
