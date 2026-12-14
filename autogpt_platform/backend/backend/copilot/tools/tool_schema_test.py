@@ -359,7 +359,8 @@ from ._test_data import make_session
 #     merged tree                                 86,279 (95 tools)
 #     + headroom                       +300       86,579
 # Unchanged on this branch merged with dev dff6922215f (2026-12-14): 86,279.
-# On conflict keep the higher value: this line must cover every in-flight PR.
+# On conflict, re-measure the merged tree and add the headroom: the higher value
+# alone fails when both sides add tools.
 _CHAR_BUDGET = 86_579
 
 
@@ -617,7 +618,8 @@ def test_total_schema_char_budget() -> None:
 #     merged tree                                 77,578
 #     + headroom                       +300       77,878
 # Unchanged on this branch merged with dev dff6922215f (2026-12-14): 77,578.
-# On conflict keep the higher value: this line must cover every in-flight PR.
+# On conflict, re-measure the merged tree and add the headroom: the higher value
+# alone fails when both sides add tools.
 _SESSION_WIRE_BUDGET = 77_878
 
 
