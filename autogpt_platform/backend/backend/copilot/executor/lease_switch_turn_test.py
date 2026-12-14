@@ -1,13 +1,11 @@
 """An Otto turn, taken by the copilot executor on a database manager replica
 in Kubernetes that has no pod address to route leases by.
 
-Every turn starts under a lease on its chat's workspace. With every lease
-held, that replica refuses it, so no turn would start for any account. With
-leases off, or held for team orgs only, a turn in a personal account runs: the
-lease is only the check of its user's access. Held for team orgs only, a turn
-in a team org is refused like any other whose lease is held. The lease is
-taken and checked for real, against the membership tables; the model, the
-stream the browser reads and the allowance are stood in for.
+A turn starts after a check of its user's access to its chat's workspace, not
+under a lease, and its writes are each checked in the call that makes them.
+So that replica runs it whatever the lease mode, in a team org too, and no
+lease is taken. The check is made for real, against the membership tables;
+the model, the stream the browser reads and the allowance are stood in for.
 """
 
 import logging
@@ -25,8 +23,6 @@ from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import StreamTextDelta
 from backend.data import db_manager
 from backend.data.db import prisma
-from backend.data.lease_holder import LeaseRoutingUnavailable
-from backend.data.lease_mode import is_unheld
 from backend.util.settings import LiveLeaseMode
 
 _PROC = "backend.copilot.executor.processor"
@@ -53,13 +49,16 @@ def no_trial_attribution(mocker) -> None:
     )
 
 
-@pytest.mark.parametrize("mode", [LiveLeaseMode.OFF, LiveLeaseMode.TEAM_ORGS])
-async def test_an_otto_turn_in_a_personal_account_runs(
-    set_live_leases, mocker, mode
+@pytest.mark.parametrize(
+    "mode", [LiveLeaseMode.OFF, LiveLeaseMode.TEAM_ORGS, LiveLeaseMode.ALL]
+)
+@pytest.mark.parametrize("in_team_org", [False, True], ids=["personal", "team-org"])
+async def test_an_otto_turn_runs_without_a_workspace_lease(
+    set_live_leases, mocker, mode, in_team_org: bool
 ) -> None:
     set_live_leases(mode)
     lease = mocker.spy(db_manager, "acquire_live_resource_lease")
-    turn = await _Turn.in_personal_org()
+    turn = await (_Turn.in_team_org() if in_team_org else _Turn.in_personal_org())
 
     await turn.run()
 
@@ -67,29 +66,7 @@ async def test_an_otto_turn_in_a_personal_account_runs(
     assert turn.answered == ["Hello from Otto."]
     turn.complete.assert_awaited_once()
     assert turn.complete.await_args.kwargs.get("error_message") is None
-    # Its workspace lease was the access check, holding nothing.
-    assert is_unheld(lease.spy_return)
-
-
-@pytest.mark.parametrize(
-    ("mode", "in_team_org"),
-    [(LiveLeaseMode.ALL, False), (LiveLeaseMode.TEAM_ORGS, True)],
-    ids=["every-lease-held", "team-org-turn"],
-)
-async def test_a_turn_whose_workspace_lease_is_held_never_starts(
-    set_live_leases, mode, in_team_org: bool
-) -> None:
-    """With every lease held, or in a team org under team_orgs, the turn's
-    workspace lease is held, which this replica refuses."""
-    set_live_leases(mode)
-    turn = await (_Turn.in_team_org() if in_team_org else _Turn.in_personal_org())
-
-    with pytest.raises(LeaseRoutingUnavailable):
-        await turn.run()
-
-    turn.engine.assert_not_called()
-    turn.complete.assert_awaited_once()
-    assert turn.complete.await_args.kwargs.get("error_message")
+    lease.assert_not_called()
 
 
 class _Turn:
