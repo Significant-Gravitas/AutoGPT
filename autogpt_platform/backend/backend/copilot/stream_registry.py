@@ -138,6 +138,8 @@ _local_sessions: dict[str, asyncio.Task] = {}
 # Track listener tasks per subscriber queue for cleanup
 # Maps queue id() to (session_id, asyncio.Task) for proper cleanup on unsubscribe
 _listener_sessions: dict[int, tuple[str, asyncio.Task]] = {}
+# Strong references, so a report send a cancelled caller left running finishes.
+_report_sends: set[asyncio.Task] = set()
 
 # Timeout for putting chunks into subscriber queues (seconds)
 # If the queue is full and doesn't drain within this time, send an overflow error
@@ -1362,11 +1364,15 @@ async def mark_session_completed(
                     f"for session {session_id}: {e}"
                 )
 
-    # Its judge can take seconds, so the report waits until the chat has its end.
+    # Its judge can take seconds, so the report waits until the chat has its end,
+    # and runs on when a caller's time limit cancels us, since its claim is taken.
     if report is not None:
         from backend.copilot.delegation_report import send_report
 
-        await send_report(user_id, report)
+        send = asyncio.create_task(send_report(user_id, report))
+        _report_sends.add(send)
+        send.add_done_callback(_report_sends.discard)
+        await asyncio.shield(send)
 
     return True
 

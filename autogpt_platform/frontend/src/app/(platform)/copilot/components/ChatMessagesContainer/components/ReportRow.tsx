@@ -60,7 +60,7 @@ export function ReportRow({ report, content, readOnly }: Props) {
           >
             {content}
           </Text>
-          {!readOnly && (
+          {!readOnly && report.fromSessionID && (
             <Link
               href={`/copilot?sessionId=${report.fromSessionID}`}
               className="self-start"

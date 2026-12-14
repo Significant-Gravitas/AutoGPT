@@ -1,7 +1,8 @@
 import type { UIMessage } from "ai";
 
 export interface ChatReport {
-  fromSessionID: string;
+  // A shared chat's page gets no id: its row links nowhere.
+  fromSessionID: string | null;
   fromName: string;
   title: string;
   held: boolean;
@@ -14,14 +15,11 @@ export function getChatReport(metadata: unknown): ChatReport | null {
   const report = (metadata as { report?: unknown }).report;
   if (!report || typeof report !== "object") return null;
   const value = report as Record<string, unknown>;
-  if (
-    typeof value.from_session_id !== "string" ||
-    typeof value.from_name !== "string" ||
-    typeof value.title !== "string"
-  )
+  if (typeof value.from_name !== "string" || typeof value.title !== "string")
     return null;
   return {
-    fromSessionID: value.from_session_id,
+    fromSessionID:
+      typeof value.from_session_id === "string" ? value.from_session_id : null,
     fromName: value.from_name,
     title: value.title,
     held: value.held === true,

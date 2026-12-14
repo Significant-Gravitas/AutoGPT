@@ -775,9 +775,11 @@ async def drain_pending_for_persist(session_id: str) -> list[PendingMessage]:
     try:
         redis = await get_redis_async()
         key = _persist_queue_key(session_id)
-        lpop_result = await redis.lpop(  # type: ignore[assignment]
-            key, MAX_PENDING_MESSAGES
-        )
+        # One drain can stash the user's follow-ups and every waiting report.
+        pipe = redis.pipeline(transaction=True)
+        pipe.lrange(key, 0, -1)
+        pipe.delete(key)
+        lpop_result, _ = await pipe.execute()
     except Exception:
         logger.warning(
             "pending_messages: drain_pending_for_persist failed for session=%s",

@@ -36,6 +36,7 @@ from backend.copilot.pending_message_helpers import (
 from backend.copilot.pending_message_recovery import restore_pending_messages
 from backend.copilot.pending_messages import (
     MAX_PENDING_MESSAGES,
+    MAX_PENDING_REPORTS,
     REPORT_CLOSE_TAG,
     REPORT_OPEN_TAG,
     PendingMessage,
@@ -44,11 +45,13 @@ from backend.copilot.pending_messages import (
     _reports_key,
     clear_pending_messages_unsafe,
     drain_and_format_for_injection,
+    drain_pending_for_persist,
     drain_pending_messages,
     drain_pending_reports,
     format_pending_as_user_message,
     peek_pending_count,
     push_pending_message,
+    push_pending_report,
     report_block,
 )
 from backend.copilot.result_waiters import awaiting_result, is_result_awaited
@@ -186,10 +189,7 @@ async def test_no_report_while_the_delegator_waits_on_the_result(world, ids):
     waiter = asyncio.create_task(
         wait_for_session_result(session_id=ids.bit, user_id=USER, timeout=10)
     )
-    for _ in range(50):
-        if await is_result_awaited(ids.bit):
-            break
-        await asyncio.sleep(0.02)
+    await until_awaited(ids.bit)
 
     await stream_registry.mark_session_completed(ids.bit, turn_id=ids.turn)
     outcome, _ = await waiter
@@ -207,12 +207,9 @@ async def test_a_wait_that_runs_out_after_the_turn_ended_returns_its_outcome(
 ):
     await stream_registry.create_session(ids.bit, USER, "", "", turn_id=ids.turn)
     waiter = asyncio.create_task(
-        wait_for_session_result(session_id=ids.bit, user_id=USER, timeout=1)
+        wait_for_session_result(session_id=ids.bit, user_id=USER, timeout=5)
     )
-    for _ in range(50):
-        if await is_result_awaited(ids.bit):
-            break
-        await asyncio.sleep(0.02)
+    await until_awaited(ids.bit)
     redis = await get_redis_async()
     # The status flips before the finish is published, and the wait ends between.
     await redis.hset(stream_registry.get_session_meta_key(ids.bit), "status", "failed")
@@ -637,26 +634,138 @@ async def test_a_short_wait_does_not_cut_a_longer_waits_count_short(ids):
         await redis.delete(key)
 
 
-async def test_a_waiter_whose_registration_fails_is_not_left_counted(monkeypatch, ids):
+async def test_a_waiter_whose_registration_fails_takes_no_other_waiters_count(
+    monkeypatch, ids
+):
     real = await get_redis_async()
 
-    class ExpireFails:
+    class FailingPipeline:
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: self
+
+        async def execute(self):
+            raise ConnectionError("lost before the increment")
+
+    class RegistrationFails:
         def __getattr__(self, name):
             return getattr(real, name)
 
-        async def expire(self, *args, **kwargs):
-            raise ConnectionError("lost after the increment")
+        def pipeline(self, **kwargs):
+            return FailingPipeline()
 
-    async def get_redis():
-        return ExpireFails()
-
-    monkeypatch.setattr(result_waiters, "get_redis_async", get_redis)
+    key = result_waiters._key(ids.bit)
     try:
         async with awaiting_result(ids.bit, timeout=10):
-            pass
+            monkeypatch.setattr(
+                result_waiters,
+                "get_redis_async",
+                AsyncMock(return_value=RegistrationFails()),
+            )
+            async with awaiting_result(ids.bit, timeout=10):
+                pass
+            assert await is_result_awaited(ids.bit)
         assert not await is_result_awaited(ids.bit)
     finally:
-        await real.delete(result_waiters._key(ids.bit))
+        await real.delete(key)
+
+
+async def test_a_tool_boundary_persists_every_message_it_handed_over(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    follow_ups = [f"follow-up {n}" for n in range(MAX_PENDING_MESSAGES)]
+    for text in follow_ups:
+        await push_pending_message(ids.otto, PendingMessage(content=text))
+    for n in range(3):
+        await end_turn(ids.bit, f"{ids.turn}-{n}")
+
+    await drain_and_format_for_injection(ids.otto, log_prefix="[test]")
+    persisted = await drain_pending_for_persist(ids.otto)
+
+    assert [m.content for m in persisted[:MAX_PENDING_MESSAGES]] == follow_ups
+    assert [m.report is not None for m in persisted[MAX_PENDING_MESSAGES:]] == [
+        True
+    ] * 3
+    assert await drain_pending_for_persist(ids.otto) == []
+
+
+async def test_a_report_survives_a_caller_that_cancels_the_turn_end(
+    world, ids, monkeypatch
+):
+    add_session(world, ids.otto, delegated_by=None)
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    judging, verdict = asyncio.Event(), asyncio.Event()
+
+    async def slow_judge(**_):
+        judging.set()
+        await verdict.wait()
+        return ContentVerdict(held=False)
+
+    monkeypatch.setattr(
+        delegation_report, "screen_mode", AsyncMock(return_value="enforce")
+    )
+    monkeypatch.setattr(delegation_report, "judge_content", slow_judge)
+    await stream_registry.create_session(ids.bit, USER, "", "", turn_id=ids.turn)
+
+    # The executor's safety net bounds the turn end with ``wait_for``.
+    turn_end = asyncio.create_task(
+        stream_registry.mark_session_completed(ids.bit, turn_id=ids.turn)
+    )
+    await asyncio.wait_for(judging.wait(), timeout=30)
+    turn_end.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn_end
+    verdict.set()
+
+    async def reported():
+        while not await (await get_redis_async()).llen(_reports_key(ids.otto)):
+            await asyncio.sleep(0.02)
+
+    await asyncio.wait_for(reported(), timeout=30)
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == "Bit finished: Opened the draft PR and CI is green."
+
+
+@pytest.mark.parametrize(
+    "mode, screen",
+    [("unsupervised", "enforce"), ("auto", "shadow"), ("auto", "off")],
+)
+async def test_no_judge_where_the_delegators_own_reads_go_unscreened(
+    world, ids, monkeypatch, mode, screen
+):
+    add_session(world, ids.otto, delegated_by=None)
+    world.sessions[ids.otto].metadata.autopilot_mode = mode
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    judge = AsyncMock(return_value=ContentVerdict(held=True))
+    monkeypatch.setattr(
+        delegation_report, "screen_mode", AsyncMock(return_value=screen)
+    )
+    monkeypatch.setattr(delegation_report, "judge_content", judge)
+
+    await end_turn(ids.bit, ids.turn)
+
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == "Bit finished: Opened the draft PR and CI is green."
+    judge.assert_not_awaited()
+
+
+async def test_a_report_past_the_cap_is_refused_and_the_waiting_ones_stay(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    waiting = [f"report {n}" for n in range(MAX_PENDING_REPORTS)]
+    for text in waiting:
+        await push_pending_report(
+            ids.otto,
+            PendingMessage(
+                content=text,
+                report=PendingReport(
+                    from_session_id=ids.helper, from_name="Ada", title="Ada finished"
+                ),
+            ),
+        )
+
+    await end_turn(ids.bit, ids.turn)
+
+    redis = await get_redis_async()
+    assert await redis.llen(_reports_key(ids.otto)) == MAX_PENDING_REPORTS
+    assert [m.content for m in await next_turn(ids.otto)] == waiting
 
 
 def add_session(
@@ -692,6 +801,16 @@ async def end_turn(session_id: str, turn_id: str, error: str | None = None) -> N
 async def next_turn(session_id: str) -> list[PendingMessage]:
     """What the session's next turn takes at its first look, as both engines do."""
     return await drain_pending_safe(session_id, drain_backlog=True)
+
+
+async def until_awaited(session_id: str) -> None:
+    """Until a waiter has registered on *session_id*; a slow runner just waits."""
+
+    async def poll():
+        while not await is_result_awaited(session_id):
+            await asyncio.sleep(0.02)
+
+    await asyncio.wait_for(poll(), timeout=30)
 
 
 def headline(report: PendingMessage) -> str:

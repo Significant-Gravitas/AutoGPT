@@ -222,7 +222,6 @@ describe("SharedChatPage", () => {
               created_at: new Date("2026-05-12T00:00:02Z"),
               metadata: {
                 report: {
-                  from_session_id: "chat-bit",
                   from_name: "Bit",
                   title: "Bit finished",
                   held: false,
@@ -241,7 +240,7 @@ describe("SharedChatPage", () => {
     const row = await screen.findByTestId("report-row");
     expect(row.textContent).toContain("Bit finished");
     expect(screen.queryByText(/Bit finished: the PR is open/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Bit finished/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Bit finished/ }));
     expect(
       (await screen.findByText(/Bit finished: the PR is open/)).closest(
         "[data-testid='report-row']",

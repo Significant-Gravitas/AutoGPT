@@ -199,6 +199,14 @@ class _FakePipeline:
         self._ops.append(("incr", (key,), {}))
         return self
 
+    def lrange(self, key: str, start: int, stop: int) -> "_FakePipeline":
+        self._ops.append(("lrange", (key, start, stop), {}))
+        return self
+
+    def delete(self, key: str) -> "_FakePipeline":
+        self._ops.append(("delete", (key,), {}))
+        return self
+
     async def execute(self) -> list[Any]:
         results: list[Any] = []
         for name, args, _kw in self._ops:
