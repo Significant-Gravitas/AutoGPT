@@ -31,8 +31,10 @@ from backend.copilot.constants import (
     STREAM_INCOMPLETE_MARKER,
 )
 from backend.copilot.continuation import KEEP_GOING_NOTE
+from backend.copilot.db import PaginatedMessages
 from backend.copilot.model import (
     AutopilotMode,
+    ChatMessage,
     ChatSession,
     ChatSessionGroup,
     SessionIdConflictError,
@@ -5995,9 +5997,6 @@ def test_get_session_of_a_running_turn_holds_the_rows_its_checkpoint_counts(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     """A turn longer than the page is returned from its checkpoint's first row."""
-    from backend.copilot.db import PaginatedMessages
-    from backend.copilot.model import ChatMessage
-
     page, mock_paginate = _make_paginated_messages(mocker, has_more=True)
     page.messages = [ChatMessage(role="assistant", content="hi", sequence=60)]
     page.oldest_sequence = 60
