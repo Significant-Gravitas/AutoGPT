@@ -930,8 +930,9 @@ async def test_a_telegram_change_that_outlasts_its_bound_fails_once_and_writes_n
 
     async with database_manager(monkeypatch) as (client, transport):
         try:
-            # Well past the bound, so a setup the bound never stops fails here.
-            async with asyncio.timeout(SHORT_BOUND.total_seconds() * 2):
+            # Ten times the bound, so a setup the bound never stops fails
+            # here instead of hanging.
+            async with asyncio.timeout(triggers._in_place_setup_timeout() * 10):
                 with pytest.raises(WebhookRegistrationError, match="too long"):
                     await bot.update_to_photos_only(client)
         finally:
@@ -949,6 +950,16 @@ async def test_a_telegram_change_that_outlasts_its_bound_fails_once_and_writes_n
         "preset written": [],
         "webhook": ["message.edited_message", "message.text"],
     }
+
+
+# The sessions waiting for a row this session holds locked, read live from
+# `pg_locks` on its own connection, where `pg_stat_activity` keeps one
+# snapshot for the transaction.
+_WAITING_FOR_A_ROW_THIS_HOLDS = """
+SELECT count(*)::int AS n FROM pg_locks
+WHERE NOT granted AND locktype IN ('transactionid', 'tuple')
+AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+"""
 
 
 async def test_two_updates_at_once_leave_one_webhook_registered_and_none_orphaned(
@@ -1022,21 +1033,28 @@ async def test_two_updates_at_once_leave_one_webhook_registered_and_none_orphane
     attached_webhook = library_db._attached_webhook
     read: list[str | None] = []
 
-    async def read_and_linger(tx: Any, preset_id: str) -> str | None:
-        """What the swap read under the row lock, then a moment before it
-        writes, for the other update to read too: only a missing lock lets
-        it read before this one has written."""
+    async def read_then_wait_for_the_other(tx: Any, preset_id: str) -> str | None:
+        """What the swap read under the row lock. The first to read writes
+        only once the other has read too, or waits for the row this one
+        holds: only a missing lock lets both read before either writes."""
         held = await attached_webhook(tx, preset_id)
         read.append(held)
-        for _ in range(10):
-            if len(read) > 1:
-                break
-            await asyncio.sleep(0.05)
+        try:
+            async with asyncio.timeout(SHORT_BOUND.total_seconds() / 2):
+                while len(read) < 2:
+                    (row,) = await tx.query_raw(_WAITING_FOR_A_ROW_THIS_HOLDS)
+                    if row["n"]:
+                        break
+                    await asyncio.sleep(0.05)
+        except TimeoutError:
+            raise AssertionError(
+                "The other update neither read nor waited for the row"
+            ) from None
         return held
 
     monkeypatch.setattr(triggers, "setup_webhook_for_block", register)
     monkeypatch.setattr(triggers, "_prune_dangling_webhook", prune)
-    monkeypatch.setattr(library_db, "_attached_webhook", read_and_linger)
+    monkeypatch.setattr(library_db, "_attached_webhook", read_then_wait_for_the_other)
     # The preset's other fields aren't what the two race on.
     monkeypatch.setattr(triggers.db, "update_preset", AsyncMock())
 

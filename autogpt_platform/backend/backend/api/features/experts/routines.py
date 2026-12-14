@@ -314,8 +314,11 @@ async def enable_routine(
         and row.sessionMode == prisma.enums.ExpertRoutineSession.THREAD
         else None
     )
-    # Its jobs are made before its check, under none of the scope's locks, so
-    # a caller already refused makes none.
+    # Its jobs are made before its check, under none of the scope's locks. A
+    # plain check first, with no lock: of the scope the call names, then of
+    # the routine's own (an expert's routine has none), so a caller whose
+    # access is already gone makes no job. One lost after this is caught by
+    # the check around the row's write, and the jobs are dropped.
     await refuse_without_access(user_id, saved_org, None, "create")
     schedule_ids = await create_routine_schedules(
         user_id=user_id,
@@ -497,6 +500,8 @@ async def disable_routine(
         )
     if updated is None:
         raise RoutineNotFoundError(routine_id)
+    # `delete_routine_schedules` logs a job it can't delete and goes on; this
+    # catches what fails before that, such as the scheduler being unreachable.
     try:
         await delete_routine_schedules(user_id, row)
     except Exception:
