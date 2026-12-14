@@ -1,6 +1,7 @@
 import ast
 import json
 from collections.abc import Iterator
+from itertools import product
 
 import pytest
 
@@ -25,9 +26,6 @@ _SECRET = "q7Wm2Lp9Xv4Rt8Kc"
 
 # "path:name" of a holder that may keep a secret unmasked, and why.
 _UNMASKED_HOLDERS = {
-    "blocks/google_maps.py:key": (
-        "googlemaps.Client's parameter; masking every `key` would hide most frames"
-    ),
     "integrations/webhooks/telegram.py:url": (
         "masked by its shape, a bot token in a Telegram API path (url_redaction.py)"
     ),
@@ -212,14 +210,22 @@ def _joined(parts: list[object]) -> object:
     allow, so every string the code can build is checked on its own."""
     joined = [""]
     for part in parts:
-        joined = [done + _text(option) for done in joined for option in _options(part)]
+        joined = [done + _text(o) for done in joined for o in _possible(part)]
     return joined[0] if len(joined) == 1 else _Either(joined)
 
 
-def _options(value: object) -> Iterator[object]:
+def _possible(value: object) -> Iterator[object]:
+    """``value`` once per combination of the alternatives nested anywhere in it,
+    so a collection holding one is never flattened into a single value."""
     if isinstance(value, _Either):
         for option in value:
-            yield from _options(option)
+            yield from _possible(option)
+    elif isinstance(value, list):
+        for combination in product(*(list(_possible(item)) for item in value)):
+            yield list(combination)
+    elif isinstance(value, dict):
+        for combination in product(*(list(_possible(item)) for item in value.values())):
+            yield dict(zip(value, combination))
     else:
         yield value
 
@@ -229,7 +235,13 @@ def _holds(value: object) -> bool:
 
 
 def _text(value: object) -> str:
-    return value if isinstance(value, str) else "x"
+    """``value`` as a string carries it, so a secret inside a collection is seen;
+    ``"x"`` for what isn't followed."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, dict)):
+        return repr(value)
+    return "x"
 
 
 def _as_sent(value: object) -> object:
@@ -278,6 +290,16 @@ def _as_sent(value: object) -> object:
             ["login"],
         ),
         ("login = 'password=' + c.password.get_secret_value()", []),
+        # A collection rendered into a string carries the secret inside it.
+        ("login = f'{[c.password.get_secret_value()]}'", ["login"]),
+        ("login = f'{(c.password.get_secret_value(),)}'", ["login"]),
+        ("login = f'{ {\"p\": c.password.get_secret_value()} }'", ["login"]),
+        # A conditional inside one keeps its alternatives apart, so the branch
+        # that leaves the secret unprefixed is still seen.
+        (
+            'login = f\'{["" if f else "password=", c.password.get_secret_value()]}\'',
+            ["login"],
+        ),
         ("pair = (creds.username.get_secret_value(), 'x')", ["pair"]),
         ("params = {'appkey': creds.api_key.get_secret_value()}", ["params"]),
         ("params = {'api_key': creds.api_key.get_secret_value()}", []),
