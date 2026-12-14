@@ -59,6 +59,7 @@ from .models import (
     ToolResponseBase,
     WorkspaceFileInfoData,
 )
+from .render_ui import without_render_ui
 from .workspace_files import AGENT_CREATED_METADATA
 
 logger = logging.getLogger(__name__)
@@ -326,7 +327,9 @@ class RunSubSessionTool(BaseTool):
             user_id=user_id,
             message=effective_prompt,
             timeout=cap,
-            permissions=get_current_permissions(),
+            # The parent keeps only the sub's final text, cards included, and
+            # a resumed sub may predate ``text_only_result``.
+            permissions=without_render_ui(get_current_permissions()),
             tool_call_id=(f"sub:{session.session_id}" if session.session_id else "sub"),
             tool_name="run_sub_session",
             # An isolate shares its spawner's memory namespace, so it must not

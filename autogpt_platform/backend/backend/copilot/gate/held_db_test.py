@@ -75,7 +75,7 @@ class _Post(BaseTool):
 
 @pytest.fixture
 def gate_on():
-    with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)):
         yield
 
 
@@ -553,9 +553,7 @@ async def test_a_large_late_result_arrives_as_the_direct_result_would(
     """Longer than a typed follow-up may be: the engine caps it, nothing else."""
     session = await _new_session(test_user_id)
     text = "y" * 50_000
-    with patch(
-        "backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=False)
-    ):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=False)):
         direct = await post_tool.execute(test_user_id, session, "call-1", text=text)
     review_id = await _hold(session, test_user_id, text)
     await _answer(review_id, ReviewStatus.APPROVED)
@@ -659,9 +657,7 @@ async def test_an_approval_run_with_the_flag_off_is_still_spent(
     review_id = await _hold(session, test_user_id, "flag off")
     await _answer(review_id, ReviewStatus.APPROVED)
 
-    with patch(
-        "backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=False)
-    ):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=False)):
         await _resolved(test_user_id, session)
 
     assert post_tool.runs == [{"text": "flag off"}]
@@ -718,9 +714,7 @@ async def test_a_rejection_never_runs_and_the_tool_asks_from_then_on(
     review_id = await _hold(session, test_user_id, "no")
     await _answer(review_id, ReviewStatus.REJECTED)
 
-    with patch(
-        "backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=False)
-    ):
+    with patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=False)):
         delivered = await _resolved(test_user_id, session)
 
     assert post_tool.runs == []

@@ -253,10 +253,28 @@ describe("buildStepLayout", () => {
     ).toBeUndefined();
   });
 
+  it("places connectTools strictly after the paywall, never beside one", () => {
+    expect(buildStepLayout({ hasConnectTools: true })).toEqual({
+      team: 1,
+      autopilot: 2,
+      role: 3,
+      painPoints: 4,
+      connectTools: 5,
+      preparing: 6,
+    });
+    expect(
+      buildStepLayout({ hasPaywall: true, hasConnectTools: true }).connectTools,
+    ).toBeUndefined();
+  });
+
   it("fits every layout under MAX_STEP", () => {
     expect(
-      buildStepLayout({ hasPlan: true, hasConnect: true, hasAccess: true })
-        .preparing,
+      buildStepLayout({
+        hasPlan: true,
+        hasConnect: true,
+        hasConnectTools: true,
+        hasAccess: true,
+      }).preparing,
     ).toBe(MAX_STEP);
   });
 });
@@ -281,6 +299,7 @@ describe("step order", () => {
       "painPoints",
       "subscription",
       "connect",
+      "connectTools",
       "preparing",
     ]);
   });
@@ -295,7 +314,8 @@ describe("step order", () => {
     expect(resolveStepOrder(["access"])[0]).toBe("access");
   });
 
-  it("always finishes with preparing", () => {
-    expect(resolveStepOrder(["preparing", "role"]).at(-1)).toBe("preparing");
+  it("always pins connectTools and preparing at the end", () => {
+    const order = resolveStepOrder(["preparing", "connectTools", "role"]);
+    expect(order.slice(-2)).toEqual(["connectTools", "preparing"]);
   });
 });

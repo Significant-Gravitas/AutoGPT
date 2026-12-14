@@ -38,6 +38,10 @@ class Flag(str, Enum):
     (docs/engineering/feature-flags.md, "Adding a flag").
     """
 
+    # Organizations: creating a team organization, or converting a personal
+    # one, is refused unless this is on for the account
+    # (``api/features/orgs/rollout.py``).
+    SHOW_ORG_SETTINGS = "SHOW_ORG_SETTINGS"
     AUTOMOD = "AutoMod"
     CHAT_MODE_OPTION = "chat-mode-option"
     COPILOT_BACKGROUND_SUBTASKS = "copilot-background-subtasks"
@@ -46,6 +50,8 @@ class Flag(str, Enum):
     # A ROLLOUT control, not a safety control — off means today's
     # ungated behaviour, which is why it defaults False rather than
     # fail-closed. Failures *inside* an enabled gate fail to ASK.
+    # True or the variant "enforce" enforces; the variant "shadow" judges every
+    # call and records it, holding nothing (``copilot/gate/action_shadow.py``).
     COPILOT_AUTO_MODE = "copilot-auto-mode"
     # The prompt-injection check on outside reads (``copilot/gate/reads.py``):
     # true or "enforce" holds a flagged read for the user; "shadow" judges every
@@ -97,10 +103,6 @@ class Flag(str, Enum):
     # interview's flag is off, so a stale frontend cannot start a call; a call
     # under way can still be read, ended and finished. Fail-closed.
     ONBOARDING_INTERVIEW_VOICE = "onboarding-interview-voice"
-
-    # Offers Otto the render_ui tool. The chat draws stored cards either way,
-    # so turning this off never breaks an old conversation.
-    COPILOT_VISUAL_ANSWERS = "copilot-visual-answers"
 
     # --- Dream-system gates (P0) ---
     #
@@ -503,6 +505,28 @@ _NON_BOOLEAN_FLAG_VALUES: frozenset[str] = frozenset(
     }
 )
 
+# Flags served as variants as well as booleans: a boolean read is on for the
+# variants listed and off for any other, without the misconfiguration warning.
+_VARIANTS_READ_AS_ON: dict[str, frozenset[str]] = {
+    Flag.COPILOT_AUTO_MODE.value: frozenset({"enforce"}),
+}
+
+
+def read_as_boolean(flag_key: Flag, value: Any) -> bool:
+    """How a boolean read of *flag_key* takes *value*, a value
+    :func:`get_flag_variant` returned: true, or a variant read as on."""
+    return value is True or _variant_read_as_boolean(flag_key.value, value) is True
+
+
+def _variant_read_as_boolean(flag_key: str, value: Any) -> bool | None:
+    """How a boolean read takes *value* when *flag_key* is also served as
+    variants; None for any other flag, or a value that is not a variant."""
+    on_variants = _VARIANTS_READ_AS_ON.get(flag_key)
+    if on_variants is None or not isinstance(value, str):
+        return None
+    return value in on_variants
+
+
 # Log the master switch's state once per process, not once per evaluation.
 _force_all_logged = False
 
@@ -687,6 +711,10 @@ async def _evaluate_boolean_flag(
     # If the result is already a boolean, return it
     if isinstance(result, bool):
         return result, evaluated
+
+    as_boolean = _variant_read_as_boolean(flag_key, result)
+    if as_boolean is not None:
+        return as_boolean, evaluated
 
     # Log a warning if the flag is not returning a boolean
     logger.warning(
