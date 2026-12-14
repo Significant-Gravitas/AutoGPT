@@ -1942,12 +1942,7 @@ async def move_folder(
 
         # The deepest folder of the moved subtree must stay within the limit
         depths = await _get_folder_depths(user_id)
-        subtree_ids = [folder_id] + await _get_descendant_folder_ids(folder_id, user_id)
-        subtree_height = (
-            max(depths.get(fid, 0) for fid in subtree_ids)
-            - depths.get(folder_id, 0)
-            + 1
-        )
+        subtree_height = await _subtree_height(folder_id, user_id)
         if depths.get(target_parent_id, 0) + subtree_height > MAX_FOLDER_DEPTH:
             raise FolderValidationError(
                 f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
@@ -2124,6 +2119,38 @@ async def delete_folder(
             # Hard-delete folders (children first due to FK constraints)
             for fid in reversed(all_folder_ids):
                 await prisma.models.LibraryFolder.prisma(tx).delete(where={"id": fid})
+
+
+async def _subtree_height(folder_id: str, user_id: str) -> int:
+    """How many levels the subtree rooted at ``folder_id`` occupies, itself included.
+
+    Walked level by level rather than read off ``_folder_depths``, which numbers a
+    loop's folders in walk order: inside one, a folder's own number can exceed its
+    descendants' and the difference then understates the subtree by any amount.
+    """
+    all_folders = await prisma.models.LibraryFolder.prisma().find_many(
+        where={"userId": user_id, "isDeleted": False},
+    )
+
+    children_map: dict[str, list[str]] = {}
+    for folder in all_folders:
+        if folder.parentId:
+            children_map.setdefault(folder.parentId, []).append(folder.id)
+
+    height = 0
+    level = [folder_id]
+    seen = {folder_id}
+    while level:
+        height += 1
+        level = [
+            child
+            for parent in level
+            for child in children_map.get(parent, [])
+            if child not in seen  # a loop stops at its own length
+        ]
+        seen.update(level)
+
+    return height
 
 
 async def _get_descendant_folder_ids(
