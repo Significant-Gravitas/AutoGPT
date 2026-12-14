@@ -23,6 +23,7 @@ from backend.copilot.tools.models import (
     UserReadiness,
 )
 from backend.copilot.turn_pause import TurnPause
+from backend.data.db_accessors import PlatformLinkOwnerGuard
 from backend.platform_linking.models import (
     BotExpert,
     ChatTurnHandle,
@@ -41,6 +42,7 @@ from backend.util.testing import DroppedCancel, cancel_left_running
 
 from .adapters.base import InboundAttachment
 from .bot_backend import (
+    PLATFORM_LINK_REVOKED_CANCEL_MESSAGE,
     BotBackend,
     BotStreamError,
     ChatTurnDeniedError,
@@ -58,10 +60,29 @@ def api() -> BotBackend:
     # Swap in a MagicMock whose RPC methods are AsyncMocks — simpler than
     # patching each call site.
     instance._client = MagicMock()
-    instance._client.acquire_platform_link_lease = AsyncMock(return_value="lease-1")
-    instance._client.release_platform_link_lease = AsyncMock(return_value=True)
     instance._client.is_platform_link_owner = AsyncMock(return_value=True)
     return instance
+
+
+@pytest.fixture
+def checked_often(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The link checked every 10 ms rather than every second, so a test
+    bounded at 10 s sees a loss a thousand times over."""
+    monkeypatch.setattr(PlatformLinkOwnerGuard, "check_interval", 0.01)
+
+
+def _subscribed(queue: asyncio.Queue):
+    """The turn's stream read from *queue*."""
+    return (
+        patch(
+            "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
+            new=AsyncMock(return_value=queue),
+        ),
+        patch(
+            "backend.copilot.bot.bot_backend.stream_registry.unsubscribe_from_session",
+            new=AsyncMock(),
+        ),
+    )
 
 
 class TestResolve:
@@ -181,75 +202,84 @@ class TestCreateLinkTokens:
 
 class TestStreamChat:
     @pytest.mark.asyncio
-    async def test_stops_before_next_item_when_platform_link_is_revoked(
-        self, api: BotBackend
-    ):
+    @pytest.mark.usefixtures("checked_often")
+    async def test_stops_once_the_platform_link_is_revoked(self, api: BotBackend):
+        """The link is checked while the stream waits for its next item,
+        holding nothing: once it is no longer its owner's, the stream stops
+        within a check."""
         handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
         api._client.start_chat_turn = AsyncMock(return_value=handle)
-        api._client.is_platform_link_owner = AsyncMock(side_effect=[True, False])
         queue: asyncio.Queue = asyncio.Queue()
         await queue.put((None, StreamTextDelta(id="1", delta="first")))
-        await queue.put(
-            (
-                None,
-                StreamToolOutputAvailable(
-                    toolCallId="tool-1",
-                    toolName="connect_integration",
-                    output='{"type":"setup_requirements","message":"secret"}',
-                ),
-            )
-        )
-        setup = AsyncMock()
+        subscribe, unsubscribe = _subscribed(queue)
 
-        with (
-            patch(
-                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
-                new=AsyncMock(return_value=queue),
-            ),
-            patch(
-                "backend.copilot.bot.bot_backend.stream_registry.unsubscribe_from_session",
-                new=AsyncMock(),
-            ),
-        ):
+        with subscribe, unsubscribe as unsubscribed:
             stream = api.stream_chat(
                 platform="discord",
                 platform_user_id="platform-u1",
                 platform_server_id="server-1",
                 message="hi",
-                on_setup_required=setup,
             )
             assert await anext(stream) == "first"
+            api._client.is_platform_link_owner.return_value = False
             with pytest.raises(PlatformLinkRevokedError):
-                await anext(stream)
+                async with asyncio.timeout(10):
+                    await anext(stream)
 
-        setup.assert_not_awaited()
-        assert api._client.release_platform_link_lease.await_count == 2
+        unsubscribed.assert_awaited_once()
+        api._client.is_platform_link_owner.assert_awaited_with(
+            platform=Platform.DISCORD,
+            platform_server_id="server-1",
+            platform_user_id="platform-u1",
+            expected_owner_user_id="u1",
+        )
 
     @pytest.mark.asyncio
-    async def test_finish_lease_is_held_until_final_delivery_completes(
+    async def test_a_notice_goes_only_while_the_link_is_its_owners(
         self, api: BotBackend
     ):
+        """The turn's notice, a one-off send before its stream, is checked the
+        same way: with the link no longer its owner's, it isn't delivered."""
+        handle = ChatTurnHandle(
+            session_id="sess", turn_id="turn", user_id="u1", notice="Fell back."
+        )
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        api._client.is_platform_link_owner.return_value = False
+        notices: list[str] = []
+
+        async def capture(notice: str) -> None:
+            notices.append(notice)
+
+        subscribe, unsubscribe = _subscribed(asyncio.Queue())
+        with subscribe, unsubscribe, pytest.raises(PlatformLinkRevokedError):
+            async for _ in api.stream_chat(
+                platform="discord",
+                platform_user_id="platform-u1",
+                platform_server_id="server-1",
+                message="hi",
+                on_notice=capture,
+            ):
+                pass
+
+        assert notices == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("checked_often")
+    async def test_a_loss_during_the_final_delivery_stops_it(self, api: BotBackend):
+        """The link is watched through the turn's final delivery
+        (``on_finish``): lost during it, that delivery is stopped."""
         handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
         api._client.start_chat_turn = AsyncMock(return_value=handle)
         queue: asyncio.Queue = asyncio.Queue()
         await queue.put((None, StreamFinish()))
-        delivery_started = asyncio.Event()
-        allow_delivery = asyncio.Event()
+        delivering = asyncio.Event()
 
         async def on_finish() -> None:
-            delivery_started.set()
-            await allow_delivery.wait()
+            delivering.set()
+            await asyncio.sleep(10)
 
-        with (
-            patch(
-                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
-                new=AsyncMock(return_value=queue),
-            ),
-            patch(
-                "backend.copilot.bot.bot_backend.stream_registry.unsubscribe_from_session",
-                new=AsyncMock(),
-            ),
-        ):
+        subscribe, unsubscribe = _subscribed(queue)
+        with subscribe, unsubscribe:
             stream = api.stream_chat(
                 platform="discord",
                 platform_user_id="platform-u1",
@@ -258,44 +288,40 @@ class TestStreamChat:
                 on_finish=on_finish,
             )
             finish = asyncio.create_task(anext(stream))
-            await delivery_started.wait()
-            api._client.release_platform_link_lease.assert_not_awaited()
-            allow_delivery.set()
-            with pytest.raises(StopAsyncIteration):
-                await finish
+            try:
+                async with asyncio.timeout(10):
+                    await delivering.wait()
+                api._client.is_platform_link_owner.return_value = False
+                done, _ = await asyncio.wait([finish], timeout=10)
+            finally:
+                await cancel_left_running(finish)
 
-        api._client.release_platform_link_lease.assert_awaited_once_with(
-            lease_id="lease-1"
-        )
+        assert finish in done
+        with pytest.raises(asyncio.CancelledError) as stopped:
+            finish.result()
+        assert stopped.value.args == (PLATFORM_LINK_REVOKED_CANCEL_MESSAGE,)
 
     @pytest.mark.asyncio
-    async def test_the_lease_is_released_when_its_watch_drops_the_cancel(
+    @pytest.mark.usefixtures("checked_often")
+    async def test_the_watch_ends_when_its_check_drops_the_cancel(
         self, api: BotBackend
     ):
-        """The watch on the link's lease is stopped, and waited for, before
-        the lease is released. A check that drops that cancel, as a service
-        RPC opening a connection does, mustn't keep the watch, and so the
-        lease, going."""
+        """The link's watch is stopped, and waited for, when the stream ends.
+        A check that drops that cancel, as a service RPC opening a connection
+        does, mustn't keep the watch, and so the stream, going."""
         handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
         api._client.start_chat_turn = AsyncMock(return_value=handle)
-        check = DroppedCancel()
-        api._client.is_platform_link_lease_active = check.call
+        check = DroppedCancel(armed=False)
+        api._client.is_platform_link_owner = check.call
         queue: asyncio.Queue = asyncio.Queue()
         await queue.put((None, StreamFinish()))
 
         async def on_finish() -> None:
+            check.armed = True
             await check.in_flight.wait()
 
-        with (
-            patch(
-                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
-                new=AsyncMock(return_value=queue),
-            ),
-            patch(
-                "backend.copilot.bot.bot_backend.stream_registry.unsubscribe_from_session",
-                new=AsyncMock(),
-            ),
-        ):
+        subscribe, unsubscribe = _subscribed(queue)
+        with subscribe, unsubscribe:
             stream = api.stream_chat(
                 platform="discord",
                 platform_user_id="platform-u1",
@@ -313,9 +339,6 @@ class TestStreamChat:
         with pytest.raises(StopAsyncIteration):
             finish.result()
         assert check.dropped
-        api._client.release_platform_link_lease.assert_awaited_once_with(
-            lease_id="lease-1"
-        )
 
     @pytest.mark.asyncio
     async def test_yields_text_deltas_and_terminates_on_finish(self, api: BotBackend):

@@ -1,14 +1,12 @@
 """A morning briefing and a bot chat, on a database manager replica in
 Kubernetes that has no pod address to route leases by.
 
-Both take leases every account takes: a briefing takes one on its user's
-scopes, its source workflows and its alert conditions; a bot chat takes one on
-its platform link for the message and for every chunk of the reply. With every
-lease held, that replica refuses them all. With leases off, or held for team
-orgs only, a personal account's go through, each lease only the check it always
-made. The leases are taken and checked for real, against the membership and
-link tables; the briefing's content, the turn's queue and the reply's stream
-are stood in for.
+Neither takes a lease: a briefing reads its user's access once and is sent
+holding nothing, and a bot chat checks that its platform link is still its
+owner's, before the message and once a second through the reply. So each goes
+through whatever the lease mode, on that replica too. The checks are made for
+real, against the membership and link tables; the briefing's content, the
+turn's queue and the reply's stream are stood in for.
 """
 
 import asyncio
@@ -29,7 +27,6 @@ from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamFinish, StreamTextDelta
 from backend.data import db_manager, tenancy
 from backend.data.db import prisma
-from backend.data.lease_holder import LeaseRoutingUnavailable
 from backend.data.notifications import NotificationScope
 from backend.notifications import briefing, briefing_runner
 from backend.notifications import tenancy as notification_tenancy
@@ -76,8 +73,10 @@ async def test_with_every_lease_held_the_same_briefing_is_sent(
     morning.deliver.assert_awaited_once()
 
 
-@pytest.mark.parametrize("mode", PERSONAL_UNHELD)
+@pytest.mark.parametrize("mode", [*PERSONAL_UNHELD, LiveLeaseMode.ALL])
 async def test_a_bot_chat_starts_its_turn_and_replies(set_live_leases, mode) -> None:
+    """With every lease held too: the chat takes none, so the replica that
+    can route none starts and streams it the same."""
     set_live_leases(mode)
     chat = await _BotChat.linked()
 
@@ -87,21 +86,6 @@ async def test_a_bot_chat_starts_its_turn_and_replies(set_live_leases, mode) -> 
     chat.dispatch.assert_awaited_once()
     assert await chat.reply(handle) == ANSWER
     assert not platform_linking_db._platform_link_leases
-
-
-async def test_with_every_lease_held_the_same_bot_chat_is_refused(
-    set_live_leases,
-) -> None:
-    set_live_leases(LiveLeaseMode.ALL)
-    chat = await _BotChat.linked()
-
-    with pytest.raises(LeaseRoutingUnavailable):
-        await chat.send("Hello?")
-    chat.dispatch.assert_not_called()
-    with pytest.raises(LeaseRoutingUnavailable):
-        await chat.reply(
-            ChatTurnHandle(session_id="s", turn_id="t", user_id=chat.owner_id)
-        )
 
 
 async def _personal_account(prefix: str) -> tuple[str, str, str]:
@@ -187,8 +171,8 @@ class _BotChat:
         return cls(owner_id, platform_user_id)
 
     async def send(self, message: str) -> ChatTurnHandle:
-        """The message, as the linking manager starts its turn: under a lease
-        on the link, in a session in the owner's workspace."""
+        """The message, as the linking manager starts its turn: while the
+        link is still the owner's, in a session in the owner's workspace."""
 
         @asynccontextmanager
         async def turn_slot(*_args, **_kwargs):
@@ -228,8 +212,8 @@ class _BotChat:
             )
 
     async def reply(self, handle: ChatTurnHandle) -> str:
-        """The bot's side: the turn's answer streamed into the chat, each
-        chunk under a lease on the link, taken through the linking manager."""
+        """The bot's side: the turn's answer streamed into the chat while
+        the link is still the owner's, asked of the linking manager."""
         stream: asyncio.Queue = asyncio.Queue()
         stream.put_nowait(("1-0", StreamTextDelta(id="text-1", delta=ANSWER)))
         stream.put_nowait(("2-0", StreamFinish()))
