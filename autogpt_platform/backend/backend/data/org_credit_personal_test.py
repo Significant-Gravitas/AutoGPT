@@ -76,9 +76,14 @@ def mock_user_credit(mocker):
 async def test_personal_org_spend_debits_owner_wallet(mock_prisma, mock_user_credit):
     """The critical guard: a run in a personal org (i.e. every run after
     the silent migration) must debit the SAME user wallet it did before
-    orgs existed — not the OrgBalance copy."""
+    orgs existed — not the OrgBalance copy. The charge's key goes with it, so
+    a resend is debited once there too."""
     remaining = await spend_org_credits(
-        ORG_PERSONAL, OWNER, 50, metadata={"reason": "block run"}
+        ORG_PERSONAL,
+        OWNER,
+        50,
+        metadata={"reason": "block run"},
+        transaction_key="k-1",
     )
 
     assert remaining == 1234
@@ -86,6 +91,7 @@ async def test_personal_org_spend_debits_owner_wallet(mock_prisma, mock_user_cre
     kwargs = mock_user_credit.spend_credits.await_args.kwargs
     assert kwargs["user_id"] == OWNER
     assert kwargs["cost"] == 50
+    assert kwargs["transaction_key"] == "k-1"
     # OrgBalance untouched
     mock_prisma.query_raw.assert_not_called()
     mock_prisma.orgcredittransaction.create.assert_not_called()

@@ -21,6 +21,7 @@ from backend.data.credit import (
     UsageTransactionMetadata,
     UserCreditBase,
     get_user_credit_model,
+    repeats_the_charge,
     settings,
 )
 from backend.data.credit_history import get_credit_history
@@ -266,9 +267,7 @@ async def _balance_left_by(
     if spent is None:
         return None
     if not (
-        spent.type == CreditTransactionType.USAGE
-        and spent.amount == -amount
-        and spent.isActive
+        repeats_the_charge(spent, amount)
         and spent.initiatedByUserId == user_id
         and spent.teamId == (team_id or None)
     ):
@@ -277,6 +276,8 @@ async def _balance_left_by(
             f"{org_id}'s ledger"
         )
     if spent.runningBalance is None:
+        # Defensive: the statement that writes a keyed spend's row records
+        # its balance, so none is expected without one.
         return await get_org_credits(org_id)
     return spent.runningBalance
 

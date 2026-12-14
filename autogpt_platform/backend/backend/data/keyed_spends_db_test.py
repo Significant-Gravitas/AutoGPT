@@ -26,7 +26,7 @@ from prisma.models import CreditTransaction, OrgBalance, OrgCreditTransaction
 from backend.api.request_path.conftest import Accounts
 from backend.data import credit
 from backend.data.acting_for import acting_for
-from backend.data.checked_writes_test_helpers import database_manager
+from backend.data.checked_writes_test_support import database_manager
 from backend.data.credit import UsageTransactionMetadata, UserCredit
 from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
@@ -425,13 +425,29 @@ async def test_the_user_ledger_tells_a_key_already_in_it_by_its_sqlstate(
     assert type(error.value) is raised
 
 
+# The sessions waiting behind the one that runs this, read live: blocked by
+# it, or by a session it blocks.
+_WAITING_BEHIND_THIS_SESSION = """
+WITH RECURSIVE behind(pid) AS (
+    SELECT pid FROM pg_locks
+    WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+    UNION
+    SELECT waiting.pid FROM pg_locks waiting, behind
+    WHERE NOT waiting.granted AND behind.pid = ANY(pg_blocking_pids(waiting.pid))
+)
+SELECT count(*)::int AS n FROM behind
+"""
+
+
 @asynccontextmanager
 async def _the_balance_held(ledger: _Ledger, waiters: int):
     """Hold the ledger's balance row locked, in a transaction of its own, as a
-    spend under way does. The yielded call returns once *waiters* statements
-    wait for that lock, and lets it go. The waits are read on the holder's own
-    connection, from `pg_locks`: live on every read, where `pg_stat_activity`
-    keeps one snapshot for the transaction."""
+    spend under way does. The yielded call returns once *waiters* sessions
+    wait behind that lock, and lets it go: sessions the holder blocks, or one
+    it blocks does, so a wait elsewhere in the database doesn't count. The
+    waits are read on the holder's own connection, from `pg_locks` and
+    `pg_blocking_pids`: live on every read, where `pg_stat_activity` keeps
+    one snapshot for the transaction."""
     held, waiting, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     table, column, owner = (
         ("UserBalance", "userId", ledger.user_id)
@@ -450,10 +466,7 @@ async def _the_balance_held(ledger: _Ledger, waiters: int):
                 while True:
                     # The first waits on this transaction, the second on the
                     # first's lock on the row.
-                    (row,) = await tx.query_raw(
-                        "SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted "
-                        "AND locktype IN ('transactionid', 'tuple')"
-                    )
+                    (row,) = await tx.query_raw(_WAITING_BEHIND_THIS_SESSION)
                     if row["n"] >= waiters:
                         break
                     await asyncio.sleep(0.05)
