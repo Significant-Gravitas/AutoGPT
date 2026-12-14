@@ -136,13 +136,12 @@ async def test_connect_async_builds_async_redis_cluster() -> None:
 
 @pytest.mark.asyncio
 async def test_connect_async_bounds_moved_reinitialize() -> None:
-    """reinitialize_steps must stay nonzero: redis-py 8.1's transaction
-    pipeline strategy refreshes its slot map only when the shared
-    reinitialize counter rolls over, and never move_slots a MovedError — a
-    key written only through pipeline(transaction=True) (the rate-limit
-    counters) would retry a dead shard forever after a failover with zero.
-    It must also stay well above the default of 5, whose every-fifth-MOVED
-    aclose() closes sockets mid-command on this shared client."""
+    """Keep full slot-map refresh enabled after a transaction connection error.
+
+    A MOVED reply can patch the affected slot, but a connection error to a
+    former primary needs the counter to trigger a full refresh. Keep the
+    threshold above the default to reduce connection churn on MOVED replies.
+    """
     with patch.object(redis_client, "AsyncRedisCluster", autospec=True) as mock_cluster:
         fake = MagicMock(spec=AsyncRedisCluster)
         fake.initialize = AsyncMock()
@@ -151,7 +150,7 @@ async def test_connect_async_bounds_moved_reinitialize() -> None:
         await redis_client.connect_async()
 
     steps = mock_cluster.call_args.kwargs["reinitialize_steps"]
-    assert steps > 0, "transactional pipelines have no other MOVED refresh path"
+    assert steps > 0, "connection errors need full slot-map refresh enabled"
     assert steps >= 50, "the aclose() churn must land far rarer than the default 5"
 
 

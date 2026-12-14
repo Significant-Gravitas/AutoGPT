@@ -192,15 +192,11 @@ async def connect_async() -> AsyncRedisClient:
         # retry path uses a hardcoded {Timeout, Connection, ClusterDown} set.
         # Pass `retry` only to match the sync RedisCluster call above.
         retry=_build_async_retry(),
-        # redis-py 8.1's default reinitialize_steps=5 aclose()s every node's
-        # connections on every fifth MOVED — including sockets mid-command on
-        # this shared client. Zero would end that churn, but the transaction
-        # pipeline strategy refreshes its slot map only through this counter
-        # (it never move_slots a MovedError), so a key written only through
-        # pipeline(transaction=True) — the rate-limit counters — would retry
-        # the dead shard until its retries ran out after a failover. Fifty
-        # keeps that refresh path alive while the aclose() lands ten times
-        # less often than the default; single MOVEDs still patch the slot.
+        # redis-py 8.1 can patch a slot on MOVED without a full refresh.
+        # After a connection error to a former primary, a transaction pipeline
+        # needs a nonzero reinitialize counter threshold to refresh the map.
+        # Keep that path enabled without the default every-fifth-MOVED close
+        # of the shared client's connections, including sockets mid-command.
         reinitialize_steps=50,
     )
     # Close on PING failure so retries don't leak ClusterNodes (AUTOGPT-SERVER-8V6/8V4/8V3).
