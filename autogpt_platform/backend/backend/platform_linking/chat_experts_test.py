@@ -24,11 +24,6 @@ EXPERTS = "backend.platform_linking.chat_experts"
 
 
 @asynccontextmanager
-async def _allow_live_access(*_args, **_kwargs):
-    yield True
-
-
-@asynccontextmanager
 async def _allow_platform_link(*_args, **_kwargs):
     guard = MagicMock()
 
@@ -44,8 +39,12 @@ def _live_tenant_access():
     """The owner still has the org/team access and the platform link these
     turns run under; those checks are covered in chat_test.py."""
     with (
-        patch(f"{CHAT}.live_resource_access_barrier", new=_allow_live_access),
-        patch(f"{CHAT}.has_live_resource_access", new=AsyncMock(return_value=True)),
+        patch(
+            f"{CHAT}.credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
+        ),
         patch(f"{CHAT}._live_platform_link", new=_allow_platform_link),
     ):
         yield
