@@ -1284,30 +1284,24 @@ async def _update_title_async(
         return
     scope = (user_id, session.organization_id, session.team_id)
     guard = LiveResourceAccessGuard(credit_db(), *scope, "execute")
-    # The model call's answer, once it has one. When the check after the call
-    # says no, `guard.run` raises instead of returning it, and the call's cost
-    # still has to be recorded: this is the only way out for it then.
-    finished: list[ChatCompletion | None] = []
-
-    async def generate() -> tuple[str, ChatCompletion | None]:
-        generated = await _generate_session_title(prompt, user_id, session_id)
-        finished.append(generated[1])
-        return generated
-
+    call = _TitleCall(prompt, user_id, session_id)
     try:
         await require_exact_chat_session_scope(session_id, *scope)
-        title, response = await guard.run(generate())
+        title, response = await guard.run(call.answer())
     except LiveResourceAccessRevoked:
         logger.info(
             "Dropped the title for session %s: access to its workspace ended "
             "while the title was being generated",
             session_id,
         )
-        if finished:
-            await _record_title_cost(finished[0], user_id, session_id)
+        if call.finished:
+            await _record_title_cost(call.response, user_id, session_id)
         return
     try:
         with acting_for(*scope, "execute"):
+            # Not the write's own check again: the title's write matches the
+            # chat and its owner only, so this keeps a title out of a chat
+            # moved to another scope while the title was made.
             await require_exact_chat_session_scope(session_id, *scope)
             await update_session_title(session_id, user_id, title, only_if_empty=True)
         logger.debug("Generated title for session %s", session_id)
@@ -1320,6 +1314,24 @@ async def _update_title_async(
     except Exception as e:
         logger.warning("Failed to persist session title for %s: %s", session_id, e)
     await _record_title_cost(response, user_id, session_id)
+
+
+class _TitleCall:
+    """A title's model call, which keeps its answer once it has one: when the
+    access check after the call says no, `guard.run` raises instead of
+    returning the answer, and the call's cost still has to be recorded."""
+
+    def __init__(self, prompt: str, user_id: str, session_id: str) -> None:
+        self._prompt, self._user_id, self._session_id = prompt, user_id, session_id
+        self.finished = False
+        self.response: ChatCompletion | None = None
+
+    async def answer(self) -> tuple[str, ChatCompletion | None]:
+        title, self.response = await _generate_session_title(
+            self._prompt, self._user_id, self._session_id
+        )
+        self.finished = True
+        return title, self.response
 
 
 async def _record_title_cost(

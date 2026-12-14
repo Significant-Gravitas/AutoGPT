@@ -368,9 +368,14 @@ SCOPED_WRITES: frozenset[str] = frozenset(
         "spend_org_credits",
         "create_activity_event",
         "append_expert_run_message",
-        # Otto's turns: their messages, a chat's title, a queued follow-up.
+        # Otto's turns: their messages, and the chat's fields saved apart from
+        # them (no new messages, or a scope change), the repairs to messages
+        # already saved, a chat's title, a queued follow-up.
         "add_chat_message",
         "add_chat_messages_batch",
+        "update_chat_session",
+        "update_chat_message_stamps",
+        "update_chat_message_tool_calls",
         "update_chat_session_title",
         "enqueue_background_followup",
         # Workspace files.
