@@ -1,4 +1,5 @@
-"""Tools for listing and deleting scheduled jobs (agent runs + copilot turns)."""
+"""Tools for listing, pausing, resuming and deleting scheduled jobs (graph runs
+and copilot turns)."""
 
 import logging
 from datetime import datetime, timezone
@@ -424,10 +425,11 @@ class _ToggleScheduleTool(BaseTool):
                 error="schedule_not_found",
                 session_id=session_id,
             )
-        if not self._pause and (due := _passed_one_shot(job)):
+        # Only a paused one: an active one past due is already resumed.
+        if not self._pause and not job.next_run_time and (due := _passed_one_shot(job)):
             return ErrorResponse(
                 message=(
-                    f"Schedule {schedule_id} was due at {due.isoformat()}, which "
+                    f"Schedule '{schedule_id}' was due at {due.isoformat()}, which "
                     "has passed, so resuming it would run it at once. Schedule a "
                     "new one instead."
                 ),
@@ -439,6 +441,13 @@ class _ToggleScheduleTool(BaseTool):
                 changed = await scheduler.pause_schedule(schedule_id, user_id)
             else:
                 changed = await scheduler.resume_schedule(schedule_id, user_id)
+        except NotFoundError as e:
+            # Deleted since the lookup above.
+            return ErrorResponse(
+                message=f"Schedule not found: {e}",
+                error="schedule_not_found",
+                session_id=session_id,
+            )
         except NotAuthorizedError as e:
             return ErrorResponse(
                 message=f"Not authorized: {e}",
@@ -479,10 +488,12 @@ class _ToggleScheduleTool(BaseTool):
 def _passed_one_shot(
     job: GraphExecutionJobInfo | CopilotTurnJobInfo,
 ) -> datetime | None:
-    """When a one-shot schedule whose time has passed was due, else None.
+    """The time a one-time schedule was due, if that has passed; else None.
 
-    Resumed, it would fire at once, and missed fires are not replayed. A
-    recurring schedule resumes at its next time instead.
+    Only a copilot turn can be one-time (`run_at`); a graph schedule is always
+    a cron, so it resumes at its next time. Resumed, a passed one-time schedule
+    would fire at once, and missed fires are not replayed. A `run_at` with no
+    timezone is UTC, as the scheduler stores it.
     """
     if not isinstance(job, CopilotTurnJobInfo) or job.run_at is None:
         return None
@@ -516,7 +527,9 @@ class ResumeScheduleTool(_ToggleScheduleTool):
     @property
     def allow_external_use(self):
         # A resumed schedule starts runs again, so it needs what creating one
-        # does: REST's POST /schedules asks for RUN_AGENT on top.
+        # does: REST's POST /schedules asks for RUN_AGENT on top. That covers
+        # every schedule list_schedules lists, an expert's routines and Otto's
+        # follow-ups included, as delete_schedule reaches them too.
         return True, [APIKeyPermission.WRITE_SCHEDULE, APIKeyPermission.RUN_AGENT]
 
     @property
