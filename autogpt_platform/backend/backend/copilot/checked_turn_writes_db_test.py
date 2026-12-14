@@ -6,12 +6,18 @@ each write on the database manager's list, its messages among them, is
 checked in the call that makes it. Its debits pay for usage already made:
 they are close-outs, sent without that scope (`closing_out`), so they land
 whatever the user's access is by then, and each carries a key of its own, so
-a resend of one whose answer was lost debits it once.
+a resend of one whose answer was lost debits it once. A tool's write that
+does slow work with a provider is checked where it writes, so the provider's
+work holds none of the scope's locks.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -21,14 +27,20 @@ from prisma.models import ChatMessage
 from prisma.models import ChatSession as ChatSessionRow
 from prisma.models import OrgBalance, OrgCreditTransaction
 
+from backend.api.features.library import triggers
 from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import credit_billing
 from backend.copilot import db as chat_store
 from backend.copilot import model as chat_model
 from backend.copilot.credit_billing import CreditBilledTurn
+from backend.copilot.tools import setup_agent_webhook_trigger as trigger_tool
+from backend.copilot.tools.setup_agent_webhook_trigger import (
+    SetupAgentWebhookTriggerTool,
+)
 from backend.copilot.turn_pause import TurnPause
 from backend.data import credit
 from backend.data.acting_for import acting_for
+from backend.data.checked_slow_writes_db_test import _Trigger
 from backend.data.checked_writes_test_support import database_manager
 from backend.data.db import prisma
 from backend.data.db_accessors import LiveResourceAccessRevoked
@@ -278,4 +290,119 @@ async def test_three_billed_turns_at_a_dollar_twenty_bill_three_sixty_with_one_r
         "debits": [-120, -120, -120],
         "charged": [120, 120, 120],
         "balance": 640,
+    }
+
+
+async def _until_the_scopes_locks_are_free(
+    user_id: str, org_id: str, team_id: str
+) -> bool:
+    """Whether a membership change could take every lock of the scope: each is
+    tried on the exclusive side a membership change takes, in a transaction of
+    its own, which fails while a check holds the shared side. Tried for a few
+    seconds, since the tool's own access checks hold them for a moment too."""
+    keys = (
+        f"tenancy:org-user:{org_id}:{user_id}",
+        f"tenancy:org:{org_id}",
+        f"tenancy:team:{team_id}",
+    )
+    for _ in range(60):
+        async with prisma.tx() as tx:
+            tried = await tx.query_raw(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) "
+                "AND pg_try_advisory_xact_lock(hashtextextended($2, 0)) "
+                "AND pg_try_advisory_xact_lock(hashtextextended($3, 0)) AS free",
+                *keys,
+            )
+        if tried[0]["free"]:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def test_an_otto_tool_holds_none_of_the_scopes_locks_while_its_trigger_registers(
+    accounts: Accounts, billed_orgs: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    """Otto's webhook trigger tool sets up a preset, acting for its user,
+    through the database manager. The setup is checked where it writes:
+    while the provider is still registering the webhook, none of the scope's
+    locks is held, so a membership change wouldn't wait on the provider. Then
+    the preset is written, checked, with the webhook."""
+    member, org_id, team_id, chat_id = await _a_member_with_a_chat(
+        accounts, billed_orgs, 1_000
+    )
+    trigger = _Trigger(monkeypatch, member.user_id, org_id, team_id)
+    registered = trigger.registered.return_value
+    registering, release = asyncio.Event(), asyncio.Event()
+
+    async def held_by_the_provider(*_args: Any, **_kwargs: Any) -> Any:
+        registering.set()
+        await release.wait()
+        return registered
+
+    trigger.registered.side_effect = held_by_the_provider
+    # The tool's own steps before the setup, stood in for: the workflow it
+    # resolves is the trigger's, and nothing is missing or needs approval.
+    tool = SetupAgentWebhookTriggerTool()
+    workflow = triggers.get_graph.return_value
+    monkeypatch.setattr(tool, "_released_read", AsyncMock(return_value=None))
+    monkeypatch.setattr(tool, "_gate", AsyncMock(return_value=(None, None)))
+    monkeypatch.setattr(
+        tool, "_resolve_graph", AsyncMock(return_value=(workflow, None))
+    )
+    monkeypatch.setattr(tool, "_missing_setup_config", lambda *_args: None)
+    monkeypatch.setattr(
+        tool, "_resolve_credentials", AsyncMock(return_value=({}, None))
+    )
+    monkeypatch.setattr(
+        trigger_tool, "require_installed_workflow", AsyncMock(return_value=None)
+    )
+    library_entry = SimpleNamespace(
+        id="library-1", organization_id=org_id, team_id=team_id
+    )
+    monkeypatch.setattr(
+        trigger_tool,
+        "get_or_create_library_agent",
+        AsyncMock(return_value=library_entry),
+    )
+    session = chat_model.ChatSession.new(
+        member.user_id,
+        dry_run=False,
+        session_id=chat_id,
+        organization_id=org_id,
+        team_id=team_id,
+    )
+
+    async with database_manager(monkeypatch) as (client, transport):
+        monkeypatch.setattr(trigger_tool, "triggers_db", lambda: client)
+        run = asyncio.create_task(
+            tool.execute(member.user_id, session, "call-1", name="On a push")
+        )
+        reached = asyncio.create_task(registering.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {run, reached}, timeout=30, return_when=asyncio.FIRST_COMPLETED
+            )
+            free_while_registering = reached in done and (
+                await _until_the_scopes_locks_are_free(member.user_id, org_id, team_id)
+            )
+        finally:
+            # Released whatever happens above, so the setup never waits on the
+            # provider past the test, and the tool's run ends with it.
+            release.set()
+            reached.cancel()
+            async with asyncio.timeout(30):
+                output = await run
+
+    assert {
+        "free while registering": free_while_registering,
+        "succeeded": output.success,
+        "answers": transport.statuses,
+        "written": [preset.name for preset in trigger.created],
+        "pruned": trigger.pruned,
+    } == {
+        "free while registering": True,
+        "succeeded": True,
+        "answers": [200],
+        "written": ["On a push"],
+        "pruned": [],
     }
