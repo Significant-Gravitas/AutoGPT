@@ -699,13 +699,13 @@ def memory_storage_boundary(request, monkeypatch):
 def memory_callback_access(monkeypatch):
     from contextlib import asynccontextmanager
 
-    class Lease:
-        async def run(self, action):
+    class Guard:
+        async def run(self, action, **_):
             return await action
 
     @asynccontextmanager
     async def access(scope):
-        yield Lease()
+        yield Guard()
 
     monkeypatch.setattr(
         "backend.copilot.dream.batch_callbacks.memory_scope_access", access

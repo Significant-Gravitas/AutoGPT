@@ -264,8 +264,10 @@ async def _handle_guarded(
         # before any phase is chained or applied.
         async with memory_scope_access(input_bundle.memory_scope) as allowed:
             if not allowed:
-                raise PermissionError("Dream memory scope access was revoked")
-            await allowed.run(_handle_phase_result(bp, input_bundle, phase, rows))
+                raise PermissionError("Dream memory scope access was refused")
+            await allowed.run(
+                _handle_phase_result(bp, input_bundle, phase, rows), validated=True
+            )
     except Exception:
         logger.exception(
             "Dream batch handler crashed for pass=%s phase=%s", bp.pass_id, phase
