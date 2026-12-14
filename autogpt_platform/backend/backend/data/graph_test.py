@@ -438,31 +438,38 @@ async def test_get_owned_graph_organizations(server: SpinTestServer):
     its owner: the active one, else the newest. Another user's is left out."""
     other_user = await create_test_user(alt_user=True)
     active_id, inactive_id, their_graph_id = str(uuid4()), str(uuid4()), str(uuid4())
-    for graph, version, user_id, organization_id, is_active in (
-        (active_id, 1, DEFAULT_USER_ID, "org-active", True),
-        (active_id, 2, DEFAULT_USER_ID, "org-newer", False),
-        (inactive_id, 1, DEFAULT_USER_ID, "org-old", False),
-        (inactive_id, 2, DEFAULT_USER_ID, "org-newest", False),
-        (their_graph_id, 1, other_user.id, "org-theirs", True),
-    ):
-        await AgentGraph.prisma().create(
-            data={
-                "id": graph,
-                "version": version,
-                "userId": user_id,
-                "organizationId": organization_id,
-                "isActive": is_active,
-            }
+    try:
+        for graph, version, user_id, organization_id, is_active in (
+            (active_id, 1, DEFAULT_USER_ID, "org-active", True),
+            (active_id, 2, DEFAULT_USER_ID, "org-newer", False),
+            (inactive_id, 1, DEFAULT_USER_ID, "org-old", False),
+            (inactive_id, 2, DEFAULT_USER_ID, "org-newest", False),
+            (their_graph_id, 1, other_user.id, "org-theirs", True),
+        ):
+            await AgentGraph.prisma().create(
+                data={
+                    "id": graph,
+                    "version": version,
+                    "userId": user_id,
+                    "organizationId": organization_id,
+                    "isActive": is_active,
+                }
+            )
+
+        organizations = await get_owned_graph_organizations(
+            DEFAULT_USER_ID, [active_id, inactive_id, their_graph_id, "no-such-graph"]
         )
 
-    organizations = await get_owned_graph_organizations(
-        DEFAULT_USER_ID, [active_id, inactive_id, their_graph_id, "no-such-graph"]
-    )
-
-    assert organizations == {active_id: "org-active", inactive_id: "org-newest"}
-    for graph_id, organization_id in organizations.items():
-        graph = await get_graph(graph_id, None, user_id=DEFAULT_USER_ID)
-        assert graph is not None and graph.organization_id == organization_id
+        assert organizations == {active_id: "org-active", inactive_id: "org-newest"}
+        for graph_id, organization_id in organizations.items():
+            graph = await get_graph(graph_id, None, user_id=DEFAULT_USER_ID)
+            assert graph is not None and graph.organization_id == organization_id
+    finally:
+        # Graphs only: both users are shared, and an active graph left on
+        # DEFAULT_USER_ID is one a later test reads as its own.
+        await AgentGraph.prisma().delete_many(
+            where={"id": {"in": [active_id, inactive_id, their_graph_id]}}
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
