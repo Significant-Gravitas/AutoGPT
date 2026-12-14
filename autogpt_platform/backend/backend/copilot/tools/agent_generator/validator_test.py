@@ -833,6 +833,23 @@ class TestValidate:
         assert error_message is not None
         assert len(error_message) < 500_000
 
+    def test_a_link_with_no_sink_is_reported_not_raised(self):
+        """An absent endpoint is hashable, so the indexes take it and the check
+        for it reports the link; only a non-string one is refused at the gate."""
+        v = AgentValidator()
+
+        is_valid, error_message = v.validate(
+            _make_agent(
+                nodes=[_make_node(node_id="n1", block_id="b1")],
+                links=[{"id": "l1", "source_id": "n1", "source_name": "out"}],
+            ),
+            [_make_block(block_id="b1")],
+        )
+
+        assert is_valid is False
+        assert error_message is not None
+        assert "missing a 'sink_id' field" in error_message
+
     def test_a_capped_run_counts_the_errors_without_its_summary_line(self):
         """The cap appends a summary line to the list, which is not an error:
         a count including it reports MAX_ERRORS + 1 as exact."""

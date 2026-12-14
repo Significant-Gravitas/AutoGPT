@@ -178,6 +178,17 @@ def _shape_error(graph: dict[str, Any]) -> str | None:
                 f"Each id in the agent JSON's '{key}' must be a string of at most "
                 f"{MAX_GRAPH_ID_LENGTH} characters."
             )
+    # The fixer and validator index a link by its endpoints, so an unhashable
+    # one raises there before any check can report it.
+    if not all(
+        _is_short_id(link.get(end))
+        for link in graph.get("links", [])
+        for end in ("source_id", "sink_id")
+    ):
+        return (
+            f"Each 'source_id' and 'sink_id' in the agent JSON's 'links' must be a "
+            f"string of at most {MAX_GRAPH_ID_LENGTH} characters."
+        )
     return None
 
 

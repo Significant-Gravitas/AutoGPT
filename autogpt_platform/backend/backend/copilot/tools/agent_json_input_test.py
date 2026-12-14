@@ -255,6 +255,55 @@ async def test_or_error_refuses_ids_that_are_not_short_strings(agent_json, key):
     assert f"'{key}' must be a string of at most 256 characters" in err.message
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        {"id": "l1", "sink_id": [], "sink_name": "in"},
+        {"id": "l1", "source_id": {"a": 1}, "sink_id": "n1"},
+        {"id": "l1", "source_id": "n1", "sink_id": "s" * 257},
+        {"id": "l1", "source_id": 3, "sink_id": "n1"},
+    ],
+    ids=["unhashable-sink", "unhashable-source", "over-long-sink", "non-string-source"],
+)
+@pytest.mark.asyncio
+async def test_or_error_refuses_endpoints_that_are_not_short_strings(link):
+    """The fixer and validator index a link by its endpoints, which raises on an
+    unhashable one before the checks that report a malformed link."""
+    session = make_session(_USER_ID)
+    graph, err = await resolve_agent_json_or_error(
+        agent_json={"nodes": [{"id": "n1"}], "links": [link]},
+        agent_json_ref=None,
+        user_id=_USER_ID,
+        session=session,
+        session_id="s1",
+        missing_message="missing",
+    )
+    assert graph is None
+    assert isinstance(err, ErrorResponse)
+    assert err.error == "invalid_agent_json"
+    assert "'source_id' and 'sink_id'" in err.message
+
+
+@pytest.mark.asyncio
+async def test_or_error_passes_a_link_whose_endpoints_are_absent():
+    """An absent endpoint is hashable, so the validator reports it as missing
+    rather than the graph being refused here."""
+    session = make_session(_USER_ID)
+    graph, err = await resolve_agent_json_or_error(
+        agent_json={
+            "nodes": [{"id": "n1"}],
+            "links": [{"id": "l1", "sink_name": "in"}],
+        },
+        agent_json_ref=None,
+        user_id=_USER_ID,
+        session=session,
+        session_id="s1",
+        missing_message="missing",
+    )
+    assert err is None
+    assert graph is not None
+
+
 @pytest.mark.asyncio
 async def test_or_error_builds_missing_error_response():
     session = make_session(_USER_ID)

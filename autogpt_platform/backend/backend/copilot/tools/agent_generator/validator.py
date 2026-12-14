@@ -43,6 +43,9 @@ class AgentValidator:
     """
     A comprehensive validator for AutoGPT agents that provides detailed error
     reporting for LLM-based fixes.
+
+    Indexes a graph by node and link ids, so it takes a graph that
+    ``resolve_agent_json_or_error`` has passed: an unhashable id raises here.
     """
 
     # Errors listed per run, and the length of each; past these, more detail

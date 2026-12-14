@@ -70,6 +70,9 @@ class AgentFixer:
     """
     A comprehensive fixer for AutoGPT agents that applies various fixes to ensure
     agents are valid and functional.
+
+    Indexes a graph by node and link ids, so it takes a graph that
+    ``resolve_agent_json_or_error`` has passed: an unhashable id raises here.
     """
 
     # Fix descriptions listed, and the length of each, as in AgentValidator.
