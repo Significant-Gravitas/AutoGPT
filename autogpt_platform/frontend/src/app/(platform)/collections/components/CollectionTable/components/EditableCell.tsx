@@ -10,6 +10,7 @@ import { flushSync } from "react-dom";
 import {
   cellText,
   editText,
+  fieldValue,
   inputType,
   parseInput,
   type TableColumn,
@@ -42,7 +43,7 @@ export function EditableCell({
   onKeep,
 }: Props) {
   const cell = useRef<HTMLDivElement>(null);
-  const value = row.values[column.field];
+  const value = fieldValue(row, column.field);
   const label = `${column.field} of ${rowLabel}`;
   const held = heldOf(column, row);
   const numeric = column.type === "number";
@@ -117,6 +118,7 @@ function CellValue({
   // turn their save into a 409, not quietly overwrite it.
   const [basedOn, setBasedOn] = useState<number | undefined>(revision);
   const editButton = useRef<HTMLButtonElement>(null);
+  const saving = useRef(false);
 
   if (column.type === "checkbox") {
     return (
@@ -172,7 +174,7 @@ function CellValue({
           )}
           onClick={() => {
             setBasedOn(revision);
-            setDraft(editText(value));
+            setDraft(editText(value, column.type));
           }}
         >
           <Display column={column} text={text} />
@@ -193,14 +195,21 @@ function CellValue({
   }
 
   async function commit(text: string, refocus = false) {
+    // Enter then Tab would send the edit twice, and the second reads as a conflict.
+    if (saving.current) return;
     // Saving marks the field as the owner's, so an untouched cell saves nothing.
-    if (text.trim() === editText(value).trim()) {
+    if (text.trim() === editText(value, column.type).trim()) {
       close(refocus);
       return;
     }
-    if (await onSave(parseInput(column.type, text), basedOn)) close(refocus);
-    // Refused: the text stays, and saving it again replaces the newer row.
-    else setBasedOn(undefined);
+    saving.current = true;
+    try {
+      if (await onSave(parseInput(column.type, text), basedOn)) close(refocus);
+      // Refused: the text stays, and saving it again replaces the newer row.
+      else setBasedOn(undefined);
+    } finally {
+      saving.current = false;
+    }
   }
 
   return (
@@ -211,7 +220,7 @@ function CellValue({
       size="small"
       wrapperClassName="!mb-0"
       autoFocus
-      type={inputType(column.type)}
+      type={inputType(column.type, value)}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => commit(draft)}

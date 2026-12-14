@@ -16,6 +16,7 @@ from backend.api.features.pages.resolved import (
     PageRecentRuns,
     PageRunForm,
     PageRunHistory,
+    PageTableColumn,
     PageWaiting,
     ResolvedPage,
 )
@@ -294,9 +295,22 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
         elif isinstance(s, PageCollectionTable):
             parts += [p for row in s.rows for p in _outside_row(row, s.key_field)]
             parts += [c.options for c in s.columns if c.options]
+            parts += _outside_names(
+                s, [c.field for c in s.columns if c.named_from_outside]
+            )
         elif isinstance(s, PageCollectionNumbers):
             parts.append(s.block)
+            parts += _outside_names(s, [])
     return parts
+
+
+def _outside_names(
+    section: PageCollectionTable | PageCollectionNumbers, fields: list[str]
+) -> list[list[str]]:
+    """The collection's name and *fields*, where someone other than the owner
+    gave them."""
+    named = [section.collection_name] if section.collection_named_from_outside else []
+    return [named + fields] if named or fields else []
 
 
 def _outside_row(row: CollectionRowRecord, key_field: str | None) -> list[Any]:
@@ -347,24 +361,57 @@ def _clip_tables(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
 def _clip_table(
     table: PageCollectionTable, room: int
 ) -> tuple[PageCollectionTable, int]:
-    """*table*'s first rows that fit in *room* characters, and the room left."""
-    rows = []
-    for row in table.rows[:_PREVIEW_ROWS]:
-        row = row.model_copy(
+    """*table*'s first rows that fit in *room* characters, and the room left.
+    Its columns are charged first, keeping only the options shown rows use
+    when every option would not fit."""
+    candidates = [
+        row.model_copy(
             update={
                 "key": _clip_cell(row.key),
                 "values": {k: _clip_cell(v) for k, v in row.values.items()},
                 "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
             }
         )
-        room -= len(row.model_dump_json())
-        if room < 0:
+        for row in table.rows[:_PREVIEW_ROWS]
+    ]
+    columns = table.columns
+    if _size(columns) > room:
+        columns = _used_options(columns, candidates)
+    room = max(room - _size(columns), 0)
+    rows = []
+    for row in candidates:
+        size = len(row.model_dump_json())
+        if size > room:
             break
+        room -= size
         rows.append(row)
-    if rows == table.rows:
+    if rows == table.rows and columns is table.columns:
         return table, room
-    # Edited from the card, a cut cell would save the cut text as its value.
-    return table.model_copy(update={"rows": rows, "read_only": True}), room
+    # Edited from the card, a cut cell would save the cut text as its value, and
+    # a select cut to the options shown would offer only those.
+    return (
+        table.model_copy(update={"rows": rows, "columns": columns, "read_only": True}),
+        room,
+    )
+
+
+def _used_options(
+    columns: list[PageTableColumn], rows: list[CollectionRowRecord]
+) -> list[PageTableColumn]:
+    used = {
+        str(value)
+        for row in rows
+        for cell in (*row.values.values(), *row.pending.values())
+        for value in (cell if isinstance(cell, list) else [cell])
+    }
+    return [
+        c.model_copy(update={"options": [o for o in c.options if o in used]})
+        for c in columns
+    ]
+
+
+def _size(columns: list[PageTableColumn]) -> int:
+    return len(json.dumps([c.model_dump(mode="json") for c in columns]))
 
 
 def _clip_cell(value: Any) -> Any:

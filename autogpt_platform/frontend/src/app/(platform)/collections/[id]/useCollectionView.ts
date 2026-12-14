@@ -6,6 +6,7 @@ import {
 } from "@/app/api/__generated__/endpoints/collections/collections";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -26,6 +27,9 @@ export function useCollectionView(collectionID: string) {
     { limit: 50 },
     { query: { retry: false, select: okData } },
   );
+  // Only a 404 is a collection that is gone; any other failure is worth a retry.
+  const gone =
+    collection.error instanceof ApiError && collection.error.status === 404;
   const remove = useDeleteCollection({
     mutation: {
       onSuccess: async () => {
@@ -51,7 +55,9 @@ export function useCollectionView(collectionID: string) {
     rowsError: rows.error,
     retryRows: () => rows.refetch(),
     isLoading: collection.isLoading || rows.isLoading,
-    isMissing: collection.isError,
+    isMissing: gone,
+    collectionError: collection.isError && !gone ? collection.error : null,
+    retryCollection: () => collection.refetch(),
     confirmingDelete,
     setConfirmingDelete,
     isDeleting: remove.isPending,

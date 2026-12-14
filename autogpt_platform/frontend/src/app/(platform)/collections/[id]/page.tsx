@@ -31,6 +31,17 @@ function CollectionView() {
       </main>
     );
   }
+  if (view.collectionError) {
+    return (
+      <main className="mx-auto w-full max-w-5xl p-4 sm:p-6">
+        <ErrorCard
+          responseError={view.collectionError}
+          context="this collection"
+          onRetry={view.retryCollection}
+        />
+      </main>
+    );
+  }
   if (view.isLoading || !collection) {
     return (
       <main className="mx-auto w-full max-w-5xl p-4 sm:p-6">

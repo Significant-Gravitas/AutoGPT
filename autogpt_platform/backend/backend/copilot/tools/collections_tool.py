@@ -4,7 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from backend.copilot.gate.policy import Effect
+from backend.copilot.gate.policy import Effect, is_irreversible
 from backend.copilot.gate.subject import Subject
 from backend.copilot.model import ChatSession
 from backend.data.collections.model import (
@@ -39,6 +39,14 @@ _ROW_WRITES = frozenset({"create", "add", "update"})
 # Deletes and shape changes go through the approval gate as platform edits.
 _OWNER_CHANGES = frozenset({"delete_rows", "change_schema", "delete_collection"})
 ACTIONS = sorted(a for a in _READS | _ROW_WRITES | _OWNER_CHANGES if a is not None)
+# What each owner change's "always allow" names: a rule on a rename must not
+# also delete the collection or drop a field from every row.
+_OWNER_RULES = {
+    "delete_rows": "Delete rows from a collection",
+    "change_schema": "Change a collection's name, fields or key",
+    "remove_fields": "Remove a collection's fields",
+    "delete_collection": "Delete a collection",
+}
 
 
 class CollectionsResponse(ToolResponseBase):
@@ -143,13 +151,22 @@ class CollectionTool(BaseTool):
         self, user_id: str, session: ChatSession, args: dict[str, Any]
     ) -> Subject | None:
         """A read asks nothing and a row write is a workspace write; deletes and
-        schema changes fall to the tool's platform effect."""
+        schema changes are platform edits, each with a rule of its own."""
         action = args.get("action")
         name = str(args.get("collection") or "collections")
         if action in _READS:
             return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.READ)
         if action in _ROW_WRITES:
             return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.WORKSPACE)
+        if action in _OWNER_CHANGES:
+            rule = _owner_rule(action, args)
+            return Subject(
+                key=f"{COLLECTION_TOOL}:{rule}",
+                name=_OWNER_RULES[rule],
+                effect=Effect.PLATFORM,
+                irreversible=is_irreversible(COLLECTION_TOOL, args),
+                tool_card=True,
+            )
         return None
 
     async def _execute(
@@ -181,7 +198,7 @@ async def _list(user_id: str, _a: dict, _w: str, session_id: str) -> ToolRespons
     found = await collections_db().list_collections(user_id)
     return CollectionsResponse(
         message=f"{len(found)} collections.", session_id=session_id, collections=found
-    ).from_outside(*_options(*found))
+    ).from_outside(*_outside_names(*found))
 
 
 async def _describe_one(
@@ -199,11 +216,15 @@ async def _describe_one(
 
 
 async def _create(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
     specs = [FieldSpec.model_validate(f) for f in _list_arg(args, "fields")]
     created = await collections_db().create_collection(
-        user_id, _required(args, "collection"), specs, args.get("key_field") or None
+        user_id,
+        _required(args, "collection"),
+        specs,
+        args.get("key_field") or None,
+        writer=writer,
     )
     return CollectionsResponse(
         message=f"Made '{created.name}'.", session_id=session_id, collection=created
@@ -289,15 +310,15 @@ async def _delete_rows(
 
 
 async def _change_schema(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
     change = SchemaChange.model_validate(args.get("change") or {})
     changed = await collections_db().change_schema(
-        user_id, _required(args, "collection"), change
+        user_id, _required(args, "collection"), change, writer=writer
     )
     return CollectionsResponse(
         message=f"Changed '{changed.name}'.", session_id=session_id, collection=changed
-    ).from_outside(*_options(changed))
+    ).from_outside(*_outside_names(changed))
 
 
 async def _delete_collection(
@@ -398,7 +419,7 @@ def _rows_response(
         collection=collection,
         rows=rows,
         total=total,
-    ).from_outside(*_outside(rows, sent or []), *_options(collection))
+    ).from_outside(*_outside(rows, sent or []), *_outside_names(collection))
 
 
 def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[dict[str, Any]]:
@@ -424,10 +445,26 @@ def _sent(own: dict[str, Any], name: str, value: Any) -> bool:
     return key in own and own[key] == value
 
 
-def _options(*collections: CollectionInfo | None) -> list[list[str]]:
-    """Each field's select options, which a workflow's values add to as it
-    writes; none for a field without, so a list of plain fields is not judged."""
-    return [f.options for c in collections if c for f in c.fields if f.options]
+def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
+    """The names someone other than the owner gave a collection and its fields,
+    and each field's select options, which a workflow's values add to as it
+    writes; nothing for a collection the owner named and shaped."""
+    parts: list[Any] = []
+    for c in (c for c in collections if c):
+        named = [f.name for f in c.fields if f.named_from_outside]
+        if c.named_from_outside:
+            named.insert(0, c.name)
+        parts += [named] if named else []
+        parts += [f.options for f in c.fields if f.options]
+    return parts
+
+
+def _owner_rule(action: str, args: dict[str, Any]) -> str:
+    change = args.get("change")
+    if action == "change_schema" and isinstance(change, dict):
+        if change.get("remove_fields"):
+            return "remove_fields"
+    return action
 
 
 def _required(args: dict, name: str) -> str:

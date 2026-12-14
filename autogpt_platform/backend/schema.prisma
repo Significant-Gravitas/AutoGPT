@@ -1639,14 +1639,17 @@ model Collection {
   userId String
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  name     String
+  name             String
   // The name lowercased: names are unique per user, compared without case.
-  nameKey  String
-  // Ordered list of {name, type, options, unit, aliases}.
-  fields   Json    @default("[]")
-  keyField String?
+  nameKey          String
+  // Named by a workflow, Otto, an expert or an import, not the owner: Otto's
+  // read screen judges the name as outside content.
+  namedFromOutside Boolean @default(false)
+  // Ordered list of {name, type, options, unit, aliases, named_from_outside}.
+  fields           Json    @default("[]")
+  keyField         String?
   // Bumped on every schema change.
-  revision Int     @default(1)
+  revision         Int     @default(1)
 
   Rows CollectionRow[]
 

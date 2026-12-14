@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from backend.api.features.pages.resolved import (
+    PageCollectionNumbers,
     PageCollectionTable,
     PageTableColumn,
     ResolvedPage,
@@ -12,13 +13,17 @@ from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.policy import Effect, effect_for
 from backend.copilot.gate.subject import NO_OP
 from backend.copilot.model import ChatSession
+from backend.copilot.tools.render_ui_models import StatItem, StatsBlock
 from backend.data.collections.model import CollectionRowRecord, FieldType
 
 from . import flag_disabled_tools, get_available_tools
 from .design_page import (
+    _PREVIEW_TABLE_CHARS,
     DESIGN_PAGE_TOOL,
     DesignPageTool,
     PageResponse,
+    _clip_tables,
+    _outside_parts,
     pages_disabled_tools,
 )
 
@@ -146,5 +151,111 @@ def _long_table(index: int) -> PageCollectionTable:
             for i in range(50)
         ],
         total=50,
+        read_only=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_preview_counts_column_options_against_its_budget() -> None:
+    options = [f"{n:02d}" + "o" * 98 for n in range(20)]
+    page = ResolvedPage(
+        title="Pipeline",
+        sections=[
+            _table(i, [f"stage_{n}" for n in range(30)], FieldType.SELECT, options)
+            for i in range(2)
+        ],
+    )
+    design = "backend.copilot.tools.design_page"
+
+    with (
+        patch(_FLAG, AsyncMock(return_value=True)),
+        patch(f"{design}.check", AsyncMock(return_value=(PageSources(), []))),
+        patch(f"{design}.resolve_page", AsyncMock(return_value=page)),
+        patch(
+            "backend.copilot.tools.base._persist_and_summarize",
+            AsyncMock(return_value="stored"),
+        ) as stored,
+    ):
+        result = await DesignPageTool().execute(
+            "user-1",
+            _session(),
+            "call-1",
+            page={"title": "Pipeline", "sections": [{"kind": "text", "body": "Hi"}]},
+        )
+
+    stored.assert_not_awaited()
+    assert isinstance(result.output, str)
+    shown = PageResponse.model_validate_json(result.output).page
+    assert shown is not None
+    tables = [s for s in shown.sections if isinstance(s, PageCollectionTable)]
+    assert len(tables) == 2 and all(t.read_only for t in tables)
+    assert sum(len(t.model_dump_json()) for t in tables) < _PREVIEW_TABLE_CHARS
+
+
+def test_an_overflowing_row_leaves_its_room_to_the_next_table() -> None:
+    # Each row of the first is about 9.6 KB once its cells are cut to 200
+    # characters, so its third overflows with room to spare.
+    wide = _table(0, [f"note_{n}" for n in range(45)], FieldType.TEXT, rows=3)
+    small = _table(1, ["note"], FieldType.TEXT, rows=1)
+
+    page, cut = _clip_tables(ResolvedPage(title="Notes", sections=[wide, small]))
+
+    first, second = page.sections
+    assert isinstance(first, PageCollectionTable)
+    assert isinstance(second, PageCollectionTable)
+    assert cut is True and len(first.rows) == 2
+    assert len(second.rows) == 1
+
+
+@pytest.mark.parametrize("from_outside", [True, False], ids=["a workflow's", "owner's"])
+def test_a_page_declares_the_names_someone_else_gave_its_collection(
+    from_outside: bool,
+) -> None:
+    table = _table(0, ["stage", "note"], FieldType.TEXT)
+    table.collection_named_from_outside = from_outside
+    table.columns[0].named_from_outside = from_outside
+    numbers = PageCollectionNumbers(
+        kind="collection_numbers",
+        index=1,
+        collection_id="c1",
+        collection_name="Pipeline",
+        collection_named_from_outside=from_outside,
+        block=StatsBlock(type="stats", items=[StatItem(label="Booked", value="1")]),
+    )
+
+    parts = _outside_parts(ResolvedPage(title="Leads", sections=[table, numbers]))
+
+    names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
+    assert names == ([["Pipeline", "stage"], ["Pipeline"]] if from_outside else [])
+
+
+def _table(
+    index: int,
+    fields: list[str],
+    kind: FieldType,
+    options: list[str] | None = None,
+    rows: int = 0,
+) -> PageCollectionTable:
+    now = datetime.now(UTC)
+    return PageCollectionTable(
+        kind="collection_table",
+        index=index,
+        collection_id=f"c{index}",
+        collection_name="Pipeline",
+        columns=[
+            PageTableColumn(field=f, type=kind, options=options or []) for f in fields
+        ],
+        rows=[
+            CollectionRowRecord(
+                id=f"r{i}",
+                values={f: "x" * 2_000 for f in fields},
+                written_by="workflow:g1",
+                revision=1,
+                created_at=now,
+                updated_at=now,
+            )
+            for i in range(rows)
+        ],
+        total=rows,
         read_only=False,
     )

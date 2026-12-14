@@ -149,7 +149,6 @@ from backend.data.collections.db import (
     edit_row,
     get_collection,
     get_row,
-    graph_created_by,
     list_collections,
     query_rows,
     update_row,
@@ -669,7 +668,6 @@ class DatabaseManager(AppService):
     accept_pending_values = _(accept_pending_values)
     delete_collection = _(delete_collection)
     change_schema = _(change_schema)
-    graph_created_by = _(graph_created_by)
 
     # ============ Pages ============ #
     get_page = _(get_page)
@@ -1343,7 +1341,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     accept_pending_values = d.accept_pending_values
     delete_collection = d.delete_collection
     change_schema = d.change_schema
-    graph_created_by = d.graph_created_by
 
     # ============ Pages ============ #
     get_page = d.get_page

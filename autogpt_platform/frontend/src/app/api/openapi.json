@@ -25902,6 +25902,11 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Aliases"
+          },
+          "named_from_outside": {
+            "type": "boolean",
+            "title": "Named From Outside",
+            "default": false
           }
         },
         "type": "object",
@@ -25931,6 +25936,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "named_from_outside": {
+            "type": "boolean",
+            "title": "Named From Outside",
+            "default": false
           }
         },
         "type": "object",
@@ -26273,6 +26283,7 @@
           "value": {
             "anyOf": [
               { "type": "string", "maxLength": 500 },
+              { "type": "integer" },
               { "type": "number" },
               { "type": "boolean" },
               { "type": "null" }
@@ -36919,6 +36930,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "collection_named_from_outside": {
+            "type": "boolean",
+            "title": "Collection Named From Outside",
+            "default": false
+          },
           "kind": {
             "type": "string",
             "const": "collection_numbers",
@@ -36941,6 +36957,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "collection_named_from_outside": {
+            "type": "boolean",
+            "title": "Collection Named From Outside",
+            "default": false
+          },
           "kind": {
             "type": "string",
             "const": "collection_table",
@@ -37530,6 +37551,11 @@
           "unit": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Unit"
+          },
+          "named_from_outside": {
+            "type": "boolean",
+            "title": "Named From Outside",
+            "default": false
           }
         },
         "type": "object",

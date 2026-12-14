@@ -9,12 +9,12 @@ row, and parallel adds cannot pass the row limit together.
 from datetime import datetime, timezone
 from typing import Any
 
-from prisma.models import AgentGraph, Collection, CollectionRow
+from prisma.models import Collection, CollectionRow
 
 from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
-from .fields import FieldSet, check_field_name, check_row_size, coerce, key_text
+from .fields import FieldSet, as_stored, check_field_name, check_row_size, key_text
 from .merge import (
     HeldBy,
     RowState,
@@ -74,9 +74,13 @@ async def create_collection(
     name: str,
     fields: list[FieldSpec],
     key_field: str | None = None,
+    *,
+    writer: Writer,
 ) -> CollectionInfo:
     async with transaction() as tx:
-        row = await _create(tx, user_id, name, fields, key_field)
+        row = await _create(
+            tx, user_id, name, fields, key_field, outside=writer != OWNER
+        )
     return _info(row, 0)
 
 
@@ -94,7 +98,7 @@ async def write_rows(
     add the rest. A field no row had before is added with an inferred type;
     *write_id* makes a retried add of a keyless row a no-op."""
     async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection, create=create)
+        locked = await _lock(tx, user_id, collection, create=create, writer=writer)
         fields = FieldSet(_fields(locked))
         key_field = _key_field(fields, locked.keyField)
         if match_on_key and key_field is None:
@@ -105,11 +109,14 @@ async def write_rows(
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
         result = WriteResult(collection=_info(locked, count), rows=[])
         for index, raw in enumerate(rows):
-            values = fields.coerce_row(raw, grow=True)
+            values = fields.coerce_row(raw, grow=True, key_field=key_field)
             key = key_text(values.get(key_field)) if key_field else None
             step = f"{write_id}#{index}" if write_id and len(rows) > 1 else write_id
             existing = await _existing(tx, locked.id, key, None if key else step)
-            if existing is not None and key is None:
+            # The same step's row is its own retry: a redispatch or a client retry.
+            if existing is not None and (
+                key is None or (step is not None and existing.writeId == step)
+            ):
                 result.rows.append(_record(existing))
                 continue
             if existing is not None:
@@ -157,9 +164,9 @@ async def update_row(
         locked = await _lock(tx, user_id, collection, create=False)
         fields = FieldSet(_fields(locked))
         row = await _one(tx, locked, key=key, row_id=row_id)
-        coerced = fields.coerce_row(values, grow=True)
-        merged = automated_write(_state(row), coerced, _by(writer))
         key_field = _key_field(fields, locked.keyField)
+        coerced = fields.coerce_row(values, grow=True, key_field=key_field)
+        merged = automated_write(_state(row), coerced, _by(writer))
         saved = row
         if merged.changed:
             new_key = key_text(merged.state.data.get(key_field)) if key_field else None
@@ -175,8 +182,10 @@ async def get_row(
     found = await _find(user_id, collection)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
+    # An id wins over a key, so a key on a collection without one is never read.
+    key = None if row_id else _lookup_key(found, key)
     row = await CollectionRow.prisma().find_first(
-        where=_row_where(user_id, found.id, key=_lookup_key(found, key), row_id=row_id)
+        where=_row_where(user_id, found.id, key=key, row_id=row_id)
     )
     if row is None:
         return None
@@ -192,19 +201,19 @@ async def delete_rows(
     keys: list[str] | None = None,
     row_ids: list[str] | None = None,
 ) -> int:
-    found = await _find(user_id, collection)
-    if found is None:
-        raise CollectionNotFoundError(f"No collection named '{collection}'")
-    match: list[dict[str, Any]] = []
-    if keys:
-        match.append({"key": {"in": [_lookup_key(found, k) for k in keys]}})
-    if row_ids:
-        match.append({"id": {"in": row_ids}})
-    if not match:
-        return 0
-    return await CollectionRow.prisma().delete_many(
-        where={"userId": user_id, "collectionId": found.id, "OR": match}
-    )
+    # Under the collection lock, so a delete waits for an edit that read the row.
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection, create=False)
+        match: list[dict[str, Any]] = []
+        if keys:
+            match.append({"key": {"in": [_lookup_key(locked, k) for k in keys]}})
+        if row_ids:
+            match.append({"id": {"in": row_ids}})
+        if not match:
+            return 0
+        return await CollectionRow.prisma(tx).delete_many(
+            where={"userId": user_id, "collectionId": locked.id, "OR": match}
+        )
 
 
 async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
@@ -268,8 +277,8 @@ async def add_row(
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection_id, create=False)
         fields = FieldSet(_fields(locked))
-        coerced = fields.coerce_row(values, grow=False)
         key_field = _key_field(fields, locked.keyField)
+        coerced = fields.coerce_row(values, grow=False, key_field=key_field)
         key = key_text(coerced.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, None)
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
@@ -302,8 +311,9 @@ async def edit_row(
                 "This row changed since you opened it; it shows the new values now",
                 _record(row),
             )
-        merged = person_edit(_state(row), fields.coerce_row(values, grow=False))
         key_field = _key_field(fields, locked.keyField)
+        edited = fields.coerce_row(values, grow=False, key_field=key_field)
+        merged = person_edit(_state(row), edited)
         key = key_text(merged.state.data.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, row.id)
         saved = await _save(tx, row, merged.state, OWNER, key=key)
@@ -363,23 +373,16 @@ async def delete_collection(user_id: str, collection: str) -> bool:
 
 
 async def change_schema(
-    user_id: str, collection: str, change: SchemaChange
+    user_id: str, collection: str, change: SchemaChange, *, writer: Writer
 ) -> CollectionInfo:
-    """The owner's change to a collection's name, fields or key."""
+    """A change to a collection's name, fields or key, by the owner or Otto."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
         if change.rename and _name_key(change.rename) != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)
-        updated = await apply_schema_change(tx, locked, change)
+        updated = await apply_schema_change(tx, locked, change, outside=writer != OWNER)
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
     return _info(updated, count)
-
-
-async def graph_created_by(user_id: str, graph_id: str) -> bool:
-    """Whether *user_id* made the workflow, rather than installing someone else's."""
-    return (
-        await AgentGraph.prisma().count(where={"id": graph_id, "userId": user_id})
-    ) > 0
 
 
 async def _find(user_id: str, ref: str) -> Collection | None:
@@ -391,16 +394,18 @@ async def _find(user_id: str, ref: str) -> Collection | None:
     )
 
 
-async def _lock(tx: Any, user_id: str, ref: str, *, create: bool) -> Collection:
+async def _lock(
+    tx: Any, user_id: str, ref: str, *, create: bool, writer: Writer | None = None
+) -> Collection:
     """The collection, its row locked for this transaction; with *create*, made
-    first when the user has none by that name."""
+    first, as *writer*'s, when the user has none by that name."""
     found = await _select_locked(tx, user_id, ref)
     if not found and create:
         # A parallel first write may have made it while this one waited on the owner.
         await _lock_owner(tx, user_id)
         found = await _select_locked(tx, user_id, ref)
         if not found:
-            created = await _create(tx, user_id, ref, [], None)
+            created = await _create(tx, user_id, ref, [], None, outside=writer != OWNER)
             return await _lock(tx, user_id, created.id, create=False)
     if not found:
         raise CollectionNotFoundError(f"No collection named '{ref}'")
@@ -415,6 +420,8 @@ async def _create(
     name: str,
     specs: list[FieldSpec],
     key_field: str | None,
+    *,
+    outside: bool,
 ) -> Collection:
     clean = " ".join(name.split())
     if not clean or len(clean) > MAX_NAME_CHARS:
@@ -432,13 +439,14 @@ async def _create(
     fields = FieldSet([])
     for spec in specs:
         check_field_name(spec.name)
-        fields.add(CollectionField(**spec.model_dump()))
+        fields.add(CollectionField(**spec.model_dump(), named_from_outside=outside))
     key = fields.require(key_field).name if key_field else None
     return await Collection.prisma(tx).create(
         data={
             "userId": user_id,
             "name": clean,
             "nameKey": _name_key(clean),
+            "namedFromOutside": outside,
             "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
             "keyField": key,
         }
@@ -466,8 +474,10 @@ async def _select_locked(tx: Any, user_id: str, ref: str) -> list[dict]:
 
 
 async def _lock_owner(tx: Any, user_id: str) -> None:
+    # NO KEY: still one first write at a time, while the user's inserts elsewhere,
+    # which take KEY SHARE on this row for their foreign key, go ahead.
     await query_raw_with_schema(
-        'SELECT "id" FROM {schema_prefix}"User" WHERE "id" = $1 FOR UPDATE',
+        'SELECT "id" FROM {schema_prefix}"User" WHERE "id" = $1 FOR NO KEY UPDATE',
         user_id,
         client=tx,
     )
@@ -490,13 +500,12 @@ async def _existing(
 async def _one(
     tx: Any, locked: Collection, *, key: str | None = None, row_id: str | None = None
 ) -> CollectionRow:
+    lookup = None if row_id else _lookup_key(locked, key)
     row = await CollectionRow.prisma(tx).find_first(
-        where=_row_where(
-            locked.userId, locked.id, key=_lookup_key(locked, key), row_id=row_id
-        )
+        where=_row_where(locked.userId, locked.id, key=lookup, row_id=row_id)
     )
     if row is None:
-        what = f"key '{key}'" if key is not None else f"id '{row_id}'"
+        what = f"id '{row_id}'" if row_id else f"key '{key}'"
         raise RowNotFoundError(f"'{locked.name}' has no row with {what}")
     return row
 
@@ -626,7 +635,7 @@ def _lookup_key(row: Collection, key: str | None) -> str | None:
     if key_field is None:
         raise CollectionError(f"'{row.name}' has no key field; name the row by its id")
     try:
-        return key_text(coerce(fields.require(key_field), key))
+        return key_text(as_stored(fields.require(key_field), key))
     except (TypeError, ValueError):
         return key
 
@@ -667,6 +676,7 @@ def _info(row: Collection, count: int) -> CollectionInfo:
         revision=row.revision,
         row_count=count,
         updated_at=row.updatedAt,
+        named_from_outside=row.namedFromOutside,
     )
 
 

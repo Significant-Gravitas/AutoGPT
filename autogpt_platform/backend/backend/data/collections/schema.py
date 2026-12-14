@@ -1,6 +1,5 @@
-"""The owner's changes to a collection's shape: its name, fields and key.
-
-Never a workflow's: a block can only add fields, by writing them.
+"""Changes to a collection's shape, its name, fields and key, by the owner or
+Otto. Never a workflow's: a block can only add fields, by writing them.
 """
 
 from typing import Annotated, Any
@@ -33,8 +32,9 @@ class SchemaChange(BaseModel):
 
 
 async def apply_schema_change(
-    tx: Any, locked: Collection, change: SchemaChange
+    tx: Any, locked: Collection, change: SchemaChange, *, outside: bool
 ) -> Collection:
+    """*outside*: the change is not the owner's, so a name it gives is outside text."""
     fields = FieldSet([CollectionField.model_validate(f) for f in locked.fields])
     key_field = locked.keyField
     key_removed = False
@@ -46,7 +46,7 @@ async def apply_schema_change(
         if key_field == removed.name:
             key_field, key_removed = None, True
     for spec in change.add_fields:
-        fields.add(CollectionField(**spec.model_dump()))
+        fields.add(CollectionField(**spec.model_dump(), named_from_outside=outside))
     if change.clear_key:
         key_field = None
     if change.key_field:
@@ -64,7 +64,11 @@ async def apply_schema_change(
             raise CollectionError(
                 f"A collection name is 1 to {MAX_NAME_CHARS} characters"
             )
-        data |= {"name": clean, "nameKey": clean.casefold()}
+        data |= {
+            "name": clean,
+            "nameKey": clean.casefold(),
+            "namedFromOutside": outside,
+        }
     if fields.changed or key_field != locked.keyField:
         data["revision"] = {"increment": 1}
     updated = await Collection.prisma(tx).update(where={"id": locked.id}, data=data)

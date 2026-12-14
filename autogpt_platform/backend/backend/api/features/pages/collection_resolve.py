@@ -35,9 +35,16 @@ async def resolve_table(
         index=index,
         collection_id=source.id,
         collection_name=source.name,
+        collection_named_from_outside=source.named_from_outside,
         title=section.title,
         columns=[
-            PageTableColumn(field=f.name, type=f.type, options=f.options, unit=f.unit)
+            PageTableColumn(
+                field=f.name,
+                type=f.type,
+                options=f.options,
+                unit=f.unit,
+                named_from_outside=f.named_from_outside,
+            )
             for f in shown
         ],
         dropped_columns=[c for c in section.columns if c.casefold() not in by_name],
@@ -75,6 +82,7 @@ async def resolve_numbers(
         index=index,
         collection_id=source.id,
         collection_name=source.name,
+        collection_named_from_outside=source.named_from_outside,
         block=StatsBlock(type="stats", items=items),
     )
 

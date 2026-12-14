@@ -1,5 +1,10 @@
 import type { HeldFrom } from "@/app/api/__generated__/models/heldFrom";
-import { cellText, type TableColumn, type TableRow } from "../../helpers";
+import {
+  cellText,
+  fieldValue,
+  type TableColumn,
+  type TableRow,
+} from "../../helpers";
 
 // A value this long reads badly inside a sentence or on a button.
 const SHORT_CHARS = 28;
@@ -21,7 +26,7 @@ export function heldOf(column: TableColumn, row: TableRow): Held | null {
     ? (row.pending_from?.[column.field] ?? null)
     : null;
   const theirs = cellText(column, row.pending?.[column.field]);
-  const mine = cellText(column, row.values[column.field]);
+  const mine = cellText(column, fieldValue(row, column.field));
   return {
     from,
     who: from ? writerName(from) : "Someone",

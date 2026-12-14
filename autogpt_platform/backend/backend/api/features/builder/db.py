@@ -270,13 +270,15 @@ async def get_sorted_search_results(
     normalized_creators: tuple[str, ...] = tuple(sorted(set(by_creator or [])))
     # organization_id participates in the cache key: my_agents results are
     # org-scoped, so a user switching orgs must not see cached results
-    # from another org context.
+    # from another org context. So does the hidden-block set, so a flag flip
+    # shows on the next search; sorted, as a frozenset's repr varies by process.
     return await _build_cached_search_results(
         user_id=user_id,
         search_query=search_query or "",
         filters=normalized_filters,
         by_creator=normalized_creators,
         organization_id=organization_id,
+        hidden=tuple(sorted(await blocks_hidden_for(user_id))),
     )
 
 
@@ -287,6 +289,7 @@ async def _build_cached_search_results(
     filters: tuple[FilterType, ...],
     by_creator: tuple[str, ...],
     organization_id: str | None = None,
+    hidden: tuple[str, ...] = (),
 ) -> _SearchCacheEntry:
     normalized_query = (search_query or "").strip().lower()
 
@@ -314,7 +317,7 @@ async def _build_cached_search_results(
                 normalized_query,
                 include_blocks,
                 include_integrations,
-                await blocks_hidden_for(user_id),
+                frozenset(hidden),
             )
         )
     if include_library_agents:

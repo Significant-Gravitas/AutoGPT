@@ -199,6 +199,7 @@ class _CollectionSourced(BaseModel):
     index: int
     collection_id: str
     collection_name: str
+    collection_named_from_outside: bool = False
 
 
 class PageTableColumn(BaseModel):
@@ -206,6 +207,7 @@ class PageTableColumn(BaseModel):
     type: FieldType
     options: list[str] = Field(default_factory=list)
     unit: str | None = None
+    named_from_outside: bool = False
 
 
 class PageCollectionTable(_CollectionSourced):

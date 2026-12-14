@@ -15,6 +15,7 @@ from backend.data.collections.model import (
     MAX_FIELDS,
     MAX_ROW_BYTES,
     MAX_ROWS,
+    OWNER,
     CollectionInfo,
     CollectionRowRecord,
     Condition,
@@ -254,7 +255,7 @@ async def update_collection(
     owned = await _owned(user_id, collection_id)
     change = SchemaChange.model_validate(body.model_dump())
     return CollectionResponse(
-        collection=await db.change_schema(user_id, owned.id, change)
+        collection=await db.change_schema(user_id, owned.id, change, writer=OWNER)
     )
 
 

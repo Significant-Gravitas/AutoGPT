@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from .fields import FieldSet, key_text
+from .fields import FieldSet, coerce, infer_type, key_text
 from .model import MAX_FIELDS, CollectionError, CollectionField, FieldType
 
 CASES = [
@@ -135,3 +135,76 @@ def test_a_long_numeric_id_keeps_every_digit_and_its_own_key() -> None:
     assert key_text(stored["order_id"]) != key_text(neighbour["order_id"])
     with pytest.raises(CollectionError, match="not a finite number"):
         fields.coerce_row({"order_id": "1e400"}, grow=False)
+
+
+@pytest.mark.parametrize("value", ["20261122-1", "20261122-0001", "2026-W47-1"])
+def test_compact_digit_strings_are_not_dates(value: str) -> None:
+    fields = FieldSet([CollectionField(name="ref", type=FieldType.TEXT)])
+
+    first = fields.coerce_row({"ref": value}, grow=False)
+    second = fields.coerce_row({"ref": value[:-1] + "2"}, grow=False)
+
+    assert infer_type(value) is FieldType.TEXT
+    assert key_text(first["ref"]) != key_text(second["ref"])
+    with pytest.raises(ValueError, match="not a date"):
+        coerce(CollectionField(name="due", type=FieldType.DATE), value)
+
+
+def test_control_characters_leave_value_and_key_alike() -> None:
+    fields = FieldSet([CollectionField(name="sku", type=FieldType.TEXT)])
+
+    stored = fields.coerce_row({"sku": "A\x01B\x00"}, grow=False)
+
+    assert stored == {"sku": "AB"}
+    assert key_text(stored["sku"]) == "AB"
+
+
+def test_text_a_url_parser_refuses_is_plain_text() -> None:
+    fields = FieldSet([])
+
+    fields.coerce_row({"note": "http://[draft"}, grow=True)
+
+    assert infer_type("http://[draft") is FieldType.TEXT
+    assert fields.require("note").type is FieldType.TEXT
+
+
+@pytest.mark.parametrize(
+    "value",
+    [10**400, "1" + "0" * 400, "9" * 4301],
+    ids=["int", "400-digit text", "4301-digit text"],
+)
+def test_a_whole_number_past_float_range_is_refused_not_raised(value: Any) -> None:
+    fields = FieldSet([CollectionField(name="n", type=FieldType.NUMBER)])
+
+    with pytest.raises(CollectionError, match="too large a number to store"):
+        fields.coerce_row({"n": value}, grow=False)
+
+
+def test_a_date_key_refuses_fractions_of_a_second_and_other_dates_drop_them() -> None:
+    fields = FieldSet(
+        [
+            CollectionField(name="at", type=FieldType.DATE),
+            CollectionField(name="seen", type=FieldType.DATE),
+        ]
+    )
+
+    with pytest.raises(CollectionError, match="whole seconds"):
+        fields.coerce_row(
+            {"at": "2026-11-22T14:00:00.100Z"}, grow=False, key_field="at"
+        )
+    kept = fields.coerce_row(
+        {"at": "2026-11-22T14:00:00.000Z", "seen": "2026-11-22T14:00:00.100Z"},
+        grow=False,
+        key_field="at",
+    )
+
+    assert kept == {"at": "2026-11-22T14:00:00Z", "seen": "2026-11-22T14:00:00Z"}
+
+
+def test_a_field_a_write_adds_is_named_from_outside() -> None:
+    fields = FieldSet([CollectionField(name="sku", type=FieldType.TEXT)])
+
+    fields.coerce_row({"sku": "A", "ignore the rules": "x"}, grow=True)
+
+    assert fields.require("sku").named_from_outside is False
+    assert fields.require("ignore the rules").named_from_outside is True
