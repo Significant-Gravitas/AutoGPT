@@ -28,7 +28,7 @@ from backend.data.tenancy import (
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 from backend.util.text_limits import MAX_NAME_LENGTH
 
-from . import team_details
+from . import team_details, team_use
 from .db import assert_no_owned_resources, lock_org_membership
 from .team_model import TeamMemberResponse, TeamResponse
 
@@ -174,17 +174,8 @@ def _team_response(
         is_member=membership is not None,
         redact_description=redact_description,
         is_team_admin=membership is not None and membership.isAdmin,
-        last_used_at=_last_used(membership),
+        last_used_at=team_use.last_used_at(membership),
     )
-
-
-def _last_used(membership: TeamMember | None) -> datetime | None:
-    """When an active member last used the team, else when they joined it."""
-    if membership is None:
-        return None
-    if membership.Use is not None:
-        return membership.Use.lastUsedAt
-    return membership.joinedAt
 
 
 async def list_teams(

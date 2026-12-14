@@ -4487,7 +4487,16 @@ class TestPersonalOrgBootstrapOnDemand:
             joinPolicy="OPEN",
             orgId=org_id,
             createdAt=datetime(2026, 12, 1, tzinfo=timezone.utc),
-            Members=[MagicMock(userId=user_id) for user_id in member_ids],
+            # Active members, none with a use recorded yet (no TeamMemberUse).
+            Members=[
+                MagicMock(
+                    userId=user_id,
+                    isAdmin=index == 0,
+                    joinedAt=datetime(2026, 12, 2, tzinfo=timezone.utc),
+                    Use=None,
+                )
+                for index, user_id in enumerate(member_ids)
+            ],
         )
         team.name = "Default"
         org = MagicMock(
@@ -4522,6 +4531,10 @@ class TestPersonalOrgBootstrapOnDemand:
             True,
             2,
         )
+        # The caller's own row, as the list reads it: their role, and when
+        # they joined, since they haven't used the team yet.
+        assert team.is_team_admin is True
+        assert team.last_used_at == datetime(2026, 12, 2, tzinfo=timezone.utc)
         # One read, of the canonical personal org: the oldest one the caller
         # owns, as get_user_default_team finds it.
         self.prisma.orgmember.find_first.assert_awaited_once()
@@ -4537,7 +4550,9 @@ class TestPersonalOrgBootstrapOnDemand:
         teams = query["include"]["Org"]["include"]["Teams"]
         assert teams["where"] == DEFAULT_TEAM_WHERE
         assert teams["order_by"] == DEFAULT_TEAM_ORDER
-        assert teams["include"] == {"Members": {"where": {"status": "ACTIVE"}}}
+        assert teams["include"] == {
+            "Members": {"where": {"status": "ACTIVE"}, "include": {"Use": True}}
+        }
         self.create_org.assert_not_called()
 
     @pytest.mark.asyncio
