@@ -1,6 +1,7 @@
 """Database operations for workspace management."""
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import cast
 
@@ -27,6 +28,7 @@ from backend.data.tenancy import (
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 from backend.util.text_limits import MAX_NAME_LENGTH
 
+from . import general_team
 from .db import assert_no_owned_resources, lock_org_membership
 from .team_model import TeamMemberResponse, TeamResponse
 
@@ -402,14 +404,17 @@ async def start_team_member_removal(
     ws_id: str,
     user_id: str,
     org_id: str | None,
-    reject_default: bool,
+    default_refusal: Callable[[str], str] | None,
     requesting_user_id: str,
     require_manage_permission: bool,
     last_admin_message: str,
 ) -> str:
     """Check the member may leave the team, and suspend their membership of
     it, so nothing new of theirs is made there while their part of it is
-    cleared (`member_removal.py`). Returns the team's organization."""
+    cleared (`member_removal.py`). Returns the team's organization.
+
+    *default_refusal* gives the message refusing the organization's default
+    team (given its name); None lets it go ahead."""
     team = await prisma.team.find_unique(where={"id": ws_id})
     if team is None or team.archivedAt is not None:
         raise NotFoundError(f"Workspace {ws_id} not found")
@@ -441,8 +446,8 @@ async def start_team_member_removal(
         current_team = await tx.team.find_unique(where={"id": ws_id})
         if current_team is None or current_team.archivedAt is not None:
             raise NotFoundError(f"Workspace {ws_id} not found")
-        if reject_default and current_team.isDefault:
-            raise ValueError("Cannot leave the default workspace")
+        if default_refusal is not None and current_team.isDefault:
+            raise ValueError(default_refusal(current_team.name))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},
             include={"User": True},
@@ -583,6 +588,8 @@ async def add_team_member(
             ws = await tx.team.find_unique(where={"id": ws_id})
             if ws is None or ws.archivedAt is not None or ws.orgId != org_id:
                 raise ValueError(f"Workspace {ws_id} does not belong to org {org_id}")
+            if ws.isDefault:
+                raise ValueError(general_team.add_refusal(ws.name))
             org_member = await tx.orgmember.find_unique(
                 where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
             )
@@ -652,6 +659,8 @@ async def update_team_member(
             or current_team.orgId != effective_org_id
         ):
             raise NotFoundError(f"Workspace {ws_id} not found")
+        if current_team.isDefault:
+            raise ValueError(general_team.roles_refusal(current_team.name))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},
             include={"User": True},

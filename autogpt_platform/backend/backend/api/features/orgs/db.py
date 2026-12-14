@@ -43,6 +43,7 @@ from backend.data.tenancy import (
 )
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
+from .general_team import GENERAL_TEAM_NAME, name_default_team_general
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
 from .roles import require_owner_for_role_change
@@ -543,7 +544,7 @@ async def create_org(
 
         workspace = await tx.team.create(
             data={
-                "name": "Default",
+                "name": GENERAL_TEAM_NAME,
                 "orgId": org.id,
                 "isDefault": True,
                 "joinPolicy": "OPEN",
@@ -768,7 +769,7 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
             # The new personal org is a membership like any other.
             check_first=lambda tx: check_membership_count(tx, user_id),
             # As a new team org would, it passes a granted owner's access on.
-            on_converted=lambda tx: enable_for_owner_grant(tx, org_id, user_id),
+            on_converted=lambda tx: _becomes_company(tx, org_id, user_id),
         )
     # New runs bill the team org's balance now, not after the cached minute,
     # and its own plan, not its owner's, decides what its members may use.
@@ -776,6 +777,13 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
     forget_org_plan(org_id)
 
     return await get_org(org_id)
+
+
+async def _becomes_company(tx: Prisma, org_id: str, user_id: str) -> None:
+    """What the conversion writes with the flip: a granted owner's access
+    passes on, and the default team becomes General."""
+    await enable_for_owner_grant(tx, org_id, user_id)
+    await name_default_team_general(tx, org_id)
 
 
 # ---------------------------------------------------------------------------

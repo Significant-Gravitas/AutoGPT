@@ -378,9 +378,9 @@ class TestOrgDbCreateOrg:
         assert member_data["isAdmin"] is True
         assert member_data["userId"] == USER_ID
 
-        # Default workspace was created
+        # Its default team, General, was created
         ws_data = self.prisma.team.create.call_args[1]["data"]
-        assert ws_data["name"] == "Default"
+        assert ws_data["name"] == "General"
         assert ws_data["isDefault"] is True
         assert ws_data["joinPolicy"] == "OPEN"
 
@@ -1547,7 +1547,7 @@ class TestWorkspaceDbJoinLeave:
         default_ws = _make_workspace(isDefault=True)
         self.prisma.team.find_unique = AsyncMock(return_value=default_ws)
 
-        with pytest.raises(ValueError, match="Cannot leave the default"):
+        with pytest.raises(ValueError, match="Leave the organization instead"):
             await leave_team(WS_ID, USER_ID, ORG_ID)
 
     @pytest.mark.asyncio
@@ -1719,9 +1719,9 @@ class TestWorkspaceDbMembers:
     async def test_add_team_member_requires_org_membership(self):
         from backend.api.features.orgs.team_db import add_team_member
 
-        # Workspace belongs to the org
+        # An ordinary team in the org: nobody is added to the default one
         self.prisma.team.find_unique = AsyncMock(
-            return_value=_make_workspace(orgId=ORG_ID)
+            return_value=_make_workspace(orgId=ORG_ID, isDefault=False)
         )
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
 
@@ -1738,9 +1738,9 @@ class TestWorkspaceDbMembers:
     async def test_add_team_member_success(self):
         from backend.api.features.orgs.team_db import add_team_member
 
-        # Workspace belongs to the org
+        # An ordinary team in the org: nobody is added to the default one
         self.prisma.team.find_unique = AsyncMock(
-            return_value=_make_workspace(orgId=ORG_ID)
+            return_value=_make_workspace(orgId=ORG_ID, isDefault=False)
         )
         org_mem = _make_member(userId=OTHER_USER_ID)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=org_mem)
@@ -1931,8 +1931,9 @@ class TestWorkspaceRouteValueErrorsBecome400:
     async def test_remove_last_team_admin_returns_400(self):
         from backend.api.features.orgs.team_routes import remove_member
 
+        # An ordinary team: nobody is removed from the default one at all.
         self.prisma.team.find_unique = AsyncMock(
-            return_value=_make_workspace(orgId=ORG_ID)
+            return_value=_make_workspace(orgId=ORG_ID, isDefault=False)
         )
         self.prisma.teammember.find_unique = AsyncMock(
             return_value=_make_ws_member(userId=OTHER_USER_ID, isAdmin=True)
@@ -1959,7 +1960,10 @@ class TestWorkspaceRouteValueErrorsBecome400:
             await leave_team(org_id=ORG_ID, ws_id=WS_ID, ctx=ctx)
 
         assert exc_info.value.status_code == 400
-        assert exc_info.value.detail == "Cannot leave the default workspace"
+        assert exc_info.value.detail == (
+            "Everyone in the organization is in Default, so it can't be left on "
+            "its own. Leave the organization instead."
+        )
 
     @pytest.mark.asyncio
     async def test_self_join_private_team_returns_400(self):
@@ -1984,7 +1988,7 @@ class TestWorkspaceRouteValueErrorsBecome400:
         from backend.api.features.orgs.team_routes import add_member
 
         self.prisma.team.find_unique = AsyncMock(
-            return_value=_make_workspace(orgId=ORG_ID)
+            return_value=_make_workspace(orgId=ORG_ID, isDefault=False)
         )
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
         ctx = _owner_ctx(org_id=ORG_ID)
@@ -3515,7 +3519,10 @@ class TestLastAdminGuard:
         self.prisma.execute_raw = AsyncMock()
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
-        self.prisma.team.find_unique = AsyncMock(return_value=_make_workspace())
+        # An ordinary team: nobody is removed from the default one at all.
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(isDefault=False)
+        )
         _configure_team_removal_mocks(mocker, self.prisma)
 
     @pytest.mark.asyncio
@@ -3576,7 +3583,7 @@ class TestLastAdminGuard:
         step refuses, and the membership comes back."""
         from backend.api.features.orgs.member_removal import remove_team_member
 
-        team = _make_workspace()
+        team = _make_workspace(isDefault=False)
         member = _make_ws_member(isAdmin=False, userId="regular-1")
         suspended = _make_ws_member(
             isAdmin=False, userId="regular-1", status="SUSPENDED"
