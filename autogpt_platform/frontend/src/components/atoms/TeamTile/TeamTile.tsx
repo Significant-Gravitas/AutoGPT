@@ -22,6 +22,7 @@ export function TeamTile({ teamId, name, isDefault, size = "small" }: Props) {
   return (
     <span
       aria-hidden
+      data-slot="team-tile"
       className={cn(
         "inline-flex shrink-0 items-center justify-center",
         SIZES[size].box,
