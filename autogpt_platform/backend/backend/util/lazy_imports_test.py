@@ -60,6 +60,11 @@ def test_db_main_starts_swap_before_importing_db_manager() -> None:
 
     fake_db_manager_mod = _FakeDbManagerModule(FakeDatabaseManager)
 
+    def fake_import_module(name: str, package: str | None = None) -> types.ModuleType:
+        events.append(f"import:{name}")
+        assert name == "backend.data.db_manager"
+        return fake_db_manager_mod
+
     with (
         patch.object(db_mod, "SwapCredentialService", return_value=FakeSwap()),
         patch.object(
@@ -77,7 +82,7 @@ def test_db_main_starts_swap_before_importing_db_manager() -> None:
             "set_forkserver_preload",
             side_effect=lambda mods: events.append(f"preload:{mods}"),
         ),
-        patch.dict(sys.modules, {"backend.data.db_manager": fake_db_manager_mod}),
+        patch.object(db_mod.importlib, "import_module", side_effect=fake_import_module),
     ):
         db_mod.main()
 
@@ -85,6 +90,7 @@ def test_db_main_starts_swap_before_importing_db_manager() -> None:
         "preload:[]",
         "swap.log:warning",
         "swap.start:True",
+        "import:backend.data.db_manager",
         "db_manager.init",
         "run_processes:['FakeDatabaseManager']",
         "swap.stop",
@@ -292,6 +298,7 @@ import threading
 import backend.copilot.capabilities.registry as cap_reg
 import backend.copilot.tools as tools_mod
 
+imports_done = threading.Event()
 barrier = threading.Barrier(2)
 orig_configure = cap_reg.configure_tools
 orig_ensure_cfg = cap_reg._ensure_tools_configured
@@ -299,15 +306,18 @@ orig_ensure = tools_mod.ensure_tools_loaded
 errors = []
 
 def synced_configure(tools, groups):
-    # t1 holds tools._registry_lock here and is about to acquire cap_reg._lock.
-    barrier.wait(timeout=10)
+    # t1 holds tools._registry_lock here after all tool imports finish and is
+    # about to acquire cap_reg._lock. Signal t2 to start now so slow cold
+    # imports never count against the barrier timeout.
+    imports_done.set()
+    barrier.wait(timeout=15)
     return orig_configure(tools, groups)
 
 def synced_ensure_cfg():
     # Under an AB-BA bug where get_registry() held cap_reg._lock while calling
     # _ensure_tools_configured(), t2 would hold cap_reg._lock here and then
     # block on tools._registry_lock -> deterministic deadlock.
-    barrier.wait(timeout=10)
+    barrier.wait(timeout=15)
     return orig_ensure_cfg()
 
 cap_reg.configure_tools = synced_configure
@@ -317,10 +327,12 @@ def run_ensure():
     try:
         orig_ensure()
     except BaseException as exc:
+        imports_done.set()
         errors.append(exc)
 
 def run_get_registry():
     try:
+        assert imports_done.wait(timeout=90), "Timed out waiting for cold tool imports"
         idx = cap_reg.get_registry()
         assert len(idx) > 0
     except BaseException as exc:
@@ -330,10 +342,10 @@ t1 = threading.Thread(target=run_ensure)
 t2 = threading.Thread(target=run_get_registry)
 t1.start()
 t2.start()
-t1.join(timeout=30)
-t2.join(timeout=30)
+t1.join(timeout=120)
+t2.join(timeout=120)
 assert not t1.is_alive() and not t2.is_alive(), "Deadlock detected on concurrent cold start"
 assert not errors, f"Unexpected errors: {errors}"
 """,
-        timeout=60,
+        timeout=120,
     )
