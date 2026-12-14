@@ -4,13 +4,19 @@ own app and the client the notification service uses
 (`backend.data.alerts.finalize_alert_delivery`, `finalize_briefing_delivery`):
 a condition raised again while its email is being sent went out with older
 content, so it stays to be reported again. One left as it was is finalized,
-its revision having come through the call unchanged."""
+its revision having come through the call unchanged. An email whose
+conditions were all raised again stamps none, so the daily alert cap is
+claimed as each email goes, and the stamps still cap the alerts when that
+claim can't be made. A claim the cap refuses takes none of it, and defers only
+the conditions still pending: one resolved meanwhile stays resolved."""
 
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -22,7 +28,7 @@ from backend.data.checked_writes_test_support import database_manager
 from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManagerAsyncClient
 from backend.data.notifications import NotificationScope
-from backend.notifications import alerts, briefing, briefing_runner
+from backend.notifications import alerts, briefing, briefing_runner, dedupe
 from backend.notifications.alert_causes import AwaitingReviewCause
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -58,9 +64,9 @@ async def _a_briefed_account(accounts: Accounts) -> str:
     return user_id
 
 
-async def _awaiting_review(user_id: str, count: int) -> str:
-    """The account's review-queue condition, raised (again) with *count*
-    outputs waiting, as `sync_awaiting_review` raises it."""
+async def _awaiting_review(user_id: str, count: int, graph: str = "graph-1") -> str:
+    """The account's review-queue condition for *graph*, raised (again) with
+    *count* outputs waiting, as `sync_awaiting_review` raises it."""
     cause = AwaitingReviewCause(
         cta_path="/library",
         agent="Workflow",
@@ -70,7 +76,7 @@ async def _awaiting_review(user_id: str, count: int) -> str:
     raised = await alerts_db.raise_alert_condition(
         user_id,
         AlertCause.AWAITING_REVIEW,
-        "awaiting_review:graph-1",
+        f"awaiting_review:{graph}",
         cause.model_dump(mode="json"),
     )
     return raised.id
@@ -206,18 +212,193 @@ async def test_an_alert_marks_sent_only_a_condition_still_as_it_was_built(
         }
 
 
+@pytest.mark.parametrize("email", ["alert", "briefing"])
 async def test_a_finalize_from_a_service_before_revisions_finalizes_as_before(
-    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, email: str
 ):
     """A notification service from before revisions sends none: the database
-    manager finalizes its conditions as it did, comparing no revision."""
+    manager finalizes its conditions as it did, comparing no revision, a
+    live condition marked sent or briefed."""
+    user_id = await _a_briefed_account(accounts)
+    condition = await _awaiting_review(user_id, 1)
+    now = datetime.now(timezone.utc)
+
+    async with database_manager(monkeypatch) as (client, _):
+        if email == "alert":
+            await client.finalize_alert_delivery(
+                user_id, [condition], [NotificationScope()], now
+            )
+        else:
+            await client.finalize_briefing_delivery(
+                user_id, [condition], [NotificationScope()], now, now
+            )
+    row = await prisma.alertcondition.find_unique_or_raise(where={"id": condition})
+
+    if email == "alert":
+        assert row.status == AlertConditionStatus.SENT
+    else:
+        assert row.briefedAt is not None
+
+
+# Mid-day, well away from midnight, and fixed: the day the alert cap counts
+# on can't turn over while a test makes its claims and stamps.
+_CAP_DAY_STARTS = datetime(2026, 8, 3, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def cap_day(monkeypatch: pytest.MonkeyPatch) -> date:
+    """The alert cap's day, pinned (`alerts._start_of_day`, which the stamps'
+    count and `alert_cap_day` both read), so a test run across midnight UTC
+    doesn't start a new day's cap partway through. Its stamps, made now,
+    count as made since then; each test's account is new, so no other
+    stamp counts."""
+    monkeypatch.setattr(alerts, "_start_of_day", lambda: _CAP_DAY_STARTS)
+    return _CAP_DAY_STARTS.date()
+
+
+async def _flushed(user_id: str, flushes: int, during_send: Any = None) -> list[int]:
+    """The account's alerts flushed *flushes* times, each a pass of its own;
+    *during_send*, given the pass's number, runs while that pass's email is
+    being sent. The passes whose email went."""
+    sent: list[int] = []
+    for n in range(flushes):
+
+        async def deliver(_event: Any, n: int = n) -> bool:
+            if during_send is not None:
+                await during_send(n)
+            sent.append(n)
+            return True
+
+        await briefing_runner._flush_user_alerts(user_id, f"alerts-{uuid4()}", deliver)
+    return sent
+
+
+@pytest.mark.usefixtures("cap_day")
+async def test_an_alert_whose_conditions_are_raised_again_still_counts_toward_the_cap(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The condition is raised again while each of its emails is sent, so
+    none of them stamps it. The cap is still kept, claimed as each email
+    goes: two go, and the third pass sends none and defers the condition into
+    the briefing."""
     user_id = await _a_briefed_account(accounts)
     condition = await _awaiting_review(user_id, 1)
 
-    async with database_manager(monkeypatch) as (client, _):
-        await client.finalize_alert_delivery(
-            user_id, [condition], [NotificationScope()], datetime.now(timezone.utc)
-        )
+    async def raised_again(n: int) -> None:
+        await _awaiting_review(user_id, n + 2)
+
+    async with _the_notification_service(monkeypatch):
+        sent = await _flushed(user_id, 3, raised_again)
     row = await prisma.alertcondition.find_unique_or_raise(where={"id": condition})
 
-    assert row.status == AlertConditionStatus.SENT
+    assert {"sent": sent, "status": row.status, "sentAt": row.sentAt} == {
+        "sent": [0, 1],
+        "status": AlertConditionStatus.DEFERRED,
+        "sentAt": None,
+    }
+
+
+@pytest.mark.usefixtures("cap_day")
+async def test_with_the_alert_counter_out_of_reach_the_stamps_still_cap(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The cap's counter fails open while Redis is out of reach; the
+    conditions each email stamped still count it. A new condition each pass:
+    two go, and the third is deferred into the briefing."""
+    user_id = await _a_briefed_account(accounts)
+    monkeypatch.setattr(
+        dedupe,
+        "get_redis_async",
+        AsyncMock(side_effect=ConnectionError("Redis is out of reach")),
+    )
+    conditions: list[str] = []
+
+    async def a_new_condition(n: int) -> None:
+        conditions.append(await _awaiting_review(user_id, 1, graph=f"graph-{n + 1}"))
+
+    async with _the_notification_service(monkeypatch):
+        conditions.append(await _awaiting_review(user_id, 1, graph="graph-0"))
+        sent = await _flushed(user_id, 3, a_new_condition)
+    rows = {
+        row.id: row.status
+        for row in await prisma.alertcondition.find_many(
+            where={"id": {"in": conditions}}
+        )
+    }
+
+    assert {"sent": sent, "statuses": [rows[c] for c in conditions]} == {
+        "sent": [0, 1],
+        "statuses": [
+            AlertConditionStatus.SENT,
+            AlertConditionStatus.SENT,
+            AlertConditionStatus.DEFERRED,
+        ],
+    }
+
+
+async def test_a_condition_resolved_as_the_cap_refuses_its_alert_stays_resolved(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """One of the email's two conditions is resolved while the day's alert
+    cap is being claimed, and the claim is refused. That one stays resolved,
+    so the briefing never reports a solved problem; only the one still
+    pending is deferred into it. No email goes."""
+    user_id = await _a_briefed_account(accounts)
+    resolved = await _awaiting_review(user_id, 1, graph="graph-1")
+    pending = await _awaiting_review(user_id, 1, graph="graph-2")
+
+    async def resolved_as_the_cap_refuses(*_args: Any) -> bool:
+        assert await alerts_db.resolve_alert_condition(
+            user_id, "awaiting_review:graph-1"
+        )
+        return False
+
+    monkeypatch.setattr(
+        briefing_runner, "claim_alert_send", resolved_as_the_cap_refuses
+    )
+    deliver = AsyncMock(return_value=True)
+    async with _the_notification_service(monkeypatch):
+        await briefing_runner._flush_user_alerts(user_id, f"alerts-{uuid4()}", deliver)
+    rows = {
+        row.id: row.status
+        for row in await prisma.alertcondition.find_many(
+            where={"id": {"in": [resolved, pending]}}
+        )
+    }
+
+    assert {
+        "emails": deliver.await_count,
+        "resolved": rows[resolved],
+        "pending": rows[pending],
+    } == {
+        "emails": 0,
+        "resolved": AlertConditionStatus.RESOLVED,
+        "pending": AlertConditionStatus.DEFERRED,
+    }
+
+
+@pytest.mark.parametrize(
+    ("claim", "release"),
+    [
+        (dedupe.claim_alert_send, dedupe.release_alert_send),
+        (dedupe.claim_daily_send, dedupe.release_daily_send),
+    ],
+    ids=["alert cap", "daily limit"],
+)
+async def test_a_claim_refused_while_another_is_held_takes_none_of_the_cap(
+    claim: Any, release: Any, cap_day: date
+):
+    """Against Redis, two sends a day: one email went, and another's claim
+    is held while it is sent, so a third is refused. The held one isn't
+    delivered and gives its claim back, and the next email goes: the refusal
+    took none of the day's cap."""
+    user_id, day = f"cap-{uuid4()}", cap_day
+    assert await claim(user_id, 2, day, "sent")
+    assert await claim(user_id, 2, day, "held")
+    refused = await claim(user_id, 2, day, "refused")
+    await release(user_id, day, "held")
+
+    assert {
+        "refused": refused,
+        "next": await claim(user_id, 2, day, "next"),
+    } == {"refused": False, "next": True}

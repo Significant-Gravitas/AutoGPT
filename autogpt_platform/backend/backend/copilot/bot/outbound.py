@@ -19,23 +19,22 @@ thread creation); this module never imports ``discord``.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable
 from typing import Literal, Optional, TypeVar
 
 from pydantic import BaseModel
 
 from backend.copilot.bot.adapters.base import ChannelInfo, EditOutcome, PlatformAdapter
-from backend.copilot.bot.bot_backend import BotBackend
+from backend.copilot.bot.bot_backend import BotBackend, platform_link_guard
 from backend.copilot.bot.sent_messages import record_sent, sender_of
+from backend.data.db_accessors import LiveResourceAccessRevoked, PlatformLinkOwnerGuard
 
 logger = logging.getLogger(__name__)
 OUTBOUND_ACTION_TIMEOUT_SECONDS = 30
-OUTBOUND_LEASE_POLL_SECONDS = 0.1
 T = TypeVar("T")
 
 
-class PlatformLinkLeaseLostError(RuntimeError):
+class PlatformLinkLostError(RuntimeError):
     pass
 
 
@@ -82,23 +81,17 @@ async def list_channels(
         return []
     channels: list[ChannelInfo] = []
     for server_id in server_ids:
-        async with _outbound_link_lease(
-            api, platform, user_id, server_id, None
-        ) as lease_id:
-            if lease_id is None:
-                continue
-            try:
-                listed = await _run_outbound_action(
-                    api,
-                    lease_id,
-                    adapter.list_text_channels((server_id,)),
-                )
-            except (TimeoutError, PlatformLinkLeaseLostError) as error:
-                logger.warning("Channel enumeration aborted: %s", error)
-                continue
-            channels.extend(
-                channel for channel in listed if channel.server_id == server_id
+        link = await _outbound_link(api, platform, user_id, server_id, None)
+        if link is None:
+            continue
+        try:
+            listed = await _run_outbound_action(
+                link, adapter.list_text_channels((server_id,))
             )
+        except (TimeoutError, PlatformLinkLostError) as error:
+            logger.warning("Channel enumeration aborted: %s", error)
+            continue
+        channels.extend(channel for channel in listed if channel.server_id == server_id)
     return channels
 
 
@@ -119,20 +112,16 @@ async def deliver_message(
     if channel_id is None:
         return DeliveryResult(ok=False, kind="message", error=error)
     assert server_id is not None
-    async with _outbound_link_lease(
-        api, platform, user_id, server_id, None
-    ) as lease_id:
-        if lease_id is None:
-            return DeliveryResult(ok=False, kind="message", error="not_authorized")
-        try:
-            ref = await _run_outbound_action(
-                api,
-                lease_id,
-                adapter.post_channel_message(channel_id, content),
-            )
-        except (TimeoutError, PlatformLinkLeaseLostError) as error:
-            logger.warning("Outbound platform message aborted: %s", error)
-            ref = None
+    link = await _outbound_link(api, platform, user_id, server_id, None)
+    if link is None:
+        return DeliveryResult(ok=False, kind="message", error="not_authorized")
+    try:
+        ref = await _run_outbound_action(
+            link, adapter.post_channel_message(channel_id, content)
+        )
+    except (TimeoutError, PlatformLinkLostError) as error:
+        logger.warning("Outbound platform message aborted: %s", error)
+        ref = None
     if ref is None:
         return DeliveryResult(
             ok=False, kind="message", channel_id=channel_id, error="send_failed"
@@ -168,35 +157,25 @@ async def deliver_dm(
     platform_user_id = await api.get_dm_user_id(platform, user_id)
     if platform_user_id is None:
         return DeliveryResult(ok=False, kind="dm", error="no_dm_link")
-    async with _outbound_link_lease(
-        api,
-        platform,
-        user_id,
-        None,
-        platform_user_id,
-    ) as lease_id:
-        if lease_id is None:
-            return DeliveryResult(ok=False, kind="dm", error="no_dm_link")
-        try:
-            channel_id = await _run_outbound_action(
-                api,
-                lease_id,
-                adapter.open_dm_channel(platform_user_id),
-            )
-        except (TimeoutError, PlatformLinkLeaseLostError) as error:
-            logger.warning("Outbound DM channel open aborted: %s", error)
-            channel_id = None
-        if channel_id is None:
-            return DeliveryResult(ok=False, kind="dm", error="dm_unavailable")
-        try:
-            ref = await _run_outbound_action(
-                api,
-                lease_id,
-                adapter.post_channel_message(channel_id, content),
-            )
-        except (TimeoutError, PlatformLinkLeaseLostError) as error:
-            logger.warning("Outbound DM delivery aborted: %s", error)
-            ref = None
+    link = await _outbound_link(api, platform, user_id, None, platform_user_id)
+    if link is None:
+        return DeliveryResult(ok=False, kind="dm", error="no_dm_link")
+    try:
+        channel_id = await _run_outbound_action(
+            link, adapter.open_dm_channel(platform_user_id)
+        )
+    except (TimeoutError, PlatformLinkLostError) as error:
+        logger.warning("Outbound DM channel open aborted: %s", error)
+        channel_id = None
+    if channel_id is None:
+        return DeliveryResult(ok=False, kind="dm", error="dm_unavailable")
+    try:
+        ref = await _run_outbound_action(
+            link, adapter.post_channel_message(channel_id, content)
+        )
+    except (TimeoutError, PlatformLinkLostError) as error:
+        logger.warning("Outbound DM delivery aborted: %s", error)
+        ref = None
     if ref is None:
         return DeliveryResult(
             ok=False, kind="dm", channel_id=channel_id, error="send_failed"
@@ -232,20 +211,16 @@ async def create_thread(
     if channel_id is None:
         return DeliveryResult(ok=False, kind="thread", error=error)
     assert server_id is not None
-    async with _outbound_link_lease(
-        api, platform, user_id, server_id, None
-    ) as lease_id:
-        if lease_id is None:
-            return DeliveryResult(ok=False, kind="thread", error="not_authorized")
-        try:
-            ref = await _run_outbound_action(
-                api,
-                lease_id,
-                adapter.create_channel_thread(channel_id, thread_name, content),
-            )
-        except (TimeoutError, PlatformLinkLeaseLostError) as error:
-            logger.warning("Outbound platform thread creation aborted: %s", error)
-            ref = None
+    link = await _outbound_link(api, platform, user_id, server_id, None)
+    if link is None:
+        return DeliveryResult(ok=False, kind="thread", error="not_authorized")
+    try:
+        ref = await _run_outbound_action(
+            link, adapter.create_channel_thread(channel_id, thread_name, content)
+        )
+    except (TimeoutError, PlatformLinkLostError) as error:
+        logger.warning("Outbound platform thread creation aborted: %s", error)
+        ref = None
     if ref is None:
         return DeliveryResult(
             ok=False, kind="thread", channel_id=channel_id, error="thread_failed"
@@ -387,54 +362,35 @@ async def _resolve_target(
     return matches[0].id, matches[0].server_id, None
 
 
-@asynccontextmanager
-async def _outbound_link_lease(
+async def _outbound_link(
     api: BotBackend,
     platform: str,
     user_id: str,
     platform_server_id: str | None,
     platform_user_id: str | None,
-) -> AsyncIterator[str | None]:
-    lease_id = await api.acquire_platform_link_lease(
-        platform,
-        platform_server_id,
-        platform_user_id or "",
+) -> PlatformLinkOwnerGuard | None:
+    """A guard on the link a proactive post goes through, checked just now
+    to be *user_id*'s; None when it isn't. Nothing is held, so an unlink
+    waits for no post; the guard stops one within a check of it."""
+    if platform_server_id is not None:
+        active = platform_server_id in await api.list_linked_server_ids(
+            platform, user_id
+        )
+    else:
+        active = await api.get_dm_user_id(platform, user_id) == platform_user_id
+    if not active:
+        return None
+    return platform_link_guard(
+        api, platform, platform_server_id, platform_user_id or "", user_id
     )
-    try:
-        if platform_server_id is not None:
-            active = platform_server_id in await api.list_linked_server_ids(
-                platform, user_id
-            )
-        else:
-            active = await api.get_dm_user_id(platform, user_id) == platform_user_id
-        yield lease_id if active else None
-    finally:
-        released = await api.release_platform_link_lease(lease_id)
-        if not released:
-            logger.error("Outbound platform link lease expired during delivery")
 
 
-async def _run_outbound_action(
-    api: BotBackend,
-    lease_id: str,
-    action: Awaitable[T],
-) -> T:
-    task = asyncio.ensure_future(action)
+async def _run_outbound_action(link: PlatformLinkOwnerGuard, action: Awaitable[T]) -> T:
+    """*action*, stopped once its link is no longer its owner's
+    (`PlatformLinkLostError`) or once it outlasts
+    `OUTBOUND_ACTION_TIMEOUT_SECONDS` (`TimeoutError`)."""
     try:
         async with asyncio.timeout(OUTBOUND_ACTION_TIMEOUT_SECONDS):
-            while not task.done():
-                await asyncio.wait({task}, timeout=OUTBOUND_LEASE_POLL_SECONDS)
-                if task.done():
-                    break
-                if not await api.is_platform_link_lease_active(lease_id):
-                    raise PlatformLinkLeaseLostError(
-                        "platform link authorization expired"
-                    )
-            result = await task
-            if not await api.is_platform_link_lease_active(lease_id):
-                raise PlatformLinkLeaseLostError("platform link authorization expired")
-            return result
-    finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            return await link.run(action, validated=True)
+    except LiveResourceAccessRevoked as lost:
+        raise PlatformLinkLostError("platform link authorization expired") from lost

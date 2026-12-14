@@ -7,17 +7,10 @@ the app's own team list doesn't ask for them."""
 import asyncio
 
 from autogpt_libs.auth.models import RequestContext
-from autogpt_libs.auth.permissions import (
-    OrgAction,
-    TeamAccess,
-    TeamAction,
-    check_org_permission,
-    check_team_permission,
-    team_access,
-)
-from prisma.enums import OrgMemberStatus, TeamJoinPolicy
+from prisma.enums import OrgMemberStatus
 from prisma.models import Team, TeamMember
 
+from backend.data import ownership
 from backend.data.db import prisma
 
 from .team_model import TeamAdminResponse, TeamResponse
@@ -51,32 +44,13 @@ async def add_details(
 def may_view_workflows(
     viewer: RequestContext, team: Team, membership: TeamMember | None
 ) -> bool:
-    """Whether *viewer* may see *team*'s workflows, as the row rule decides a
-    view (`backend.data.ownership.shared_role_refusal`): their org role covers
-    workflows, and they are a member whose team role does too, or they may
-    look at the team without joining it (`team_access`)."""
-    if not check_org_permission(viewer, OrgAction.VIEW_RESOURCES):
-        return False
-    access = team_access(
-        is_org_owner=viewer.is_org_owner,
-        is_org_admin=viewer.is_org_admin,
-        # The check above: an org role that may view resources covers them.
-        org_role_grants_resources=True,
-        org_is_personal=viewer.org_is_personal,
-        team_is_live=team.archivedAt is None,
-        team_is_open=team.joinPolicy == TeamJoinPolicy.OPEN,
-        is_active_team_member=membership is not None,
+    """Whether *viewer* may see *team*'s workflows: the row rule's answer to a
+    view (`ownership.decide_in_team`), so the count shows only where the
+    library would list them."""
+    refusal, _ = ownership.decide_in_team(
+        viewer, team, membership, ownership.SharedAction.VIEW
     )
-    if access is TeamAccess.VIEW:
-        return True
-    if access is not TeamAccess.MEMBER or membership is None:
-        return False
-    in_team = viewer.in_team(
-        team.id,
-        is_admin=membership.isAdmin,
-        is_billing_manager=membership.isBillingManager,
-    )
-    return check_team_permission(in_team, TeamAction.VIEW_AGENTS)
+    return refusal is None
 
 
 async def _workflow_counts(org_id: str, team_ids: list[str]) -> dict[str, int]:
@@ -117,11 +91,12 @@ async def _admins_by_team(team_ids: list[str]) -> dict[str, list[TeamAdminRespon
     )
     admins: dict[str, list[TeamAdminResponse]] = {}
     for row in rows:
+        # Always read, as the include asks; typed optional all the same.
+        if row.User is None:
+            continue
         admins.setdefault(row.teamId, []).append(
             TeamAdminResponse(
-                user_id=row.userId,
-                name=row.User.name if row.User else None,
-                email=row.User.email if row.User else "",
+                user_id=row.userId, name=row.User.name, email=row.User.email
             )
         )
     return admins

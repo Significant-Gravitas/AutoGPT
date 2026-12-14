@@ -11,7 +11,7 @@ admins, its admins.
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -276,12 +276,26 @@ async def test_using_a_team_records_when_and_orders_by_it(
         company.general, company.member
     )
 
+    # Using it again moves the time. Back-dated first, the move shows even
+    # within the millisecond the column keeps.
+    long_ago = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    await prisma.teammemberuse.update(
+        where={
+            "teamId_userId": {
+                "teamId": company.design,
+                "userId": company.member.user_id,
+            }
+        },
+        data={"lastUsedAt": long_ago},
+    )
     again = await api.post(
         company.used_url(company.design), headers=company.as_(company.member)
     )
     assert again.status_code == 204, again.text
     later = await _use(company.design, company.member)
-    assert later is not None and later >= used
+    listed = await _teams(api, company, company.member)
+    assert later is not None and later > long_ago
+    assert _when(listed[company.design]["last_used_at"]) == later
 
 
 @pytest.mark.parametrize("who", ["owner", "admin", "team_admin", "removing"])
@@ -331,8 +345,8 @@ async def test_a_team_someone_only_looks_at_never_gets_a_use_time(
     after = await _teams(api, company, company.owner, detail=True)
 
     assert refused.status_code == 404
-    # Refused until a viewer may read a team's workflows; listed after.
-    assert looked.status_code in (200, 403), looked.text
+    # The owner isn't in Design, and the library refuses them its workflows.
+    assert looked.status_code == 403, looked.text
     for teams in (before, after):
         assert teams[company.design]["is_member"] is False
         assert teams[company.design]["last_used_at"] is None
@@ -369,6 +383,43 @@ async def test_leaving_a_team_deletes_its_use_and_rejoining_starts_from_joining(
     assert _when(teams[ops]["last_used_at"]) == await _joined_at(ops, member)
 
 
+# --- Writes -----------------------------------------------------------------
+
+
+async def test_a_write_answers_with_the_team_as_the_writers_list_shows_it(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    """Creating, joining and renaming a team each answer with it as the list
+    then shows it to whoever wrote: the creator as its admin, and each
+    person's time, here when they joined."""
+    owner, member = company.owner, company.member
+
+    created = await api.post(
+        company.teams_url(), json={"name": "Launch"}, headers=company.as_(owner)
+    )
+    assert created.status_code == 200, created.text
+    launch = created.json()["id"]
+    assert created.json()["is_team_admin"] is True
+    assert _when(created.json()["last_used_at"]) == await _joined_at(launch, owner)
+    assert created.json() == (await _teams(api, company, owner))[launch]
+
+    joined = await api.post(
+        f"{company.teams_url()}/{launch}/join", headers=company.as_(member)
+    )
+    assert joined.status_code == 200, joined.text
+    assert _when(joined.json()["last_used_at"]) == await _joined_at(launch, member)
+    assert joined.json() == (await _teams(api, company, member))[launch]
+
+    renamed = await api.patch(
+        f"{company.teams_url()}/{launch}",
+        json={"name": "Launch week"},
+        headers=company.as_(owner),
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["name"] == "Launch week"
+    assert renamed.json() == (await _teams(api, company, owner))[launch]
+
+
 # --- Locks ------------------------------------------------------------------
 
 
@@ -389,15 +440,22 @@ async def test_recording_a_use_does_not_wait_for_the_companys_lock(
                 company.used_url(company.design), headers=company.as_(company.member)
             )
         )
-        assert not await _waits(use, [org_lock])
-        assert (await use).status_code == 204
+        started = [use]
+        try:
+            assert not await _waits(use, [org_lock])
+            assert (await use).status_code == 204
 
-        change = asyncio.create_task(
-            prisma.teammember.update(where=membership, data={"isAdmin": True})
-        )
-        assert await _waits(change, [org_lock])
-        await commit()
-        await change
+            change = asyncio.create_task(
+                prisma.teammember.update(where=membership, data={"isAdmin": True})
+            )
+            started.append(change)
+            assert await _waits(change, [org_lock])
+        finally:
+            # Let go of the lock first: the change waits on it. Then nothing
+            # this test started outlives it, whatever failed above.
+            await commit()
+            await asyncio.gather(*started, return_exceptions=True)
+        assert change.result() is not None
     assert await _use(company.design, company.member) is not None
 
 

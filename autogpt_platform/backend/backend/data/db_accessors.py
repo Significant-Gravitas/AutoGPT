@@ -349,6 +349,36 @@ class ChatSessionAccessGuard(LiveResourceAccessGuard):
             raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
 
 
+class PlatformLinkLost(LiveResourceAccessRevoked):
+    """A chat platform link's check answered that the link is no longer its
+    owner's (`PlatformLinkOwnerGuard`)."""
+
+
+class PlatformLinkOwnerGuard(_LiveGuard):
+    """Work done through a chat platform link for its owner, such as a
+    delivery to the platform, while the link is still theirs: checked once a
+    second (*is_owner*), and going on through checks that get no answer for
+    `ACCESS_CONFIRMATION_WINDOW_SECONDS`, as an access guard does. It holds
+    no lease, so an unlink waits for nothing; the work stops within a check
+    of it."""
+
+    check_interval = 1.0
+    unanswered_grace_seconds = ACCESS_CONFIRMATION_WINDOW_SECONDS
+    unanswered_reason = "platform_link_unconfirmed"
+
+    def __init__(self, is_owner: Callable[[], Awaitable[bool]], link: str) -> None:
+        self._is_owner = is_owner
+        self._checked = f"platform link {link}"
+
+    async def validate(self) -> None:
+        try:
+            owner = await self._is_owner()
+        except Exception as exc:
+            raise LiveResourceAccessUnconfirmed(self.unanswered_reason) from exc
+        if not owner:
+            raise PlatformLinkLost("platform_link_revoked")
+
+
 class _ActiveLiveResourceLease(BaseModel):
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 

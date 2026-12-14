@@ -94,7 +94,7 @@ async def create_team(
                 "createdByUserId": user_id,
             }
         )
-        await tx.teammember.create(
+        membership = await tx.teammember.create(
             data={
                 "teamId": ws.id,
                 "userId": user_id,
@@ -103,7 +103,7 @@ async def create_team(
             }
         )
 
-    return TeamResponse.from_db(ws, member_count=1, is_member=True)
+    return _team_response(ws, membership, member_count=1, redact_description=False)
 
 
 async def _check_team_count(tx: Prisma, org_id: str) -> None:
@@ -176,6 +176,28 @@ def _team_response(
         is_team_admin=membership is not None and membership.isAdmin,
         last_used_at=team_use.last_used_at(membership),
     )
+
+
+async def _team_response_after_write(
+    client: Prisma, ws: Team, user_id: str | None
+) -> TeamResponse:
+    """*ws* as *user_id* sees it in their list, for the answer to a write of
+    theirs: their active membership of it, with its use, and its active
+    member count, read by *client*, which can see the write."""
+    membership = None
+    if user_id is not None:
+        membership = await client.teammember.find_first(
+            where={
+                "teamId": ws.id,
+                "userId": user_id,
+                "status": OrgMemberStatus.ACTIVE,
+            },
+            include={"Use": True},
+        )
+    member_count = await client.teammember.count(
+        where={"teamId": ws.id, "status": OrgMemberStatus.ACTIVE}
+    )
+    return _team_response(ws, membership, member_count, redact_description=False)
 
 
 async def list_teams(
@@ -307,11 +329,13 @@ async def update_team(
         ):
             raise NotFoundError(f"Workspace {ws_id} not found")
         if not update_data:
-            return TeamResponse.from_db(current)
+            return await _team_response_after_write(tx, current, actor_user_id)
         if "joinPolicy" in update_data and current.isDefault:
             raise ValueError("Cannot change the default workspace's join policy")
         updated = await tx.team.update(where={"id": ws_id}, data=update_data)
-        return TeamResponse.from_db(updated)
+        if updated is None:
+            raise NotFoundError(f"Workspace {ws_id} not found")
+        return await _team_response_after_write(tx, updated, actor_user_id)
 
 
 async def delete_team(
@@ -406,14 +430,17 @@ async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:
         existing = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}}
         )
-        if existing is not None:
-            if existing.status != "ACTIVE":
-                raise ValueError("Workspace membership is being removed")
-            return TeamResponse.from_db(ws, is_member=True)
-        await tx.teammember.create(
-            data={"teamId": ws_id, "userId": user_id, "status": OrgMemberStatus.ACTIVE}
-        )
-    return TeamResponse.from_db(ws, is_member=True)
+        if existing is not None and existing.status != "ACTIVE":
+            raise ValueError("Workspace membership is being removed")
+        if existing is None:
+            await tx.teammember.create(
+                data={
+                    "teamId": ws_id,
+                    "userId": user_id,
+                    "status": OrgMemberStatus.ACTIVE,
+                }
+            )
+        return await _team_response_after_write(tx, ws, user_id)
 
 
 async def _team_member_ids(client: Prisma, ws_id: str) -> list[str]:

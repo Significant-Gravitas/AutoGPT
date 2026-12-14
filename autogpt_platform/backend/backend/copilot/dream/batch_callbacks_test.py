@@ -46,7 +46,10 @@ from backend.copilot.dream.store import write_stop
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.trial_cost_context import get_trial_cost_context
 from backend.copilot.usage_activation import UsageActivationUnavailable
-from backend.data.db_accessors import LiveResourceAccessUnconfirmed
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessUnconfirmed,
+)
 from backend.data.dream_pass_models import DreamPassDraft
 from backend.executor.batch_executor import (
     PendingEntry,
@@ -2371,11 +2374,14 @@ def _the_real_scope_check(
     """The callback's real scope check (`memory_scope_access`), in place of
     the one every other test here allows: the owner owns the scope, whose
     organization is *organization_id*, and *access* answers whether they may
-    still write there."""
+    still write there. Its guard checks before and after the phase only: at
+    one check an hour, none of the checks made while a phase runs, however
+    slowly, takes an answer a test meant for the check after it."""
     from backend.copilot.graphiti import scope_resolution
 
     resolution = "backend.copilot.graphiti.scope_resolution"
     with (
+        patch.object(LiveResourceAccessGuard, "check_interval", 3600.0),
         patch(
             "backend.copilot.dream.batch_callbacks.memory_scope_access",
             scope_resolution.memory_scope_access,

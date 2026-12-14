@@ -99,8 +99,6 @@ def _api(*, server_linked: bool = True, user_linked: bool = True) -> MagicMock:
     api.ensure_session = AsyncMock(
         return_value=EnsureSessionResult(session_id="session-ensured")
     )
-    api.acquire_platform_link_lease = AsyncMock(return_value="lease-1")
-    api.release_platform_link_lease = AsyncMock(return_value=True)
     api.is_platform_link_owner = AsyncMock(return_value=True)
 
     async def _empty_stream(*args, **kwargs):
@@ -1083,10 +1081,11 @@ class TestBatching:
 
         assert get_session.await_count == 2
         get_session.assert_awaited_with("session-1", "owner-1")
-        api.acquire_platform_link_lease.assert_awaited_once_with(
-            "discord", "guild-1", "user-1"
+        # Checked before the rename and after it, holding nothing.
+        api.is_platform_link_owner.assert_awaited_with(
+            "discord", "guild-1", "user-1", "owner-1"
         )
-        api.release_platform_link_lease.assert_awaited_once_with("lease-1")
+        assert api.is_platform_link_owner.await_count == 2
         adapter.rename_thread.assert_awaited_once_with(
             "thread-1", "Generated Web Title"
         )
@@ -1146,8 +1145,6 @@ class TestBatching:
             await asyncio.gather(*captured, return_exceptions=True)
 
         assert get_session.await_count == 6
-        assert api.acquire_platform_link_lease.await_count == 3
-        assert api.release_platform_link_lease.await_count == 3
         adapter.rename_thread.assert_awaited_once_with("thread-2", "Late Title")
 
     @pytest.mark.asyncio
@@ -1202,8 +1199,6 @@ class TestBatching:
             await asyncio.gather(*captured, return_exceptions=True)
 
         assert get_session.await_count == 3
-        assert api.acquire_platform_link_lease.await_count == 2
-        assert api.release_platform_link_lease.await_count == 2
         adapter.rename_thread.assert_awaited_once_with("thread-3", "Recovered Title")
 
     @pytest.mark.asyncio
@@ -1245,7 +1240,6 @@ class TestBatching:
         api.is_platform_link_owner.assert_awaited_once_with(
             "discord", "guild-1", "user-1", "owner-1"
         )
-        api.release_platform_link_lease.assert_awaited_once_with("lease-1")
         get_session.assert_not_awaited()
         adapter.rename_thread.assert_not_awaited()
 
