@@ -49,9 +49,11 @@ BackgroundStart = Literal["schedule", "webhook", "otto_schedule", "otto_followup
 # Why the gate refused it: organizations are off for the account ("off"), or
 # the rollout flag gave no answer, because PostHog couldn't answer just then
 # ("flag_unanswered") or isn't configured on this installation at all
-# ("flag_unconfigured"), whose refusals never change. A scheduled Otto turn
-# whose gate read failed counts as refused too ("unreadable"), so it is held.
-BackgroundRefusal = Literal["off", "flag_unanswered", "flag_unconfigured", "unreadable"]
+# ("flag_unconfigured"), whose refusals never change.
+BackgroundRefusal = Literal["off", "flag_unanswered", "flag_unconfigured"]
+# Why a start counts as refused: the gate's answer, or "unreadable" when the
+# gate's read failed, and an Otto turn or follow-up was held as refused.
+RefusalReason = Literal[BackgroundRefusal, "unreadable"]
 
 # Nothing alerts on this yet. A refused schedule fires again at its next tick,
 # and a refused one-shot Otto turn or follow-up waits for a later check; a
@@ -183,7 +185,7 @@ async def background_start_allowed(
 
 
 def count_refused_background_start(
-    start: BackgroundStart, reason: BackgroundRefusal
+    start: BackgroundStart, reason: RefusalReason
 ) -> None:
     """Count a start the gate refused, by what was starting and why."""
     BACKGROUND_STARTS_REFUSED.labels(start, reason).inc()

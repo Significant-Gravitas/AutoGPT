@@ -52,6 +52,11 @@ def deps(monkeypatch):
     )
 
 
+def _chat():
+    """The follow-up's chat, as the sweep read it."""
+    return SimpleNamespace(organization_id="org-1", team_id="team-1")
+
+
 def _task():
     return SimpleNamespace(
         id="task-1",
@@ -65,7 +70,7 @@ def _task():
 
 @pytest.mark.asyncio
 async def test_a_followup_is_queued_acting_for_its_owner(deps):
-    await background_delivery._deliver(_task())
+    await background_delivery._deliver(_task(), _chat())
 
     scope = ActingFor(
         user_id="user-1", organization_id="org-1", team_id="team-1", access="execute"
@@ -81,7 +86,7 @@ async def test_a_followup_is_queued_acting_for_its_owner(deps):
 async def test_a_followup_whose_owner_has_no_access_waits(deps):
     deps.access.has_live_resource_access.return_value = False
 
-    await background_delivery._deliver(_task())
+    await background_delivery._deliver(_task(), _chat())
 
     deps.tasks.enqueue_background_followup.assert_not_awaited()
     deps.dispatch.assert_not_awaited()
@@ -94,7 +99,7 @@ async def test_a_followup_refused_in_its_call_waits_quietly(deps):
     rather than fail the sweep's pass over it."""
     deps.queued[0] = ScopedWriteRefused("workspace_access_revoked")
 
-    await background_delivery._deliver(_task())
+    await background_delivery._deliver(_task(), _chat())
 
     assert len(deps.sent) == 1
     deps.dispatch.assert_not_awaited()

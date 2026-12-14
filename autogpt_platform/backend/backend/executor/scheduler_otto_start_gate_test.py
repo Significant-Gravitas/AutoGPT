@@ -159,13 +159,9 @@ async def test_a_turn_saved_before_turns_had_a_scope_starts_without_asking(otto)
     otto.admitted.assert_awaited_once()
 
 
-async def test_a_turn_saved_without_a_scope_is_asked_once_its_chats_is_recovered(
-    otto, mocker
-):
-    """A follow-up saved before turns had a scope, into an existing chat, runs
-    in that chat's scope, which is recovered from the chat: the gate is asked
-    about that scope then, and refuses it there as it would any other turn."""
-    otto.gate.return_value = "off"
+def _saved_without_a_scope(mocker, **overrides) -> dict:
+    """A one-shot saved before turns had a scope, into an existing chat in
+    ``ORG``/``TEAM``, whose scope is recovered from the chat."""
     chat = mocker.MagicMock(
         organization_id=ORG, team_id=TEAM, expert_id=None, archived_at=None
     )
@@ -178,15 +174,45 @@ async def test_a_turn_saved_without_a_scope_is_asked_once_its_chats_is_recovered
         "get_chat_session_metadata",
         new=mocker.AsyncMock(return_value=SimpleNamespace(archived_at=None)),
     )
-    saved = _turn(session_id="session-1").model_dump(mode="json")
+    saved = _turn(session_id="session-1", **overrides).model_dump(mode="json")
     for scope in ("organization_id", "team_id", "expert_id"):
         del saved[scope]
+    return saved
 
-    await scheduler._execute_copilot_turn(**saved)
+
+async def test_a_turn_saved_without_a_scope_is_asked_once_its_chats_is_recovered(
+    otto, mocker
+):
+    """A follow-up saved before turns had a scope, into an existing chat, runs
+    in that chat's scope, which is recovered from the chat: the gate is asked
+    about that scope then, and refuses it there as it would any other turn.
+    It is put back with the recovered scope, so the next check asks there."""
+    otto.gate.return_value = "off"
+
+    await scheduler._execute_copilot_turn(**_saved_without_a_scope(mocker))
 
     otto.gate.assert_awaited_once_with("owner", ORG, TEAM)
     otto.admitted.assert_not_awaited()
-    assert otto.put_back.await_args.kwargs["rollout_wait_count"] == 1
+    put_back = otto.put_back.await_args.kwargs
+    assert {
+        "hold": put_back["rollout_wait_count"],
+        "scope": (put_back["organization_id"], put_back["team_id"]),
+    } == {"hold": 1, "scope": (ORG, TEAM)}
+
+
+async def test_a_turn_saved_without_a_scope_refused_for_ninety_days_is_dropped(
+    otto, mocker
+):
+    """Held in its recovered scope as long as any other one-shot, and no
+    longer: after 90 days of hourly checks it is dropped, not put back."""
+    otto.gate.return_value = "off"
+
+    await scheduler._execute_copilot_turn(
+        **_saved_without_a_scope(mocker, rollout_wait_count=24 * 90)
+    )
+
+    otto.put_back.assert_not_awaited()
+    otto.dropped.assert_awaited_once()
 
 
 async def test_a_one_shot_whose_gate_read_fails_is_held_not_lost(otto):

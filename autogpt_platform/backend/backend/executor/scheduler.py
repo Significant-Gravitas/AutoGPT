@@ -66,7 +66,7 @@ from backend.api.features.onboarding_dump.retention import (
 )
 from backend.api.features.onboarding_dump.storage import RECORDING_PURGE_INTERVAL
 from backend.api.org_rollout import (
-    BackgroundRefusal,
+    RefusalReason,
     background_start_refusal,
     count_refused_background_start,
 )
@@ -842,8 +842,11 @@ async def _execute_copilot_turn(**kwargs):
             return
         if await _organizations_refuse(args):
             return
-        # Organizations on again: switched off later, its 90 days start over.
-        args = args.model_copy(update={"rollout_wait_count": 0})
+        if args.organization_id is not None:
+            # Organizations on again: switched off later, its 90 days start
+            # over. A turn saved without a scope isn't asked until its chat's
+            # is recovered, below, so its count stands until then.
+            args = args.model_copy(update={"rollout_wait_count": 0})
         # Resolve the target session.  ``session_id=None`` means "fire into
         # a fresh chat" — create one now so the user has somewhere visible
         # for the scheduled message to land.  For an explicit session_id
@@ -994,8 +997,10 @@ async def _execute_copilot_turn(**kwargs):
                 args = args.model_copy(update=scope_updates)
             # A turn saved without a scope runs in its chat's, recovered just
             # now: asked about that scope here, as any other turn was above.
-            if "organization_id" in scope_updates and await _organizations_refuse(args):
-                return
+            if "organization_id" in scope_updates:
+                if await _organizations_refuse(args):
+                    return
+                args = args.model_copy(update={"rollout_wait_count": 0})
             if args.expert_id is not None:
                 expert_status = await _expert_scope_status(args.user_id, args.expert_id)
                 if expert_status != "active":
@@ -1623,7 +1628,7 @@ _MAX_AT_RESET_RETRIES = 12
 
 async def _otto_start_refusal(
     args: "CopilotTurnJobArgs",
-) -> BackgroundRefusal | None:
+) -> RefusalReason | None:
     """Why the organization rollout refuses an Otto turn a schedule starts
     in its scope, or None when it may start: the answer a signed-in request
     there gets (`background_start_refusal`), or ``unreadable`` when that
@@ -1661,7 +1666,7 @@ async def _organizations_refuse(args: "CopilotTurnJobArgs") -> bool:
 
 
 async def _skip_otto_turn_organizations_refuse(
-    args: "CopilotTurnJobArgs", refusal: BackgroundRefusal
+    args: "CopilotTurnJobArgs", refusal: RefusalReason
 ) -> None:
     """Skip an Otto turn a schedule starts in a scope where organizations are
     off for its owner (`background_start_refusal`), as a workflow schedule's
@@ -1678,9 +1683,9 @@ async def _skip_otto_turn_organizations_refuse(
     else:
         outcome = "the one-shot is dropped"
     logger.info(
-        f"Skipping scheduled copilot turn {args.schedule_id}: organizations are "
-        f"off for its owner in {args.organization_id}/{args.team_id} "
-        f"({refusal}); {outcome}"
+        f"Skipping scheduled copilot turn {args.schedule_id}: the organization "
+        f"rollout refused it for its owner in {args.organization_id}/"
+        f"{args.team_id} ({refusal}); {outcome}"
     )
 
 
@@ -1871,13 +1876,15 @@ async def _hold_at_reset_turn_until_organizations_are_on(
     waits = args.rollout_wait_count
     if waits >= _MAX_ROLLOUT_WAITS:
         logger.info(
-            f"Dropping {args.purpose}-at-reset turn for session {label}: "
-            f"organizations were not on for its owner in {waits} hourly checks"
+            f"Dropping {args.purpose}-at-reset turn for session {label}: the "
+            f"organization rollout refused it for its owner in {waits} hourly "
+            "checks"
         )
         return
     logger.info(
-        f"{args.purpose}-at-reset turn for session {label} waits: organizations "
-        "are off for its owner there; checking again in an hour"
+        f"{args.purpose}-at-reset turn for session {label} waits: the "
+        "organization rollout refused it for its owner there; checking again "
+        "in an hour"
     )
     await _readd_at_reset_turn(
         args.model_copy(update={"rollout_wait_count": waits + 1}),

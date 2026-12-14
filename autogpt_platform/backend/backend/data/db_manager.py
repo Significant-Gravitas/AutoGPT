@@ -1082,6 +1082,7 @@ class DatabaseManager(AppService):
     list_background_tasks = _(background_task_db.list_background_tasks)
     enqueue_background_followup = _(background_task_db.enqueue_background_followup)
     suppress_background_followup = _(background_task_db.suppress_background_followup)
+    defer_background_followup = _(background_task_db.defer_background_followup)
     release_deleted_background_turn = _(
         background_task_db.release_deleted_background_turn
     )
@@ -1819,6 +1820,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_background_tasks = d.list_background_tasks
     enqueue_background_followup = d.enqueue_background_followup
     suppress_background_followup = d.suppress_background_followup
+    defer_background_followup = d.defer_background_followup
     release_deleted_background_turn = d.release_deleted_background_turn
     release_abandoned_background_turn = d.release_abandoned_background_turn
     background_child_result = d.background_child_result
