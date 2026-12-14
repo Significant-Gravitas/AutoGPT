@@ -75,6 +75,15 @@ describe("buildCreditTransactionsCsv", () => {
     expect(row).toContain('"-6.78"');
   });
 
+  test("makes a formula in a reason read as text", () => {
+    const csv = buildCreditTransactionsCsv([
+      makeTx({ reason: "=WEBSERVICE(A1)", amount: -500 }),
+    ]);
+    const row = csv.split("\r\n")[1];
+    expect(row).toContain(`"'=WEBSERVICE(A1)"`);
+    expect(row).toContain('"-5.00"');
+  });
+
   test("escapes embedded quotes by doubling them", () => {
     const csv = buildCreditTransactionsCsv([
       makeTx({ reason: 'has "quotes" inside' }),

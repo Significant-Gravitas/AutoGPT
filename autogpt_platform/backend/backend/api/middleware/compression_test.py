@@ -240,3 +240,71 @@ async def test_a_stream_without_a_length_reaches_the_client_before_it_ends(
     assert b"content-encoding" not in dict(start["headers"])
     bodies = [m["body"] for m in sent if m["type"] == "http.response.body"]
     assert bodies[0] == first_chunk
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accept_encoding", [b"gzip, deflate", b"identity"])
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        b"text/event-stream",
+        b"text/event-stream; charset=utf-8",
+        b"Text/Event-Stream;charset=utf-8",
+    ],
+)
+async def test_an_event_stream_starts_before_its_first_chunk(
+    accept_encoding: bytes, content_type: bytes
+) -> None:
+    """The MCP server's stream for server messages sends nothing until a
+    keep-alive ping 15 s in, and a client waits on its headers meanwhile: one
+    built on the Python MCP SDK holds its sign-in lock, so its next call waits
+    too. The app here sends its first chunk only once the headers are out."""
+    headers_out = asyncio.Event()
+    sent: list[Message] = []
+
+    async def stream(scope: Scope, receive: Receive, send: Send) -> None:
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", content_type)],
+            }
+        )
+        await asyncio.wait_for(headers_out.wait(), timeout=5)
+        await send({"type": "http.response.body", "body": b": ping\r\n\r\n"})
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+        if message["type"] == "http.response.start":
+            headers_out.set()
+
+    scope: Scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/v2/mcp/",
+        "headers": [(b"accept-encoding", accept_encoding)],
+    }
+    entry = _registered_gzip_middleware()
+    middleware = entry.cls(stream, *entry.args, **entry.kwargs)
+    await middleware(scope, receive, send)
+
+    assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]
+    assert b"content-encoding" not in dict(sent[0]["headers"])
+    assert sent[1]["body"] == b": ping\r\n\r\n"
+
+
+def test_a_client_that_takes_no_gzip_gets_the_body_as_it_is() -> None:
+    """With the vary header, so that a cache doesn't give it a compressed copy."""
+    app = Starlette(
+        routes=[Route("/sized/{size}", _sized)],
+        middleware=[_registered_gzip_middleware()],
+    )
+    with TestClient(app, headers={"Accept-Encoding": "identity"}) as client:
+        response = client.get(f"/sized/{MIB}")
+
+    assert "content-encoding" not in response.headers
+    assert response.headers["vary"] == "Accept-Encoding"
+    assert response.content == b"a" * MIB

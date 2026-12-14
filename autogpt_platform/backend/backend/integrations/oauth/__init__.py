@@ -22,7 +22,6 @@ from .twitter import TwitterOAuthHandler
 if TYPE_CHECKING:
     from .base import BaseOAuthHandler
 
-# --8<-- [start:HANDLERS_BY_NAMEExample]
 # Build handlers dict with string keys for compatibility with SDK auto-registration
 _ORIGINAL_HANDLERS = [
     DiscordOAuthHandler,
@@ -233,7 +232,6 @@ class SDKAwareCredentialsDict(dict):
 
 HANDLERS_BY_NAME: dict[str, type["BaseOAuthHandler"]] = SDKAwareHandlersDict()
 CREDENTIALS_BY_PROVIDER: dict[str, SDKAwareCredentials] = SDKAwareCredentialsDict()
-# --8<-- [end:HANDLERS_BY_NAMEExample]
 
 # ------------------------------------------------------------------ #
 # Device Code Grant handlers (RFC 8628)

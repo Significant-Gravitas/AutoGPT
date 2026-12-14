@@ -41,19 +41,17 @@ describe("monetization analytics", () => {
     ]);
   });
 
-  it("reports the picked plan with its cycle, surface and pricing arm", () => {
+  it("reports the picked plan with its cycle and surface", () => {
     trackPlanSelected({
       subscription_tier: "MAX",
       billing_cycle: "yearly",
       surface: "onboarding",
-      pricing_variant: "yearly-max",
     });
 
     expect(posthog.capture).toHaveBeenCalledWith("plan_selected", {
       subscription_tier: "MAX",
       billing_cycle: "yearly",
       surface: "onboarding",
-      pricing_variant: "yearly-max",
     });
   });
 

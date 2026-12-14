@@ -129,8 +129,40 @@ def test_stop_is_a_noop_without_a_process():
     assert service.process is None
 
 
-STARTS_FLAGS = ["initialize_flags", "run", "cleanup", "shutdown_flags"]
-NO_FLAGS = ["run", "cleanup"]
+class _UnstartableProcess:
+    """A ``multiprocessing.Process`` whose start fails, as a failed fork does."""
+
+    def __init__(self, **_kwargs):
+        pass
+
+    def start(self):
+        raise OSError("fork failed")
+
+
+def test_a_process_that_failed_to_start_is_not_kept(monkeypatch):
+    """stop() terminates the process start() kept, and an unstarted one can't
+    be terminated. Kept, it would make stop() raise, and a caller stopping
+    several services in turn would leave the rest running."""
+    monkeypatch.setattr(process_module, "Process", _UnstartableProcess)
+    monkeypatch.setattr(process_module, "check_secrets", lambda: None)
+    monkeypatch.setattr(process_module, "internal_api_key", lambda: None)
+    service = _NoopProcess()
+
+    with pytest.raises(OSError, match="fork failed"):
+        service.start(background=True)
+
+    assert service.process is None
+    service.stop()
+
+
+STARTS_FLAGS = [
+    "before_threads",
+    "initialize_flags",
+    "run",
+    "cleanup",
+    "shutdown_flags",
+]
+NO_FLAGS = ["before_threads", "run", "cleanup"]
 
 
 @pytest.mark.parametrize(
@@ -219,6 +251,7 @@ def _record_lifecycle(mocker, instance: AppProcess) -> list[str]:
     mocker.patch.object(
         process_module, "shutdown_feature_flags", record("shutdown_flags")
     )
+    mocker.patch.object(instance, "before_threads", record("before_threads"))
     mocker.patch.object(instance, "run", record("run"))
     mocker.patch.object(instance, "cleanup", record("cleanup"))
     # Keeps the test runner's own signal handlers and service name.

@@ -210,16 +210,18 @@ export function useSidebarRunsList({
   }, [runs, activeItem, tabValue, onSelectRun]);
 
   // Nothing selected and schedules to show, either because there are no runs
-  // or because the Scheduled tab is open: select the first schedule.
+  // or because the Scheduled tab is open: select the first schedule. Until
+  // the runs answer, an empty `runs` doesn't mean there are none.
+  const hasNoRuns = runsQuery.isSuccess && runs.length === 0;
   useEffect(() => {
     if (
       !activeItem &&
       schedules.length > 0 &&
-      (runs.length === 0 || tabValue === "scheduled")
+      (hasNoRuns || tabValue === "scheduled")
     ) {
       onSelectRun(schedules[0].id, "scheduled");
     }
-  }, [activeItem, runs.length, schedules, tabValue, onSelectRun]);
+  }, [activeItem, hasNoRuns, schedules, tabValue, onSelectRun]);
 
   useEffect(() => {
     if (templates.length > 0 && tabValue === "templates" && !activeItem) {

@@ -47,11 +47,17 @@ logger = logging.getLogger(__name__)
 # mount would have to move one of them.
 router = APIRouter(dependencies=[Security(requires_user)])
 
+# The skipped-runs notice is the scheduler's own state: these answers carry the
+# schedule's ``skipped_runs`` view instead.
+_SCHEDULER_STATE = {"runs_skipped"}
+_EACH_SCHEDULER_STATE = {"__all__": _SCHEDULER_STATE}
+
 
 @router.post(
     dependencies=[Depends(enforce_payment_paywall)],
     path="/graphs/{graph_id}/schedules",
     summary="Create execution schedule",
+    response_model_exclude=_SCHEDULER_STATE,
 )
 async def create_graph_execution_schedule(
     user_id: Annotated[str, Security(get_user_id)],
@@ -133,6 +139,7 @@ async def create_graph_execution_schedule(
 @router.get(
     path="/graphs/{graph_id}/schedules",
     summary="List execution schedules for a graph",
+    response_model_exclude=_EACH_SCHEDULER_STATE,
 )
 async def list_graph_execution_schedules(
     user_id: Annotated[str, Security(get_user_id)],
@@ -155,6 +162,7 @@ async def list_graph_execution_schedules(
 @router.get(
     path="/schedules",
     summary="List execution schedules for a user",
+    response_model_exclude=_EACH_SCHEDULER_STATE,
 )
 async def list_all_graphs_execution_schedules(
     user_id: Annotated[str, Security(get_user_id)],
@@ -349,6 +357,7 @@ async def _forget_scheduled_chat(user_id: str, schedule_id: str) -> None:
     dependencies=[Depends(enforce_payment_paywall)],
     path="/schedules/{schedule_id}",
     summary="Update execution schedule",
+    response_model_exclude=_SCHEDULER_STATE,
 )
 async def update_graph_execution_schedule(
     user_id: Annotated[str, Security(get_user_id)],
