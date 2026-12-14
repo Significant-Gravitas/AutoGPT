@@ -955,11 +955,14 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         resumed_from_review: bool = False,
         **kwargs,
     ) -> tuple[bool, BlockInput]:
-        """Hold a step dispatched again after a review pause to the review
-        stored for it: a review still waiting holds it, a rejection stops it,
-        and an approval runs it with the input the reviewer approved. A step
-        with no stored review runs on its own input, and this never opens a
-        review. Human In The Loop blocks are left alone: they read and open
+        """Hold a step dispatched again to the review stored for it: a review
+        still waiting holds it, a rejection stops it, and an approval runs it
+        with the input the reviewer approved. "Dispatched again" means from
+        REVIEW (after a pause) or from RUNNING (after a crash, which can fall
+        between marking the step RUNNING and reading its review), so
+        ``resumed_from_review`` is also true for a step that never paused. A
+        step with no stored review runs on its own input, and this never opens
+        a review. Human In The Loop blocks are left alone: they read and open
         their own review in ``run``.
 
         Returns:
@@ -1110,12 +1113,13 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         input_data: BlockInput,
         *,
         execution_context: "ExecutionContext",
+        resumed_from_review: bool = False,
         **kwargs,
     ) -> BlockOutput:
-        # Only a workflow step dispatched again after a pause can have a stored
-        # review to honour. Direct block execution (e.g. from the
-        # /blocks/{id}/execute API) has no graph context and never paused.
-        resumed_from_review = kwargs.pop("resumed_from_review", False)
+        # Only a workflow step dispatched again, after a review pause or after
+        # a crash mid-step, can have a stored review to honour. Direct block
+        # execution (e.g. from the /blocks/{id}/execute API) has no graph
+        # context and never paused.
         if resumed_from_review and execution_context.graph_exec_id is not None:
             should_pause, input_data = await self.is_block_exec_need_review(
                 input_data,

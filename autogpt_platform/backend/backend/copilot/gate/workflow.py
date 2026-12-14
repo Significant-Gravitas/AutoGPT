@@ -1,8 +1,8 @@
 """Cards the gate opened in a chat for a workflow step's review pause.
 
-Workflow steps no longer pause for a review, so the gate opens no new card;
-the ones still waiting keep working. Answering a card answers its step's row
-and resumes the run, and answering the row on the run page closes the card.
+Only cards already in a chat are answered here; nothing opens a new step
+card. Answering a card answers its step's row and resumes the run, and
+answering the row on the run page closes the card.
 """
 
 import logging
