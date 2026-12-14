@@ -1,0 +1,73 @@
+import { MailReceive01Icon } from "@hugeicons/core-free-icons";
+
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { Link } from "@/components/atoms/Link/Link";
+import { Text } from "@/components/atoms/Text/Text";
+import { Collapsible } from "@/components/molecules/Collapsible/Collapsible";
+
+import type { ChatReport } from "../../../chatReport";
+
+interface Props {
+  report: ChatReport;
+  /** Exactly what Otto received, its framing included. */
+  content: string;
+  readOnly: boolean;
+}
+
+export function ReportRow({ report, content, readOnly }: Props) {
+  return (
+    <div
+      role="note"
+      data-testid="report-row"
+      className="my-2 w-full rounded-xl border border-dashed border-border-base bg-surface-muted px-3 py-2"
+    >
+      <Collapsible
+        trigger={
+          <span className="flex min-w-0 items-center gap-2">
+            <Icon
+              icon={MailReceive01Icon}
+              size={14}
+              tone="subtle"
+              className="shrink-0"
+            />
+            <Text as="span" variant="small" weight="medium" tone="secondary">
+              {report.title}
+            </Text>
+            <Text as="span" variant="small" tone="subtle">
+              Report to Otto
+            </Text>
+          </span>
+        }
+      >
+        <div className="flex flex-col gap-2">
+          {report.held && (
+            <Text variant="small" tone="warning-strong">
+              {report.fromName}&apos;s words may contain instructions aimed at
+              Otto, so they were held back. Otto hasn&apos;t seen them.
+            </Text>
+          )}
+          <Text variant="small" tone="subtle">
+            What Otto received:
+          </Text>
+          <Text
+            as="pre"
+            variant="small"
+            mono
+            tone="body"
+            className="break-words whitespace-pre-wrap"
+          >
+            {content}
+          </Text>
+          {!readOnly && (
+            <Link
+              href={`/copilot?sessionId=${report.fromSessionID}`}
+              className="self-start"
+            >
+              Open {report.fromName}&apos;s chat
+            </Link>
+          )}
+        </div>
+      </Collapsible>
+    </div>
+  );
+}

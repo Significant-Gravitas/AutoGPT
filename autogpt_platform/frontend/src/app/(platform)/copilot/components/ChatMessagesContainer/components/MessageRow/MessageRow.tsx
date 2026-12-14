@@ -19,6 +19,7 @@ import { MessageFootersContext } from "../../MessageFootersContext";
 import { ChainMessageParts } from "../ChainMessageParts";
 import { MessageAttachments } from "../MessageAttachments";
 import { MessagePartRenderer } from "../MessagePartRenderer";
+import { ReportRow } from "../ReportRow";
 import { SentFromBadge } from "../SentFromBadge";
 import { UserMessageClamp } from "../UserMessageClamp";
 import { AssistantRowActions } from "./components/AssistantRowActions";
@@ -113,6 +114,8 @@ export const MessageRow = memo(function MessageRow({
     runMetadata,
     runPreview,
     notice,
+    report,
+    reportText,
     renderableParts,
     textParts,
     copyText,
@@ -154,6 +157,16 @@ export const MessageRow = memo(function MessageRow({
         <MessageContent className="group-[.is-assistant]:bg-transparent">
           <ScheduledChatNoticeCard notice={notice} sessionID={sessionID} />
         </MessageContent>
+      </Message>
+    );
+  }
+
+  // A report another chat left for Otto is never the user's words, so it
+  // never takes their bubble.
+  if (report) {
+    return (
+      <Message from="assistant" data-message-id={message.id} entrance="rise">
+        <ReportRow report={report} content={reportText} readOnly={readOnly} />
       </Message>
     );
   }

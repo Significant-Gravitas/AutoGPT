@@ -56,6 +56,7 @@ import {
 } from "./components/PendingUploadMessage";
 import { ThinkingIndicator } from "./components/ThinkingIndicator";
 import { getThinkerHex } from "./thinkerColor";
+import { getChatReport } from "../../chatReport";
 import { isSessionOpeningMessage, type SentFrom } from "../../sentFrom";
 import type { PendingUploadSend } from "../../copilotStreamStore";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
@@ -350,9 +351,12 @@ export function ChatMessagesContainer({
   // Read off the rendered rows: a fallback follow-up row the split drops in
   // favour of the drain-point bubble has no element to anchor the tail on.
   // While a send is still uploading, the placeholder is the last user row.
+  // A report row is not the user's, so the tail stays on their message.
   const lastUserMessageID = showPendingSend
     ? PENDING_UPLOAD_MESSAGE_ID
-    : (renderRows.findLast((row) => row.role === "user")?.id ?? null);
+    : (renderRows.findLast(
+        (row) => row.role === "user" && !getChatReport(row.metadata),
+      )?.id ?? null);
   const reviewTargets = extractReviewTargets(messages);
 
   // The backend appends a persisted error marker to ``session.messages`` AND

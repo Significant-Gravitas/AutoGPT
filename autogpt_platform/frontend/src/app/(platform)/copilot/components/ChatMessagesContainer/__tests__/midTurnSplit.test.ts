@@ -30,7 +30,9 @@ function textPart(text: string): Part {
   return { type: "text", text, state: "done" } as Part;
 }
 
-function hintPart(messages?: { id: string; content: string }[]): Part {
+function hintPart(
+  messages?: { id: string; content: string; metadata?: unknown }[],
+): Part {
   return {
     type: "data-pending-drained",
     id: "hint",
@@ -60,7 +62,43 @@ function fallback(id: string, text: string): ChatMessage {
   return makePromotedUserBubble(text, "midturn", id);
 }
 
+const REPORT = {
+  id: "r1",
+  content: "<report_from_another_chat>Bit finished.</report_from_another_chat>",
+  metadata: {
+    report: {
+      from_session_id: "11111111-1111-4111-8111-111111111111",
+      from_name: "Bit",
+      title: "Bit finished",
+    },
+  },
+};
+
 describe("splitMessagesAtDrainHints", () => {
+  it("draws a report the turn-start drain took, but not the user's own text", () => {
+    const rows = splitMessagesAtDrainHints([
+      PROMPT,
+      assistant("a1", [
+        hintPart([{ id: "p1", content: "plan my week" }, REPORT]),
+        textPart("on it"),
+      ]),
+    ]);
+
+    expect(rows.map((row) => row.id)).toEqual(["user-1", "midturn-r1", "a1"]);
+    expect(rows[1].metadata).toEqual(REPORT.metadata);
+  });
+
+  it("keeps a mid-turn report's metadata on the row it draws", () => {
+    const rows = splitMessagesAtDrainHints([
+      PROMPT,
+      assistant("a1", [toolPart("read"), hintPart([REPORT]), textPart("done")]),
+    ]);
+
+    expect(rows.find((row) => row.id === "midturn-r1")?.metadata).toEqual(
+      REPORT.metadata,
+    );
+  });
+
   it("returns the same array when no message carries a hint", () => {
     const messages = [
       PROMPT,
