@@ -467,6 +467,15 @@ def description_frontmatter(file_description: str) -> str:
     return f"---\n{dumped}---\n\n"
 
 
+def has_description(frontmatter: str) -> bool:
+    """Whether the page's frontmatter sets a non-empty description."""
+    try:
+        fields = next(yaml.safe_load_all(frontmatter), None)
+    except yaml.YAMLError:
+        return False
+    return isinstance(fields, dict) and bool(fields.get("description"))
+
+
 def integration_link(file_path: str) -> str | None:
     """Link to the agpt.co integration page of the service a doc file covers."""
     folder = file_path.rpartition("/")[0] + "/"
@@ -940,7 +949,7 @@ def check_docs_in_sync(
 
         existing_content = full_path.read_text(encoding="utf-8")
         frontmatter, existing_content = split_frontmatter(existing_content)
-        if not re.search(r"^description:", frontmatter, re.MULTILINE):
+        if not has_description(frontmatter):
             print(f"NO DESCRIPTION: {file_path}")
             print(
                 "  Run the generator to add one from the file description, "

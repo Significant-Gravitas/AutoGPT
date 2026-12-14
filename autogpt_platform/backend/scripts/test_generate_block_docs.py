@@ -488,6 +488,29 @@ class TestPageDescription:
 
         assert not check_docs_in_sync(output_dir, blocks)
 
+    @pytest.mark.parametrize(
+        "frontmatter, in_sync",
+        [
+            ('---\n"description": Create All Quiet incidents.\n---\n\n', True),
+            ("---\ndescription: >-\n  Create All Quiet incidents.\n---\n\n", True),
+            ("---\ndescription:\n---\n\n", False),
+        ],
+    )
+    def test_check_reads_the_frontmatter_as_yaml(
+        self, tmp_path, frontmatter: str, in_sync: bool
+    ):
+        output_dir = tmp_path / "block-integrations"
+        doc_path = output_dir / "allquiet" / "incidents.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(FRONTMATTER + RENAMED_DOC)
+        blocks = [make_block("All Quiet Create Incident")]
+        write_block_docs(output_dir, blocks)
+
+        _, body = split_frontmatter(doc_path.read_text())
+        doc_path.write_text(frontmatter + body)
+
+        assert check_docs_in_sync(output_dir, blocks) is in_sync
+
 
 FRONTMATTER = "---\ndescription: Create All Quiet incidents.\n---\n\n"
 
