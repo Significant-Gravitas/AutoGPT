@@ -71,7 +71,12 @@ async def plan_for(
     if not any(f.formula for f in fields.fields):
         return []
     scope = await scope_of(
-        tx, user_id, collection.id, collection.name, FieldSet(fields.fields)
+        tx,
+        user_id,
+        collection.id,
+        collection.name,
+        FieldSet(fields.fields),
+        collection.organizationId,
     )
     try:
         return check_formulas(scope)
@@ -81,28 +86,47 @@ async def plan_for(
 
 
 async def scope_of(
-    tx: Any, user_id: str, collection_id: str, name: str, fields: FieldSet
+    tx: Any,
+    user_id: str,
+    collection_id: str,
+    name: str,
+    fields: FieldSet,
+    organization_id: str,
 ) -> Scope:
     """What the collection's formulas can read: its *fields* as they will be,
-    and the owner's other collections as stored."""
-    owned = await Collection.prisma(tx).find_many(where={"userId": user_id})
+    and the owner's other collections in its organization as stored."""
+    owned = await Collection.prisma(tx).find_many(
+        where={"userId": user_id, "organizationId": organization_id}
+    )
     collections = {c.id: (c.name, FieldSet(stored_fields(c.fields))) for c in owned}
     collections[collection_id] = (name, fields)
     return Scope(collection_id, collections)
 
 
 async def check_change(
-    tx: Any, user_id: str, collection_id: str, name: str, fields: FieldSet
+    tx: Any,
+    user_id: str,
+    collection_id: str,
+    name: str,
+    fields: FieldSet,
+    organization_id: str,
 ) -> None:
     """*fields* checked as the collection's next shape: its own formulas, which
     takes each formula field's type and reads from its expression, and the
     formulas of the collections that read it, which must still hold."""
-    check_formulas(await scope_of(tx, user_id, collection_id, name, fields))
+    check_formulas(
+        await scope_of(tx, user_id, collection_id, name, fields, organization_id)
+    )
     for reader in await readers_of(tx, user_id, collection_id):
         if reader.id == collection_id:
             continue
         scope = await scope_of(
-            tx, user_id, reader.id, reader.name, FieldSet(stored_fields(reader.fields))
+            tx,
+            user_id,
+            reader.id,
+            reader.name,
+            FieldSet(stored_fields(reader.fields)),
+            reader.organizationId,
         )
         scope.collections[collection_id] = (name, FieldSet(fields.fields))
         try:

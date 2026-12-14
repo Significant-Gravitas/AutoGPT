@@ -600,15 +600,24 @@ class TestOrgDbMembers:
         self.prisma.teammember.create.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_remove_member_cascades_workspace_memberships(self):
+    async def test_remove_member_cascades_workspace_memberships(self, mocker):
         from backend.api.features.orgs.db import remove_org_member
 
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=_make_member(userId=USER_ID, isOwner=True)
+        )
         self.prisma.orgmember.delete_many = AsyncMock(return_value=1)
         self.prisma.teammember.delete_many = AsyncMock()
+        hand_over = mocker.patch(
+            "backend.api.features.orgs.db.hand_over", new_callable=AsyncMock
+        )
 
         await remove_org_member(ORG_ID, OTHER_USER_ID, requesting_user_id=USER_ID)
+
+        # Their pages and collections stay in the org, with its owner.
+        hand_over.assert_awaited_once_with(self.prisma, ORG_ID, OTHER_USER_ID, USER_ID)
 
         self.prisma.orgmember.delete_many.assert_awaited_once_with(
             where={"orgId": ORG_ID, "userId": OTHER_USER_ID, "isOwner": False}

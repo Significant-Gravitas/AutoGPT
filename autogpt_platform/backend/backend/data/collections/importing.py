@@ -56,9 +56,11 @@ class ParsedCsv(BaseModel):
     rows: list[list[str]]
 
 
-async def preview(user_id: str, raw: bytes, collection_id: str | None) -> ImportPreview:
+async def preview(
+    user_id: str, raw: bytes, collection_id: str | None, *, organization_id: str
+) -> ImportPreview:
     parsed = parse_csv(raw)
-    existing = await _existing(user_id, collection_id)
+    existing = await _existing(user_id, collection_id, organization_id)
     fields = FieldSet(existing.fields) if existing else None
     columns = [
         _column(name, [row[i] for row in parsed.rows], fields)
@@ -78,7 +80,12 @@ async def preview(user_id: str, raw: bytes, collection_id: str | None) -> Import
 
 
 async def import_csv(
-    user_id: str, raw: bytes, settings: ImportSettings
+    user_id: str,
+    raw: bytes,
+    settings: ImportSettings,
+    *,
+    organization_id: str,
+    team_id: str | None = None,
 ) -> ImportResult:
     """The file's rows written as the owner's: into a new collection with the
     chosen types and key, or into an existing one, updating the rows whose key
@@ -91,14 +98,22 @@ async def import_csv(
         for i, name in enumerate(parsed.columns)
     ]
     if settings.collection_id:
-        info = await _into_existing(user_id, settings.collection_id, columns)
+        info = await _into_existing(
+            user_id, settings.collection_id, columns, organization_id
+        )
     else:
-        info = await _new(user_id, settings, columns, parsed)
-    return await _write(user_id, info, columns, parsed)
+        info = await _new(user_id, settings, columns, parsed, organization_id, team_id)
+    return await _write(user_id, info, columns, parsed, organization_id)
 
 
 async def keep_table(
-    user_id: str, name: str, headers: list[str], rows: list[list[Any]]
+    user_id: str,
+    name: str,
+    headers: list[str],
+    rows: list[list[Any]],
+    *,
+    organization_id: str,
+    team_id: str | None = None,
 ) -> ImportResult:
     """A shown table as a new collection, each column's type guessed."""
     if len(rows) > MAX_IMPORT_ROWS:
@@ -113,8 +128,14 @@ async def keep_table(
         _column(column, [row[i] for row in parsed.rows], None)
         for i, column in enumerate(parsed.columns)
     ]
-    info = await db.create_collection(user_id, name, [_spec(c) for c in columns])
-    return await _write(user_id, info, columns, parsed)
+    info = await db.create_collection(
+        user_id,
+        name,
+        [_spec(c) for c in columns],
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    return await _write(user_id, info, columns, parsed, organization_id)
 
 
 def parse_csv(raw: bytes) -> ParsedCsv:
@@ -182,10 +203,14 @@ def typed(column: ImportColumn, text: str) -> Any:
     return clean
 
 
-async def _existing(user_id: str, collection_id: str | None) -> CollectionInfo | None:
+async def _existing(
+    user_id: str, collection_id: str | None, organization_id: str
+) -> CollectionInfo | None:
     if not collection_id:
         return None
-    found = await db.get_collection(user_id, collection_id)
+    found = await db.get_collection(
+        user_id, collection_id, organization_id=organization_id
+    )
     if found is None:
         raise CollectionNotFoundError("That collection is no longer available")
     return found
@@ -225,9 +250,12 @@ def _column(
 
 
 async def _into_existing(
-    user_id: str, collection_id: str, columns: list[ImportColumn]
+    user_id: str,
+    collection_id: str,
+    columns: list[ImportColumn],
+    organization_id: str,
 ) -> CollectionInfo:
-    info = await _existing(user_id, collection_id)
+    info = await _existing(user_id, collection_id, organization_id)
     assert info is not None
     fields = FieldSet(info.fields)
     for column in columns:
@@ -236,7 +264,12 @@ async def _into_existing(
     new = [_spec(c) for c in columns if c.field is None]
     if not new:
         return info
-    return await db.change_schema(user_id, info.id, SchemaChange(add_fields=new))
+    return await db.change_schema(
+        user_id,
+        info.id,
+        SchemaChange(add_fields=new),
+        organization_id=organization_id,
+    )
 
 
 async def _new(
@@ -244,6 +277,8 @@ async def _new(
     settings: ImportSettings,
     columns: list[ImportColumn],
     parsed: ParsedCsv,
+    organization_id: str,
+    team_id: str | None,
 ) -> CollectionInfo:
     if not settings.name or not settings.name.strip():
         raise CollectionError("Give the new collection a name")
@@ -256,12 +291,21 @@ async def _new(
                 f"'{settings.key}' is empty or repeated in some rows, so it can't name each row"
             )
     return await db.create_collection(
-        user_id, settings.name.strip(), [_spec(c) for c in columns], settings.key
+        user_id,
+        settings.name.strip(),
+        [_spec(c) for c in columns],
+        settings.key,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
 async def _write(
-    user_id: str, info: CollectionInfo, columns: list[ImportColumn], parsed: ParsedCsv
+    user_id: str,
+    info: CollectionInfo,
+    columns: list[ImportColumn],
+    parsed: ParsedCsv,
+    organization_id: str,
 ) -> ImportResult:
     fields = FieldSet(info.fields)
     targets = [fields.find(c.field or c.name) for c in columns]
@@ -291,6 +335,7 @@ async def _write(
                 writer=IMPORTED,
                 match_on_key=key is not None,
                 create=False,
+                organization_id=organization_id,
             )
         except CollectionError as error:
             result.stopped = str(error)

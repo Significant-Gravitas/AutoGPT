@@ -13,12 +13,14 @@ from prisma.models import (
     ChatSession,
     Collection,
     CollectionRowChange,
+    CollectionRule,
     LibraryAgent,
+    OrgMember,
 )
 
 from backend.data.user import get_or_create_user
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_org
 
 from . import db, rule_dispatch, rule_store
 from .model import (
@@ -31,6 +33,9 @@ from .model import (
 )
 from .rule_model import RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
 from .rules import RULE_TRIGGER, TURN_RUN_KEY
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -56,6 +61,7 @@ async def deals(user_id: str) -> str:
             FieldSpec(name="memo", type=TEXT),
         ],
         key_field="deal",
+        organization_id=ORG,
     )
     return created.id
 
@@ -127,6 +133,7 @@ async def test_an_autopilot_step_in_a_rules_run_never_fires_it_again(
             writer=OTTO,
             key="Annual plan",
             session=chat,
+            organization_id=ORG,
         )
 
     assert fired == 1
@@ -150,6 +157,7 @@ async def test_a_chats_write_with_no_run_behind_it_fires_rules_as_before(
         writer=OTTO,
         key="Annual plan",
         session=plain,
+        organization_id=ORG,
     )
 
     assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
@@ -165,15 +173,33 @@ async def test_every_change_a_run_makes_names_the_run(
     run, graph_id = await _run(user_id, workflow)
     writer = workflow_writer(graph_id)
     await db.write_rows(
-        user_id, "Deals", [{"deal": "Annual plan"}], writer=writer, run=run
+        user_id,
+        "Deals",
+        [{"deal": "Annual plan"}],
+        writer=writer,
+        run=run,
+        organization_id=ORG,
     )
     await db.update_row(
-        user_id, "Deals", {"stage": "Lead"}, writer=writer, key="Annual plan", run=run
+        user_id,
+        "Deals",
+        {"stage": "Lead"},
+        writer=writer,
+        key="Annual plan",
+        run=run,
+        organization_id=ORG,
     )
-    row = await db.get_row(user_id, deals, key="Annual plan")
+    row = await db.get_row(user_id, deals, key="Annual plan", organization_id=ORG)
     assert row is not None
-    history = await db.row_history(user_id, deals, row.id)
-    await db.delete_rows(user_id, "Deals", keys=["Annual plan"], writer=writer, run=run)
+    history = await db.row_history(user_id, deals, row.id, organization_id=ORG)
+    await db.delete_rows(
+        user_id,
+        "Deals",
+        keys=["Annual plan"],
+        writer=writer,
+        run=run,
+        organization_id=ORG,
+    )
 
     (deleted,) = await CollectionRowChange.prisma().find_many(
         where={"collectionId": deals, "kind": "deleted"}
@@ -192,15 +218,28 @@ async def test_a_held_value_opens_the_run_under_the_graph_that_ran(
     # A block in a sub-workflow writes as its own graph, inside the parent's run.
     inner = workflow_writer("graph-inner-step")
     await _add(user_id, "Annual plan", score=10)
-    row = await db.get_row(user_id, deals, key="Annual plan")
+    row = await db.get_row(user_id, deals, key="Annual plan", organization_id=ORG)
     assert row is not None
-    await db.edit_row(user_id, deals, row.id, {"score": 20}, based_on=row.revision)
-
-    await db.update_row(
-        user_id, "Deals", {"score": 30}, writer=inner, key="Annual plan", run=run
+    await db.edit_row(
+        user_id,
+        deals,
+        row.id,
+        {"score": 20},
+        based_on=row.revision,
+        organization_id=ORG,
     )
 
-    held = await db.get_row(user_id, deals, key="Annual plan")
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"score": 30},
+        writer=inner,
+        key="Annual plan",
+        run=run,
+        organization_id=ORG,
+    )
+
+    held = await db.get_row(user_id, deals, key="Annual plan", organization_id=ORG)
     assert held is not None
     where = held.pending_from["score"]
     assert (where.writer, where.run_id, where.library_agent_id) == (
@@ -208,7 +247,7 @@ async def test_a_held_value_opens_the_run_under_the_graph_that_ran(
         run,
         workflow.library_agent_id,
     )
-    newest = (await db.row_history(user_id, deals, row.id))[0]
+    newest = (await db.row_history(user_id, deals, row.id, organization_id=ORG))[0]
     assert (newest.kind, newest.library_agent_id) == (
         "held",
         workflow.library_agent_id,
@@ -221,7 +260,12 @@ async def test_a_run_that_is_not_the_users_is_not_recorded(
     stranger = await _user()
     theirs, _ = await _run(stranger, await _workflow(stranger, "Theirs"))
     await db.write_rows(
-        user_id, "Deals", [{"deal": "Annual plan"}], writer=SYNC, run=theirs
+        user_id,
+        "Deals",
+        [{"deal": "Annual plan"}],
+        writer=SYNC,
+        run=theirs,
+        organization_id=ORG,
     )
 
     (record,) = await CollectionRowChange.prisma().find_many(
@@ -270,6 +314,7 @@ async def test_a_write_that_changes_nothing_fires_nothing(
             [{"deal": "Annual plan", "stage": "Lead"}],
             writer=SYNC,
             match_on_key=True,
+            organization_id=ORG,
         )
 
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
@@ -285,12 +330,14 @@ async def test_the_hourly_cap_pauses_the_rule_and_its_skipped_changes_never_run(
         await _add(user_id, f"Deal {n}")
 
     assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 2
-    (paused,) = await rule_store.list_rules(user_id, deals)
+    (paused,) = await rule_store.list_rules(user_id, deals, organization_id=ORG)
     assert paused.paused_reason == "Ran 2 times in an hour, its limit"
     assert (await _collection(deals)).activeRules == 0
 
     await _add(user_id, "Deal 3")
-    await rule_store.update_rule(user_id, deals, rule.id, RuleUpdate(enabled=True))
+    await rule_store.update_rule(
+        user_id, deals, rule.id, RuleUpdate(enabled=True), organization_id=ORG
+    )
     assert (await _collection(deals)).activeRules == 1
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
 
@@ -306,11 +353,11 @@ async def test_five_failed_starts_in_a_row_pause_the_rule(
     assert len(starts) == 5
     for start in starts[:4]:
         await rule_dispatch.rule_start_failed(start.fire_id, "No credits left")
-    (rule,) = await rule_store.list_rules(user_id, deals)
+    (rule,) = await rule_store.list_rules(user_id, deals, organization_id=ORG)
     assert rule.paused_reason is None
     await rule_dispatch.rule_start_failed(starts[4].fire_id, "No credits left")
 
-    (rule,) = await rule_store.list_rules(user_id, deals)
+    (rule,) = await rule_store.list_rules(user_id, deals, organization_id=ORG)
     assert rule.paused_reason == "Couldn't start 5 times in a row: No credits left"
 
 
@@ -327,22 +374,72 @@ async def test_a_held_value_fires_only_once_the_owner_accepts_it(
         value="closed won",
         inputs={"deal": "deal", "stage": "stage"},
     )
-    row = await db.get_row(user_id, deals, key="Annual plan")
+    row = await db.get_row(user_id, deals, key="Annual plan", organization_id=ORG)
     assert row is not None
     edited = await db.edit_row(
-        user_id, deals, row.id, {"stage": "Lead", "memo": "mine"}, based_on=row.revision
+        user_id,
+        deals,
+        row.id,
+        {"stage": "Lead", "memo": "mine"},
+        based_on=row.revision,
+        organization_id=ORG,
     )
     await _update(user_id, "Annual plan", stage="Closed won")
-    held = await db.get_row(user_id, deals, row_id=row.id)
+    held = await db.get_row(user_id, deals, row_id=row.id, organization_id=ORG)
     assert held is not None and held.pending == {"stage": "Closed won"}
     assert edited.revision < held.revision
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
 
     await db.accept_pending_values(
-        user_id, deals, row.id, ["stage"], based_on=held.revision
+        user_id,
+        deals,
+        row.id,
+        ["stage"],
+        based_on=held.revision,
+        organization_id=ORG,
     )
     (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
     assert start.inputs == {"deal": "Annual plan", "stage": "Closed won"}
+
+
+async def test_a_rule_runs_in_its_collections_organization(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
+    await _add(user_id, "Annual plan", stage="Lead")
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+
+    assert (start.organization_id, start.team_id) == (ORG, None)
+
+
+@pytest.mark.parametrize(
+    "left, reason",
+    [
+        (
+            "organization",
+            "Its creator can no longer run workflows where the collection is",
+        ),
+        ("collection", "The collection belongs to someone else now"),
+    ],
+)
+async def test_a_rule_pauses_rather_than_runs_once_its_creator_has_left(
+    user_id: str, deals: str, workflow: RuleWorkflow, left: str, reason: str
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
+    await _add(user_id, "Annual plan", stage="Lead")
+    if left == "organization":
+        await OrgMember.prisma().delete_many(where={"orgId": ORG, "userId": user_id})
+    else:
+        await Collection.prisma().update(
+            where={"id": deals}, data={"userId": await _user()}
+        )
+
+    starts = await rule_dispatch.claim_rule_starts(now=NOW)
+
+    paused = await CollectionRule.prisma().find_first(where={"collectionId": deals})
+    assert starts == []
+    assert paused is not None and paused.pausedReason == reason
 
 
 async def test_a_started_run_shows_on_the_rows_history(
@@ -353,9 +450,9 @@ async def test_a_started_run_shows_on_the_rows_history(
     (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
     run = await _start(start)
 
-    row = await db.get_row(user_id, deals, key="Annual plan")
+    row = await db.get_row(user_id, deals, key="Annual plan", organization_id=ORG)
     assert row is not None
-    ran, created = await db.row_history(user_id, deals, row.id)
+    ran, created = await db.row_history(user_id, deals, row.id, organization_id=ORG)
     assert (ran.kind, created.kind) == ("rule_ran", "created")
     assert ran.ran is not None
     assert (ran.ran.rule, ran.ran.workflow, ran.ran.run_id) == (
@@ -379,7 +476,9 @@ async def test_a_rule_is_checked_against_the_collection_and_the_workflow(
             {"name": "Bad", "workflow": workflow.library_agent_id, **args}
         )
         with pytest.raises(CollectionError, match=match):
-            await rule_store.set_rule(user_id, deals, spec, _requiring(workflow))
+            await rule_store.set_rule(
+                user_id, deals, spec, _requiring(workflow), organization_id=ORG
+            )
     for n in range(5):
         await _rule(user_id, workflow, f"Rule {n}", "row_added", inputs={})
     with pytest.raises(CollectionError, match="5 rules"):
@@ -398,12 +497,14 @@ async def test_another_users_collection_takes_no_rule_from_them(
     )
 
     with pytest.raises(CollectionNotFoundError):
-        await rule_store.set_rule(stranger, deals, spec, theirs)
+        await rule_store.set_rule(stranger, deals, spec, theirs, organization_id=ORG)
     with pytest.raises(CollectionNotFoundError):
-        await rule_store.list_rules(stranger, deals)
+        await rule_store.list_rules(stranger, deals, organization_id=ORG)
     with pytest.raises(CollectionNotFoundError):
-        await rule_store.delete_rule(stranger, deals, "Welcome")
-    assert [r.name for r in await rule_store.list_rules(user_id, deals)] == ["Welcome"]
+        await rule_store.delete_rule(stranger, deals, "Welcome", organization_id=ORG)
+    assert [
+        r.name for r in await rule_store.list_rules(user_id, deals, organization_id=ORG)
+    ] == ["Welcome"]
 
 
 async def _rule(
@@ -428,7 +529,9 @@ async def _rule(
             "hourly_cap": hourly_cap,
         }
     )
-    return await rule_store.set_rule(user_id, "Deals", spec, workflow)
+    return await rule_store.set_rule(
+        user_id, "Deals", spec, workflow, organization_id=ORG
+    )
 
 
 async def _run(user_id: str, workflow: RuleWorkflow) -> tuple[str, str]:
@@ -448,13 +551,17 @@ async def _run(user_id: str, workflow: RuleWorkflow) -> tuple[str, str]:
 
 
 async def _add(user_id: str, deal: str, **values: object) -> None:
-    await db.write_rows(user_id, "Deals", [{"deal": deal, **values}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Deals", [{"deal": deal, **values}], writer=SYNC, organization_id=ORG
+    )
 
 
 async def _update(
     user_id: str, deal: str, *, run: str | None = None, **values: object
 ) -> None:
-    await db.update_row(user_id, "Deals", values, writer=SYNC, key=deal, run=run)
+    await db.update_row(
+        user_id, "Deals", values, writer=SYNC, key=deal, run=run, organization_id=ORG
+    )
 
 
 async def _start(start: RuleStart) -> str:
@@ -489,7 +596,7 @@ async def _chat(user_id: str, *, run: str | None, sequence: int = 0) -> str:
 
 
 async def _rule_name(start: RuleStart) -> str:
-    rules = await rule_store.list_rules(start.user_id, "Deals")
+    rules = await rule_store.list_rules(start.user_id, "Deals", organization_id=ORG)
     return next(r.name for r in rules if r.id == start.rule_id)
 
 
@@ -537,4 +644,5 @@ async def _user() -> str:
             "name": "Ines",
         }
     )
+    await join_org(user.id, ORG)
     return user.id

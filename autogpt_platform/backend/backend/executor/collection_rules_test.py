@@ -38,6 +38,10 @@ async def test_each_claimed_run_starts_as_the_owner_under_the_rules_trigger(
     assert first.kwargs["trigger"] is ExecutionTrigger.COLLECTION
     assert first.kwargs["trigger_ref"] == "fire-1"
     assert (first.kwargs["user_id"], first.kwargs["graph_version"]) == ("user-1", 4)
+    assert (first.kwargs["organization_id"], first.kwargs["team_id"]) == (
+        "org-rules",
+        "team-sales",
+    )
     assert first.kwargs["inputs"] == {"deal": "Annual plan"}
     assert first.kwargs["graph_credentials_inputs"] == {
         "credentials": CredentialsMetaInput.model_validate(OPENAI)
@@ -105,6 +109,8 @@ def _start(fire_id: str, **extra: object) -> RuleStart:
             "graph_id": "graph-1",
             "graph_version": 4,
             "inputs": {"deal": "Annual plan"},
+            "organization_id": "org-rules",
+            "team_id": "team-sales",
             **extra,
         }
     )

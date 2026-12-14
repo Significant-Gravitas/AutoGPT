@@ -19,6 +19,9 @@ from .model import (
 from .schema import FieldRename, SchemaChange
 from .views import MAX_VIEWS, ViewSpec
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
@@ -46,6 +49,7 @@ async def deals(server: SpinTestServer) -> tuple[str, str]:
             FieldSpec(name="owner", type=FieldType.TEXT),
         ],
         key_field="deal",
+        organization_id=ORG,
     )
     return user_id, created.id
 
@@ -67,9 +71,9 @@ async def test_a_saved_view_names_fields_as_the_collection_does(
 ) -> None:
     user_id, collection_id = deals
 
-    saved = await db.save_view(user_id, collection_id, BIG_OPEN)
+    saved = await db.save_view(user_id, collection_id, BIG_OPEN, organization_id=ORG)
 
-    [kept] = await db.list_views(user_id, collection_id)
+    [kept] = await db.list_views(user_id, collection_id, organization_id=ORG)
     assert kept == saved
     assert [c.field for c in kept.conditions] == ["amount", "stage"]
 
@@ -78,8 +82,8 @@ async def test_renaming_a_field_renames_it_in_every_view(
     deals: tuple[str, str],
 ) -> None:
     user_id, collection_id = deals
-    await db.save_view(user_id, collection_id, BIG_OPEN)
-    await db.save_view(user_id, collection_id, BY_STAGE)
+    await db.save_view(user_id, collection_id, BIG_OPEN, organization_id=ORG)
+    await db.save_view(user_id, collection_id, BY_STAGE, organization_id=ORG)
 
     await db.change_schema(
         user_id,
@@ -90,9 +94,10 @@ async def test_renaming_a_field_renames_it_in_every_view(
                 FieldRename(field="amount", to="value"),
             ]
         ),
+        organization_id=ORG,
     )
 
-    big, board = await db.list_views(user_id, collection_id)
+    big, board = await db.list_views(user_id, collection_id, organization_id=ORG)
     assert [c.field for c in big.conditions] == ["value", "status"]
     assert big.sort == Sort(field="value", direction="desc")
     assert board.group_by == "status"
@@ -102,14 +107,17 @@ async def test_removing_a_field_takes_it_out_of_views_and_drops_a_board_on_it(
     deals: tuple[str, str],
 ) -> None:
     user_id, collection_id = deals
-    await db.save_view(user_id, collection_id, BIG_OPEN)
-    await db.save_view(user_id, collection_id, BY_STAGE)
+    await db.save_view(user_id, collection_id, BIG_OPEN, organization_id=ORG)
+    await db.save_view(user_id, collection_id, BY_STAGE, organization_id=ORG)
 
     await db.change_schema(
-        user_id, collection_id, SchemaChange(remove_fields=["stage", "owner"])
+        user_id,
+        collection_id,
+        SchemaChange(remove_fields=["stage", "owner"]),
+        organization_id=ORG,
     )
 
-    [big] = await db.list_views(user_id, collection_id)
+    [big] = await db.list_views(user_id, collection_id, organization_id=ORG)
     assert [c.field for c in big.conditions] == ["amount"]
     assert big.hidden == []
 
@@ -134,20 +142,28 @@ async def test_a_view_the_collection_cannot_show_is_refused(
     user_id, collection_id = deals
 
     with pytest.raises(CollectionError, match=refused):
-        await db.save_view(user_id, collection_id, spec)
+        await db.save_view(user_id, collection_id, spec, organization_id=ORG)
 
 
 async def test_views_are_capped_and_named_once(deals: tuple[str, str]) -> None:
     user_id, collection_id = deals
     for n in range(MAX_VIEWS):
-        await db.save_view(user_id, collection_id, ViewSpec(name=f"View {n}"))
+        await db.save_view(
+            user_id, collection_id, ViewSpec(name=f"View {n}"), organization_id=ORG
+        )
 
     with pytest.raises(CollectionError, match="up to"):
-        await db.save_view(user_id, collection_id, ViewSpec(name="One more"))
-    first = (await db.list_views(user_id, collection_id))[0]
+        await db.save_view(
+            user_id, collection_id, ViewSpec(name="One more"), organization_id=ORG
+        )
+    first = (await db.list_views(user_id, collection_id, organization_id=ORG))[0]
     with pytest.raises(CollectionError, match="already exists"):
         await db.save_view(
-            user_id, collection_id, ViewSpec(name="view 1"), view_id=first.id
+            user_id,
+            collection_id,
+            ViewSpec(name="view 1"),
+            view_id=first.id,
+            organization_id=ORG,
         )
 
 
@@ -156,6 +172,6 @@ async def test_another_users_collection_takes_no_view(deals: tuple[str, str]) ->
     stranger = await _user("Sam")
 
     with pytest.raises(CollectionNotFoundError):
-        await db.save_view(stranger, collection_id, BIG_OPEN)
+        await db.save_view(stranger, collection_id, BIG_OPEN, organization_id=ORG)
     with pytest.raises(CollectionNotFoundError):
-        await db.list_views(stranger, collection_id)
+        await db.list_views(stranger, collection_id, organization_id=ORG)

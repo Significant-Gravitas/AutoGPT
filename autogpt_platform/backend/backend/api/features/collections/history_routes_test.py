@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 from prisma.models import AgentGraph, AgentGraphExecution
@@ -16,9 +17,12 @@ from backend.api.rest_api import app as rest_app
 from backend.data.collections import db
 from backend.data.collections.model import FieldSpec, FieldType, workflow_writer
 from backend.data.user import get_or_create_user
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, acting_in
 
 from . import history_routes
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -46,6 +50,7 @@ async def owner(server: SpinTestServer) -> dict[str, Any]:
             FieldSpec(name="amount", type=FieldType.NUMBER),
         ],
         key_field="invoice",
+        organization_id=ORG,
     )
     writer = workflow_writer(graph.id)
     await db.write_rows(
@@ -53,9 +58,16 @@ async def owner(server: SpinTestServer) -> dict[str, Any]:
         "Invoices",
         [{"invoice": "INV-7", "amount": 3400}, {"invoice": "INV-8", "amount": 90}],
         writer=writer,
+        organization_id=ORG,
     )
     await db.update_row(
-        user.id, "Invoices", {"amount": 340}, writer=writer, key="INV-7", run=run.id
+        user.id,
+        "Invoices",
+        {"amount": 340},
+        writer=writer,
+        key="INV-7",
+        run=run.id,
+        organization_id=ORG,
     )
     return {"user": user.id, "collection": created.id, "run": run.id}
 
@@ -72,6 +84,7 @@ async def client(
         "role": "user",
         "email": "sam@example.com",
     }
+    app.dependency_overrides[get_request_context] = acting_in(ORG)
 
     async def flag(*_args: Any, **_kwargs: Any) -> bool:
         return bool(as_user["flag"])
@@ -109,14 +122,18 @@ async def test_the_owner_puts_back_restores_and_undoes_through_the_routes(
     assert again.status_code == 400
     assert (await http.post(f"{run}/undo")).json()["skipped"] == 1
 
-    inv8 = await db.get_row(owner["user"], "Invoices", key="INV-8")
+    inv8 = await db.get_row(owner["user"], "Invoices", key="INV-8", organization_id=ORG)
     assert inv8 is not None
-    await db.delete_rows(owner["user"], "Invoices", keys=["INV-8"], writer="user")
+    await db.delete_rows(
+        owner["user"], "Invoices", keys=["INV-8"], writer="user", organization_id=ORG
+    )
     kept = (await http.get(f"{base}/trash")).json()
     assert [r["title"] for r in kept["rows"]] == ["INV-8"]
     restored = await http.post(f"{base}/trash/{inv8.id}/restore")
     assert restored.status_code == 200, restored.text
-    await db.delete_rows(owner["user"], "Invoices", keys=["INV-8"], writer="user")
+    await db.delete_rows(
+        owner["user"], "Invoices", keys=["INV-8"], writer="user", organization_id=ORG
+    )
     assert (await http.delete(f"{base}/trash/{inv8.id}")).status_code == 204
     assert (await http.delete(f"{base}/trash/{inv8.id}")).status_code == 404
 

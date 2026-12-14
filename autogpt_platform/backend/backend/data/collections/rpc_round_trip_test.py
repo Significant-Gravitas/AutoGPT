@@ -29,6 +29,9 @@ from .model import (
 )
 from .rule_model import CollectionRuleInfo, RuleStart
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 WHEN = datetime(2026, 11, 22, 9, tzinfo=UTC)
 INFO = CollectionInfo(
     id="col-1",
@@ -161,6 +164,7 @@ RULE = CollectionRuleInfo(
                     graph_version=3,
                     inputs={"invoice": "INV-7", "amount": 340.5, "paid": False},
                     credentials={"openai": {"id": "c1", "provider": "openai"}},
+                    organization_id=ORG,
                 )
             ],
         ),

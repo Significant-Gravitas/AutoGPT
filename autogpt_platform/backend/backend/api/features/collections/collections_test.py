@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 from prisma.models import (
@@ -51,7 +52,7 @@ from backend.data.collections.model import (
 from backend.data.execution import ExecutionContext
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, acting_in, join_org
 
 from . import routes, rule_routes
 
@@ -84,6 +85,7 @@ async def ledger(server: SpinTestServer) -> tuple[str, str]:
             FieldSpec(name="status", type=FieldType.SELECT, options=["Booked"]),
         ],
         key_field="invoice_no",
+        organization_id=await _org(user_id),
     )
     await collections_db.write_rows(
         user_id,
@@ -109,6 +111,7 @@ async def ledger(server: SpinTestServer) -> tuple[str, str]:
             },
         ],
         writer=workflow_writer("graph-intake"),
+        organization_id=await _org(user_id),
     )
     return user_id, created.id
 
@@ -125,6 +128,7 @@ async def client(
         "role": "user",
         "email": "sam@example.com",
     }
+    app.dependency_overrides[get_request_context] = acting_in()
 
     async def flag(*_args: Any, **_kwargs: Any) -> bool:
         return bool(as_user["flag"])
@@ -161,6 +165,7 @@ async def test_the_owner_reads_adds_edits_accepts_and_deletes(client, ledger):
         [{"invoice_no": "INV-1", "amount": 650}],
         writer=workflow_writer("graph-intake"),
         match_on_key=True,
+        organization_id=await _org(user_id),
     )
     waiting = (await http.get(f"{base}/rows", params={"waiting": "true"})).json()
     accepted = await http.post(
@@ -177,6 +182,7 @@ async def test_the_owner_reads_adds_edits_accepts_and_deletes(client, ledger):
         [{"invoice_no": "INV-1", "amount": 660}],
         writer=workflow_writer("graph-intake"),
         match_on_key=True,
+        organization_id=await _org(user_id),
     )
     keep = f"{base}/rows/{row['id']}/keep"
     kept_stale = await http.post(keep, json={"fields": ["amount"], "based_on": 1})
@@ -207,7 +213,12 @@ async def test_the_owner_reads_adds_edits_accepts_and_deletes(client, ledger):
     assert deleted.status_code == 204
     assert reshaped.json()["collection"]["name"] == "Supplier invoices"
     assert gone.status_code == 204
-    assert await collections_db.get_collection(user_id, collection) is None
+    assert (
+        await collections_db.get_collection(
+            user_id, collection, organization_id=await _org(user_id)
+        )
+        is None
+    )
 
 
 async def test_another_user_and_a_name_in_place_of_an_id_answer_404(client, ledger):
@@ -237,14 +248,18 @@ async def test_another_user_and_a_name_in_place_of_an_id_answer_404(client, ledg
     assert by_name == 404
     assert flag_off == 404
     assert (
-        await collections_db.query_rows(ledger[0], collection, RowQuery())
+        await collections_db.query_rows(
+            ledger[0], collection, RowQuery(), organization_id=await _org(ledger[0])
+        )
     ).total == 3
 
 
 async def test_the_tool_does_each_action_for_otto_and_experts(ledger):
     user_id, collection = ledger
     tool = CollectionTool()
-    session = await create_chat_session(user_id, dry_run=False)
+    session = await create_chat_session(
+        user_id, dry_run=False, organization_id=await _org(user_id)
+    )
 
     async def call(**kwargs: Any) -> dict[str, Any]:
         result = await tool.execute(
@@ -321,7 +336,9 @@ async def test_the_tool_does_each_action_for_otto_and_experts(ledger):
 async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledger):
     user_id, _ = ledger
     tool = CollectionTool()
-    session = ChatSession.new(user_id=user_id, dry_run=False)
+    session = ChatSession.new(
+        user_id=user_id, dry_run=False, organization_id=await _org(user_id)
+    )
 
     effects = {
         action: await tool.gate_subject(user_id, session, {"action": action})
@@ -383,7 +400,9 @@ async def test_a_block_in_an_installed_workflow_stops_and_writes_nothing(
                 user_id=user_id,
                 graph_id=graph_id,
                 node_exec_id=str(uuid.uuid4()),
-                execution_context=ExecutionContext(user_id=user_id),
+                execution_context=ExecutionContext(
+                    user_id=user_id, organization_id=await _org(user_id)
+                ),
             )
         ]
 
@@ -396,7 +415,9 @@ async def test_a_block_in_an_installed_workflow_stops_and_writes_nothing(
 
     assert INSTALLED_REFUSAL.startswith("Collection blocks run only")
     assert written["added"] is True
-    rows = await collections_db.query_rows(user_id, collection, RowQuery())
+    rows = await collections_db.query_rows(
+        user_id, collection, RowQuery(), organization_id=await _org(user_id)
+    )
     assert rows.total == 4
     assert rows.rows[0].written_by == workflow_writer(mine.id)
 
@@ -450,9 +471,13 @@ async def test_page_sections_read_the_collection_for_its_owner(ledger):
         "backend.api.features.pages.sources.is_feature_enabled",
         AsyncMock(return_value=True),
     ):
-        sources, problems = await check(user_id, design)
+        sources, problems = await check(
+            user_id, design, organization_id=await _org(user_id)
+        )
         page = await resolve_page(user_id, design, sources)
-        stranger_sources, stranger_problems = await check(await _user(), design)
+        stranger_sources, stranger_problems = await check(
+            await _user(), design, organization_id=await _org(await _user())
+        )
 
     numbers, table, stale = page.sections
     assert isinstance(numbers, PageCollectionNumbers)
@@ -481,7 +506,9 @@ async def test_a_workflow_adds_finds_and_updates_through_the_blocks(
     graph = await server.agent_server.test_create_graph(
         CreateGraph(graph=create_test_graph()), user_id
     )
-    context = ExecutionContext(user_id=user_id, graph_id=graph.id)
+    context = ExecutionContext(
+        user_id=user_id, organization_id=await _org(user_id), graph_id=graph.id
+    )
 
     async def run(block: Any, **inputs: Any) -> list[tuple[str, Any]]:
         return [
@@ -504,6 +531,7 @@ async def test_a_workflow_adds_finds_and_updates_through_the_blocks(
             "Content ideas",
             [FieldSpec(name="keyword", type=FieldType.TEXT)],
             key_field="keyword",
+            organization_id=await _org(user_id),
         )
         for _ in range(2):
             for keyword, volume in ideas:
@@ -539,7 +567,9 @@ async def test_a_workflow_adds_finds_and_updates_through_the_blocks(
     assert read["row"]["status"] == "Drafted"
     assert read["row"]["draft"] == "What nobody tells you"
     assert (
-        await collections_db.query_rows(user_id, "Content ideas", RowQuery())
+        await collections_db.query_rows(
+            user_id, "Content ideas", RowQuery(), organization_id=await _org(user_id)
+        )
     ).total == 2
 
 
@@ -558,8 +588,11 @@ async def test_links_reach_the_tool_the_routes_and_a_delete_that_takes_children(
             ),
         ],
         key_field="line",
+        organization_id=await _org(user_id),
     )
-    session = await create_chat_session(user_id, dry_run=False)
+    session = await create_chat_session(
+        user_id, dry_run=False, organization_id=await _org(user_id)
+    )
     with patch(
         f"{CollectionTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
     ):
@@ -610,7 +643,9 @@ async def test_the_row_view_notes_and_history_through_the_routes_the_tool_and_a_
     http, _ = client
     user_id, collection = ledger
     base = f"/api/collections/{collection}"
-    row = await collections_db.get_row(user_id, collection, key="INV-3")
+    row = await collections_db.get_row(
+        user_id, collection, key="INV-3", organization_id=await _org(user_id)
+    )
     assert row is not None
     await collections_db.update_row(
         user_id,
@@ -618,6 +653,7 @@ async def test_the_row_view_notes_and_history_through_the_routes_the_tool_and_a_
         {"amount": 340},
         writer=workflow_writer("graph-intake"),
         key="INV-3",
+        organization_id=await _org(user_id),
     )
 
     added = await http.post(
@@ -625,7 +661,9 @@ async def test_the_row_view_notes_and_history_through_the_routes_the_tool_and_a_
     )
     assert added.status_code == 200, added.text
     tool = CollectionTool()
-    session = await create_chat_session(user_id, dry_run=False)
+    session = await create_chat_session(
+        user_id, dry_run=False, organization_id=await _org(user_id)
+    )
     with patch(
         f"{CollectionTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
     ):
@@ -674,7 +712,9 @@ async def test_the_row_view_notes_and_history_through_the_routes_the_tool_and_a_
                     user_id=user_id,
                     graph_id=graph_id,
                     node_exec_id=str(uuid.uuid4()),
-                    execution_context=ExecutionContext(user_id=user_id),
+                    execution_context=ExecutionContext(
+                        user_id=user_id, organization_id=await _org(user_id)
+                    ),
                 )
             ]
         )
@@ -740,6 +780,7 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
         "role": "user",
         "email": "sam@example.com",
     }
+    app.dependency_overrides[get_request_context] = acting_in()
     base = f"/api/collections/{collection}/rules"
     rule = {
         "name": "Booked",
@@ -771,6 +812,7 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
         {"status": "Booked"},
         writer=workflow_writer("graph-intake"),
         key="INV-3",
+        organization_id=await _org(user_id),
     )
     (start,) = await rule_dispatch.claim_rule_starts()
     assert start.inputs == {"input_1": "INV-3", "input_2": "Lumen Forklift Lease"}
@@ -798,7 +840,9 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
                 user_id=user_id,
                 graph_id=graph.id,
                 execution_context=ExecutionContext(
-                    user_id=user_id, root_execution_id=run.id
+                    user_id=user_id,
+                    organization_id=await _org(user_id),
+                    root_execution_id=run.id,
                 ),
             )
         ]
@@ -810,7 +854,9 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
     assert await rule_dispatch.claim_rule_starts() == []
 
     tool = CollectionTool()
-    session = await create_chat_session(user_id, dry_run=False)
+    session = await create_chat_session(
+        user_id, dry_run=False, organization_id=await _org(user_id)
+    )
     with patch(
         f"{CollectionTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
     ):
@@ -835,7 +881,12 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
         ("Booked", "Ran 60 times in an hour, its limit")
     ]
     assert "Deleted the rule" in str(removed.output)
-    assert await rule_store.list_rules(user_id, collection) == []
+    assert (
+        await rule_store.list_rules(
+            user_id, collection, organization_id=await _org(user_id)
+        )
+        == []
+    )
 
 
 async def _resolved_table(user_id: str, collection: str) -> PageCollectionTable:
@@ -855,8 +906,16 @@ async def _resolved_table(user_id: str, collection: str) -> PageCollectionTable:
         "backend.api.features.pages.sources.is_feature_enabled",
         AsyncMock(return_value=True),
     ):
-        sources, _ = await check(user_id, design)
+        sources, _ = await check(user_id, design, organization_id=await _org(user_id))
         page = await resolve_page(user_id, design, sources)
     (table,) = page.sections
     assert isinstance(table, PageCollectionTable)
     return table
+
+
+async def _org(user_id: str) -> str:
+    """The org ``test_create_graph`` files the user's workflows in, which the
+    user's requests, chats and runs here act in too."""
+    organization_id = f"test-org-{user_id}"
+    await join_org(user_id, organization_id)
+    return organization_id

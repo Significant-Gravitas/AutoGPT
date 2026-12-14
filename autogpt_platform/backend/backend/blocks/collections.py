@@ -31,6 +31,7 @@ from backend.data.collections.model import (
     WriteResult,
     workflow_writer,
 )
+from backend.data.collections.tenancy import Tenancy, acting_tenancy
 from backend.data.db_accessors import collections_db
 from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
@@ -41,16 +42,22 @@ INSTALLED_REFUSAL = (
     "so it can't read or write your collections."
 )
 _COLLECTION_HELP = "The collection's name; one is made on the first write."
+_SAMPLE_TENANCY = Tenancy(organization_id="sample-org")
 
 
 class CollectionBlockBase(Block):
-    async def _guard(self, user_id: str, graph_id: str) -> None:
+    async def _guard(
+        self, user_id: str, graph_id: str, context: ExecutionContext
+    ) -> Tenancy:
+        """The organization the run reads and writes collections in, once the
+        workflow may touch them at all."""
         if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
             raise CollectionError("Collections are not available on your account yet")
-        if graph_id.startswith(COPILOT_SESSION_PREFIX):
-            return
-        if not await collections_db().graph_created_by(user_id, graph_id):
+        if not graph_id.startswith(COPILOT_SESSION_PREFIX) and not (
+            await collections_db().graph_created_by(user_id, graph_id)
+        ):
             raise CollectionError(INSTALLED_REFUSAL)
+        return await acting_tenancy(user_id, context.organization_id, context.team_id)
 
 
 class AddToCollectionBlock(CollectionBlockBase):
@@ -102,7 +109,7 @@ class AddToCollectionBlock(CollectionBlockBase):
                 ("kept_fields", []),
             ],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_write": lambda *args, **kwargs: _sample_write(),
             },
             effect=BlockEffect.WORKSPACE,
@@ -118,7 +125,7 @@ class AddToCollectionBlock(CollectionBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        tenancy = await self._guard(user_id, graph_id, execution_context)
         if execution_context.dry_run:
             yield "row", {**input_data.row, "_id": ""}
             return
@@ -131,6 +138,7 @@ class AddToCollectionBlock(CollectionBlockBase):
             write_id=node_exec_id,
             create_missing_links=input_data.create_missing_links,
             run=execution_context.root_execution_id,
+            tenancy=tenancy,
         )
         (row,) = result.rows
         yield "row", _row(row)
@@ -149,6 +157,7 @@ class AddToCollectionBlock(CollectionBlockBase):
         write_id: str,
         create_missing_links: bool,
         run: str | None,
+        tenancy: Tenancy,
     ) -> WriteResult:
         return await collections_db().write_rows(
             user_id,
@@ -159,6 +168,8 @@ class AddToCollectionBlock(CollectionBlockBase):
             write_id=write_id,
             create_missing_links=create_missing_links,
             run=run,
+            organization_id=tenancy.organization_id,
+            team_id=tenancy.team_id,
         )
 
 
@@ -197,7 +208,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
                 ("row_id", "r1"),
             ],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_update": lambda *args, **kwargs: _sample_row(),
             },
             effect=BlockEffect.WORKSPACE,
@@ -212,7 +223,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        tenancy = await self._guard(user_id, graph_id, execution_context)
         if execution_context.dry_run:
             yield "row", {**input_data.values, "_id": input_data.row_id or ""}
             return
@@ -221,12 +232,19 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             input_data,
             graph_id=graph_id,
             run=execution_context.root_execution_id,
+            tenancy=tenancy,
         )
         yield "row", _row(row)
         yield "row_id", row.id
 
     async def _update(
-        self, user_id: str, input_data: Input, *, graph_id: str, run: str | None
+        self,
+        user_id: str,
+        input_data: Input,
+        *,
+        graph_id: str,
+        run: str | None,
+        tenancy: Tenancy,
     ) -> CollectionRowRecord:
         return await collections_db().update_row(
             user_id,
@@ -236,6 +254,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             key=input_data.key,
             row_id=input_data.row_id,
             run=run,
+            organization_id=tenancy.organization_id,
         )
 
 
@@ -269,7 +288,7 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
             },
             test_output=[("note_id", "n1"), ("row_id", "r1")],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_add": lambda *args, **kwargs: _sample_note(),
             },
             effect=BlockEffect.WORKSPACE,
@@ -284,18 +303,20 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        tenancy = await self._guard(user_id, graph_id, execution_context)
         if not (input_data.key or input_data.row_id):
             raise CollectionError("Name the row by its key or its id")
         if execution_context.dry_run:
             yield "note_id", ""
             yield "row_id", input_data.row_id or ""
             return
-        note = await self._add(user_id, input_data, graph_id=graph_id)
+        note = await self._add(user_id, input_data, graph_id=graph_id, tenancy=tenancy)
         yield "note_id", note.id
         yield "row_id", note.row_id
 
-    async def _add(self, user_id: str, input_data: Input, *, graph_id: str) -> RowNote:
+    async def _add(
+        self, user_id: str, input_data: Input, *, graph_id: str, tenancy: Tenancy
+    ) -> RowNote:
         return await collections_db().add_note(
             user_id,
             input_data.collection,
@@ -303,6 +324,7 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
             author=workflow_writer(graph_id),
             key=input_data.key,
             row_id=input_data.row_id,
+            organization_id=tenancy.organization_id,
         )
 
 
@@ -363,16 +385,22 @@ class FindCollectionRowsBlock(CollectionBlockBase):
                 ("count", 1),
             ],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_find": lambda *args, **kwargs: RowPage(rows=[_sample_row()], total=1),
             },
             effect=BlockEffect.READ,
         )
 
     async def run(
-        self, input_data: Input, *, user_id: str, graph_id: str, **kwargs
+        self,
+        input_data: Input,
+        *,
+        user_id: str,
+        graph_id: str,
+        execution_context: ExecutionContext,
+        **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        tenancy = await self._guard(user_id, graph_id, execution_context)
         query = RowQuery(
             conditions=input_data.conditions,
             sort=(
@@ -382,15 +410,19 @@ class FindCollectionRowsBlock(CollectionBlockBase):
             ),
             limit=input_data.limit,
         )
-        page = await self._find(user_id, input_data.collection, query)
+        page = await self._find(user_id, input_data.collection, query, tenancy=tenancy)
         rows = [_row(row) for row in page.rows]
         yield "rows", rows
         for row in rows:
             yield "row", row
         yield "count", page.total
 
-    async def _find(self, user_id: str, collection: str, query: RowQuery) -> RowPage:
-        return await collections_db().query_rows(user_id, collection, query)
+    async def _find(
+        self, user_id: str, collection: str, query: RowQuery, *, tenancy: Tenancy
+    ) -> RowPage:
+        return await collections_db().query_rows(
+            user_id, collection, query, organization_id=tenancy.organization_id
+        )
 
 
 class GetCollectionRowBlock(CollectionBlockBase):
@@ -422,25 +454,37 @@ class GetCollectionRowBlock(CollectionBlockBase):
                 )
             ],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_get": lambda *args, **kwargs: _sample_row(),
             },
             effect=BlockEffect.READ,
         )
 
     async def run(
-        self, input_data: Input, *, user_id: str, graph_id: str, **kwargs
+        self,
+        input_data: Input,
+        *,
+        user_id: str,
+        graph_id: str,
+        execution_context: ExecutionContext,
+        **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
-        row = await self._get(user_id, input_data)
+        tenancy = await self._guard(user_id, graph_id, execution_context)
+        row = await self._get(user_id, input_data, tenancy=tenancy)
         if row is None:
             yield "not_found", f"No row in '{input_data.collection}' matches"
             return
         yield "row", _row(row)
 
-    async def _get(self, user_id: str, input_data: Input) -> CollectionRowRecord | None:
+    async def _get(
+        self, user_id: str, input_data: Input, *, tenancy: Tenancy
+    ) -> CollectionRowRecord | None:
         return await collections_db().get_row(
-            user_id, input_data.collection, key=input_data.key, row_id=input_data.row_id
+            user_id,
+            input_data.collection,
+            key=input_data.key,
+            row_id=input_data.row_id,
+            organization_id=tenancy.organization_id,
         )
 
 
@@ -467,7 +511,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             test_input={"collection": "Stock", "key": "TT-104"},
             test_output=[("deleted", True)],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_delete": lambda *args, **kwargs: 1,
             },
             effect=BlockEffect.WORKSPACE,
@@ -482,19 +526,29 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
+        tenancy = await self._guard(user_id, graph_id, execution_context)
         if not (input_data.key or input_data.row_id):
             raise CollectionError("Name the row by its key or its id")
         if execution_context.dry_run:
             yield "deleted", False
             return
         deleted = await self._delete(
-            user_id, graph_id, input_data, run=execution_context.root_execution_id
+            user_id,
+            graph_id,
+            input_data,
+            run=execution_context.root_execution_id,
+            tenancy=tenancy,
         )
         yield "deleted", deleted > 0
 
     async def _delete(
-        self, user_id: str, graph_id: str, input_data: Input, *, run: str | None
+        self,
+        user_id: str,
+        graph_id: str,
+        input_data: Input,
+        *,
+        run: str | None,
+        tenancy: Tenancy,
     ) -> int:
         return await collections_db().delete_rows(
             user_id,
@@ -503,6 +557,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             row_ids=[input_data.row_id] if input_data.row_id else None,
             writer=workflow_writer(graph_id),
             run=run,
+            organization_id=tenancy.organization_id,
         )
 
 
@@ -541,7 +596,7 @@ class CreateCollectionBlock(CollectionBlockBase):
             },
             test_output=[("collection_id", "c1"), ("created", True)],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_existing": lambda *args, **kwargs: None,
                 "_create": lambda *args, **kwargs: _sample_write().collection,
             },
@@ -557,8 +612,8 @@ class CreateCollectionBlock(CollectionBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id)
-        existing = await self._existing(user_id, input_data.name)
+        tenancy = await self._guard(user_id, graph_id, execution_context)
+        existing = await self._existing(user_id, input_data.name, tenancy=tenancy)
         if existing is not None:
             yield "collection_id", existing.id
             yield "created", False
@@ -566,16 +621,27 @@ class CreateCollectionBlock(CollectionBlockBase):
         if execution_context.dry_run:
             yield "created", False
             return
-        created = await self._create(user_id, input_data)
+        created = await self._create(user_id, input_data, tenancy=tenancy)
         yield "collection_id", created.id
         yield "created", True
 
-    async def _existing(self, user_id: str, name: str) -> CollectionInfo | None:
-        return await collections_db().get_collection(user_id, name)
+    async def _existing(
+        self, user_id: str, name: str, *, tenancy: Tenancy
+    ) -> CollectionInfo | None:
+        return await collections_db().get_collection(
+            user_id, name, organization_id=tenancy.organization_id
+        )
 
-    async def _create(self, user_id: str, input_data: Input) -> CollectionInfo:
+    async def _create(
+        self, user_id: str, input_data: Input, *, tenancy: Tenancy
+    ) -> CollectionInfo:
         return await collections_db().create_collection(
-            user_id, input_data.name, input_data.fields, input_data.key_field
+            user_id,
+            input_data.name,
+            input_data.fields,
+            input_data.key_field,
+            organization_id=tenancy.organization_id,
+            team_id=tenancy.team_id,
         )
 
 

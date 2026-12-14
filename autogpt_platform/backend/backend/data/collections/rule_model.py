@@ -137,6 +137,9 @@ class RuleStart(BaseModel):
     graph_version: int
     inputs: dict[str, Any]
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # The collection's organization and team, where the run is made.
+    organization_id: str
+    team_id: str | None = None
 
 
 NO_CAUSE = RuleCause()

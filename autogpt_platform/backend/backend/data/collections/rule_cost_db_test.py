@@ -17,11 +17,14 @@ from prisma.models import (
 
 from backend.data.user import get_or_create_user
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_org
 
 from . import db, rule_dispatch, rule_store
 from .model import IMPORTED, FieldSpec, FieldType, workflow_writer
 from .rule_model import MAX_RULE_DEPTH, RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -47,6 +50,7 @@ async def deals(user_id: str) -> str:
             FieldSpec(name="score", type=FieldType.NUMBER),
         ],
         key_field="deal",
+        organization_id=ORG,
     )
     return created.id
 
@@ -65,7 +69,12 @@ async def test_a_run_is_priced_from_the_workflows_own_runs_once_it_has_three(
     await _run(user_id, workflow, cost=900, status="RUNNING")
 
     estimate = await rule_store.estimate_rule(
-        user_id, "Deals", _spec(workflow, "row_added"), workflow, runs_per_day=10
+        user_id,
+        "Deals",
+        _spec(workflow, "row_added"),
+        workflow,
+        runs_per_day=10,
+        organization_id=ORG,
     )
 
     assert (estimate.run_cents, estimate.run_basis) == (run_cents, basis)
@@ -112,7 +121,9 @@ async def test_without_a_stated_rate_the_last_30_days_of_changes_set_it(
     workflow = await _workflow(user_id, preflight_cents=10)
     spec = _spec(workflow, event, field=field, value=value)
 
-    estimate = await rule_store.estimate_rule(user_id, "Deals", spec, workflow)
+    estimate = await rule_store.estimate_rule(
+        user_id, "Deals", spec, workflow, organization_id=ORG
+    )
 
     assert estimate.volume_basis == "changes"
     assert estimate.runs_per_day == pytest.approx(matching / 30, rel=0.001)
@@ -126,7 +137,11 @@ async def test_a_new_collection_has_no_pace_of_its_own_so_the_rate_is_unknown(
     workflow = await _workflow(user_id, preflight_cents=10)
 
     estimate = await rule_store.estimate_rule(
-        user_id, "Deals", _spec(workflow, "row_added"), workflow
+        user_id,
+        "Deals",
+        _spec(workflow, "row_added"),
+        workflow,
+        organization_id=ORG,
     )
 
     assert (estimate.runs_per_day, estimate.month_cents) == (None, None)
@@ -144,12 +159,13 @@ async def test_a_date_rule_is_rated_by_the_rows_it_would_run_for_in_the_next_30_
             FieldSpec(name="due", type=FieldType.DATE),
         ],
         key_field="invoice",
+        organization_id=ORG,
     )
     today = datetime.now(UTC).date()
     # Three days before it is due: 1 has passed, 40 is too far off.
     rows = [_due("INV-1", today, 1), _due("INV-5", today, 5)]
     rows += [_due("INV-20", today, 20), _due("INV-40", today, 40)]
-    await db.write_rows(user_id, "Invoices", rows, writer=SYNC)
+    await db.write_rows(user_id, "Invoices", rows, writer=SYNC, organization_id=ORG)
     workflow = await _workflow(user_id, preflight_cents=10)
     spec = RuleSpec(
         name="Remind",
@@ -159,7 +175,9 @@ async def test_a_date_rule_is_rated_by_the_rows_it_would_run_for_in_the_next_30_
         workflow=workflow.library_agent_id,
     )
 
-    estimate = await rule_store.estimate_rule(user_id, "Invoices", spec, workflow)
+    estimate = await rule_store.estimate_rule(
+        user_id, "Invoices", spec, workflow, organization_id=ORG
+    )
 
     assert estimate.volume_basis == "dates"
     assert estimate.runs_per_day == pytest.approx(2 / 30)
@@ -170,7 +188,11 @@ async def test_a_rules_cost_is_what_the_runs_it_started_in_the_last_30_days_cost
 ):
     workflow = await _workflow(user_id, preflight_cents=10)
     rule = await rule_store.set_rule(
-        user_id, "Deals", _spec(workflow, "row_added"), workflow
+        user_id,
+        "Deals",
+        _spec(workflow, "row_added"),
+        workflow,
+        organization_id=ORG,
     )
     await _fired(rule.id, user_id, await _run(user_id, workflow, cost=12), days_ago=1)
     await _fired(rule.id, user_id, await _run(user_id, workflow, cost=30), days_ago=29)
@@ -178,7 +200,7 @@ async def test_a_rules_cost_is_what_the_runs_it_started_in_the_last_30_days_cost
     # The same workflow run by hand is not the rule's.
     await _run(user_id, workflow, cost=70)
 
-    (listed,) = await rule_store.list_rules(user_id, deals)
+    (listed,) = await rule_store.list_rules(user_id, deals, organization_id=ORG)
 
     assert (listed.runs_last_30_days, listed.cost_last_30_days_cents) == (2, 42)
 
@@ -188,20 +210,31 @@ async def test_home_hears_of_a_rule_that_paused_itself_until_it_is_switched_off(
 ):
     workflow = await _workflow(user_id, preflight_cents=10)
     spec = _spec(workflow, "row_added").model_copy(update={"hourly_cap": 1})
-    rule = await rule_store.set_rule(user_id, "Deals", spec, workflow)
+    rule = await rule_store.set_rule(
+        user_id, "Deals", spec, workflow, organization_id=ORG
+    )
     someone_else = await _user()
     await db.create_collection(
-        someone_else, "Deals", [FieldSpec(name="deal", type=FieldType.TEXT)]
+        someone_else,
+        "Deals",
+        [FieldSpec(name="deal", type=FieldType.TEXT)],
+        organization_id=ORG,
     )
     their = await _workflow(someone_else, preflight_cents=10)
     theirs = await rule_store.set_rule(
-        someone_else, "Deals", _spec(their, "row_added"), their
+        someone_else,
+        "Deals",
+        _spec(their, "row_added"),
+        their,
+        organization_id=ORG,
     )
     await CollectionRule.prisma().update(
         where={"id": theirs.id}, data={"pausedReason": "Ran 60 times in an hour"}
     )
     for deal in ("Annual plan", "Pilot"):
-        await db.write_rows(user_id, "Deals", [{"deal": deal}], writer=SYNC)
+        await db.write_rows(
+            user_id, "Deals", [{"deal": deal}], writer=SYNC, organization_id=ORG
+        )
     now = datetime.now(UTC)
 
     while await rule_dispatch.claim_rule_starts(now=now):
@@ -213,7 +246,9 @@ async def test_home_hears_of_a_rule_that_paused_itself_until_it_is_switched_off(
         "Deals",
         "Ran 1 times in an hour, its limit",
     )
-    await rule_store.update_rule(user_id, deals, rule.id, RuleUpdate(enabled=False))
+    await rule_store.update_rule(
+        user_id, deals, rule.id, RuleUpdate(enabled=False), organization_id=ORG
+    )
     assert await rule_store.paused_rule_notices(user_id) == []
 
 
@@ -226,15 +261,19 @@ async def test_a_rule_pauses_once_its_runs_over_30_days_cost_its_monthly_limit(
 ):
     workflow = await _workflow(user_id, preflight_cents=10)
     spec = _spec(workflow, "row_added", monthly_cap_cents=limit_cents)
-    rule = await rule_store.set_rule(user_id, "Deals", spec, workflow)
+    rule = await rule_store.set_rule(
+        user_id, "Deals", spec, workflow, organization_id=ORG
+    )
     await _fired(rule.id, user_id, await _run(user_id, workflow, cost=12), days_ago=1)
     await _fired(rule.id, user_id, await _run(user_id, workflow, cost=30), days_ago=29)
     await _fired(rule.id, user_id, await _run(user_id, workflow, cost=500), days_ago=31)
-    await db.write_rows(user_id, "Deals", [{"deal": "Pilot"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Deals", [{"deal": "Pilot"}], writer=SYNC, organization_id=ORG
+    )
 
     starts = await _claim_all(rule.id)
 
-    (listed,) = await rule_store.list_rules(user_id, deals)
+    (listed,) = await rule_store.list_rules(user_id, deals, organization_id=ORG)
     assert (len(starts), listed.paused_reason) == (0 if paused else 1, paused)
 
 
@@ -246,18 +285,20 @@ async def test_runs_still_going_count_at_what_the_workflows_finished_runs_cost(
     priced by the rule's own finished runs, else by the workflow's."""
     workflow = await _workflow(user_id, preflight_cents=10)
     spec = _spec(workflow, "row_added", monthly_cap_cents=100)
-    rule = await rule_store.set_rule(user_id, "Deals", spec, workflow)
+    rule = await rule_store.set_rule(
+        user_id, "Deals", spec, workflow, organization_id=ORG
+    )
     run = await _run(user_id, workflow, cost=40)
     if own_run:
         await _fired(rule.id, user_id, run, days_ago=1)
         # Run by hand: the workflow's, not the rule's, so not its price.
         await _run(user_id, workflow, cost=10)
     rows = [{"deal": deal} for deal in ("Annual", "Pilot", "Renewal", "Upsell")]
-    await db.write_rows(user_id, "Deals", rows, writer=SYNC)
+    await db.write_rows(user_id, "Deals", rows, writer=SYNC, organization_id=ORG)
 
     starts = await _claim_all(rule.id)
 
-    (listed,) = await rule_store.list_rules(user_id, deals)
+    (listed,) = await rule_store.list_rules(user_id, deals, organization_id=ORG)
     assert (len(starts), listed.paused_reason) == (
         started,
         "Reached its limit of $1.00 in 30 days",
@@ -271,17 +312,36 @@ async def test_the_owner_sets_changes_and_removes_a_rules_monthly_limit(
     spec = _spec(workflow, "row_added", monthly_cap_cents=500)
 
     estimate = await rule_store.estimate_rule(
-        user_id, "Deals", spec, workflow, runs_per_day=10
+        user_id,
+        "Deals",
+        spec,
+        workflow,
+        runs_per_day=10,
+        organization_id=ORG,
     )
-    rule = await rule_store.set_rule(user_id, "Deals", spec, workflow)
+    rule = await rule_store.set_rule(
+        user_id, "Deals", spec, workflow, organization_id=ORG
+    )
     left = await rule_store.update_rule(
-        user_id, deals, rule.id, RuleUpdate(enabled=False)
+        user_id,
+        deals,
+        rule.id,
+        RuleUpdate(enabled=False),
+        organization_id=ORG,
     )
     raised = await rule_store.update_rule(
-        user_id, deals, rule.id, RuleUpdate(monthly_cap_cents=1250)
+        user_id,
+        deals,
+        rule.id,
+        RuleUpdate(monthly_cap_cents=1250),
+        organization_id=ORG,
     )
     removed = await rule_store.update_rule(
-        user_id, deals, rule.id, RuleUpdate.model_validate({"monthly_cap_cents": None})
+        user_id,
+        deals,
+        rule.id,
+        RuleUpdate.model_validate({"monthly_cap_cents": None}),
+        organization_id=ORG,
     )
 
     assert "Never more than $5.00 a month" in estimate.describe()
@@ -422,4 +482,5 @@ async def _user() -> str:
             "name": "Ines",
         }
     )
+    await join_org(user.id, ORG)
     return user.id

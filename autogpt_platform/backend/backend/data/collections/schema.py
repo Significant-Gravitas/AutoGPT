@@ -114,7 +114,12 @@ async def apply_schema_change(
     for spec in change.add_fields:
         fields.add(
             await links.link_field(
-                tx, user_id, spec, self_id=locked.id, self_name=locked.name
+                tx,
+                user_id,
+                spec,
+                self_id=locked.id,
+                self_name=locked.name,
+                organization_id=locked.organizationId,
             )
         )
     for edit in change.change_formulas:
@@ -130,7 +135,9 @@ async def apply_schema_change(
     if change.key_field:
         key_field = check_key_field(fields, change.key_field)
     name = " ".join(change.rename.split()) if change.rename else locked.name
-    await computed.check_change(tx, user_id, locked.id, name, fields)
+    await computed.check_change(
+        tx, user_id, locked.id, name, fields, locked.organizationId
+    )
     if change.clear_title:
         title_field = None
     if change.title_field:

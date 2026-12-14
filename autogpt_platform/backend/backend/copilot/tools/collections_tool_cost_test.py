@@ -15,6 +15,7 @@ from backend.copilot.tools.base import GATE_APPROVED
 from backend.data.collections.model import CollectionError
 from backend.data.collections.rule_cost import RuleEstimate
 from backend.data.collections.rule_model import CollectionRuleInfo, RuleWorkflow
+from backend.data.collections.tenancy import Tenancy
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -43,7 +44,13 @@ class _Rules:
         self.set: list[str] = []
 
     async def set_rule(
-        self, user_id: str, collection: str, spec: Any, workflow: Any
+        self,
+        user_id: str,
+        collection: str,
+        spec: Any,
+        workflow: Any,
+        *,
+        organization_id: str,
     ) -> CollectionRuleInfo:
         self.set.append(spec.name)
         return CollectionRuleInfo(
@@ -61,7 +68,14 @@ class _Rules:
         )
 
     async def estimate_rule(
-        self, user_id: str, collection: str, spec: Any, workflow: Any, per_day: Any
+        self,
+        user_id: str,
+        collection: str,
+        spec: Any,
+        workflow: Any,
+        per_day: Any,
+        *,
+        organization_id: str,
     ) -> RuleEstimate:
         self.asked.append((collection, per_day))
         if isinstance(self.estimate, Exception):
@@ -82,8 +96,12 @@ def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
             required_inputs=[],
         )
 
+    async def tenancy(*_args: object) -> Tenancy:
+        return Tenancy(organization_id="org-cost-test")
+
     monkeypatch.setattr(collections_tool, "is_feature_enabled", enabled)
     monkeypatch.setattr(collections_tool, "rule_workflow", workflow)
+    monkeypatch.setattr(collections_tool, "acting_tenancy", tenancy)
 
 
 async def test_setting_a_rule_shows_its_cost_on_the_card_whatever_the_model_passed(
