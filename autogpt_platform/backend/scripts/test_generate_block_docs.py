@@ -520,7 +520,7 @@ class TestPageDescription:
     @pytest.mark.parametrize(
         "frontmatter, label, hint",
         [
-            ("", "NO DESCRIPTION", "Run the generator"),
+            ("", "NO DESCRIPTION", "Write the page's file description"),
             ("---\nlayout: {}\n---\n\n", "NO DESCRIPTION", "Add a description: line"),
             (
                 "---\nupdated: 2026-02-30\ndescription: Create incidents.\n---\n\n",

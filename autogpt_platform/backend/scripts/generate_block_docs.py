@@ -472,7 +472,8 @@ def description_problem(frontmatter: str) -> tuple[str, str] | None:
     if not frontmatter:
         return (
             "NO DESCRIPTION",
-            "Run the generator to add one from the file description",
+            "Write the page's file description (its MANUAL file_description section), "
+            "then run the generator to add a description from it",
         )
     try:
         fields = next(yaml.safe_load_all(frontmatter), None)
