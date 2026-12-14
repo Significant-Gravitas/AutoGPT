@@ -23,21 +23,16 @@ CHAT = "backend.platform_linking.chat"
 EXPERTS = "backend.platform_linking.chat_experts"
 
 
-@asynccontextmanager
-async def _allow_platform_link(*_args, **_kwargs):
-    guard = MagicMock()
-
-    async def run(action):
-        return await action
-
-    guard.run = run
-    yield guard
+async def _while_still_linked(*args):
+    """The work, as if its platform link stays its owner's throughout."""
+    return await args[-1]
 
 
 @pytest.fixture(autouse=True)
 def _live_tenant_access():
     """The owner still has the org/team access and the platform link these
-    turns run under; those checks are covered in chat_test.py."""
+    turns run under, and the rollout lets them start; those checks are
+    covered in chat_test.py."""
     with (
         patch(
             f"{CHAT}.credit_db",
@@ -45,7 +40,8 @@ def _live_tenant_access():
                 has_live_resource_access=AsyncMock(return_value=True)
             ),
         ),
-        patch(f"{CHAT}._live_platform_link", new=_allow_platform_link),
+        patch(f"{CHAT}._while_linked", new=_while_still_linked),
+        patch(f"{CHAT}.background_start_refusal", new=AsyncMock(return_value=None)),
     ):
         yield
 
