@@ -3,12 +3,12 @@
 import functools
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Annotated, ParamSpec, TypeVar
+from typing import Annotated, Literal, ParamSpec, TypeVar
 
 from autogpt_libs.auth import get_request_context, requires_org_permission
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
-from fastapi import APIRouter, HTTPException, Security
+from fastapi import APIRouter, HTTPException, Query, Security
 
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.tenancy import live_org_context_barrier
@@ -130,8 +130,18 @@ async def create_team(
 async def list_teams(
     org_id: str,
     ctx: Annotated[RequestContext, Security(get_request_context)],
+    detail: Annotated[
+        Literal["full"] | None,
+        Query(
+            description=(
+                "full: also each workspace's workflow count and, for org admins, "
+                "its admins"
+            )
+        ),
+    ] = None,
 ) -> list[TeamResponse]:
     if not await org_collaboration_enabled(ctx.user_id):
+        # Organizations off: the default team as before, without the details.
         personal_org_id, default_team_id = await org_db.get_user_default_team(
             ctx.user_id
         )
@@ -149,6 +159,7 @@ async def list_teams(
             can_manage_workspaces=check_org_permission(
                 live_ctx, OrgAction.MANAGE_WORKSPACES
             ),
+            detail_for=live_ctx if detail == "full" else None,
         )
 
 

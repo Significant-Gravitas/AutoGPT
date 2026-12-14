@@ -272,6 +272,8 @@ def _make_ws_member(
     m.isBillingManager = isBillingManager
     m.status = status
     m.joinedAt = joinedAt
+    # No TeamMemberUse row: the team list reads the membership's joinedAt.
+    m.Use = None
     user_mock = MagicMock(email=user_email)
     user_mock.name = user_name
     m.User = user_mock
@@ -1829,6 +1831,7 @@ class TestWorkspaceRoutes:
             ORG_ID,
             ctx.user_id,
             can_manage_workspaces=False,
+            detail_for=None,
         )
 
     def test_list_team_members_requires_org_membership(self, mocker):

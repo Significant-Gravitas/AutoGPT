@@ -4,11 +4,12 @@ import logging
 from datetime import datetime, timezone
 from typing import cast
 
+from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prisma import Prisma
 from prisma.enums import OrgMemberStatus, TeamJoinPolicy
 from prisma.errors import UniqueViolationError
-from prisma.models import TeamMember
+from prisma.models import Team, TeamMember
 from prisma.types import TeamMemberUpdateInput, TeamUpdateInput, TeamWhereInput
 
 from backend.data.auth.api_key import revoke_api_keys
@@ -27,6 +28,7 @@ from backend.data.tenancy import (
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 from backend.util.text_limits import MAX_NAME_LENGTH
 
+from . import team_details
 from .db import assert_no_owned_resources, lock_org_membership
 from .team_model import TeamMemberResponse, TeamResponse
 
@@ -125,24 +127,26 @@ async def _check_team_count(tx: Prisma, org_id: str) -> None:
 
 async def _member_facts(
     team_ids: list[str], user_id: str
-) -> tuple[set[str], dict[str, int]]:
+) -> tuple[dict[str, TeamMember], dict[str, int]]:
     """Compute per-caller membership and active member counts in bulk.
 
-    Returns the subset of ``team_ids`` the caller is an ACTIVE member of, plus a
-    ``team_id -> active member count`` map. Two queries total regardless of team
-    count, so callers avoid an N+1 over the returned teams.
+    Returns the caller's ACTIVE membership rows among ``team_ids``, by team and
+    each with its use row (``TeamMemberUse``), plus a ``team_id -> active
+    member count`` map. A fixed number of queries regardless of team count, so
+    callers avoid an N+1 over the returned teams.
     """
     if not team_ids:
-        return set(), {}
+        return {}, {}
 
     caller_rows = await prisma.teammember.find_many(
         where={
             "teamId": {"in": team_ids},
             "userId": user_id,
             "status": OrgMemberStatus.ACTIVE,
-        }
+        },
+        include={"Use": True},
     )
-    member_of = {row.teamId for row in caller_rows}
+    mine = {row.teamId: row for row in caller_rows}
 
     count_rows = await prisma.teammember.group_by(
         by=["teamId"],
@@ -154,11 +158,40 @@ async def _member_facts(
         for row in count_rows
         if "teamId" in row
     }
-    return member_of, count_by_team
+    return mine, count_by_team
+
+
+def _team_response(
+    ws: Team,
+    membership: TeamMember | None,
+    member_count: int,
+    redact_description: bool,
+) -> TeamResponse:
+    """*ws* as the caller sees it, with their active *membership* of it."""
+    return TeamResponse.from_db(
+        ws,
+        member_count=member_count,
+        is_member=membership is not None,
+        redact_description=redact_description,
+        is_team_admin=membership is not None and membership.isAdmin,
+        last_used_at=_last_used(membership),
+    )
+
+
+def _last_used(membership: TeamMember | None) -> datetime | None:
+    """When an active member last used the team, else when they joined it."""
+    if membership is None:
+        return None
+    if membership.Use is not None:
+        return membership.Use.lastUsedAt
+    return membership.joinedAt
 
 
 async def list_teams(
-    org_id: str, user_id: str, can_manage_workspaces: bool = False
+    org_id: str,
+    user_id: str,
+    can_manage_workspaces: bool = False,
+    detail_for: RequestContext | None = None,
 ) -> list[TeamResponse]:
     """List workspaces visible to the caller, with a per-caller is_member flag.
 
@@ -166,6 +199,10 @@ async def list_teams(
     Org admins (can_manage_workspaces) additionally see PRIVATE workspaces they
     are not in — as name + member count only, with the description redacted
     ("governance without surveillance").
+
+    With ``detail_for``, the caller's live context, each team also carries what
+    the All teams page shows (`team_details.add_details`): its workflow count
+    where they may view its workflows, and its admins for an org admin.
     """
     where: TeamWhereInput = {"orgId": org_id, "archivedAt": None}
     if not can_manage_workspaces:
@@ -179,22 +216,28 @@ async def list_teams(
         ]
 
     workspaces = await prisma.team.find_many(where=where, order={"createdAt": "asc"})
-    member_of, count_by_team = await _member_facts(
-        [ws.id for ws in workspaces], user_id
-    )
-    return [
-        TeamResponse.from_db(
+    mine, count_by_team = await _member_facts([ws.id for ws in workspaces], user_id)
+    teams = [
+        _team_response(
             ws,
-            member_count=count_by_team.get(ws.id, 0),
-            is_member=ws.id in member_of,
+            mine.get(ws.id),
+            count_by_team.get(ws.id, 0),
             redact_description=(
-                can_manage_workspaces
-                and ws.joinPolicy != "OPEN"
-                and ws.id not in member_of
+                can_manage_workspaces and ws.joinPolicy != "OPEN" and ws.id not in mine
             ),
         )
         for ws in workspaces
     ]
+    if detail_for is None:
+        return teams
+    viewable = {
+        ws.id
+        for ws in workspaces
+        if team_details.may_view_workflows(detail_for, ws, mine.get(ws.id))
+    }
+    return await team_details.add_details(
+        org_id, teams, viewable, include_admins=can_manage_workspaces
+    )
 
 
 async def get_team(ws_id: str, expected_org_id: str | None = None) -> TeamResponse:
@@ -227,17 +270,17 @@ async def get_team_for_viewer(
     if ws.orgId != org_id:
         raise NotFoundError(f"Workspace {ws_id} not found in org {org_id}")
 
-    member_of, count_by_team = await _member_facts([ws_id], user_id)
-    is_member = ws_id in member_of
+    mine, count_by_team = await _member_facts([ws_id], user_id)
+    membership = mine.get(ws_id)
     is_open = ws.joinPolicy == "OPEN"
-    if not is_open and not is_member and not can_manage_workspaces:
+    if not is_open and membership is None and not can_manage_workspaces:
         raise NotFoundError(f"Workspace {ws_id} not found")
 
-    return TeamResponse.from_db(
+    return _team_response(
         ws,
-        member_count=count_by_team.get(ws_id, 0),
-        is_member=is_member,
-        redact_description=not is_open and not is_member,
+        membership,
+        count_by_team.get(ws_id, 0),
+        redact_description=not is_open and membership is None,
     )
 
 
