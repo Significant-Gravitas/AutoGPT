@@ -110,8 +110,13 @@ def _past_run(status: ExecutionStatus, seconds: float) -> SimpleNamespace:
             25,
         ),
         # Never sooner than 5 s, nor later than a minute.
-        ([_past_run(ExecutionStatus.COMPLETED, 30)], 40, 5),
+        ([_past_run(ExecutionStatus.COMPLETED, 30)], 28, 5),
         ([_past_run(ExecutionStatus.COMPLETED, 900)], 0, 60),
+        # Past its median, as long again as the run has overrun: a stuck run is
+        # asked about less and less often, not every 5 s.
+        ([_past_run(ExecutionStatus.COMPLETED, 30)], 33, 5),
+        ([_past_run(ExecutionStatus.COMPLETED, 30)], 70, 40),
+        ([_past_run(ExecutionStatus.COMPLETED, 30)], 1000, 60),
     ],
 )
 def test_a_running_run_says_when_to_check_back(recent, elapsed, expected):
@@ -150,29 +155,47 @@ def _in_org(run: SimpleNamespace, organization_id: str) -> SimpleNamespace:
 
 
 @pytest.mark.parametrize(
-    ("status", "held", "fetches"),
+    ("status", "held", "external_caller", "fetches"),
     [
-        (ExecutionStatus.RUNNING, [], True),
-        (ExecutionStatus.QUEUED, [_past_run(ExecutionStatus.FAILED, 30)], True),
-        (ExecutionStatus.RUNNING, [_past_run(ExecutionStatus.COMPLETED, 30)], False),
-        (ExecutionStatus.COMPLETED, [], False),
+        (ExecutionStatus.RUNNING, [], True, True),
+        (ExecutionStatus.QUEUED, [_past_run(ExecutionStatus.FAILED, 30)], True, True),
+        (
+            ExecutionStatus.RUNNING,
+            [_past_run(ExecutionStatus.COMPLETED, 30)],
+            True,
+            False,
+        ),
+        (ExecutionStatus.COMPLETED, [], True, False),
+        # Otto waits with wait_if_running, so it never needs them.
+        (ExecutionStatus.RUNNING, [], False, False),
     ],
 )
-async def test_past_runs_are_fetched_only_for_a_running_run_without_any(
-    status: ExecutionStatus, held: list, fetches: bool
+async def test_past_runs_are_fetched_only_for_an_mcp_clients_running_run(
+    status: ExecutionStatus, held: list, external_caller: bool, fetches: bool
 ):
     """Only a run still going needs a check-back time, and runs that came with
-    it are enough to time it by. Another organization's runs don't count."""
+    it are enough to time it by. The fetch is the caller's own runs of the
+    workflow, its expert's when it is one; another organization's don't count."""
     execution = SimpleNamespace(status=status, graph_id="graph-1")
+    session = MagicMock(external_caller=external_caller, expert_id="expert-1")
     ours = _in_org(_past_run(ExecutionStatus.COMPLETED, 40), "org-1")
     theirs = _in_org(_past_run(ExecutionStatus.COMPLETED, 900), "org-2")
     executions = MagicMock(get_graph_executions=AsyncMock(return_value=[ours, theirs]))
 
     with patch(f"{_MODULE}.execution_db", return_value=executions):
-        runs = await _finished_runs(execution, held, "user-1", None, "org-1")
+        runs = await _finished_runs(execution, held, "user-1", session, "org-1")
 
     assert runs == ([ours] if fetches else [])
-    assert executions.get_graph_executions.await_count == int(fetches)
+    if fetches:
+        executions.get_graph_executions.assert_awaited_once_with(
+            graph_id="graph-1",
+            user_id="user-1",
+            statuses=[ExecutionStatus.COMPLETED],
+            limit=10,
+            expert_id="expert-1",
+        )
+    else:
+        executions.get_graph_executions.assert_not_awaited()
 
 
 async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs():

@@ -60,10 +60,11 @@ def check_back_seconds(
     recent: list[GraphExecutionMeta],
     now: datetime | None = None,
 ) -> int:
-    """When a run still going is worth looking at again: its workflow's median
-    finished run time, less the time this run has had, kept between
-    _CHECK_BACK_MIN and _CHECK_BACK_MAX; _CHECK_BACK_DEFAULT with no finished
-    run to go by."""
+    """When a run still going is worth looking at again, kept between
+    _CHECK_BACK_MIN and _CHECK_BACK_MAX: the time left to its workflow's median
+    finished run or, once past that, as long again as it has overrun, so a
+    stuck run is asked about less and less often. _CHECK_BACK_DEFAULT with no
+    finished run to go by."""
     durations = [
         (run.ended_at - run.started_at).total_seconds()
         for run in recent
@@ -77,19 +78,22 @@ def check_back_seconds(
         else 0.0
     )
     remaining = statistics.median(durations) - elapsed
-    return int(min(max(remaining, _CHECK_BACK_MIN), _CHECK_BACK_MAX))
+    return int(min(max(abs(remaining), _CHECK_BACK_MIN), _CHECK_BACK_MAX))
 
 
 async def _finished_runs(
     execution: GraphExecution | GraphExecutionWithNodes | None,
     held: list[GraphExecutionMeta],
     user_id: str,
-    expert_id: str | None,
+    session: ChatSession,
     tenant: str | None,
 ) -> list[GraphExecutionMeta]:
-    """The workflow's recent finished runs, for a run still going to time its
-    check-back by, when none came with it: a run read by its id comes alone,
-    and an MCP caller, which can't wait, lists only finished runs."""
+    """The workflow's recent finished runs, for timing an MCP client's next
+    look at a run still going, when none came with it: a run read by its id
+    comes alone, and an MCP caller, which can't wait, lists only finished runs.
+    Otto waits with wait_if_running instead, so it never reads them."""
+    if not session.external_caller:
+        return []
     if execution is None or execution.status not in _STILL_GOING:
         return []
     if any(run.status == ExecutionStatus.COMPLETED for run in held):
@@ -99,8 +103,11 @@ async def _finished_runs(
         user_id=user_id,
         statuses=[ExecutionStatus.COMPLETED],
         limit=10,
-        expert_id=expert_id,
+        expert_id=session.expert_id,
     )
+    # Filtered here, not in the query, because an untagged run counts in every
+    # organization. Another organization's runs can fill the ten, which leaves
+    # the default and only makes the client look sooner.
     return [run for run in runs if in_tenant(run.organization_id, tenant)]
 
 
@@ -661,7 +668,7 @@ class AgentOutputTool(BaseTool):
                 ),
                 external_caller=session.external_caller,
                 finished_runs=await _finished_runs(
-                    execution, [], user_id, session.expert_id, tenant
+                    execution, [], user_id, session, tenant
                 ),
             )
 
@@ -734,7 +741,7 @@ class AgentOutputTool(BaseTool):
             ),
             external_caller=session.external_caller,
             finished_runs=await _finished_runs(
-                execution, available_executions, user_id, session.expert_id, tenant
+                execution, available_executions, user_id, session, tenant
             ),
         )
 
