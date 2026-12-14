@@ -13,7 +13,7 @@ from prisma.enums import (
     NotificationType,
     SubscriptionTier,
 )
-from prisma.errors import PrismaError, UniqueViolationError
+from prisma.errors import DataError, PrismaError, UniqueViolationError
 from prisma.models import CreditRefundRequest, CreditTransaction, User, UserBalance
 from prisma.types import (
     CreditRefundRequestCreateInput,
@@ -30,6 +30,7 @@ from backend.data.checked_calls import after_the_check
 from backend.data.credit_admin_lookup import search_history_keys, user_emails
 from backend.data.credit_history import get_credit_history
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db_errors import UNIQUE_VIOLATION, sqlstate
 from backend.data.includes import MAX_CREDIT_REFUND_REQUESTS_FETCH
 from backend.data.model import (
     AutoTopUpConfig,
@@ -254,6 +255,7 @@ class UserCreditBase(ABC):
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         """
         Spend the credits for the user based on the cost.
@@ -268,6 +270,12 @@ class UserCreditBase(ABC):
                 balance may go negative — used by post-flight reconciliation
                 so a delta charge that exceeds the wallet is captured as
                 debt instead of silently leaking.
+            transaction_key (str | None): A key the caller mints once per
+                charge, and sends again with it when the charge is sent
+                again, as the database manager's client does when an answer
+                is lost. A spend whose key is already in the ledger was made:
+                it debits nothing again and returns the balance it left. None
+                makes each call a spend of its own.
 
         Returns:
             int: The remaining balance.
@@ -750,21 +758,15 @@ class UserCreditBase(ABC):
                 POSTGRES_INT_MIN,  # $10 - underflow protection
                 floor_balance,  # $11 - lowest balance a checked deduction may leave
             )
-        except Exception as e:
-            # Convert raw SQL unique constraint violations to UniqueViolationError
-            # for consistent exception handling throughout the codebase
-            error_str = str(e).lower()
-            if (
-                "already exists" in error_str
-                or "duplicate key" in error_str
-                or "unique constraint" in error_str
-            ):
-                # Extract table and constraint info for better error messages
-                # Re-raise as a UniqueViolationError but with proper format
-                # Create a minimal data structure that the error constructor expects
-                raise UniqueViolationError({"error": str(e), "user_facing_error": {}})
-            # For any other error, re-raise as-is
-            raise
+        except DataError as e:
+            # A key already in the ledger, raised as the UniqueViolationError
+            # its callers handle. Told by its SQLSTATE: the message is in the
+            # server's language, and can quote the row's own values.
+            if sqlstate(e) != UNIQUE_VIOLATION:
+                raise
+            raise UniqueViolationError(
+                {"error": str(e), "user_facing_error": {}}
+            ) from e
 
         if result:
             new_balance, tx_key = result[0]["balance"], result[0]["transactionKey"]
@@ -866,18 +868,31 @@ class UserCredit(UserCreditBase):
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         user_id = self._billing_user(user_id)
         if cost == 0:
             return 0
 
-        balance, _ = await self._add_transaction(
-            user_id=user_id,
-            amount=-cost,
-            transaction_type=CreditTransactionType.USAGE,
-            metadata=SafeJson(metadata.model_dump()),
-            fail_insufficient_credits=fail_insufficient_credits,
-        )
+        try:
+            balance, _ = await self._add_transaction(
+                user_id=user_id,
+                amount=-cost,
+                transaction_type=CreditTransactionType.USAGE,
+                metadata=SafeJson(metadata.model_dump()),
+                fail_insufficient_credits=fail_insufficient_credits,
+                transaction_key=transaction_key,
+            )
+        except (UniqueViolationError, InsufficientBalanceError):
+            # The debit and its row are one statement, so a key already in
+            # the ledger rolls this one back. A balance the first send spent
+            # down refuses this one instead.
+            spent = await self._balance_left_by(user_id, transaction_key, cost)
+            if spent is None:
+                raise
+            # An earlier send of this spend made it, and its answer was lost:
+            # it isn't debited, or topped up, again.
+            return spent
 
         # The debit is committed, so nothing after it may fail the call: the
         # database manager's client retries a failed spend, debiting it again.
@@ -893,6 +908,42 @@ class UserCredit(UserCreditBase):
         # write's barrier has let go, so its bounds never cut it off.
         await after_the_check(top_up)
         return balance
+
+    async def _balance_left_by(
+        self, user_id: str, transaction_key: str | None, cost: int
+    ) -> int | None:
+        """The balance the spend of *cost* keyed *transaction_key* left, when
+        the ledger has it; None when it doesn't, or for no key.
+
+        Raises:
+            ValueError: the ledger's row under the key is another charge: a
+                resend must match the charge it repeats, so this one is
+                neither answered as made nor made.
+        """
+        if transaction_key is None:
+            return None
+        spent = await CreditTransaction.prisma().find_unique(
+            where={
+                "creditTransactionIdentifier": {
+                    "transactionKey": transaction_key,
+                    "userId": user_id,
+                }
+            }
+        )
+        if spent is None:
+            return None
+        if not (
+            spent.type == CreditTransactionType.USAGE
+            and spent.amount == -cost
+            and spent.isActive
+        ):
+            raise ValueError(
+                f"Spend key {transaction_key} already names another charge on "
+                f"user {user_id}'s ledger"
+            )
+        if spent.runningBalance is None:
+            return (await self._get_credits(user_id))[0]
+        return spent.runningBalance
 
     async def _auto_top_up_after_spend(
         self, user_id: str, balance: int, metadata: UsageTransactionMetadata

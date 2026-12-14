@@ -86,6 +86,7 @@ class _Wallet:
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         if fail_insufficient_credits and cost > self.balance:
             raise InsufficientBalanceError(
@@ -510,6 +511,7 @@ class _SlowToSettle(_Wallet):
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         if self.debits:
             self.settling.set()
@@ -519,6 +521,7 @@ class _SlowToSettle(_Wallet):
             cost=cost,
             metadata=metadata,
             fail_insufficient_credits=fail_insufficient_credits,
+            transaction_key=transaction_key,
         )
 
 

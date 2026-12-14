@@ -127,8 +127,9 @@ async def test_team_org_spend_debits_org_balance(mock_prisma, mock_user_credit):
 
     assert remaining == 400
     mock_user_credit.spend_credits.assert_not_called()
+    # The ledger row is written in the debit's own statement.
     mock_prisma.query_raw.assert_called_once()
-    mock_prisma.orgcredittransaction.create.assert_called_once()
+    mock_prisma.orgcredittransaction.create.assert_not_called()
 
 
 @pytest.mark.asyncio
