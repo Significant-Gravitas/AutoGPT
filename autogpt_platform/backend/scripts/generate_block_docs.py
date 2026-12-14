@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Type
 
+import yaml
+
 if TYPE_CHECKING:
     from backend.blocks._base import AnyBlockSchema
 
@@ -453,6 +455,18 @@ def split_frontmatter(existing_content: str) -> tuple[str, str]:
     return match.group(0) + "\n", existing_content[match.end() :].lstrip("\n")
 
 
+def description_frontmatter(file_description: str) -> str:
+    """Frontmatter whose hidden description is the file description's first sentence."""
+    text = " ".join(file_description.split())
+    first_sentence = re.split(r"(?<=[.!?])\s+(?=[A-Z])", text)[0]
+    fields = {
+        "description": first_sentence,
+        "layout": {"description": {"visible": False}},
+    }
+    dumped = yaml.safe_dump(fields, allow_unicode=True, width=sys.maxsize)
+    return f"---\n{dumped}---\n\n"
+
+
 def integration_link(file_path: str) -> str | None:
     """Link to the agpt.co integration page of the service a doc file covers."""
     folder = file_path.rpartition("/")[0] + "/"
@@ -827,6 +841,8 @@ def write_block_docs(
             file_description = file_header_match.group(1)
         else:
             file_description = FILE_DESCRIPTION_PLACEHOLDER
+        if not frontmatter and file_description != FILE_DESCRIPTION_PLACEHOLDER:
+            frontmatter = description_frontmatter(file_description)
 
         # Generate file header
         file_header = f"# {file_title}\n"
@@ -923,7 +939,14 @@ def check_docs_in_sync(
             continue
 
         existing_content = full_path.read_text(encoding="utf-8")
-        _, existing_content = split_frontmatter(existing_content)
+        frontmatter, existing_content = split_frontmatter(existing_content)
+        if not re.search(r"^description:", frontmatter, re.MULTILINE):
+            print(f"NO DESCRIPTION: {file_path}")
+            print(
+                "  Run the generator to add one from the file description, "
+                "or add a description: line to the page's frontmatter"
+            )
+            all_match = False
 
         # Always generate title from file path (with fixes applied)
         file_title = file_path_to_title(file_path)
