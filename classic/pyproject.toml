@@ -49,10 +49,10 @@ openai = "^1.50.0"
 tiktoken = ">=0.7.0,<1.0.0"
 
 # Web frameworks
-fastapi = "^0.109.1"
+fastapi = "^0.168.1"
 hypercorn = "^0.14.4"
 uvicorn = { extras = ["standard"], version = ">=0.23.2,<1" }
-python-multipart = "^0.0.7"
+python-multipart = "^0.0.31"
 
 # Data processing
 charset-normalizer = "^3.1.0"
@@ -76,7 +76,7 @@ prompt-toolkit = "^3.0.0"
 rich = "^13.0"
 
 # Document processing
-pypdf = "^3.1.0"
+pypdf = "^6.21.4"
 python-docx = "*"
 pylatexenc = "*"
 Pillow = "*"
@@ -104,12 +104,12 @@ tenacity = "^8.2.2"
 watchdog = "^6.0.0"
 
 # Testing (needed for direct_benchmark challenge evaluation)
-pytest = "^8.0"
+pytest = "^9.0"
 
 
 [tool.poetry.group.dev.dependencies]
 # Formatting & linting
-black = "^24.10.0"
+black = "^26.3.1"
 flake8 = "^7.0.0"
 isort = "^5.13.1"
 pre-commit = "^3.3.3"
@@ -146,8 +146,8 @@ optional = true
 
 [tool.poetry.group.benchmarks.dependencies]
 # External benchmark adapters
-datasets = "^2.14"
-huggingface-hub = "^0.20"
+datasets = "^5.0"
+huggingface-hub = ">=0.25,<3.0"
 # SWE-bench evaluation (optional - requires Docker)
 # swebench = "^2.0"  # Install separately if needed
 # Modal for cloud evaluation (optional)
