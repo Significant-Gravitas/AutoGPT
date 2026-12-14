@@ -137,10 +137,12 @@ async def test_signature_and_v2_payload_normalization():
 
 @pytest.mark.parametrize("timestamp_offset", [-301_000, 301_000])
 async def test_expired_and_future_signatures_are_rejected(timestamp_offset):
-    request = request_for(
-        PAYLOAD, timestamp=str(int(time.time() * 1000) + timestamp_offset)
-    )
-    with pytest.raises(HTTPException) as error:
+    now = 1_700_000_000.0
+    request = request_for(PAYLOAD, timestamp=str(int(now * 1000) + timestamp_offset))
+    with (
+        patch("backend.integrations.webhooks.slant3d.time.time", return_value=now),
+        pytest.raises(HTTPException) as error,
+    ):
         await Slant3DWebhooksManager.verify_signature(webhook(), request)
     assert error.value.status_code == 403
 
