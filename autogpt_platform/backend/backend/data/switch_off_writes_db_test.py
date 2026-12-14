@@ -20,7 +20,8 @@ from backend.api.features.orgs import rollout
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data import credit, org_access
 from backend.data.acting_for import acting_for
-from backend.data.checked_spend_db_test import SPEND, _database_manager
+from backend.data.checked_spend_db_test import SPEND
+from backend.data.checked_writes_test_helpers import database_manager
 from backend.data.db import prisma
 from backend.data.org_credit import get_org_credits
 from backend.data.scoped_writes import ScopedWriteRefused
@@ -96,7 +97,7 @@ async def test_a_runs_writes_after_its_org_is_switched_off_land_and_read_no_roll
     )
     await prisma.organizationaccess.delete_many(where={"organizationId": org_id})
     try:
-        async with _database_manager(monkeypatch) as (client, transport):
+        async with database_manager(monkeypatch) as (client, transport):
             with acting_for(member.user_id, org_id, team_id, "execute"):
                 charged = await client.spend_org_credits(
                     org_id=org_id,
@@ -143,7 +144,7 @@ async def test_a_removed_member_with_their_own_grant_is_still_refused_per_write(
         data={"status": OrgMemberStatus.SUSPENDED},
     )
     try:
-        async with _database_manager(monkeypatch) as (client, transport):
+        async with database_manager(monkeypatch) as (client, transport):
             with pytest.raises(ScopedWriteRefused):
                 with acting_for(member.user_id, org_id, team_id, "execute"):
                     await client.spend_org_credits(
