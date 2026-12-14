@@ -827,3 +827,39 @@ test("Create waits for a skill still uploading after its picker is closed", asyn
     { kind: "skill", source: "library", id: "Brand voice" },
   ]);
 });
+
+test("one list failing keeps the other's results and offers a retry for the rest", async () => {
+  server.use(
+    http.get("*/api/store/agents", () =>
+      HttpResponse.json({ detail: "boom" }, { status: 500 }),
+    ),
+    libraryWorkflows(["Weekly report"]),
+  );
+  await openDialog();
+  await userEvent.type(nameField(), "Nova");
+  await openAdvanced();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Choose workflows" }),
+  );
+
+  expect(await screen.findByText("Weekly report")).toBeDefined();
+  expect(
+    await screen.findByText("Some workflows could not be loaded."),
+  ).toBeDefined();
+
+  server.use(
+    getGetV2ListStoreAgentsMockHandler200({
+      agents: [],
+      pagination: emptyPage(),
+    }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+  await waitFor(() =>
+    expect(
+      screen.queryByText("Some workflows could not be loaded."),
+    ).toBeNull(),
+  );
+  expect(screen.getByText("Weekly report")).toBeDefined();
+  expect(pushMock).not.toHaveBeenCalled();
+});

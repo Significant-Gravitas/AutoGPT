@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/nextjs";
+import { expect, fn, userEvent, within } from "storybook/test";
 import { ErrorCard } from "./ErrorCard";
 
 const meta: Meta<typeof ErrorCard> = {
@@ -99,6 +100,8 @@ The component will automatically:
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+const submitForm = fn();
 
 /**
  * Response errors are typically validation errors from the API.
@@ -265,5 +268,40 @@ function MyComponent() {
         `,
       },
     },
+  },
+};
+
+/**
+ * Inside a form, Try Again and Report Error do not submit it: both are
+ * `type="button"`.
+ */
+export const InsideAForm: Story = {
+  args: {
+    isSuccess: false,
+    context: "workflows",
+    hint: "We could not load workflows to choose from.",
+    onRetry: fn(),
+  },
+  decorators: [
+    (Story) => (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          submitForm();
+        }}
+      >
+        <Story />
+      </form>
+    ),
+  ],
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement);
+    submitForm.mockClear();
+
+    await userEvent.click(canvas.getByRole("button", { name: "Try Again" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Report Error" }));
+
+    await expect(args.onRetry).toHaveBeenCalledTimes(1);
+    await expect(submitForm).not.toHaveBeenCalled();
   },
 };

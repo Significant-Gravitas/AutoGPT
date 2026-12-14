@@ -23,17 +23,19 @@ export function SearchResults({
   failedContext,
   failedHint,
 }: Props) {
-  // A list that did not come back is not an empty one.
-  if (field.hits.length === 0 && field.hasFailed && !field.isSearching) {
-    return (
+  // A list that did not come back is not an empty one, and one that came
+  // back while the other did not is not the whole list.
+  const failure =
+    field.hasFailed && !field.isSearching ? (
       <ErrorCard
         context={failedContext}
         hint={failedHint}
         onRetry={field.retry}
         className="!my-0"
       />
-    );
-  }
+    ) : null;
+
+  if (field.hits.length === 0 && failure) return failure;
 
   if (field.hits.length === 0) {
     return (
@@ -48,23 +50,26 @@ export function SearchResults({
   }
 
   return (
-    <ul
-      aria-label="Search results"
-      className={cn(
-        "h-72 divide-y divide-separator overflow-y-auto rounded-xl border border-border-base bg-canvas",
-        scrollbarStyles,
-      )}
-    >
-      {field.hits.map((hit) => (
-        <ResultRow
-          key={hit.key}
-          hit={hit}
-          selected={isHitSelected(field.attachments, hit)}
-          atCap={field.atCap}
-          isPending={field.pendingKeys.includes(hit.key)}
-          onToggle={() => field.toggleHit(hit)}
-        />
-      ))}
-    </ul>
+    <div className="flex flex-col gap-3">
+      {failure}
+      <ul
+        aria-label="Search results"
+        className={cn(
+          "h-72 divide-y divide-separator overflow-y-auto rounded-xl border border-border-base bg-canvas",
+          scrollbarStyles,
+        )}
+      >
+        {field.hits.map((hit) => (
+          <ResultRow
+            key={hit.key}
+            hit={hit}
+            selected={isHitSelected(field.attachments, hit)}
+            atCap={field.atCap}
+            isPending={field.pendingKeys.includes(hit.key)}
+            onToggle={() => field.toggleHit(hit)}
+          />
+        ))}
+      </ul>
+    </div>
   );
 }

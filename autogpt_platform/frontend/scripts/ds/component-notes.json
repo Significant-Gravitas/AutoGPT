@@ -51,7 +51,7 @@
   "molecules/Dialog": "Use for a modal with title and footer that becomes a bottom drawer below lg. It eases to its new height by itself when its content changes size, with Dialog.Footer kept on the bottom edge: never animate a dialog's height at the call site, and swap its views with SwapFade (mode popLayout). Not for a side panel (use Sheet) or a page-covering view (use FullscreenDialog).",
   "molecules/DropdownMenu": "Use for a menu of actions, checkbox or radio items opened from a trigger. Not for picking a form value (use Select) or free-form floating content (use Popover).",
   "molecules/ErrorBoundary": "Use to wrap a subtree so a render crash reports to Sentry and shows ErrorCard or a custom fallback with retry.",
-  "molecules/ErrorCard": "Use for a failed load or request: Something went wrong card with message, Try Again, Report Error and Get Help. Not for inline notices (use Alert).",
+  "molecules/ErrorCard": "Use for a failed load or request: Something went wrong card with message, Try Again, Report Error and Get Help; safe inside a form, its actions do not submit it. Not for inline notices (use Alert).",
   "molecules/ExpertAvatar": "Use for an expert's saved avatar image with initial fallback and optional status dot. Not for Otto (use AutopilotAvatar) or people (use Avatar).",
   "molecules/ExpertAvatarPicker": "Use in expert setup to preview, regenerate or upload an expert's avatar and confirm it through onPick; ExpertAvatarPickerView with layout=\"inline\" is the row for a form that reads the picked avatar when it is submitted.",
   "molecules/ExpertIdentityDetails": "Use for an expert's name with job title or AI Expert subtitle beside their avatar, in compact, card or page size.",

@@ -24,6 +24,7 @@ const COPY = {
     nothingYet: "No workflows to choose from yet.",
     failedContext: "workflows",
     failedHint: "We could not load workflows to choose from.",
+    partlyFailedHint: "Some workflows could not be loaded.",
   },
   skills: {
     label: "Skills",
@@ -32,6 +33,7 @@ const COPY = {
     nothingYet: "No skills to choose from yet. Upload one to add it.",
     failedContext: "skills",
     failedHint: "We could not load skills to choose from.",
+    partlyFailedHint: "Some skills could not be loaded.",
   },
 } as const;
 
@@ -117,7 +119,9 @@ export function AttachmentPicker({
         field={field}
         emptyHint={field.hasQuery ? copy.noMatches : copy.nothingYet}
         failedContext={copy.failedContext}
-        failedHint={copy.failedHint}
+        failedHint={
+          field.hits.length > 0 ? copy.partlyFailedHint : copy.failedHint
+        }
       />
     </div>
   );
