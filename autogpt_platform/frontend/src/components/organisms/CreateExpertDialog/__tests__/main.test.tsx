@@ -11,6 +11,7 @@ import {
 import {
   getGetV2ListMarketplaceSkillsMockHandler200,
   getGetV2ListStoreAgentsMockHandler200,
+  getGetV2ListStoreAgentsResponseMock200,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
@@ -847,19 +848,19 @@ test("one list failing keeps the other's results and offers a retry for the rest
     await screen.findByText("Some workflows could not be loaded."),
   ).toBeDefined();
 
+  const [storeAgent] = getGetV2ListStoreAgentsResponseMock200().agents;
   server.use(
     getGetV2ListStoreAgentsMockHandler200({
-      agents: [],
+      agents: [{ ...storeAgent, agent_name: "Lead finder" }],
       pagination: emptyPage(),
     }),
   );
   await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
 
-  await waitFor(() =>
-    expect(
-      screen.queryByText("Some workflows could not be loaded."),
-    ).toBeNull(),
-  );
+  // The card also hides while the retry runs, so the row that only the retry
+  // can bring is what shows it succeeded.
+  expect(await screen.findByText("Lead finder")).toBeDefined();
+  expect(screen.queryByText("Some workflows could not be loaded.")).toBeNull();
   expect(screen.getByText("Weekly report")).toBeDefined();
   expect(pushMock).not.toHaveBeenCalled();
 });
