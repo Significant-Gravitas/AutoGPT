@@ -476,7 +476,9 @@ class _ToggleScheduleTool(BaseTool):
         )
 
 
-def _passed_one_shot(job: GraphExecutionJobInfo | CopilotTurnJobInfo) -> datetime | None:
+def _passed_one_shot(
+    job: GraphExecutionJobInfo | CopilotTurnJobInfo,
+) -> datetime | None:
     """When a one-shot schedule whose time has passed was due, else None.
 
     Resumed, it would fire at once, and missed fires are not replayed. A
