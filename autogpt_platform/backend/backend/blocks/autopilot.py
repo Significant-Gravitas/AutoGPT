@@ -41,7 +41,7 @@ from backend.copilot.permissions import (
     validate_block_identifiers,
 )
 from backend.copilot.providers import SUPPORTED_PROVIDERS
-from backend.data.db_accessors import credit_db, live_resource_lease
+from backend.data.db_accessors import credit_db
 from backend.data.model import CredentialsField, CredentialsMetaInput, SchemaField
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import BlockExecutionError
@@ -442,34 +442,32 @@ class AutoPilotBlock(Block):
         """Create a new chat session and return its ID (mockable for tests)."""
         from backend.copilot.model import create_chat_session  # avoid circular import
 
-        async with live_resource_lease(
+        # A check, not a lease: the session is made in a call that checks the
+        # user's access there again (`backend.copilot.db.create_chat_session`).
+        if not await credit_db().has_live_resource_access(
             user_id, organization_id, team_id, "create"
-        ) as allowed:
-            if not allowed:
-                raise BlockExecutionError(
-                    "The selected workspace is no longer available.",
-                    "AutoPilotBlock",
-                    AUTOPILOT_BLOCK_ID,
-                )
-            action = create_chat_session(
-                user_id,
-                dry_run=dry_run,
-                organization_id=organization_id,
-                team_id=team_id,
-                # The run's expert scope: its grants and tools follow the
-                # session.
-                expert_id=expert_id,
-                # The prompt of a graph run is machine-authored and may quote
-                # untrusted upstream data, so this session must not reach the
-                # tools that restaff the user's team.
-                origin="automation",
-                text_only_result=True,
-                llm_auth_provider=llm_auth_provider,
-                llm_credential_id=llm_credential_id,
+        ):
+            raise BlockExecutionError(
+                "The selected workspace is no longer available.",
+                "AutoPilotBlock",
+                AUTOPILOT_BLOCK_ID,
             )
-            session = (
-                await allowed.run(action) if hasattr(allowed, "run") else await action
-            )
+        session = await create_chat_session(
+            user_id,
+            dry_run=dry_run,
+            organization_id=organization_id,
+            team_id=team_id,
+            # The run's expert scope: its grants and tools follow the
+            # session.
+            expert_id=expert_id,
+            # The prompt of a graph run is machine-authored and may quote
+            # untrusted upstream data, so this session must not reach the
+            # tools that restaff the user's team.
+            origin="automation",
+            text_only_result=True,
+            llm_auth_provider=llm_auth_provider,
+            llm_credential_id=llm_credential_id,
+        )
         if (session.organization_id, session.team_id, session.expert_id) != (
             organization_id,
             team_id,
@@ -1093,42 +1091,38 @@ async def _enqueue_for_recovery(
             )
             return
 
-        async with live_resource_lease(
+        # A check, not a lease: the turn checks again when it starts.
+        if not await credit_db().has_live_resource_access(
             user_id, organization_id, team_id, "execute"
-        ) as allowed:
-            if not allowed:
-                logger.warning(
-                    "AutoPilot session %s: workspace access revoked", session_id[:12]
-                )
-                return
-            try:
-                action = asyncio.wait_for(
-                    schedule_turn(
-                        session_id=session_id,
-                        user_id=user_id,
-                        turn_id=str(uuid.uuid4()),
-                        message=message,
-                        tool_call_id=_AUTOPILOT_TOOL_CALL_ID,
-                        tool_name=_AUTOPILOT_TOOL_NAME,
-                        organization_id=organization_id,
-                        team_id=team_id,
-                        llm_auth_provider=session.metadata.llm_auth_provider,
-                        llm_credential_id=session.metadata.llm_credential_id,
-                        permissions=without_render_ui(permissions),
-                    ),
-                    timeout=10,
-                )
-                if hasattr(allowed, "run"):
-                    await allowed.run(action)
-                else:
-                    await action
-            except (ConcurrentTurnLimitError, SessionNotIdle, TreeRefusal) as declined:
-                logger.warning(
-                    "AutoPilot session %s: recovery not started (%s)",
-                    session_id[:12],
-                    type(declined).__name__,
-                )
-                return
+        ):
+            logger.warning(
+                "AutoPilot session %s: workspace access revoked", session_id[:12]
+            )
+            return
+        try:
+            await asyncio.wait_for(
+                schedule_turn(
+                    session_id=session_id,
+                    user_id=user_id,
+                    turn_id=str(uuid.uuid4()),
+                    message=message,
+                    tool_call_id=_AUTOPILOT_TOOL_CALL_ID,
+                    tool_name=_AUTOPILOT_TOOL_NAME,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                    llm_auth_provider=session.metadata.llm_auth_provider,
+                    llm_credential_id=session.metadata.llm_credential_id,
+                    permissions=without_render_ui(permissions),
+                ),
+                timeout=10,
+            )
+        except (ConcurrentTurnLimitError, SessionNotIdle, TreeRefusal) as declined:
+            logger.warning(
+                "AutoPilot session %s: recovery not started (%s)",
+                session_id[:12],
+                type(declined).__name__,
+            )
+            return
         logger.info("AutoPilot session %s enqueued for recovery", session_id[:12])
     except Exception:
         logger.warning(

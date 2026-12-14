@@ -36,18 +36,18 @@ _SVC = "backend.copilot.sdk.service"
 FOLLOW_UP = "What about tomorrow?"
 
 
-@contextlib.asynccontextmanager
-async def _allow_live_resource_lease(*_args, **_kwargs):
-    yield True
-
-
 @pytest.fixture(autouse=True)
 def allow_workspace_access():
-    """Queueing a follow-up holds a live lease on the chat's workspace and
-    checks the chat is still in it; no database manager runs here to answer."""
+    """Queueing a follow-up checks its sender's access to the chat's workspace
+    and that the chat is still in it; no database manager runs here to
+    answer."""
     with (
         patch.object(
-            pending_message_helpers, "live_resource_lease", _allow_live_resource_lease
+            pending_message_helpers,
+            "credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
         ),
         patch.object(
             pending_message_helpers, "require_exact_chat_session_scope", AsyncMock()

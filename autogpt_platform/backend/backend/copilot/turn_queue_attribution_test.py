@@ -20,11 +20,6 @@ from backend.copilot.usage_activation import UsageActivationUnavailable
 from backend.data.pro_activation import UsageActivationState
 
 
-@asynccontextmanager
-async def _allowed_lease(*_args, **_kwargs):
-    yield True
-
-
 @pytest.fixture
 def fifo(monkeypatch: pytest.MonkeyPatch):
     @asynccontextmanager
@@ -49,7 +44,11 @@ def fifo(monkeypatch: pytest.MonkeyPatch):
     session.metadata.llm_credential_id = None
     monkeypatch.setattr(turn_queue, "chat_db", lambda: db)
     monkeypatch.setattr(utils, "chat_db", lambda: db)
-    monkeypatch.setattr(turn_queue, "live_resource_lease", _allowed_lease)
+    monkeypatch.setattr(
+        turn_queue,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
     monkeypatch.setattr(turn_queue, "require_exact_chat_session_scope", AsyncMock())
     monkeypatch.setattr(turn_queue, "_get_session_lock", lock)
     monkeypatch.setattr(turn_queue, "invalidate_session_cache", AsyncMock())
