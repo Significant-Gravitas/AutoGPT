@@ -656,6 +656,51 @@
     }
   },
   {
+    "name": "mcp_datadog",
+    "display_name": "Datadog",
+    "description": "Search logs, metrics, traces and monitors, investigate incidents and errors, and manage dashboards, notebooks and cases in Datadog.",
+    "mcp_server": {
+      "documentation_url": "https://docs.datadoghq.com/mcp_server/",
+      "setup_instructions": "Choose the Datadog site your account uses (check the address of your Datadog web app), then sign in with your Datadog account. Your existing Datadog permissions apply. Or use a Datadog Personal or Service Access Token. Only the core set of tools is on by default; to enable more, use the Custom URL option with a toolsets query parameter. Datadog for Government sites are not supported.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "server_url_options": [
+        {
+          "label": "US1",
+          "url": "https://mcp.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "US3",
+          "url": "https://mcp.us3.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "US5",
+          "url": "https://mcp.us5.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "EU1",
+          "url": "https://mcp.datadoghq.eu/v1/mcp"
+        },
+        {
+          "label": "AP1",
+          "url": "https://mcp.ap1.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "AP2",
+          "url": "https://mcp.ap2.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "UK1",
+          "url": "https://mcp.uk1.datadoghq.com/v1/mcp"
+        }
+      ],
+      "icon_id": "datadog"
+    }
+  },
+  {
     "name": "mcp_datarobot",
     "display_name": "DataRobot",
     "description": "Access DataRobot's managed Global MCP tools.",
