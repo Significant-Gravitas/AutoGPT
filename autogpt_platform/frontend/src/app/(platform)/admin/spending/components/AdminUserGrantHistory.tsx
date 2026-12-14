@@ -98,7 +98,7 @@ export async function AdminUserGrantHistory({
                 <span className="inline-flex items-center gap-1">
                   Starting Balance (computed)
                   <InformationTooltip
-                    description="Worked out as Ending Balance minus Amount. It is not stored in the ledger."
+                    description="Worked out from Ending Balance by undoing this row's Amount: money added is taken off, money spent is added back. It is not stored in the ledger."
                     iconSize={16}
                   />
                 </span>
