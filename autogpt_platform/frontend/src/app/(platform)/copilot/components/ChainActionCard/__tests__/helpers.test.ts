@@ -68,8 +68,7 @@ describe("toConnectorRows", () => {
     const later = discordRequest(["oauth2"]);
     const rows = toConnectorRows([first, later], []);
 
-    rows[0].fillMissing?.();
-    expect(later.onChange).not.toHaveBeenCalled();
+    expect(rows[0].fillMissing).toBeUndefined();
     expect(rows).toHaveLength(2);
     expect(rows[1].selected).toBeUndefined();
   });

@@ -102,15 +102,16 @@ export interface ConnectorRow {
    *  reports the FIRST target's value, so without this a second card asking
    *  for the same provider reads as answered while its field is still empty. */
   hasUnansweredTarget: boolean;
+  /** Copy a shared selection to unanswered fields without reporting a sign-in. */
   fillMissing?: () => void;
   /** Saved credentials a merged card reported refused. None is usable until
    *  the user signs in to it again from this row. */
   rejectedCredentialIds: string[];
 }
 
-/** Groups compatible requests by provider, host and credential types. Two tools asking for
- *  GitHub is one "Connect GitHub", and connecting it answers both. Fields
- *  whose provider can't be resolved are dropped — nothing to connect. */
+/** Group requests by provider, host and credential types. Two compatible
+ *  GitHub requests share one "Connect GitHub" row that answers both.
+ *  Skip fields whose provider cannot be resolved. */
 export function toConnectorRows(
   requests: ConnectorRequest[],
   providers: ProviderMetadata[],
@@ -185,7 +186,7 @@ export function toConnectorRows(
       expertGrant: row.expertGrant,
       hasUnansweredTarget: conflict || (!!selected && missing.length > 0),
       fillMissing:
-        selected && missing.length > 0 && !conflict
+        selected && missing.length > 0 && !conflict && !row.expertGrant
           ? () =>
               missing.forEach(({ request, key }) =>
                 request.onChange(key, selected),

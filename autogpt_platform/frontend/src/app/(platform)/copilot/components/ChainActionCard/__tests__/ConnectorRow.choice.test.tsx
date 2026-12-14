@@ -1,7 +1,13 @@
 import type { ExistingCredentialsOffer } from "@/components/contextual/CredentialsInput/components/ConnectCredentialDialog/helpers";
 import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectorRow } from "../ConnectorRow";
@@ -153,7 +159,7 @@ describe("ConnectorRow with several saved accounts for one provider", () => {
     expect(screen.getByText("Connected")).toBeDefined();
   });
 
-  it("fills a matching card that arrives after the first auto-selection", () => {
+  it("fills a matching card that arrives after the first auto-selection", async () => {
     const first: ConnectorRequest = {
       id: "first",
       fields: [["account", row().schema]],
@@ -164,9 +170,11 @@ describe("ConnectorRow with several saved accounts for one provider", () => {
     const second = { ...first, id: "second", onChange: vi.fn() };
     const [initial] = toConnectorRows([first], []);
     const view = renderRow(initial, [work]);
-    expect(first.onChange).toHaveBeenCalledWith(
-      "account",
-      expect.objectContaining({ id: work.id }),
+    await waitFor(() =>
+      expect(first.onChange).toHaveBeenCalledWith(
+        "account",
+        expect.objectContaining({ id: work.id }),
+      ),
     );
 
     const selected = { ...work, type: "api_key" as const };
@@ -176,12 +184,42 @@ describe("ConnectorRow with several saved accounts for one provider", () => {
     );
     view.rerender(<StatefulRow current={merged} />);
 
-    expect(second.onChange).toHaveBeenCalledWith("account", selected);
-    expect(first.onChange).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(second.onChange).toHaveBeenCalledWith("account", selected);
+      expect(first.onChange).toHaveBeenCalledTimes(1);
+      expect(first.onConnected).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps a late card empty when it reports another saved account was refused", async () => {
+    const first: ConnectorRequest = {
+      id: "first",
+      fields: [["account", row().schema]],
+      selected: { account: { ...work, type: "api_key" } },
+      onChange: vi.fn(),
+      onConnected: vi.fn(),
+    };
+    const late: ConnectorRequest = {
+      ...first,
+      id: "late",
+      selected: {},
+      rejectedCredentialId: personal.id,
+      onChange: vi.fn(),
+    };
+    const [initial] = toConnectorRows([first], []);
+    const view = renderRow(initial, [work, personal]);
+    const [merged] = toConnectorRows([first, late], []);
+    view.rerender(<StatefulRow current={merged} />);
+
+    expect(
+      await screen.findByRole("button", { name: "Reconnect" }),
+    ).toBeDefined();
+    expect(late.onChange).not.toHaveBeenCalled();
+    expect(first.onChange).not.toHaveBeenCalled();
     expect(first.onConnected).not.toHaveBeenCalled();
   });
 
-  it("does not overwrite differing selections when cards merge", () => {
+  it("does not fill an empty third card when the first two accounts differ", async () => {
     const cards = [work, personal].map(
       (account): ConnectorRequest => ({
         id: account.id,
@@ -191,9 +229,14 @@ describe("ConnectorRow with several saved accounts for one provider", () => {
         onConnected: vi.fn(),
       }),
     );
+    cards.push({ ...cards[0], id: "empty", selected: {}, onChange: vi.fn() });
     const [merged] = toConnectorRows(cards, []);
+    expect(merged.fillMissing).toBeUndefined();
     renderRow(merged, [work, personal]);
 
+    expect(
+      await screen.findByRole("button", { name: "Connect" }),
+    ).toBeDefined();
     expect(merged.hasUnansweredTarget).toBe(true);
     for (const card of cards) expect(card.onChange).not.toHaveBeenCalled();
   });

@@ -203,7 +203,9 @@ export function ConnectorRow({ row }: Props) {
       return;
     }
     if (row.selected) {
-      if (selectedStillFits) row.fillMissing?.();
+      // A late card can report a different account was refused. As with
+      // initial selection, leave that card for the user to reconnect.
+      if (selectedStillFits && !hasRefusedAccount) row.fillMissing?.();
       return;
     }
     // The account just signed in with wins over the others that also fit.
