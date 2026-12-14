@@ -1,6 +1,6 @@
 """Tests for ListSchedulesTool and DeleteScheduleTool."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -624,6 +624,38 @@ async def test_an_archived_experts_paused_schedule_is_out_of_reach(
 
     assert isinstance(result, ErrorResponse) and result.error == "schedule_not_found"
     getattr(mock_client, method).assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("due_in", "refused"),
+    [(timedelta(minutes=-1), True), (timedelta(hours=1), False)],
+    ids=["passed", "ahead"],
+)
+@pytest.mark.asyncio
+async def test_a_one_shot_whose_time_has_passed_is_not_resumed(
+    session, due_in: timedelta, refused: bool
+):
+    """Resumed, a paused one-shot that was due would fire at once, and missed
+    fires are not replayed. One still ahead resumes as any schedule does."""
+    job = _make_copilot_info().model_copy(
+        update={"run_at": datetime.now(timezone.utc) + due_in, "next_run_time": ""}
+    )
+    mock_client = AsyncMock()
+    mock_client.get_execution_schedules = AsyncMock(return_value=[job])
+    mock_client.resume_schedule = AsyncMock(return_value=True)
+
+    with patch(f"{_SCHEDULES_PATH}.get_scheduler_client", return_value=mock_client):
+        result = await ResumeScheduleTool()._execute(
+            user_id=_USER, session=session, schedule_id=job.id
+        )
+
+    if refused:
+        assert isinstance(result, ErrorResponse)
+        assert result.error == "schedule_expired"
+        mock_client.resume_schedule.assert_not_awaited()
+    else:
+        assert isinstance(result, ScheduleToggledResponse)
+        mock_client.resume_schedule.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 """Tools for listing and deleting scheduled jobs (agent runs + copilot turns)."""
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from prisma.enums import APIKeyPermission
@@ -416,13 +417,21 @@ class _ToggleScheduleTool(BaseTool):
                 session_id=session_id,
             )
         scheduler = get_scheduler_client()
-        if (
-            await _find_scoped_schedule(scheduler, user_id, session, schedule_id)
-            is None
-        ):
+        job = await _find_scoped_schedule(scheduler, user_id, session, schedule_id)
+        if job is None:
             return ErrorResponse(
                 message=f"Schedule '{schedule_id}' not found.",
                 error="schedule_not_found",
+                session_id=session_id,
+            )
+        if not self._pause and (due := _passed_one_shot(job)):
+            return ErrorResponse(
+                message=(
+                    f"Schedule {schedule_id} was due at {due.isoformat()}, which "
+                    "has passed, so resuming it would run it at once. Schedule a "
+                    "new one instead."
+                ),
+                error="schedule_expired",
                 session_id=session_id,
             )
         try:
@@ -465,6 +474,18 @@ class _ToggleScheduleTool(BaseTool):
             title="Paused a schedule" if self._pause else "Resumed a schedule",
             schedule_id=result.schedule_id,
         )
+
+
+def _passed_one_shot(job: GraphExecutionJobInfo | CopilotTurnJobInfo) -> datetime | None:
+    """When a one-shot schedule whose time has passed was due, else None.
+
+    Resumed, it would fire at once, and missed fires are not replayed. A
+    recurring schedule resumes at its next time instead.
+    """
+    if not isinstance(job, CopilotTurnJobInfo) or job.run_at is None:
+        return None
+    due = job.run_at if job.run_at.tzinfo else job.run_at.replace(tzinfo=timezone.utc)
+    return due if due <= datetime.now(timezone.utc) else None
 
 
 class PauseScheduleTool(_ToggleScheduleTool):

@@ -514,6 +514,7 @@ async def test_a_branch_needs_the_permission_for_what_it_does(
         ),
         # A resumed schedule starts runs again, as a new one does.
         ("resume_schedule", [APIKeyPermission.WRITE_SCHEDULE], "RUN_AGENT"),
+        ("resume_schedule", [APIKeyPermission.RUN_AGENT], "WRITE_SCHEDULE"),
     ],
 )
 async def test_pausing_and_resuming_a_schedule_need_the_permissions_for_it(
