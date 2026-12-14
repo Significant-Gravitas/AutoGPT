@@ -1,5 +1,5 @@
 from backend.data.db_accessors import experts_db
-from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
+from backend.executor.scheduler_models import CopilotTurnJobInfo, GraphExecutionJobInfo
 
 Job = GraphExecutionJobInfo | CopilotTurnJobInfo
 

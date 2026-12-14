@@ -381,11 +381,6 @@ class GreetingDoneResponse(BaseModel):
     greeting_done: bool
 
 
-class RecordingUrlResponse(BaseModel):
-    url: str
-    mime_type: str | None = None
-
-
 class InterviewStartResponse(BaseModel):
     """The person's onboarding interview, open on the onboarding step."""
 
