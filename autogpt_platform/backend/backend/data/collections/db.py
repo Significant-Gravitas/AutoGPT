@@ -317,7 +317,7 @@ async def group_rows(
     fields = FieldSet(_fields(found))
     field = fields.require(group_by)
     today = await _reading_day(user_id, today, conditions or [])
-    params = Params(user_id, found.id, today=today)
+    params = Params(user_id, found.id, today=today, zone=await owner_zone(user_id))
     label = group_expr(field, bucket, params)
     value = aggregate_expr(fields, aggregate, params)
     where = where_conditions(fields, conditions or [], params)
@@ -447,11 +447,14 @@ async def change_schema(
     user_id: str, collection: str, change: SchemaChange, *, writer: Writer
 ) -> CollectionInfo:
     """A change to a collection's name, fields or key, by the owner or Otto."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
         if change.rename and _name_key(change.rename) != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)
-        updated = await apply_schema_change(tx, locked, change, outside=writer != OWNER)
+        updated = await apply_schema_change(
+            tx, locked, change, outside=writer != OWNER, zone=zone
+        )
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
     return _info(updated, count)
 

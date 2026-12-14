@@ -5,8 +5,9 @@ bound parameter; the SQL text holds nothing a design, a block input or a
 person typed.
 """
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .fields import FieldSet, coerce
 from .model import (
@@ -30,9 +31,9 @@ _STORED_TIME = "____-__-__T__:__:__Z"
 class Params:
     def __init__(self, *initial: Any, today: date | None = None, zone: str = "UTC"):
         self.values: list[Any] = list(initial)
-        self.today = today or datetime.now(UTC).date()
-        # The owner's time zone, which a stored time's day is read in.
+        # The owner's time zone, which a stored time's day and today are read in.
         self.zone = zone
+        self.today = today or datetime.now(ZoneInfo(zone)).date()
 
     def add(self, value: Any) -> str:
         self.values.append(value)
@@ -114,7 +115,7 @@ def group_expr(field: CollectionField, bucket: str | None, params: Params) -> st
             f"A chart groups by a select or a date field; '{field.name}' is "
             f"{field.type.value}"
         )
-    day = f"left({_text(name)}, 10)"
+    day = _day(name, params)
     if bucket == "month":
         return f"left({day}, 7)"
     if bucket == "week":
@@ -191,7 +192,7 @@ def _relative(field: CollectionField, op: str, value: Any, params: Params) -> st
         raise CollectionError(
             f"'{op}' applies to date fields; '{field.name}' is {field.type.value}"
         )
-    day = f"left({_text(params.add(field.name))}, 10)"
+    day = _day(params.add(field.name), params)
     today = params.today
     if op == "today":
         return f"{day} = {params.add(today.isoformat())}"

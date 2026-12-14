@@ -57,10 +57,18 @@ class SchemaChange(BaseModel):
 
 
 async def apply_schema_change(
-    tx: Any, locked: Collection, change: SchemaChange, *, outside: bool
+    tx: Any,
+    locked: Collection,
+    change: SchemaChange,
+    *,
+    outside: bool,
+    zone: str = "UTC",
 ) -> Collection:
-    """*outside*: the change is not the owner's, so a name it gives is outside text."""
-    fields = FieldSet([CollectionField.model_validate(f) for f in locked.fields])
+    """*outside*: the change is not the owner's, so a name it gives is outside text.
+    A retype reads a time typed without a zone in *zone*, the owner's."""
+    fields = FieldSet(
+        [CollectionField.model_validate(f) for f in locked.fields], zone=zone
+    )
     key_field = locked.keyField
     key_removed = False
     for name in change.remove_fields:
@@ -165,7 +173,7 @@ async def _retype(
     # A select and a multi-select keep every option, used or not, in its order.
     options = list(field.options) if {field.type, to} <= _CHOICES else []
     target = CollectionField(name=field.name, type=to, unit=field.unit, options=options)
-    staged = FieldSet([target])
+    staged = FieldSet([target], zone=fields.zone)
     updates: list[dict[str, Any]] = []
     failed: list[str] = []
     async for cell in _cells(tx, collection_id, field.name):
