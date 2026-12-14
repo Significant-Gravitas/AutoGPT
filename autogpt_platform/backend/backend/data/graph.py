@@ -44,9 +44,12 @@ from backend.blocks import get_block, get_block_definition, get_blocks
 from backend.blocks._base import Block, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
 from backend.blocks.own_model_lists import own_model_replacements
-from backend.data.llm_registry.llm_models import is_llm_model_field
+from backend.data.llm_registry.llm_models import (
+    LEGACY_MODEL_MAPPINGS,
+    LLMModel,
+    is_llm_model_field,
+)
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
