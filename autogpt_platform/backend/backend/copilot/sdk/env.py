@@ -9,6 +9,7 @@ circular import through ``executor`` → ``credit`` → ``block_cost_config``).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from typing import Any
@@ -24,6 +25,7 @@ from backend.copilot.sdk.subscription import host_login_env, validate_subscripti
 # A singleton would require importing service.py which causes the circular dep
 # this module was created to avoid.
 config = ChatConfig()
+logger = logging.getLogger(__name__)
 
 # Both launch paths check the CLI binary themselves (``cli_version``), from the
 # allowlisted environment. The SDK's own check takes no environment, so before
@@ -138,8 +140,8 @@ def build_sdk_env(
 
     *model* is the resolved SDK model slug (e.g. ``"moonshotai/kimi-k2.6"``
     or ``"anthropic/claude-sonnet-4-6"``).  Used to gate model-specific env
-    vars (currently: ``CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`` is skipped for
-    Moonshot since the cache-cost rationale doesn't apply there).
+    vars (``CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`` is skipped for Moonshot) and
+    the provider restriction, which only applies to Claude-only sessions.
 
     *enable_computer_use_beta* opts the CLI into the Anthropic
     ``computer-use-2025-11-24`` beta header via the ``ANTHROPIC_BETAS``
@@ -271,7 +273,9 @@ def build_sdk_env(
             parts.append(f"x-user-id: {_safe(user_id)}")
         if parts:
             env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(parts)
-        env["CLAUDE_CODE_EXTRA_BODY"] = _broadcast_extra_body(session_id, user_id)
+        env["CLAUDE_CODE_EXTRA_BODY"] = _broadcast_extra_body(
+            session_id, user_id, model
+        )
 
     # --- Common: workspace isolation + security hardening (all modes) ---
     # A per-session temp dir of the backend's own (fixes /tmp/claude-0/
@@ -292,6 +296,10 @@ def build_sdk_env(
     # CLI has been closed, killing the sub-agent and losing its work.  This
     # also stops the CLI from moving long tool calls to the background.
     env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
+    # Run every sub-agent on the turn's model; without _FORCE the Agent tool's
+    # ``model`` argument and an agent type's own model both override ``inherit``.
+    env["CLAUDE_CODE_SUBAGENT_MODEL"] = "inherit"
+    env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = "1"
     # Keep TodoWrite, the checklist the UI renders; the CLI otherwise swaps in
     # its TaskCreate/TaskUpdate tools.
     env["CLAUDE_CODE_ENABLE_TASKS"] = "0"
@@ -401,10 +409,12 @@ def _autocompact_pct_for_model(model: str | None) -> int:
     return pct
 
 
-def _broadcast_extra_body(session_id: str | None, user_id: str | None) -> str:
+def _broadcast_extra_body(
+    session_id: str | None, user_id: str | None, model: str | None
+) -> str:
     """``CLAUDE_CODE_EXTRA_BODY``: JSON the CLI merges into every request body
     (main turn, sub-agents, compaction), carrying the fields OpenRouter
-    Broadcast attributes a generation by.
+    Broadcast attributes a generation by, and the providers to route it to.
 
     ``metadata.user_id`` replaces the CLI's own (a JSON blob of its device and
     session ids) so that every user field on the request names the same
@@ -415,4 +425,29 @@ def _broadcast_extra_body(session_id: str | None, user_id: str | None) -> str:
     )
     if user_id:
         body["metadata"] = {"user_id": body["user"]}
+    claude_only = _is_claude_model(model) and (
+        not config.claude_agent_fallback_model
+        or _is_claude_model(config.claude_agent_fallback_model)
+    )
+    if config.openrouter_provider_order and claude_only:
+        body["provider"] = {
+            "order": list(config.openrouter_provider_order),
+            "only": list(config.openrouter_provider_order),
+            "allow_fallbacks": False,
+        }
+    elif config.openrouter_provider_order:
+        logger.info(
+            "Skipping CHAT_OPENROUTER_PROVIDER_ORDER: requires Claude-only "
+            "primary and fallback models (model=%r, fallback=%r)",
+            model,
+            config.claude_agent_fallback_model,
+        )
     return json.dumps(body)
+
+
+def _is_claude_model(model: str | None) -> bool:
+    """Whether *model* is an Anthropic slug, routed (``anthropic/…``) or
+    bare (``claude-…``)."""
+    return model is not None and model.strip().lower().startswith(
+        ("anthropic/", "claude-")
+    )

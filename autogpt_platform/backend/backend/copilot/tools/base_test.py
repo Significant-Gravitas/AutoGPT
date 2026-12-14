@@ -20,6 +20,7 @@ from backend.copilot.google_data_redaction import (
 from backend.copilot.llm_attribution import set_turn_trace_id
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import SubscriptionTier
+from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import (
     _DIGEST_PREVIEW_CHARS,
     _DIGEST_THRESHOLD,
@@ -864,6 +865,95 @@ class TestRefusalStatus:
         assert output.success is not external_caller
 
 
+def _response_models() -> list[type[ToolResponseBase]]:
+    """Every tool response model the tools' own modules define. The registry
+    imports every tool, so each module has defined its models by now."""
+    assert TOOL_REGISTRY
+    found: set[type[ToolResponseBase]] = set()
+    pending = list(ToolResponseBase.__subclasses__())
+    while pending:
+        model = pending.pop()
+        if model not in found:
+            found.add(model)
+            pending.extend(model.__subclasses__())
+    return sorted(
+        (model for model in found if not model.__module__.endswith("_test")),
+        key=lambda model: (model.__module__, model.__name__),
+    )
+
+
+class TestSessionIdForTheCaller:
+    """An External API client's session is made for its one call, so its id
+    means nothing to the client and is left out; chat keeps it."""
+
+    @pytest.mark.parametrize("external_caller", [False, True])
+    @pytest.mark.parametrize("fails", [False, True], ids=["a result", "a failure"])
+    @pytest.mark.asyncio
+    async def test_only_chat_gets_the_session_id(
+        self, external_caller: bool, fails: bool
+    ):
+        session = ChatSession.new("u1", dry_run=False, origin="automation")
+        session.external_caller = external_caller
+
+        output = await _answering_tool(fails).execute("u1", session, "call-1")
+
+        reply = json.loads(output.output)
+        assert reply["type"] == "error"
+        assert reply.get("session_id") == (
+            None if external_caller else session.session_id
+        )
+
+    @pytest.mark.asyncio
+    async def test_after_an_external_call_a_response_names_its_session_again(self):
+        session = ChatSession.new("u1", dry_run=False, origin="automation")
+        session.external_caller = True
+        await _answering_tool(fails=False).execute("u1", session, "call-1")
+
+        later = ErrorResponse(message="Later", session_id="chat-1")
+
+        assert json.loads(later.model_dump_json())["session_id"] == "chat-1"
+
+    @pytest.mark.parametrize(
+        "model", _response_models(), ids=lambda model: model.__name__
+    )
+    def test_a_response_keeps_its_fields_in_the_json_schema(
+        self, model: type[ToolResponseBase]
+    ):
+        """The OpenAPI document and the frontend's types are built from it, and
+        a return annotation on the serializer would replace it."""
+        serialized = model.model_json_schema(mode="serialization")
+        validated = model.model_json_schema(mode="validation")
+        excluded = {name for name, field in model.model_fields.items() if field.exclude}
+
+        assert set(serialized.get("properties", {})) == (
+            set(validated.get("properties", {})) - excluded
+        )
+
+
+def _answering_tool(fails: bool) -> BaseTool:
+    """A tool that answers with its session's id, or raises."""
+
+    class _Answers(BaseTool):
+        @property
+        def name(self) -> str:
+            return "answering_tool"
+
+        @property
+        def description(self) -> str:
+            return "answers"
+
+        @property
+        def parameters(self) -> dict:
+            return {"type": "object", "properties": {}}
+
+        async def _execute(self, user_id, session, **kwargs):
+            if fails:
+                raise RuntimeError("the store is down")
+            return ErrorResponse(message="No", session_id=session.session_id)
+
+    return _Answers()
+
+
 class TestGateEnforcement:
     """`BaseTool.execute` must consult the auto-mode gate, and must consult it
     AFTER the envelope check.
@@ -963,7 +1053,7 @@ class TestGateEnforcement:
         reviews = MagicMock()
         with (
             patch(
-                "backend.copilot.gate.is_feature_enabled",
+                "backend.copilot.gate.get_flag_variant",
                 new=AsyncMock(return_value=False),
             ),
             patch("backend.copilot.gate.chat_rules.get_redis_async", new=redis),

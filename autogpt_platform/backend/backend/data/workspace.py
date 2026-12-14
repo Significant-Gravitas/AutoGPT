@@ -25,6 +25,13 @@ from backend.data.workspace_scope import (
     resolve_expert_workspace_scope,
 )
 from backend.util.json import SafeJson
+from backend.util.platform_payment import is_platform_payment_enabled
+from backend.util.sql import escape_like
+from backend.util.text_limits import (
+    MAX_FILE_NAME_LENGTH,
+    MAX_FILE_PATH_LENGTH,
+    MAX_MIME_TYPE_LENGTH,
+)
 
 if TYPE_CHECKING:
     # Imported for typing only: workspace_folder imports this module.
@@ -277,13 +284,39 @@ async def _live_size(tx: Prisma, workspace_id: str, replacing: Collection[str]) 
     return max(0, int(rows[0]["used"]) - sum(f.sizeBytes for f in replaced))
 
 
+class FileAttributeTooLongError(ValueError):
+    """A workspace file's name, path or MIME type is longer than a row keeps."""
+
+
+def require_storable_file_attributes(
+    name: str, path: str, mime_type: str | None
+) -> None:
+    """Refuse a file whose name, virtual path or MIME type is over its limit,
+    before anything is stored."""
+    for label, value, limit in (
+        ("File name", name, MAX_FILE_NAME_LENGTH),
+        ("File path", path, MAX_FILE_PATH_LENGTH),
+        ("MIME type", mime_type or "", MAX_MIME_TYPE_LENGTH),
+    ):
+        if len(value) > limit:
+            raise FileAttributeTooLongError(
+                f"{label} is too long: {len(value)} characters, "
+                f"the limit is {limit}"
+            )
+
+
 def storage_limit_exceeded(used_bytes: int, limit_bytes: int) -> ValueError:
-    """The refusal every quota check raises; callers map its prefix."""
+    """The refusal every quota check raises; callers map its prefix. The
+    upload toast shows it, so it offers a plan only where there are plans."""
+    advice = (
+        "Delete some files or upgrade your plan for more storage."
+        if is_platform_payment_enabled()
+        else "Delete some files to free up space."
+    )
     return ValueError(
         "Storage limit exceeded. "
         f"You've used {format_bytes(used_bytes)} of your "
-        f"{format_bytes(limit_bytes)} quota. "
-        "Delete some files or upgrade your plan for more storage."
+        f"{format_bytes(limit_bytes)} quota. {advice}"
     )
 
 
@@ -449,62 +482,27 @@ async def list_workspace_files(
     Returns:
         List of WorkspaceFile instances
     """
-    scope_branches = _scope_branches(allowed_path_prefixes, include_user_files)
-    if scope_branches is not None and not scope_branches:
+    where = _files_where(
+        workspace_id,
+        path_prefix=path_prefix,
+        path_not_starts_with=path_not_starts_with,
+        include_deleted=include_deleted,
+        name_contains=name_contains,
+        metadata_equals=metadata_equals,
+        metadata_not_equals=metadata_not_equals,
+        folder_id=folder_id,
+        folder_ids=folder_ids,
+        root_only=root_only,
+        allowed_path_prefixes=allowed_path_prefixes,
+        include_user_files=include_user_files,
+        include_internal=include_internal,
+        created_after=created_after,
+        created_before=created_before,
+    )
+    if where is None:
         return []
-    where_clause: UserWorkspaceFileWhereInput = {"workspaceId": workspace_id}
-
-    if not include_deleted:
-        where_clause["isDeleted"] = False
-
-    if not include_internal:
-        where_clause["isInternal"] = False
-
-    if folder_id:
-        where_clause["folderId"] = folder_id
-    elif folder_ids is not None:
-        if not folder_ids:
-            return []
-        where_clause["folderId"] = {"in": folder_ids}
-    elif root_only:
-        where_clause["folderId"] = None
-
-    if path_prefix:
-        # Normalize prefix
-        if not path_prefix.startswith("/"):
-            path_prefix = f"/{path_prefix}"
-        where_clause["path"] = {"startswith": path_prefix}
-
-    not_clause: list[UserWorkspaceFileWhereInput] = []
-    if path_not_starts_with:
-        if not path_not_starts_with.startswith("/"):
-            path_not_starts_with = f"/{path_not_starts_with}"
-        not_clause.append({"path": {"startswith": path_not_starts_with}})
-
-    if metadata_equals is not None:
-        where_clause["metadata"] = {"equals": SafeJson(metadata_equals)}
-
-    if metadata_not_equals is not None:
-        not_clause.append({"metadata": {"equals": SafeJson(metadata_not_equals)}})
-
-    if not_clause:
-        where_clause["NOT"] = not_clause
-
-    if name_contains:
-        where_clause["name"] = {"contains": name_contains, "mode": "insensitive"}
-
-    if created_after is not None and created_before is not None:
-        where_clause["createdAt"] = {"gte": created_after, "lt": created_before}
-    elif created_after is not None:
-        where_clause["createdAt"] = {"gte": created_after}
-    elif created_before is not None:
-        where_clause["createdAt"] = {"lt": created_before}
-
-    if scope_branches:
-        where_clause["AND"] = [{"OR": scope_branches}]
-
     files = await UserWorkspaceFile.prisma().find_many(
-        where=where_clause,
+        where=where,
         order={"createdAt": "desc"},
         take=limit,
         skip=offset,
@@ -526,13 +524,18 @@ def _scope_branches(
     if allowed_path_prefixes is None:
         return None
     branches: list[UserWorkspaceFileWhereInput] = [
-        {"path": {"startswith": prefix}} for prefix in allowed_path_prefixes
+        {"path": {"startswith": escape_like(prefix)}}
+        for prefix in allowed_path_prefixes
     ]
     if include_user_files:
         # The owner's own uploads: every path outside the managed roots, which
         # is the SQL form of ``workspace_scope.is_user_file_path``.
         branches.append(
-            {"NOT": [{"path": {"startswith": root}} for root in SHARED_ROOTS]}
+            {
+                "NOT": [
+                    {"path": {"startswith": escape_like(root)}} for root in SHARED_ROOTS
+                ]
+            }
         )
     return branches
 
@@ -565,12 +568,50 @@ async def count_workspace_files(
     Returns:
         Number of files
     """
+    where = _files_where(
+        workspace_id,
+        path_prefix=path_prefix,
+        include_deleted=include_deleted,
+        folder_id=folder_id,
+        folder_ids=folder_ids,
+        root_only=root_only,
+        allowed_path_prefixes=allowed_path_prefixes,
+        include_user_files=include_user_files,
+        include_internal=include_internal,
+    )
+    if where is None:
+        return 0
+    return await UserWorkspaceFile.prisma().count(where=where)
+
+
+def _files_where(
+    workspace_id: str,
+    *,
+    path_prefix: Optional[str] = None,
+    path_not_starts_with: Optional[str] = None,
+    include_deleted: bool = False,
+    name_contains: Optional[str] = None,
+    metadata_equals: Optional[dict] = None,
+    metadata_not_equals: Optional[dict] = None,
+    folder_id: Optional[str] = None,
+    folder_ids: Optional[list[str]] = None,
+    root_only: bool = False,
+    allowed_path_prefixes: Optional[list[str]] = None,
+    include_user_files: bool = False,
+    include_internal: bool = True,
+    created_after: Optional[datetime] = None,
+    created_before: Optional[datetime] = None,
+) -> Optional[UserWorkspaceFileWhereInput]:
+    """The filter :func:`list_workspace_files` documents, or ``None`` when it
+    can match nothing; built once so a count always totals the listing."""
     scope_branches = _scope_branches(allowed_path_prefixes, include_user_files)
     if scope_branches is not None and not scope_branches:
-        return 0
+        return None
     where_clause: UserWorkspaceFileWhereInput = {"workspaceId": workspace_id}
+
     if not include_deleted:
         where_clause["isDeleted"] = False
+
     if not include_internal:
         where_clause["isInternal"] = False
 
@@ -578,7 +619,7 @@ async def count_workspace_files(
         where_clause["folderId"] = folder_id
     elif folder_ids is not None:
         if not folder_ids:
-            return 0
+            return None
         where_clause["folderId"] = {"in": folder_ids}
     elif root_only:
         where_clause["folderId"] = None
@@ -587,12 +628,40 @@ async def count_workspace_files(
         # Normalize prefix
         if not path_prefix.startswith("/"):
             path_prefix = f"/{path_prefix}"
-        where_clause["path"] = {"startswith": path_prefix}
+        where_clause["path"] = {"startswith": escape_like(path_prefix)}
+
+    not_clause: list[UserWorkspaceFileWhereInput] = []
+    if path_not_starts_with:
+        if not path_not_starts_with.startswith("/"):
+            path_not_starts_with = f"/{path_not_starts_with}"
+        not_clause.append({"path": {"startswith": escape_like(path_not_starts_with)}})
+
+    if metadata_equals is not None:
+        where_clause["metadata"] = {"equals": SafeJson(metadata_equals)}
+
+    if metadata_not_equals is not None:
+        not_clause.append({"metadata": {"equals": SafeJson(metadata_not_equals)}})
+
+    if not_clause:
+        where_clause["NOT"] = not_clause
+
+    if name_contains:
+        where_clause["name"] = {
+            "contains": escape_like(name_contains),
+            "mode": "insensitive",
+        }
+
+    if created_after is not None and created_before is not None:
+        where_clause["createdAt"] = {"gte": created_after, "lt": created_before}
+    elif created_after is not None:
+        where_clause["createdAt"] = {"gte": created_after}
+    elif created_before is not None:
+        where_clause["createdAt"] = {"lt": created_before}
 
     if scope_branches:
         where_clause["AND"] = [{"OR": scope_branches}]
 
-    return await UserWorkspaceFile.prisma().count(where=where_clause)
+    return where_clause
 
 
 async def rename_workspace_file(
@@ -611,6 +680,9 @@ async def rename_workspace_file(
     file = await get_workspace_file(file_id, workspace_id)
     if file is None:
         return None
+    require_storable_file_attributes(
+        name, posixpath.join(posixpath.dirname(file.path), name), None
+    )
     folder = skill_owner_folder(
         posixpath.join(posixpath.dirname(file.path), "SKILL.md")
     )
@@ -755,31 +827,23 @@ def build_files_block(
 
 
 async def get_workspace_total_size(workspace_id: str) -> int:
-    """
-    Get the total size of all files in a workspace.
-
-    Queries Prisma directly (skipping Pydantic model conversion) and only
-    fetches the ``sizeBytes`` column to minimise data transfer.
-
-    Args:
-        workspace_id: The workspace ID
-
-    Returns:
-        Total size in bytes
-    """
-    files = await UserWorkspaceFile.prisma().find_many(
-        where={"workspaceId": workspace_id, "isDeleted": False},
-    )
-    return sum(f.sizeBytes for f in files)
+    """Total size in bytes of the workspace's live files."""
+    total, _ = await get_workspace_size_breakdown(workspace_id)
+    return total
 
 
 async def get_workspace_size_breakdown(workspace_id: str) -> tuple[int, int]:
     """The workspace's total size and the part of it held by files the user's
     lists leave out (``isInternal``: skill packages and Otto's working
-    files), from one scan. Internal files use the quota like any other."""
-    files = await UserWorkspaceFile.prisma().find_many(
+    files), summed by the database. Internal files use the quota like any other."""
+    rows = await UserWorkspaceFile.prisma().group_by(
+        by=["isInternal"],
         where={"workspaceId": workspace_id, "isDeleted": False},
+        sum={"sizeBytes": True},
     )
-    total = sum(f.sizeBytes for f in files)
-    internal = sum(f.sizeBytes for f in files if f.isInternal)
-    return total, internal
+    sizes = {
+        bool(row["isInternal"]): int((row.get("_sum") or {}).get("sizeBytes") or 0)
+        for row in rows
+    }
+    internal = sizes.get(True, 0)
+    return sizes.get(False, 0) + internal, internal

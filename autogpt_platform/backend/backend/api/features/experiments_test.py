@@ -27,9 +27,9 @@ def setup_app_auth(mock_jwt_user):
     app.dependency_overrides.clear()
 
 
-def _assignment(variant: str = "yearly-pro") -> ExperimentAssignment:
+def _assignment(variant: str = "no-charge-copy") -> ExperimentAssignment:
     return ExperimentAssignment(
-        experiment_key="subscription-pricing-page-initial-state",
+        experiment_key="trial-checkout-no-charge-copy",
         variant=variant,
         source="posthog",
         assigned_at=datetime(2026, 9, 2, tzinfo=UTC),
@@ -45,11 +45,13 @@ def test_get_assignment_assigns_for_the_caller(
         return_value=_assignment(),
     )
 
-    response = client.get("/assignments/subscription-pricing-page-initial-state")
+    response = client.get("/assignments/trial-checkout-no-charge-copy")
 
     assert response.status_code == 200, response.text
-    assert response.json()["variant"] == "yearly-pro"
-    assign.assert_awaited_once_with(test_user_id, Experiment.SUBSCRIPTION_PRICING)
+    assert response.json()["variant"] == "no-charge-copy"
+    assign.assert_awaited_once_with(
+        test_user_id, Experiment.TRIAL_CHECKOUT_NO_CHARGE_COPY
+    )
 
 
 def test_get_assignment_refuses_a_flag_that_is_not_a_declared_experiment(

@@ -63,7 +63,10 @@ async def test_replayed_refresh_drops_the_spent_token_and_fails_after_expiry(
 ):
     # Todoist answers a reused refresh token inside its 60 s window without one.
     post = _mock_token_endpoint(mocker, {"access_token": "a2", "expires_in": 3600})
-    clock = mocker.patch("time.time", return_value=1_750_000_000)
+    clock = mocker.patch(
+        "backend.integrations.oauth.todoist.time", return_value=1_750_000_000
+    )
+    mocker.patch("backend.integrations.oauth.base.time", new=clock)
     handler = _handler()
 
     fresh = await handler.refresh_tokens(_credentials())

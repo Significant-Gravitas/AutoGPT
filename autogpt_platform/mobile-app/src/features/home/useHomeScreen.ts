@@ -1,9 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
+import { useLocalSearchParams } from "expo-router";
 import { useRef, useState } from "react";
 
 import { isUploading } from "@/features/chat/attachmentHelpers";
 import { PLAN_REQUIRED_MESSAGE } from "@/features/chat/chatErrors";
 import { useAttachments } from "@/features/chat/useAttachments";
+import { hasAnalyticsKey, track } from "@/lib/analytics/client";
+import { readConsent } from "@/lib/analytics/consent";
+import { EVENTS } from "@/lib/analytics/rules";
 import { chatKeys, getSuggestedPrompts } from "@/lib/api/chat";
 import { ApiError } from "@/lib/api/client";
 import { expertKeys, listExperts } from "@/lib/api/experts";
@@ -11,6 +15,7 @@ import { getHome, homeKeys } from "@/lib/api/home";
 import { isSessionGone, signOut } from "@/lib/session";
 
 import { areaPrompts } from "./areaPrompts";
+import { recipientFromParam } from "./openHome";
 import {
   hasExistingWork,
   homeRows,
@@ -30,8 +35,22 @@ export function useHomeScreen() {
   const [isStarting, setIsStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const params = useLocalSearchParams<{ recipient?: string; at?: string }>();
   // null means Otto.
-  const [selectedID, setSelectedID] = useState<string | null>(null);
+  const [selectedID, setSelectedID] = useState<string | null>(() =>
+    recipientFromParam(params.recipient),
+  );
+  // Home stays mounted, so a later "new chat with this expert" link arrives as
+  // new params: pick its recipient once per request.
+  const [handledAt, setHandledAt] = useState(params.at);
+  if (params.at !== handledAt) {
+    setHandledAt(params.at);
+    setSelectedID(recipientFromParam(params.recipient));
+  }
+  // Asked once, the first time Home opens after sign-in; Settings changes it later.
+  const [asksConsent, setAsksConsent] = useState(
+    () => hasAnalyticsKey() && readConsent() === "unset",
+  );
   // State lands a render late; the ref stops a second tap in the same frame.
   const isStartingRef = useRef(false);
   const { data } = useQuery({
@@ -61,6 +80,11 @@ export function useHomeScreen() {
         prompts: ottoPrompts,
       });
 
+  function select(expertID: string | null) {
+    setSelectedID(expertID);
+    if (expertID) track(EVENTS.homeTeamMemberClicked, { expert_id: expertID });
+  }
+
   async function refresh() {
     setIsRefreshing(true);
     try {
@@ -68,6 +92,28 @@ export function useHomeScreen() {
     } finally {
       setIsRefreshing(false);
     }
+  }
+
+  /**
+   * Who a send goes to: null for Otto, undefined when it can't go yet. A
+   * "new chat with this expert" link can name someone the team list doesn't
+   * have yet (still loading, or cached from before they were hired), so look
+   * again rather than send it to Otto.
+   */
+  async function recipientID() {
+    if (selectedID === null || selected) return selected?.id ?? null;
+    const asked = selectedID;
+    const fresh = await experts.refetch();
+    const found = fresh.data?.find((expert) => expert.id === asked);
+    if (found) return found.id;
+    if (fresh.isError) {
+      setError("Couldn't load your team. Try again.");
+    } else {
+      // Gone from the team. Someone picked meanwhile keeps their place.
+      setSelectedID((current) => (current === asked ? null : current));
+      setError("That expert isn't on your team any more, so nothing was sent.");
+    }
+    return undefined;
   }
 
   async function submit(text: string) {
@@ -81,7 +127,9 @@ export function useHomeScreen() {
     setIsStarting(true);
     setError(null);
     try {
-      await startChat(text, selected?.id, files.readyFiles);
+      const expertID = await recipientID();
+      if (expertID === undefined) return false;
+      await startChat(text, expertID ?? undefined, files.readyFiles);
       files.clear();
       return true;
     } catch (caught) {
@@ -104,9 +152,12 @@ export function useHomeScreen() {
   return {
     experts: team,
     selected,
-    select: setSelectedID,
+    select,
     placeholder: inputPlaceholder(selected, hasExistingWork(dashboard)),
     rows,
+    hasDashboard: dashboard !== undefined,
+    asksConsent,
+    answerConsent: () => setAsksConsent(false),
     files,
     isStarting,
     error,

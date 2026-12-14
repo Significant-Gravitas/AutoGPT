@@ -201,6 +201,9 @@ def _block() -> MagicMock:
     block.name = _BLOCK_NAME
     block.description = "Downloads HTTP content"
     block.disabled = False
+    block.disabled_message.return_value = (
+        f'The "{_BLOCK_NAME}" step is switched off and can\'t run.'
+    )
     block.block_type = BlockType.STANDARD
     block.input_schema.get_credentials_fields.return_value = {}
     block.input_schema.get_credentials_fields_info.return_value = {}

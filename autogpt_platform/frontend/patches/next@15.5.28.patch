@@ -29,6 +29,506 @@ index 9742dfaec8d4a4250b0634e2c7683cd04b59b281..24dcceb0e6d906bb21287e9c04670130
          // if the pending action was a server action, mark the queue as needing a refresh once events are processed
          if (actionQueue.pending.payload.type === _routerreducertypes.ACTION_SERVER_ACTION) {
              actionQueue.needsRefresh = true;
+diff --git a/dist/compiled/react-dom-experimental/cjs/react-dom-client.development.js b/dist/compiled/react-dom-experimental/cjs/react-dom-client.development.js
+index 00530847f2c96e18ef96e2b172ab1f0c5955e029..42176e315681c255fac4353a3fe4413de5c3ee1d 100644
+--- a/dist/compiled/react-dom-experimental/cjs/react-dom-client.development.js
++++ b/dist/compiled/react-dom-experimental/cjs/react-dom-client.development.js
+@@ -5501,6 +5501,22 @@
+               : null);
+       return !0;
+     }
++    // Backported from facebook/react#35494: before a host component that
++    // suspended while hydrating is replayed, put the hydration cursor back on
++    // its own DOM node, so the replay claims that node again instead of its
++    // first child.
++    function popHydrationStateOnInterruptedWork(fiber) {
++      if (fiber !== hydrationParentFiber) return;
++      if (!isHydrating) {
++        popToNextHostParent(fiber);
++        isHydrating = !0;
++        return;
++      }
++      popToNextHostParent(fiber);
++      5 === fiber.tag &&
++        null != fiber.stateNode &&
++        (nextHydratableInstance = fiber.stateNode);
++    }
+     function resetHydrationState() {
+       nextHydratableInstance = hydrationParentFiber = null;
+       didSuspendOrErrorDEV = isHydrating = !1;
+@@ -18402,7 +18418,13 @@
+                   errorRetryLanes,
+                   !1
+                 );
+-                if (errorRetryLanes !== RootErrored) {
++                if (errorRetryLanes === RootSuspendedAtTheShell)
++                  wasRootDehydrated ||
++                    (yieldedFiber.errorRecoveryDisabledLanes =
++                      yieldedFiber.errorRecoveryDisabledLanes |
++                      startTime |
++                      workInProgressDeferredLane);
++                else if (errorRetryLanes !== RootErrored) {
+                   if (
+                     workInProgressRootDidAttachPingListener &&
+                     !wasRootDehydrated
+@@ -19477,6 +19499,7 @@
+           break;
+         case 5:
+           resetHooksOnUnwind(unitOfWork);
++          popHydrationStateOnInterruptedWork(unitOfWork);
+         default:
+           unwindInterruptedWork(current, unitOfWork),
+             (unitOfWork = workInProgress =
+diff --git a/dist/compiled/react-dom-experimental/cjs/react-dom-client.production.js b/dist/compiled/react-dom-experimental/cjs/react-dom-client.production.js
+index 1f7a79567a3e6ff140709894f70c266498e5110d..87fb75e45023fd0aa430ad5305b9e1c6594104c7 100644
+--- a/dist/compiled/react-dom-experimental/cjs/react-dom-client.production.js
++++ b/dist/compiled/react-dom-experimental/cjs/react-dom-client.production.js
+@@ -2969,6 +2969,22 @@ function popHydrationState(fiber) {
+           : null);
+   return !0;
+ }
++// Backported from facebook/react#35494: before a host component that
++// suspended while hydrating is replayed, put the hydration cursor back on
++// its own DOM node, so the replay claims that node again instead of its
++// first child.
++function popHydrationStateOnInterruptedWork(fiber) {
++  if (fiber !== hydrationParentFiber) return;
++  if (!isHydrating) {
++    popToNextHostParent(fiber);
++    isHydrating = !0;
++    return;
++  }
++  popToNextHostParent(fiber);
++  5 === fiber.tag &&
++    null != fiber.stateNode &&
++    (nextHydratableInstance = fiber.stateNode);
++}
+ function resetHydrationState() {
+   nextHydratableInstance = hydrationParentFiber = null;
+   isHydrating = !1;
+@@ -12573,7 +12589,13 @@ function performWorkOnRoot(root$jscomp$0, lanes, forceSync) {
+               JSCompiler_inline_result,
+               !1
+             );
+-            if (2 !== JSCompiler_inline_result) {
++            if (6 === JSCompiler_inline_result)
++              wasRootDehydrated ||
++                (root.errorRecoveryDisabledLanes =
++                  root.errorRecoveryDisabledLanes |
++                  renderWasConcurrent |
++                  workInProgressDeferredLane);
++            else if (2 !== JSCompiler_inline_result) {
+               if (
+                 workInProgressRootDidAttachPingListener &&
+                 !wasRootDehydrated
+@@ -13180,6 +13202,7 @@ function replaySuspendedUnitOfWork(unitOfWork) {
+       break;
+     case 5:
+       resetHooksOnUnwind(next);
++      popHydrationStateOnInterruptedWork(next);
+     default:
+       unwindInterruptedWork(current, next),
+         (next = workInProgress =
+diff --git a/dist/compiled/react-dom-experimental/cjs/react-dom-profiling.development.js b/dist/compiled/react-dom-experimental/cjs/react-dom-profiling.development.js
+index ba87af29890227eeff25a3eb7ce8b3d604822227..d1bf31944f4aadcb790d481446a796aebfc6da78 100644
+--- a/dist/compiled/react-dom-experimental/cjs/react-dom-profiling.development.js
++++ b/dist/compiled/react-dom-experimental/cjs/react-dom-profiling.development.js
+@@ -5509,6 +5509,22 @@
+               : null);
+       return !0;
+     }
++    // Backported from facebook/react#35494: before a host component that
++    // suspended while hydrating is replayed, put the hydration cursor back on
++    // its own DOM node, so the replay claims that node again instead of its
++    // first child.
++    function popHydrationStateOnInterruptedWork(fiber) {
++      if (fiber !== hydrationParentFiber) return;
++      if (!isHydrating) {
++        popToNextHostParent(fiber);
++        isHydrating = !0;
++        return;
++      }
++      popToNextHostParent(fiber);
++      5 === fiber.tag &&
++        null != fiber.stateNode &&
++        (nextHydratableInstance = fiber.stateNode);
++    }
+     function resetHydrationState() {
+       nextHydratableInstance = hydrationParentFiber = null;
+       didSuspendOrErrorDEV = isHydrating = !1;
+@@ -18410,7 +18426,13 @@
+                   errorRetryLanes,
+                   !1
+                 );
+-                if (errorRetryLanes !== RootErrored) {
++                if (errorRetryLanes === RootSuspendedAtTheShell)
++                  wasRootDehydrated ||
++                    (yieldedFiber.errorRecoveryDisabledLanes =
++                      yieldedFiber.errorRecoveryDisabledLanes |
++                      startTime |
++                      workInProgressDeferredLane);
++                else if (errorRetryLanes !== RootErrored) {
+                   if (
+                     workInProgressRootDidAttachPingListener &&
+                     !wasRootDehydrated
+@@ -19485,6 +19507,7 @@
+           break;
+         case 5:
+           resetHooksOnUnwind(unitOfWork);
++          popHydrationStateOnInterruptedWork(unitOfWork);
+         default:
+           unwindInterruptedWork(current, unitOfWork),
+             (unitOfWork = workInProgress =
+diff --git a/dist/compiled/react-dom-experimental/cjs/react-dom-profiling.profiling.js b/dist/compiled/react-dom-experimental/cjs/react-dom-profiling.profiling.js
+index 8c82c27064dcd3538105e677d375b8f43ff70bc7..cd4a053bc9298fc6f09eb13ff04dec9df38876d8 100644
+--- a/dist/compiled/react-dom-experimental/cjs/react-dom-profiling.profiling.js
++++ b/dist/compiled/react-dom-experimental/cjs/react-dom-profiling.profiling.js
+@@ -3238,6 +3238,22 @@ function popHydrationState(fiber) {
+           : null);
+   return !0;
+ }
++// Backported from facebook/react#35494: before a host component that
++// suspended while hydrating is replayed, put the hydration cursor back on
++// its own DOM node, so the replay claims that node again instead of its
++// first child.
++function popHydrationStateOnInterruptedWork(fiber) {
++  if (fiber !== hydrationParentFiber) return;
++  if (!isHydrating) {
++    popToNextHostParent(fiber);
++    isHydrating = !0;
++    return;
++  }
++  popToNextHostParent(fiber);
++  5 === fiber.tag &&
++    null != fiber.stateNode &&
++    (nextHydratableInstance = fiber.stateNode);
++}
+ function resetHydrationState() {
+   nextHydratableInstance = hydrationParentFiber = null;
+   isHydrating = !1;
+@@ -13857,7 +13873,13 @@ function performWorkOnRoot(root$jscomp$0, lanes, forceSync) {
+           wasRootDehydrated &&
+             (prepareFreshStack(root, JSCompiler_inline_result).flags |= 256);
+           exitStatus = renderRootSync(root, JSCompiler_inline_result, !1);
+-          2 !== exitStatus &&
++          6 === exitStatus
++            ? wasRootDehydrated ||
++              (root.errorRecoveryDisabledLanes =
++                root.errorRecoveryDisabledLanes |
++                renderWasConcurrent |
++                workInProgressDeferredLane)
++            : 2 !== exitStatus &&
+             (workInProgressRootDidAttachPingListener && !wasRootDehydrated
+               ? ((root.errorRecoveryDisabledLanes |= renderWasConcurrent),
+                 (workInProgressRootInterleavedUpdatedLanes |=
+@@ -14705,6 +14727,7 @@ function replaySuspendedUnitOfWork(unitOfWork) {
+       break;
+     case 5:
+       resetHooksOnUnwind(next);
++      popHydrationStateOnInterruptedWork(next);
+     default:
+       unwindInterruptedWork(current, next),
+         (next = workInProgress =
+diff --git a/dist/compiled/react-dom-experimental/cjs/react-dom-unstable_testing.development.js b/dist/compiled/react-dom-experimental/cjs/react-dom-unstable_testing.development.js
+index 38e4149c03dd00476195c7f9d886953551907ba3..bc36c297b3ede4bc045530220dd17bd9ce2b03be 100644
+--- a/dist/compiled/react-dom-experimental/cjs/react-dom-unstable_testing.development.js
++++ b/dist/compiled/react-dom-experimental/cjs/react-dom-unstable_testing.development.js
+@@ -5542,6 +5542,22 @@
+               : null);
+       return !0;
+     }
++    // Backported from facebook/react#35494: before a host component that
++    // suspended while hydrating is replayed, put the hydration cursor back on
++    // its own DOM node, so the replay claims that node again instead of its
++    // first child.
++    function popHydrationStateOnInterruptedWork(fiber) {
++      if (fiber !== hydrationParentFiber) return;
++      if (!isHydrating) {
++        popToNextHostParent(fiber);
++        isHydrating = !0;
++        return;
++      }
++      popToNextHostParent(fiber);
++      5 === fiber.tag &&
++        null != fiber.stateNode &&
++        (nextHydratableInstance = fiber.stateNode);
++    }
+     function resetHydrationState() {
+       nextHydratableInstance = hydrationParentFiber = null;
+       didSuspendOrErrorDEV = isHydrating = !1;
+@@ -18625,7 +18641,13 @@
+                   errorRetryLanes,
+                   !1
+                 );
+-                if (errorRetryLanes !== RootErrored) {
++                if (errorRetryLanes === RootSuspendedAtTheShell)
++                  wasRootDehydrated ||
++                    (yieldedFiber.errorRecoveryDisabledLanes =
++                      yieldedFiber.errorRecoveryDisabledLanes |
++                      startTime |
++                      workInProgressDeferredLane);
++                else if (errorRetryLanes !== RootErrored) {
+                   if (
+                     workInProgressRootDidAttachPingListener &&
+                     !wasRootDehydrated
+@@ -19700,6 +19722,7 @@
+           break;
+         case 5:
+           resetHooksOnUnwind(unitOfWork);
++          popHydrationStateOnInterruptedWork(unitOfWork);
+         default:
+           unwindInterruptedWork(current, unitOfWork),
+             (unitOfWork = workInProgress =
+diff --git a/dist/compiled/react-dom-experimental/cjs/react-dom-unstable_testing.production.js b/dist/compiled/react-dom-experimental/cjs/react-dom-unstable_testing.production.js
+index 424eff78c13ddf87dca5ca385afdd6575519cd65..216b1ebf6348214b6882e4caecd0cb2e00412956 100644
+--- a/dist/compiled/react-dom-experimental/cjs/react-dom-unstable_testing.production.js
++++ b/dist/compiled/react-dom-experimental/cjs/react-dom-unstable_testing.production.js
+@@ -3055,6 +3055,22 @@ function popHydrationState(fiber) {
+           : null);
+   return !0;
+ }
++// Backported from facebook/react#35494: before a host component that
++// suspended while hydrating is replayed, put the hydration cursor back on
++// its own DOM node, so the replay claims that node again instead of its
++// first child.
++function popHydrationStateOnInterruptedWork(fiber) {
++  if (fiber !== hydrationParentFiber) return;
++  if (!isHydrating) {
++    popToNextHostParent(fiber);
++    isHydrating = !0;
++    return;
++  }
++  popToNextHostParent(fiber);
++  5 === fiber.tag &&
++    null != fiber.stateNode &&
++    (nextHydratableInstance = fiber.stateNode);
++}
+ function resetHydrationState() {
+   nextHydratableInstance = hydrationParentFiber = null;
+   isHydrating = !1;
+@@ -12845,7 +12861,13 @@ function performWorkOnRoot(root$jscomp$0, lanes, forceSync) {
+               JSCompiler_inline_result,
+               !1
+             );
+-            if (2 !== JSCompiler_inline_result) {
++            if (6 === JSCompiler_inline_result)
++              wasRootDehydrated ||
++                (root.errorRecoveryDisabledLanes =
++                  root.errorRecoveryDisabledLanes |
++                  renderWasConcurrent |
++                  workInProgressDeferredLane);
++            else if (2 !== JSCompiler_inline_result) {
+               if (
+                 workInProgressRootDidAttachPingListener &&
+                 !wasRootDehydrated
+@@ -13452,6 +13474,7 @@ function replaySuspendedUnitOfWork(unitOfWork) {
+       break;
+     case 5:
+       resetHooksOnUnwind(next);
++      popHydrationStateOnInterruptedWork(next);
+     default:
+       unwindInterruptedWork(current, next),
+         (next = workInProgress =
+diff --git a/dist/compiled/react-dom/cjs/react-dom-client.development.js b/dist/compiled/react-dom/cjs/react-dom-client.development.js
+index 4376913076151ad78dcc4059ad4152fad25478da..4a2f88f0c20e323f94619ec91d4de88d280dc59d 100644
+--- a/dist/compiled/react-dom/cjs/react-dom-client.development.js
++++ b/dist/compiled/react-dom/cjs/react-dom-client.development.js
+@@ -4675,6 +4675,22 @@
+               : null);
+       return !0;
+     }
++    // Backported from facebook/react#35494: before a host component that
++    // suspended while hydrating is replayed, put the hydration cursor back on
++    // its own DOM node, so the replay claims that node again instead of its
++    // first child.
++    function popHydrationStateOnInterruptedWork(fiber) {
++      if (fiber !== hydrationParentFiber) return;
++      if (!isHydrating) {
++        popToNextHostParent(fiber);
++        isHydrating = !0;
++        return;
++      }
++      popToNextHostParent(fiber);
++      5 === fiber.tag &&
++        null != fiber.stateNode &&
++        (nextHydratableInstance = fiber.stateNode);
++    }
+     function resetHydrationState() {
+       nextHydratableInstance = hydrationParentFiber = null;
+       didSuspendOrErrorDEV = isHydrating = !1;
+@@ -15035,7 +15051,13 @@
+                   errorRetryLanes$jscomp$0,
+                   !1
+                 );
+-                if (errorRetryLanes$jscomp$0 !== RootErrored) {
++                if (errorRetryLanes$jscomp$0 === RootSuspendedAtTheShell)
++                  wasRootDehydrated ||
++                    (exitStatus.errorRecoveryDisabledLanes =
++                      exitStatus.errorRecoveryDisabledLanes |
++                      renderWasConcurrent |
++                      workInProgressDeferredLane);
++                else if (errorRetryLanes$jscomp$0 !== RootErrored) {
+                   if (
+                     workInProgressRootDidAttachPingListener &&
+                     !wasRootDehydrated
+@@ -15776,6 +15798,7 @@
+           break;
+         case 5:
+           resetHooksOnUnwind(unitOfWork);
++          popHydrationStateOnInterruptedWork(unitOfWork);
+         default:
+           unwindInterruptedWork(current, unitOfWork),
+             (unitOfWork = workInProgress =
+diff --git a/dist/compiled/react-dom/cjs/react-dom-client.production.js b/dist/compiled/react-dom/cjs/react-dom-client.production.js
+index 755076a5cf15273f024c18fdc6a8805f1e36860b..2bc02b95f23ea7f8133b45baa32c4e7aecebbd93 100644
+--- a/dist/compiled/react-dom/cjs/react-dom-client.production.js
++++ b/dist/compiled/react-dom/cjs/react-dom-client.production.js
+@@ -2876,6 +2876,22 @@ function popHydrationState(fiber) {
+           : null);
+   return !0;
+ }
++// Backported from facebook/react#35494: before a host component that
++// suspended while hydrating is replayed, put the hydration cursor back on
++// its own DOM node, so the replay claims that node again instead of its
++// first child.
++function popHydrationStateOnInterruptedWork(fiber) {
++  if (fiber !== hydrationParentFiber) return;
++  if (!isHydrating) {
++    popToNextHostParent(fiber);
++    isHydrating = !0;
++    return;
++  }
++  popToNextHostParent(fiber);
++  5 === fiber.tag &&
++    null != fiber.stateNode &&
++    (nextHydratableInstance = fiber.stateNode);
++}
+ function resetHydrationState() {
+   nextHydratableInstance = hydrationParentFiber = null;
+   isHydrating = !1;
+@@ -10632,7 +10648,13 @@ function performWorkOnRoot(root$jscomp$0, lanes, forceSync) {
+               JSCompiler_inline_result,
+               !1
+             );
+-            if (2 !== JSCompiler_inline_result) {
++            if (6 === JSCompiler_inline_result)
++              wasRootDehydrated ||
++                (root.errorRecoveryDisabledLanes =
++                  root.errorRecoveryDisabledLanes |
++                  renderWasConcurrent |
++                  workInProgressDeferredLane);
++            else if (2 !== JSCompiler_inline_result) {
+               if (
+                 workInProgressRootDidAttachPingListener &&
+                 !wasRootDehydrated
+@@ -11210,6 +11232,7 @@ function replaySuspendedUnitOfWork(unitOfWork) {
+       break;
+     case 5:
+       resetHooksOnUnwind(next);
++      popHydrationStateOnInterruptedWork(next);
+     default:
+       unwindInterruptedWork(current, next),
+         (next = workInProgress =
+diff --git a/dist/compiled/react-dom/cjs/react-dom-profiling.development.js b/dist/compiled/react-dom/cjs/react-dom-profiling.development.js
+index 43d0363849598f796873fffaf33117d54b76de19..935c17a0560260c8d55c2057e0a55c0491a62919 100644
+--- a/dist/compiled/react-dom/cjs/react-dom-profiling.development.js
++++ b/dist/compiled/react-dom/cjs/react-dom-profiling.development.js
+@@ -4683,6 +4683,22 @@
+               : null);
+       return !0;
+     }
++    // Backported from facebook/react#35494: before a host component that
++    // suspended while hydrating is replayed, put the hydration cursor back on
++    // its own DOM node, so the replay claims that node again instead of its
++    // first child.
++    function popHydrationStateOnInterruptedWork(fiber) {
++      if (fiber !== hydrationParentFiber) return;
++      if (!isHydrating) {
++        popToNextHostParent(fiber);
++        isHydrating = !0;
++        return;
++      }
++      popToNextHostParent(fiber);
++      5 === fiber.tag &&
++        null != fiber.stateNode &&
++        (nextHydratableInstance = fiber.stateNode);
++    }
+     function resetHydrationState() {
+       nextHydratableInstance = hydrationParentFiber = null;
+       didSuspendOrErrorDEV = isHydrating = !1;
+@@ -15043,7 +15059,13 @@
+                   errorRetryLanes$jscomp$0,
+                   !1
+                 );
+-                if (errorRetryLanes$jscomp$0 !== RootErrored) {
++                if (errorRetryLanes$jscomp$0 === RootSuspendedAtTheShell)
++                  wasRootDehydrated ||
++                    (exitStatus.errorRecoveryDisabledLanes =
++                      exitStatus.errorRecoveryDisabledLanes |
++                      renderWasConcurrent |
++                      workInProgressDeferredLane);
++                else if (errorRetryLanes$jscomp$0 !== RootErrored) {
+                   if (
+                     workInProgressRootDidAttachPingListener &&
+                     !wasRootDehydrated
+@@ -15784,6 +15806,7 @@
+           break;
+         case 5:
+           resetHooksOnUnwind(unitOfWork);
++          popHydrationStateOnInterruptedWork(unitOfWork);
+         default:
+           unwindInterruptedWork(current, unitOfWork),
+             (unitOfWork = workInProgress =
+diff --git a/dist/compiled/react-dom/cjs/react-dom-profiling.profiling.js b/dist/compiled/react-dom/cjs/react-dom-profiling.profiling.js
+index 85185b07d38d122ada8ed308523b181da102ccad..a74f784e844e3627c86f7bc792ec67f58b29d192 100644
+--- a/dist/compiled/react-dom/cjs/react-dom-profiling.profiling.js
++++ b/dist/compiled/react-dom/cjs/react-dom-profiling.profiling.js
+@@ -2970,6 +2970,22 @@ function popHydrationState(fiber) {
+           : null);
+   return !0;
+ }
++// Backported from facebook/react#35494: before a host component that
++// suspended while hydrating is replayed, put the hydration cursor back on
++// its own DOM node, so the replay claims that node again instead of its
++// first child.
++function popHydrationStateOnInterruptedWork(fiber) {
++  if (fiber !== hydrationParentFiber) return;
++  if (!isHydrating) {
++    popToNextHostParent(fiber);
++    isHydrating = !0;
++    return;
++  }
++  popToNextHostParent(fiber);
++  5 === fiber.tag &&
++    null != fiber.stateNode &&
++    (nextHydratableInstance = fiber.stateNode);
++}
+ function resetHydrationState() {
+   nextHydratableInstance = hydrationParentFiber = null;
+   isHydrating = !1;
+@@ -11172,7 +11188,13 @@ function performWorkOnRoot(root$jscomp$0, lanes, forceSync) {
+               JSCompiler_inline_result,
+               !1
+             );
+-            if (2 !== JSCompiler_inline_result) {
++            if (6 === JSCompiler_inline_result)
++              wasRootDehydrated ||
++                (root.errorRecoveryDisabledLanes =
++                  root.errorRecoveryDisabledLanes |
++                  renderWasConcurrent |
++                  workInProgressDeferredLane);
++            else if (2 !== JSCompiler_inline_result) {
+               if (
+                 workInProgressRootDidAttachPingListener &&
+                 !wasRootDehydrated
+@@ -11814,6 +11836,7 @@ function replaySuspendedUnitOfWork(unitOfWork) {
+       break;
+     case 5:
+       resetHooksOnUnwind(next);
++      popHydrationStateOnInterruptedWork(next);
+     default:
+       unwindInterruptedWork(current, next),
+         (next = workInProgress =
 diff --git a/dist/esm/client/components/app-router-instance.js b/dist/esm/client/components/app-router-instance.js
 index c6e1ee7ffcbea1a31215929ad56917849791c196..39c6524098b36c5ac1d39f71520bcaddc79c5d83 100644
 --- a/dist/esm/client/components/app-router-instance.js

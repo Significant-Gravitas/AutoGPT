@@ -12,25 +12,30 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import socket
 from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import Self
+from typing import Literal, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import anthropic
 import httpx
+import openai
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from pydantic import ValidationError
 
+from backend.data.llm_registry.catalog import get_catalog
 from backend.util import egress_proxy
 from backend.util.llm import providers as providers_mod
+from backend.util.llm.http_attempts import record_http_request, record_http_response
 from backend.util.llm.providers import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
     FAST_FAIL_TIMEOUT_SECONDS,
     NO_REASONING_MAX_TOKENS,
+    SMALL_CALL_REASONING_FLOOR,
     ProviderResponse,
     _anthropic_accepts_temperature,
     _is_temperature_deprecation_error,
@@ -39,6 +44,8 @@ from backend.util.llm.providers import (
     call_provider_openai_compat_sync,
     is_forced_tool_choice_rejection,
     request_timeout,
+    small_call_anthropic_thinking,
+    small_call_openai_reasoning,
     small_call_reasoning,
 )
 from backend.util.request import parse_url
@@ -741,9 +748,321 @@ def _compat_client(create, base_url: str = "https://api.openai.com/v1/"):
     )
 
 
+class TestSmallCallNativeReasoning:
+    """On the native OpenAI and Anthropic paths, a small call asks each model
+    that workflows move onto for its least reasoning. Reasoning counts against
+    the cap, so without it AI Condition's 16-token call can come back empty."""
+
+    @pytest.mark.parametrize(
+        ("model", "max_tokens", "expected"),
+        [
+            ("gpt-6-luna", 16, ({"effort": "none"}, 16)),
+            ("gpt-6.1-terra", 16, ({"effort": "none"}, 16)),
+            (
+                "gpt-5.6-sol",
+                NO_REASONING_MAX_TOKENS,
+                ({"effort": "none"}, NO_REASONING_MAX_TOKENS),
+            ),
+            # Rejects none and minimal: low, with room to reason first.
+            ("gpt-6.1-sol", 16, ({"effort": "low"}, SMALL_CALL_REASONING_FLOOR)),
+            ("gpt-6.2-sol", 16, ({"effort": "low"}, SMALL_CALL_REASONING_FLOOR)),
+            # A bigger call keeps the model's default effort.
+            (
+                "gpt-6.1-sol",
+                NO_REASONING_MAX_TOKENS + 1,
+                (None, NO_REASONING_MAX_TOKENS + 1),
+            ),
+            # A model with no listed least effort goes as it is.
+            ("gpt-4.1", 16, (None, 16)),
+        ],
+    )
+    def test_openai_least_effort_per_model(
+        self, model: str, max_tokens: int, expected: tuple
+    ):
+        assert small_call_openai_reasoning(model, max_tokens) == expected
+
+    @pytest.mark.parametrize(
+        ("ceiling", "cap"), [(288, 288), (100_000, SMALL_CALL_REASONING_FLOOR)]
+    )
+    def test_the_openai_floor_stays_inside_the_window(self, ceiling: int, cap: int):
+        assert small_call_openai_reasoning("gpt-6.1-sol", 16, ceiling) == (
+            {"effort": "low"},
+            cap,
+        )
+
+    @pytest.mark.parametrize(
+        ("model", "max_tokens", "expected"),
+        [
+            ("claude-sonnet-5-5", 16, {"type": "between_tools"}),
+            (
+                "anthropic/claude-sonnet-5-5",
+                NO_REASONING_MAX_TOKENS,
+                {"type": "between_tools"},
+            ),
+            ("claude-sonnet-5-5", NO_REASONING_MAX_TOKENS + 1, None),
+            # Runs without thinking unless asked, so it is sent nothing.
+            ("claude-sonnet-4-6", 16, None),
+        ],
+    )
+    def test_anthropic_thinking_per_model(
+        self, model: str, max_tokens: int, expected: dict | None
+    ):
+        assert small_call_anthropic_thinking(model, max_tokens) == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model", "reasoning", "cap"),
+        [
+            ("gpt-6.1-sol", {"effort": "low"}, SMALL_CALL_REASONING_FLOOR),
+            ("gpt-6-luna", {"effort": "none"}, 16),
+            ("gpt-4o", None, 16),
+        ],
+    )
+    async def test_the_openai_request_carries_it(
+        self, model: str, reasoning: dict | None, cap: int
+    ):
+        async_create = AsyncMock(return_value=SimpleNamespace())
+        fake_client = SimpleNamespace(responses=SimpleNamespace(create=async_create))
+        with (
+            patch(
+                "backend.util.llm.providers.openai.AsyncOpenAI",
+                return_value=fake_client,
+            ),
+            patch(
+                "backend.util.llm.providers.extract_responses_tool_calls",
+                return_value=None,
+            ),
+            patch(
+                "backend.util.llm.providers.extract_responses_content",
+                return_value="true",
+            ),
+            patch(
+                "backend.util.llm.providers.extract_responses_reasoning",
+                return_value=None,
+            ),
+            patch(
+                "backend.util.llm.providers.extract_responses_usage",
+                return_value=(10, 1),
+            ),
+        ):
+            await call_provider(
+                provider="openai",
+                model=model,
+                api_key="sk-test",
+                messages=[_msg("user", "true or false?")],
+                max_tokens=16,
+            )
+
+        kwargs = async_create.call_args.kwargs
+        assert kwargs["max_output_tokens"] == cap
+        if reasoning is None:
+            assert kwargs["reasoning"] is openai.omit
+        else:
+            assert kwargs["reasoning"] == reasoning
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model", "thinking"),
+        [
+            ("claude-sonnet-5-5", {"type": "between_tools"}),
+            ("claude-sonnet-4-6", None),
+        ],
+    )
+    async def test_the_anthropic_request_carries_it(
+        self, model: str, thinking: dict | None
+    ):
+        async_create = AsyncMock(
+            return_value=SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="true")],
+                usage=SimpleNamespace(
+                    input_tokens=10,
+                    output_tokens=1,
+                    cache_read_input_tokens=0,
+                    cache_creation_input_tokens=0,
+                ),
+                stop_reason="end_turn",
+            )
+        )
+        fake_client = SimpleNamespace(messages=SimpleNamespace(create=async_create))
+        with patch(
+            "backend.util.llm.providers.anthropic.AsyncAnthropic",
+            return_value=fake_client,
+        ):
+            await call_provider(
+                provider="anthropic",
+                model=model,
+                api_key="sk-test",
+                messages=[_msg("user", "true or false?")],
+                max_tokens=16,
+            )
+
+        kwargs = async_create.call_args.kwargs
+        assert kwargs["max_tokens"] == 16
+        assert kwargs.get("thinking") == thinking
+
+
+def _wire_body(model: str, controls: dict) -> bytes:
+    if model.startswith("claude"):
+        body = {
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "true or false?"}],
+            "model": model,
+            **controls,
+        }
+    else:
+        body = {
+            "include": ["reasoning.encrypted_content"],
+            "input": [{"role": "user", "content": "true or false?"}],
+            "max_output_tokens": controls.pop("max_output_tokens", 16),
+            "model": model,
+            **controls,
+            "store": False,
+        }
+    return json.dumps(body, separators=(",", ":")).encode()
+
+
+class TestSmallCallWireRequest:
+    """The exact request body the real SDK clients send for each replacement on
+    a 16-token call, as AI Condition makes it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("provider", "model", "controls"),
+        [
+            ("openai", "gpt-6-luna", {"reasoning": {"effort": "none"}}),
+            ("openai", "gpt-6.1-terra", {"reasoning": {"effort": "none"}}),
+            ("openai", "gpt-5.6-sol", {"reasoning": {"effort": "none"}}),
+            (
+                "openai",
+                "gpt-6.1-sol",
+                {
+                    "max_output_tokens": SMALL_CALL_REASONING_FLOOR,
+                    "reasoning": {"effort": "low"},
+                },
+            ),
+            ("anthropic", "claude-sonnet-5-5", {"thinking": {"type": "between_tools"}}),
+        ],
+    )
+    async def test_the_request_body_on_the_wire(
+        self, provider: Literal["openai", "anthropic"], model: str, controls: dict
+    ):
+        sent: list[bytes] = []
+
+        def reply(request: httpx.Request) -> httpx.Response:
+            sent.append(request.content)
+            if provider == "anthropic":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": model,
+                        "content": [{"type": "text", "text": "true"}],
+                        "stop_reason": "end_turn",
+                        "stop_sequence": None,
+                        "usage": {"input_tokens": 10, "output_tokens": 1},
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": "resp_1",
+                    "object": "response",
+                    "created_at": 0,
+                    "model": model,
+                    "status": "completed",
+                    "output": [
+                        {
+                            "type": "message",
+                            "id": "msg_1",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": "true",
+                                    "annotations": [],
+                                }
+                            ],
+                        }
+                    ],
+                    "usage": {
+                        "input_tokens": 10,
+                        "output_tokens": 1,
+                        "total_tokens": 11,
+                        "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens_details": {"reasoning_tokens": 0},
+                    },
+                    "parallel_tool_calls": False,
+                    "tool_choice": "auto",
+                    "tools": [],
+                },
+            )
+
+        # The provider passes its own attempt-logging client; this one replaces it.
+        real_openai, real_anthropic = openai.AsyncOpenAI, anthropic.AsyncAnthropic
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            with (
+                patch(
+                    "backend.util.llm.providers.openai.AsyncOpenAI",
+                    lambda **kw: real_openai(**{**kw, "http_client": client}),
+                ),
+                patch(
+                    "backend.util.llm.providers.anthropic.AsyncAnthropic",
+                    lambda **kw: real_anthropic(**{**kw, "http_client": client}),
+                ),
+            ):
+                await call_provider(
+                    provider=provider,
+                    model=model,
+                    api_key="sk-test",
+                    messages=[_msg("user", "true or false?")],
+                    max_tokens=16,
+                )
+
+        assert sent == [_wire_body(model, dict(controls))]
+
+
+# Enabled OpenRouter models that don't reason unless asked: OpenRouter's models
+# API doesn't flag reasoning as on by default for them (Gemini 3 Flash Preview
+# and Mistral Medium 3.5 and Small 2603 list a default effort, but not as on),
+# and a 16-token AI Condition call spent no tokens on it (read 2026-12-03). Mercury 2.5 and Pareto are no longer
+# served on OpenRouter (404 on 2026-12-03).
+OPENROUTER_NO_DEFAULT_REASONING = {
+    "amazon/nova-lite-v1",
+    "amazon/nova-micro-v1",
+    "amazon/nova-pro-v1",
+    "cohere/command-a-03-2025",
+    "deepseek/deepseek-chat",
+    "google/gemini-2.5-flash-lite",
+    "google/gemini-3-flash-preview",
+    "google/gemma-4-31b-it",
+    "gryphe/mythomax-l2-13b",
+    "inception/mercury-2.5",
+    "meta-llama/llama-4-maverick",
+    "meta-llama/llama-4-scout",
+    "microsoft/phi-4",
+    "mistralai/codestral-2508",
+    "mistralai/ministral-14b-2512",
+    "mistralai/ministral-3b-2512",
+    "mistralai/ministral-8b-2512",
+    "mistralai/mistral-large-2512",
+    "mistralai/mistral-medium-3-5",
+    "mistralai/mistral-small-2603",
+    "perplexity/sonar",
+    "perplexity/sonar-pro",
+    "qwen/qwen3-coder",
+    "unbiased/pareto",
+    "x-ai/grok-4.20",
+}
+
+
 class TestSmallCallReasoning:
-    """Claude 5 thinks adaptively on OpenRouter and the thinking counts against
-    ``max_tokens``, so a small call asks for none; bigger calls keep theirs."""
+    """A model's reasoning on OpenRouter counts against ``max_tokens``, so a
+    small call on a model that reasons by default asks for its least: none on
+    Claude 5, the least effort plus a raised cap on a model in the table.
+    Bigger calls and other models keep theirs."""
 
     @pytest.mark.parametrize(
         ("model", "max_tokens", "off"),
@@ -760,7 +1079,113 @@ class TestSmallCallReasoning:
         self, model: str, max_tokens: int, off: bool
     ):
         expected = {"reasoning": {"enabled": False}} if off else {}
-        assert small_call_reasoning(model, max_tokens) == expected
+        assert small_call_reasoning(model, max_tokens) == (expected, max_tokens)
+
+    @pytest.mark.parametrize(
+        ("max_tokens", "expected"),
+        [
+            # AI Condition's call: low effort, and room for the reasoning.
+            (16, ({"reasoning": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR)),
+            (
+                NO_REASONING_MAX_TOKENS,
+                ({"reasoning": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            # A normal-size call keeps the model's own reasoning and its cap.
+            (NO_REASONING_MAX_TOKENS + 1, ({}, NO_REASONING_MAX_TOKENS + 1)),
+            (8192, ({}, 8192)),
+        ],
+    )
+    def test_a_small_mistral_large_4_call_reasons_at_low_effort(
+        self, max_tokens: int, expected: tuple
+    ):
+        assert small_call_reasoning("mistralai/mistral-large-4-0", max_tokens) == (
+            expected
+        )
+
+    @pytest.mark.parametrize(
+        ("ceiling", "cap"),
+        [
+            # A near-full prompt left 288 tokens: the floor can't go past them.
+            (288, 288),
+            (1, 16),
+            # A short prompt leaves plenty: the full floor.
+            (100_000, SMALL_CALL_REASONING_FLOOR),
+            (None, SMALL_CALL_REASONING_FLOOR),
+        ],
+    )
+    def test_the_floor_stays_inside_the_window(self, ceiling: int | None, cap: int):
+        assert small_call_reasoning("mistralai/mistral-large-4-0", 16, ceiling) == (
+            {"reasoning": {"effort": "low"}},
+            cap,
+        )
+
+    def test_a_routing_variant_reasons_like_its_model(self):
+        assert small_call_reasoning("mistralai/mistral-large-4-0:nitro", 16) == (
+            {"reasoning": {"effort": "low"}},
+            SMALL_CALL_REASONING_FLOOR,
+        )
+
+    @pytest.mark.parametrize("effort", ["low", "none"])
+    def test_the_floor_applies_only_to_a_model_that_still_reasons(self, effort: str):
+        with patch.dict(
+            "backend.util.llm.providers._OPENROUTER_LEAST_REASONING_EFFORT",
+            {"vendor/new-reasoner": effort},
+        ):
+            body, cap = small_call_reasoning("vendor/new-reasoner", 16)
+        assert body == {"reasoning": {"effort": effort}}
+        assert cap == (16 if effort == "none" else SMALL_CALL_REASONING_FLOOR)
+
+    @pytest.mark.parametrize(
+        ("model", "expected"),
+        [
+            # Must reason: its lowest effort, and room for the reasoning.
+            (
+                "google/gemini-3.8-flash",
+                ({"reasoning": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "meta/muse-ember",
+                ({"reasoning": {"effort": "minimal"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            (
+                "sakana/fugu-ultra-v2",
+                ({"reasoning": {"effort": "high"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            # Must reason and takes no effort: only the room.
+            ("deepseek/deepseek-r1-0528", ({}, SMALL_CALL_REASONING_FLOOR)),
+            # Optional, and takes ``none``: no reasoning, so no room needed.
+            ("deepseek/deepseek-v4.1-flash", ({"reasoning": {"effort": "none"}}, 16)),
+            # Optional with no effort levels: turned off.
+            ("z-ai/glm-5", ({"reasoning": {"enabled": False}}, 16)),
+            # Doesn't reason unless asked: sent as it is.
+            ("google/gemini-3-flash-preview", ({}, 16)),
+        ],
+    )
+    def test_ai_conditions_call_asks_each_model_for_its_least_reasoning(
+        self, model: str, expected: tuple
+    ):
+        assert small_call_reasoning(model, 16) == expected
+
+    def test_every_enabled_openrouter_model_is_handled(self):
+        """A new OpenRouter model that reasons by default answers nothing on a
+        small call until it has an entry, so each enabled one needs a decision:
+        an entry in ``_OPENROUTER_LEAST_REASONING_EFFORT``, or a place in
+        ``OPENROUTER_NO_DEFAULT_REASONING``."""
+        enabled = {
+            m.slug
+            for m in get_catalog().models
+            if m.provider == "open_router" and m.is_enabled
+        }
+        table = set(providers_mod._OPENROUTER_LEAST_REASONING_EFFORT)
+
+        unhandled = enabled - table - OPENROUTER_NO_DEFAULT_REASONING
+        assert not unhandled, (
+            f"{sorted(unhandled)}: check the model's `reasoning` in OpenRouter's "
+            "models API and a 16-token call, then add it to "
+            "_OPENROUTER_LEAST_REASONING_EFFORT (providers.py) or to "
+            "OPENROUTER_NO_DEFAULT_REASONING (this file)"
+        )
+        assert not table & OPENROUTER_NO_DEFAULT_REASONING
 
     @pytest.mark.asyncio
     async def test_call_provider_sends_it_on_openrouter(self):
@@ -795,6 +1220,49 @@ class TestSmallCallReasoning:
             "usage": {"include": True},
             "reasoning": {"enabled": False},
         }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("max_tokens", "extra", "sent_cap"),
+        [
+            (16, {"reasoning": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            (4096, {}, 4096),
+        ],
+    )
+    async def test_call_provider_sends_mistral_large_4_its_effort_and_cap(
+        self, max_tokens: int, extra: dict, sent_cap: int
+    ):
+        async_create = AsyncMock(
+            return_value=_fake_openai_chat_response("true", prompt=1, completion=81)
+        )
+        with (
+            patch(
+                "backend.util.llm.providers.openai.AsyncOpenAI",
+                return_value=_compat_client(async_create),
+            ),
+            patch(
+                "backend.util.llm.providers.extract_openai_reasoning", return_value=None
+            ),
+            patch(
+                "backend.util.llm.providers.extract_openai_tool_calls",
+                return_value=None,
+            ),
+            patch(
+                "backend.util.llm.providers.extract_openrouter_cost", return_value=None
+            ),
+        ):
+            result = await call_provider(
+                provider="open_router",
+                model="mistralai/mistral-large-4-0",
+                api_key="sk-or-test",
+                messages=[_msg("user", "true or false?")],
+                max_tokens=max_tokens,
+            )
+
+        sent = async_create.call_args.kwargs
+        assert sent["extra_body"] == {"usage": {"include": True}, **extra}
+        assert sent["max_tokens"] == sent_cap
+        assert result.content == "true"
 
     @pytest.mark.asyncio
     async def test_an_answer_cut_off_at_the_cap_reports_max_tokens(self):
@@ -836,31 +1304,63 @@ class TestSmallCallReasoning:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("base_url", "expected"),
+        ("model", "base_url", "expected", "cap"),
         [
             (
+                "anthropic/claude-haiku-5.5",
                 "https://openrouter.ai/api/v1",
                 {"usage": {"include": True}, "reasoning": {"enabled": False}},
+                20,
             ),
             # Anthropic's own OpenAI-compatible endpoint has no such field.
-            ("https://api.anthropic.com/v1/", {"usage": {"include": True}}),
+            (
+                "anthropic/claude-haiku-5.5",
+                "https://api.anthropic.com/v1/",
+                {"usage": {"include": True}},
+                20,
+            ),
+            # Nor does Mistral's, and its cap stays as asked.
+            (
+                "mistralai/mistral-large-4-0",
+                "https://api.mistral.ai/v1/",
+                {"usage": {"include": True}},
+                20,
+            ),
         ],
     )
     async def test_the_sync_helper_sends_it_only_to_openrouter(
-        self, base_url: str, expected: dict
+        self, model: str, base_url: str, expected: dict, cap: int
     ):
         async_create = AsyncMock(
             return_value=_fake_openai_chat_response("ok", prompt=1, completion=1)
         )
         await call_provider_openai_compat_sync(
-            model="anthropic/claude-haiku-5.5",
+            model=model,
             messages=[_msg("user", "hi")],
             max_tokens=20,
             client=_compat_client(async_create, base_url),
             extra_body={"usage": {"include": True}},
         )
 
-        assert async_create.call_args.kwargs["extra_body"] == expected
+        sent = async_create.call_args.kwargs
+        assert sent["extra_body"] == expected
+        assert sent["max_tokens"] == cap
+
+    @pytest.mark.asyncio
+    async def test_the_sync_helper_raises_mistral_large_4s_small_cap(self):
+        async_create = AsyncMock(
+            return_value=_fake_openai_chat_response("ok", prompt=1, completion=1)
+        )
+        await call_provider_openai_compat_sync(
+            model="mistralai/mistral-large-4-0",
+            messages=[_msg("user", "hi")],
+            max_tokens=20,
+            client=_compat_client(async_create, "https://openrouter.ai/api/v1"),
+        )
+
+        sent = async_create.call_args.kwargs
+        assert sent["extra_body"] == {"reasoning": {"effort": "low"}}
+        assert sent["max_tokens"] == SMALL_CALL_REASONING_FLOOR
 
 
 class TestLlamaAPI:
@@ -1754,7 +2254,11 @@ class TestOllamaEgress:
                 ollama_host=providers_mod.settings.config.ollama_host,
             )
         assert ctor.call_args.kwargs["event_hooks"] == {
-            "request": [providers_mod._scope_ollama_key]
+            "request": [
+                providers_mod._scope_ollama_key,
+                record_http_request,
+            ],
+            "response": [record_http_response],
         }
 
 
