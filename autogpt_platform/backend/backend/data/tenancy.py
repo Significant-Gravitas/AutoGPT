@@ -567,15 +567,6 @@ async def has_live_tenancy(
 
 
 ResourceAccess = Literal["view", "create", "execute", "delete"]
-# How much each access asks, to rank them: create and execute ask the same
-# (the roles that have one have the other), delete the most. A test pins it
-# to the role tables (`autogpt_libs.auth.permissions`).
-ACCESS_STRICTNESS: dict[ResourceAccess, int] = {
-    "view": 0,
-    "execute": 1,
-    "create": 1,
-    "delete": 2,
-}
 
 _VIEW_ORG_ACTIONS = frozenset({OrgAction.VIEW_ORG, OrgAction.VIEW_RESOURCES})
 _VIEW_TEAM_ACTIONS = frozenset(

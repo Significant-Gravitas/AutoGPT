@@ -1,5 +1,4 @@
 import io
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -26,16 +25,8 @@ def client(mock_jwt_user):
 @pytest.fixture(autouse=True)
 def live_workspace_scope(mocker):
     """The caller's organization and team stay live for the whole upload."""
-
-    class Guard:
-        async def run(self, action):
-            return await action
-
-    @asynccontextmanager
-    async def lease(*args, **kwargs):
-        yield Guard()
-
-    mocker.patch("backend.util.workspace.live_resource_lease", new=lease)
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    mocker.patch("backend.util.workspace.credit_db", return_value=scope_db)
 
 
 @pytest.fixture

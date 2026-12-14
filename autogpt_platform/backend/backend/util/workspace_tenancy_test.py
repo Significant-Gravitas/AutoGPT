@@ -1,11 +1,10 @@
 """A chat in an organization reaches every file its person keeps there, by ID,
 by path and in listings: a chat's own folder is where it starts, not a wall.
 What stays a wall is the organization and team, which filter every query, under
-a live lease, for a chat that still belongs to them."""
+a live access check, for a chat that still belongs to them."""
 
 import gc
 import warnings
-from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -22,21 +21,17 @@ _OTHER_CHATS_FILE = _make_workspace_file(
 )
 
 
-class _Guard:
-    async def run(self, action):
-        return await action
-
-
 @pytest.fixture
-def leases():
+def checks():
+    """The access reads the workspace's guard makes, each answered yes."""
     calls: list[tuple] = []
 
-    @asynccontextmanager
-    async def lease(*args):
-        calls.append(args)
-        yield _Guard()
+    async def has_live_resource_access(*scope):
+        calls.append(scope)
+        return True
 
-    with patch("backend.util.workspace.live_resource_lease", lease):
+    scope_db = MagicMock(has_live_resource_access=has_live_resource_access)
+    with patch("backend.util.workspace.credit_db", return_value=scope_db):
         yield calls
 
 
@@ -72,19 +67,20 @@ def _chat_a() -> WorkspaceManager:
 
 
 async def test_a_chat_reads_another_chats_file_by_id(
-    db, storage, leases, session_check
+    db, storage, checks, session_check
 ):
     assert await _chat_a().read_file_by_id("file-b") == b"notes"
 
     db.get_workspace_file.assert_awaited_once_with("file-b", "ws-1", **_SCOPE)
-    assert leases == [("user-1", "org-1", "team-1", "execute")]
+    # Before the read and after it.
+    assert checks == [("user-1", "org-1", "team-1", "execute")] * 2
     session_check.assert_awaited_once_with(
         "chat-a", "user-1", "org-1", "team-1", participants=True
     )
 
 
 async def test_a_chat_reads_another_chats_file_by_path(
-    db, storage, leases, session_check
+    db, storage, checks, session_check
 ):
     path = "/sessions/chat-b/notes.txt"
 
@@ -95,7 +91,7 @@ async def test_a_chat_reads_another_chats_file_by_path(
 
 
 async def test_listing_every_chat_keeps_the_org_and_team_filters(
-    db, leases, session_check
+    db, checks, session_check
 ):
     files = await _chat_a().list_files(include_all_sessions=True)
 
@@ -103,11 +99,11 @@ async def test_listing_every_chat_keeps_the_org_and_team_filters(
     query = db.list_workspace_files.await_args.kwargs
     assert query["path_prefix"] is None
     assert (query["organization_id"], query["team_id"]) == ("org-1", "team-1")
-    assert leases == [("user-1", "org-1", "team-1", "execute")]
+    assert checks == [("user-1", "org-1", "team-1", "execute")] * 2
 
 
 async def test_a_listing_still_starts_in_the_chats_own_folder(
-    db, leases, session_check
+    db, checks, session_check
 ):
     await _chat_a().list_files()
 
@@ -116,7 +112,7 @@ async def test_a_listing_still_starts_in_the_chats_own_folder(
     )
 
 
-async def test_a_chat_that_left_the_org_reads_nothing(db, storage, leases):
+async def test_a_chat_that_left_the_org_reads_nothing(db, storage, checks):
     revoked = AsyncMock(side_effect=LiveResourceAccessRevoked("revoked"))
 
     with patch("backend.util.workspace.require_exact_chat_session_scope", revoked):
@@ -127,7 +123,7 @@ async def test_a_chat_that_left_the_org_reads_nothing(db, storage, leases):
     storage.retrieve.assert_not_awaited()
 
 
-async def test_a_refused_read_is_closed_rather_than_left_unawaited(db, leases):
+async def test_a_refused_read_is_closed_rather_than_left_unawaited(db, checks):
     # A fresh exception, so no traceback outlives the read and keeps it alive.
     revoked = AsyncMock(side_effect=LiveResourceAccessRevoked)
 

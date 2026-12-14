@@ -2,17 +2,21 @@
 one header, and only there (`backend.data.acting_for`)."""
 
 import asyncio
+import itertools
 import json
 from contextvars import copy_context
 from typing import Any, cast
 
 import httpx
 import pytest
+from autogpt_libs.auth import OrgAction, TeamAction, permissions
 
 from backend.data import acting_for as acting_for_module
 from backend.data.acting_for import (
+    ACCESS_STRICTNESS,
     ACTING_FOR_HEADER,
     ActingFor,
+    access_to_act_for,
     acting_for,
     acting_for_headers,
     call_scope,
@@ -189,3 +193,65 @@ async def test_a_database_manager_from_before_the_check_answers_a_scoped_call(
     [request] = transport.requests
     assert json.loads(request.content) == {"user_id": "user-1"}
     assert _sent(request.headers) == SCOPE
+
+
+def test_each_access_asks_as_much_as_the_roles_that_have_it_say():
+    """The order writes are checked in (`ACCESS_STRICTNESS`) follows
+    who may use each access (`autogpt_libs.auth.permissions`): one asks more
+    than another when it is had by fewer roles, and the same when by the same
+    roles. A change to those roles that breaks the order fails here."""
+    actions = {
+        "view": (OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS),
+        "create": (OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS),
+        "execute": (OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS),
+        "delete": (OrgAction.CREATE_RESOURCES, TeamAction.DELETE_AGENTS),
+    }
+    roles = {
+        access: (
+            frozenset(permissions._ORG_PERMISSIONS[org_action]),
+            frozenset(permissions._TEAM_PERMISSIONS[team_action]),
+        )
+        for access, (org_action, team_action) in actions.items()
+    }
+    disagreements = []
+    for a, b in itertools.product(roles, repeat=2):
+        same = roles[a] == roles[b]
+        b_asks_more = (
+            not same and roles[b][0] <= roles[a][0] and roles[b][1] <= roles[a][1]
+        )
+        ranked = ACCESS_STRICTNESS[b] - ACCESS_STRICTNESS[a]
+        if (same and ranked != 0) or (b_asks_more and ranked <= 0):
+            disagreements.append((a, b))
+
+    assert disagreements == []
+
+
+@pytest.mark.parametrize(
+    "outer, accesses, expected",
+    [
+        (None, ("create", "view"), "create"),
+        (None, ("create", "execute"), "create"),
+        (("user-1", "org-1", "team-1", "delete"), ("create", "execute"), "delete"),
+        (("user-1", "org-1", "team-1", "view"), ("create",), "create"),
+        (("user-2", "org-1", "team-1", "delete"), ("create",), "create"),
+        (("user-1", "org-1", "team-2", "delete"), ("create",), "create"),
+        (("user-1", "org-2", "team-1", "delete"), ("create",), "create"),
+    ],
+    ids=[
+        "the strictest",
+        "of two that ask the same, the first",
+        "never looser than the caller's for the same scope",
+        "stricter than the caller's",
+        "another user's replaced",
+        "another team's replaced",
+        "another org's replaced",
+    ],
+)
+def test_the_access_acted_for_is_the_strictest_and_never_looser_than_the_callers(
+    outer: tuple[Any, ...] | None, accesses: tuple[Any, ...], expected: str
+):
+    if outer is None:
+        assert access_to_act_for("user-1", "org-1", "team-1", *accesses) == expected
+        return
+    with acting_for(*outer):
+        assert access_to_act_for("user-1", "org-1", "team-1", *accesses) == expected
