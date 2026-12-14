@@ -1,10 +1,20 @@
 """Pydantic models for tool responses."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from enum import Enum
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from backend.copilot.graphiti.memory_model import MemoryForgetFailure
 from backend.copilot.tool_image import ImageCarrier
@@ -159,6 +169,27 @@ class ResponseType(str, Enum):
     SESSION_LIST = "session_list"
     SESSION_MESSAGE = "session_message"
 
+    # Onboarding interview
+    INTERVIEW_ENDED = "interview_ended"
+
+
+# Set while a tool runs for an External API client, such as an MCP client.
+# Its session is made for that one call, so its id means nothing to the client.
+# Read when a response is serialized: only what `BaseTool.execute` serializes
+# while the tool runs leaves the id out, and there `model_dump()` drops it as
+# `model_dump_json()` does. A response serialized afterwards keeps it.
+_external_caller: ContextVar[bool] = ContextVar("tool_external_caller", default=False)
+
+
+@contextmanager
+def answering_external_caller(external: bool) -> Iterator[None]:
+    """While open, a response leaves out its session_id if `external`."""
+    token = _external_caller.set(external)
+    try:
+        yield
+    finally:
+        _external_caller.reset(token)
+
 
 # Base response model
 class ToolResponseBase(ImageCarrier):
@@ -167,6 +198,16 @@ class ToolResponseBase(ImageCarrier):
     type: ResponseType
     message: str
     session_id: str | None = None
+
+    # No return annotation, on purpose: one would replace every response's
+    # JSON schema, which the OpenAPI document and the frontend's types read.
+    @model_serializer(mode="wrap")
+    def _for_the_caller(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if _external_caller.get():
+            data.pop("session_id", None)
+        return data
+
     # None until the producer declares it, and the content judge then reads the
     # whole response.
     _outside: tuple[Any, ...] | None = PrivateAttr(default=None)
@@ -269,19 +310,6 @@ class NoResultsResponse(ToolResponseBase):
     type: ResponseType = ResponseType.NO_RESULTS
     suggestions: list[str] = []
     name: str = "no_results"
-
-
-# Agent details models
-class InputField(BaseModel):
-    """Input field specification."""
-
-    name: str
-    type: str = "string"
-    description: str = ""
-    required: bool = False
-    default: Any | None = None
-    options: list[Any] | None = None
-    format: str | None = None
 
 
 class ExecutionOptions(BaseModel):
@@ -1559,6 +1587,14 @@ class TodoWriteResponse(ToolResponseBase):
 
     type: ResponseType = ResponseType.TODO_WRITE
     todos: list[TodoItem] = Field(default_factory=list)
+
+
+class InterviewEndedResponse(ToolResponseBase):
+    """Response from ``end_interview``: the onboarding interview is closed,
+    and its team starts on ``first_task``."""
+
+    type: ResponseType = ResponseType.INTERVIEW_ENDED
+    first_task: str
 
 
 class PlatformInfoResponse(ToolResponseBase):

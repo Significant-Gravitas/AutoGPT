@@ -25,6 +25,7 @@ export default function ChatScreen() {
     refetch,
     expertID,
     identity,
+    recipientName,
     newChat,
     isFilesOpen,
     openFiles,
@@ -52,6 +53,7 @@ export default function ChatScreen() {
           sessionID={sessionID}
           detail={detail}
           isCached={isCached}
+          recipientName={recipientName}
         />
       );
     }
@@ -106,6 +108,8 @@ export default function ChatScreen() {
     if (expertID) {
       return (
         <ExpertPanel
+          // A fresh panel per expert, so a late reply for one never lands on another.
+          key={expertID}
           sessionID={sessionID}
           expertID={expertID}
           name={identity?.name ?? "Expert"}

@@ -24,6 +24,7 @@ import backend.api.features.admin.execution_analytics_routes
 import backend.api.features.admin.impersonation_admin_routes
 import backend.api.features.admin.memory_admin_routes
 import backend.api.features.admin.oauth_admin_routes
+import backend.api.features.admin.org_access_admin_routes
 import backend.api.features.admin.platform_cost_routes
 import backend.api.features.admin.rate_limit_admin_routes
 import backend.api.features.admin.store_admin_routes
@@ -63,6 +64,7 @@ import backend.api.features.memory.routes as memory_routes
 import backend.api.features.oauth
 import backend.api.features.onboarding.routes as onboarding_routes
 import backend.api.features.onboarding_dump.routes as onboarding_dump_routes
+import backend.api.features.onboarding_dump.voice_handoff as voice_handoff
 import backend.api.features.orgs.invitation_routes
 import backend.api.features.orgs.routes as org_routes
 import backend.api.features.orgs.team_routes
@@ -80,7 +82,6 @@ import backend.api.features.store.routes
 import backend.api.features.store.skill_routes
 import backend.api.features.subscription_activation_routes as subscription_activation_routes
 import backend.api.features.subscription_trial_routes as subscription_trial_routes
-import backend.api.features.transfers.routes as transfer_routes
 import backend.api.features.user.routes as user_routes
 import backend.api.features.workspace.folder_routes as workspace_folder_routes
 import backend.api.features.workspace.routes as team_routes
@@ -95,6 +96,7 @@ import backend.data.user
 import backend.integrations.webhooks.utils
 import backend.util.service
 import backend.util.settings
+from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.session_auth import require_active_auth_session
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.api.utils.uvicorn_options import rest_api_uvicorn_options
@@ -118,6 +120,7 @@ from backend.util.workspace_storage import shutdown_workspace_storage
 from .external.fastapi_app import external_api
 from .external.v1.app import v1_app
 from .external.v2.app import v2_app
+from .external.v2.mcp_host import MCPHostMiddleware, resource_url
 from .external.v2.mcp_server import (
     WELL_KNOWN_PROTECTED_RESOURCE_PATH,
     mcp_mount,
@@ -207,7 +210,9 @@ async def lifespan_context(app: fastapi.FastAPI):
     )
 
     try:
-        async with mcp_mount.running():
+        # Voice calls' hand-offs nobody is polling, where this deployment has
+        # a relay; stopped before Redis and the database close.
+        async with mcp_mount.running(), voice_handoff.sweeping():
             yield
     finally:
         webhook_startup.cancel()
@@ -339,11 +344,15 @@ app = fastapi.FastAPI(
     docs_url=docs_url,
     generate_unique_id_function=custom_generate_unique_id,
 )
+install_org_rollout_boundary(app)
 
 for authenticated_app in (app, external_api, v1_app, v2_app):
     authenticated_app.state.jwt_payload_validator = require_active_auth_session
 
-# First, so it sits inside the others and its 413 carries their headers. It
+# Innermost, so its 404 carries the others' headers and the body limit holds
+# the scope whose path it changes. Serves the MCP server's own host.
+app.add_middleware(MCPHostMiddleware)
+# Next, so it sits inside the others and its 413 carries their headers. It
 # covers the mounted apps too.
 app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
@@ -525,6 +534,11 @@ app.include_router(
     prefix="/api",
 )
 app.include_router(
+    backend.api.features.admin.org_access_admin_routes.router,
+    tags=["admin"],
+    prefix="/api",
+)
+app.include_router(
     backend.api.features.admin.access_block_admin_routes.router,
     tags=["admin"],
     prefix="/api",
@@ -655,11 +669,6 @@ app.include_router(
     prefix="/api/invitations",
 )
 app.include_router(
-    transfer_routes.router,
-    tags=["v2", "transfers"],
-    prefix="/api/transfers",
-)
-app.include_router(
     feedback_prompt_routes.router,
     tags=["v2", "feedback-prompts"],
     prefix="/api/feedback-prompts",
@@ -701,11 +710,13 @@ app.mount("/api/v2", v2_app)
     # Absent members are left out: Claude Code rejects a null URL.
     response_model_exclude_none=True,
 )
-async def mcp_protected_resource_metadata() -> ProtectedResourceMetadata:
+async def mcp_protected_resource_metadata(
+    request: fastapi.Request,
+) -> ProtectedResourceMetadata:
     """RFC 9728 discovery for the MCP server, which must answer at the origin
     root — FastMCP serves its copy inside the `/mcp` mount, where no client
-    looks."""
-    return protected_resource_metadata()
+    looks. On the server's own host it names that host's URL."""
+    return protected_resource_metadata(resource_url(request.scope))
 
 
 @app.get(

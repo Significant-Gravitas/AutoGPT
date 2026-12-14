@@ -2,8 +2,14 @@ import base64
 import time
 from typing import Annotated
 
-from autogpt_libs.auth import get_request_context, get_user_id, requires_user
+from autogpt_libs.auth import (
+    get_request_context,
+    get_user_id,
+    requires_resource_permission,
+    requires_user,
+)
 from autogpt_libs.auth.models import RequestContext
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import (
     APIRouter,
     Depends,
@@ -16,6 +22,7 @@ from fastapi import (
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from starlette.status import (
+    HTTP_400_BAD_REQUEST,
     HTTP_402_PAYMENT_REQUIRED,
     HTTP_429_TOO_MANY_REQUESTS,
     HTTP_503_SERVICE_UNAVAILABLE,
@@ -35,6 +42,8 @@ from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
     DirectBlockExecutionTimeoutError,
+    DirectBlockNeedsCredentialsError,
+    check_direct_block_credentials,
     claim_direct_block_execution_slot,
     run_block_in_child,
 )
@@ -52,6 +61,17 @@ settings = Settings()
 # Tags stay per-route: two are "blocks" and the upload is "files".
 # execute_graph_block keeps its extra Depends(enforce_payment_paywall).
 router = APIRouter(dependencies=[Security(requires_user)])
+
+# Running one block is running something in the request's org and team, so it
+# takes the same role pair as a workflow run (graphs/routes.py GraphRunContext).
+BlockRunContext = Annotated[
+    RequestContext,
+    Security(
+        requires_resource_permission(
+            OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+        )
+    ),
+]
 
 
 def _compute_blocks_sync() -> str:
@@ -132,7 +152,7 @@ async def execute_graph_block(
     block_id: str,
     data: BlockInput,
     user_id: Annotated[str, Security(get_user_id)],
-    ctx: Annotated[RequestContext, Security(get_request_context)],
+    ctx: BlockRunContext,
     response: Response,
 ) -> Response:
     obj = get_block(block_id)
@@ -140,6 +160,10 @@ async def execute_graph_block(
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
         raise HTTPException(status_code=403, detail=obj.disabled_message())
+    try:
+        check_direct_block_credentials(obj, data)
+    except DirectBlockNeedsCredentialsError as e:
+        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
     user = await get_user_by_id(user_id)
     if not user:

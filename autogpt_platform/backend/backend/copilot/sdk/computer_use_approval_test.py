@@ -174,7 +174,7 @@ def supervisor() -> AsyncMock:
 def rows(supervisor: AsyncMock):
     fake = _Rows()
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)),
         patch(f"{_GATE}.supervise", supervisor),
         patch(
             f"{_GATE}.capture_cost_context",
@@ -333,7 +333,7 @@ async def test_an_unsupervised_chat_runs_a_disk_call_without_asking(rows, comput
 
 
 async def test_where_the_gate_cannot_ask_a_disk_call_is_refused(rows, computer):
-    with patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)):
+    with patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=False)):
         result = await _call_as_otto(_session("auto"), computer)(_FILE)
 
     assert json.loads(result["content"][0]["text"])["code"] == "APPROVAL_REQUIRED"

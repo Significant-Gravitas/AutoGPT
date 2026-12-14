@@ -114,6 +114,158 @@ describe("sanitizeAuthNext", () => {
   });
 });
 
+// The address a sign-in returns to rides in `next` through /login, the trip to
+// Google or Microsoft and /auth/callback. Whatever comes out of the check is
+// handed to the browser, so the browser's own URL parser is the judge here.
+describe("the address a sign-in returns to stays on this site", () => {
+  const SITE = "https://app.example";
+
+  // What the browser makes of the address on a page of this site, and then of
+  // that page's own path read as an address again: routers keep the parsed
+  // path and navigate to it, and a parsed path can begin with "//". An
+  // address that can't be parsed goes nowhere, which isn't this site either.
+  function staysOnThisSite(address: string) {
+    try {
+      const first = new URL(address, `${SITE}/login`);
+      if (first.origin !== SITE) return false;
+      const reread = new URL(
+        first.pathname + first.search + first.hash,
+        `${SITE}/login`,
+      );
+      return reread.origin === SITE;
+    } catch {
+      return false;
+    }
+  }
+
+  const AUTHORIZE =
+    "/auth/authorize?response_type=code&client_id=autogpt-local-executor&redirect_uri=http%3A%2F%2Flocalhost%3A41899%2Fcallback&scope=CONNECT_LOCAL_EXECUTOR&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=af0ifjsldkj";
+
+  test("an OAuth approval address comes back unchanged, query and all", () => {
+    const fromLoginPage = new URLSearchParams(
+      `next=${encodeURIComponent(AUTHORIZE)}`,
+    ).get("next");
+
+    expect(sanitizeAuthNext(fromLoginPage)).toBe(AUTHORIZE);
+    expect(getAuthDeepLink(fromLoginPage)).toBe(AUTHORIZE);
+  });
+
+  // Dot segments go when the address is parsed, which leaves a path that
+  // begins with "//": another site's address.
+  test.each([
+    "/.//evil.example",
+    "/././/evil.example",
+    "/..//evil.example",
+    "/x/..//evil.example",
+    "/%2e//evil.example",
+    "/%2E%2e//evil.example",
+    "/.%2E//evil.example/home?utm_source=x",
+  ])("rejects %s, whose path parses to another site's address", (value) => {
+    expect(staysOnThisSite(value)).toBe(false);
+    expect(sanitizeAuthNext(value)).toBeNull();
+    expect(getAuthDeepLink(value)).toBeNull();
+  });
+
+  test.each([
+    "/library/./agents",
+    "/library/../home?sessionId=abc",
+    "/x//y",
+    "/search?q=//evil.example",
+    "/search#//evil.example",
+    "/auth/authorize?redirect_uri=https%3A%2F%2Fapp.partner.example%2Fcb",
+  ])("keeps %s, which stays on this site", (value) => {
+    expect(staysOnThisSite(value)).toBe(true);
+    expect(sanitizeAuthNext(value)).toBe(value);
+  });
+
+  const STARTS = [
+    "",
+    "/",
+    "//",
+    "///",
+    "/\\",
+    "\\\\",
+    "\\/",
+    "/\\/",
+    "/\t/",
+    "/\n/",
+    "\t//",
+    " //",
+    " /",
+    "/ /",
+    "/./",
+    "/.//",
+    "/..//",
+    "/x/..//",
+    "/%2e//",
+    "/%2E%2E//",
+    "/;//",
+    "/?//",
+    "/#//",
+    "/@",
+    "/.@",
+    "@",
+    "/%2f%2f",
+    "/%5c",
+    "/\u0000/",
+    "/\u2028/",
+    "/\u00a0/",
+    "\uff0f\uff0f",
+    "/\uff0f",
+    "https://",
+    "HTTPS://",
+    "http://",
+    "https:/",
+    "https:",
+    "https:\\\\",
+    "/https://",
+    "javascript:",
+    "data:text/html,",
+    "ftp://",
+  ];
+  const HOSTS = [
+    "evil.example",
+    "app.example@evil.example",
+    "evil.example:443",
+  ];
+  const ENDS = ["", "/", "/home", "?next=/home", "#/home", "/..", "/%2e%2e//"];
+  const attempts = STARTS.flatMap((start) =>
+    HOSTS.flatMap((host) => ENDS.map((end) => `${start}${host}${end}`)),
+  );
+
+  test("nothing the check lets through leaves this site", () => {
+    const leaves = attempts.filter((attempt) => {
+      const allowed = sanitizeAuthNext(attempt);
+      return allowed !== null && !staysOnThisSite(allowed);
+    });
+
+    expect(leaves).toEqual([]);
+  });
+
+  test("the attempts do include addresses the browser reads as another site", () => {
+    const leaving = attempts.filter((attempt) => !staysOnThisSite(attempt));
+
+    // Without these the test above would prove nothing.
+    expect(leaving.length).toBeGreaterThan(200);
+    expect(leaving).toContain("/.//evil.example");
+    expect(leaving).toContain("/\\evil.example");
+    expect(leaving).toContain("//evil.example/home");
+  });
+
+  test("what it lets through is a path: no scheme and no host", () => {
+    const allowed = attempts
+      .map((attempt) => sanitizeAuthNext(attempt))
+      .filter((value): value is string => value !== null);
+
+    expect(allowed.length).toBeGreaterThan(0);
+    for (const value of allowed) {
+      expect(value.startsWith("/")).toBe(true);
+      expect(value.startsWith("//")).toBe(false);
+      expect(value).not.toContain("\\");
+    }
+  });
+});
+
 // `/login?next=/home` is where every signed-out visit to the app root lands.
 // Such a `next` names no page the user chose, so it must not send someone who
 // hasn't finished onboarding to Home.

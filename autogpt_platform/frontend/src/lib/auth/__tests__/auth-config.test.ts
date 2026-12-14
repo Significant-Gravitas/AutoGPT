@@ -440,6 +440,7 @@ describe("change email", () => {
     // the approval mail quietly fell through to the default handler and went to
     // the NEW address instead of the current one — losing the anti-takeover
     // protection. Assert the supported names, and that the dead one is gone.
+    vi.stubEnv("AUTH_REQUIRE_EMAIL_VERIFICATION", "false");
     const options = await loadAuthOptions();
     const changeEmail = options.user.changeEmail as unknown as Record<
       string,
@@ -448,8 +449,7 @@ describe("change email", () => {
 
     expect(typeof changeEmail.sendChangeEmailConfirmation).toBe("function");
     expect(changeEmail.sendChangeEmailVerification).toBeUndefined();
-    // Unverified users have no current address worth protecting, so their change
-    // applies immediately rather than being blocked behind a mail they can't get.
+    // With email verification off, an unverified user's change applies at once.
     expect(changeEmail.updateEmailWithoutVerification).toBe(true);
   });
 });

@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.blocks.own_model_lists import own_model_replacement
 from backend.data.llm_registry.llm_models import (
     LLMModel,
     is_switched_off,
@@ -173,6 +174,28 @@ def offered_fallback(model: Any, offered: set[str]) -> str | None:
     ):
         return None
     return scheduled[0].value
+
+
+def block_replacement(block_id: Any, model: Any, offered: set[str]) -> str | None:
+    """The model a block with a model list of its own runs in place of
+    *model*, a value that list no longer offers: what the block's model enum
+    reads a saved retired value as (Stagehand's ``_RETIRED_MODELS``, Code
+    Generation's ``RETIRED_CODEX_MODELS``). None when the block reads it as
+    nothing it offers, in its own or the catalog's spelling, or its model
+    field is the shared ``LLMModel``, whose retired values the catalog's
+    fallbacks cover."""
+    if not isinstance(block_id, str) or not isinstance(model, str) or model in offered:
+        return None
+    named = llm_model_named(model)
+    if named is not None and named.value in offered:
+        # Another spelling of a model the block offers: a respelling, not a move.
+        return None
+    # The catalog's spelling too, so a provider-prefixed one resolves.
+    for spelling in dict.fromkeys([model, *([named.value] if named else [])]):
+        runs = own_model_replacement(block_id, spelling)
+        if runs is not None and runs in offered and not is_switched_off(runs):
+            return runs
+    return None
 
 
 def live_default(default: str, choices: Sequence[str]) -> str:
