@@ -22,6 +22,7 @@ from backend.blocks.sql_query_helpers import (
     _run_in_transaction,
     _sanitize_error,
     _serialize_value,
+    _truncate_error,
     _validate_query_is_read_only,
     _validate_single_statement,
 )
@@ -420,7 +421,37 @@ class TestSanitizeError:
         assert error[:_MAX_ERROR_LENGTH].endswith(" db.internal")
         result = _sanitize_error(error, conn, host="1.2.3.4", original_host=host)
         assert "db.internal" not in result
-        assert result.endswith("could not translate host name ... [truncated]")
+        assert result.endswith(
+            "could not translate host name <host> to ... [truncated]"
+        )
+
+    @pytest.mark.parametrize(
+        ("clause", "kwargs"),
+        [
+            (
+                'permission denied for user "report reader"',
+                {"username": "report reader"},
+            ),
+            (
+                'database "month end" does not exist',
+                {"database": "month end"},
+            ),
+        ],
+    )
+    def test_name_holding_a_space_is_scrubbed_when_the_cut_falls_inside_it(
+        self, clause: str, kwargs: dict[str, str]
+    ):
+        """The cut lands on whitespace, and a quoted name may contain one."""
+        conn = "postgresql://user:pass@1.2.3.4:5432/db"
+        name = next(iter(kwargs.values()))
+        first_word = name.split()[0]
+        offset = clause.index(name) + len(first_word)
+        error = f"{'x' * (_MAX_ERROR_LENGTH - offset - 5)} {clause} on relation t"
+        assert _truncate_error(error).endswith(f"{first_word} ... [truncated]")
+
+        result = _sanitize_error(error, conn, **kwargs)
+
+        assert first_word not in result
 
 
 # ---------------------------------------------------------------------------
