@@ -41,6 +41,8 @@ def allow_security_barriers(mocker):
         yield True
 
     mocker.patch.object(db, "live_resource_access_barrier", allow)
+    mocker.patch.object(db, "checked_writes", allow)
+    mocker.patch.object(db, "refuse_without_access", AsyncMock())
     mocker.patch.object(db, "agent_graph_attachment_barrier", allow)
     mocker.patch.object(db, "agent_graph_view_barrier", allow)
     mocker.patch(
@@ -1246,7 +1248,7 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
     )
     graph = mocker.Mock(id="graph-id")
     existing_version = mocker.Mock(version=1, is_active=True)
-    graph_model = mocker.Mock(is_active=False)
+    graph_model = mocker.Mock(id="graph-id", is_active=False, nodes=[])
     created_graph = mocker.Mock(id="graph-id", version=2, is_active=False)
     current_library_agent = mocker.Mock()
     updated_library_agent = mocker.Mock()
@@ -1287,7 +1289,7 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
 
     assert result_graph is created_graph
     assert result_library_agent is updated_library_agent
-    assert graph.version == 2
+    assert graph_model.version == 2
     graph_model.reassign_ids.assert_called_once_with(
         user_id="test-user", reassign_graph_id=False
     )
@@ -1354,7 +1356,7 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
         "backend.api.features.orgs.db.get_user_default_team",
         AsyncMock(return_value=("org-fallback", "team-fallback")),
     )
-    graph_model = mocker.Mock(is_active=True)
+    graph_model = mocker.Mock(id="graph-id", is_active=True, nodes=[])
     mocker.patch(
         "backend.api.features.library.db.graph_db.is_others_graph",
         new=mocker.AsyncMock(return_value=False),
@@ -1404,6 +1406,60 @@ async def test_update_graph_in_library_moves_webhook_presets_only_when_asked(
     )
 
     assert migrate.await_count == (1 if move else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_save_whose_replaced_version_fails_to_deactivate_still_returns(
+    mocker, caplog: pytest.LogCaptureFixture
+):
+    """Called in process, as a request's handler calls it, outside any checked
+    write: the replaced version's deregistration runs once the save is made,
+    and its failure is logged rather than failing the save."""
+    graph_model = mocker.Mock(id="graph-id", is_active=True, nodes=[])
+    created = mocker.Mock(
+        id="graph-id", version=2, is_active=True, webhook_input_node=None
+    )
+    mocker.patch(
+        "backend.api.features.library.db.graph_db.is_others_graph",
+        new=mocker.AsyncMock(return_value=False),
+    )
+    mocker.patch(
+        "backend.api.features.library.db.graph_db.get_graph_all_versions",
+        new=mocker.AsyncMock(return_value=[mocker.Mock(version=1, is_active=True)]),
+    )
+    mocker.patch(
+        "backend.api.features.library.db.graph_db.make_graph_model",
+        return_value=graph_model,
+    )
+    mocker.patch(
+        "backend.api.features.library.db.before_graph_activate",
+        new=mocker.AsyncMock(return_value=graph_model),
+    )
+    mocker.patch(
+        "backend.api.features.library.db.graph_db.create_graph",
+        new=mocker.AsyncMock(return_value=created),
+    )
+    mocker.patch(
+        "backend.api.features.library.db.get_library_agent_by_graph_id",
+        new=mocker.AsyncMock(return_value=mocker.Mock()),
+    )
+    mocker.patch(
+        "backend.api.features.library.db.update_agent_version_in_library",
+        new=mocker.AsyncMock(),
+    )
+    mocker.patch(
+        "backend.api.features.library.db.graph_db.set_graph_active_version",
+        new=mocker.AsyncMock(),
+    )
+    mocker.patch(
+        "backend.api.features.library.db.on_graph_deactivate",
+        new=mocker.AsyncMock(side_effect=RuntimeError("the provider is down")),
+    )
+
+    saved, _ = await db.update_graph_in_library(mocker.Mock(id="graph-id"), "test-user")
+
+    assert saved is created
+    assert "after a newer one was saved" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -4356,6 +4412,16 @@ async def test_an_external_save_cannot_version_a_graph_outside_its_organization(
     mocker.patch(
         "backend.data.graph.get_graph_version_owners",
         new=AsyncMock(return_value={("test-user", None)}),
+    )
+    # The version is built, and its credentials checked, before the save's
+    # barrier; refused under it, it is never saved.
+    mocker.patch(
+        "backend.api.features.library.db.graph_db.make_graph_model",
+        return_value=mocker.Mock(id="graph-id", is_active=False, nodes=[]),
+    )
+    mocker.patch(
+        "backend.api.features.library.db.clear_unowned_auto_credentials",
+        new=AsyncMock(),
     )
     create = mocker.patch(
         "backend.api.features.library.db.graph_db.create_graph", new=AsyncMock()

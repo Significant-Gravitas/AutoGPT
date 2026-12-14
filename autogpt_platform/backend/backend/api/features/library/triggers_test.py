@@ -63,7 +63,7 @@ def allow_attachment_barrier(monkeypatch: pytest.MonkeyPatch):
 
     @contextlib.asynccontextmanager
     async def allow_scope(*_args):
-        yield True
+        yield
 
     async def scoped_library_agent(
         _user_id,
@@ -80,7 +80,8 @@ def allow_attachment_barrier(monkeypatch: pytest.MonkeyPatch):
         )
 
     monkeypatch.setattr(f"{_PATH}.agent_graph_attachment_barrier", allow)
-    monkeypatch.setattr(f"{_PATH}.live_resource_access_barrier", allow_scope)
+    monkeypatch.setattr(f"{_PATH}.refuse_without_access", AsyncMock())
+    monkeypatch.setattr(f"{_PATH}.checked_writes", allow_scope)
     monkeypatch.setattr(
         f"{_PATH}.db.get_library_agent_by_graph_id", scoped_library_agent
     )
@@ -437,13 +438,11 @@ async def test_setup_rejects_wrong_scope_before_provider_registration():
 
 @pytest.mark.asyncio
 async def test_setup_rejects_revoked_team_scope_before_graph_or_provider_access():
-    @contextlib.asynccontextmanager
-    async def deny_scope(*_args):
-        yield False
+    deny_scope = AsyncMock(side_effect=NotAuthorizedError("Resource scope is inactive"))
 
     p_graph, p_creds, p_webhook, p_create, p_expert = _patches(graph=_graph())
     with (
-        patch(f"{_PATH}.live_resource_access_barrier", deny_scope),
+        patch(f"{_PATH}.refuse_without_access", deny_scope),
         p_graph as graph_mock,
         p_creds,
         p_expert,

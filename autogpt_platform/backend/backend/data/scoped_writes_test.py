@@ -32,10 +32,20 @@ from backend.data.checked_calls import (
     transaction_overran,
 )
 from backend.data.db_accessors import LiveResourceAccessRevoked
-from backend.data.db_manager import SCOPED_WRITES, DatabaseManager
-from backend.data.scoped_writes import ScopedWriteRefused, checked_in_call
+from backend.data.db_manager import (
+    SCOPED_WRITES,
+    WRITES_CHECKED_WHERE_THEY_WRITE,
+    DatabaseManager,
+)
+from backend.data.scoped_writes import (
+    ScopedWriteRefused,
+    checked_in_call,
+    checked_writes,
+    checks_where_it_writes,
+    refuse_without_access,
+)
 from backend.util import service as service_module
-from backend.util.exceptions import ScopeLocksBusyError
+from backend.util.exceptions import NotAuthorizedError, ScopeLocksBusyError
 from backend.util.service import (
     EXPOSED_FLAG,
     AppServiceClient,
@@ -82,13 +92,41 @@ async def probe_write_after_an_overrun(value: int) -> int:
     return await probe_write(value)
 
 
+async def probe_slow_write(value: int) -> int:
+    """A write that checks itself where it writes: slow work outside the
+    database before its barrier, as a token refresh or a webhook's
+    registration is, its write inside it, and work put off until after it,
+    as a webhook's deregistration is."""
+    _events.append(f"slow work {value}")
+    _checked.append(in_a_checked_call())
+
+    async def follow_up() -> None:
+        _events.append(f"follow-up {value}")
+
+    async with checked_writes("writer-1", "org-1", "team-1", "create"):
+        _events.append(f"write {value}")
+        _checked.append(in_a_checked_call())
+        await after_the_check(follow_up)
+    return value * 2
+
+
+async def probe_prechecked_write(value: int) -> int:
+    """`probe_slow_write`, after a plain check, with no lock, that its caller
+    may still make it, as a webhook's setup makes before registering one
+    (`refuse_without_access`)."""
+    await refuse_without_access("writer-1", "org-1", "team-1", "create")
+    return await probe_slow_write(value)
+
+
 class _ProbeManager(DatabaseManager):
     """The database manager's app with the probe's writes, checked in their
-    call."""
+    call, or where they write."""
 
     probe_write = expose(checked_in_call(probe_write))
     probe_write_and_follow_up = expose(checked_in_call(probe_write_and_follow_up))
     probe_write_after_an_overrun = expose(checked_in_call(probe_write_after_an_overrun))
+    probe_slow_write = expose(checks_where_it_writes(probe_slow_write))
+    probe_prechecked_write = expose(checks_where_it_writes(probe_prechecked_write))
 
 
 class _ProbeClient(AppServiceClient):
@@ -103,6 +141,8 @@ class _ProbeClient(AppServiceClient):
     probe_write = _ProbeManager.probe_write
     probe_write_and_follow_up = _ProbeManager.probe_write_and_follow_up
     probe_write_after_an_overrun = _ProbeManager.probe_write_after_an_overrun
+    probe_slow_write = _ProbeManager.probe_slow_write
+    probe_prechecked_write = _ProbeManager.probe_prechecked_write
 
 
 def _calls(outcome: str, method: str = "probe_write") -> float:
@@ -145,10 +185,12 @@ async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespac
     raise. Once what ran inside it has returned, the barrier records each
     error in ``overruns`` on the call, as a transaction of its that failed to
     end then would (`transaction_overran`), and then fails to end with each
-    error in ``exit_errors``."""
+    error in ``exit_errors``. A plain check, with no lock, answers each from
+    ``plain_answers``."""
     _events.clear()
     _checked.clear()
     answers: list[bool | BaseException] = []
+    plain_answers: list[bool] = []
     overruns: list[Exception] = []
     exit_errors: list[BaseException] = []
 
@@ -171,7 +213,14 @@ async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespac
         if exit_errors:
             raise exit_errors.pop(0)
 
+    async def plain_check(
+        user_id: str, organization_id: str | None, team_id: str | None, access: str
+    ) -> bool:
+        _events.append(f"plain check {user_id} {organization_id} {team_id} {access}")
+        return plain_answers.pop(0)
+
     monkeypatch.setattr(scoped_writes, "live_resource_access_barrier", barrier)
+    monkeypatch.setattr(scoped_writes, "has_live_resource_access", plain_check)
     monkeypatch.setattr(service_module, "instrument_fastapi", lambda *_a, **_k: None)
     monkeypatch.setattr(service_module, "api_comm_retry", 3)
     monkeypatch.setattr(service_module, "api_comm_max_wait", 0)
@@ -185,6 +234,7 @@ async def probe(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespac
         yield SimpleNamespace(
             client=client,
             answers=answers,
+            plain_answers=plain_answers,
             overruns=overruns,
             exit_errors=exit_errors,
             transport=transport,
@@ -467,7 +517,169 @@ def test_a_write_checked_in_its_call_is_a_coroutine_function():
         checked_in_call(sync_write)
 
 
-@pytest.mark.parametrize("name", sorted(SCOPED_WRITES))
+async def test_a_write_that_checks_itself_does_its_slow_work_outside_the_check(
+    probe,
+):
+    """Its slow work runs before its barrier and holds none of the scope's
+    locks: not a checked write. The barrier it takes around its write runs
+    inside the scope's, as the call's check, counted, and what it put off
+    runs once both have let go."""
+    probe.answers.extend([True, True])
+    before = _calls("checked", "probe_slow_write")
+
+    with acting_for("user-1", "org-1", "team-1", "create"):
+        assert await probe.client.probe_slow_write(3) == 6
+
+    assert {
+        "events": _events,
+        "checked": _checked,
+        "counted": _calls("checked", "probe_slow_write") - before,
+    } == {
+        "events": [
+            "slow work 3",
+            "barrier user-1 org-1 team-1 create",
+            "barrier writer-1 org-1 team-1 create",
+            "write 3",
+            "barrier ends",
+            "barrier ends",
+            "follow-up 3",
+        ],
+        "checked": [False, True, True, True],
+        "counted": 1,
+    }
+
+
+async def test_a_write_that_checks_itself_is_refused_at_its_barrier(probe):
+    """Refused when it reaches its barrier: its write is never made, and the
+    refusal is final, never asked again. What it did before is its own to
+    undo, as a webhook's setup deregisters what it registered."""
+    probe.answers.append(False)
+    before = _calls("refused", "probe_slow_write")
+
+    with pytest.raises(LiveResourceAccessRevoked):
+        with acting_for("user-1", "org-1", "team-1", "create"):
+            await probe.client.probe_slow_write(3)
+
+    assert {
+        "events": _events,
+        "answers": probe.transport.statuses,
+        "refused": _calls("refused", "probe_slow_write") - before,
+    } == {
+        "events": [
+            "slow work 3",
+            "barrier user-1 org-1 team-1 create",
+            "barrier ends",
+        ],
+        "answers": [403],
+        "refused": 1,
+    }
+
+
+async def test_a_write_that_checks_itself_named_with_no_scope_takes_its_barrier_alone(
+    probe,
+):
+    """A close-out, or a caller that names no scope yet: its barrier is the one
+    it has always taken, and nothing in it runs as a checked write."""
+    probe.answers.append(True)
+    before = _calls("unscoped", "probe_slow_write")
+
+    assert await probe.client.probe_slow_write(3) == 6
+
+    assert {
+        "events": _events,
+        "checked": _checked,
+        "counted": _calls("unscoped", "probe_slow_write") - before,
+    } == {
+        "events": [
+            "slow work 3",
+            "barrier writer-1 org-1 team-1 create",
+            "write 3",
+            "follow-up 3",
+            "barrier ends",
+        ],
+        "checked": [False, False, False],
+        "counted": 1,
+    }
+
+
+async def test_a_caller_already_gone_is_refused_as_its_call_before_any_slow_work(
+    probe,
+):
+    """The write's plain check before its slow work finds the access gone,
+    and so has the scope its call names: the refusal is the call's, final
+    and counted, as it would be at the barrier. No slow work starts, and no
+    barrier is taken."""
+    probe.plain_answers.extend([False, False])
+    before = _calls("refused", "probe_prechecked_write")
+
+    with pytest.raises(LiveResourceAccessRevoked):
+        with acting_for("user-1", "org-1", "team-1", "create"):
+            await probe.client.probe_prechecked_write(3)
+
+    assert {
+        "events": _events,
+        "answers": probe.transport.statuses,
+        "refused": _calls("refused", "probe_prechecked_write") - before,
+    } == {
+        "events": [
+            "plain check writer-1 org-1 team-1 create",
+            "plain check user-1 org-1 team-1 create",
+        ],
+        "answers": [403],
+        "refused": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "names_a_scope, plain_answers",
+    [(True, [False, True]), (False, [False])],
+    ids=["a scope that keeps its access", "no scope"],
+)
+async def test_a_write_its_caller_may_not_make_is_refused_as_the_write(
+    probe, names_a_scope: bool, plain_answers: list[bool]
+):
+    """The access the write needs is missing, but not the one its call
+    names, or the call names none: refused before any slow work as the
+    write's own barrier refuses, not as a lost access, and not counted as
+    the call's refusal."""
+    probe.plain_answers.extend(plain_answers)
+    before = _calls("refused", "probe_prechecked_write")
+
+    with pytest.raises(NotAuthorizedError, match="scope is inactive") as refused:
+        if names_a_scope:
+            with acting_for("user-1", "org-1", "team-1", "execute"):
+                await probe.client.probe_prechecked_write(3)
+        else:
+            await probe.client.probe_prechecked_write(3)
+
+    assert {
+        "lost access": isinstance(refused.value, LiveResourceAccessRevoked),
+        "slow work": "slow work 3" in _events,
+        "plain checks": len(_events),
+        "refused": _calls("refused", "probe_prechecked_write") - before,
+    } == {
+        "lost access": False,
+        "slow work": False,
+        "plain checks": len(plain_answers),
+        "refused": 0,
+    }
+
+
+def test_the_writes_checked_where_they_write_are_these_and_listed():
+    """Pinned: each is on the list, and is served checked where it writes."""
+    assert WRITES_CHECKED_WHERE_THEY_WRITE == {
+        "create_graph_in_library",
+        "update_graph_in_library",
+        "setup_triggered_preset",
+        "update_triggered_preset",
+        "delete_preset_with_webhook_cleanup",
+    }
+    assert WRITES_CHECKED_WHERE_THEY_WRITE <= SCOPED_WRITES
+
+
+@pytest.mark.parametrize(
+    "name", sorted(SCOPED_WRITES - WRITES_CHECKED_WHERE_THEY_WRITE)
+)
 async def test_each_listed_write_is_served_and_checked_in_its_call(
     name: str, monkeypatch: pytest.MonkeyPatch
 ):

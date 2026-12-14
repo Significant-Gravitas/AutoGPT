@@ -27,6 +27,14 @@ class BaseWebhooksManager(ABC, Generic[WT]):
 
     WebhookType: WT
 
+    # Whether finding or making a webhook can change one already live with its
+    # provider, as Telegram updates a bot's one webhook in place. A triggered
+    # preset sets up such a webhook inside its write's check, so a write the
+    # check refuses changes nothing with the provider
+    # (`backend.api.features.library.triggers`); any other registers first,
+    # holding none of the scope's locks while the provider answers.
+    CHANGES_LIVE_WEBHOOK_IN_PLACE: ClassVar[bool] = False
+
     async def get_suitable_auto_webhook(
         self,
         user_id: str,
