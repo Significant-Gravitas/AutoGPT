@@ -7,11 +7,13 @@ again."""
 
 import logging
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from prometheus_client import REGISTRY
 
+from backend.api.org_rollout import RefusalReason
 from backend.copilot import background_delivery
 
 USER_ID = "owner-1"
@@ -220,4 +222,80 @@ async def test_a_follow_up_whose_gate_read_fails_waits_counted_as_unreadable(
         "counted": 1,
         "logged": ["WARNING"],
         "asked again": [call("task-1", USER_ID, 60.0)] * 2,
+    }
+
+
+async def test_a_follow_up_whose_deferral_fails_still_waits_quietly(
+    sweep, caplog: pytest.LogCaptureFixture
+):
+    """The write that leaves a refused follow-up out of the sweep fails, as
+    in an outage. The follow-up still waits, asked again at the next sweep,
+    and the failure doesn't escape the sweep's step for it, which would log
+    an error for every waiting follow-up on every sweep."""
+    sweep.tasks.append(_waiting_task())
+    sweep.gate.return_value = "off"
+    sweep.put_off.side_effect = ConnectionError("The database manager is gone")
+
+    with caplog.at_level(logging.WARNING, logger=background_delivery.__name__):
+        await background_delivery.reconcile_background_subtasks()
+        await background_delivery.reconcile_background_subtasks()
+
+    assert {
+        "delivered": sweep.delivered.await_count,
+        "asked to put it off": sweep.put_off.await_count,
+        "errors": [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno >= logging.ERROR
+        ],
+    } == {"delivered": 0, "asked to put it off": 2, "errors": []}
+
+
+async def test_a_follow_up_refused_for_another_reason_is_counted_again(sweep):
+    """Counted once per reason it is refused for: a follow-up refused while
+    organizations are off, then while the gate can't be read, counts once
+    for each, not once in all and not on every sweep."""
+    sweep.tasks.append(_waiting_task())
+    off_before, unreadable_before = _refused("off"), _refused("unreadable")
+
+    sweep.gate.return_value = "off"
+    await background_delivery.reconcile_background_subtasks()
+    await background_delivery.reconcile_background_subtasks()
+    sweep.gate.side_effect = ConnectionError("The database manager is gone")
+    await background_delivery.reconcile_background_subtasks()
+    await background_delivery.reconcile_background_subtasks()
+
+    assert {
+        "off": _refused("off") - off_before,
+        "unreadable": _refused("unreadable") - unreadable_before,
+    } == {"off": 1, "unreadable": 1}
+
+
+def test_every_reason_a_follow_up_is_refused_for_has_a_wait():
+    assert set(background_delivery._ASK_AGAIN_AFTER) == set(get_args(RefusalReason))
+
+
+async def test_a_refusal_with_no_wait_of_its_own_fails_loudly(
+    sweep, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """A reason the waits don't name is a mistake in this file: the sweep's
+    step for the follow-up fails and logs it, where a failed deferral is
+    quiet."""
+    sweep.tasks.append(_waiting_task())
+    sweep.gate.return_value = "off"
+    monkeypatch.setattr(background_delivery, "_ASK_AGAIN_AFTER", {})
+
+    with caplog.at_level(logging.WARNING, logger=background_delivery.__name__):
+        await background_delivery.reconcile_background_subtasks()
+
+    assert {
+        "asked to put it off": sweep.put_off.await_count,
+        "errors": [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno >= logging.ERROR
+        ],
+    } == {
+        "asked to put it off": 0,
+        "errors": ["Background subtask recovery failed for task-1"],
     }
