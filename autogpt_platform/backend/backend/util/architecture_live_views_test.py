@@ -151,10 +151,6 @@ VIEW_BARRIERS: dict[str, str] = {
     "api/live_auth.py::requires_live_resource_permission.dependency": (
         "a route's own check: the lists above name the routes it lets go"
     ),
-    "copilot/bot/turn_stream.py::_rename_thread_from_session_title": (
-        "renames a chat platform's thread, outside any request, so it holds "
-        "its locks"
-    ),
     "data/scoped_writes.py::_barrier": (
         "passes the access a write that checks itself names for the database "
         "writes it makes once its slow work is done (create, run or delete), "
@@ -164,7 +160,6 @@ VIEW_BARRIERS: dict[str, str] = {
         "passes the access a database manager call names for the write it "
         "makes, outside any request, so it holds its locks while it writes"
     ),
-    "platform_linking/chat.py::list_user_chats.list_linked_chats": "reads chats",
 }
 
 # Where the barriers live: their own uses there, a lease's among them, are
