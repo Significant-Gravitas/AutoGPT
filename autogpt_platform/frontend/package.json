@@ -77,7 +77,6 @@
     "@tanstack/react-query": "5.104.5",
     "@tanstack/react-virtual": "3.14.21",
     "@types/jaro-winkler": "0.2.4",
-    "@vercel/speed-insights": "1.2.0",
     "@xyflow/react": "12.12.0",
     "ai": "7.0.143",
     "bcryptjs": "3.0.3",
