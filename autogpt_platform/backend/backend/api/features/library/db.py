@@ -30,6 +30,7 @@ from backend.api.features.store.store_listing_versions import (
     installable_store_version_where,
 )
 from backend.api.utils.validation_errors import bounded_validation_errors
+from backend.data.checked_calls import after_the_check
 from backend.data.db import get_database_schema, transaction
 from backend.data.db_accessors import LiveResourceLeaseGuard, live_resource_lease
 from backend.data.execution import get_graph_execution
@@ -44,6 +45,7 @@ from backend.data.includes import (
 )
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.personal_scope import canonical_personal_scope
+from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.tenancy import (
     agent_graph_attachment_barrier,
     agent_graph_view_barrier,
@@ -1428,16 +1430,18 @@ async def create_graph_in_library(
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
     """Without ``organization_id`` the graph goes, with its library entry, to
     the user's default team, where ``create_library_agent`` puts the entry: an
-    untagged graph would not be in its own entry's workspace."""
+    untagged graph would not be in its own entry's workspace.
+
+    The graph is built and its credentials checked, refreshing a token that
+    has expired, before its database writes and outside their barrier
+    (`checked_writes`): only those writes run under the scope's locks."""
     if organization_id is None:
         organization_id, team_id = await orgs_db.get_user_default_team(user_id)
-    async with live_resource_access_barrier(
-        user_id, organization_id, team_id, "create"
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Resource scope is inactive")
+    await refuse_without_access(user_id, organization_id, team_id, "create")
+    graph_model = await _new_graph_model(graph, user_id)
+    async with checked_writes(user_id, organization_id, team_id, "create"):
         return await _create_graph_in_library_locked(
-            graph,
+            graph_model,
             user_id,
             folder_id,
             is_hidden,
@@ -1446,24 +1450,20 @@ async def create_graph_in_library(
         )
 
 
-async def _create_graph_in_library_locked(
-    graph: graph_db.Graph,
-    user_id: str,
-    folder_id: str | None = None,
-    is_hidden: bool = False,
-    organization_id: str | None = None,
-    team_id: str | None = None,
-) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
-    """Create a new graph and add it to the user's library.
-
-    ``organization_id``/``team_id`` tag both the graph and its library entry,
-    which the user must be able to create resources in.
+async def _new_graph_model(graph: graph_db.Graph, user_id: str) -> graph_db.GraphModel:
+    """The new graph a create saves, version 1, with ids of its own, and its
+    credentials checked.
 
     A graph ID belonging to somebody else makes the new graph a copy of
     theirs, such as one Otto saves from the JSON of their workflow: the
     sub-graph nodes it inherited that name one of the user's own graphs are
     blanked, and ones the user added are kept (see
     `graph_db.clear_sub_graph_refs_owned_by`).
+
+    Raises:
+        GraphActivationError: a credential it needs is missing or unusable,
+            checked before anything is saved, so a credential issue can't
+            leave the graph and library agent half-saved.
     """
     if await graph_db.is_others_graph(graph.id, user_id):
         await graph_db.clear_sub_graph_refs_owned_by(
@@ -1472,16 +1472,34 @@ async def _create_graph_in_library_locked(
     graph.version = 1
     graph_model = graph_db.make_graph_model(graph, user_id)
     graph_model.reassign_ids(user_id=user_id, reassign_graph_id=True)
+    return await _with_credentials_checked(graph_model, user_id)
 
-    # Validate credentials (and clean stale optional ones) BEFORE
-    # persisting so a credential issue can't leave the graph and library
-    # agent half-saved. Raises GraphActivationError for the caller to map
-    # to a user-friendly response.
+
+async def _with_credentials_checked(
+    graph_model: graph_db.GraphModel, user_id: str
+) -> graph_db.GraphModel:
+    """*graph_model* with its credentials validated, and stale optional ones
+    cleaned, as a save persists it: for an active graph, by the activation
+    hook, which can refresh a token with its provider."""
     if graph_model.is_active:
-        graph_model = await before_graph_activate(graph_model, user_id=user_id)
-    else:
-        await clear_unowned_auto_credentials(graph_model, user_id)
+        return await before_graph_activate(graph_model, user_id=user_id)
+    await clear_unowned_auto_credentials(graph_model, user_id)
+    return graph_model
 
+
+async def _create_graph_in_library_locked(
+    graph_model: graph_db.GraphModel,
+    user_id: str,
+    folder_id: str | None = None,
+    is_hidden: bool = False,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+    """Save *graph_model* and add it to the user's library.
+
+    ``organization_id``/``team_id`` tag both the graph and its library entry,
+    which the user must be able to create resources in.
+    """
     created_graph = await graph_db.create_graph(
         graph_model, user_id, organization_id=organization_id, team_id=team_id
     )
@@ -1518,6 +1536,12 @@ async def update_graph_in_library(
     ``move_webhook_presets`` False leaves the user's webhook presets on the
     versions they run now.
     A graph ID belonging to somebody else is saved as the caller's own copy.
+
+    The version is built and its credentials checked, refreshing a token that
+    has expired, before its database writes and outside their barrier
+    (`checked_writes`); the version it replaces gives up its webhooks after
+    them (`after_the_check`). Only the database writes run under the
+    scope's locks.
     """
     if await graph_db.is_others_graph(graph.id, user_id):
         return await fork_graph_in_library(
@@ -1528,14 +1552,14 @@ async def update_graph_in_library(
             team_id=team_id,
         )
 
-    async with live_resource_access_barrier(
-        user_id, organization_id, team_id, "create"
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Resource scope is inactive")
+    await refuse_without_access(user_id, organization_id, team_id, "create")
+    graph_model = graph_db.make_graph_model(graph, user_id)
+    graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
+    graph_model = await _with_credentials_checked(graph_model, user_id)
+    async with checked_writes(user_id, organization_id, team_id, "create"):
         async with agent_graph_attachment_barrier(graph.id):
             return await _update_graph_in_library_locked(
-                graph,
+                graph_model,
                 user_id,
                 organization_id,
                 team_id,
@@ -1544,7 +1568,7 @@ async def update_graph_in_library(
 
 
 async def _update_graph_in_library_locked(
-    graph: graph_db.Graph,
+    graph_model: graph_db.GraphModel,
     user_id: str,
     organization_id: str | None = None,
     team_id: str | None = None,
@@ -1556,10 +1580,10 @@ async def _update_graph_in_library_locked(
         else None
     )
     if organization_ids is not None:
-        await graph_db.assert_graph_within(graph.id, user_id, organization_ids)
+        await graph_db.assert_graph_within(graph_model.id, user_id, organization_ids)
 
     existing_versions = await graph_db.get_graph_all_versions(
-        graph.id,
+        graph_model.id,
         user_id,
         organization_id=organization_id,
         team_id=team_id,
@@ -1569,31 +1593,22 @@ async def _update_graph_in_library_locked(
         if existing_versions
         else None
     )
-    graph.version = (
-        max(v.version for v in existing_versions) + 1 if existing_versions else 1
-    )
 
     target_library_agent = await get_library_agent_by_graph_id(
         user_id,
-        graph.id,
+        graph_model.id,
         include_archived=True,
         organization_id=organization_id,
         team_id_restriction=team_id,
         exact_scope=True,
     )
     if target_library_agent is None:
-        raise NotFoundError(f"Library agent not found for graph {graph.id}")
+        raise NotFoundError(f"Library agent not found for graph {graph_model.id}")
 
-    graph_model = graph_db.make_graph_model(graph, user_id)
-    graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
-
-    # Validate BEFORE persisting so a credential issue can't leave the new
-    # version half-saved. Raises GraphActivationError for the caller.
-    if graph_model.is_active:
-        graph_model = await before_graph_activate(graph_model, user_id=user_id)
-    else:
-        await clear_unowned_auto_credentials(graph_model, user_id)
-
+    _numbered(
+        graph_model,
+        max(v.version for v in existing_versions) + 1 if existing_versions else 1,
+    )
     created_graph = await graph_db.create_graph(
         graph_model,
         user_id,
@@ -1620,7 +1635,12 @@ async def _update_graph_in_library_locked(
             team_id=team_id,
         )
         if current_active_version:
-            await on_graph_deactivate(current_active_version, user_id=user_id)
+            replaced = current_active_version
+
+            async def deactivate_the_replaced_version() -> None:
+                await _deactivate_replaced_version(replaced, user_id)
+
+            await after_the_check(deactivate_the_replaced_version)
 
         # Migrate webhook-attached presets to the new version so that
         # existing webhook URLs continue to trigger the latest agent version.
@@ -1637,6 +1657,32 @@ async def _update_graph_in_library_locked(
             )
 
     return created_graph, library_agent
+
+
+def _numbered(graph_model: graph_db.GraphModel, version: int) -> None:
+    """Give *graph_model* and its own nodes *version*; its sub-graphs keep
+    their own."""
+    graph_model.version = version
+    for node in graph_model.nodes:
+        node.graph_version = version
+
+
+async def _deactivate_replaced_version(
+    graph: graph_db.GraphModel, user_id: str
+) -> None:
+    """Deregister the webhooks of *graph*, a version a save has replaced, once
+    the save's check has let go. Only a legacy trigger node still has one
+    (triggers moved to presets; see `on_node_deactivate`): it is detached
+    and its webhook pruned here. The save has been made, so a failure is
+    logged rather than failing it, an ordinary save's too; nothing prunes
+    such a webhook later yet, so it stays registered with its provider."""
+    try:
+        await on_graph_deactivate(graph, user_id=user_id)
+    except Exception:
+        logger.exception(
+            f"Could not deactivate version {graph.version} of graph {graph.id} "
+            "after a newer one was saved"
+        )
 
 
 async def fork_graph_in_library(
