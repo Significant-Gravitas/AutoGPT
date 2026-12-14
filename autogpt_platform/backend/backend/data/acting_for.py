@@ -41,6 +41,16 @@ from backend.data.tenancy import ResourceAccess
 ACTING_FOR_HEADER = "X-Acting-For"
 _HEADER_KEY = ACTING_FOR_HEADER.lower().encode("latin-1")
 
+# How much each access asks of a member, to rank them: create and execute ask
+# the same (the roles that have one have the other), delete the most. A test
+# pins it to the role tables (`autogpt_libs.auth.permissions`).
+ACCESS_STRICTNESS: dict[ResourceAccess, int] = {
+    "view": 0,
+    "execute": 1,
+    "create": 1,
+    "delete": 2,
+}
+
 
 class ActingFor(BaseModel):
     """The scope a write is made for: whose access, where, and what kind."""
@@ -82,6 +92,28 @@ def acting_for(
         yield
     finally:
         _acting_for.reset(token)
+
+
+def access_to_act_for(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    *accesses: ResourceAccess,
+) -> ResourceAccess:
+    """The access to send with *user_id*'s scope in the organization and
+    team (`acting_for`): the strictest of *accesses* (`ACCESS_STRICTNESS`),
+    and of the access already acted for when that is this same user,
+    organization and team, so work nested in other work never loosens what
+    its caller acts for. A scope for anyone or anywhere else is replaced,
+    not kept. Of two that ask the same, the first."""
+    outer = _acting_for.get()
+    if outer is not None and (
+        outer.user_id,
+        outer.organization_id,
+        outer.team_id,
+    ) == (user_id, organization_id, team_id):
+        accesses = (*accesses, outer.access)
+    return max(accesses, key=ACCESS_STRICTNESS.__getitem__)
 
 
 def set_acting_for(

@@ -29,7 +29,7 @@ from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
-from backend.data.acting_for import acting_for
+from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -38,7 +38,7 @@ from backend.data.db_accessors import (
     activity_event_db,
     credit_db,
 )
-from backend.data.tenancy import ACCESS_STRICTNESS, ResourceAccess
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
 from backend.integrations.credential_scope import credential_scope
 from backend.util import tracing
@@ -339,17 +339,6 @@ def _scalar(value: Any, limit: int | None) -> str:
     return text if limit is None or len(text) <= limit else text[: limit - 1] + "…"
 
 
-# How much each access asks of a member, by the roles that have it
-# (`autogpt_libs.auth.permissions`): a team's viewer may only view, running and
-# creating ask the same of a member, and only a team admin may delete.
-def _write_access(accesses: Sequence[ResourceAccess]) -> ResourceAccess:
-    """The access a tool run's writes are checked against: the strictest of
-    those the tool declared and its turn's own, ``execute``, which the turn
-    needs to run at all. Of two that ask the same, the tool's own."""
-    candidates: tuple[ResourceAccess, ...] = (*accesses, "execute")
-    return max(candidates, key=ACCESS_STRICTNESS.__getitem__)
-
-
 async def _record_activity(
     tool: "BaseTool",
     user_id: str,
@@ -636,9 +625,10 @@ class BaseTool:
         # it does; a tool can run for minutes, and a lease held that long would
         # hold up membership changes and the lease slots. What the tool writes
         # is checked in the call that writes it: it acts for the user there
-        # (`acting_for`), for the strictest of its accesses and its turn's
-        # (`_write_access`), so each write on the database manager's list is
-        # refused once that access is gone.
+        # (`acting_for`), for the strictest of its accesses and its turn's own,
+        # execute, which the turn needs to run at all (`access_to_act_for`; of
+        # two that ask the same, the tool's own), so each write on the
+        # database manager's list is refused once that access is gone.
         scope_db = credit_db()
         scope = (user_id, session.organization_id, session.team_id)
         accesses = (self.resource_access, *self.additional_resource_accesses(**kwargs))
@@ -655,12 +645,7 @@ class BaseTool:
         action = self._execute_authorized(user_id, session, tool_call_id, **kwargs)
         for guard in reversed(guards):
             action = guard.run(action, validated=True)
-        with acting_for(
-            user_id,
-            session.organization_id,
-            session.team_id,
-            _write_access(accesses),
-        ):
+        with acting_for(*scope, access_to_act_for(*scope, *accesses, "execute")):
             return await action
 
     async def _execute_authorized(

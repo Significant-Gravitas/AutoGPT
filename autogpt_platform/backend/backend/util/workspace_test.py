@@ -3,7 +3,6 @@ Tests for WorkspaceManager.write_file UniqueViolationError handling.
 """
 
 import hashlib
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -71,7 +70,8 @@ def mock_db():
     db = MagicMock()
     db.create_workspace_file = AsyncMock()
     db.get_workspace_file_by_path = AsyncMock()
-    db.get_workspace_file = AsyncMock()
+    # No row with the file's id: a failed write wrote none.
+    db.get_workspace_file = AsyncMock(return_value=None)
     db.get_workspace_total_size = AsyncMock(return_value=0)
     return db
 
@@ -298,14 +298,7 @@ async def test_write_file_quota_is_the_tier_in_the_org_the_file_lands_in(
     """The quota is the user's tier in the organization the write lands in,
     over their files in every scope, and the row's own commit enforces it."""
 
-    class _Guard:
-        async def run(self, action):
-            return await action
-
-    @asynccontextmanager
-    async def lease(*_args, **_kwargs):
-        yield _Guard()
-
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
     manager = WorkspaceManager(
         user_id="user-123",
         workspace_id="ws-123",
@@ -324,7 +317,7 @@ async def test_write_file_quota_is_the_tier_in_the_org_the_file_lands_in(
         ),
         patch("backend.util.workspace.workspace_db", return_value=mock_db),
         patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
-        patch("backend.util.workspace.live_resource_lease", lease),
+        patch("backend.util.workspace.credit_db", return_value=scope_db),
         patch("backend.util.workspace.get_workspace_storage_limit_bytes", limit),
     ):
         await manager.write_file(filename="test.txt", content=b"hello")

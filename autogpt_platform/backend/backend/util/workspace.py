@@ -19,9 +19,10 @@ from typing import TYPE_CHECKING, Awaitable, Optional, TypeVar
 from prisma.errors import UniqueViolationError
 from pydantic import BaseModel
 
+from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.db_accessors import (
-    LiveResourceAccessRevoked,
-    live_resource_lease,
+    LiveResourceAccessGuard,
+    credit_db,
     require_exact_chat_session_scope,
     workspace_db,
     workspace_folder_db,
@@ -130,31 +131,37 @@ class WorkspaceManager:
             "user_global_config": self.user_global_config,
         }
 
-    async def _run_scoped(self, action: Awaitable[T]) -> T:
+    async def _run_scoped(
+        self, action: Awaitable[T], *, writes: ResourceAccess | None = None
+    ) -> T:
+        """*action*, under an access guard for this manager's scope at
+        ``self.access``: checked before it starts, once a second while it
+        runs, and after it ends, and stopped once access is gone. It holds no
+        lock, so a membership change never waits for it.
+
+        What it writes is checked in the call that writes it: it acts for
+        the user there (`acting_for`), at the strictest of what the writes
+        need (*writes*), ``self.access`` and what its caller already acts
+        for in this same scope (`access_to_act_for`), so a manager made to
+        view writes nothing a viewer couldn't, and a caller's stricter scope
+        is never loosened."""
         if self.user_global_config or self.organization_id is None:
             return await action
+        scope = (self.user_id, self.organization_id, self.team_id)
+        guard = LiveResourceAccessGuard(credit_db(), *scope, self.access)
+        needs = (writes,) if writes is not None else ()
         handed_off = False
         try:
-            async with live_resource_lease(
-                self.user_id,
-                self.organization_id,
-                self.team_id,
-                self.access,
-            ) as guard:
-                if not guard:
-                    raise LiveResourceAccessRevoked("workspace_access_revoked")
-                if self.session_id is not None:
-                    # A person's own files, scoped to a chat they are in,
-                    # which may be someone else's multiplayer chat.
-                    await require_exact_chat_session_scope(
-                        self.session_id,
-                        self.user_id,
-                        self.organization_id,
-                        self.team_id,
-                        participants=True,
-                    )
-                handed_off = True
-                return await guard.run(action)
+            await guard.validate()
+            if self.session_id is not None:
+                # A person's own files, scoped to a chat they are in, which
+                # may be someone else's multiplayer chat.
+                await require_exact_chat_session_scope(
+                    self.session_id, *scope, participants=True
+                )
+            handed_off = True
+            with acting_for(*scope, access_to_act_for(*scope, *needs, self.access)):
+                return await guard.run(action, validated=True)
         finally:
             # A refused action never starts; close it rather than leave it
             # unawaited. Once handed off, guard.run owns it.
@@ -360,7 +367,8 @@ class WorkspaceManager:
                 metadata=metadata,
                 scanned_checksums=scanned_checksums,
                 rename_on_conflict=rename_on_conflict,
-            )
+            ),
+            writes="create",
         )
 
     async def _write_file(
@@ -495,6 +503,10 @@ class WorkspaceManager:
             content=content,
         )
 
+        # Whether a record call of this write is in flight: sent, and not yet
+        # answered. A cancel then can't know whether the record lands.
+        record_in_flight = False
+
         # Create database record - handle race condition where another request
         # created a file at the same path between our check and create
         async def _persist_db_record(
@@ -507,7 +519,9 @@ class WorkspaceManager:
             conflict, retry at the next free name when renaming, else against
             the file then at the path if overwrite=True. Returns the record
             and the file it replaced."""
+            nonlocal record_in_flight
             try:
+                record_in_flight = True
                 file = await db.create_workspace_file(
                     workspace_id=self.workspace_id,
                     file_id=file_id,
@@ -528,6 +542,8 @@ class WorkspaceManager:
                     replacing_file_id=replacing.id if replacing else None,
                 )
             except UniqueViolationError:
+                # Answered: this row was not written.
+                record_in_flight = False
                 if retries > 0 and rename_on_conflict:
                     # Another write took the free name after we looked.
                     free = await self._free_path(requested_path)
@@ -571,6 +587,7 @@ class WorkspaceManager:
                     metadata=metadata,
                     storage_limit_bytes=storage_limit,
                 )
+                record_in_flight = True
                 publication = await workspace_skill_db().publish_workspace_skill_file(
                     write
                 )
@@ -586,11 +603,31 @@ class WorkspaceManager:
                 if replaced is not None:
                     replaced_storage_path = replaced.storage_path
                     replaced_file_id = replaced.id
-        except Exception:
-            try:
-                await storage.delete(storage_path)
-            except Exception as e:
-                logger.warning(f"Failed to clean up orphaned storage file: {e}")
+        except asyncio.CancelledError:
+            if not record_in_flight:
+                # No record call of this write can still land: delete the blob,
+                # shielded from a second cancel.
+                await asyncio.shield(
+                    self._discard_unwritten(storage, file_id, [storage_path])
+                )
+                raise
+            # Stopped while its record was on its way, as when its guard stops
+            # it: the database manager may still commit the record after this,
+            # so the blob stays rather than be deleted under a row that names
+            # it. At worst it is left with no row.
+            logger.warning(
+                "Workspace write %s stopped while its record may still land; "
+                "keeping its blob",
+                file_id,
+            )
+            raise
+        except BaseException:
+            # A failure the record's call answered: delete the blob unless the
+            # record landed anyway (`_discard_unwritten`). Shielded so a
+            # cancel can't interrupt the cleanup itself.
+            await asyncio.shield(
+                self._discard_unwritten(storage, file_id, [storage_path])
+            )
             raise
 
         if replaced is not None and not await self._was_retired(replaced.id):
@@ -675,7 +712,8 @@ class WorkspaceManager:
                 scanned_checksums,
                 config=config,
                 on_change=on_change,
-            )
+            ),
+            writes="create",
         )
 
     async def _write_skill_package(
@@ -773,28 +811,40 @@ class WorkspaceManager:
     async def _discard_unpublished(
         self, storage: WorkspaceStorageBackend, stored: list[WorkspaceSkillFile]
     ) -> None:
-        """Delete blobs a failed package write staged. A publication whose
-        reply was lost may have committed anyway; its root row then exists
-        and every blob it names must stay."""
-        if not stored:
-            return
+        """Delete blobs a failed package write staged (`_discard_unwritten`),
+        keyed by its root row."""
+        if stored:
+            await self._discard_unwritten(
+                storage, stored[0].file_id, [blob.storage_path for blob in stored]
+            )
+
+    async def _discard_unwritten(
+        self,
+        storage: WorkspaceStorageBackend,
+        file_id: str,
+        storage_paths: Sequence[str],
+    ) -> None:
+        """Delete the blobs a failed write stored for row *file_id*. A write
+        whose reply was lost, or that was cancelled once sent, may have
+        committed anyway: its row then exists and every blob it names must
+        stay."""
         try:
             if await workspace_db().get_workspace_file(
-                stored[0].file_id, self.workspace_id, **self._scope_kwargs()
+                file_id, self.workspace_id, **self._scope_kwargs()
             ):
                 return
         except Exception:
             logger.warning(
-                "Could not tell whether a skill package was published; "
+                "Could not tell whether a workspace write was stored; "
                 "keeping its blobs",
                 exc_info=True,
             )
             return
-        for blob in stored:
+        for storage_path in storage_paths:
             try:
-                await storage.delete(blob.storage_path)
+                await storage.delete(storage_path)
             except Exception:
-                logger.warning("Failed to clean up unpublished skill blob")
+                logger.warning("Failed to clean up an unwritten workspace blob")
 
     async def _require_package_room(
         self, package: list[SkillPackageFile], removed: list[str], max_file_size_mb: int
@@ -1035,7 +1085,7 @@ class WorkspaceManager:
         Returns:
             True if deleted, False if not found
         """
-        return await self._run_scoped(self._delete_file(file_id))
+        return await self._run_scoped(self._delete_file(file_id), writes="create")
 
     async def _delete_file(self, file_id: str) -> bool:
         db = workspace_db()
@@ -1048,20 +1098,20 @@ class WorkspaceManager:
             return False
         self._authorize_file(file, write=True)
 
-        # Delete from storage
-        storage = await get_workspace_storage()
-        try:
-            await storage.delete(file.storage_path)
-        except Exception as e:
-            logger.warning(f"Failed to delete file from storage: {e}")
-            # Continue with database soft-delete even if storage delete fails
-
-        # Soft-delete database record
+        # The record first, checked where it writes: a refused delete leaves
+        # the file whole, never a row whose blob is gone. The blob goes after
+        # it, best effort.
         result = await db.soft_delete_workspace_file(
             file_id,
             self.workspace_id,
             **self._scope_kwargs(),
         )
+        if result is not None:
+            storage = await get_workspace_storage()
+            try:
+                await storage.delete(file.storage_path)
+            except Exception as e:
+                logger.warning(f"Failed to delete file from storage: {e}")
 
         # Best-effort cleanup of the search index so deleted files don't
         # keep showing up in /search/global hits.
