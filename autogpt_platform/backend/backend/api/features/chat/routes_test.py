@@ -184,7 +184,8 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
         "backend.data.db_accessors.require_exact_chat_session_scope", new=AsyncMock()
     )
     mocker.patch(
-        "backend.copilot.pending_message_helpers.live_resource_lease", allowed_lease
+        "backend.copilot.pending_message_helpers.credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
     )
     mocker.patch(
         "backend.api.live_auth.live_resource_permission_barrier", allowed_lease
