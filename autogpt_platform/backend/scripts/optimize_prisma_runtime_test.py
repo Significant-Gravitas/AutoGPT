@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
-import os
 import shutil
 import stat
-import subprocess
 import sys
+import types
 from pathlib import Path
 from typing import Any, ForwardRef
 from unittest.mock import patch
@@ -572,7 +571,8 @@ def test_optimize_models_fails_when_both_models_py_and_pkg_are_missing(
 
 def test_partial_types_callback_clears_stale_split_models(tmp_path: Path) -> None:
     # Build a fake `prisma` package with a stale split `models/` lacking StoreAgent
-    # alongside a freshly rendered `models.py` defining StoreAgent.
+    # alongside a freshly rendered `models.py` defining StoreAgent, and execute
+    # backend/data/partial_types.py in-process so coverage measures the cleanup.
     fake_prisma = tmp_path / "prisma"
     stale_models = fake_prisma / "models"
     stale_models.mkdir(parents=True)
@@ -587,26 +587,33 @@ def test_partial_types_callback_clears_stale_split_models(tmp_path: Path) -> Non
     partial_types_path = (
         Path(__file__).resolve().parent.parent / "backend" / "data" / "partial_types.py"
     )
-    env = dict(os.environ)
-    env["PYTHONPATH"] = f"{tmp_path}{os.pathsep}{env.get('PYTHONPATH', '')}"
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import importlib.util\n"
-                f"spec = importlib.util.spec_from_file_location('partial_types', {str(partial_types_path)!r})\n"
-                "assert spec is not None and spec.loader is not None\n"
-                "mod = importlib.util.module_from_spec(spec)\n"
-                "spec.loader.exec_module(mod)\n"
-                "assert mod.StoreAgentWithRank.source == 'fresh'\n"
-            ),
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    assert not stale_models.exists()
+    saved_prisma_mods = {
+        k: v for k, v in sys.modules.items() if k == "prisma" or k.startswith("prisma.")
+    }
+    _cleanup_modules("prisma")
+    # Seed a stale prisma.models module entry so the sys.modules eviction loop runs.
+    sys.modules["prisma.models"] = types.ModuleType("prisma.models")
+    sys.path.insert(0, str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "backend.data.partial_types", partial_types_path
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        assert mod.StoreAgentWithRank.source == "fresh"
+        assert not stale_models.exists()
+
+        # Re-running when stale models/ is already gone is a clean no-op.
+        mod._clear_stale_split_models()
+
+        # Missing prisma package spec is also a clean no-op.
+        with patch.object(importlib.util, "find_spec", return_value=None):
+            mod._clear_stale_split_models()
+    finally:
+        sys.path.remove(str(tmp_path))
+        _cleanup_modules("prisma")
+        sys.modules.update(saved_prisma_mods)
+        importlib.invalidate_caches()
