@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 import subprocess
 import sys
 from unittest.mock import patch
 
 from backend.blocks._base import Block, BlockCost, BlockCostType
+from backend.blocks.basic import FileStoreBlock
+from backend.blocks.jina.embeddings import JinaEmbeddingBlock
 from backend.data.block_cost_config import (
     _BLOCK_COST_BUILDERS,
     BLOCK_COSTS,
@@ -15,12 +18,13 @@ from backend.data.block_cost_config import (
 )
 
 
-def _run_fresh(code: str) -> None:
+def _run_fresh(code: str, *, timeout: int = 120) -> None:
     proc = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout,
     )
     assert proc.returncode == 0, (
         f"Subprocess check failed (rc={proc.returncode}):\n"
@@ -43,6 +47,7 @@ class _DummyFreeBlock:
 
 assert _DummyFreeBlock not in BLOCK_COSTS
 assert BLOCK_COSTS.get(_DummyFreeBlock) is None
+assert BLOCK_COSTS.get(_DummyFreeBlock, "fallback") == "fallback"
 
 forbidden = (
     "backend.blocks.llm",
@@ -128,29 +133,46 @@ assert not loaded, f"Eagerly imported heavy modules: {loaded}"
 
 
 def test_lazy_block_costs_single_lookup_patch_dict_and_codex_validation() -> None:
-    class _CustomBlock(Block):
-        def __init__(self) -> None:
-            pass
+    assert FileStoreBlock not in BLOCK_COSTS
+    original_jina_cost = list(BLOCK_COSTS[JinaEmbeddingBlock])
+    custom_cost = [BlockCost(cost_amount=7, cost_type=BlockCostType.RUN)]
+    override_cost = [BlockCost(cost_amount=999, cost_type=BlockCostType.RUN)]
 
-        def run(self, input_data, **kwargs):  # type: ignore[override]
-            yield from ()
-
-    cost_entry = [BlockCost(cost_amount=7, cost_type=BlockCostType.RUN)]
+    # Leave the added key in BLOCK_COSTS until patch.dict exits so restoration
+    # (clear() + update()) is genuinely exercised, and verify an overwritten
+    # existing price returns to its original value on exit.
     with patch.dict(BLOCK_COSTS):
-        BLOCK_COSTS[_CustomBlock] = cost_entry
-        assert _CustomBlock in BLOCK_COSTS
-        assert BLOCK_COSTS[_CustomBlock] == cost_entry
-        popped = BLOCK_COSTS.pop(_CustomBlock)
-        assert popped == cost_entry
-        assert _CustomBlock not in BLOCK_COSTS
+        BLOCK_COSTS[FileStoreBlock] = custom_cost
+        BLOCK_COSTS[JinaEmbeddingBlock] = override_cost
+        assert FileStoreBlock in BLOCK_COSTS
+        assert BLOCK_COSTS[FileStoreBlock] == custom_cost
+        assert BLOCK_COSTS[JinaEmbeddingBlock] == override_cost
 
-    assert _CustomBlock not in BLOCK_COSTS
+    assert FileStoreBlock not in BLOCK_COSTS
+    assert BLOCK_COSTS[JinaEmbeddingBlock] == original_jina_cost
+
+    # Exercise pop() separately inside its own patch.dict context.
+    with patch.dict(BLOCK_COSTS):
+        BLOCK_COSTS[FileStoreBlock] = custom_cost
+        popped = BLOCK_COSTS.pop(FileStoreBlock)
+        assert popped == custom_cost
+        assert FileStoreBlock not in BLOCK_COSTS
+
     _validate_codex_costs()
 
 
 def test_lazy_block_costs_all_builders_resolve_to_real_block_classes() -> None:
     # Verifies every (module, qualname) entry in _BLOCK_COST_BUILDERS resolves
-    # cleanly to a Block subclass and produces a non-empty list of BlockCost.
+    # to the defining Block subclass (matching cls.__module__ / cls.__qualname__
+    # the way live billing looks up keys) and produces a non-empty list of costs.
+    for mod_name, qualname in _BLOCK_COST_BUILDERS:
+        mod = importlib.import_module(mod_name)
+        cls = getattr(mod, qualname)
+        assert (cls.__module__, cls.__qualname__) == (mod_name, qualname), (
+            f"Builder key {(mod_name, qualname)!r} does not match defining class "
+            f"{(cls.__module__, cls.__qualname__)!r}"
+        )
+
     mapping = _LazyBlockCosts(_BLOCK_COST_BUILDERS)
     assert len(mapping) == len(_BLOCK_COST_BUILDERS)
     for cls, costs in mapping.items():

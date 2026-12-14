@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 
 def open_driver(scope: MemoryScope) -> AutoGPTFalkorDriver:
+    # Thin wrapper preserves the ``backend.copilot.dream.fetch.open_driver`` patch target.
     from backend.copilot.graphiti.falkordb_driver import open_driver as _open_driver
 
     return _open_driver(scope)

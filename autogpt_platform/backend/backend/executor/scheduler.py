@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import Future
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -211,6 +211,8 @@ from backend.util.settings import Config
 from backend.util.timezone_utils import check_timezone_length
 
 if TYPE_CHECKING:
+    from backend.blocks._base import AnyBlockSchema
+    from backend.copilot.dream.community_sweep import ExpertStatusLookup, SweepReport
     from backend.copilot.dream.nightly_batch import NightlyBatchResult
 
 
@@ -2743,24 +2745,37 @@ _PARKED_SCAN_LIMIT = 1000
 _SCHEDULE_INDEX_SETTLE_S = 600
 
 
-def get_blocks(*args: Any, **kwargs: Any) -> Any:
+def get_blocks() -> dict[str, type["AnyBlockSchema"]]:
     from backend.blocks import get_blocks as _impl
 
-    return _impl(*args, **kwargs)
+    return _impl()
 
 
-async def rebuild_due_communities(*args: Any, **kwargs: Any) -> Any:
+async def rebuild_due_communities(
+    expert_status: "ExpertStatusLookup", rebuild_timeout: float
+) -> "SweepReport":
     from backend.copilot.dream.community_sweep import rebuild_due_communities as _impl
 
-    return await _impl(*args, **kwargs)
+    return await _impl(expert_status, rebuild_timeout)
 
 
-async def rebuild_communities_for_user(*args: Any, **kwargs: Any) -> Any:
+async def rebuild_communities_for_user(
+    user_id: str,
+    *,
+    expert_id: str | None = None,
+    force: bool = False,
+    may_rebuild: Callable[[], Awaitable[bool]] | None = None,
+) -> dict[str, Any]:
     from backend.copilot.graphiti.communities import (
         rebuild_communities_for_user as _impl,
     )
 
-    return await _impl(*args, **kwargs)
+    return await _impl(
+        user_id,
+        expert_id=expert_id,
+        force=force,
+        may_rebuild=may_rebuild,
+    )
 
 
 class Jobstores(Enum):

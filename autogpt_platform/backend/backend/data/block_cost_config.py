@@ -347,7 +347,8 @@ def _codex_costs() -> list[BlockCost]:
 def _talking_head_costs() -> list[BlockCost]:
     # D-ID: $5.90/min of generated video. Median 10-sec clip ≈ $0.98 →
     # 148 cr at 1.5x. 100 cr flat is a conservative middle; long clips
-    # still under-bill, short clips over-bill modestly.
+    # still under-bill, short clips over-bill modestly. Revisit if the
+    # block starts surfacing per-call duration from D-ID's response.
     return [
         BlockCost(
             cost_amount=100,
@@ -393,6 +394,9 @@ def _replicate_model_costs() -> list[BlockCost]:
     # ReplicateModelBlock is a generic wrapper — users pass ANY Replicate
     # model ref. The block reads prediction.metrics.predict_time after
     # completion and bills predict_time × $/sec via COST_USD 150 cr/$.
+    # Replicate's API doesn't expose hardware tier per prediction, so the
+    # block uses a single $/sec rate sized to cover up to A100-80GB
+    # without under-billing; cheaper hardware is over-billed slightly.
     return [
         BlockCost(
             cost_amount=150,
@@ -437,6 +441,7 @@ def _ai_image_editor_costs() -> list[BlockCost]:
         ),
         BlockCost(
             # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
             cost_amount=6,
             cost_filter={
                 "model": FluxKontextModelName.NANO_BANANA_3,
@@ -482,7 +487,8 @@ def _jina_embedding_costs() -> list[BlockCost]:
 def _unreal_tts_costs() -> list[BlockCost]:
     # Unreal Speech: $16 / 1M chars = $0.000016/char. Block emits
     # provider_cost=chars*0.000016, cost_usd; 150 cr/$ keeps the 1.5x
-    # platform-wide margin.
+    # platform-wide margin. Replaces the prior flat 5 cr RUN which
+    # under-billed long narrations by 10x+.
     return [
         BlockCost(
             cost_amount=150,
@@ -505,6 +511,12 @@ def _enrichlayer_costs(amount: int) -> Callable[[], list[BlockCost]]:
 
 
 def _apollo_orgs_costs() -> list[BlockCost]:
+    # Apollo Search blocks: bill per returned record. Blocks already emit
+    # provider_cost=float(len(people/organizations)) with
+    # provider_cost_type="items" via merge_stats, so ITEMS multiplies the
+    # count by cost_amount post-flight. Pre-flight returns 0 (unknown
+    # result count). enrich_info=True doubles the provider-side unit cost
+    # (email enrichment), so we bill 2cr/person vs 1cr/person.
     return [
         BlockCost(
             cost_amount=1,
@@ -571,6 +583,7 @@ def _ai_image_generator_costs() -> list[BlockCost]:
         ),
         BlockCost(
             # Nano Banana 3: $0.0504/image at 2K x 1.5 = 7.56, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
             cost_amount=8,
             cost_filter={"model": ImageGenModel.NANO_BANANA_3, "credentials": rep},
         ),
@@ -599,6 +612,7 @@ def _ai_image_customizer_costs() -> list[BlockCost]:
         ),
         BlockCost(
             # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
             cost_amount=6,
             cost_filter={"model": GeminiImageModel.NANO_BANANA_3, "credentials": rep},
         ),
@@ -606,6 +620,12 @@ def _ai_image_customizer_costs() -> list[BlockCost]:
 
 
 def _perplexity_costs() -> list[BlockCost]:
+    # PerplexityBlock: OpenRouter returns x-total-cost per request; block
+    # emits provider_cost + cost_usd via execution_stats. COST_USD at 150
+    # cr/$ matches the 1.5× margin baked into TOKEN_COST. Deep Research at
+    # $0.20 → 30 cr; Sonar at $0.001 → 1 cr (ceil). Replaces the prior
+    # per-model flat RUN tiers (1/5/10 cr) that severely under-billed
+    # Deep Research sessions.
     from backend.blocks.perplexity import PerplexityModel
 
     or_creds = _cred_filter(open_router_credentials)
@@ -642,7 +662,9 @@ def _jina_fact_checker_costs() -> list[BlockCost]:
 
 def _video_narration_costs() -> list[BlockCost]:
     # VideoNarrationBlock: block computes ElevenLabs USD from script
-    # length (~$0.000167/char Starter tier) and emits cost_usd.
+    # length (~$0.000167/char Starter tier) and emits cost_usd. 150 cr/$
+    # margin matches TOKEN_COST — a 5K-char narration ≈ $0.83 → 125 cr
+    # (was flat 5 cr, ~25× under-bill on long scripts).
     return [
         BlockCost(
             cost_amount=150,
@@ -653,6 +675,8 @@ def _video_narration_costs() -> list[BlockCost]:
 
 
 def _mem0_costs() -> list[BlockCost]:
+    # Mem0: Starter $19/mo for 50K adds + 5K retrievals → $0.0004/add,
+    # $0.004/retrieval. Floor at 1 credit covers raw cost with margin.
     return [
         BlockCost(
             cost_amount=1,
@@ -662,6 +686,7 @@ def _mem0_costs() -> list[BlockCost]:
 
 
 def _screenshotone_costs() -> list[BlockCost]:
+    # ScreenshotOne: $17 / 2K screenshots = $0.0085/call (Basic tier).
     return [
         BlockCost(
             cost_amount=2,
@@ -671,6 +696,8 @@ def _screenshotone_costs() -> list[BlockCost]:
 
 
 def _nvidia_deepfake_costs() -> list[BlockCost]:
+    # NVIDIA NIM hosted endpoints: no public per-call SKU; estimate based on
+    # peer deepfake APIs (Hive/Sightengine ~$0.005-0.01/call).
     return [
         BlockCost(
             cost_amount=2,
@@ -680,6 +707,9 @@ def _nvidia_deepfake_costs() -> list[BlockCost]:
 
 
 def _smartlead_costs(amount: int) -> Callable[[], list[BlockCost]]:
+    # Smartlead: $39/mo Basic = $0.0065 per email-equivalent. Campaign
+    # creation touches multiple records → 2 credits; per-lead and config
+    # writes are lighter → 1 credit.
     def _build() -> list[BlockCost]:
         return [
             BlockCost(
@@ -692,6 +722,9 @@ def _smartlead_costs(amount: int) -> Callable[[], list[BlockCost]]:
 
 
 def _zerobounce_costs() -> list[BlockCost]:
+    # ZeroBounce: ~$0.008-$0.02/validation depending on tier. 150 cr/$
+    # normalizes the margin to the 1.5x baseline used across other
+    # COST_USD blocks (was 250 cr/$ = 2.5x margin).
     return [
         BlockCost(
             cost_amount=150,
@@ -702,7 +735,12 @@ def _zerobounce_costs() -> list[BlockCost]:
 
 
 def _e2b_costs() -> list[BlockCost]:
-    # E2B code-execution blocks: charge 1 credit per 10 seconds of walltime.
+    # E2B code-execution blocks: Hobby tier ~$0.000014/vCPU-s × 2 vCPU ≈
+    # $0.000028/s. Charge 1 credit per 10 seconds of walltime (~$0.0003)
+    # — recovers infra cost with margin and scales with session length.
+    # Pre-flight returns 0 (walltime unknown); reconciliation charges the
+    # true walltime after the block finishes (manager.py calls
+    # billing.charge_reconciled_usage on completion).
     return [
         BlockCost(
             cost_amount=1,
@@ -714,6 +752,10 @@ def _e2b_costs() -> list[BlockCost]:
 
 
 def _fal_video_costs() -> list[BlockCost]:
+    # FAL video generation: Veo/Seedance tier $0.25-0.30/s, Lite tier
+    # ~$0.05-0.10/s. 15 cr/s (~$0.15/s) covers the Lite tier with 1.5x
+    # margin; higher tiers still slightly under-bill until the block
+    # surfaces per-call provider_cost and we migrate to COST_USD.
     return [
         BlockCost(
             cost_amount=15,
@@ -724,6 +766,9 @@ def _fal_video_costs() -> list[BlockCost]:
 
 
 def _youtube_transcribe_costs() -> list[BlockCost]:
+    # Webshare is a flat monthly proxy subscription — the per-call cost to us
+    # is effectively zero, but the transcription step itself consumes compute
+    # time we haven't otherwise charged for. 1 credit is a tooling-tax floor.
     return [
         BlockCost(
             cost_amount=1,
@@ -746,6 +791,10 @@ def _claude_code_costs() -> list[BlockCost]:
 
 
 def _pinecone_run_costs() -> list[BlockCost]:
+    # Pinecone: user brings their own Pinecone API key — they pay the
+    # provider directly. 1 cr/run covers platform execution overhead. Upserts
+    # use ITEMS (scales with batch size) so high-volume ingestion pays
+    # proportionally.
     return [BlockCost(cost_amount=1, cost_type=BlockCostType.RUN)]
 
 
@@ -754,6 +803,8 @@ def _pinecone_insert_costs() -> list[BlockCost]:
 
 
 def _jina_chunking_costs() -> list[BlockCost]:
+    # Jina chunking: $0.02/1M tokens. Flat 1 credit floor so the block is not
+    # wallet-free; embedding/search already have their own entries.
     return [
         BlockCost(
             cost_amount=1,
@@ -763,6 +814,13 @@ def _jina_chunking_costs() -> list[BlockCost]:
 
 
 def _google_maps_costs() -> list[BlockCost]:
+    # Google Maps Search, when the platform's Maps key is used. Each page of up
+    # to 20 places is one Places API (New) Text Search request, billed at the
+    # Enterprise rate ($0.035) because the phone, website and rating fields
+    # are requested. x1.5 at 1 credit = $0.01 rounds up to 6 credits a
+    # request, billed after the run from the number of requests Google
+    # answered (a search that finds nothing is still one request). People who
+    # bring their own key pay Google directly.
     return [
         BlockCost(
             cost_amount=6,
@@ -785,10 +843,16 @@ def _google_maps_costs() -> list[BlockCost]:
 # Credits are **not** the same as copilot microdollar rate-limit counters
 # (``backend.copilot.rate_limit``). Microdollars track AutoGPT's infra cost
 # (OpenRouter / Anthropic inference spend) and gate the chat loop; credits
-# track the user's prepaid balance.
+# track the user's prepaid balance. A block running inside copilot ``run_block``
+# decrements only the credit wallet via this table — microdollars stay scoped
+# to copilot LLM turns and are not double-charged from block execution.
+# See the module docstring on ``backend.copilot.rate_limit`` for the full
+# boundary.
 #
 # Ayrshare post blocks use the @cost(...) decorator directly on each block
-# class (see backend/blocks/ayrshare/_cost.py).
+# class (see backend/blocks/ayrshare/_cost.py). They can't be listed here
+# because post_to_*.py imports from backend.sdk, which imports from this
+# module — registering via decorator avoids the circular import.
 _BLOCK_COST_BUILDERS: dict[tuple[str, str], Callable[[], list[BlockCost]]] = {
     ("backend.blocks.ai_condition", "AIConditionBlock"): _llm_costs,
     ("backend.blocks.llm", "AIConversationBlock"): _llm_costs,
@@ -925,6 +989,11 @@ class _LazyBlockCosts(MutableMapping[Type[Block], list[BlockCost]]):
             return self._data[key]
         raise KeyError(key)
 
+    def get(self, key: Any, default: Any = None) -> Any:
+        if self._materialize_key(key):
+            return self._data[key]
+        return default
+
     def __contains__(self, key: object) -> bool:
         return self._materialize_key(key)
 
@@ -963,7 +1032,8 @@ BLOCK_COSTS: MutableMapping[Type[Block], list[BlockCost]] = _LazyBlockCosts(
 
 
 def _validate_codex_costs() -> None:
-    """Keep Codex pricing exhaustive.
+    """Keep Codex pricing exhaustive (enforced by CI tests rather than at import
+    time so ``block_cost_config`` stays decoupled from ``backend.blocks.codex``).
 
     ``LLMModel`` has module-load completeness guards; ``CodexModel`` does not, so
     a Codex model added without a matching ``BlockCost`` would silently bill as

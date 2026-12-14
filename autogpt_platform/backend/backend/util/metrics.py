@@ -5,7 +5,10 @@ import sys
 from collections import deque
 from enum import Enum
 from types import TracebackType
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, cast
+
+if TYPE_CHECKING:
+    from openai import RateLimitError as _OpenAIRateLimitError
 
 from pydantic import BaseModel, ConfigDict, SecretStr
 from sentry_sdk._init_implementation import init as _sentry_init
@@ -581,6 +584,10 @@ def _is_internal_service_auth_error(exc_value: BaseException | None) -> bool:
     )
 
 
+class _OpenAIModule(Protocol):
+    RateLimitError: type[BaseException]
+
+
 def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
     """A ChatGPT plan whose quota is spent: the person's own state, not ours.
 
@@ -591,10 +598,12 @@ def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
     included, still reaches Sentry.
     """
     openai_mod = sys.modules.get("openai")
-    rate_limit_error = getattr(openai_mod, "RateLimitError", None)
-    if rate_limit_error is None or not isinstance(exc_value, rate_limit_error):
+    if openai_mod is None or "RateLimitError" not in openai_mod.__dict__:
         return False
-    body = getattr(exc_value, "body", None)
+    typed_openai = cast(_OpenAIModule, openai_mod)
+    if not isinstance(exc_value, typed_openai.RateLimitError):
+        return False
+    body = cast("_OpenAIRateLimitError", exc_value).body
     error = body.get("error", body) if isinstance(body, dict) else None
     return isinstance(error, dict) and error.get("type") == "usage_limit_reached"
 
