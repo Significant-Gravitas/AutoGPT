@@ -78,6 +78,7 @@ from backend.data import bot_installs as bot_installs_db
 from backend.data import db
 from backend.data import dream_pass as dream_pass_db
 from backend.data import memory_schedule as memory_schedule_db
+from backend.data import org_access as org_access_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
 from backend.data import skill_publication as skill_publication_data
@@ -655,6 +656,8 @@ class DatabaseManager(AppService):
     # ============ Platform Linking ============ #
     # ============ Orgs ============ #
     get_user_default_team = _(get_user_default_team)
+    query_org_access = _(org_access_db.query_org_access)
+    query_own_org_access = _(org_access_db.query_own_org_access)
     is_active_member = _(is_active_member)
     resolve_default_tenancy = _(resolve_default_tenancy)
     resolve_member_tenancy = _(resolve_member_tenancy)
@@ -885,6 +888,10 @@ class DatabaseManager(AppService):
     update_chat_session_title = _(chat_db.update_chat_session_title)
     update_chat_session_llm_route = _(chat_db.update_chat_session_llm_route)
     update_chat_session_autopilot_mode = _(chat_db.update_chat_session_autopilot_mode)
+    update_chat_session_interview_stage = _(chat_db.update_chat_session_interview_stage)
+    update_chat_session_interview_ending = _(
+        chat_db.update_chat_session_interview_ending
+    )
     update_chat_session_pinned = _(chat_db.update_chat_session_pinned)
     set_turn_duration = _(chat_db.set_turn_duration)
     # ChatSession lifecycle primitives.  Three functions cover the
@@ -1286,6 +1293,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Platform Linking ============ #
     find_server_link_owner = d.find_server_link_owner
     get_user_default_team = d.get_user_default_team
+    query_org_access = d.query_org_access
+    query_own_org_access = d.query_own_org_access
     is_active_member = d.is_active_member
     resolve_default_tenancy = d.resolve_default_tenancy
     resolve_member_tenancy = d.resolve_member_tenancy
@@ -1474,6 +1483,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_chat_session_title = d.update_chat_session_title
     update_chat_session_llm_route = d.update_chat_session_llm_route
     update_chat_session_autopilot_mode = d.update_chat_session_autopilot_mode
+    update_chat_session_interview_stage = d.update_chat_session_interview_stage
+    update_chat_session_interview_ending = d.update_chat_session_interview_ending
     update_chat_session_pinned = d.update_chat_session_pinned
     set_turn_duration = d.set_turn_duration
     count_chat_sessions_by_status = d.count_chat_sessions_by_status

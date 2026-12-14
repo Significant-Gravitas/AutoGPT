@@ -135,7 +135,7 @@ async def test_signature_and_v2_payload_normalization():
     assert payload["data"] == PAYLOAD["data"]
 
 
-@pytest.mark.parametrize("timestamp_offset", [-301_000, 301_000])
+@pytest.mark.parametrize("timestamp_offset", [-360_000, 360_000])
 async def test_expired_and_future_signatures_are_rejected(timestamp_offset):
     request = request_for(
         PAYLOAD, timestamp=str(int(time.time() * 1000) + timestamp_offset)

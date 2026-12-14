@@ -194,8 +194,9 @@ async function submitSignup(page: Page, email: string) {
   await page.getByRole("button", { name: "Sign up" }).click();
 }
 
-// Role, pain points and the self-hosted "connect" step, then the workspace
-// is prepared and the app lands on Home. A plan or paywall step fails here.
+// Role, pain points, the self-hosted "connect" step and the tools step, then
+// the workspace is prepared and the app lands on Home. A plan or paywall step
+// fails here.
 async function finishOnboarding(page: Page) {
   await expect(
     page.getByRole("heading", { name: "What best describes you?" }),
@@ -215,6 +216,11 @@ async function finishOnboarding(page: Page) {
     }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Next", exact: true }).click();
+
+  await expect(
+    page.getByRole("heading", { name: "Connect your tools" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
 
   await page.waitForURL((url) => !url.pathname.startsWith("/onboarding"), {
     timeout: 60_000,

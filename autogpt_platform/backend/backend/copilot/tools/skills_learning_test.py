@@ -84,10 +84,6 @@ def _no_redis_markers(monkeypatch):
         "backend.copilot.tools.skills.mark_index_revision_seen", mark_seen
     )
     monkeypatch.setattr("backend.copilot.tools.skills.record_skill_loaded", AsyncMock())
-    monkeypatch.setattr(
-        "backend.copilot.tools.skills.is_skills_feature_enabled",
-        AsyncMock(return_value=True),
-    )
 
 
 @pytest.mark.asyncio

@@ -18,6 +18,7 @@ from pydantic import (
 
 from backend.copilot.graphiti.memory_model import MemoryForgetFailure
 from backend.copilot.tool_image import ImageCarrier
+from backend.copilot.tools.error_codes import declared_error_codes
 from backend.copilot.tools.execution_utils import NodeFailureSummary
 from backend.copilot.tools.review_card import preview_input
 from backend.data.feedback_prompts import FeedbackPromptKind
@@ -169,6 +170,9 @@ class ResponseType(str, Enum):
     SESSION_LIST = "session_list"
     SESSION_MESSAGE = "session_message"
 
+    # Onboarding interview
+    INTERVIEW_ENDED = "interview_ended"
+
 
 # Set while a tool runs for an External API client, such as an MCP client.
 # Its session is made for that one call, so its id means nothing to the client.
@@ -227,6 +231,11 @@ class ToolResponseBase(ImageCarrier):
         """Mark this response as carrying what a Google block returned."""
         self._google_data = self._google_data or google_data
         return self
+
+    def failure_reason(self) -> str:
+        """What a failed call is named by in analytics: never its text, which
+        can quote the user's content."""
+        return type(self).__name__
 
     @property
     def holds_google_data(self) -> bool:
@@ -307,19 +316,6 @@ class NoResultsResponse(ToolResponseBase):
     type: ResponseType = ResponseType.NO_RESULTS
     suggestions: list[str] = []
     name: str = "no_results"
-
-
-# Agent details models
-class InputField(BaseModel):
-    """Input field specification."""
-
-    name: str
-    type: str = "string"
-    description: str = ""
-    required: bool = False
-    default: Any | None = None
-    options: list[Any] | None = None
-    format: str | None = None
 
 
 class ExecutionOptions(BaseModel):
@@ -438,6 +434,13 @@ class ErrorResponse(ToolResponseBase):
     execution_id: str | None = None
     error: str | None = None
     details: dict[str, Any] | None = None
+
+    def failure_reason(self) -> str:
+        # Only a code a tool declares: ``error`` can hold a failure's own words.
+        code = self.error
+        if code is not None and code in declared_error_codes():
+            return code
+        return super().failure_reason()
 
 
 class SubSessionProgressSnapshot(BaseModel):
@@ -1597,6 +1600,14 @@ class TodoWriteResponse(ToolResponseBase):
 
     type: ResponseType = ResponseType.TODO_WRITE
     todos: list[TodoItem] = Field(default_factory=list)
+
+
+class InterviewEndedResponse(ToolResponseBase):
+    """Response from ``end_interview``: the onboarding interview is closed,
+    and its team starts on ``first_task``."""
+
+    type: ResponseType = ResponseType.INTERVIEW_ENDED
+    first_task: str
 
 
 class PlatformInfoResponse(ToolResponseBase):

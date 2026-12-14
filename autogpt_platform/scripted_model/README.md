@@ -21,7 +21,7 @@ side calls come here:
 | Caller | Request | Dialect |
 | --- | --- | --- |
 | SDK engine (the Claude Agent SDK's CLI, the default) | `POST /api/v1/messages` | Anthropic Messages, streamed |
-| Baseline engine (`FORCE_FLAG_COPILOT_SDK=false`) | `POST /api/v1/chat/completions` | OpenAI chat completions, streamed |
+| Baseline engine (`CHAT_USE_CLAUDE_AGENT_SDK=false`) | `POST /api/v1/chat/completions` | OpenAI chat completions, streamed |
 | Side calls (session title) | `POST /api/v1/chat/completions` | non-streamed, no tools |
 | Memory extraction | `POST /api/v1/responses` | OpenAI Responses, structured output |
 | Memory search | `POST /api/v1/embeddings` | OpenAI Embeddings |
