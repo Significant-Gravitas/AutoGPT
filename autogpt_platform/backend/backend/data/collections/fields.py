@@ -23,7 +23,7 @@ from .model import (
 
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 _INTEGER = re.compile(r"[+-]?\d+")
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MAX_EMAIL_CHARS = 320
 # Only the extended form: fromisoformat also reads "20261122-1" and "2026-W47-1".
 _EXTENDED_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}.*)?")
 _TRUE = {"true", "yes", "1"}
@@ -257,9 +257,17 @@ def _url(value: Any) -> str:
 
 
 def _email(value: Any) -> str:
-    if not isinstance(value, str) or not _EMAIL.fullmatch(value.strip()):
+    if not isinstance(value, str) or not is_email(value.strip()):
         raise ValueError(f"'{_short(value)}' is not an email address")
     return _text(value.strip())
+
+
+def is_email(text: str) -> bool:
+    """name@domain.tld with no spaces, read in one pass whatever its length."""
+    if len(text) > MAX_EMAIL_CHARS or any(c.isspace() for c in text):
+        return False
+    local, at, domain = text.partition("@")
+    return bool(local and at) and "@" not in domain and "." in domain[1:-1]
 
 
 def _option(value: Any) -> str:

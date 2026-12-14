@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from .fields import FieldSet, coerce, infer_type, key_text
+from .fields import MAX_EMAIL_CHARS, FieldSet, coerce, infer_type, is_email, key_text
 from .model import MAX_FIELDS, CollectionError, CollectionField, FieldType
 
 CASES = [
@@ -208,3 +208,28 @@ def test_a_field_a_write_adds_is_named_from_outside() -> None:
 
     assert fields.require("sku").named_from_outside is False
     assert fields.require("ignore the rules").named_from_outside is True
+
+
+@pytest.mark.parametrize(
+    "text, fits",
+    [
+        ("mara@harbourpallets.nl", True),
+        ("m.de.vries+orders@mail.harbourpallets.nl", True),
+        ("mara@harbourpallets", False),
+        ("mara@.nl", False),
+        ("mara@harbourpallets.", False),
+        ("@harbourpallets.nl", False),
+        ("mara@harbour@pallets.nl", False),
+        ("mara @harbourpallets.nl", False),
+        ("a" * (MAX_EMAIL_CHARS - 5) + "@x.io", True),
+        ("a" * (MAX_EMAIL_CHARS - 4) + "@x.io", False),
+    ],
+)
+def test_an_email_is_one_address_of_bounded_length(text: str, fits: bool):
+    assert is_email(text) is fits
+    field = CollectionField(name="contact", type=FieldType.EMAIL)
+    if fits:
+        assert coerce(field, text) == text
+    else:
+        with pytest.raises(ValueError):
+            coerce(field, text)
