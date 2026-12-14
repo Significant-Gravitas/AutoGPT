@@ -7,11 +7,19 @@ import {
   usePostV2CreateSession,
 } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { CreateSessionRequest } from "@/app/api/__generated__/models/createSessionRequest";
+import type { PublicChatSessionMetadata } from "@/app/api/__generated__/models/publicChatSessionMetadata";
 import { SESSION_LIST_QUERY_KEY } from "./useSessionList";
-import { type CopilotLlmAuthSelection, useCopilotUIStore } from "./store";
+import {
+  type CopilotLlmAuthSelection,
+  type NewChatExecutionTarget,
+  useCopilotUIStore,
+} from "./store";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { trackFunnel } from "@/services/experts/experts-analytics";
+import {
+  takeExpertThreadSource,
+  trackExpertThreadCreated,
+} from "@/services/experts/expert-thread-source";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import * as Sentry from "@sentry/nextjs";
 import { useQueryClient } from "@tanstack/react-query";
@@ -44,20 +52,33 @@ import {
   setStreamShadowRate,
 } from "./stream/turnShadow";
 import { ReportedSendError } from "./helpers/reportedSendError";
+import {
+  isOnboardingInterviewSession,
+  isRememberedInterviewSession,
+  rememberInterviewSession,
+} from "./components/ChatMessagesContainer/InterviewSurfaceContext";
+import { getRemovedChat } from "./helpers/removedChat";
+import { backgroundRefreshInterval } from "./helpers/backgroundSubtasks";
 
 interface UseChatSessionOptions {
   dryRun?: boolean;
+  executionTarget?: NewChatExecutionTarget;
   expertId?: string | null;
   /** Off = keep the fresh new-task state addressed to the expert instead of
    *  jumping into their latest thread (``/copilot?expertId=…&new=1``). */
   adoptLatestExpertThread?: boolean;
 }
 
+type ExecutionTargetRequest = NonNullable<
+  CreateSessionRequest["execution_target"]
+>;
+
 interface CreateSessionBodyArgs {
   copilotLlmAuth: CopilotLlmAuthSelection | null;
   resolvedLLMAuth: CopilotLlmAuthSelection;
   dryRun: boolean;
   expertId: string | null;
+  executionTarget: ExecutionTargetRequest | null;
   options?: { expertKickoff?: boolean };
 }
 
@@ -73,6 +94,7 @@ function createSessionData(
     resolvedLLMAuth,
     dryRun,
     expertId,
+    executionTarget,
     options,
   }: CreateSessionBodyArgs,
 ) {
@@ -89,6 +111,7 @@ function createSessionData(
       sessionData.llm_credential_id = resolvedLLMAuth.credentialId;
     }
   }
+  if (executionTarget) sessionData.execution_target = executionTarget;
   if (dryRun) sessionData.dry_run = true;
   if (expertId) sessionData.expert_id = expertId;
   // Same rule as the route: only a mode the user picked travels, so a new
@@ -123,11 +146,21 @@ function createdSessionId(response: postV2CreateSessionResponse) {
 
 export function useChatSession({
   dryRun = false,
+  executionTarget,
   expertId = null,
   adoptLatestExpertThread = true,
 }: UseChatSessionOptions = {}) {
   const [sessionId, setSessionId] = useQueryState("sessionId", parseAsString);
   const queryClient = useQueryClient();
+  const setExecutionTargetPickerOpen = useCopilotUIStore(
+    (state) => state.setExecutionTargetPickerOpen,
+  );
+  const setExecutionTargetError = useCopilotUIStore(
+    (state) => state.setExecutionTargetError,
+  );
+  const setNewChatExecutionTarget = useCopilotUIStore(
+    (state) => state.setNewChatExecutionTarget,
+  );
   const copilotLlmAuth = useCopilotUIStore((state) => state.copilotLlmAuth);
   const clearNewChatChoice = useAutopilotModeStore(
     (state) => state.clearNewChatChoice,
@@ -159,6 +192,12 @@ export function useChatSession({
       refetchOnWindowFocus: false,
       refetchOnReconnect: true,
       refetchOnMount: true,
+      refetchInterval: (query) => {
+        const response = query.state.data;
+        return response?.status === 200
+          ? backgroundRefreshInterval(response.data)
+          : false;
+      },
       retry: (failureCount, error) =>
         !isDefinitiveSessionFailure(error) && failureCount < 3,
     },
@@ -285,31 +324,27 @@ export function useChatSession({
   // Expose active_stream info so the caller can trigger manual resume
   // after hydration completes (rather than relying on AI SDK's built-in
   // resume which fires before hydration).
-  const hasActiveStream = useMemo(() => {
-    return !!freshSessionData?.active_stream;
-  }, [freshSessionData]);
+  const hasActiveStream = !!freshSessionData?.active_stream;
 
   // Backend-reported start time of the active turn. Used to seed the
   // elapsed-time counter on mount so restored sessions show honest
   // "time since the backend started the turn" rather than "time since
   // this mount subscribed to the SSE".
-  const activeStreamStartedAt = useMemo(() => {
-    return freshSessionData?.active_stream?.started_at ?? null;
-  }, [freshSessionData]);
+  const activeStreamStartedAt =
+    freshSessionData?.active_stream?.started_at ?? null;
 
   // Pagination metadata from the initial page load
-  const hasMoreMessages = useMemo(() => {
-    return !!freshSessionData?.has_more_messages;
-  }, [freshSessionData]);
+  const hasMoreMessages = !!freshSessionData?.has_more_messages;
 
-  const oldestSequence = useMemo(() => {
-    return freshSessionData?.oldest_sequence ?? null;
-  }, [freshSessionData]);
+  const oldestSequence = freshSessionData?.oldest_sequence ?? null;
 
   // Memoize so the effect in useCopilotPage doesn't infinite-loop on a new
   // array reference every render. Re-derives only when query data changes.
   // When the session is complete (no active stream), mark dangling tool
   // calls as completed so stale spinners don't persist after refresh.
+  // Kept as a memo with the compiler on: effects depend on this array, and
+  // useHydrateOnStreamEnd compares it by reference to tell a fresh refetch
+  // from the snapshot it saw when the stream ended.
   const { hydratedMessages, historicalTurnStats, activeTurnStartMessageId } =
     useMemo(() => {
       if (!freshSessionData || !sessionId)
@@ -396,6 +431,20 @@ export function useChatSession({
       });
     }
 
+    const target = sessionExecutionTargetRequest(executionTarget);
+    if (executionTarget?.kind === "local" && !target) {
+      const message =
+        "Choose a connected computer and folder before starting a Local PC chat.";
+      setExecutionTargetError(message);
+      setExecutionTargetPickerOpen(true);
+      toast({
+        variant: "destructive",
+        title: "Choose a Local PC folder",
+        description: message,
+      });
+      throw new ReportedSendError(message);
+    }
+
     try {
       const response = await createSessionMutation({
         data: createSessionData(pendingCreateRef, {
@@ -403,6 +452,7 @@ export function useChatSession({
           resolvedLLMAuth,
           dryRun,
           expertId,
+          executionTarget: target,
           options,
         }),
       });
@@ -413,15 +463,34 @@ export function useChatSession({
         .bindPendingFirstSendToSession(newSessionId);
       useAutopilotModeStore.getState().bindNewChatToSession(newSessionId);
       setSessionId(newSessionId);
-      if (expertId) {
-        trackFunnel("expert_thread_created", { expert_id: expertId });
-      }
+      // Taken on every new chat, so a source never outlives its send.
+      const source = takeExpertThreadSource();
+      if (expertId) trackExpertThreadCreated(expertId, source);
       queryClient.invalidateQueries({
         queryKey: SESSION_LIST_QUERY_KEY,
       });
       return newSessionId;
     } catch (error) {
       if (!(error instanceof TypeError)) pendingCreateRef.current = null;
+      if (isLocalTargetConflict(error) && executionTarget?.kind === "local") {
+        const message =
+          "The selected computer or folder changed. Reconnect it and choose the folder again.";
+        setNewChatExecutionTarget({
+          ...executionTarget,
+          connectionID: null,
+          browseID: null,
+          directoryRef: null,
+          displayPath: null,
+        });
+        setExecutionTargetError(message);
+        setExecutionTargetPickerOpen(true);
+        toast({
+          variant: "destructive",
+          title: "Local PC connection changed",
+          description: message,
+        });
+        throw new ReportedSendError(message);
+      }
       // The caller owns the one toast for this failure (see
       // toastSendFailure); toasting here as well stacked two contradictory
       // messages. A paywall is an account state, not a fault.
@@ -458,10 +527,14 @@ export function useChatSession({
   // Design intent: the global isDryRun store is only used when creating NEW
   // sessions. Once a session exists, its dry_run flag is immutable and should
   // be read from here rather than from the store, which may have changed.
-  const sessionDryRun = useMemo(
-    () => (freshSessionData ? resolveSessionDryRun(sessionQuery.data) : false),
-    [sessionQuery.data, freshSessionData],
-  );
+  const sessionDryRun = freshSessionData
+    ? resolveSessionDryRun(sessionQuery.data)
+    : false;
+
+  const sessionExecutionTarget =
+    sessionId && sessionQuery.data?.status === 200
+      ? readSessionExecutionTarget(sessionQuery.data.data.metadata)
+      : null;
 
   const sessionChatStatus = (
     freshSessionData as { chat_status?: string } | undefined
@@ -507,6 +580,21 @@ export function useChatSession({
       ? (sessionQuery.data.data.metadata?.autopilot_mode ?? null)
       : null;
 
+  const isInterviewRead =
+    sessionQuery.data?.status === 200 &&
+    isOnboardingInterviewSession(sessionQuery.data.data.metadata);
+  const interviewReadId =
+    isInterviewRead && sessionQuery.data?.status === 200
+      ? sessionQuery.data.data.id
+      : null;
+  // A read that says the session is an interview is remembered, so the tab
+  // still knows after the read itself is dropped from the cache.
+  useEffect(() => {
+    if (interviewReadId) rememberInterviewSession(interviewReadId);
+  }, [interviewReadId]);
+  const isInterviewSession =
+    isRememberedInterviewSession(sessionId) || isInterviewRead;
+
   const sessionSentFrom =
     sessionQuery.data?.status === 200
       ? getSessionSentFrom(sessionQuery.data.data.metadata)
@@ -538,18 +626,67 @@ export function useChatSession({
     isSessionError: sessionQuery.isError,
     // Another account's session and a missing one are the same 404 by design.
     isSessionNotFound: isDefinitiveSessionFailure(sessionQuery.error),
+    removedChat: getRemovedChat(sessionQuery.error),
     createSession,
     isCreatingSession,
     refetchSession: sessionQuery.refetch,
     sessionDryRun,
+    sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    isInterviewSession,
   };
+}
+
+function sessionExecutionTargetRequest(
+  target: NewChatExecutionTarget | undefined,
+): ExecutionTargetRequest | null {
+  if (!target) return null;
+  if (target.kind === "cloud") return { kind: "cloud" };
+  if (
+    !target.machineID ||
+    !target.connectionID ||
+    !target.browseID ||
+    !target.directoryRef
+  ) {
+    return null;
+  }
+  return {
+    kind: "local",
+    machine_id: target.machineID,
+    expected_connection_id: target.connectionID,
+    browse_id: target.browseID,
+    directory_ref: target.directoryRef,
+  };
+}
+
+function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
+  const target = metadata?.execution_target;
+  if (!target || target.kind === "cloud") return { kind: "cloud" as const };
+  if (!("machine_id" in target)) return null;
+  return {
+    kind: "local" as const,
+    machine_id: target.machine_id,
+    allowed_root: target.allowed_root,
+  };
+}
+
+// A client-named id another session already holds: the next send names a
+// fresh one, so the chosen computer and folder still stand.
+const SESSION_ID_IN_USE = "Session id already in use";
+
+function isLocalTargetConflict(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    error.message !== SESSION_ID_IN_USE
+  );
 }
 
 function isDefinitiveSessionFailure(error: unknown) {
   return (
-    error instanceof ApiError && (error.status === 403 || error.status === 404)
+    error instanceof ApiError &&
+    (error.status === 403 || error.status === 404 || error.status === 410)
   );
 }

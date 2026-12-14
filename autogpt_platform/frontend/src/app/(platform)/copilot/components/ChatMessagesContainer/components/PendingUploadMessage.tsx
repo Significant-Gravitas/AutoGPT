@@ -2,7 +2,10 @@
 
 import { CredentialMentionText } from "../../CredentialMention/CredentialMentionText";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { Message, MessageContent } from "@/components/ai-elements/message";
+import {
+  Message,
+  MessageContent,
+} from "@/components/organisms/Message/Message";
 import { cn } from "@/lib/utils";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 import type {
@@ -16,6 +19,7 @@ import {
 import { useElapsedTimer } from "../../JobStatsBar/useElapsedTimer";
 import { PendingImageThumbnail } from "./MessageImageThumbnail";
 import { ThinkingIndicator } from "./ThinkingIndicator";
+import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
   pendingSend: PendingUploadSend;
@@ -50,28 +54,37 @@ function PendingArtifactCard({ attachment }: CardProps) {
     attachment.sizeBytes,
   );
   return (
-    <div className="my-1 flex w-full min-w-0 items-center gap-3 rounded-2xl border border-zinc-200 bg-white px-3 py-2.5 text-left">
+    <div className="my-1 flex w-full min-w-0 items-center gap-3 rounded-2xl border border-border-base bg-surface px-3 py-2.5 text-left">
       <Icon
         icon={classification.icon}
         size={20}
-        className="shrink-0 text-zinc-400"
+        tone="subtle"
+        className="shrink-0"
       />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium text-zinc-900">
+        <Text
+          variant="body"
+          weight="medium"
+          leading="5"
+          tone="primary"
+          className="truncate"
+        >
           {attachment.name}
-        </p>
-        <p className="text-xs text-zinc-400">
-          <span className="inline-block rounded-full bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-500">
+        </Text>
+        <Text variant="small" leading="4" tone="subtle">
+          <span className="inline-block rounded-pill bg-info-surface px-1.5 py-0.5 text-caption font-medium text-info">
             {classification.label}
           </span>
           {attachment.sizeBytes ? ` • ${formatSize(attachment.sizeBytes)}` : ""}
-        </p>
+        </Text>
       </div>
       {attachment.isUploading && (
         <Icon
           icon={Loading03Icon}
           size={16}
-          className="shrink-0 animate-spin text-zinc-400"
+          spin
+          tone="subtle"
+          className="shrink-0"
         />
       )}
     </div>
@@ -105,18 +118,19 @@ export function PendingUploadMessage({ pendingSend, isCompact }: Props) {
         from="user"
         data-testid="pending-upload-message"
         data-message-id={PENDING_UPLOAD_MESSAGE_ID}
-        className="duration-300 animate-in fade-in slide-in-from-bottom-2 fill-mode-both"
+        entrance="rise"
       >
         {pendingSend.text && (
           <MessageContent
+            size={isCompact ? "compact" : "large"}
             className={cn(
               isCompact
-                ? "text-sm leading-6 group-[.is-user]:rounded-xl"
-                : "text-[1rem] leading-relaxed group-[.is-user]:rounded-3xl",
-              "group-[.is-user]:bg-zinc-900 group-[.is-user]:px-4 group-[.is-user]:py-2.5 group-[.is-user]:text-zinc-50",
+                ? "group-[.is-user]:rounded-xl"
+                : "group-[.is-user]:rounded-3xl",
+              "group-[.is-user]:bg-surface-inverse-hover group-[.is-user]:px-4 group-[.is-user]:py-2.5 group-[.is-user]:text-foreground-inverse",
             )}
           >
-            <div className="whitespace-pre-wrap break-words">
+            <div className="break-words whitespace-pre-wrap">
               <CredentialMentionText text={pendingSend.text} />
             </div>
           </MessageContent>
@@ -143,11 +157,8 @@ export function PendingUploadMessage({ pendingSend, isCompact }: Props) {
           </div>
         )}
       </Message>
-      <Message
-        from="assistant"
-        className="duration-300 animate-in fade-in slide-in-from-bottom-2 fill-mode-both"
-      >
-        <MessageContent className="text-[1rem] leading-relaxed">
+      <Message from="assistant" entrance="rise">
+        <MessageContent size="large">
           {/* Announce the status on its own: the indicator's elapsed timer
               ticks every second, so a live region around the whole thing
               would re-read the upload state on every tick. */}

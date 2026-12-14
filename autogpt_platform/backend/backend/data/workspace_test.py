@@ -6,21 +6,29 @@ deleted file keeps the path it was deleted at and the next write takes it.
 the path two writes to one path race on.
 """
 
+import asyncio
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
+from prisma.actions import UserWorkspaceFileActions
 from prisma.errors import UniqueViolationError
 from prisma.models import UserWorkspaceFile
 
 from backend.data import workspace as workspace_db
 from backend.data.user import get_or_create_user
 from backend.data.workspace import (
+    FileAttributeTooLongError,
     create_workspace_file,
     get_or_create_workspace,
     get_workspace_file_by_path,
+    get_workspace_size_breakdown,
+    get_workspace_total_size,
     list_workspace_files,
+    rename_workspace_file,
     soft_delete_workspace_file,
+    storage_limit_exceeded,
 )
 from backend.util.test import SpinTestServer
 
@@ -152,3 +160,110 @@ async def _write(workspace_id: str, path: str) -> str:
         size_bytes=3,
     )
     return stored.id
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_listing_can_be_bounded_by_when_files_were_written(
+    server: SpinTestServer,
+):
+    """The bound applies in the query, ahead of the limit, so newer files
+    cannot crowd out the ones a window asks for."""
+    workspace = await _workspace()
+    early = await _write(workspace, "/early.txt")
+    (first,) = await list_workspace_files(workspace)
+    cutoff = first.created_at + timedelta(milliseconds=1)
+    await asyncio.sleep(0.02)
+    late = await _write(workspace, "/late.txt")
+
+    before = await list_workspace_files(workspace, created_before=cutoff)
+    assert [f.id for f in before] == [early]
+    after = await list_workspace_files(workspace, created_after=cutoff, limit=1)
+    assert [f.id for f in after] == [late]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_usage_sums_live_files_and_their_internal_part(server: SpinTestServer):
+    workspace = await _workspace()
+    for path, size, internal in (
+        ("/a.txt", 3, False),
+        ("/b.txt", 5, False),
+        ("/.otto/c.txt", 7, True),
+    ):
+        await create_workspace_file(
+            workspace_id=workspace,
+            file_id=str(uuid.uuid4()),
+            name=path.rsplit("/", 1)[-1],
+            path=path,
+            storage_path=f"{workspace}{path}",
+            mime_type="text/plain",
+            size_bytes=size,
+            is_internal=internal,
+        )
+    await soft_delete_workspace_file(await _write(workspace, "/gone.txt"), workspace)
+
+    with patch.object(
+        UserWorkspaceFileActions, "find_many", side_effect=AssertionError("row read")
+    ):
+        assert await get_workspace_size_breakdown(workspace) == (15, 7)
+        assert await get_workspace_total_size(workspace) == 15
+    assert await get_workspace_size_breakdown(await _workspace()) == (0, 0)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_rename_past_the_path_limit_is_refused(server: SpinTestServer):
+    workspace = await _workspace()
+    folder = "/" + "d" * 900
+    file_id = await _write(workspace, f"{folder}/a.txt")
+
+    with pytest.raises(FileAttributeTooLongError):
+        await rename_workspace_file(file_id, workspace, "n" * 200)
+
+    assert await get_workspace_file_by_path(workspace, f"{folder}/a.txt") is not None
+
+
+@pytest.mark.asyncio
+async def test_list_workspace_files_name_and_path_filters_are_literal(mocker):
+    """`_`/`%` in the name filter and path prefixes match literally (#15660),
+    in the count as in the listing."""
+    files = mocker.patch("prisma.models.UserWorkspaceFile.prisma").return_value
+    files.find_many = mocker.AsyncMock(return_value=[])
+    files.count = mocker.AsyncMock(return_value=0)
+
+    await workspace_db.list_workspace_files(
+        "ws-1",
+        path_prefix="/my_dir/",
+        path_not_starts_with="/50%/",
+        name_contains="a_b",
+        allowed_path_prefixes=["/sessions/s_1/"],
+    )
+    await workspace_db.count_workspace_files(
+        "ws-1", path_prefix="/my_dir/", allowed_path_prefixes=["/sessions/s_1/"]
+    )
+
+    where = files.find_many.call_args.kwargs["where"]
+    assert where["name"] == {"contains": r"a\_b", "mode": "insensitive"}
+    assert where["path"] == {"startswith": r"/my\_dir/"}
+    assert where["NOT"] == [{"path": {"startswith": r"/50\%/"}}]
+    assert where["AND"] == [{"OR": [{"path": {"startswith": r"/sessions/s\_1/"}}]}]
+    counted = files.count.call_args.kwargs["where"]
+    assert counted["path"] == where["path"]
+    assert counted["AND"] == where["AND"]
+
+
+@pytest.mark.parametrize(
+    "payment_enabled, advice",
+    [
+        (True, "Delete some files or upgrade your plan for more storage."),
+        (False, "Delete some files to free up space."),
+    ],
+)
+def test_the_quota_refusal_offers_a_plan_only_where_there_are_plans(
+    set_platform_payment, payment_enabled: bool, advice: str
+):
+    set_platform_payment(payment_enabled)
+
+    message = str(storage_limit_exceeded(300 * 1024**2, 250 * 1024**2))
+
+    assert message == (
+        "Storage limit exceeded. You've used 300 MB of your 250 MB quota. " + advice
+    )

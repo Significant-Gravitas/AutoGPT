@@ -12,8 +12,9 @@ import {
   FormMessage,
 } from "@/components/molecules/Form/Form";
 
-import type { CreateAPIKeyFormValues } from "../schema";
-import { PermissionsCheckboxGroup } from "./PermissionsCheckboxGroup";
+import { PermissionsCheckboxGroup } from "@/components/molecules/PermissionsCheckboxGroup/PermissionsCheckboxGroup";
+
+import { PERMISSION_GROUPS, type CreateAPIKeyFormValues } from "../schema";
 
 interface Props {
   form: UseFormReturn<CreateAPIKeyFormValues>;
@@ -23,7 +24,7 @@ interface Props {
 
 export function CreateAPIKeyForm({ form, onSubmit, isPending }: Props) {
   return (
-    <Form form={form} onSubmit={onSubmit} className="flex flex-col gap-4 px-1">
+    <Form form={form} onSubmit={onSubmit} spacing="stack" focusInset>
       <FormField
         control={form.control}
         name="name"
@@ -69,6 +70,9 @@ export function CreateAPIKeyForm({ form, onSubmit, isPending }: Props) {
           <FormItem>
             <FormControl>
               <PermissionsCheckboxGroup
+                label="Permissions"
+                idPrefix="api-key"
+                groups={PERMISSION_GROUPS}
                 value={field.value}
                 onChange={field.onChange}
               />

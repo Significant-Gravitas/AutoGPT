@@ -1,20 +1,18 @@
 import type { ToolUIPart } from "ai";
 import { getBlockDisplayName } from "../../helpers/toolDisplay";
 import type { MessagePart } from "../ChatMessagesContainer/helpers";
-import { EXPERT_ONBOARDING_PART_TYPE } from "../ExpertOnboardingCard/helpers";
 import { isQuestionTool } from "../QuestionDock/helpers";
 import {
   type ClarifyingQuestion,
   extractClarifyingQuestions,
-} from "../../tools/clarifying-questions";
+} from "../../helpers/clarifying-questions";
 import {
   extractToolName,
   getAnimationText,
   getToolCategory,
-} from "../../tools/GenericTool/helpers";
+} from "../GenericTool/helpers";
 import { capabilityTargetRow, capabilityTargetToolName } from "./capabilityRow";
 import { type ChainCategory, getCatalogLabel } from "./toolCatalog";
-import type { ChatDelegation, LiveDelegationStatus } from "../../delegations";
 import type { HeldRowInfo } from "./heldRow";
 import { heldAskText, heldToolName } from "./heldRow";
 import { asObject, integrationIconSrc } from "./resultHelpers";
@@ -43,15 +41,8 @@ export interface ChainRow {
   supersededSubSession?: boolean;
   /** A call the action gate held: whether it waits, ran or was turned down. */
   held?: HeldRowInfo;
-  /** A hand-off whose teammate is waiting on the user's answer. */
-  needsYou?: boolean;
-  /** The hand-off this row opened, with its live status, when it is one. */
-  delegation?: ChainDelegationInfo;
-}
-
-export interface ChainDelegationInfo {
-  data: ChatDelegation;
-  status: LiveDelegationStatus;
+  /** A lookup that found nothing, which the label already says. */
+  emptyResult?: boolean;
 }
 
 const SUB_SESSION_CARD_TOOLS = new Set([
@@ -174,6 +165,8 @@ export function getAskedQuestions(row: ChainRow): ClarifyingQuestion[] {
 }
 
 function getProviderIconSrc(tool: ToolUIPart): string | undefined {
+  // A question names no service: its card never carries a provider's icon.
+  if (extractToolName(tool) === "ask_question") return undefined;
   for (const source of [tool.input, tool.output]) {
     if (source && typeof source === "object" && "provider" in source) {
       const provider = (source as { provider: unknown }).provider;
@@ -216,17 +209,6 @@ export function isExpertChangePart(part: MessagePart): boolean {
   return target !== null && EXPERT_CHANGE_TOOLS.has(target);
 }
 
-export function isChainPart(part: MessagePart): boolean {
-  if (
-    part.type === COMPACTION_PART_TYPE ||
-    part.type === EXPERT_ONBOARDING_PART_TYPE ||
-    isExpertChangePart(part)
-  ) {
-    return false;
-  }
-  return part.type === "reasoning" || part.type.startsWith("tool-");
-}
-
 // Short assistant text sandwiched between tool calls is progress narration
 // ("Now searching for hotels."), not an answer — fold it into the chain so
 // back-to-back tool calls collapse into one group instead of splitting on
@@ -238,6 +220,24 @@ function narrationText(part: MessagePart): string | null {
   const text = typeof part.text === "string" ? part.text.trim() : "";
   if (!text || text.length > NARRATION_MAX_CHARS) return null;
   return text;
+}
+
+/** Chats saved before the engines named a dispatched tool after itself store
+ *  `run_capability(id: "tool:<name>")`; those rows are labelled as the tool
+ *  that ran. A `connect` call only checks sign-in, so it keeps its own. */
+function getRowCatalogLabel(
+  row: ChainRow,
+  context: { displayName: unknown; output: unknown },
+) {
+  const target = capabilityTargetRow(row);
+  const viaDispatch =
+    target.tool && target !== row && asObject(target.input)?.connect !== true
+      ? getCatalogLabel(target.tool, target.input, row.state, context)
+      : null;
+  return (
+    viaDispatch ??
+    getCatalogLabel(row.tool ?? "", row.input, row.state, context)
+  );
 }
 
 export function toChainRow(part: MessagePart, index: number): ChainRow | null {
@@ -296,10 +296,10 @@ export function toChainRow(part: MessagePart, index: number): ChainRow | null {
       output: tool.output,
     };
 
-    const catalogLabel = getCatalogLabel(toolName, stableTool.input, state, {
-      displayName: tool.title,
-      output: tool.output,
-    });
+    const catalogLabel = getRowCatalogLabel(
+      { key: tool.toolCallId, category: "other", text: "", state, ...data },
+      { displayName: tool.title, output: tool.output },
+    );
     if (catalogLabel) {
       return {
         key: tool.toolCallId,
@@ -404,7 +404,7 @@ export type ChainSegment =
 
 export function buildChainSegments(
   parts: MessagePart[],
-  isChainable: (part: MessagePart) => boolean = isChainPart,
+  isChainable: (part: MessagePart) => boolean,
 ): ChainSegment[] {
   const segments: ChainSegment[] = [];
   let chain: Extract<ChainSegment, { kind: "chain" }> | null = null;

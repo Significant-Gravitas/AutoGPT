@@ -34,7 +34,7 @@ function BackToMarketplaceLink() {
   return (
     <Link
       href="/marketplace#experts"
-      className="mb-6 inline-flex w-fit items-center gap-1.5 text-[13px] text-zinc-500 transition-colors hover:text-zinc-900"
+      className="mb-6 inline-flex w-fit items-center gap-1.5 text-body-sm leading-inherit text-foreground-tertiary transition-colors hover:text-foreground-strong"
     >
       <Icon icon={ArrowLeft02Icon} size={14} />
       Back to marketplace
@@ -76,10 +76,10 @@ export function ExpertPage() {
             <Skeleton className="h-7 w-36" />
             <Skeleton className="h-5 w-24 rounded-md" />
           </div>
-          <Skeleton className="h-9 w-28 rounded-full" />
+          <Skeleton className="h-9 w-28 rounded-pill" />
         </div>
         <Skeleton className="mt-5 h-5 w-3/4" />
-        <div className="mt-8 flex flex-col gap-3 border-t border-zinc-200 pt-8">
+        <div className="mt-8 flex flex-col gap-3 border-t border-border-base pt-8">
           <Skeleton className="h-4 w-full" />
           <Skeleton className="h-4 w-11/12" />
           <Skeleton className="h-4 w-3/4" />
@@ -113,7 +113,7 @@ export function ExpertPage() {
   );
   const stats = getExpertStats(expert, accessProviders.length);
 
-  let actions: ReactNode = <Skeleton className="h-9 w-full rounded-full" />;
+  let actions: ReactNode = <Skeleton className="h-9 w-full rounded-pill" />;
   if (isActionReady) {
     actions = (
       <ExpertHireActions
@@ -138,7 +138,7 @@ export function ExpertPage() {
         <div className="order-1 min-w-0 lg:col-start-1 lg:row-start-1">
           <ExpertHeroIdentity expert={expert} stats={stats} />
         </div>
-        <div className="relative z-10 order-2 mt-8 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:-mt-24">
+        <div className="relative z-raised order-2 mt-8 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:-mt-24">
           <div className="lg:sticky lg:top-6">
             <ExpertHireCard
               expert={expert}

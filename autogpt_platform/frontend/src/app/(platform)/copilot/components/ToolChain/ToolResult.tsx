@@ -7,7 +7,7 @@ import { useContext } from "react";
 import { PendingQuestionsContext } from "../QuestionDock/PendingQuestionsContext";
 import { QuestionsForm } from "../QuestionDock/QuestionDock";
 import { SetupRequirementsCard } from "../SetupRequirementsCard/SetupRequirementsCard";
-import { MCPSetupCard } from "../../tools/RunMCPTool/components/MCPSetupCard/MCPSetupCard";
+import { MCPSetupCard } from "../MCPSetupCard/MCPSetupCard";
 import { desktopStreamRenderer } from "@/components/contextual/OutputRenderers/renderers/DesktopStreamRenderer";
 import { DesktopStreamCard } from "./DesktopStreamCard";
 import {
@@ -33,7 +33,7 @@ import {
   TriggerSetupCard,
   ValidationCard,
 } from "./InfoCards";
-import { extractClarifyingQuestions } from "../../tools/clarifying-questions";
+import { extractClarifyingQuestions } from "../../helpers/clarifying-questions";
 import {
   DocsList,
   FeatureRequestList,
@@ -56,11 +56,13 @@ import {
   asObject,
   dictToOutputItems,
   humanizeKey,
+  isBlankOutput,
+  isEmptyResult,
   isWebhookIngressUrl,
+  NOTHING_FOUND,
   str,
   stripBaseFields,
 } from "./resultHelpers";
-import { isDelegatedRow } from "./delegationRow";
 import { SubSessionPendingCard } from "./SubSessionLive";
 import {
   FileCard,
@@ -70,6 +72,7 @@ import {
   Terminal,
   TodoList,
 } from "./ToolResultViews";
+import { Text } from "@/components/atoms/Text/Text";
 
 const BOOLEAN_LABELS: Record<string, string> = {
   ok: "Done",
@@ -99,7 +102,9 @@ function shapeCard(obj: Record<string, unknown>) {
   if (key === "status" && typeof value === "string")
     return (
       <div className={`${CARD} ${HALF} flex items-center gap-2 p-2.5`}>
-        <span className="text-xs text-zinc-400">Status</span>
+        <Text variant="small" leading="4" as="span" tone="subtle">
+          Status
+        </Text>
         <span className="ml-auto">
           <StatusPill status={value} />
         </span>
@@ -341,6 +346,11 @@ function toolCard(
           <ExecutionCard
             name={name}
             status={str(output, "status") ?? undefined}
+            run={
+              row.tool === "run_agent" && graphID && executionID
+                ? { graphID, executionID }
+                : undefined
+            }
             href={
               str(output, "library_agent_link") ??
               (graphID && executionID
@@ -378,18 +388,28 @@ function toolCard(
       );
     }
     case "run_sub_session":
-    case "get_sub_session_result": {
-      // Hand-offs to a teammate never reach here (see isDelegatedRow): only
-      // the model's own run_sub_session shows its work as a card.
+    case "get_sub_session_result":
+    case "delegate_to_expert":
+    case "handoff_to_expert": {
+      // A teammate's thread is their own workspace: delegated cards stay
+      // minimal (who, status, elapsed, link) — no response preview, no live
+      // step feed. Only the model's own run_sub_session shows its work here,
+      // and it always will: `expert` is written solely by the backend's
+      // apply_delegated_expert, which run_sub_session never calls (its subs
+      // are same-scope by construction, so the identity is None anyway).
+      const delegated =
+        row.tool === "delegate_to_expert" ||
+        row.tool === "handoff_to_expert" ||
+        !!(output && asObject(output.expert));
       if (output && str(output, "status"))
-        return <SubSessionCard output={output} />;
-      // A blocking sub-session has no output while it works — show what it
-      // was asked from the tool input instead. Not for result polls: the
-      // card above is already showing this sub-session live, a second
-      // identical card would stack under it.
+        return <SubSessionCard output={output} minimal={delegated} />;
+      // A blocking delegate has no output while the teammate works — show
+      // who's on it and what they were asked from the tool input instead.
+      // Not for result polls: the delegation card above is already showing
+      // this sub-session live, a second identical card would stack under it.
       return row.state === "running" &&
         row.tool !== "get_sub_session_result" ? (
-        <SubSessionPendingCard input={row.input} />
+        <SubSessionPendingCard input={row.input} minimal={delegated} />
       ) : null;
     }
     case "consult_teammate":
@@ -545,10 +565,12 @@ export function ToolResult({ row, readOnly = false }: Props) {
   const output = asObject(row.output);
   const pendingQuestions = useContext(PendingQuestionsContext);
 
-  // The latest unanswered clarifying questions render as an interactive
-  // answer form right on their chain row (older ones keep the read-only
-  // card from toolCard).
-  if (pendingQuestions?.callIds.includes(row.key)) {
+  // The latest unanswered clarifying questions are one card, so one form
+  // hosts them: on the lifted copy of the first asking row, the one the chain
+  // keeps mounted for its action card. Any other copy (a running row animating
+  // out as its output lands, or a later ask_question in the same message)
+  // keeps the read-only card from toolCard.
+  if (row.lifted && pendingQuestions?.callIds[0] === row.key) {
     return (
       <QuestionsForm
         key={pendingQuestions.dockId}
@@ -589,14 +611,17 @@ export function ToolResult({ row, readOnly = false }: Props) {
 
 function ToolOutput({ row, readOnly }: Required<Props>) {
   const output = asObject(row.output);
-  if (isDelegatedRow(row)) return null;
-
   const target = capabilityTargetRow(row);
   const card =
     toolCard(target, output, readOnly) ??
     (target === row ? null : toolCard(row, output, readOnly));
   if (card) return card;
 
+  if (isBlankOutput(row.output)) return <KeyValueList value={NOTHING_FOUND} />;
+  // An empty list can be the point of a change (the last grant revoked), so
+  // what the tool said comes first.
+  if (output && isEmptyResult(output))
+    return <KeyValueList value={str(output, "message") ?? NOTHING_FOUND} />;
   if (!output) return <KeyValueList value={row.output} />;
 
   const data = stripBaseFields(output);

@@ -12,8 +12,6 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { attentionReason } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
-import { cn } from "@/lib/utils";
-import { getKindTag, isHandoffApproval } from "../helpers";
 import { AttentionRowActions } from "./AttentionRowActions";
 import { HeldPassageQuote } from "./HeldPassageQuote";
 
@@ -54,24 +52,32 @@ export function AttentionRow({ item, isProcessing, onDecision }: Props) {
             size={48}
           />
         ) : (
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-500">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-surface-hover text-foreground-tertiary">
             <Icon icon={ICONS[item.kind]} size={22} aria-hidden="true" />
           </span>
         )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Text variant="body-medium" tone="primary" className="text-pretty">
+            <Text
+              variant="body"
+              weight="medium"
+              tone="primary"
+              className="text-pretty"
+            >
               <AttentionTitle item={item} />
             </Text>
-            <KindTag kind={item.kind} />
             {item.priority === "high" ? (
-              <Text
-                variant="small-medium"
-                as="span"
-                className="rounded bg-amber-50 px-1.5 py-px text-amber-700 ring-1 ring-inset ring-amber-600/10"
-              >
-                Waiting
-              </Text>
+              <span className="rounded bg-warning-surface px-1.5 py-px ring-1 ring-warning-foreground/10 ring-inset">
+                <Text
+                  variant="small"
+                  weight="medium"
+                  tone="warning"
+                  as="span"
+                  className="block"
+                >
+                  Waiting
+                </Text>
+              </span>
             ) : null}
           </div>
           <Text
@@ -104,25 +110,10 @@ export function AttentionRow({ item, isProcessing, onDecision }: Props) {
   );
 }
 
-function KindTag({ kind }: { kind: HomeAttentionItem["kind"] }) {
-  const tag = getKindTag(kind);
-  if (!tag) return null;
-  return (
-    <Text
-      variant="small-medium"
-      as="span"
-      className={cn("rounded px-1.5 py-px ring-1 ring-inset", tag.className)}
-    >
-      {tag.label}
-    </Text>
-  );
-}
-
-// A held call's object is set in semibold, as on its card in the chat; a
-// hand-off keeps its own title, which names the task and the teammate.
+// A held call's object is set in semibold, as on its card in the chat.
 function AttentionTitle({ item }: { item: HomeAttentionItem }) {
   const headline = item.headline;
-  if (!headline?.object || isHandoffApproval(item)) return <>{item.title}</>;
+  if (!headline?.object) return <>{item.title}</>;
   return (
     <>
       {headline.ask}{" "}

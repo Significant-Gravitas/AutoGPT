@@ -6,7 +6,6 @@ import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import { formatGroupCounts, getActorChip } from "../helpers";
 import { ActorMark } from "./ActorMark";
-import { DelegationWorkRow } from "./DelegationWorkRow";
 import { OutcomeRow } from "./OutcomeRow";
 import { WorkItemRow } from "./WorkItemRow";
 
@@ -20,27 +19,38 @@ export function WorkGroup({ group, timezone }: Props) {
   const chip = getActorChip(actor.kind);
   const runs = group.runs ?? [];
   const items = group.items ?? [];
-  const delegations = group.delegations ?? [];
   const header = (
     <div className="flex min-w-0 items-center gap-2">
       <ActorMark actor={actor} />
-      <Text variant="body-medium" tone="primary" className="truncate leading-5">
+      <Text
+        variant="body"
+        weight="medium"
+        leading="5"
+        tone="primary"
+        className="truncate"
+      >
         {actor.name}
       </Text>
-      <Text
-        variant="small-medium"
-        as="span"
-        className={cn(
-          "shrink-0 rounded-full border px-1.5 capitalize leading-4",
-          chip.className,
-        )}
+      <span
+        className={cn("shrink-0 rounded-pill border px-1.5", chip.className)}
       >
-        {chip.label}
-      </Text>
+        <Text
+          variant="small"
+          weight="medium"
+          leading="4"
+          as="span"
+          tone="inherit"
+          transform="capitalize"
+          className="block"
+        >
+          {chip.label}
+        </Text>
+      </span>
       <Text
         variant="small"
         tone="muted"
-        className="ml-auto shrink-0 tabular-nums"
+        tabular
+        className="ml-auto shrink-0"
         as="span"
       >
         {formatGroupCounts(group)}
@@ -49,7 +59,9 @@ export function WorkGroup({ group, timezone }: Props) {
         <Icon
           icon={ArrowUpRight01Icon}
           size={14}
-          className="shrink-0 text-zinc-300 transition-colors group-hover:text-zinc-600"
+          tone="disabled"
+          motion="colors"
+          className="shrink-0 group-hover:text-foreground-secondary"
           aria-hidden="true"
         />
       ) : null}
@@ -58,11 +70,11 @@ export function WorkGroup({ group, timezone }: Props) {
 
   return (
     <article aria-label={actor.name}>
-      <div className="bg-zinc-100/80 px-4 py-2">
+      <div className="bg-surface-hover/80 px-4 py-2">
         {actor.link ? (
           <Link
             href={actor.link}
-            className="group block rounded outline-none focus-visible:ring-2 focus-visible:ring-zinc-300"
+            className="group block rounded outline-none focus-visible:ring-2 focus-visible:ring-border-strong"
           >
             {header}
           </Link>
@@ -71,7 +83,7 @@ export function WorkGroup({ group, timezone }: Props) {
         )}
       </div>
       {runs.length > 0 ? (
-        <div className="divide-y divide-zinc-100 px-4">
+        <div className="divide-y divide-separator px-4">
           {runs.map((run) => (
             <OutcomeRow
               key={run.id}
@@ -79,17 +91,6 @@ export function WorkGroup({ group, timezone }: Props) {
               timezone={timezone}
               showAgentName={actor.kind === "expert"}
             />
-          ))}
-        </div>
-      ) : null}
-      {delegations.length > 0 ? (
-        <div
-          role="group"
-          className="divide-y divide-zinc-100 px-4"
-          aria-label={`Hand-offs to ${actor.name}`}
-        >
-          {delegations.map((item) => (
-            <DelegationWorkRow key={item.id} item={item} />
           ))}
         </div>
       ) : null}

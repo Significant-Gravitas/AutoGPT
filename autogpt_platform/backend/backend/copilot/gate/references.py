@@ -389,9 +389,16 @@ async def _team_change(confirmation_id: str, call: _Call) -> _Found | None:
         if preview.template_id
         else None
     )
+    # Confirming a hire's hand-off id also starts a task, so a held confirm
+    # names it: otherwise its card reads like the plain hire.
+    task = proposal.handoff if proposal.hand_off else None
     return _Found(
-        kind=_TEAM_CHANGE_KINDS[preview.kind],
-        name=preview.name,
+        kind=(
+            f"{_TEAM_CHANGE_KINDS[preview.kind]} with a first task"
+            if task
+            else _TEAM_CHANGE_KINDS[preview.kind]
+        ),
+        name=f"{preview.name} to take on {task.title}" if task else preview.name,
         href=_team_href(proposal.expert_id) if proposal.expert_id else None,
         description=preview.tagline or preview.about,
         meta=[preview.job_title or preview.role, _area(template) if template else None],
@@ -491,7 +498,7 @@ def _teammate(expert: Expert) -> _Found:
 
 
 async def _template(template_id: str, user_id: str) -> ExpertTemplate | None:
-    template = await experts_db().get_template(template_id)
+    template = await experts_db().get_template(template_id, user_id)
     if template is None:
         return None
     [card] = await experts_db().with_bundled_skills([template], user_id)

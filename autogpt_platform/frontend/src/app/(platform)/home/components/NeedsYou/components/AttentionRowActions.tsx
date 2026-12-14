@@ -1,7 +1,6 @@
 import { Cancel01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { Button } from "@/components/atoms/Button/Button";
-import { isHandoffApproval } from "../helpers";
 
 interface Props {
   item: HomeAttentionItem;
@@ -25,8 +24,7 @@ export function AttentionRowActions({
       as="NextLink"
       href={item.primary_action.href}
       variant="secondary"
-      size="small"
-      className="h-8 min-w-0 px-3"
+      size="row"
     >
       {item.primary_action.label}
     </Button>
@@ -39,30 +37,19 @@ export function AttentionRowActions({
   return (
     <>
       {primaryAction}
-      {isHandoffApproval(item) ? (
-        <Button
-          variant="primary"
-          size="small"
-          className="h-8 min-w-0 px-3"
-          disabled={isProcessing}
-          aria-label={`Approve: ${item.title}`}
-          onClick={onApprove}
-        >
-          Approve
-        </Button>
-      ) : (
-        <Button
-          variant="primary"
-          size="icon-sm"
-          leadingIcon={Tick02Icon}
-          disabled={isProcessing}
-          aria-label={`Approve: ${item.title}`}
-          onClick={onApprove}
-        />
-      )}
+      <Button
+        variant="primary"
+        size="icon-sm"
+        shape="soft"
+        leadingIcon={Tick02Icon}
+        disabled={isProcessing}
+        aria-label={`Approve: ${item.title}`}
+        onClick={onApprove}
+      />
       <Button
         variant={confirmDecline ? "destructive" : "icon"}
         size="icon-sm"
+        shape="soft"
         leadingIcon={Cancel01Icon}
         disabled={isProcessing}
         aria-label={`${confirmDecline ? "Confirm decline" : "Decline"}: ${item.title}`}

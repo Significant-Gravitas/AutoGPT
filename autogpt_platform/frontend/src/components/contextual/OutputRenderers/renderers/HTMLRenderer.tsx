@@ -1,4 +1,5 @@
 import React from "react";
+import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
 import {
   FRAGMENT_LINK_INTERCEPTOR_SCRIPT,
   TAILWIND_CDN_URL,
@@ -14,15 +15,14 @@ import {
 function HTMLPreview({ value }: { value: string }) {
   // Inject Tailwind CDN — no CSP (see iframe-sandbox-csp.ts for why)
   const tailwindScript = `<script src="${TAILWIND_CDN_URL}"></script>`;
-  const srcDoc = wrapWithHeadInjection(
+  const html = wrapWithHeadInjection(
     value,
     tailwindScript + FRAGMENT_LINK_INTERCEPTOR_SCRIPT,
   );
   return (
-    <iframe
-      sandbox="allow-scripts"
-      srcDoc={srcDoc}
-      className="h-96 w-full rounded border border-zinc-200"
+    <SandboxedHtmlFrame
+      html={html}
+      className="h-96 w-full rounded border border-border-base"
       title="HTML preview"
     />
   );

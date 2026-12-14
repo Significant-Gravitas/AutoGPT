@@ -4,7 +4,6 @@ from urllib.parse import quote
 
 from pydantic import ValidationError
 
-from backend.api.features.experts.delegations import DelegationSummary
 from backend.api.features.experts.models import Expert
 from backend.api.features.experts.spend_approval import is_spend_review
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
@@ -15,7 +14,6 @@ from backend.copilot.model import ChatSessionInfo, PendingQuestion
 from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 
-from .delegation_items import delegated_question_item, handoff_expert, handoff_title
 from .helpers import setup_count, to_home_expert
 from .models import HomeAction, HomeAttentionItem, HomeExpert, HomeHeadline
 
@@ -31,16 +29,10 @@ def compose_attention_items(
     schedules: list[GraphExecutionJobInfo | CopilotTurnJobInfo],
     credits_balance: int | None,
     questions: list[ChatSessionInfo] | None = None,
-    delegated_questions: list[DelegationSummary] | None = None,
     paused_chats: list[PausedScheduledChat] | None = None,
 ) -> list[HomeAttentionItem]:
     expert_by_id = {expert.id: expert for expert in experts}
     items = [_review_attention(review, now) for review in reviews]
-    items.extend(
-        item
-        for delegation in delegated_questions or []
-        if (item := delegated_question_item(delegation, now, expert_by_id))
-    )
     items.extend(
         _expert_attention(expert) for expert in experts if _needs_attention(expert)
     )
@@ -50,8 +42,11 @@ def compose_attention_items(
         for session, question in _open_questions(questions or [])
         if _is_answerable(session, expert_by_id)
     )
-    if credits_balance is not None and credits_balance <= 0 and schedules:
-        items.append(_credits_attention(len(schedules)))
+    # Chat follow-ups bill the plan's allowance, not credits; only workflow
+    # schedules stop on an empty balance.
+    workflow_schedules = sum(schedule.kind == "graph" for schedule in schedules)
+    if credits_balance is not None and credits_balance <= 0 and workflow_schedules:
+        items.append(_credits_attention(workflow_schedules))
     return sorted(items, key=_attention_sort_key)
 
 
@@ -95,16 +90,15 @@ def _gate_attention(
     """A held AutoPilot call: the card's own headline and reason, and its inputs
     as the preview, because Home answers it without opening the chat."""
     created_at = as_utc(review.created_at)
-    handoff = gate.handoff
     return HomeAttentionItem(
         id=f"approval-{review.node_exec_id}",
         kind="approval",
         priority=("high" if now - created_at > timedelta(hours=24) else "normal"),
-        title=handoff_title(handoff) if handoff else gate.headline.text,
+        title=gate.headline.text,
         headline=HomeHeadline(ask=gate.headline.ask, object=gate.headline.object),
-        description=_gate_reason(gate),
+        description=_gate_reason(gate, review),
         why_it_matters="Nothing runs until you approve it.",
-        expert=handoff_expert(handoff) if handoff else _review_expert(review),
+        expert=_review_expert(review),
         created_at=created_at,
         preview=_clip(
             " · ".join(
@@ -139,12 +133,12 @@ def _gate_payload(review: PendingHumanReviewModel) -> GateReviewPayload | None:
         return None
 
 
-def _gate_reason(gate: GateReviewPayload) -> str:
+def _gate_reason(gate: GateReviewPayload, review: PendingHumanReviewModel) -> str:
     if gate.reason_kind == "supervisor" and gate.reason:
         return f"Not sure this is safe: {gate.reason}"
     if gate.reason_kind in ("subject", "rule", "content") and gate.reason:
         return gate.reason
-    return f"{AUTOPILOT_NAME} is waiting for your approval."
+    return f"{review.expert_name or AUTOPILOT_NAME} is waiting for your approval."
 
 
 def _named_value(gate: GateReviewPayload, key: str) -> str | None:
@@ -172,7 +166,7 @@ def _preview_value(value: object) -> str:
 
 def _waiting_on(review: PendingHumanReviewModel) -> str:
     if review.session_id:
-        return AUTOPILOT_NAME
+        return review.expert_name or AUTOPILOT_NAME
     if review.agent_name:
         return f"Workflow “{review.agent_name}”"
     return "A workflow"

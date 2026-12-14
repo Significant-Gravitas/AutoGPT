@@ -1,4 +1,7 @@
 import * as Sentry from "@sentry/nextjs";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   afterAll,
   afterEach,
@@ -10,10 +13,10 @@ import {
   vi,
 } from "vitest";
 
+import { routeTemplate } from "@/lib/route-template";
 import {
   logClientRequestFailure,
   resetClientRequestFailureLog,
-  routeTemplate,
 } from "../request-failure-log";
 
 // A real Sentry client with the browser's console capture, so the events and
@@ -77,6 +80,29 @@ function fail(status: number, url: string, method = "GET") {
   });
 }
 
+// The details the backend refuses a recording part with, read from its own
+// source, so rewording either side fails here and not as noise in Sentry.
+function partRefusalDetails() {
+  const routes = readFileSync(
+    resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../../../../../backend/backend/api/features/onboarding_dump/routes.py",
+    ),
+    "utf8",
+  );
+  const start = routes.indexOf("async def upload_brain_dump_part");
+  const end = routes.indexOf('@router.post("/finalize"');
+  expect(start, "upload_brain_dump_part in routes.py").toBeGreaterThanOrEqual(
+    0,
+  );
+  expect(end, "the /finalize route after it").toBeGreaterThan(start);
+  const handler = routes.slice(start, end);
+  return Array.from(
+    handler.matchAll(/status_code=409,\s*detail="([^"]+)"/g),
+    (match) => match[1],
+  );
+}
+
 // Sentry's flush waits on real timers, so close the dedupe window on fake ones
 // and hand back the real clock before flushing.
 async function closeWindowAndFlush() {
@@ -109,18 +135,30 @@ describe("client request failures in Sentry", () => {
     fail(504, "/api/credits/trial/cancel", "POST");
     await Sentry.flush(2000);
 
-    const [first, second, other] = sent.map((event) => event.fingerprint);
-    expect(first).toEqual([
+    // Sentry may hand the events over in any order.
+    const sessions = [
       "client-request-failure",
       "GET /api/chat/sessions/{id}",
       "5xx",
-    ]);
-    expect(second).toEqual(first);
-    expect(other).toEqual([
+    ];
+    const trialCancel = [
       "client-request-failure",
       "POST /api/credits/trial/cancel",
       "5xx",
-    ]);
+    ];
+    expect(sent).toHaveLength(3);
+    expect(
+      Object.fromEntries(
+        sent.map((event) => [
+          event.contexts?.request_failure?.path,
+          event.fingerprint,
+        ]),
+      ),
+    ).toEqual({
+      [`/api/chat/sessions/${SESSION_A}`]: sessions,
+      [`/api/chat/sessions/${SESSION_B}`]: sessions,
+      "/api/credits/trial/cancel": trialCancel,
+    });
   });
 
   it("reports a request the app got wrong as a warning in its own 4xx issue", async () => {
@@ -175,6 +213,52 @@ describe("client request failures in Sentry", () => {
     await Sentry.flush(2000);
 
     expect(sent).toHaveLength(2);
+  });
+
+  describe("a recording part refused because its take was discarded", () => {
+    const route = "/api/onboarding/brain-dump/parts";
+
+    it("is the one 409 the parts route answers", () => {
+      expect(new Set(partRefusalDetails()).size).toBe(1);
+    });
+
+    // BUILDER-9A6: the last part of a take the person threw away, still on
+    // its way when the server dropped the take.
+    it("leaves only a breadcrumb", async () => {
+      const [detail] = partRefusalDetails();
+      logClientRequestFailure({
+        status: 409,
+        method: "POST",
+        url: route,
+        errorMessage: detail,
+      });
+      await Sentry.flush(2000);
+
+      expect(sent).toHaveLength(0);
+      expect(breadcrumbs).toEqual([
+        expect.objectContaining({
+          level: "info",
+          message: `Request failed on client: POST ${route} 409`,
+        }),
+      ]);
+    });
+
+    it.each([
+      ["another detail on the route", "POST", route, 409, "Unsupported"],
+      ["another status on the route", "POST", route, 413, null],
+      ["the answer from another route", "POST", "/api/onboarding", 409, null],
+      ["the answer to another method", "DELETE", route, 409, null],
+    ])("still reports %s", async (_case, method, url, status, detail) => {
+      logClientRequestFailure({
+        status,
+        method,
+        url,
+        errorMessage: detail ?? partRefusalDetails()[0],
+      });
+      await Sentry.flush(2000);
+
+      expect(sent).toHaveLength(1);
+    });
   });
 
   it("does not ship a proxy's HTML error page", async () => {

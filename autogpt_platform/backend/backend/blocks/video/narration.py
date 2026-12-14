@@ -1,14 +1,13 @@
 """VideoNarrationBlock - Generate AI voice narration and add to video."""
 
 import os
+from enum import Enum
 from typing import Literal
 
 from elevenlabs import ElevenLabs
-from moviepy import CompositeAudioClip
-from moviepy.audio.io.AudioFileClip import AudioFileClip
-from moviepy.video.io.VideoFileClip import VideoFileClip
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -22,20 +21,48 @@ from backend.blocks.elevenlabs._auth import (
     ElevenLabsCredentials,
     ElevenLabsCredentialsInput,
 )
-from backend.blocks.video._utils import (
-    VideoMediaStorage,
-    extract_source_name,
-    get_video_codecs,
-    strip_chapters_inplace,
-)
+from backend.blocks.elevenlabs._voices import serving_voice_id
+from backend.blocks.video._render import add_narration_to_video, check_input_video
+from backend.blocks.video._utils import VideoMediaStorage, extract_source_name, run_edit
+from backend.data.block import BlockInput
 from backend.data.execution import ExecutionContext
 from backend.data.model import CredentialsField, NodeExecutionStats, SchemaField
 from backend.util.exceptions import BlockExecutionError
 from backend.util.file import MediaFileType, get_exec_file_path
 
 
+class NarrationModel(str, Enum):
+    """The ElevenLabs models the narration block offers."""
+
+    @classmethod
+    def _missing_(cls, value: object) -> "NarrationModel | None":
+        """A node saved on a model this list no longer offers runs on its
+        replacement (``RETIRED_NARRATION_MODELS``)."""
+        return _replacement_for(value)
+
+    MULTILINGUAL_V2 = "eleven_multilingual_v2"
+    FLASH_V2_5 = "eleven_flash_v2_5"
+    FLASH_V2 = "eleven_flash_v2"
+
+
+# Models this block offered that ElevenLabs has deprecated, and what a node
+# saved on one runs on: the equivalent ElevenLabs names
+# (elevenlabs.io/docs/overview/models).
+RETIRED_NARRATION_MODELS: dict[str, NarrationModel] = {
+    "eleven_turbo_v2_5": NarrationModel.FLASH_V2_5,
+    "eleven_turbo_v2": NarrationModel.FLASH_V2,
+}
+
+
+def _replacement_for(value: object) -> NarrationModel | None:
+    """The current model a saved retired value runs as; None for any other."""
+    return RETIRED_NARRATION_MODELS.get(value) if isinstance(value, str) else None
+
+
 class VideoNarrationBlock(VideoMediaStorage, Block):
     """Generate AI narration and add to video."""
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         credentials: ElevenLabsCredentialsInput = CredentialsField(
@@ -49,14 +76,10 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
             description="ElevenLabs voice ID",
             default="21m00Tcm4TlvDq8ikWAM",  # Rachel
         )
-        model_id: Literal[
-            "eleven_multilingual_v2",
-            "eleven_flash_v2_5",
-            "eleven_turbo_v2_5",
-            "eleven_turbo_v2",
-        ] = SchemaField(
+        model_id: NarrationModel = SchemaField(
+            title="Model Id",
             description="ElevenLabs TTS model",
-            default="eleven_multilingual_v2",
+            default=NarrationModel.MULTILINGUAL_V2,
         )
         mix_mode: Literal["replace", "mix", "ducking"] = SchemaField(
             description="How to combine with original audio. 'ducking' applies stronger attenuation than 'mix'.",
@@ -76,6 +99,21 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
             le=1.0,
             advanced=True,
         )
+
+        @classmethod
+        def validate_data(
+            cls,
+            data: BlockInput,
+            exclude_fields: set[str] | None = None,
+        ) -> str | None:
+            """Check a node saved on a retired model as its replacement: the
+            JSON schema lists only the current models, so it would refuse the
+            saved value before the ``model_id`` field resolves it.
+            Works on a copy, so the caller's data keeps the saved value."""
+            replacement = _replacement_for(data.get("model_id"))
+            if replacement is not None:
+                data = {**data, "model_id": replacement.value}
+            return super().validate_data(data, exclude_fields=exclude_fields)
 
     class Output(BlockSchemaOutput):
         video_out: MediaFileType = SchemaField(
@@ -100,6 +138,7 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
             test_credentials=TEST_CREDENTIALS,
             test_output=[("video_out", str), ("audio_file", str)],
             test_mock={
+                "_check_input_video": lambda *args: None,
                 "_generate_narration_audio": lambda *args: b"mock audio content",
                 "_add_narration_to_video": lambda *args: None,
                 "_store_input_video": lambda *args, **kwargs: "test.mp4",
@@ -114,19 +153,27 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
     # ElevenLabs Starter plan: $5 / 30K credits = $0.000167 / credit.
     _USD_PER_CREDIT = 0.000167
 
+    def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
+        return self._script_cost(
+            input_data.get("script") or "", input_data.get("model_id") or ""
+        )
+
     def _record_script_cost(self, script: str, model_id: str) -> None:
         """Emit provider_cost (USD) for the narration run so the COST_USD
-        resolver can bill real ElevenLabs spend. Flash/Turbo v2.5 bill at
-        half the char rate of Multilingual/Turbo v2.
-        """
+        resolver can bill real ElevenLabs spend."""
+        self.merge_stats(self._script_cost(script, model_id))
+
+    def _script_cost(self, script: str, model_id: str) -> NodeExecutionStats:
+        """Flash/Turbo v2.5 bill at half the char rate of Multilingual/Turbo v2."""
         credits_per_char = 0.5 if model_id in self._HALF_RATE_MODELS else 1.0
-        script_usd = len(script) * self._USD_PER_CREDIT * credits_per_char
-        self.merge_stats(
-            NodeExecutionStats(
-                provider_cost=script_usd,
-                provider_cost_type="cost_usd",
-            )
+        return NodeExecutionStats(
+            provider_cost=len(script) * self._USD_PER_CREDIT * credits_per_char,
+            provider_cost_type="cost_usd",
         )
+
+    async def _check_input_video(self, video_abspath: str) -> None:
+        """Strip chapters and check the frame size, before any narration is paid for."""
+        await run_edit(self, check_input_video, [video_abspath])
 
     def _generate_narration_audio(
         self, api_key: str, script: str, voice_id: str, model_id: str
@@ -134,14 +181,14 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
         """Generate narration audio via ElevenLabs API."""
         client = ElevenLabs(api_key=api_key)
         audio_generator = client.text_to_speech.convert(
-            voice_id=voice_id,
+            voice_id=serving_voice_id(voice_id),
             text=script,
             model_id=model_id,
         )
         # The SDK returns a generator, collect all chunks
         return b"".join(audio_generator)
 
-    def _add_narration_to_video(
+    async def _add_narration_to_video(
         self,
         video_abspath: str,
         audio_abspath: str,
@@ -151,53 +198,15 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
         original_volume: float,
     ) -> None:
         """Add narration audio to video. Extracted for testability."""
-        video = None
-        final = None
-        narration_original = None
-        narration_scaled = None
-        original = None
-
-        try:
-            strip_chapters_inplace(video_abspath)
-            video = VideoFileClip(video_abspath)
-            narration_original = AudioFileClip(audio_abspath)
-            narration_scaled = narration_original.with_volume_scaled(narration_volume)
-            narration = narration_scaled
-
-            if mix_mode == "replace":
-                final_audio = narration
-            elif mix_mode == "mix":
-                if video.audio:
-                    original = video.audio.with_volume_scaled(original_volume)
-                    final_audio = CompositeAudioClip([original, narration])
-                else:
-                    final_audio = narration
-            else:  # ducking - apply stronger attenuation
-                if video.audio:
-                    # Ducking uses a much lower volume for original audio
-                    ducking_volume = original_volume * 0.3
-                    original = video.audio.with_volume_scaled(ducking_volume)
-                    final_audio = CompositeAudioClip([original, narration])
-                else:
-                    final_audio = narration
-
-            final = video.with_audio(final_audio)
-            video_codec, audio_codec = get_video_codecs(output_abspath)
-            final.write_videofile(
-                output_abspath, codec=video_codec, audio_codec=audio_codec
-            )
-
-        finally:
-            if original:
-                original.close()
-            if narration_scaled:
-                narration_scaled.close()
-            if narration_original:
-                narration_original.close()
-            if final:
-                final.close()
-            if video:
-                video.close()
+        await run_edit(
+            self,
+            add_narration_to_video,
+            [video_abspath, audio_abspath],
+            output_abspath,
+            mix_mode,
+            narration_volume,
+            original_volume,
+        )
 
     async def run(
         self,
@@ -219,15 +228,17 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
                 execution_context.graph_exec_id, local_video_path
             )
 
+            await self._check_input_video(video_abspath)
+
             # Generate narration audio via ElevenLabs
             audio_content = self._generate_narration_audio(
                 credentials.api_key.get_secret_value(),
                 input_data.script,
                 input_data.voice_id,
-                input_data.model_id,
+                input_data.model_id.value,
             )
 
-            self._record_script_cost(input_data.script, input_data.model_id)
+            self._record_script_cost(input_data.script, input_data.model_id.value)
 
             # Save audio to exec file path
             audio_filename = MediaFileType(f"{node_exec_id}_narration.mp3")
@@ -245,7 +256,7 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
                 execution_context.graph_exec_id, output_filename
             )
 
-            self._add_narration_to_video(
+            await self._add_narration_to_video(
                 video_abspath,
                 audio_abspath,
                 output_abspath,

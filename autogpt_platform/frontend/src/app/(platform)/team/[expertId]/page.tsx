@@ -29,10 +29,11 @@ import { BackToTeamLink } from "../components/BackToTeamLink";
 import { ExpertChatDrawer } from "../components/ExpertChatDrawer/ExpertChatDrawer";
 import { expertToChatTarget } from "../components/ExpertChatDrawer/helpers";
 import { FireExpertDialog } from "../components/FireExpertDialog/FireExpertDialog";
+import { ExpertResetSection } from "./components/ExpertResetSection/ExpertResetSection";
 import { SoulDrawer } from "../components/SoulDrawer/SoulDrawer";
 import {
   getExpertCover,
-  getLastRunLabel,
+  getLastRun,
   PROFILE_TABS_INDICATOR_CLASS,
   PROFILE_TABS_LIST_CLASS,
   PROFILE_TABS_TRIGGER_CLASS,
@@ -47,8 +48,6 @@ import { ExpertOverview } from "./components/ExpertOverview/ExpertOverview";
 import { ExpertSchedulesSection } from "./components/ExpertSchedulesSection";
 import { ExpertSettingsSection } from "./components/ExpertSettingsSection";
 import { ExpertSkillsSection } from "./components/ExpertSkillsSection";
-import { ExpertHandoffsSection } from "./components/ExpertHandoffsSection/ExpertHandoffsSection";
-import { useExpertHandoffs } from "./components/ExpertHandoffsSection/useExpertHandoffs";
 import { ExpertSoulSection } from "./components/ExpertSoulSection";
 import { ExpertWorkflowsSection } from "./components/ExpertWorkflowsSection";
 import { useExpertDetailPage } from "./useExpertDetailPage";
@@ -109,7 +108,6 @@ export default function ExpertDetailPage() {
   } = useExpertDetailPage({
     expertId,
   });
-  const { isWorkingForOtto } = useExpertHandoffs(expertId);
 
   if (isLoading) {
     return (
@@ -142,14 +140,13 @@ export default function ExpertDetailPage() {
         <BackToTeamLink />
         <ExpertDetailHeader
           expert={expert}
-          isWorkingForOtto={isWorkingForOtto}
           onEditSoul={toggleSoul}
           onChat={toggleChat}
         />
 
         {isPaused ? (
-          <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-4 py-2.5 ring-1 ring-inset ring-amber-200">
-            <Text variant="small" className="text-amber-700">
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-warning-surface px-4 py-2.5 ring-1 ring-warning-border ring-inset">
+            <Text variant="small" tone="warning">
               Schedules paused
             </Text>
             <Button
@@ -165,14 +162,17 @@ export default function ExpertDetailPage() {
 
         <ExpertNeedsYouSection expert={expert} />
 
-        <TabsLine data-profile-tabs variant="compact" defaultValue={initialTab}>
+        <TabsLine variant="compact" defaultValue={initialTab}>
           <TabsLineList
             flush={false}
+            // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with team/autopilot; TabsLine has no pill variant (src/components is P9's)
             className={PROFILE_TABS_LIST_CLASS}
+            // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with team/autopilot; TabsLine has no pill variant (src/components is P9's)
             indicatorClassName={PROFILE_TABS_INDICATOR_CLASS}
           >
             {TABS.map((tab) => (
               <TabsLineTrigger
+                // oxlint-disable-next-line design-system/require-static-classes -- the pill tabs share their classes with team/autopilot; TabsLine has no pill variant (src/components is P9's)
                 className={PROFILE_TABS_TRIGGER_CLASS}
                 key={tab.value}
                 value={tab.value}
@@ -183,17 +183,13 @@ export default function ExpertDetailPage() {
             ))}
           </TabsLineList>
 
-          <TabsLineContent value="basics" className="space-y-8">
+          <TabsLineContent value="basics">
             <ExpertOverview
               expert={expert}
               activity={activity}
               isActivityLoading={isActivityLoading}
               isActivityError={isActivityError}
               onChat={toggleChat}
-            />
-            <ExpertHandoffsSection
-              expertId={expert.id}
-              expertName={expert.name}
             />
           </TabsLineContent>
 
@@ -215,7 +211,7 @@ export default function ExpertDetailPage() {
               expertId={expert.id}
               workflows={expert.workflows}
               schedules={schedules}
-              lastRunLabel={getLastRunLabel(expert)}
+              lastRun={getLastRun(expert)}
             />
           </TabsLineContent>
 
@@ -262,6 +258,7 @@ export default function ExpertDetailPage() {
           <TabsLineContent value="settings">
             <div className="flex flex-col gap-4">
               <ExpertModeSection expert={expert} />
+              <ExpertResetSection expert={expert} />
               <ExpertSettingsSection expert={expert} onFire={openFire} />
             </div>
           </TabsLineContent>

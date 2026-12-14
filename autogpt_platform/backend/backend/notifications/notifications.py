@@ -8,6 +8,7 @@ is.
 
 import asyncio
 import logging
+from asyncio import sleep
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import date, datetime, timezone
@@ -57,6 +58,7 @@ from backend.notifications.queue import (
 from backend.notifications.recipient import greeting_name
 from backend.notifications.trial import trial_notice_disposition
 from backend.util.clients import get_database_manager_async_client
+from backend.util.exceptions import EmailUndeliverableError
 from backend.util.logging import TruncatedLogger
 from backend.util.metrics import DiscordChannel, discord_send_alert
 from backend.util.retry import continuous_retry
@@ -169,6 +171,9 @@ HANDLER_SHUTDOWN_GRACE_SECONDS = 5
 # request (bad address), 406 an inactive recipient (hard bounce, spam
 # complaint or suppression). Retrying only delays the dead-letter by seconds.
 PERMANENT_POSTMARK_ERROR_CODES = frozenset({300, 406})
+# Only 406 is about the recipient alone; a 300 also covers a missing body or a
+# header limit, which an auth email must fail loudly on rather than skip.
+INACTIVE_RECIPIENT_ERROR_CODE = 406
 SHUTDOWN_TIMEOUT_SECONDS = 10
 CLEANUP_TIMEOUT_SECONDS = SHUTDOWN_TIMEOUT_SECONDS * 2 + 5
 
@@ -303,14 +308,37 @@ class NotificationManager(AppService):
 
     @expose
     async def send_email_or_raise(
-        self, to: str, subject: str, body: str, text_body: str | None = None
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        text_body: str | None = None,
+        reply_to: str | None = None,
     ):
         """One-off transactional email (e.g. Better Auth password-reset links
-        forwarded by the REST API). Deliberately not wrapped in try/except: a
-        delivery failure must reach the RPC caller."""
-        await asyncio.to_thread(
-            self.email_sender.send_email_or_raise, to, subject, body, text_body
-        )
+        forwarded by the REST API). A delivery failure reaches the RPC caller;
+        a recipient Postmark has marked inactive arrives as
+        EmailUndeliverableError."""
+        try:
+            await asyncio.to_thread(
+                self.email_sender.send_email_or_raise,
+                to,
+                subject,
+                body,
+                text_body,
+                reply_to,
+            )
+        except ClientError as e:
+            if e.error_code != INACTIVE_RECIPIENT_ERROR_CODE:
+                raise
+            # Postmark's message names the address; keep it out of our logs.
+            raise EmailUndeliverableError(
+                f"Postmark refused the recipient (error {e.error_code})"
+            ) from None
+
+    @expose
+    async def is_email_suppressed(self, to: str) -> bool:
+        return await asyncio.to_thread(self.email_sender.is_suppressed, to)
 
     @expose
     async def send_owner_email(
@@ -548,11 +576,12 @@ class NotificationManager(AppService):
             AUDIENCE_QUEUE: (self._process_audience_change, Ordering.AS_PUBLISHED),
             PASS_WORK_QUEUE: (self._process_pass_work, Ordering.COMMUTATIVE),
         }
+        # Declared before any consumer starts: a cancel or a failed declaration
+        # midway would leave the consumers already started outside `tasks`.
+        queues = {name: await channel.get_queue(name) for name in consumers}
         tasks = [
             asyncio.create_task(
-                self._consume_queue(
-                    await channel.get_queue(name), handler, name, ordering
-                )
+                self._consume_queue(queues[name], handler, name, ordering)
             )
             for name, (handler, ordering) in consumers.items()
         ]
@@ -561,6 +590,9 @@ class NotificationManager(AppService):
             await asyncio.gather(*tasks)
         except asyncio.CancelledError:
             logger.info("Service shutdown requested")
+            # gather raises once the first consumer finishes; cancelling the rest
+            # in the `finally` would cut short the grace they give their handlers.
+            await asyncio.wait(tasks)
             raise
         finally:
             # The four consumers share one channel, so they live and die
@@ -741,7 +773,7 @@ class NotificationManager(AppService):
                 f"{MAX_CONSUMER_RETRY_ATTEMPTS} in {queue_name}: {last_error}. "
                 f"Retrying in {delay}s.",
             )
-            await asyncio.sleep(delay)
+            await sleep(delay)
         logger.exception(
             f"Sending message to DLQ from {queue_name} after "
             f"{MAX_CONSUMER_RETRY_ATTEMPTS} attempts. Last error: {last_error}",
@@ -804,7 +836,7 @@ class NotificationManager(AppService):
             and service_future is not None
             and not service_future.done()
         ):
-            await asyncio.sleep(0)
+            await sleep(0)
             service_task = self._run_service_task
 
         if service_task is not None and service_task is not asyncio.current_task():
@@ -840,6 +872,8 @@ class NotificationManager(AppService):
     def cleanup(self):
         self.running = False
         try:
+            if self._run_service_future is None:
+                return  # stopped before `run_service`: nothing to shut down
             shutdown = self._shutdown_service()
             if self.shared_event_loop.is_closed():
                 shutdown.close()
@@ -875,4 +909,5 @@ class NotificationManagerClient(AppServiceClient):
     send_due_briefings = endpoint_to_sync(NotificationManager.send_due_briefings)
     discord_system_alert = endpoint_to_sync(NotificationManager.discord_system_alert)
     send_email_or_raise = endpoint_to_sync(NotificationManager.send_email_or_raise)
+    is_email_suppressed = endpoint_to_sync(NotificationManager.is_email_suppressed)
     send_owner_email = endpoint_to_async(NotificationManager.send_owner_email)

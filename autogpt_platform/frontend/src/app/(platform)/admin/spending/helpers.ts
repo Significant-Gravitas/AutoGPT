@@ -1,13 +1,9 @@
 import type { CopilotWeeklyUsageRow } from "@/app/api/__generated__/models/copilotWeeklyUsageRow";
-import type { UserTransaction } from "@/app/api/__generated__/models/userTransaction";
+import type { UserCreditTransactionAdminView } from "@/app/api/__generated__/models/userCreditTransactionAdminView";
+import { csvCell } from "@/lib/csv";
 
 const MICRODOLLARS_PER_USD = 1_000_000;
 const CREDIT_CENTS_PER_USD = 100;
-
-function csvEscape(val: unknown): string {
-  const s = val == null ? "" : String(val);
-  return `"${s.replace(/"/g, '""')}"`;
-}
 
 const CREDIT_CSV_HEADERS = [
   "transaction_id",
@@ -21,8 +17,10 @@ const CREDIT_CSV_HEADERS = [
   "reason",
 ];
 
-export function buildCreditTransactionsCsv(rows: UserTransaction[]): string {
-  const header = CREDIT_CSV_HEADERS.map(csvEscape).join(",");
+export function buildCreditTransactionsCsv(
+  rows: UserCreditTransactionAdminView[],
+): string {
+  const header = CREDIT_CSV_HEADERS.map(csvCell).join(",");
   const body = rows.map((tx) =>
     [
       tx.transaction_key,
@@ -35,7 +33,7 @@ export function buildCreditTransactionsCsv(rows: UserTransaction[]): string {
       tx.admin_email,
       tx.reason,
     ]
-      .map(csvEscape)
+      .map(csvCell)
       .join(","),
   );
   return [header, ...body].join("\r\n");
@@ -53,7 +51,7 @@ const COPILOT_CSV_HEADERS = [
 ];
 
 export function buildCopilotUsageCsv(rows: CopilotWeeklyUsageRow[]): string {
-  const header = COPILOT_CSV_HEADERS.map(csvEscape).join(",");
+  const header = COPILOT_CSV_HEADERS.map(csvCell).join(",");
   const body = rows.map((row) =>
     [
       row.user_id,
@@ -65,7 +63,7 @@ export function buildCopilotUsageCsv(rows: CopilotWeeklyUsageRow[]): string {
       (row.weekly_limit_microdollars / MICRODOLLARS_PER_USD).toFixed(2),
       row.percent_used.toFixed(2),
     ]
-      .map(csvEscape)
+      .map(csvCell)
       .join(","),
   );
   return [header, ...body].join("\r\n");

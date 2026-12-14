@@ -7,6 +7,7 @@ SSUBSCRIBE round-trip is covered by the integration test in
 ``event_bus_test.py``.
 """
 
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -173,6 +174,33 @@ async def test_async_publish_truncates_oversized_payload(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_async_publish_cuts_payloads_off_the_event_loop(monkeypatch):
+    cut_on_loop: list[bool] = []
+
+    def spy(value, size_limit):
+        cut_on_loop.append(_has_running_loop())
+        return value
+
+    monkeypatch.setattr("backend.data.execution.truncate", spy)
+    bus = AsyncRedisExecutionEventBus()
+    with patch.object(
+        AsyncRedisExecutionEventBus.__mro__[1], "publish_event", AsyncMock()
+    ):
+        await bus.publish(_sample_node_event())
+        await bus.publish(_sample_graph_event())
+
+    assert cut_on_loop == [False] * 4
+
+
+def _has_running_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+@pytest.mark.asyncio
 async def test_async_listen_uses_exec_channel():
     """listen() must subscribe to the per-exec hash-tagged channel."""
     bus = AsyncRedisExecutionEventBus()
@@ -212,36 +240,6 @@ async def test_async_listen_graph_uses_all_channel():
 
 
 # ---------- Sync RedisExecutionEventBus (smaller surface; covers branching) ----------
-
-
-def test_sync_listen_uses_exec_channel():
-    bus = RedisExecutionEventBus()
-
-    captured: list[str] = []
-
-    def _listen_events(self, channel_key):
-        captured.append(channel_key)
-        return iter([])
-
-    with patch.object(RedisExecutionEventBus, "listen_events", _listen_events):
-        list(bus.listen("u", "g", "e"))
-
-    assert captured == [exec_channel("u", "g", "e")]
-
-
-def test_sync_listen_graph_uses_all_channel():
-    bus = RedisExecutionEventBus()
-
-    captured: list[str] = []
-
-    def _listen_events(self, channel_key):
-        captured.append(channel_key)
-        return iter([])
-
-    with patch.object(RedisExecutionEventBus, "listen_events", _listen_events):
-        list(bus.listen_graph("u", "g"))
-
-    assert captured == [graph_all_channel("u", "g")]
 
 
 def test_sync_publish_node_sends_to_both_channels():
@@ -350,34 +348,6 @@ def test_sync_publish_graph_truncates_inputs_and_outputs(monkeypatch):
     assert len(_json.dumps(event.outputs)) < 1000
 
 
-def test_sync_listen_yields_events_from_generator():
-    """Sync ``listen()`` must yield through every event produced by the
-    underlying ``listen_events`` generator."""
-    bus = RedisExecutionEventBus()
-    node_ev = _sample_node_event()
-
-    def _listen_events(self, channel_key):
-        yield node_ev
-
-    with patch.object(RedisExecutionEventBus, "listen_events", _listen_events):
-        got = list(bus.listen("u", "g", "e"))
-
-    assert got == [node_ev]
-
-
-def test_sync_listen_graph_yields_events_from_generator():
-    bus = RedisExecutionEventBus()
-    graph_ev = _sample_graph_event()
-
-    def _listen_events(self, channel_key):
-        yield graph_ev
-
-    with patch.object(RedisExecutionEventBus, "listen_events", _listen_events):
-        got = list(bus.listen_graph("u", "g"))
-
-    assert got == [graph_ev]
-
-
 def test_execution_bus_name_matches_settings():
     """Both sync and async buses must read the same configured bus name — the
     WS subscriber depends on this for channel naming."""
@@ -385,3 +355,41 @@ def test_execution_bus_name_matches_settings():
         RedisExecutionEventBus().event_bus_name
         == AsyncRedisExecutionEventBus().event_bus_name
     )
+
+
+@pytest.mark.parametrize("make_event", [_sample_node_event, _sample_graph_event])
+@pytest.mark.parametrize("async_bus", [False, True], ids=["sync", "async"])
+@pytest.mark.asyncio
+async def test_many_output_pins_survive_publish(make_event, async_bus, monkeypatch):
+    from backend.data.execution import config
+
+    limit = 4096
+    monkeypatch.setattr(config, "max_message_size_limit", 2 * limit)
+    event = make_event()
+    pins = {f"pin_{i}": [i] for i in range(400)}
+    if isinstance(event, NodeExecutionEvent):
+        event.output_data = pins
+    else:
+        event.outputs = pins
+
+    if async_bus:
+        bus = AsyncRedisExecutionEventBus()
+        with patch("backend.data.event_bus.redis.get_redis_async") as get_redis:
+            send = get_redis.return_value.execute_command = AsyncMock()
+            await bus.publish(event)
+    else:
+        bus = RedisExecutionEventBus()
+        with patch("backend.data.event_bus.redis.get_redis") as get_redis:
+            send = get_redis.return_value.execute_command
+            bus.publish(event)
+
+    message = send.call_args.args[2]
+    received = bus.Message.model_validate_json(message).payload
+    assert type(received) is type(event)
+    output = (
+        received.output_data
+        if isinstance(received, NodeExecutionEvent)
+        else received.outputs
+    )
+    assert 1 < len(output) < len(pins)
+    assert len(str(output)) <= limit

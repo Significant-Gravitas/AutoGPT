@@ -25,6 +25,7 @@ import {
   convertChatSessionMessagesToUiMessages,
   type TurnStatsMap,
 } from "./helpers/convertChatSessionToUiMessages";
+import { countAnswerTowardStarToast } from "./helpers/githubStarToast";
 import {
   latestProviderFailure,
   parseProviderFailure,
@@ -35,9 +36,11 @@ import { useCopilotUIStore, type CopilotLlmModel } from "./store";
 import {
   createAssistantRunJoiner,
   createTailRenderer,
+  statsOfAssistantRuns,
 } from "./stream/renderTail";
 import {
   getTurnRuntime,
+  SendInFlightError,
   type RuntimePhase,
   type RuntimeSnapshot,
   type SendInput,
@@ -46,6 +49,7 @@ import {
 } from "./stream/turnRuntime";
 import type { PersistedRow } from "./stream/turnLog";
 import { useCopilotStop } from "./useCopilotStop";
+import { useRereadOnTurnEnd } from "./useRereadOnTurnEnd";
 
 const NOTICE_TEXT = {
   "catching-up": "Catching up…",
@@ -60,6 +64,7 @@ const EMPTY_SNAPSHOT: RuntimeSnapshot = {
   notice: null,
   error: null,
   stopped: false,
+  probing: false,
 };
 
 interface Args {
@@ -71,7 +76,8 @@ interface Args {
   rawSessionMessages?: unknown[];
   sessionAuthProvider?: string | null;
   sessionCredentialId?: string | null;
-  refetchSession: () => Promise<{ data?: unknown }>;
+  /** A failed refetch still answers, with the last good `data`. */
+  refetchSession: () => Promise<{ data?: unknown; isError: boolean }>;
   copilotModel: CopilotLlmModel | undefined;
 }
 
@@ -104,6 +110,8 @@ export function useCopilotRuntimeStream({
     fingerprint: string;
   } | null>(null);
 
+  // Kept as a memo: getting a runtime bumps it in the registry and can
+  // dispose an idle one, so it runs once per session.
   const runtime = useMemo(
     () => (sessionId ? getTurnRuntime(sessionId) : null),
     [sessionId],
@@ -113,10 +121,13 @@ export function useCopilotRuntimeStream({
     runtime?.getSnapshot ?? emptySnapshot,
     runtime?.getSnapshot ?? emptySnapshot,
   );
+  useRereadOnTurnEnd(runtime);
   const isUserStoppingRef = useRef(snapshot.stopped);
   useInsertionEffect(() => {
     isUserStoppingRef.current = snapshot.stopped;
   });
+  // The turn-end handler is bound before `messages` is built, below.
+  const messagesRef = useRef<UIMessage[]>([]);
 
   function handleError(error: Error, rawFailure: unknown) {
     if (!sessionId) return;
@@ -173,12 +184,22 @@ export function useCopilotRuntimeStream({
     return runtime.bind(
       {
         onError: handleError,
-        onTurnEnd: () =>
-          queryClient.invalidateQueries({
+        onTurnEnd: ({ expired }) => {
+          void queryClient.invalidateQueries({
             queryKey: getGetV2GetCopilotUsageQueryKey(),
-          }),
+          });
+          // Only a finish the stream delivered counts: a failed turn ends here
+          // too, and so does one whose stream went away first.
+          if (!expired && runtime.getSnapshot().phase === "finished") {
+            countAnswerTowardStarToast({ messages: messagesRef.current });
+          }
+        },
       },
-      async () => viewOf((await refetchSession()).data),
+      async () => {
+        const read = await refetchSession();
+        // The cached view is no news: the runtime reads again later.
+        return read.isError ? null : viewOf(read.data);
+      },
     );
   });
 
@@ -194,6 +215,10 @@ export function useCopilotRuntimeStream({
     () => snapshot.ownedFrom ?? prospectiveCut(runtime, sessionView),
   );
   const history = useSessionHistory(sessionId, sessionView, cut);
+  // These memos stay with the compiler on. The renderer and the joiner hold
+  // the caches that keep a bubble's object, and so its key, for the life of
+  // the mount, so each is created once (per session); and the page's effects
+  // depend on the identity of `messages`.
   const renderTail = useMemo(
     () => createTailRenderer(sessionId ?? ""),
     [sessionId],
@@ -207,21 +232,61 @@ export function useCopilotRuntimeStream({
         : [],
     [sessionId, joinAssistantRuns, history.messages, tail.messages],
   );
-  const turnStats = useMemo(
-    () => withLatestUser(messages, history.stats, tail.stats),
-    [messages, history.stats, tail.stats],
+  useInsertionEffect(() => {
+    messagesRef.current = messages;
+  });
+  // The side panel reads the chat from this snapshot (its files, runs and
+  // schedules), as it does on the AI SDK path. An empty list is published
+  // only after this mount published messages for the session (a refused
+  // first send dropped its row): before history loads, an earlier visit's
+  // snapshot stays.
+  const publishedSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionId) return;
+    if (messages.length === 0 && publishedSessionRef.current !== sessionId) {
+      return;
+    }
+    publishedSessionRef.current = messages.length > 0 ? sessionId : null;
+    useCopilotStreamStore.getState().setMessageSnapshot(sessionId, messages);
+  }, [sessionId, messages]);
+  const turnStats = withLatestUser(
+    messages,
+    statsOfAssistantRuns(
+      [...history.messages, ...tail.messages],
+      new Map([...history.stats, ...tail.stats]),
+    ),
   );
 
-  async function sendMessage(input: SendInput) {
-    if (!runtime || !sessionId) return;
-    const metadata = input.metadata;
+  // What the duplicate-POST guard compares, and what a refused send restores.
+  function recordSubmitted(text: string, metadata: unknown) {
+    if (!sessionId) return;
     useCopilotStreamStore.getState().updateCoord(sessionId, {
-      lastSubmittedMessageText: "text" in input ? input.text : textOf(input),
+      lastSubmittedMessageText: text,
       lastSubmittedKickoffExpertId: getKickoffExpertIdFromMetadata(metadata),
       lastSubmittedKickoffAttemptToken:
         getKickoffAttemptTokenFromMetadata(metadata),
     });
+  }
+
+  async function sendMessage(input: SendInput) {
+    if (!runtime || !sessionId) return;
+    // Refused before the recovery text changes: it is still the text of the
+    // send in flight, which a 429 or 402 puts back in the composer.
+    if (runtime.isPostPending()) throw new SendInFlightError();
+    recordSubmitted(
+      "text" in input ? input.text : textOf(input),
+      input.metadata,
+    );
     await runtime.send(input, copilotModel);
+  }
+
+  // The message no check could confirm goes out again under its first id.
+  function resendUnconfirmed() {
+    if (!runtime || !sessionId) return false;
+    const message = runtime.resendUnconfirmed(copilotModel);
+    if (!message) return false;
+    recordSubmitted(textOf(message), message.metadata);
+    return true;
   }
 
   const stop = useCopilotStop({
@@ -229,7 +294,6 @@ export function useCopilotRuntimeStream({
     stopStream: () => runtime?.stop(),
     isUserStoppingRef,
     setIsUserStopping: () => {},
-    messages,
   });
 
   // A failure the chat is still sitting on survives a reload: the backend
@@ -291,12 +355,13 @@ export function useCopilotRuntimeStream({
     /** Follow-ups drained into the running turns, for the chip strip. */
     drainedCount: drainedRowCount(snapshot),
     sendMessage,
+    resendUnconfirmed,
     stop,
     status: chatStatus(snapshot.phase),
     error: snapshot.error ?? undefined,
     // The runtime never locks the composer: a send while it resumes is queued.
     isReconnecting: false,
-    isFinishProbing: false,
+    isFinishProbing: snapshot.probing,
     isRestoringActiveSession: notice !== null,
     restoreStatusMessage: notice ? NOTICE_TEXT[notice] : null,
     isSyncing: false,
@@ -342,6 +407,8 @@ function useSessionHistory(
     retainedRows = retainRows(retained.rows, view);
     setRetained({ view, rows: retainedRows });
   }
+  // Kept as a memo with the compiler on: `messages` heads the list the page's
+  // effects depend on.
   return useMemo(() => {
     const rows = [...retainedRows.values()]
       .filter((row) => cut === null || (row.sequence ?? 0) < cut)
@@ -383,13 +450,8 @@ function prospectiveCut(runtime: TurnRuntime | null, view: SessionView | null) {
   return sequences.length ? Math.max(...sequences) + 1 : 0;
 }
 
-function withLatestUser(
-  messages: UIMessage[],
-  historyStats: TurnStatsMap,
-  tailStats: TurnStatsMap,
-) {
-  const stats: TurnStatsMap = new Map(historyStats);
-  tailStats.forEach((value, key) => stats.set(key, value));
+function withLatestUser(messages: UIMessage[], merged: TurnStatsMap) {
+  const stats: TurnStatsMap = new Map(merged);
   const latestUser = messages.findLast((m) => m.role === "user");
   stats.forEach((value, key) => {
     if (value.isLatestUserMessage && key !== latestUser?.id) {

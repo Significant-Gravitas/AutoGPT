@@ -372,6 +372,7 @@ async def test_a_later_message_to_the_delegator_keeps_the_notes_day(
             ids.otto,
             follow_up,
             session_meta_key=stream_registry.get_session_meta_key(ids.otto),
+            hold_field=stream_registry.STOP_HOLD_FIELD,
         )
     else:
         await push_pending_message(ids.otto, follow_up)

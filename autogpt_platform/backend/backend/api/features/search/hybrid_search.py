@@ -16,7 +16,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from prisma.enums import ContentType
 from rank_bm25 import BM25Okapi
@@ -34,6 +34,22 @@ from backend.api.features.search.embeddings import (
     embedding_to_vector_string,
 )
 from backend.data.db import query_raw_with_schema
+from backend.util.sql import escape_like
+
+ContentTypeValue = Literal[
+    "STORE_AGENT",
+    "BLOCK",
+    "INTEGRATION",
+    "DOCUMENTATION",
+    "LIBRARY_AGENT",
+    "WORKSPACE_FILE",
+    "CHAT_SESSION",
+]
+"""The string *values* of :class:`ContentType`, as returned by raw SQL.
+
+Raw query rows carry the bare enum value (e.g. ``"STORE_AGENT"``), not a
+``ContentType`` member — so this, not the enum, is the honest row type.
+"""
 
 
 class HybridSearchRow(TypedDict):
@@ -46,7 +62,7 @@ class HybridSearchRow(TypedDict):
     the row leaves this module (``total_count``).
     """
 
-    content_type: ContentType | str
+    content_type: ContentTypeValue
     content_id: str
     searchable_text: str
     metadata: dict[str, Any]
@@ -304,8 +320,9 @@ async def unified_hybrid_search(
 
     # Query lowercase for category matching — keep tied to the
     # natural-language ``query`` so categories still match the user's
-    # intent words, not the stripped lexical form.
-    params.append(query.lower())
+    # intent words, not the stripped lexical form. Escaped, because it is a
+    # LIKE pattern, where `%` and `_` are wildcards.
+    params.append(escape_like(query.lower()))
     query_lower_param = f"${param_idx}"
     param_idx += 1
 

@@ -1,11 +1,12 @@
 import { getGetV2GetSessionMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { render, screen } from "@/tests/integrations/test-utils";
 import { cleanup } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SubSessionCard } from "../AgentCards";
-import { SubSessionPendingCard } from "../SubSessionLive";
 import { ToolResult } from "../ToolResult";
 
 /** Mirrors POLL_CAP_MS in SubSessionLive.tsx — the poll gives up after this.
@@ -69,6 +70,88 @@ function subSession(
 
 describe("SubSessionLive", () => {
   afterEach(cleanup);
+
+  it("keeps background live updates going past the foreground poll cap", async () => {
+    server.use(subSession([], { chat_status: "running" }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(
+        <SubSessionCard
+          output={{
+            status: "running",
+            sub_session_id: "sub-1",
+            background_task_id: "task",
+          }}
+        />,
+      );
+      await vi.advanceTimersByTimeAsync(POLL_CAP_MS + 1);
+      expect(screen.queryByText("Live updates paused")).toBeNull();
+      expect(screen.getByText("running")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a failure notice when Stop is declined by the server", async () => {
+    server.use(
+      subSession([], { chat_status: "running" }),
+      http.post(`${SESSION_ROUTE}/cancel`, () =>
+        HttpResponse.json({ cancelled: false, reason: "not_cancelled" }),
+      ),
+    );
+    render(
+      <>
+        <Toaster />
+        <SubSessionCard
+          output={{
+            status: "running",
+            sub_session_id: "sub-1",
+            background_task_id: "task",
+          }}
+        />
+      </>,
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Stop background subtask" }),
+    );
+    expect(await screen.findByText("Could not stop subtask")).toBeDefined();
+  });
+
+  it("labels a background subtask and stops it through the existing endpoint", async () => {
+    let stopped = false;
+    server.use(
+      http.get(SESSION_ROUTE, () =>
+        HttpResponse.json({
+          id: "sub-1",
+          chat_status: stopped ? "idle" : "running",
+          active_stream: null,
+          background_outcome: stopped ? "cancelled" : null,
+          messages: [{ role: "user", content: "Work" }],
+        }),
+      ),
+      http.post(`${SESSION_ROUTE}/cancel`, () => {
+        stopped = true;
+        return HttpResponse.json({ cancelled: true, reason: "cancelled" });
+      }),
+    );
+    render(
+      <SubSessionCard
+        output={{
+          status: "running",
+          sub_session_id: "sub-1",
+          background_task_id: "task",
+        }}
+      />,
+    );
+    expect(screen.getByText("Background subtask")).toBeDefined();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Stop background subtask" }),
+    );
+    expect(await screen.findByText(/cancelled/i)).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Stop background subtask" }),
+    ).toBeNull();
+  });
 
   it.each([
     ["run_agent", "Daily briefing", "Running workflow", "Daily briefing"],
@@ -228,8 +311,8 @@ describe("SubSessionLive", () => {
     expect(screen.queryByText("Done. Discord clone is built.")).toBeNull();
   });
 
-  it("renders no card under a delegate row — the wire node and status line own it", () => {
-    const { container } = render(
+  it("shows who is on it — and nothing else — before a blocking delegate returns", () => {
+    render(
       <ToolResult
         row={{
           key: "delegate",
@@ -242,11 +325,15 @@ describe("SubSessionLive", () => {
       />,
     );
 
-    expect(container.textContent).toBe("");
+    expect(screen.getByText("Expert")).toBeDefined();
+    expect(screen.getByText("running")).toBeDefined();
+    // A teammate's thread is their own workspace: the delegated card is
+    // status-only, so the prompt preview stays out of the parent chain.
+    expect(screen.queryByText("Create a chat app")).toBeNull();
   });
 
-  it("renders no card under a finished delegate either", () => {
-    const { container } = render(
+  it("keeps a finished delegate card to name, role, status, time, and link", () => {
+    render(
       <ToolResult
         row={{
           key: "delegate",
@@ -259,20 +346,46 @@ describe("SubSessionLive", () => {
             status: "completed",
             response: "Here is the full brief the teammate wrote.",
             sub_session_id: "sub-1",
+            sub_autopilot_session_link: "/copilot?sessionId=sub-1",
+            elapsed_seconds: 75,
             expert: { name: "Vera", role: "Research" },
           },
         }}
       />,
     );
 
-    expect(container.textContent).toBe("");
+    expect(screen.getByText(/Vera/)).toBeDefined();
+    expect(screen.getByText("Research")).toBeDefined();
+    expect(screen.getByText("completed")).toBeDefined();
+    expect(screen.getByText("1m 15s")).toBeDefined();
+    expect(
+      screen
+        .getByRole("link", { name: "Open sub-session" })
+        .getAttribute("href"),
+    ).toBe("/copilot?sessionId=sub-1");
+    expect(
+      screen.queryByText("Here is the full brief the teammate wrote."),
+    ).toBeNull();
   });
 
   /** The delegate/handoff tools name themselves, but a result poll is the
    *  same tool for the model's own scratch sub and for a teammate's thread —
    *  the `expert` on the output is the only thing telling them apart. */
-  it("renders no card for a result poll of a teammate's run", () => {
-    const { container } = render(
+  it("keeps a delegated result poll minimal and still flips its pill when the teammate lands", async () => {
+    server.use(
+      subSession(
+        [
+          {
+            role: "assistant",
+            content: "Looking for the right agent now.",
+            tool_calls: null,
+          },
+        ],
+        { chat_status: "idle", active_stream: null },
+      ),
+    );
+
+    render(
       <ToolResult
         row={{
           key: "poll",
@@ -283,6 +396,40 @@ describe("SubSessionLive", () => {
           input: {},
           output: {
             status: "running",
+            response: "Half of the brief so far.",
+            sub_session_id: "sub-1",
+            sub_autopilot_session_link: "/copilot?sessionId=sub-1",
+            expert: { name: "Vera", role: "Research" },
+          },
+        }}
+      />,
+    );
+
+    // The pill can only flip off the frozen "running" once the poll this hook
+    // owns has answered — so this also proves the card polls with no live
+    // view mounted to do it for them.
+    expect(await screen.findByText("completed")).toBeDefined();
+    expect(screen.queryByText("Looking for the right agent now.")).toBeNull();
+    expect(screen.queryByText("Half of the brief so far.")).toBeNull();
+  });
+
+  /** The pill is the only status surface a minimal card has — the full card's
+   *  "Live updates paused" notice is exactly what got removed — so a dead
+   *  poll has to reach it instead of leaving "running" standing as fact. */
+  it("stops asserting running on a minimal card once its poll dies", async () => {
+    server.use(failingSubSession());
+
+    render(
+      <ToolResult
+        row={{
+          key: "delegate",
+          category: "agent",
+          text: "Teammate is on it",
+          state: "done",
+          tool: "delegate_to_expert",
+          input: {},
+          output: {
+            status: "running",
             sub_session_id: "sub-1",
             expert: { name: "Vera", role: "Research" },
           },
@@ -290,20 +437,34 @@ describe("SubSessionLive", () => {
       />,
     );
 
-    expect(container.textContent).toBe("");
+    expect(await screen.findByText("unknown")).toBeDefined();
+    expect(screen.queryByText("running")).toBeNull();
   });
 
-  /** A poll is capped after 5 minutes so a forgotten tab stops hammering
-   *  the API. A long run reaches that cap while it is genuinely still
-   *  working, so the pill must stop claiming to know. */
-  it("stops asserting running once the poll cap expires", async () => {
+  /** The other way a poll dies: it is capped after 5 minutes so a forgotten
+   *  tab stops hammering the API. A long delegation reaches that cap while
+   *  the teammate is genuinely still working, so the pill must stop claiming
+   *  to know — same contract as the failed-fetch case above. */
+  it("stops asserting running on a minimal card once the poll cap expires", async () => {
     server.use(subSession([], { chat_status: "running", active_stream: null }));
     vi.useFakeTimers({ shouldAdvanceTime: true });
 
     try {
       render(
-        <SubSessionCard
-          output={{ status: "running", sub_session_id: "sub-1" }}
+        <ToolResult
+          row={{
+            key: "delegate",
+            category: "agent",
+            text: "Teammate is on it",
+            state: "done",
+            tool: "delegate_to_expert",
+            input: {},
+            output: {
+              status: "running",
+              sub_session_id: "sub-1",
+              expert: { name: "Vera", role: "Research" },
+            },
+          }}
         />,
       );
 
@@ -316,12 +477,19 @@ describe("SubSessionLive", () => {
     }
   });
 
-  it("finds an expert's running session behind a wall of pinned ones", async () => {
+  it("finds the delegate's running session behind a wall of pinned ones", async () => {
     server.use(expertSessions());
 
     render(
-      <SubSessionPendingCard
-        input={{ expert_id: "exp-1", prompt: "Create a chat app" }}
+      <ToolResult
+        row={{
+          key: "delegate",
+          category: "agent",
+          text: "Handing off to a teammate",
+          state: "running",
+          tool: "delegate_to_expert",
+          input: { expert_id: "exp-1", prompt: "Create a chat app" },
+        }}
       />,
     );
 
@@ -347,6 +515,17 @@ describe("SubSessionLive", () => {
     expect(screen.queryByText("Looking for the right agent now.")).toBeNull();
   });
 
+  it("shows a queued delegation as running once its session runs", async () => {
+    server.use(subSession([], { chat_status: "running", active_stream: null }));
+
+    render(
+      <SubSessionCard output={{ status: "queued", sub_session_id: "sub-1" }} />,
+    );
+
+    expect(await screen.findByText("running")).toBeDefined();
+    expect(screen.queryByText("queued")).toBeNull();
+  });
+
   it("says live updates failed instead of spinning on running forever", async () => {
     server.use(failingSubSession());
 
@@ -370,8 +549,15 @@ describe("SubSessionLive", () => {
     server.use(failingSubSession());
 
     render(
-      <SubSessionPendingCard
-        input={{ sub_session_id: "sub-1", prompt: "Create a chat app" }}
+      <ToolResult
+        row={{
+          key: "delegate",
+          category: "agent",
+          text: "Handing off to a teammate",
+          state: "running",
+          tool: "delegate_to_expert",
+          input: { sub_session_id: "sub-1", prompt: "Create a chat app" },
+        }}
       />,
     );
 

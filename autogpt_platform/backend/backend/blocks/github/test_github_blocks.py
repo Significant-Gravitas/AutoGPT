@@ -18,6 +18,7 @@ from backend.blocks.github import (
 )
 from backend.blocks.github._api import (
     convert_comment_url_to_api_endpoint,
+    get_api,
     get_paginated,
 )
 from backend.blocks.github._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
@@ -27,7 +28,11 @@ from backend.blocks.github.commits import (
     GithubListCommitsBlock,
     GithubMultiFileCommitBlock,
 )
-from backend.blocks.github.issues import GithubListCommentsBlock, GithubListIssuesBlock
+from backend.blocks.github.issues import (
+    GithubListCommentsBlock,
+    GithubListIssuesBlock,
+    GithubUpdateCommentBlock,
+)
 from backend.blocks.github.notifications import (
     TEST_NOTIFICATION_ITEM,
     GithubGetNotificationThreadBlock,
@@ -59,6 +64,7 @@ from backend.blocks.github.reviews import GithubListPRReviewsBlock
 from backend.blocks.github.users import GithubGetUserInfoBlock
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
+from backend.util.request import parse_url
 
 # ── prepare_pr_api_url tests ──
 
@@ -1370,6 +1376,274 @@ class TestListDiscussions:
         }
         with pytest.raises(ValueError, match="does not exist"):
             _list_discussions([categories], category="Ideas")
+
+
+class _FakeAiohttpContent:
+    def __init__(self, body: bytes):
+        self._body = body
+
+    async def iter_chunked(self, size: int):
+        yield self._body
+
+
+class _FakeAiohttpResponse:
+    def __init__(self, method: str, body: bytes):
+        self.method = method
+        self.status = 200
+        self.headers: dict[str, str] = {}
+        self.reason = "OK"
+        self.content_length = len(body)
+        self.content = _FakeAiohttpContent(body)
+        self.request_info = None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+def _via_requests(call, responses: list[object]):
+    """Run `call` through the real `Requests` stack (only aiohttp.ClientSession
+    stubbed); return its result and the (method, url, json) of each request."""
+    import contextlib
+    import json
+
+    from backend.util import request as request_module
+
+    sent: list[tuple[str, str, dict | None]] = []
+    queue = list(responses)
+
+    @contextlib.asynccontextmanager
+    async def fake_request(method, url, **req_kwargs):
+        sent.append((method, url, copy.deepcopy(req_kwargs.get("json"))))
+        yield _FakeAiohttpResponse(method, json.dumps(queue.pop(0)).encode())
+
+    @contextlib.asynccontextmanager
+    async def fake_session(**session_kwargs):
+        yield mock.Mock(request=fake_request)
+
+    with mock.patch.object(request_module.aiohttp, "ClientSession", fake_session):
+        result = asyncio.run(call())
+    return result, sent
+
+
+def _graphql_via_requests(responses: list[object], **kwargs):
+    """list_discussions via `_via_requests`; returns the result and (url, json)."""
+    input_data = GithubListDiscussionsBlock.Input.model_validate(
+        {"credentials": TEST_CREDENTIALS_INPUT, "repo_url": REPO_URL, **kwargs}
+    )
+    result, sent = _via_requests(
+        lambda: GithubListDiscussionsBlock.list_discussions(
+            TEST_CREDENTIALS, input_data
+        ),
+        responses,
+    )
+    return result, [(url, body) for _, url, body in sent]
+
+
+_NOT_FOUND = {
+    "data": {"repository": None},
+    "errors": [
+        {
+            "type": "NOT_FOUND",
+            "message": "Could not resolve to a Repository with the name 'owner/repo'.",
+        }
+    ],
+}
+
+
+# An authority ``urlparse`` and ``parse_url`` read differently: the host is
+# api.github.com by the first and 1.1.1.1 by the second.
+_URL_THE_PARSERS_DISAGREE_ON = (
+    "https://1.1.1.1\\@api.github.com/repos/owner/repo/issues/comments/1"
+)
+
+_COMMENT_PATH = "/repos/owner/repo/issues/comments/1"
+
+
+def _sent_by(api, url: str) -> list[str]:
+    """The URLs `api` hands aiohttp for a GET of *url*; empty when it refuses."""
+
+    async def call():
+        await api.get(url)
+
+    _, sent = _via_requests(call, [{}])
+    return [sent_url for _, sent_url, _ in sent]
+
+
+@pytest.mark.parametrize(
+    "url, sends",
+    [
+        (
+            f"https://api.github.com{_COMMENT_PATH}",
+            f"https://api.github.com{_COMMENT_PATH}",
+        ),
+        (f"https://1.1.1.1{_COMMENT_PATH}", None),
+        (f"http://api.github.com{_COMMENT_PATH}", None),
+        (f"https://api.github.com:8443{_COMMENT_PATH}", None),
+        (_URL_THE_PARSERS_DISAGREE_ON, None),
+    ],
+)
+def test_a_client_that_keeps_urls_reaches_only_the_api_over_https(url, sends):
+    """`sends` is the URL aiohttp is handed, or None when the client refuses.
+
+    The refusal has to be read from what is connected to rather than from the
+    caller's string, which the two parsers disagree about.
+    """
+    api = get_api(TEST_CREDENTIALS, convert_urls=False)
+
+    if sends is None:
+        with pytest.raises(ValueError, match="Refusing a GitHub API request"):
+            _sent_by(api, url)
+    else:
+        assert _sent_by(api, url) == [sends]
+
+
+@pytest.mark.parametrize(
+    "url, sends",
+    [
+        (GRAPHQL_URL, GRAPHQL_URL),
+        (GRAPHQL_URL.replace("https://", "http://"), GRAPHQL_URL),
+        ("https://github.com/owner/repo", "https://api.github.com/repos/owner/repo"),
+        ("https://1.1.1.1/owner/repo", "https://api.github.com/repos/owner/repo"),
+        (
+            _URL_THE_PARSERS_DISAGREE_ON,
+            "https://api.github.com/repos/@api.github.com" + _COMMENT_PATH,
+        ),
+        # The pass-through changes the scheme only, so a port survives it.
+        (
+            f"https://api.github.com:8443{_COMMENT_PATH}",
+            f"https://api.github.com:8443{_COMMENT_PATH}",
+        ),
+    ],
+)
+def test_a_client_that_rewrites_urls_reaches_the_api_host_whatever_it_is_given(
+    url, sends
+):
+    api = get_api(TEST_CREDENTIALS, convert_urls=True)
+    assert _sent_by(api, url) == [sends]
+    assert parse_url(sends).hostname == "api.github.com"
+
+
+@pytest.mark.parametrize(
+    "comment_url, patches",
+    [
+        (
+            "https://github.com/owner/repo/issues/1#issuecomment-99",
+            "https://api.github.com/repos/owner/repo/issues/comments/99",
+        ),
+        (
+            "https://github.com/owner/repo/pull/1#discussion_r77",
+            "https://api.github.com/repos/owner/repo/pulls/comments/77",
+        ),
+        (
+            f"https://api.github.com{_COMMENT_PATH}",
+            f"https://api.github.com{_COMMENT_PATH}",
+        ),
+        (
+            _URL_THE_PARSERS_DISAGREE_ON,
+            "https://api.github.com/repos/@api.github.com" + _COMMENT_PATH,
+        ),
+    ],
+)
+def test_update_comment_patches_the_api_host_whatever_url_it_is_given(
+    comment_url, patches
+):
+    """The real chain: `convert_comment_url_to_api_endpoint` into the client.
+
+    The converter decides pass-through by host, so it has to read the host the
+    client will connect to rather than a second parse of the caller's string.
+    """
+
+    async def call():
+        return await GithubUpdateCommentBlock.update_comment(
+            TEST_CREDENTIALS, comment_url, "body"
+        )
+
+    result, sent = _via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
+    assert result == (7, "https://gh/c")
+    assert [(method, url) for method, url, _ in sent] == [("PATCH", patches)]
+
+
+class TestListDiscussionsRequests:
+    @pytest.mark.parametrize("parse", [False, True])
+    def test_converter_passes_api_urls_through(self, parse):
+        from urllib.parse import urlparse
+
+        from backend.blocks.github import _api
+
+        url = urlparse(GRAPHQL_URL) if parse else GRAPHQL_URL
+        assert _api._convert_to_api_url(url) == url
+
+    def test_converter_sends_api_urls_over_https(self):
+        from urllib.parse import urlparse
+
+        from backend.blocks.github import _api
+
+        plain = GRAPHQL_URL.replace("https://", "http://")
+        assert _api._convert_to_api_url(plain) == GRAPHQL_URL
+        assert _api._convert_to_api_url(urlparse(plain)) == urlparse(GRAPHQL_URL)
+
+    def test_posts_to_the_graphql_endpoint(self):
+        result, sent = _graphql_via_requests(
+            [_discussions_page([_discussion("a")])], num_discussions=1
+        )
+        assert [url for url, _ in sent] == [GRAPHQL_URL]
+        assert [d["title"] for d in result] == ["a"]
+
+    def test_category_lookup_posts_to_the_graphql_endpoint(self):
+        categories = {
+            "data": {
+                "repository": {
+                    "discussionCategories": {"nodes": [{"id": "DIC_1", "name": "Q&A"}]}
+                }
+            }
+        }
+        _, sent = _graphql_via_requests(
+            [categories, _discussions_page([])], category="Q&A"
+        )
+        assert [url for url, _ in sent] == [GRAPHQL_URL, GRAPHQL_URL]
+
+    @pytest.mark.parametrize("suffix", ["/", ".git"])
+    def test_repo_url_is_normalised(self, suffix):
+        _, sent = _graphql_via_requests(
+            [_discussions_page([])], repo_url=REPO_URL + suffix
+        )
+        body = sent[0][1]
+        assert body is not None
+        variables = body["variables"]
+        assert (variables["owner"], variables["repo"]) == ("owner", "repo")
+
+    def test_non_repo_url_is_rejected(self):
+        with pytest.raises(ValueError, match="Invalid repository"):
+            _graphql_via_requests([], repo_url=f"{REPO_URL}/discussions")
+
+    def test_not_found_raises_a_clear_error(self):
+        with pytest.raises(ValueError, match="Could not resolve"):
+            _graphql_via_requests([_NOT_FOUND])
+
+    def test_not_found_on_category_lookup_raises_a_clear_error(self):
+        with pytest.raises(ValueError, match="Could not resolve"):
+            _graphql_via_requests([_NOT_FOUND], category="Q&A")
+
+
+class TestCreateRepositoryRequest:
+    def test_posts_to_user_repos(self):
+        created = {
+            "html_url": "https://github.com/octocat/new-repo",
+            "clone_url": "https://github.com/octocat/new-repo.git",
+        }
+        result, sent = _via_requests(
+            lambda: repo.GithubCreateRepositoryBlock.create_repository(
+                TEST_CREDENTIALS, "new-repo", "", True, False, ""
+            ),
+            [created],
+        )
+        assert [(method, url) for method, url, _ in sent] == [
+            ("POST", "https://api.github.com/user/repos")
+        ]
+        assert result == (created["html_url"], created["clone_url"])
 
 
 # ── get_user tests ──

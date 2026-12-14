@@ -11,12 +11,10 @@ from backend.data.model import (
 from backend.integrations.oauth.twitter import TwitterOAuthHandler
 from backend.util.settings import Secrets
 
-# --8<-- [start:TwitterOAuthIsConfigured]
 secrets = Secrets()
 TWITTER_OAUTH_IS_CONFIGURED = bool(
     secrets.twitter_client_id and secrets.twitter_client_secret
 )
-# --8<-- [end:TwitterOAuthIsConfigured]
 
 TwitterCredentials = OAuth2Credentials
 TwitterCredentialsInput = CredentialsMetaInput[

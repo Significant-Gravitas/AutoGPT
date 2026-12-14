@@ -40,8 +40,7 @@ function Dialog({
   onClose,
   controlled,
 }: Props) {
-  const config = useDialogInternal({ controlled });
-  const isOpen = forceOpen || config.isOpen;
+  const config = useDialogInternal({ controlled, forceOpen });
 
   return (
     <DialogCtx.Provider
@@ -51,19 +50,21 @@ function Dialog({
         styling,
         className,
 
-        isOpen,
+        isOpen: config.isOpen,
         isForceOpen: forceOpen,
         isLargeScreen: config.isLgScreenUp,
+        setContentMounted: config.setIsContentMounted,
         handleOpen: config.handleOpen,
         handleClose: async () => {
           await config.handleClose();
           onClose?.();
         },
+        handleCloseAutoFocus: config.handleCloseAutoFocus,
       }}
     >
       {config.isLgScreenUp ? (
         <RXDialog.Root
-          open={isOpen}
+          open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {
               config.handleClose();
@@ -76,7 +77,11 @@ function Dialog({
       ) : (
         <Drawer.Root
           shouldScaleBackground
-          open={isOpen}
+          // vaul's default leaves focus on the page behind the drawer, where
+          // Tab walks controls hidden from screen readers. The drawer takes
+          // focus as the modal above lg does, and Radix keeps it there.
+          autoFocus
+          open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {
               config.handleClose();

@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.copilot.briefing.models import RunHealth
 from backend.copilot.constants import AUTOPILOT_NAME, AUTOPILOT_ROLE
 
 
@@ -44,7 +45,11 @@ class HomeAttentionItem(BaseModel):
 
 class HomeBriefingOutcome(BaseModel):
     id: str
-    status: Literal["completed", "failed"]
+    # "completed_with_errors": the run completed although some of its steps
+    # failed, which a failed step doesn't stop (the Library's rule).
+    status: RunHealth
+    # The run's own count of steps that failed.
+    failed_step_count: int = 0
     title: str
     summary: str
     expert: HomeExpert | None = None
@@ -78,7 +83,10 @@ AUTOPILOT_BRIEFING_AUTHOR = HomeBriefingAuthor(
 class HomeBriefing(BaseModel):
     generated_at: datetime
     window_started_at: datetime
+    # Plain completions only: a run whose step failed counts in
+    # `completed_with_errors_count` instead.
     completed_count: int
+    completed_with_errors_count: int = 0
     failed_count: int
     routine_count: int
     outcomes: list[HomeBriefingOutcome]
@@ -180,22 +188,6 @@ class HomeRecentWorkItem(BaseModel):
     link: str | None = None
 
 
-class HomeDelegationItem(BaseModel):
-    """A hand-off that finished this week, under the teammate who took it."""
-
-    id: str
-    sub_session_id: str
-    title: str
-    description: str
-    status: Literal["completed", "failed", "cancelled"]
-    expert: HomeExpert | None = None
-    occurred_at: datetime
-    files_count: int = 0
-    cost_usd: float | None = None
-    # The chat that handed the work off, where its result landed.
-    link: str | None = None
-
-
 class HomeRecentWorkGroup(BaseModel):
     """Everything one actor did this week: the runs it finished and the
     durable things it produced."""
@@ -204,11 +196,9 @@ class HomeRecentWorkGroup(BaseModel):
     latest_at: datetime
     runs: list[HomeBriefingOutcome] = Field(default_factory=list)
     items: list[HomeRecentWorkItem] = Field(default_factory=list)
-    delegations: list[HomeDelegationItem] = Field(default_factory=list)
     # Week totals per kind, uncapped, so the header can state how much the
     # actor did even when the rows below are a slice of it.
     run_count: int = 0
-    delegation_count: int = 0
     file_count: int = 0
     integration_count: int = 0
     schedule_count: int = 0
@@ -216,7 +206,10 @@ class HomeRecentWorkGroup(BaseModel):
 
 class HomeRecentWork(BaseModel):
     window_started_at: datetime | None = None
+    # Counted apart, like the briefing's: a run whose step failed is not a
+    # plain completion.
     completed_count: int = 0
+    completed_with_errors_count: int = 0
     failed_count: int = 0
     groups: list[HomeRecentWorkGroup] = Field(default_factory=list)
     total_count: int = 0
@@ -235,3 +228,10 @@ class HomeDashboardResponse(BaseModel):
     # Optional with a default so pre-existing clients (and their fixtures)
     # keep validating; the backend always populates it.
     recent_work: HomeRecentWork = Field(default_factory=HomeRecentWork)
+    schedules_unavailable: bool = Field(
+        default=False,
+        description=(
+            "The scheduler didn't answer, so upcoming_tasks is unknown rather "
+            "than empty"
+        ),
+    )

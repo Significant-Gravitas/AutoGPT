@@ -1,15 +1,21 @@
 """Tests for FixAgentGraphTool."""
 
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.copilot.tools.agent_generator.pipeline import (
+    MAX_AGENT_JSON_SIZE,
+    fix_validate_and_save,
+)
 from backend.copilot.tools.fix_agent import FixAgentGraphTool
 from backend.copilot.tools.models import ErrorResponse, FixResultResponse
 
 from ._test_data import make_session
 
 _TEST_USER_ID = "test-user-fix-agent"
+_FIX = "backend.copilot.tools.fix_agent"
 
 
 @pytest.fixture
@@ -46,42 +52,9 @@ async def test_empty_nodes_returns_error(tool, session):
 @pytest.mark.asyncio
 async def test_fix_and_validate_success(tool, session):
     """Fixer applies fixes and validator passes -> valid_after_fix=True."""
-    agent_json = {
-        "nodes": [
-            {
-                "id": "node-1",
-                "block_id": "block-1",
-                "input_default": {},
-                "metadata": {"position": {"x": 0, "y": 0}},
-            }
-        ],
-        "links": [],
-    }
+    agent_json = _agent()
 
-    fixed_agent = dict(agent_json)  # Fixer returns the full agent dict
-
-    mock_fixer = MagicMock()
-    mock_fixer.apply_all_fixes = MagicMock(return_value=fixed_agent)
-    mock_fixer.get_fixes_applied.return_value = ["Fixed node UUID format"]
-
-    mock_validator = MagicMock()
-    mock_validator.validate.return_value = (True, None)
-    mock_validator.errors = []
-
-    with (
-        patch(
-            "backend.copilot.tools.fix_agent.get_blocks_as_dicts",
-            return_value=[],
-        ),
-        patch(
-            "backend.copilot.tools.fix_agent.AgentFixer",
-            return_value=mock_fixer,
-        ),
-        patch(
-            "backend.copilot.tools.fix_agent.AgentValidator",
-            return_value=mock_validator,
-        ),
-    ):
+    with _patched_fixer(dict(agent_json), ["Fixed node UUID format"]):
         result = await tool._execute(
             user_id=_TEST_USER_ID,
             session=session,
@@ -118,32 +91,10 @@ async def test_fix_with_remaining_errors(tool, session):
         ],
     }
 
-    fixed_agent = dict(agent_json)
-
-    mock_fixer = MagicMock()
-    mock_fixer.apply_all_fixes = MagicMock(return_value=fixed_agent)
-    mock_fixer.get_fixes_applied.return_value = ["Fixed UUID"]
-
-    mock_validator = MagicMock()
-    mock_validator.validate.return_value = (
-        False,
-        "Link references non-existent node 'node-2'",
-    )
-    mock_validator.errors = ["Link references non-existent node 'node-2'"]
-
-    with (
-        patch(
-            "backend.copilot.tools.fix_agent.get_blocks_as_dicts",
-            return_value=[],
-        ),
-        patch(
-            "backend.copilot.tools.fix_agent.AgentFixer",
-            return_value=mock_fixer,
-        ),
-        patch(
-            "backend.copilot.tools.fix_agent.AgentValidator",
-            return_value=mock_validator,
-        ),
+    with _patched_fixer(
+        dict(agent_json),
+        ["Fixed UUID"],
+        errors=["Link references non-existent node 'node-2'"],
     ):
         result = await tool._execute(
             user_id=_TEST_USER_ID,
@@ -169,14 +120,8 @@ async def test_fixer_exception_returns_error(tool, session):
     mock_fixer.apply_all_fixes = MagicMock(side_effect=RuntimeError("fixer crashed"))
 
     with (
-        patch(
-            "backend.copilot.tools.fix_agent.get_blocks_as_dicts",
-            return_value=[],
-        ),
-        patch(
-            "backend.copilot.tools.fix_agent.AgentFixer",
-            return_value=mock_fixer,
-        ),
+        patch(f"{_FIX}.get_blocks_as_dicts", return_value=[]),
+        patch(f"{_FIX}.AgentFixer", return_value=mock_fixer),
     ):
         result = await tool._execute(
             user_id=_TEST_USER_ID,
@@ -189,38 +134,31 @@ async def test_fixer_exception_returns_error(tool, session):
     assert "fix_exception" in result.error
 
 
-def _agent(nodes_extra: dict | None = None) -> dict:
-    node = {
-        "id": "node-1",
-        "block_id": "block-1",
-        "input_default": {},
-        "metadata": {"position": {"x": 0, "y": 0}},
+@pytest.mark.parametrize("external_caller", [True, False])
+@pytest.mark.asyncio
+async def test_a_fixer_failure_tells_an_external_caller_no_internals(
+    tool, session, external_caller
+):
+    session.external_caller = external_caller
+    agent_json = {
+        "nodes": [{"id": "n1", "block_id": "b1", "input_default": {}, "metadata": {}}],
+        "links": [],
     }
-    if nodes_extra:
-        node.update(nodes_extra)
-    return {"nodes": [node], "links": []}
-
-
-def _fix_patches(fixed_agent: dict, fixes: list[str]):
     mock_fixer = MagicMock()
-    mock_fixer.apply_all_fixes = MagicMock(return_value=fixed_agent)
-    mock_fixer.get_fixes_applied.return_value = fixes
-
-    mock_validator = MagicMock()
-    mock_validator.validate.return_value = (True, None)
-    mock_validator.errors = []
-
-    return (
-        patch(
-            "backend.copilot.tools.fix_agent.get_blocks_as_dicts",
-            return_value=[],
-        ),
-        patch("backend.copilot.tools.fix_agent.AgentFixer", return_value=mock_fixer),
-        patch(
-            "backend.copilot.tools.fix_agent.AgentValidator",
-            return_value=mock_validator,
-        ),
+    mock_fixer.apply_all_fixes = MagicMock(
+        side_effect=KeyError("internal_registry_slot")
     )
+
+    with (
+        patch(f"{_FIX}.get_blocks_as_dicts", return_value=[]),
+        patch(f"{_FIX}.AgentFixer", return_value=mock_fixer),
+    ):
+        result = await tool._execute(
+            user_id=_TEST_USER_ID, session=session, agent_json=agent_json
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert ("internal_registry_slot" in result.message) is not external_caller
 
 
 @pytest.mark.asyncio
@@ -235,11 +173,8 @@ async def test_write_to_returns_file_ref_and_diff(tool, session):
     mock_manager = MagicMock()
     mock_manager.write_file = AsyncMock(return_value=mock_record)
 
-    p1, p2, p3 = _fix_patches(fixed_agent, ["Fixed node UUID format"])
     with (
-        p1,
-        p2,
-        p3,
+        _patched_fixer(fixed_agent, ["Fixed node UUID format"]),
         patch(
             "backend.copilot.tools.agent_json_input.get_workspace_manager",
             new=AsyncMock(return_value=mock_manager),
@@ -270,8 +205,7 @@ async def test_write_to_with_directory_falls_back_inline(tool, session):
     """write_to containing a path separator is rejected; JSON stays inline."""
     agent_json = _agent()
 
-    p1, p2, p3 = _fix_patches(dict(agent_json), [])
-    with p1, p2, p3:
+    with _patched_fixer(dict(agent_json), []):
         result = await tool._execute(
             user_id=_TEST_USER_ID,
             session=session,
@@ -290,11 +224,8 @@ async def test_write_to_failure_falls_back_inline(tool, session):
     """A workspace write failure degrades to inline JSON with a note."""
     agent_json = _agent()
 
-    p1, p2, p3 = _fix_patches(dict(agent_json), ["fix"])
     with (
-        p1,
-        p2,
-        p3,
+        _patched_fixer(dict(agent_json), ["fix"]),
         patch(
             "backend.copilot.tools.agent_json_input.get_workspace_manager",
             new=AsyncMock(side_effect=RuntimeError("workspace down")),
@@ -311,3 +242,91 @@ async def test_write_to_failure_falls_back_inline(tool, session):
     assert result.fixed_agent_ref is None
     assert result.fixed_agent_json is not None
     assert "could not write" in result.message
+
+
+@pytest.mark.asyncio
+async def test_an_oversized_workflow_is_refused_before_the_fixer_runs(tool, session):
+    """The same bound as the save path: the fixer's cost grows with the
+    workflow, and it runs on the event loop."""
+    node = {
+        "id": "n1",
+        "block_id": "b1",
+        "input_default": {"text": "x" * MAX_AGENT_JSON_SIZE},
+        "metadata": {},
+    }
+
+    with patch(f"{_FIX}.AgentFixer") as fixer:
+        result = await tool._execute(
+            user_id=_TEST_USER_ID,
+            session=session,
+            agent_json={"nodes": [node], "links": []},
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "agent_json_too_large"
+    assert "This workflow is too large" in result.message
+    fixer.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_the_save_path_refuses_an_oversized_workflow_before_the_fixer_runs():
+    """create_agent and edit_agent save through fix_validate_and_save, which
+    checks the same bound before its fixer runs, and saves nothing."""
+    node = {
+        "id": "n1",
+        "block_id": "b1",
+        "input_default": {"text": "x" * MAX_AGENT_JSON_SIZE},
+        "metadata": {},
+    }
+    pipeline = "backend.copilot.tools.agent_generator.pipeline"
+    save = AsyncMock()
+
+    with (
+        patch(f"{pipeline}.AgentFixer") as fixer,
+        patch(f"{pipeline}.save_agent_to_library", save),
+    ):
+        result = await fix_validate_and_save(
+            {"nodes": [node], "links": []},
+            user_id=_TEST_USER_ID,
+            session_id="session-1",
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "agent_json_too_large"
+    assert "This workflow is too large" in result.message
+    assert result.session_id == "session-1"
+    fixer.assert_not_called()
+    save.assert_not_awaited()
+
+
+def _agent(nodes_extra: dict | None = None) -> dict:
+    node = {
+        "id": "node-1",
+        "block_id": "block-1",
+        "input_default": {},
+        "metadata": {"position": {"x": 0, "y": 0}},
+    }
+    if nodes_extra:
+        node.update(nodes_extra)
+    return {"nodes": [node], "links": []}
+
+
+@contextmanager
+def _patched_fixer(
+    fixed_agent: dict, fixes: list[str], errors: list[str] | None = None
+):
+    """The fixer returns fixed_agent and reports fixes; the validator then
+    passes unless given errors."""
+    errors = errors or []
+    fixer = MagicMock()
+    fixer.apply_all_fixes.return_value = fixed_agent
+    fixer.get_fixes_applied.return_value = fixes
+    validator = MagicMock()
+    validator.validate.return_value = (False, errors[0]) if errors else (True, None)
+    validator.errors = errors
+    with (
+        patch(f"{_FIX}.get_blocks_as_dicts", return_value=[]),
+        patch(f"{_FIX}.AgentFixer", return_value=fixer),
+        patch(f"{_FIX}.AgentValidator", return_value=validator),
+    ):
+        yield

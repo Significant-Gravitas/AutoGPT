@@ -13,9 +13,7 @@ import {
 } from "@/components/molecules/TabsLine/TabsLine";
 import {
   Calendar03Icon,
-  Settings01Icon,
   SparklesIcon,
-  TaskDone01Icon,
   UserIcon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
@@ -28,11 +26,8 @@ import {
   PROFILE_TABS_TRIGGER_CLASS,
 } from "../helpers";
 import { AutopilotAboutSection } from "./components/AutopilotAboutSection";
-import { AutopilotDelegationsSection } from "./components/AutopilotDelegationsSection/AutopilotDelegationsSection";
-import { DelegationSettingsSection } from "./components/DelegationSettingsSection/DelegationSettingsSection";
 import { AutopilotHeader } from "./components/AutopilotHeader";
 import { AutopilotSkillsSection } from "./components/AutopilotSkillsSection";
-import { useAutopilotDelegations } from "./useAutopilotDelegations";
 import { useAutopilotPage } from "./useAutopilotPage";
 import { useAutopilotTab } from "./useAutopilotTab";
 
@@ -41,18 +36,15 @@ const MAIN_CLASS =
 
 const TABS = [
   { value: "basics", label: "Basics", icon: UserIcon },
-  { value: "delegations", label: "Delegations", icon: TaskDone01Icon },
   { value: "schedules", label: "Schedules", icon: Calendar03Icon },
   { value: "workflows", label: "Workflows", icon: WorkflowSquare01Icon },
   { value: "skills", label: "Skills", icon: SparklesIcon },
-  { value: "settings", label: "Settings", icon: Settings01Icon },
 ] as const;
 
 export default function AutopilotPage() {
   const { activeTab, onTabChange } = useAutopilotTab();
   const { schedules, workflows, skills, isLoading, isError, refetch } =
     useAutopilotPage();
-  const delegations = useAutopilotDelegations();
 
   if (isLoading) {
     return (
@@ -80,25 +72,23 @@ export default function AutopilotPage() {
   return (
     <main className={MAIN_CLASS}>
       <BackToTeamLink />
-      <AutopilotHeader delegationsToday={delegations.todayCount} />
+      <AutopilotHeader />
 
       <Text variant="body" tone="muted">
         Built in, always on your team.
       </Text>
 
-      <TabsLine
-        data-profile-tabs
-        variant="compact"
-        value={activeTab}
-        onValueChange={onTabChange}
-      >
+      <TabsLine variant="compact" value={activeTab} onValueChange={onTabChange}>
         <TabsLineList
           flush={false}
+          // oxlint-disable-next-line design-system/require-static-classes -- shared segmented-tab look from team/helpers.ts; TabsLine has no segmented variant (src/components is P9's)
           className={PROFILE_TABS_LIST_CLASS}
+          // oxlint-disable-next-line design-system/require-static-classes -- shared segmented-tab look from team/helpers.ts; TabsLine has no segmented variant (src/components is P9's)
           indicatorClassName={PROFILE_TABS_INDICATOR_CLASS}
         >
           {TABS.map((tab) => (
             <TabsLineTrigger
+              // oxlint-disable-next-line design-system/require-static-classes -- shared segmented-tab look from team/helpers.ts; TabsLine has no segmented variant (src/components is P9's)
               className={PROFILE_TABS_TRIGGER_CLASS}
               key={tab.value}
               value={tab.value}
@@ -113,25 +103,12 @@ export default function AutopilotPage() {
           <AutopilotAboutSection />
         </TabsLineContent>
 
-        <TabsLineContent value="delegations">
-          <AutopilotDelegationsSection
-            delegations={delegations.delegations}
-            summary={delegations.summary}
-            todayCount={delegations.todayCount}
-            mode={delegations.mode}
-            isLoading={delegations.isLoading}
-            isError={delegations.isError}
-            onRetry={() => void delegations.refetch()}
-            onChangeMode={() => onTabChange("settings")}
-          />
-        </TabsLineContent>
-
         <TabsLineContent value="schedules">
           <ExpertSchedulesSection
             title="Team schedules"
             expertName="your team"
             schedules={schedules}
-            lastRunLabel={null}
+            lastRun={null}
           />
         </TabsLineContent>
 
@@ -146,10 +123,6 @@ export default function AutopilotPage() {
 
         <TabsLineContent value="skills">
           <AutopilotSkillsSection skills={skills} />
-        </TabsLineContent>
-
-        <TabsLineContent value="settings">
-          <DelegationSettingsSection />
         </TabsLineContent>
       </TabsLine>
     </main>

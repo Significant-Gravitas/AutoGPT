@@ -1,6 +1,5 @@
 from datetime import datetime
 
-from backend.api.features.experts.delegations import DelegationSummary
 from backend.api.features.experts.models import Expert
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.library.model import LibraryAgentRef
@@ -38,12 +37,11 @@ def compose_home_dashboard(
     credits_balance: int | None,
     timezone_name: str,
     questions: list[ChatSessionInfo] | None = None,
-    delegated_questions: list[DelegationSummary] | None = None,
-    recent_delegations: list[DelegationSummary] | None = None,
     persisted_briefing: BriefingContent | None = None,
     work_events: list[ActivityEvent] | None = None,
     session_titles: dict[str, str | None] | None = None,
     paused_chats: list[PausedScheduledChat] | None = None,
+    schedules_unavailable: bool = False,
 ) -> HomeDashboardResponse:
     hired = [
         expert
@@ -51,12 +49,12 @@ def compose_home_dashboard(
         if not expert.is_template and not expert.is_archived
     ]
     expert_by_id = {expert.id: expert for expert in hired}
-    agent_by_graph = agent_refs_by_graph(hired, library_refs)
     graph_schedules = [
         schedule
         for schedule in schedules
         if isinstance(schedule, GraphExecutionJobInfo)
     ]
+    agent_by_graph = agent_refs_by_graph(hired, library_refs, graph_schedules)
     expert_by_schedule = experts_by_schedule(hired, graph_schedules)
     running_expert_ids = {
         execution.expert_id
@@ -83,7 +81,6 @@ def compose_home_dashboard(
             schedules=schedules,
             credits_balance=credits_balance,
             questions=questions,
-            delegated_questions=delegated_questions,
             paused_chats=paused_chats,
         ),
         briefing=compose_briefing(
@@ -109,7 +106,6 @@ def compose_home_dashboard(
             expert_by_id=expert_by_id,
             agent_by_graph=agent_by_graph,
             session_titles=session_titles or {},
-            delegations=recent_delegations,
-            timezone_name=timezone_name,
         ),
+        schedules_unavailable=schedules_unavailable,
     )

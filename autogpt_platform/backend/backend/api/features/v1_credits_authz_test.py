@@ -217,6 +217,11 @@ def credit_stubs(mocker: pytest_mock.MockFixture) -> CreditStubs:
         "backend.api.features.billing.subscriptions.routes.get_credit_model",
         return_value=model,
     )
+    # Auto top-up asks the database whether the account is closed.
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.refuse_closed_account",
+        new_callable=AsyncMock,
+    )
     return CreditStubs(
         get_credit_model=mocker.patch(
             "backend.api.features.billing.credits.routes.get_credit_model",
@@ -731,23 +736,29 @@ def test_personal_org_owner_passes_real_context_resolution(
     tested is that the personal-org fallback yields owner rights, which a
     hand-built RequestContext could not prove.
     """
-    mock_prisma.orgmember.find_first = AsyncMock(return_value=Mock(orgId="personal-1"))
-    mock_prisma.orgmember.find_unique = AsyncMock(return_value=_org_member(owner=True))
+    personal_membership = _org_member(owner=True)
+    personal_membership.orgId = "personal-1"
+    mock_prisma.orgmember.find_first = AsyncMock(return_value=personal_membership)
 
     resp = client.get("/api/credits")
 
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"credits": 1000}
-    # The personal-org fallback ran (no X-Org-Id header was supplied) and its
-    # org id is what the credit model was resolved against.
+    # The personal-org fallback ran (no X-Org-Id header was supplied), its
+    # membership row is the one validated, and its org id is what the credit
+    # model was resolved against.
     mock_prisma.orgmember.find_first.assert_awaited_once()
+    mock_prisma.orgmember.find_unique.assert_not_awaited()
     assert credit_stubs.get_credit_model.await_args.args[1] == "personal-1"
 
 
 def test_plain_member_of_shared_org_rejected_real_context_resolution(
-    mock_prisma: Mock, credit_stubs: CreditStubs
+    mock_prisma: Mock, credit_stubs: CreditStubs, monkeypatch: pytest.MonkeyPatch
 ):
     """The same real resolution path rejects a plain member of a pooled org."""
+    # Organizations are on for the account, so the rollout lets the request
+    # into the shared org and the org's own permission check answers it.
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     mock_prisma.orgmember.find_unique = AsyncMock(return_value=_org_member())
 
     resp = client.get("/api/credits", headers={"X-Org-Id": "shared-org"})

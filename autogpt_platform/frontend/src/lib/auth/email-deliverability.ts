@@ -1,7 +1,14 @@
 import { Resolver } from "node:dns/promises";
 import { environment } from "@/services/environment";
+import { APIError } from "better-auth/api";
 import { getDomainAndParents } from "./access-blocks";
 import list from "./disposable-email-domains.json";
+import { isEmailSuppressed } from "./email-suppression";
+import {
+  UNDELIVERABLE_EMAIL_CODE,
+  UNDELIVERABLE_EMAIL_HINT,
+  UNDELIVERABLE_EMAIL_TITLE,
+} from "./undeliverable-email";
 
 // Vendored from github.com/disposable-email-domains/disposable-email-domains
 // (CC0); refresh with scripts/refresh-disposable-email-domains.mjs.
@@ -9,7 +16,16 @@ const DISPOSABLE_DOMAINS = new Set(list.domains);
 
 // Temporary-inbox services that rotate domains faster than the list: any
 // domain whose mail lands on one of these hosts is disposable too.
-export const DISPOSABLE_MX_HOSTS = new Set(["in.mail.tm"]);
+export const DISPOSABLE_MX_HOSTS = new Set([
+  "email-fake.com",
+  "email.chatgpt.org.uk",
+  "emailfake.com",
+  "generator.email",
+  "in.mail.tm",
+  "mx.add5000.com",
+  "mx.smtp.is",
+  "tempm.com",
+]);
 
 const DNS_TIMEOUT_MS = 2500;
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -70,6 +86,16 @@ export async function hasMailServer(
 // One MX lookup per domain for a whole check: sign-up asks both whether the
 // domain is disposable and whether it takes mail, under one deadline.
 export function sharedLookups(timeoutMs = DNS_TIMEOUT_MS): DnsLookups {
+  // Playwright generates sign-up domains. Give both checks the same local
+  // mail fixture so the test stack never needs public DNS for them.
+  if (process.env.NEXT_PUBLIC_PW_TEST === "true") {
+    return {
+      resolveMx: async () => [{ exchange: "mx.example.test" }],
+      resolve4: async () => [],
+      resolve6: async () => [],
+    };
+  }
+
   const dns = defaultLookups();
   const mx = new Map<string, Promise<Array<{ exchange: string }>>>();
   return {
@@ -105,6 +131,37 @@ export async function acceptsMail(email: string, options: Options = {}) {
   if (!environment.isCloud()) return true;
   const domain = getEmailDomain(email);
   return Boolean(domain) && (await hasMailServer(domain, options));
+}
+
+// Cloud only: refuses a domain DNS says takes no mail. A DNS error or timeout
+// lets the address through.
+export async function assertEmailHasMailServer(
+  email: string,
+  options: Options = {},
+) {
+  if (await acceptsMail(email, options)) return;
+  throw undeliverableEmailError();
+}
+
+// Sign-up and resend, cloud only: also refuses an address the mailer has
+// suppressed. Either lookup failing lets the address through.
+export async function assertEmailDeliverable(
+  email: string,
+  options: Options = {},
+) {
+  const [takesMail, suppressed] = await Promise.all([
+    acceptsMail(email, options),
+    isEmailSuppressed(email),
+  ]);
+  if (takesMail && !suppressed) return;
+  throw undeliverableEmailError();
+}
+
+export function undeliverableEmailError() {
+  return new APIError("BAD_REQUEST", {
+    code: UNDELIVERABLE_EMAIL_CODE,
+    message: `${UNDELIVERABLE_EMAIL_TITLE}. ${UNDELIVERABLE_EMAIL_HINT}`,
+  });
 }
 
 // null means DNS gave no definitive answer.

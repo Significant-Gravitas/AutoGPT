@@ -17,8 +17,7 @@ exists, so a change to one must be made in all four.
 | --- | --- | --- |
 | **Postgres `analytics.*` views** | The numbers. Every metric below is a view in `autogpt_platform/analytics/queries/`. | Primary tables (`platform.*`, `auth.*`). |
 | **Looker Studio** | GTM dashboards. | Only `analytics.*` views, via the `analytics_readonly` role. |
-| **PostHog** | Funnels, session replay, experiment bucketing and significance testing. | Frontend autocapture + the server-side activation events below. Can also read `analytics.*` as a data-warehouse source. |
-| **LaunchDarkly** | Feature gating (on/off, rollouts, targeting). Not for A/B measurement. | — |
+| **PostHog** | Funnels, session replay, feature flags (on/off, rollouts, targeting), experiment bucketing and significance testing. | Frontend autocapture + the server-side activation events below. Can also read `analytics.*` as a data-warehouse source. |
 | **DataFast** | Marketing attribution: which channel brought a visitor who signed up and paid. No in-app events; PostHog has those. | Its script (visits, the `/tour` goals, and `tour_cta_click` from the logged-out marketplace sidebar), the server-side `signup` goal, and its visitor ids in Stripe Checkout metadata for purchases. |
 | **Admin dashboard** | Ops views: platform costs, copilot usage export, execution accuracy. | Backend admin routes. |
 | **Sentry** | Errors and stack traces behind `agent_run_finished` with `status: failed`. | — |
@@ -74,15 +73,17 @@ Every event carries `environment` and `source: "platform"`.
 | agent_fail | `agent_run_finished` with `status: failed` | A run reaches FAILED. | `via`, `failure_reason`, `expert_id` |
 | — | `agent_run_finished` with `status: completed` | A run reaches COMPLETED. | `via`, `cost_cents`, `duration_seconds` |
 | — | `expert_hired` | A user hires an expert from a template, from any surface. | `expert_id`, `template_id`, `surface` |
-| — | `integration_connected` | A user connects a credential, by OAuth or by pasting a key. | `provider`, `credential_type`, `method` |
+| — | `integration_connected` | A user connects a credential: by OAuth, by pasting a key, with a Google or Microsoft sign-in (`method: sign_in`), to an MCP server, or through the external API (`surface: api`). | `provider`, `credential_type`, `method`, `surface`, `mcp_server_host` |
 | — | `credential_oauth_started` | The backend issues an OAuth login URL (`GET /api/integrations/{provider}/login`). Not Codex, which signs in with a device login. | `provider` |
 | — | `credential_oauth_exchange_failed` | `POST /api/integrations/{provider}/callback` returns an error, on any path. Not Codex. | `provider`, `status_code` (unset for an unexpected error), `failure_class`, `detail` (error message or class, secrets removed, at most 200 characters) |
 | agent_idle, stale account | *(not events)* | Computed states, see `agent_health` and `user_lifecycle`. | — |
 
 `credential_oauth_started`, `integration_connected` (`method: oauth`) and
 `credential_oauth_exchange_failed` give started / connected / failed per
-provider. They are sent by the backend so they are not held back by the
-browser's analytics consent. `failure_class` says where the callback failed:
+provider, for the Connect flow: leave out `surface: api` and `provider: mcp`,
+whose OAuth sends neither of the other two. They are sent by the backend so
+they are not held back by the browser's analytics consent. `failure_class`
+says where the callback failed:
 
 | `failure_class` | Status | Cause |
 | --- | --- | --- |
@@ -135,11 +136,12 @@ Then add each new view as a data source in Looker Studio (the header of every
 NULL on runs created before September 2026; the views expose those as
 `agent_runs_untagged` and count them as human tasks.
 
-## One identity across LaunchDarkly, PostHog and the database
+## One identity across PostHog and the database
 
-The two tools used to disagree about who a visitor is. LaunchDarkly only
-knew a user after login (every logged-out visitor shared the literal key
-`anonymous`, so it could not bucket pre-signup at all), while PostHog minted
+The analytics and flag tools used to disagree about who a visitor is.
+LaunchDarkly, the flag vendor until October 2026, only knew a user after
+login (every logged-out visitor shared the literal key `anonymous`, so it
+could not bucket pre-signup at all), while PostHog minted
 its own anonymous id and merged it into the user id at identify. Nothing
 tied a pre-signup arm to a post-signup person, and nothing tied either to
 the DataFast visitor that marketing sees.
@@ -150,19 +152,18 @@ an existing PostHog device id when there is one) and hands it to everything:
 
 - **PostHog** is bootstrapped with it as the anonymous distinct id, so
   `identify(user.id)` merges it into the person as usual.
-- **LaunchDarkly** gets it as the anonymous `user` key before login, and as
-  a `device` context alongside the `user` context after login. Rules on the
-  `user` kind are unchanged; a rule that buckets by `device` keeps the same
-  arm across signup.
+- **Feature flags** (PostHog, read through the backend) bucket a signed-out
+  visitor who allowed analytics by their PostHog id; see
+  [Feature flags](feature-flags.md).
 - **The database** stores it on the user at first login (`UserAttribution`,
   reported by the browser to `POST /api/analytics/attribution`) together
   with the PostHog device id, the DataFast visitor and session ids (from the
   request headers the frontend already sends), the first landing page, UTM
   tags and the signup method. `analytics.user_attribution` exposes it.
 
-Rule of thumb: **LaunchDarkly gates, PostHog measures, the database joins.**
-Server-side flag evaluation stays keyed by user id (the backend has no
-device context yet), so bucket pre-login experiments on the client.
+Rule of thumb: **PostHog gates and measures, the database joins.**
+Signed-in flag reads are keyed by user id, so bucket pre-login experiments on
+the client.
 
 ## Running an experiment
 
@@ -173,9 +174,12 @@ device context yet), so bucket pre-login experiments on the client.
 2. Add the flag's key to `Experiment` in `backend/data/experiments.py` and run
    `pnpm generate:api`, so the frontend gets it as a generated enum.
 3. In the frontend, read it through `useExperiment(Experiment.YOUR_KEY)` from
-   `src/services/experiments/useExperiment.ts`. It returns `{ variant, isResolved }`:
+   `src/services/experiments/useExperiment.ts`. It returns `{ variant, isResolved, isError }`:
    render the control experience until `isResolved`, and do not fire one-shot
    side effects before then, or a late variant is mis-recorded as control.
+   `isError` says the read failed, which is not "not enrolled". Pass
+   `{ enabled: false }` to hold the read until it is wanted: reading the arm
+   enrols the user.
    The hook reads `GET /api/experiments/assignments/{experiment}`, which returns
    the user's stored arm, or buckets the signed-in user by id and stores that
    arm; the **first** arm stored is kept. `variant` is `null` while the user is
@@ -188,7 +192,35 @@ device context yet), so bucket pre-login experiments on the client.
    `user_lifecycle`, `user_task_daily` or `unit_economics_monthly`.
 
 The onboarding paywall experiment (`subscription-pricing-page-initial-state`)
-is already wired this way.
+was removed in December 2026. Its stored assignments stay in
+`ExperimentAssignment` for past analysis.
+
+The onboarding interview experiment (`onboarding-interview-experiment`, arms
+`control` for the brain dump and `interview` for the interview with Otto) is
+read by both sides. Only people the `onboarding-interview` flag lets have the
+interview are enrolled, since the arm is read once that flag is on: they get
+the interview on the `interview` arm or when not enrolled, and the brain dump
+on any other arm. The wizard reads the arm with
+`useExperiment(experiment, { enabled })`, held until the flag answers, and
+every interview and call route checks it through
+`onboarding_dump.interview.interview_enabled`. The arm decides only who
+starts an interview: someone who already has one, typed or as a call, keeps
+it while the flag is on, whatever arm a later read gives them. Two places record what each
+person actually got and did:
+
+- `UserOnboarding.replyStepShown` (`interview` or `brain_dump`) and
+  `replyStepShownAt`: the reply step the wizard showed when the person first
+  reached it, set once from the wizard's own progress save. The write that
+  sets it also sets the PostHog person property `onboarding_reply_step` to
+  the same value (`product_analytics.set_onboarding_reply_step`), best-effort,
+  so PostHog can split by it where consent-gated browser events miss people.
+- `OnboardingInterviewTake`: one row per take, a typed interview or a voice
+  call that went live, with when it started and ended, why it ended
+  (`otto`, `turn_cap`, `clock`, `spend_cap`, `user_done`, `hangup`, `scope`,
+  `idle`, `cut_off`, `superseded` or `other`; null while under way or
+  abandoned), how many answers the person gave and their words in total and
+  per answer, whether a first task was agreed, and whether they confirmed the
+  profile card unchanged or edited. Counts only: no text of what was said.
 
 ## Deploying this change
 
@@ -276,14 +308,11 @@ missing.
 - *Did the pricing-page arm change activation or retention, not just
   conversion?* — `experiment_assignment` joined to `user_lifecycle`.
 - *Can we A/B backend behaviour (model routing, default expert, prompt)?* —
-  yes via `record_assignment(source="backend")`; LaunchDarkly stays the
+  yes via `record_assignment(source="backend")`; the PostHog flag is the
   gate, PostHog and the assignment table hold the arm.
-- *Can the team keep using LaunchDarkly for arms?* — not in the browser
-  today: the unused `useLaunchDarklyExperiment` bridge and its
-  `experiment_exposed` event were removed (SECRT-2722), so a LaunchDarkly arm
-  reaches the assignment table only through `record_assignment`. **Gap**: the
-  backend's LaunchDarkly context has no `device` kind yet, so server-evaluated
-  flags cannot bucket by the anonymous id.
+- *Where do arms come from?* — PostHog only. LaunchDarkly was removed
+  (SECRT-2708); assignment rows recorded with `source="launchdarkly"` before
+  then stay readable.
 
 **Experts and schedules**
 

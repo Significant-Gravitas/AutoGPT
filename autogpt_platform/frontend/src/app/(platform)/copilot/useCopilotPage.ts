@@ -3,6 +3,7 @@ import { toast } from "@/components/molecules/Toast/use-toast";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { isValidUUID } from "@/lib/utils";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { trackBrainDump } from "@/services/onboarding/brain-dump-analytics";
 import {
   peekGreetingDone,
@@ -26,17 +27,23 @@ import {
   shouldClearKickoffParam,
   type ExpertKickoffMetadata,
 } from "./expertKickoff";
-import { concatWithAssistantMerge } from "./helpers/convertChatSessionToUiMessages";
+import {
+  concatWithAssistantMerge,
+  type TurnStatsMap,
+} from "./helpers/convertChatSessionToUiMessages";
 import {
   forgetHeldFollowUp,
   rememberHeldFollowUp,
   takeHeldFollowUps,
 } from "./helpers/heldFollowUps";
 import { queueFollowUpMessage } from "./helpers/queueFollowUpMessage";
+import { startReplyTiming } from "./helpers/replyTiming";
 import { stripReplayPrefix } from "./helpers/stripReplayPrefix";
 import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
 import { useCopilotUIStore } from "./store";
-import { useChatPrefillParam } from "./useChatPrefillParam";
+import { useChatDraftAccess } from "./components/ChatInput/useChatDraft";
+import { restoreFailedDraft } from "./components/ChatInput/useChatInput";
+import { sessionDraftKey } from "./components/SendAtReset/helpers";
 import { useChatSession } from "./useChatSession";
 import { useCopilotNotifications } from "./useCopilotNotifications";
 import { useCopilotPendingChips } from "./useCopilotPendingChips";
@@ -45,6 +52,7 @@ import { useCopilotStream } from "./useCopilotStream";
 import { useExpertKickoff } from "./useExpertKickoff";
 import { resolveExpertIdentity, useExpertMap } from "./useExpertMap";
 import { useLoadMoreMessages } from "./useLoadMoreMessages";
+import { useReplyTiming } from "./useReplyTiming";
 import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
@@ -67,6 +75,15 @@ function hasAssistantTail(messages: UIMessage[]) {
   return lastUserIndex !== -1 && lastUserIndex < messages.length - 1;
 }
 
+function mergeTurnStats(
+  pagedTurnStats: TurnStatsMap,
+  currentTurnStats: TurnStatsMap | undefined,
+) {
+  const merged = new Map(pagedTurnStats);
+  currentTurnStats?.forEach((v, k) => merged.set(k, v));
+  return merged;
+}
+
 function readCachedSessionMessages(sessionId: string | null) {
   return sessionId
     ? useCopilotStreamStore.getState().getMessageSnapshot(sessionId)
@@ -83,7 +100,7 @@ function getLatestKickoffAttemptToken(messages: UIMessage[]) {
 
 function useCopilotPageSession() {
   const { user, isUserLoading, isLoggedIn } = useAuth();
-
+  const isLocalPCEnabled = useGetFlag(Flag.LOCAL_PC_EXECUTOR);
   const [expertIdParam] = useQueryState("expertId", parseAsString);
   const [newThreadParam] = useQueryState("new", parseAsString);
   const expertId = expertIdParam;
@@ -119,11 +136,12 @@ function useCopilotPageSession() {
     void setKickoffParam(null, { history: "replace" });
   }, [hasExpertsSettled, kickoffExpertId, kickoffParam, setKickoffParam]);
 
-  useChatPrefillParam();
-
   const copilotLlmModel = useCopilotUIStore((s) => s.copilotLlmModel);
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
+  const newChatExecutionTarget = useCopilotUIStore(
+    (s) => s.newChatExecutionTarget,
+  );
   const { mutate: completeGreeting } = useCompleteBrainDumpGreeting();
 
   const {
@@ -146,15 +164,19 @@ function useCopilotPageSession() {
     isLoadingSession,
     isSessionError,
     isSessionNotFound,
+    removedChat,
     createSession,
     isCreatingSession,
     refetchSession,
     sessionDryRun,
+    sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    isInterviewSession,
   } = useChatSession({
     dryRun: isDryRun,
+    executionTarget: isLocalPCEnabled ? newChatExecutionTarget : undefined,
     expertId,
     adoptLatestExpertThread: !newThreadParam,
   });
@@ -163,14 +185,10 @@ function useCopilotPageSession() {
   // NEXT session will address, and it is absent whenever a thread is reached
   // from global search, a bookmark or a shared link.
   const activeExpertId = sessionId ? sessionExpertId : expertId;
-  const expertIdentity = useMemo(
-    () =>
-      resolveExpertIdentity(activeExpertId, expertsById, {
-        settled: hasExpertsSettled,
-        errored: hasExpertsErrored,
-      }),
-    [activeExpertId, expertsById, hasExpertsErrored, hasExpertsSettled],
-  );
+  const expertIdentity = resolveExpertIdentity(activeExpertId, expertsById, {
+    settled: hasExpertsSettled,
+    errored: hasExpertsErrored,
+  });
   const isResolvingExpertIdentity = Boolean(
     activeExpertId && !hasExpertsSettled,
   );
@@ -208,6 +226,7 @@ function useCopilotPageSession() {
     sessionId,
     setSessionId,
     sessionExpertId,
+    activeExpertId,
     isAdoptingExpertSession,
     hydratedMessages,
     rawSessionMessages,
@@ -218,12 +237,15 @@ function useCopilotPageSession() {
     isLoadingSession,
     isSessionError,
     isSessionNotFound,
+    removedChat,
     createSession,
     isCreatingSession,
     sessionDryRun,
+    sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
@@ -264,12 +286,15 @@ function useCopilotPageChat(
     isLoadingSession,
     isSessionError,
     isSessionNotFound,
+    removedChat,
     createSession,
     isCreatingSession,
     sessionDryRun,
+    sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
@@ -311,11 +336,7 @@ function useCopilotPageChat(
   const currentTurnStats = runtimeStream
     ? runtimeStream.turnStats
     : historicalTurnStats;
-  const turnStats = useMemo(() => {
-    const merged = new Map(pagedTurnStats);
-    currentTurnStats?.forEach((v, k) => merged.set(k, v));
-    return merged;
-  }, [pagedTurnStats, currentTurnStats]);
+  const turnStats = mergeTurnStats(pagedTurnStats, currentTurnStats);
 
   // Ref that mirrors whether a stream turn is currently in-flight.
   // Updated on every commit, before any effect or handler runs, so it always
@@ -379,11 +400,16 @@ function useCopilotPageChat(
   // the current page.
   // Memoised on their inputs so the stripReplayPrefix memos below only re-run
   // when the messages actually change, not on every render once older pages
-  // are loaded.
+  // are loaded. The memos in this chain stay with the compiler on: effects
+  // here and in the chat (queued chips, voice mode, the stream snapshot)
+  // depend on the identity of the lists they produce.
   const rawMessages = useMemo(
     () => concatWithAssistantMerge(pagedMessages, currentMessages),
     [pagedMessages, currentMessages],
   );
+  // Kept as a memo: this reads the stream store outside React, which rewrites
+  // the snapshot as messages arrive; the restore view keeps the copy it read
+  // when the chat opened.
   const cachedSessionMessages = useMemo(
     () => readCachedSessionMessages(sessionId),
     [sessionId],
@@ -411,7 +437,7 @@ function useCopilotPageChat(
 
   // Chip state machine (peek sync + auto-continue promotion + mid-turn poll)
   // lives in a dedicated hook so this component is just glue.
-  const { queuedMessages, queueMessage } = useCopilotPendingChips({
+  const { queuedMessages, queueMessage, holdForStop } = useCopilotPendingChips({
     sessionId,
     status,
     messages,
@@ -423,7 +449,43 @@ function useCopilotPageChat(
         }),
   });
 
+  // Every follow-up queued before a Stop was either read by the stopped turn
+  // or discarded. The discarded ones go to this chat's own draft, which is
+  // still right if the user switched chats while the cancel ran. When the
+  // server can't tell which it discarded, the chips stay as they are.
+  const stoppedChatDraft = useChatDraftAccess(
+    sessionId ? sessionDraftKey(sessionId) : undefined,
+  );
+  async function stopAndGiveBackQueued() {
+    const queued = queuedMessages;
+    const settleQueue = holdForStop();
+    const discarded = await stop().catch((error: unknown) => {
+      settleQueue([]);
+      throw error;
+    });
+    settleQueue(discarded ? queuedOrDiscarded(queued, discarded) : []);
+    if (!discarded?.length) return;
+    const text = discarded.join("\n\n");
+    stoppedChatDraft.write((current) => restoreFailedDraft(current, text));
+    const one = discarded.length === 1;
+    toast({
+      title: one ? "Queued message not sent" : "Queued messages not sent",
+      description: `Stop cancels what Otto hadn't read yet. ${one ? "It's" : "They're"} back in the composer of the chat you stopped.`,
+    });
+  }
+
   useCopilotNotifications(sessionId);
+
+  const { sendMessage: sendTimedMessage } = useReplyTiming({
+    sessionId,
+    messages: displayMessages,
+    status,
+    isSettled: isLocalStreamSettled,
+    isQueued: sessionChatStatus === "queued",
+    isUserStopping,
+    streamClient: runtimeStream ? "stream-runtime" : "ai-sdk",
+    sendMessage,
+  });
 
   const {
     onSend: sendNewMessage,
@@ -432,7 +494,7 @@ function useCopilotPageChat(
     setPendingFileParts,
   } = useSendMessage({
     sessionId,
-    sendMessage,
+    sendMessage: sendTimedMessage,
     createSession,
     isUserStoppingRef,
   });
@@ -451,6 +513,11 @@ function useCopilotPageChat(
       (files?.length ?? 0) > 0 || (workspaceFiles?.length ?? 0) > 0;
     if (!trimmed && !hasAttachments) return;
     if (isExpertSendLocked) return;
+
+    const timing = startReplyTiming({
+      isNewChat: !sessionId,
+      isExpert: Boolean(session.activeExpertId),
+    });
 
     // Sending anything retires the greeting for good: flag it done on
     // the server (kept in the DB, just never shown again) and cache the
@@ -522,12 +589,22 @@ function useCopilotPageChat(
       // Resolve once dispatched, not when the whole answer has streamed:
       // the composer's enqueue path is waiting on this, and holding it for
       // the entire turn would lock Enter and the queue button again.
-      void sendNewMessage(message, files, workspaceFiles, metadata).catch(
-        (err: unknown) => recoverFailedDeferredSend(trimmed, [], err),
-      );
+      void sendNewMessage(
+        message,
+        files,
+        workspaceFiles,
+        metadata,
+        timing,
+      ).catch((err: unknown) => recoverFailedDeferredSend(trimmed, [], err));
       return;
     }
-    return await sendNewMessage(message, files, workspaceFiles, metadata);
+    return await sendNewMessage(
+      message,
+      files,
+      workspaceFiles,
+      metadata,
+      timing,
+    );
   }
   // One function for the host's lifetime that runs the latest `sendOrQueue`,
   // so the chat actions and the composer keep their props across flushes.
@@ -540,6 +617,20 @@ function useCopilotPageChat(
   const onStartTask = useStableCallback((message: string) =>
     sendOrQueue(message),
   );
+
+  // Only the runtime's sends go unconfirmed; one sent again starts a turn.
+  function resendUnconfirmed() {
+    if (!runtimeStream?.resendUnconfirmed()) {
+      toast({
+        title: "Message not sent again",
+        description:
+          "Another message is still sending, or this one arrived after all.",
+      });
+      return;
+    }
+    isInflightRef.current = true;
+    markUnsettled();
+  }
 
   useWorkflowImportAutoSubmit({
     onSend: sendOrQueue,
@@ -562,6 +653,7 @@ function useCopilotPageChat(
     onAdoptSession: setSessionId,
     async onKickoff(id, attemptToken) {
       const kickoffMessage = buildKickoffMessage(id, attemptToken);
+      // Untimed: nobody pressed send, the page opened an expert's first day.
       await sendNewMessage(
         kickoffMessage.text,
         undefined,
@@ -581,7 +673,7 @@ function useCopilotPageChat(
     messages: displayMessages,
     status,
     error,
-    stop,
+    stop: stopAndGiveBackQueued,
     isReconnecting,
     isFinishProbing,
     isRestoringActiveSession,
@@ -591,6 +683,7 @@ function useCopilotPageChat(
     isLoadingSession,
     isSessionError,
     isSessionNotFound,
+    removedChat,
     isCreatingSession,
     isUploadingFiles,
     pendingSend,
@@ -599,6 +692,7 @@ function useCopilotPageChat(
     createSession,
     onSend,
     onStartTask,
+    onResendUnconfirmed: runtimeStream ? resendUnconfirmed : undefined,
     // onEnqueue delegates to onSend, which internally routes to the queue
     // endpoint when isInflightRef.current is true.
     onEnqueue: onSend,
@@ -619,9 +713,11 @@ function useCopilotPageChat(
     // used to render the banner. The global `isDryRun` preference (for new
     // sessions) lives in the store and is consumed by the toggle button.
     sessionDryRun,
+    sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
@@ -643,4 +739,18 @@ export function useCopilotRuntimePage() {
   const session = useCopilotPageSession();
   const stream = useCopilotRuntimeStream(session.streamArgs);
   return useCopilotPageChat(session, stream);
+}
+
+// A follow-up still being sent at the click has no chip in `queued` yet, but
+// the server may have taken it in before the Stop and discarded it.
+function queuedOrDiscarded(
+  queued: readonly string[],
+  discarded: readonly string[],
+) {
+  const late = [...discarded];
+  for (const text of queued) {
+    const index = late.indexOf(text);
+    if (index !== -1) late.splice(index, 1);
+  }
+  return [...queued, ...late];
 }

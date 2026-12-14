@@ -17,8 +17,8 @@ import type { PendingUploadSend } from "../../copilotStreamStore";
 import { ChatMessagesContainer } from "../ChatMessagesContainer/ChatMessagesContainer";
 import type { FloatingControls } from "../ChatMessagesContainer/components/ThreadHeader";
 import { CopilotChatActionsProvider } from "../CopilotChatActionsProvider/CopilotChatActionsProvider";
-import { NewChatOnboarding } from "../ExpertOnboardingCard/NewChatOnboarding";
 import { EmptySession } from "../EmptySession/EmptySession";
+import { getPendingOnboardingCallId } from "../ExpertOnboardingCard/helpers";
 import { UsageLimitReachedCard } from "../UsageLimits/UsageLimitReachedCard/UsageLimitReachedCard";
 import type { UsageNoticeContext } from "../UsageLimits/UsageLimitReachedCard/useUsageLimitReachedCard";
 import { useIsUsageLimitReached } from "../UsageLimits/useIsUsageLimitReached";
@@ -29,19 +29,18 @@ import { useComposerBudget } from "./useComposerBudget";
 import type { UsageSnapshot } from "@/services/usageExperience/useUsageExperience";
 import { TaskProgressBar } from "../TaskProgressBar/TaskProgressBar";
 import { getLatestTaskList } from "../TaskProgressBar/helpers";
-import { DelegationDock } from "../DelegationDock/DelegationDock";
-import { DelegatedThreadNotice } from "./components/DelegatedThreadNotice/DelegatedThreadNotice";
-import { getOpeningText } from "./components/DelegatedThreadNotice/helpers";
-import { hasRunningTaskList } from "../DelegationDock/helpers";
 import { ContextPanelToggle } from "../ContextPanel/ContextPanelToggle";
 import { useShareChatExpert } from "../ContextPanel/useShareChatExpert";
 import { ArchivedExpertNotice } from "./components/ArchivedExpertNotice";
 import { SessionNotFound } from "./components/SessionNotFound";
+import type { RemovedChat } from "../../helpers/removedChat";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "../../useIsMobile";
 import { ComposerPanelTab } from "./components/ComposerPanelTab";
 import { SharedChatNotice } from "./components/SharedChatNotice";
 import { useAutoOpenArtifacts } from "./useAutoOpenArtifacts";
+import { useFollowOverwrittenArtifact } from "./useFollowOverwrittenArtifact";
+import { useOpenPendingOnboarding } from "./useOpenPendingOnboarding";
 import { VoiceModeBar } from "../../voice/components/VoiceModeBar";
 import { VoiceModeButton } from "../../voice/components/VoiceModeButton";
 import { useVoiceMode } from "../../voice/useVoiceMode";
@@ -89,6 +88,8 @@ export interface ChatContainerProps {
   isLoadingSession: boolean;
   isSessionError?: boolean;
   isSessionNotFound?: boolean;
+  /** Set when the chat was removed by resetting its expert. */
+  removedChat?: RemovedChat | null;
   isCreatingSession: boolean;
   /** True when backend has an active stream but we haven't reconnected yet. */
   isReconnecting?: boolean;
@@ -113,6 +114,8 @@ export interface ChatContainerProps {
   ) => void | Promise<void>;
   /** Sends a suggested task, resolving to the chat it started. */
   onStartTask?: (message: string) => Promise<string | undefined>;
+  /** Sends again the message the chat couldn't confirm it sent. */
+  onResendUnconfirmed?: () => void;
   onStop: () => void;
   /** Called to enqueue a message while streaming (bypasses normal send flow). */
   onEnqueue?: (message: string) => void | Promise<void>;
@@ -148,6 +151,8 @@ export interface ChatContainerProps {
   /** Which layout floats its controls over the chat's top-left corner on
    *  small viewports; the thread header lines up with them. */
   floatingControls?: FloatingControls;
+  /** The chat runs on the user's Local PC, so it has no cloud computer. */
+  isLocalSession?: boolean;
 }
 
 const NO_OP_SEND = () => undefined;
@@ -164,6 +169,7 @@ export const ChatContainer = ({
   isLoadingSession,
   isSessionError,
   isSessionNotFound,
+  removedChat = null,
   isCreatingSession,
   isReconnecting,
   isFinishProbing,
@@ -174,6 +180,7 @@ export const ChatContainer = ({
   onCreateSession,
   onSend,
   onStartTask,
+  onResendUnconfirmed,
   onStop,
   onEnqueue,
   queuedMessages,
@@ -197,6 +204,7 @@ export const ChatContainer = ({
   isKickoffStarting,
   onBackendTurn,
   floatingControls,
+  isLocalSession = false,
 }: ChatContainerProps) => {
   const isTaskBarEnabled = useGetFlag(Flag.TASK_PROGRESS_BAR);
   useAutoOpenArtifacts({
@@ -204,6 +212,7 @@ export const ChatContainer = ({
     messages,
     isLoadingSession,
   });
+  useFollowOverwrittenArtifact(messages);
   // isStreaming controls the stop-button UI and routes submits to the queue
   // endpoint — the input itself must NOT be disabled during streaming so users
   // can type and queue their next message. ``isUserStopping`` force-flips
@@ -308,6 +317,21 @@ export const ChatContainer = ({
     sessionId,
     silenceTimeoutMs,
     onSend: guardedOnSend,
+  });
+  useOpenPendingOnboarding({
+    expertId: expertIdentity?.id ?? null,
+    sessionId,
+    enabled:
+      messages.length === 0 &&
+      !isInputDisabled &&
+      !isLimitReached &&
+      !isStreaming &&
+      !isCreatingSession &&
+      !isUploadingFiles &&
+      !pendingSend &&
+      !isExpertArchived &&
+      !voice.isActive &&
+      !voice.isStarting,
   });
   const toggleVoice = useStableCallback(voice.toggle);
   const retryVoiceUtterance = useStableCallback(voice.retryFailedUtterance);
@@ -473,6 +497,17 @@ export const ChatContainer = ({
       });
   });
 
+  // Send again waits while anything holds the one request slot (a turn, or a
+  // send uploading its files, which goes first), and while the lock or the
+  // usage limit pauses sending, as it does the composer. A refused resend
+  // would hand the text back without its first id.
+  const canResend = !(
+    isSendLocked ||
+    isStreaming ||
+    isUploadingFiles ||
+    pendingSend
+  );
+
   return (
     <CopilotChatActionsProvider
       onSend={guardedOnSend}
@@ -493,59 +528,42 @@ export const ChatContainer = ({
                 message list and the input instead, so the expert thread header
                 can span edge to edge while staying aligned with the messages. */}
           {sessionId && isSessionNotFound ? (
-            <SessionNotFound />
+            <SessionNotFound removedChat={removedChat} />
           ) : sessionId ? (
-            <div className="relative flex h-full min-h-0 w-full flex-col bg-white">
-              <div className="absolute right-0 top-0 z-30">
+            <div className="relative flex h-full min-h-0 w-full flex-col bg-surface">
+              <div className="absolute top-0 right-0 z-floating">
                 <ContextPanelToggle
                   sessionId={sessionId}
                   expert={chatExpert}
                   hideIntegrationsOnMobile={floatingControls === "newLayout"}
+                  hideComputer={isLocalSession}
                 />
               </div>
-              {sessionSentFrom && !archivedExpertIdentity && (
-                <DelegatedThreadNotice
-                  sentFrom={sessionSentFrom}
-                  sessionId={sessionId}
-                  expert={expertIdentity ?? null}
-                  openingText={getOpeningText(messages)}
-                />
-              )}
-              <NewChatOnboarding
-                expertId={expertIdentity?.id ?? null}
-                enabled={
-                  messages.length === 0 &&
-                  !isInputDisabled &&
-                  !isLimitReached &&
-                  !isStreaming &&
-                  !isCreatingSession &&
-                  !isExpertArchived
-                }
-              >
-                <ChatMessagesContainer
-                  messages={messages}
-                  status={status}
-                  error={error}
-                  isLoading={isLoadingSession}
-                  isRestoringActiveSession={isRestoringActiveSession}
-                  restoreStatusMessage={restoreStatusMessage}
-                  activeStreamStartedAt={activeStreamStartedAt}
-                  sessionID={sessionId}
-                  sessionChatStatus={sessionChatStatus}
-                  sessionSentFrom={sessionSentFrom}
-                  hasMoreMessages={hasMoreMessages}
-                  isLoadingMore={isLoadingMore}
-                  onLoadMore={onLoadMore}
-                  onRetry={handleRetry}
-                  turnStats={turnStats}
-                  queuedMessages={queuedMessages}
-                  pendingSend={pendingSend}
-                  bottomContentPadding={usageCardHeight + composerTabInset}
-                  expertIdentity={expertIdentity}
-                  isResolvingExpertIdentity={isResolvingExpertIdentity}
-                  floatingControls={floatingControls}
-                />
-              </NewChatOnboarding>
+              <ChatMessagesContainer
+                messages={messages}
+                status={status}
+                error={error}
+                isLoading={isLoadingSession}
+                isRestoringActiveSession={isRestoringActiveSession}
+                isTurnSettling={!!isReconnecting || !!isFinishProbing}
+                restoreStatusMessage={restoreStatusMessage}
+                activeStreamStartedAt={activeStreamStartedAt}
+                sessionID={sessionId}
+                sessionChatStatus={sessionChatStatus}
+                sessionSentFrom={sessionSentFrom}
+                hasMoreMessages={hasMoreMessages}
+                isLoadingMore={isLoadingMore}
+                onLoadMore={onLoadMore}
+                onRetry={handleRetry}
+                onResend={canResend ? onResendUnconfirmed : undefined}
+                turnStats={turnStats}
+                queuedMessages={queuedMessages}
+                pendingSend={pendingSend}
+                bottomContentPadding={usageCardHeight + composerTabInset}
+                expertIdentity={expertIdentity}
+                isResolvingExpertIdentity={isResolvingExpertIdentity}
+                floatingControls={floatingControls}
+              />
               {archivedExpertIdentity ? (
                 <>
                   {hasComposerTab && (
@@ -577,21 +595,13 @@ export const ChatContainer = ({
                   <SharedChatNotice sessionId={sessionId} />
                   {hasComposerTab && <ComposerPanelTab expert={chatExpert} />}
                   {isTaskBarEnabled && (
-                    <div className="relative z-10">
+                    <div className="relative z-raised">
                       <TaskProgressBar
                         todos={getLatestTaskList(messages)}
                         isStreaming={isStreaming}
                       />
                     </div>
                   )}
-                  <div className="relative z-10">
-                    <DelegationDock
-                      messages={messages}
-                      hasActiveTaskList={
-                        isTaskBarEnabled && hasRunningTaskList(messages)
-                      }
-                    />
-                  </div>
                   {composer.scheduled.pending && (
                     <ScheduledSendChip
                       job={composer.scheduled.pending}
@@ -611,6 +621,10 @@ export const ChatContainer = ({
                         <ChatInput
                           inputId={SESSION_COMPOSER_ID}
                           draftKey={sessionDraftKey(sessionId)}
+                          // An unanswered card takes the keys for its shortcuts.
+                          autoFocus={
+                            getPendingOnboardingCallId(messages) === null
+                          }
                           onSend={guardedOnSend}
                           disabled={isInputDisabled}
                           sendDisabled={isLimitReached && !atReset}
@@ -635,6 +649,7 @@ export const ChatContainer = ({
                           expertId={expertIdentity?.id ?? null}
                           modeSelector={modeSelector}
                           expertName={expertIdentity?.name ?? null}
+                          assistantName={expertIdentity?.name ?? null}
                           voiceMode={voiceMode}
                           voiceBar={voiceBar}
                         />

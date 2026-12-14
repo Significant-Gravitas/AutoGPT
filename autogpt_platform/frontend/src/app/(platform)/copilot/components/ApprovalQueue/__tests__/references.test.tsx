@@ -6,8 +6,6 @@ import { server } from "@/mocks/mock-server";
 import { act, render, screen, within } from "@/tests/integrations/test-utils";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { CopilotPendingReviews } from "../../CopilotPendingReviews/CopilotPendingReviews";
-import { ApprovalQueue } from "../ApprovalQueue";
-import { toApprovalItem } from "../helpers";
 import { CHAT_SESSION, referenceCard } from "./fixtures";
 
 function renderCard(review: PendingHumanReviewModel) {
@@ -134,6 +132,49 @@ test("a card with nothing but its kind shows only the kind, title and ID", async
   expect(lines).toEqual(["Expert workflow", "Receipt matcher", "wf-receipts"]);
 });
 
+// A fact with neither text nor a readable time has nothing to show.
+const EMPTY_FACTS = [
+  { text: "", cron: null, label: null, at: null },
+  { text: "", cron: null, label: "Last run", at: "not a date" },
+];
+
+function withFacts(story: string, meta: object[]) {
+  const review = referenceCard(story);
+  const payload = review.payload as { references: { meta: object[] }[] };
+  payload.references[0].meta = meta;
+  return review;
+}
+
+test("a card whose facts have nothing to show has no facts line", async () => {
+  renderCard(withFacts("Remove workflow", EMPTY_FACTS));
+
+  const view = await card();
+  await userEvent.hover(view.getByRole("link", { name: "Receipt matcher" }));
+
+  const tip = await screen.findByRole("tooltip");
+  const lines = [...tip.querySelectorAll("p")].map((p) => p.textContent);
+  expect(lines).toEqual(["Expert workflow", "Receipt matcher", "wf-receipts"]);
+});
+
+test("a card's facts line skips the facts with nothing to show, separators and all", async () => {
+  renderCard(
+    withFacts("Remove workflow", [
+      EMPTY_FACTS[0],
+      { text: "Version 3", cron: null, label: null, at: null },
+      EMPTY_FACTS[1],
+      { text: "In Finance", cron: null, label: null, at: null },
+    ]),
+  );
+
+  const view = await card();
+  await userEvent.hover(view.getByRole("link", { name: "Receipt matcher" }));
+
+  const tip = await screen.findByRole("tooltip");
+  expect(
+    tip.querySelector('[data-slot="reference-card-facts"]')?.textContent,
+  ).toBe("Version 3 · In Finance");
+});
+
 test("a held team change names who joins, never its one-time id", async () => {
   renderCard(referenceCard("Confirm team change"));
 
@@ -240,6 +281,7 @@ test("unresolved agent IDs stay listed beside a resolved folder headline", async
 test.each([
   ["Follow-up in two days", "Runs in", "2 days 3 hours", "183420"],
   ["Weekly follow-up", "Repeats", "Every Monday at 09:00", "0 9 * * 1"],
+  ["Delegate and wait", "Waits up to", "3 minutes", "180"],
 ])(
   "%s: the argument reads as its schema labels and words it",
   async (story, label, text, raw) => {
@@ -251,29 +293,3 @@ test.each([
     expect(view.queryByText(raw)).toBeNull();
   },
 );
-
-// The chat shows a held hand-off as a node on its own chain row, so its
-// queue leaves it out; the card itself still words the arguments wherever
-// the queue does list it.
-test("Delegate and wait: the argument reads as its schema labels and words it", async () => {
-  render(
-    <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <ApprovalQueue
-        items={[toApprovalItem(referenceCard("Delegate and wait"))]}
-        onAnswered={vi.fn()}
-      />
-    </CopilotChatActionsProvider>,
-  );
-
-  const view = await card();
-  expect(view.getByText("Waits up to")).toBeDefined();
-  expect(view.getByText("3 minutes")).toBeDefined();
-  expect(view.queryByText("180")).toBeNull();
-});
-
-test("the chat's queue leaves a held hand-off to its chain row", async () => {
-  renderCard(referenceCard("Delegate and wait"));
-
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-  expect(screen.queryByRole("article")).toBeNull();
-});

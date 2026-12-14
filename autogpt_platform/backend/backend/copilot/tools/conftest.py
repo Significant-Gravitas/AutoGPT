@@ -10,8 +10,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytest_asyncio
 
-from backend.copilot.delegation_settings import DelegationSettings
-
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def server():  # type: ignore[override]
@@ -45,6 +43,31 @@ def stub_user_lookup_in_helpers(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def stub_expert_chat_lookup(monkeypatch):
+    """``has_chat_with`` lists the user's chats with an expert to tell a first
+    turn from a later one. Without a connected Prisma client that read is the
+    DatabaseManager RPC client, whose retries would stall every hire and
+    delegation test; by default the expert has no chat yet. Tests that need
+    one patch ``expert_delegation.get_user_sessions`` themselves."""
+    monkeypatch.setattr(
+        "backend.copilot.tools.expert_delegation.get_user_sessions",
+        AsyncMock(return_value=([], 0)),
+    )
+
+
+@pytest.fixture(autouse=True)
+def stub_background_task_store(monkeypatch):
+    """``get_sub_session_result`` asks the background-task store whether a sub
+    is a background child. Without a connected Prisma client that accessor is
+    the DatabaseManager RPC client, whose connection retries would stall every
+    sub-session test; the real-database handoff suite covers the store."""
+    monkeypatch.setattr(
+        "backend.copilot.tools.get_sub_session_result.background_task_db",
+        lambda: MagicMock(background_child_result=AsyncMock(return_value=None)),
+    )
+
+
+@pytest.fixture(autouse=True)
 def stub_learning_registry(monkeypatch):
     """Route the skill registry's learning hooks to an in-memory store.
 
@@ -71,6 +94,7 @@ def stub_learning_registry(monkeypatch):
         "backend.copilot.tools.skills.mark_index_revision_seen", mark_seen
     )
     for target in (
+        "backend.copilot.learning.content_approvals.skill_versions_db",
         "backend.copilot.learning.retrieval.skill_versions_db",
         "backend.copilot.learning.retrieval.skill_use_db",
         "backend.copilot.learning.history.skill_versions_db",
@@ -100,48 +124,3 @@ def login_chain_unchanged(request):
         patch("backend.copilot.tools.e2b_sandbox.take_baseline", AsyncMock()),
     ):
         yield
-
-
-@pytest.fixture(autouse=True)
-def stub_sub_session_costs(monkeypatch):
-    """Report no logged spend and default delegation settings unless a test
-    says otherwise.
-
-    The sub-session tools read cost through the ``delegation_db()`` accessor,
-    which falls back to the DatabaseManager RPC client when Prisma is not
-    connected; without a stub every spawn/poll test would wait on that RPC.
-    """
-    client = MagicMock()
-    client.get_session_costs = AsyncMock(return_value={})
-    client.get_delegation_settings = AsyncMock(return_value=DelegationSettings())
-    client.get_delegation_spend_since = AsyncMock(return_value=0)
-    client.get_expert_hired_at = AsyncMock(return_value=None)
-    for module in (
-        "backend.copilot.tools.sub_session_facts",
-        "backend.copilot.tools.delegation_policy",
-        "backend.copilot.gate.delegation_rules",
-    ):
-        monkeypatch.setattr(f"{module}.delegation_db", MagicMock(return_value=client))
-    return client
-
-
-@pytest.fixture(autouse=True)
-def external_toggle_off(monkeypatch):
-    """The gate as it was before ``ask_before_external``: the mode table alone
-    decides an outward call. Tests of the toggle itself override this with
-    ``external_toggle_on``, or live in ``gate/delegation_rules_test.py``.
-
-    Patching the per-turn read (not the DB behind it) also keeps a settings
-    cache left by one test from answering the next.
-    """
-    read = AsyncMock(return_value=DelegationSettings(ask_before_external=False))
-    monkeypatch.setattr(
-        "backend.copilot.gate.delegation_rules.turn_delegation_settings", read
-    )
-    return read
-
-
-@pytest.fixture
-def external_toggle_on(external_toggle_off):
-    external_toggle_off.return_value = DelegationSettings(ask_before_external=True)
-    return external_toggle_off

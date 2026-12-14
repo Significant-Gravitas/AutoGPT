@@ -125,11 +125,11 @@ migrate_database() {
   )
 }
 
-# The marketplace skills and the expert roster come from the public skills
-# catalog, published the way a deploy does it right after the migrations.
-# Idempotent, so a boot that changes nothing is a no-op. Best-effort: an
-# offline box (no GitHub, no SKILLS_CATALOG_PATH checkout) boots without the
-# catalog rather than not at all, and installed copies catch up lazily.
+# The marketplace skills and the expert roster come from the skills catalog
+# bundled in the image, published the way a deploy does it right after the
+# migrations. Idempotent, so a boot that changes nothing is a no-op.
+# Best-effort: a publish that fails boots without the catalog rather than not
+# at all, and installed copies catch up lazily.
 publish_skills_catalog() {
   if [[ "${AUTOGPT_PUBLISH_SKILLS:-1}" != "1" ]]; then
     log "skills catalog publish disabled (AUTOGPT_PUBLISH_SKILLS=${AUTOGPT_PUBLISH_SKILLS})"
@@ -214,9 +214,12 @@ BEGIN
 END
 $role$;
 
+-- Twice the frontend's auth pool (frontend/src/lib/auth/auth-db-pool.ts):
+-- Postgres counts a connection until its backend exits, and a limit equal
+-- to the pool left no headroom for that.
 ALTER ROLE autogpt_frontend
   LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
-  CONNECTION LIMIT 10 PASSWORD NULL;
+  CONNECTION LIMIT 20 PASSWORD NULL;
 ALTER ROLE autogpt_frontend RESET ALL;
 ALTER ROLE autogpt_frontend IN DATABASE postgres RESET ALL;
 

@@ -1,7 +1,16 @@
+---
+description: Start a workflow when Airtable sends a webhook event, such as a record being created, updated or deleted.
+layout:
+  description:
+    visible: false
+---
+
 # Airtable Triggers
 <!-- MANUAL: file_description -->
 Blocks for triggering workflows based on Airtable events like record creation, updates, and deletions.
 <!-- END MANUAL -->
+
+[Airtable on AutoGPT](https://agpt.co/integrations/airtable/)
 
 ## Airtable Webhook Trigger
 
@@ -19,7 +28,7 @@ You specify which events to listen for using the event selector. The webhook pay
 
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
-| base_id | Airtable base ID | str | Yes |
+| base_id | The Airtable base to use: a set of tables, like a spreadsheet file with several sheets. | str (airtable-base-picker) | Yes |
 | table_id_or_name | Airtable table ID or name | str | Yes |
 | events | Airtable webhook event filter | AirtableEventSelector | Yes |
 

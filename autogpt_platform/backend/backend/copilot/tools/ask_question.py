@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from backend.copilot.model import ChatSession, PendingQuestion
+from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.data.db_accessors import chat_db
 
 from .base import BaseTool
@@ -111,10 +112,19 @@ class AskQuestionTool(BaseTool):
             raise ValueError(
                 "ask_question requires at least one valid question in 'questions'"
             )
+        if session and is_onboarding_interview(session):
+            # One line each: the card's answer quotes a question by its first
+            # line, and an interview reads what follows as the person's words.
+            questions = [
+                question.model_copy(
+                    update={"question": " ".join(question.question.split())}
+                )
+                for question in questions
+            ]
 
         text = "; ".join(q.question for q in questions)
         if session:
-            await _mark_pending(session, text, questions[0].options)
+            await _mark_pending(session, text)
         return ClarificationNeededResponse(
             message=text,
             session_id=session.session_id if session else None,
@@ -122,19 +132,17 @@ class AskQuestionTool(BaseTool):
         )
 
 
-async def _mark_pending(session: ChatSession, text: str, options: list[str]) -> None:
+async def _mark_pending(session: ChatSession, text: str) -> None:
     """Park the question on the session so Home can surface it.
 
     Best-effort: a failure here costs the user a "Needs You" row, and must
     never cost them the answer they were about to be asked for.
     """
     asked_at = datetime.now(UTC)
-    session.metadata.pending_question = PendingQuestion(
-        text=text, asked_at=asked_at, options=options
-    )
+    session.metadata.pending_question = PendingQuestion(text=text, asked_at=asked_at)
     try:
         await chat_db().set_session_pending_question(
-            session.session_id, session.user_id, text, asked_at, options=options
+            session.session_id, session.user_id, text, asked_at
         )
     except Exception as e:
         logger.warning(

@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 from backend.blocks.ai_condition import AIConditionBlock
 from backend.blocks.ai_image_customizer import AIImageCustomizerBlock, GeminiImageModel
 from backend.blocks.ai_image_generator_block import AIImageGeneratorBlock, ImageGenModel
-from backend.blocks.ai_music_generator import AIMusicGeneratorBlock
+from backend.blocks.ai_music_generator import AIMusicGeneratorBlock, MusicModel
 from backend.blocks.apollo.organization import SearchOrganizationsBlock
 from backend.blocks.apollo.people import SearchPeopleBlock
 from backend.blocks.apollo.person import GetPersonDetailBlock
@@ -24,7 +24,7 @@ from backend.blocks.code_executor import (
     ExecuteCodeStepBlock,
     InstantiateCodeSandboxBlock,
 )
-from backend.blocks.codex import CodeGenerationBlock, CodexModel
+from backend.blocks.codex import RETIRED_CODEX_MODELS, CodeGenerationBlock, CodexModel
 from backend.blocks.enrichlayer.linkedin import (
     GetLinkedinProfileBlock,
     GetLinkedinProfilePictureBlock,
@@ -33,7 +33,7 @@ from backend.blocks.enrichlayer.linkedin import (
 )
 from backend.blocks.fal.ai_video_generator import AIVideoGeneratorBlock
 from backend.blocks.flux_kontext import AIImageEditorBlock, FluxKontextModelName
-from backend.blocks.ideogram import IdeogramModelBlock
+from backend.blocks.google_maps import GoogleMapsSearchBlock
 from backend.blocks.jina.chunking import JinaChunkingBlock
 from backend.blocks.jina.embeddings import JinaEmbeddingBlock
 from backend.blocks.jina.fact_checker import FactCheckerBlock
@@ -83,8 +83,8 @@ from backend.integrations.credentials_store import (
     elevenlabs_credentials,
     enrichlayer_credentials,
     fal_credentials,
+    google_maps_credentials,
     groq_credentials,
-    ideogram_credentials,
     jina_credentials,
     llama_api_credentials,
     mem0_credentials,
@@ -114,7 +114,9 @@ def _model_cost_from_catalog() -> dict[LLMModel, int]:
     Deliberately does NOT filter on ``is_enabled``: the kill switch stops
     a model from being SERVED to new work, but stored graphs that still
     reference it keep executing — and an execution that happens must be
-    billed. Filtering here would make killed-model usage free."""
+    billed. Filtering here would make killed-model usage free. (A killed
+    model with a fallback runs, and is billed, as the fallback from its
+    shutdown date: ``block_usage_cost``.)"""
     members = _enum_members_by_value()
     costs: dict[LLMModel, int] = {}
     for model in get_catalog().models:
@@ -393,7 +395,9 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
     AIListGeneratorBlock: LLM_COST,
     # CodeGenerationBlock (Codex): block computes USD from response usage with
     # the selected model's rate and emits provider_cost + cost_usd. COST_USD
-    # 150 cr/$ matches the TOKEN_COST margin.
+    # 150 cr/$ matches the TOKEN_COST margin. A saved retired model gets the
+    # same entry: the gate's estimate and the spend check price a node's
+    # input before its schema reads the value as the model that runs.
     CodeGenerationBlock: [
         BlockCost(
             cost_type=BlockCostType.COST_USD,
@@ -407,7 +411,7 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
             },
             cost_amount=150,
         )
-        for model in CodexModel
+        for model in [*CodexModel, *RETIRED_CODEX_MODELS]
     ],
     # D-ID: $5.90/min of generated video. Median 10-sec clip ≈ $0.98 →
     # 148 cr at 1.5x. 100 cr flat is a conservative middle; long clips
@@ -452,30 +456,6 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                 },
             },
         )
-    ],
-    # Ideogram V2/default = $0.08/image; V3 Quality = $0.09/image.
-    IdeogramModelBlock: [
-        BlockCost(
-            cost_amount=12,
-            cost_filter={
-                "credentials": {
-                    "id": ideogram_credentials.id,
-                    "provider": ideogram_credentials.provider,
-                    "type": ideogram_credentials.type,
-                }
-            },
-        ),
-        BlockCost(
-            cost_amount=14,
-            cost_filter={
-                "ideogram_model_name": "V_3",
-                "credentials": {
-                    "id": ideogram_credentials.id,
-                    "provider": ideogram_credentials.provider,
-                    "type": ideogram_credentials.type,
-                },
-            },
-        ),
     ],
     ReplicateFluxAdvancedModelBlock: [
         BlockCost(
@@ -553,18 +533,45 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                 },
             },
         ),
-    ],
-    AIMusicGeneratorBlock: [
         BlockCost(
-            cost_amount=11,
+            # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=6,
             cost_filter={
+                "model": FluxKontextModelName.NANO_BANANA_3,
                 "credentials": {
                     "id": replicate_credentials.id,
                     "provider": replicate_credentials.provider,
                     "type": replicate_credentials.type,
-                }
+                },
             },
-        )
+        ),
+    ],
+    # Replicate bills each model per track; credits at 1.5x. A node saved on
+    # a MusicGen version runs on, and is priced as, Lyria 3.5.
+    AIMusicGeneratorBlock: [
+        BlockCost(
+            cost_amount=12,  # Lyria 3.5: $0.08 per track
+            cost_filter={
+                "music_gen_model_version": MusicModel.LYRIA_3_5,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
+        BlockCost(
+            cost_amount=30,  # Stable Audio 2.5: $0.20 per track
+            cost_filter={
+                "music_gen_model_version": MusicModel.STABLE_AUDIO_2_5,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
     ],
     JinaEmbeddingBlock: [
         BlockCost(
@@ -768,6 +775,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                 },
             },
         ),
+        BlockCost(
+            # Nano Banana 3: $0.0504/image at 2K x 1.5 = 7.56, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=8,
+            cost_filter={
+                "model": ImageGenModel.NANO_BANANA_3,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
     ],
     AIImageCustomizerBlock: [
         BlockCost(
@@ -796,6 +816,19 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
             cost_amount=21,  # Nano Banana 2: same pricing tier as Pro
             cost_filter={
                 "model": GeminiImageModel.NANO_BANANA_2,
+                "credentials": {
+                    "id": replicate_credentials.id,
+                    "provider": replicate_credentials.provider,
+                    "type": replicate_credentials.type,
+                },
+            },
+        ),
+        BlockCost(
+            # Nano Banana 3: $0.0336/image at 1K x 1.5 = 5.04, rounded up.
+            # Source: replicate.com/google/nano-banana-3 pricing, read 2026-12-10.
+            cost_amount=6,
+            cost_filter={
+                "model": GeminiImageModel.NANO_BANANA_3,
                 "credentials": {
                     "id": replicate_credentials.id,
                     "provider": replicate_credentials.provider,
@@ -1090,16 +1123,13 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
             },
         )
     ],
-    # ClaudeCodeBlock: bill via Claude Code CLI's `total_cost_usd` field,
-    # which rolls up all Anthropic LLM + internal tool-call spend across
-    # the run. Block emits provider_cost/cost_usd via merge_stats; 150 cr/$
-    # matches the 1.5× margin already baked into TOKEN_COST for every
-    # direct LLM block. E2B sandbox infra (~$0.00028/s) is absorbed into
-    # the margin.
+    # ClaudeCodeBlock: the platform's E2B sandbox, by walltime at the E2B blocks'
+    # rate. The model runs on the user's own Anthropic key, so it is not billed.
     ClaudeCodeBlock: [
         BlockCost(
-            cost_amount=150,
-            cost_type=BlockCostType.COST_USD,
+            cost_amount=1,
+            cost_type=BlockCostType.SECOND,
+            cost_divisor=10,
             cost_filter={
                 "e2b_credentials": {
                     "id": e2b_credentials.id,
@@ -1135,6 +1165,26 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
                     "id": jina_credentials.id,
                     "provider": jina_credentials.provider,
                     "type": jina_credentials.type,
+                }
+            },
+        )
+    ],
+    # Google Maps Search, when the platform's Maps key is used. Each page of up
+    # to 20 places is one Places API (New) Text Search request, billed at the
+    # Enterprise rate ($0.035) because the phone, website and rating fields
+    # are requested. x1.5 at 1 credit = $0.01 rounds up to 6 credits a
+    # request, billed after the run from the number of requests Google
+    # answered (a search that finds nothing is still one request). People who
+    # bring their own key pay Google directly.
+    GoogleMapsSearchBlock: [
+        BlockCost(
+            cost_amount=6,
+            cost_type=BlockCostType.ITEMS,
+            cost_filter={
+                "credentials": {
+                    "id": google_maps_credentials.id,
+                    "provider": google_maps_credentials.provider,
+                    "type": google_maps_credentials.type,
                 }
             },
         )

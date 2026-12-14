@@ -1,75 +1,90 @@
 """Unit tests for the speech-to-text helpers. No network, no ffmpeg."""
 
+import importlib.util
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import transcription
+from backend.api.features.onboarding_dump.models import MAX_DURATION_SECS
 
 
-def test_stitch_drops_the_duplicated_overlap_at_the_seam():
-    stitched = transcription.stitch_transcripts(
-        [
-            "so the first thing I want to automate is the weekly order email",
-            "the weekly order email goes out every monday morning",
-        ]
+@pytest.fixture(autouse=True)
+def default_models(mocker: MockerFixture):
+    # conftest loads .env, so a developer's BRAIN_DUMP_TRANSCRIPTION_MODEL or
+    # BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL would otherwise change the models
+    # these tests send. A test that wants a fallback patches it again on top.
+    mocker.patch.object(transcription, "PRIMARY_MODEL", "gpt-transcribe")
+    mocker.patch.object(transcription, "FALLBACK_MODEL", "")
+
+
+def test_the_module_defaults_to_gpt_transcribe_with_no_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # A fresh copy of the module, not importlib.reload: reloading would swap
+    # the exception classes other test files already imported.
+    monkeypatch.delenv("BRAIN_DUMP_TRANSCRIPTION_MODEL", raising=False)
+    monkeypatch.delenv("BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL", raising=False)
+    spec = importlib.util.spec_from_file_location(
+        "transcription_fresh_copy", transcription.__file__
     )
+    assert spec is not None and spec.loader is not None
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
 
-    assert stitched == (
-        "so the first thing I want to automate is the weekly order email "
-        "goes out every monday morning"
-    )
-
-
-def test_stitch_matches_the_seam_case_insensitively():
-    stitched = transcription.stitch_transcripts(
-        ["we ship on friday", "Friday is when the boxes go out"]
-    )
-
-    assert stitched == "we ship on friday is when the boxes go out"
+    assert fresh.PRIMARY_MODEL == "gpt-transcribe"
+    assert fresh.FALLBACK_MODEL == ""
 
 
-def test_stitch_matches_the_seam_across_the_terminal_punctuation():
-    """STT models end every segment as if it were a whole utterance.
-
-    The same spoken word therefore comes back as ``schedule.`` on the left
-    of the seam and ``schedule`` on the right. Comparing raw words finds
-    no overlap at all, and the deliberate 5s overlap is duplicated into
-    the transcript at every 10-minute seam.
-    """
-    stitched = transcription.stitch_transcripts(
-        [
-            "and then I have to go and rebuild the whole schedule.",
-            "Rebuild the whole schedule, and that eats my monday.",
-        ]
-    )
-
-    assert stitched == (
-        "and then I have to go and rebuild the whole schedule. "
-        "and that eats my monday."
-    )
-
-
-def test_stitch_joins_segments_that_do_not_overlap():
-    stitched = transcription.stitch_transcripts(
-        ["alpha beta gamma", "delta epsilon zeta"]
-    )
-
-    assert stitched == "alpha beta gamma delta epsilon zeta"
-
-
-def test_stitch_keeps_a_phrase_that_legitimately_repeats_outside_the_seam():
-    stitched = transcription.stitch_transcripts(
-        [
-            "we ship on friday we ship on friday every single week",
-            "every single week without fail",
-        ]
-    )
-
-    assert stitched == (
-        "we ship on friday we ship on friday every single week without fail"
-    )
+@pytest.mark.parametrize(
+    "segments, expected",
+    [
+        pytest.param(
+            [
+                "so the first thing I want to automate is the weekly order email",
+                "the weekly order email goes out every monday morning",
+            ],
+            "so the first thing I want to automate is the weekly order email "
+            "goes out every monday morning",
+            id="drops_the_duplicated_overlap_at_the_seam",
+        ),
+        pytest.param(
+            ["we ship on friday", "Friday is when the boxes go out"],
+            "we ship on friday is when the boxes go out",
+            id="matches_the_seam_case_insensitively",
+        ),
+        # STT ends every segment as a whole utterance, so the same word reads
+        # "schedule." left of the seam and "schedule" right of it.
+        pytest.param(
+            [
+                "and then I have to go and rebuild the whole schedule.",
+                "Rebuild the whole schedule, and that eats my monday.",
+            ],
+            "and then I have to go and rebuild the whole schedule. "
+            "and that eats my monday.",
+            id="matches_the_seam_across_the_terminal_punctuation",
+        ),
+        pytest.param(
+            ["alpha beta gamma", "delta epsilon zeta"],
+            "alpha beta gamma delta epsilon zeta",
+            id="joins_segments_that_do_not_overlap",
+        ),
+        pytest.param(
+            [
+                "we ship on friday we ship on friday every single week",
+                "every single week without fail",
+            ],
+            "we ship on friday we ship on friday every single week without fail",
+            id="keeps_a_phrase_that_legitimately_repeats_outside_the_seam",
+        ),
+        pytest.param(
+            ["", "hello there", "  "], "hello there", id="ignores_empty_segments"
+        ),
+    ],
+)
+def test_stitch_transcripts(segments, expected):
+    assert transcription.stitch_transcripts(segments) == expected
 
 
 def test_stitch_does_not_collapse_a_repeat_longer_than_the_overlap_window():
@@ -82,15 +97,45 @@ def test_stitch_does_not_collapse_a_repeat_longer_than_the_overlap_window():
     assert stitched.split() == phrase + phrase
 
 
-def test_stitch_ignores_empty_segments():
-    assert transcription.stitch_transcripts(["", "hello there", "  "]) == "hello there"
+@pytest.mark.asyncio
+async def test_transcribe_asks_for_gpt_transcribe(mocker: MockerFixture):
+    create = AsyncMock(return_value=MagicMock(text="hello there"))
+    stt = MagicMock()
+    stt.audio.transcriptions.create = create
+    mocker.patch.object(transcription, "get_stt_client", return_value=stt)
+
+    result = await transcription.transcribe(b"opus", "dump.webm")
+
+    assert create.await_args is not None
+    assert create.await_args.kwargs["model"] == "gpt-transcribe"
+    assert result.model == "gpt-transcribe"
 
 
 @pytest.mark.asyncio
-async def test_transcribe_falls_back_to_whisper_after_the_primary_exhausts_retries(
+async def test_a_failing_transcription_never_tries_a_retired_model(
     mocker: MockerFixture,
 ):
-    mocker.patch.object(transcription.asyncio, "sleep", new=AsyncMock())
+    # whisper-1, gpt-4o-transcribe and gpt-4o-mini-transcribe all shut down
+    # on 2027-02-26, so falling back to one only adds failing retries.
+    mocker.patch.object(transcription, "sleep", new=AsyncMock())
+    create = AsyncMock(side_effect=RuntimeError("everything is down"))
+    stt = MagicMock()
+    stt.audio.transcriptions.create = create
+    mocker.patch.object(transcription, "get_stt_client", return_value=stt)
+
+    with pytest.raises(transcription.TranscriptionFailedError):
+        await transcription.transcribe(b"opus", "dump.webm")
+
+    sent = [call.kwargs["model"] for call in create.await_args_list]
+    assert sent == ["gpt-transcribe"] * transcription.MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_transcribe_falls_back_to_a_configured_model_after_the_primary_exhausts_retries(
+    mocker: MockerFixture,
+):
+    mocker.patch.object(transcription, "sleep", new=AsyncMock())
+    mocker.patch.object(transcription, "FALLBACK_MODEL", "some-other-stt-model")
     attempted_models: list[str] = []
 
     async def create(*, model: str, file: tuple[str, bytes]):
@@ -118,7 +163,8 @@ async def test_transcribe_falls_back_to_whisper_after_the_primary_exhausts_retri
 async def test_transcribe_raises_once_every_model_and_retry_is_exhausted(
     mocker: MockerFixture,
 ):
-    mocker.patch.object(transcription.asyncio, "sleep", new=AsyncMock())
+    mocker.patch.object(transcription, "sleep", new=AsyncMock())
+    mocker.patch.object(transcription, "FALLBACK_MODEL", "some-other-stt-model")
     create = AsyncMock(side_effect=RuntimeError("everything is down"))
     stt = MagicMock()
     stt.audio.transcriptions.create = create
@@ -268,12 +314,36 @@ async def test_split_stops_at_the_first_empty_segment(mocker: MockerFixture):
         transcription, "_read_file", new=MagicMock(side_effect=[real, b"OggS-header"])
     )
 
-    segments = await transcription.split_audio(
-        b"opus", "dump.webm", transcription.SEGMENT_SECONDS * 10_000
-    )
+    segments = await transcription.split_audio(b"opus", "dump.webm", MAX_DURATION_SECS)
 
     assert segments == [real]
     assert run.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "probed, hint",
+    [
+        (MAX_DURATION_SECS + 1, 60.0),
+        (MAX_DURATION_SECS + 1, None),
+        (None, MAX_DURATION_SECS + 1),
+    ],
+    ids=["probed-over-small-hint", "probed-over-no-hint", "hint-over"],
+)
+async def test_split_refuses_a_duration_past_the_ceiling(
+    mocker: MockerFixture, probed: float | None, hint: float | None
+):
+    mocker.patch.object(transcription.shutil, "which", return_value="ffmpeg")
+    mocker.patch.object(
+        transcription, "_probe_duration", new=AsyncMock(return_value=probed)
+    )
+    run = mocker.patch.object(transcription, "_run_ffmpeg", new=AsyncMock())
+    mocker.patch.object(transcription, "_write_file", new=MagicMock())
+
+    with pytest.raises(transcription.TranscriptionFailedError, match="longer than"):
+        await transcription.split_audio(b"opus", "dump.webm", hint)
+
+    run.assert_not_awaited()
 
 
 @pytest.mark.asyncio

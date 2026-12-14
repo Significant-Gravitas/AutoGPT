@@ -1,7 +1,5 @@
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
-import type { ReviewItem } from "@/app/api/__generated__/models/reviewItem";
-import type { useProcessReviews } from "@/hooks/useProcessReviews";
-import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
+import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import {
   type Fact,
@@ -27,6 +25,20 @@ export interface ApprovalSpend {
   spent: number;
   ceiling: number;
   unit: number;
+}
+
+export interface PreviewTable {
+  name: string;
+  description: string;
+  // `detail`: the field's note and any setting its kind doesn't say.
+  fields: { name: string; kind: string; detail: string }[];
+}
+
+// What a step will add to or change in a connected account, in the user's words.
+export interface ChangePreview {
+  tables: PreviewTable[];
+  // The arguments it already shows, which the card does not list again.
+  covers: string[];
 }
 
 export type ChatRule = "allow" | "judge";
@@ -61,26 +73,23 @@ export interface ApprovalItem {
   headline: { ask: string; object: string | null };
   // The argument the headline already names.
   headlineKeys: string[];
+  // Rows written before previews existed have none, and keep their fields.
+  preview: ChangePreview | null;
 }
 
 export function isGateReview(review: PendingHumanReviewModel) {
   return review.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX);
 }
 
-export function getReviewToolName(review: PendingHumanReviewModel) {
-  const payload = asObject(review.payload) ?? {};
-  return (
-    str(payload, "tool") ??
-    (review.node_id ?? "").replace(COPILOT_GATE_NODE_PREFIX, "")
-  );
-}
-
 export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
   const payload = asObject(review.payload) ?? {};
-  const toolName = getReviewToolName(review);
+  const toolName =
+    str(payload, "tool") ??
+    (review.node_id ?? "").replace(COPILOT_GATE_NODE_PREFIX, "");
   const subject = asObject(payload.subject) ?? {};
   const headline = asObject(payload.headline) ?? {};
   const objectKey = str(headline, "object_key");
+  const preview = toPreview(payload.preview);
   return {
     reviewId: review.node_exec_id,
     scope: {
@@ -110,13 +119,39 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
       (r): r is ChatRule => r === "allow" || r === "judge",
     ),
     headline:
-      subject.kind === "block"
+      subject.kind === "block" && !preview
         ? { ask: "Run", object: str(subject, "name") }
         : {
             ask: str(headline, "ask") ?? fallbackAsk(toolName),
             object: str(headline, "object"),
           },
     headlineKeys: objectKey ? [objectKey] : [],
+    preview,
+  };
+}
+
+export function toPreview(raw: unknown): ChangePreview | null {
+  const preview = asObject(raw);
+  if (!preview) return null;
+  return {
+    tables: asArray(preview.tables).map((t) => {
+      const table = asObject(t) ?? {};
+      return {
+        name: str(table, "name") ?? "",
+        description: str(table, "description") ?? "",
+        fields: asArray(table.fields).map((f) => {
+          const field = asObject(f) ?? {};
+          return {
+            name: str(field, "name") ?? "",
+            kind: str(field, "kind") ?? "",
+            detail: str(field, "detail") ?? "",
+          };
+        }),
+      };
+    }),
+    covers: asArray(preview.covers).filter(
+      (key): key is string => typeof key === "string",
+    ),
   };
 }
 
@@ -202,16 +237,22 @@ export function shownFieldKeys(item: ApprovalItem) {
   return visibleKeys({
     keys: [...item.fields.map((f) => f.key), ...Object.keys(item.args)],
     values: item.args,
-    hiddenKeys: item.headlineKeys,
+    hiddenKeys: hiddenFieldKeys(item),
     idsWhenAlone: !item.headline.object,
     references: item.references,
   });
+}
+
+// The headline's object and whatever the preview already shows.
+export function hiddenFieldKeys(item: ApprovalItem) {
+  return [...item.headlineKeys, ...(item.preview?.covers ?? [])];
 }
 
 // Nothing to read beyond the headline, so a compact line may answer it in place.
 export function isBare(item: ApprovalItem) {
   return (
     shownFieldKeys(item).length === 0 &&
+    !item.preview?.tables.length &&
     !reasonLine(item) &&
     !item.subject.irreversible &&
     !item.spend
@@ -310,45 +351,4 @@ function toSpend(raw: unknown): ApprovalSpend | null {
   if (![estimate, spent, ceiling, unit].every((n) => typeof n === "number"))
     return null;
   return { estimate, spent, ceiling, unit } as ApprovalSpend;
-}
-
-type ProcessReviews = ReturnType<typeof useProcessReviews>["processReviews"];
-
-interface AnswerReviewArgs {
-  processReviews: ProcessReviews;
-  item: ApprovalItem;
-  approved: boolean;
-  rule?: ChatRule;
-  scope?: RuleScope;
-  // Fields only an approval sends, such as the edits made on the card.
-  approvedExtras?: Partial<ReviewItem>;
-}
-
-/** Sends one card's answer; true only when the server took it. Kept out of
- *  the hooks that call it: the React Compiler cannot lower a try in them. */
-export async function answerReview({
-  processReviews,
-  item,
-  approved,
-  rule,
-  scope,
-  approvedExtras = {},
-}: AnswerReviewArgs) {
-  try {
-    const res = await processReviews(
-      [
-        {
-          node_exec_id: item.reviewId,
-          approved,
-          chat_rule: approved ? (rule ?? null) : null,
-          ...(approved && rule && scope ? { chat_rule_scope: scope } : {}),
-          ...(approved ? approvedExtras : {}),
-        },
-      ],
-      [item.scope],
-    );
-    return res.status === 200 && res.data.failed_count === 0;
-  } catch {
-    return false;
-  }
 }

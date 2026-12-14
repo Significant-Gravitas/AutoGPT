@@ -20,8 +20,11 @@ export function MarketingFooter({ footerText }: Props) {
   return (
     <div className="flex flex-col gap-3">
       <Text
-        variant="small-medium"
-        className="uppercase tracking-[0.14em] !text-zinc-500"
+        variant="small"
+        weight="medium"
+        tone="muted"
+        transform="uppercase"
+        tracking="caps"
       >
         {footerText}
       </Text>
@@ -29,7 +32,7 @@ export function MarketingFooter({ footerText }: Props) {
         {INTEGRATIONS.map(({ id, name }) => (
           <li
             key={id}
-            className="flex size-11 items-center justify-center rounded-xl bg-white smooth-shadow-ring-sm"
+            className="flex size-11 items-center justify-center rounded-xl bg-surface smooth-shadow-ring-sm"
           >
             <Image
               src={`/integrations/${id}.png`}
