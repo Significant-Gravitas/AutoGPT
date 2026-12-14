@@ -1,7 +1,8 @@
-"""What the database tests of checked writes share: a service's own app,
-served as another process would serve it, behind the retrying client its
-callers use (`served`, `database_manager`), and a transaction a write makes
-outlive its bound (`open_transaction`, `until_it_has_ended`)."""
+"""Test support only, imported by the database tests of checked writes and by
+nothing else: a service's own app, served as another process would serve it,
+behind the retrying client its callers use (`served`, `database_manager`), and
+a transaction a write makes outlive its bound (`open_transaction`,
+`until_it_has_ended`)."""
 
 import asyncio
 from collections.abc import AsyncIterator
