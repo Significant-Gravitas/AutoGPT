@@ -28,10 +28,10 @@ New to the codebase? Here are shortcuts to common tasks:
 ### I need to make a new page
 
 1. Create page in `src/app/(platform)/your-feature/page.tsx`
-2. If it has logic, create `usePage.ts` hook next to it
+2. If it has logic, create `usePageName.ts` hook next to it
 3. Create sub-components in `components/` folder
 4. Use generated API hooks for data fetching
-5. If page needs auth, ensure it's in the `(platform)` route group
+5. If page needs auth, add its path to `PROTECTED_PAGES` in `src/lib/auth/helpers.ts`; the `(platform)` route group alone does not protect it
 
 **Example structure:**
 
@@ -129,7 +129,7 @@ Before requesting review:
 
 - [x] Code follows architecture and conventions here
 - [x] `pnpm format && pnpm lint && pnpm types` pass
-- [x] Relevant tests pass locally: `pnpm test` (and/or Storybook tests)
+- [x] Relevant tests pass locally: `pnpm test:unit` (and/or Storybook tests)
 - [x] If touching UI, validate against our design system and stories
 
 ### 4) Merge to `dev`
@@ -273,18 +273,19 @@ When separating logic into a custom hook:
 
 ```tsx
 // useStatsPanel.ts
-export function useStatsPanel() {
-  const [data, setData] = useState<Stats[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+import { useGetV2GetCopilotUsage } from "@/app/api/__generated__/endpoints/chat/chat";
 
-  useEffect(() => {
-    fetchStats().then(setData);
-  }, []);
+export function useStatsPanel() {
+  const { data, isLoading, refetch } = useGetV2GetCopilotUsage({
+    query: {
+      select: (res) => (res.status === 200 ? res.data : undefined),
+    },
+  });
 
   return {
     data,
     isLoading,
-    refresh: () => fetchStats().then(setData),
+    refresh: refetch,
   };
 }
 ```
@@ -327,6 +328,7 @@ Prefer the generated React Query hooks (via Orval + React Query):
 
 ```tsx
 import { useGetV1GetNotificationPreferences } from "@/app/api/__generated__/endpoints/auth/auth";
+import { Text } from "@/components/atoms/Text/Text";
 
 export function PreferencesPanel() {
   const { data, isLoading, isError } = useGetV1GetNotificationPreferences({
@@ -337,7 +339,11 @@ export function PreferencesPanel() {
 
   if (isLoading) return null;
   if (isError) throw new Error("Failed to load preferences");
-  return <pre>{JSON.stringify(data, null, 2)}</pre>;
+  return (
+    <Text variant="small" as="pre" mono>
+      {JSON.stringify(data, null, 2)}
+    </Text>
+  );
 }
 ```
 
@@ -349,12 +355,13 @@ import {
   useDeleteV2DeleteStoreSubmission,
   getGetV2ListMySubmissionsQueryKey,
 } from "@/app/api/__generated__/endpoints/store/store";
+import { Button } from "@/components/atoms/Button/Button";
 
-export function DeleteSubmissionButton({
-  submissionId,
-}: {
+interface Props {
   submissionId: string;
-}) {
+}
+
+export function DeleteSubmissionButton({ submissionId }: Props) {
   const queryClient = useQueryClient();
   const { mutateAsync: deleteSubmission, isPending } =
     useDeleteV2DeleteStoreSubmission({
@@ -372,9 +379,9 @@ export function DeleteSubmissionButton({
   }
 
   return (
-    <button disabled={isPending} onClick={onClick}>
+    <Button variant="destructive" loading={isPending} onClick={onClick}>
       Delete
-    </button>
+    </Button>
   );
 }
 ```
@@ -428,15 +435,16 @@ The app has multiple error handling strategies depending on the type of error:
 Use `<ErrorCard />` to display render or runtime errors gracefully:
 
 ```tsx
-import { ErrorCard } from "@/components/molecules/ErrorCard";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { Text } from "@/components/atoms/Text/Text";
 
 export function DataPanel() {
   const { data, isLoading, isError, error } = useGetData();
 
   if (isLoading) return <Skeleton />;
-  if (isError) return <ErrorCard error={error} />;
+  if (isError) return <ErrorCard responseError={{ message: error.message }} />;
 
-  return <div>{data.content}</div>;
+  return <Text variant="body">{data.content}</Text>;
 }
 ```
 
@@ -445,7 +453,7 @@ export function DataPanel() {
 Display mutation errors using toast notifications:
 
 ```tsx
-import { useToast } from "@/components/ui/use-toast";
+import { useToast } from "@/components/molecules/Toast/use-toast";
 
 export function useUpdateSettings() {
   const { toast } = useToast();
@@ -504,11 +512,12 @@ Check a flag in a client component:
 
 ```tsx
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { Text } from "@/components/atoms/Text/Text";
 
 export function VoiceControls() {
   const enabled = useGetFlag(Flag.COPILOT_VOICE_MODE);
   if (!enabled) return null;
-  return <div>Feature is enabled!</div>;
+  return <Text variant="body">Feature is enabled!</Text>;
 }
 ```
 
@@ -516,9 +525,10 @@ Protect a route or page component:
 
 ```tsx
 import { withFeatureFlag } from "@/services/feature-flags/with-feature-flag";
+import { Text } from "@/components/atoms/Text/Text";
 
 export const MyFeaturePage = withFeatureFlag(function Page() {
-  return <div>My feature page</div>;
+  return <Text variant="h1">My feature page</Text>;
 }, "my-feature-flag");
 ```
 
@@ -617,15 +627,15 @@ Control flow:
 ## 🎨 Styling
 
 - Use Tailwind utilities; prefer semantic, composable class names
-- Use shadcn/ui components as building blocks when available
+- Use the design-system components in `src/components` (listed in `COMPONENTS.md`) as building blocks
 - Use the `scrollbar-*` utilities (`@utility` in `src/app/globals.css`) for scrollbar styling
-- The theme is CSS-first: the colour roles, type scale, radii, the `dark` variant and the app's own utilities are in `src/app/globals.css` (`@theme`, `@custom-variant`, `@utility`); `tailwind.config.ts` keeps the spacing, shadows and motion. There is no colour palette: colours are the roles in `src/app/tokens/theme.css`, and `bg-red-500` generates nothing. Tailwind CSS 4 runs with Tailwind 3's theme and output (`TAILWIND_3_THEME` in `tailwind.config.ts`, `src/app/tailwind-v3-preflight.css`, `postcss.tailwind3-compat.cjs`), so every other class keeps its Tailwind 3 value. Look values up in the [Tailwind 3 docs](https://v3.tailwindcss.com/docs): `shadow-sm` is still the small shadow, a bare `ring` is 3px and `outline-none` draws a transparent outline. Names that exist only in Tailwind 4, such as `shadow-xs`, `rounded-xs` or `blur-xs`, generate nothing
-- Keep responsive behavior consistent with the design system; no `dark:` classes, the role tokens carry the theme
+- The theme is CSS-first: the colour roles, type scale, radii and the app's own utilities are in `src/app/globals.css` (`@theme`, `@utility`); `tailwind.config.ts` keeps the spacing, shadows and motion. There is no colour palette: colours are the roles in `src/app/tokens/theme.css`, and `bg-red-500` generates nothing. Tailwind CSS 4 runs with Tailwind 3's theme and output (`TAILWIND_3_THEME` in `tailwind.config.ts`, `src/app/tailwind-v3-preflight.css`, `postcss.tailwind3-compat.cjs`), so every other class keeps its Tailwind 3 value. Look values up in the [Tailwind 3 docs](https://v3.tailwindcss.com/docs): `shadow-sm` is still the small shadow, a bare `ring` is 3px and `outline-none` draws a transparent outline. Names that exist only in Tailwind 4, such as `shadow-xs`, `rounded-xs` or `blur-xs`, generate nothing
+- Keep responsive behavior consistent with the design system; never write `dark:` or `light:` classes, they never render and the role tokens carry the theme
 
 Additional requirements:
 
 - Do not import shadcn primitives directly in feature code; only use components exposed in our design system under `src/components`. shadcn is a low-level skeleton we style on top of and is not meant to be consumed directly.
-- Prefer design tokens over Tailwind's default theme whenever possible (e.g., color, spacing, radius, and typography tokens). Avoid hardcoded values and default palette if a token exists.
+- Use design tokens (e.g., color, spacing, radius, and typography tokens), never a hardcoded value or a palette class; if the token you need does not exist, add one as `DESIGN.md` describes.
 
 ---
 
@@ -659,6 +669,7 @@ Example: simple store with selectors
 
 ```ts
 import { create } from "zustand";
+import { Button } from "@/components/atoms/Button/Button";
 
 interface WizardState {
   step: number;
@@ -690,8 +701,10 @@ function WizardFooter() {
 
   return (
     <div className="flex items-center gap-2">
-      <button onClick={back} disabled={step === 0}>Back</button>
-      <button onClick={next}>Next</button>
+      <Button variant="secondary" onClick={back} disabled={step === 0}>
+        Back
+      </Button>
+      <Button onClick={next}>Next</Button>
     </div>
   );
 }
@@ -739,15 +752,15 @@ Example usage:
 
 ```tsx
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
 export function CreateButton() {
-  return (
-    <button type="button" className="inline-flex items-center gap-2">
-      <Icon icon={PlusSignIcon} size={16} />
-      Create
-    </button>
-  );
+  return <Button leadingIcon={PlusSignIcon}>Create</Button>;
+}
+
+export function AddMarker() {
+  return <Icon icon={PlusSignIcon} size={16} tone="muted" />;
 }
 ```
 
