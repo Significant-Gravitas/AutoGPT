@@ -151,4 +151,8 @@ def _speech_client() -> AsyncOpenAI:
         raise SpeechUnavailable("no OpenAI API key configured")
     from openai import AsyncOpenAI
 
+    from backend.util.metrics import enable_sentry_sdk_integration
+
+    enable_sentry_sdk_integration("openai")
+
     return AsyncOpenAI(api_key=api_key, timeout=SPEECH_TIMEOUT)

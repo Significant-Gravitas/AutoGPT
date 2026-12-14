@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from graphiti_core.nodes import EpisodeType
 
-from . import ingest, marked_write
+from . import ingest, marked_write, recall_ingest
 from .recall_citations import Citations
 from .recall_fake_redis import FakeRedis
 from .scope import write_lock_key
@@ -135,7 +135,9 @@ async def _work(
     with (
         patch.object(ingest, "get_graphiti_client", AsyncMock(return_value=client)),
         patch.object(ingest, "ensure_indices_once", AsyncMock()),
-        patch.object(ingest, "previous_episode_uuids", AsyncMock(return_value=[])),
+        patch.object(
+            recall_ingest, "previous_episode_uuids", AsyncMock(return_value=[])
+        ),
         patch.object(ingest, "rests_on_a_forget", AsyncMock(side_effect=check)),
         patch.object(marked_write, "mark", worker.mark),
         patch.object(marked_write, "record", worker.record),

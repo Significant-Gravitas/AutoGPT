@@ -110,6 +110,10 @@ def get_stt_client() -> AsyncOpenAI | None:
         return None
     from openai import AsyncOpenAI
 
+    from backend.util.metrics import enable_sentry_sdk_integration
+
+    enable_sentry_sdk_integration("openai")
+
     return AsyncOpenAI(api_key=api_key)
 
 

@@ -47,10 +47,18 @@ from .base import BaseTool
 from .external_scope import error_detail
 from .models import ErrorResponse, ToolResponseBase, WebSearchResponse, WebSearchResult
 
+
 # Kept at module scope so tests can patch
-# ``backend.copilot.tools.web_search.AsyncOpenAI`` without eagerly importing
-# the OpenAI SDK at module import time.
-AsyncOpenAI: type[_AsyncOpenAI] | None = None
+# ``backend.copilot.tools.web_search.AsyncOpenAI`` and AST spend checks see
+# the ``AsyncOpenAI(...)`` call without eagerly importing the OpenAI SDK.
+def AsyncOpenAI(*args: Any, **kwargs: Any) -> _AsyncOpenAI:
+    from openai import AsyncOpenAI as _RealAsyncOpenAI
+
+    from backend.util.metrics import enable_sentry_sdk_integration
+
+    enable_sentry_sdk_integration("openai")
+    return _RealAsyncOpenAI(*args, **kwargs)
+
 
 logger = logging.getLogger(__name__)
 
@@ -193,15 +201,7 @@ class WebSearchTool(BaseTool):
                 session_id=session_id,
             ).from_outside()
 
-        client_cls = AsyncOpenAI
-        if client_cls is None:
-            from openai import AsyncOpenAI as _RealAsyncOpenAI
-
-            from backend.util.metrics import enable_sentry_sdk_integration
-
-            enable_sentry_sdk_integration("openai")
-            client_cls = _RealAsyncOpenAI
-        client = client_cls(
+        client = AsyncOpenAI(
             api_key=_chat_config.api_key, base_url=_chat_config.base_url
         )
         model_used = _DEEP_MODEL if deep else _QUICK_MODEL

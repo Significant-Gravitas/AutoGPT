@@ -36,9 +36,16 @@ from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.providers import ProviderName
 from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
 
+
 # Kept at module scope so tests can patch ``backend.blocks.codex.AsyncOpenAI``
 # without eagerly importing the OpenAI SDK at module import time.
-AsyncOpenAI: "type[_AsyncOpenAI] | None" = None
+def AsyncOpenAI(*args: Any, **kwargs: Any) -> "_AsyncOpenAI":
+    from openai import AsyncOpenAI as _RealAsyncOpenAI
+
+    from backend.util.metrics import enable_sentry_sdk_integration
+
+    enable_sentry_sdk_integration("openai")
+    return _RealAsyncOpenAI(*args, **kwargs)
 
 
 @dataclass
@@ -336,12 +343,7 @@ class CodeGenerationBlock(Block):
         """Invoke the OpenAI Responses API."""
         from openai.types.responses import Response as OpenAIResponse
 
-        client_cls = AsyncOpenAI
-        if client_cls is None:
-            from openai import AsyncOpenAI as _RealAsyncOpenAI
-
-            client_cls = _RealAsyncOpenAI
-        client = client_cls(api_key=credentials.api_key.get_secret_value())
+        client = AsyncOpenAI(api_key=credentials.api_key.get_secret_value())
 
         request_payload: dict[str, Any] = {
             "model": model.value,

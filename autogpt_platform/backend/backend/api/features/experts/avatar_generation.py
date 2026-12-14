@@ -4,7 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict
@@ -25,8 +25,24 @@ from backend.api.features.experts.avatar_design import (
 )
 from backend.util.settings import Settings
 
-Client: type["GeminiClient"] | None = None
-AsyncOpenAI: type["OpenAIAsyncClient"] | None = None
+
+def Client(*args: Any, **kwargs: Any) -> "GeminiClient":
+    from google.genai import Client as _RealClient
+
+    from backend.util.metrics import enable_sentry_sdk_integration
+
+    enable_sentry_sdk_integration("google_genai")
+    return _RealClient(*args, **kwargs)
+
+
+def AsyncOpenAI(*args: Any, **kwargs: Any) -> "OpenAIAsyncClient":
+    from openai import AsyncOpenAI as _RealAsyncOpenAI
+
+    from backend.util.metrics import enable_sentry_sdk_integration
+
+    enable_sentry_sdk_integration("openai")
+    return _RealAsyncOpenAI(*args, **kwargs)
+
 
 # A candidate may belong to a work category or, with none chosen, to the
 # warm-stone General family. Otto's lavender is never available.
@@ -119,19 +135,11 @@ async def _generate_with_gemini(
 ) -> bytes:
     from google.genai import types
 
-    from backend.util.metrics import enable_sentry_sdk_integration
-
-    enable_sentry_sdk_integration("google_genai")
-
-    client_cls = Client
-    if client_cls is None:
-        from google.genai import Client as client_cls
-
     references = [
         types.Part.from_bytes(data=content, mime_type=mime_type)
         for _, content, mime_type in reference_images(request.category)
     ]
-    async with client_cls(
+    async with Client(
         api_key=settings.secrets.gemini_api_key,
         # One attempt, as on OpenAI: a retry would be a second paid call.
         http_options=types.HttpOptions(
@@ -177,11 +185,7 @@ def as_png(content: bytes) -> bytes:
 async def _generate_with_openai(
     settings: Settings, model: str, request: ExpertAvatarRequest
 ) -> bytes:
-    client_cls = AsyncOpenAI
-    if client_cls is None:
-        from openai import AsyncOpenAI as client_cls
-
-    async with client_cls(
+    async with AsyncOpenAI(
         api_key=settings.secrets.openai_api_key, timeout=180, max_retries=0
     ) as client:
         result = await client.images.edit(
