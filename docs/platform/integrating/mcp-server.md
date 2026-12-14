@@ -11,11 +11,11 @@ AutoGPT runs a [Model Context Protocol](https://modelcontextprotocol.io) server 
 
 | Where AutoGPT runs | MCP server URL |
 | --- | --- |
-| AutoGPT Cloud | `https://backend.agpt.co/api/v2/mcp/` |
+| AutoGPT Cloud | `https://mcp.agpt.co/mcp` |
 | Self-hosted with Docker Compose | `http://localhost:8006/api/v2/mcp/` |
 | Self-hosted single container | `http://localhost:3000/_agpt/api/v2/mcp/` |
 
-It is `$AUTOGPT_API_URL/mcp/`. Keep the trailing slash: without it the server redirects, and some clients don't follow redirects.
+On a self-hosted instance it is `$AUTOGPT_API_URL/mcp/`. AutoGPT Cloud also still answers at its earlier address, `https://backend.agpt.co/api/v2/mcp/`, so a client set up with it keeps working.
 
 * **Transport:** Streamable HTTP. Tool calls don't depend on each other: you pass the IDs from one result into the next call.
 * **Authentication:** an [API key](authentication.md#create-an-api-key) sent as `Authorization: Bearer agpt_...`. OAuth access tokens work too, and a client can [sign in with OAuth](#sign-in-with-oauth) itself.
@@ -28,6 +28,8 @@ This server acts on your AutoGPT account. To let an assistant **read these docs*
 ## Connect a client
 
 Create an API key for the assistant first. For a coding assistant that should be able to do everything, tick **Identity, Read Library, Write Library, Read Graph, Write Graph, Read Block, Run Agent, Read Run, Read Files, Write Files, Read Schedule, Write Schedule**. Then set `AUTOGPT_API_URL` and `AUTOGPT_API_KEY` in the environment the client starts from.
+
+On AutoGPT Cloud, an example that builds the address from `$AUTOGPT_API_URL` reaches the server at its earlier address, which still works. You can write `https://mcp.agpt.co/mcp` in its place.
 
 {% tabs %}
 {% tab title="Claude Code" %}
@@ -65,7 +67,7 @@ Add the server to `~/.codex/config.toml`. Codex reads the key from the environme
 {% code title="~/.codex/config.toml" %}
 ```toml
 [mcp_servers.autogpt]
-url = "https://backend.agpt.co/api/v2/mcp/"
+url = "https://mcp.agpt.co/mcp"
 bearer_token_env_var = "AUTOGPT_API_KEY"
 ```
 {% endcode %}
@@ -81,7 +83,7 @@ Add the server to `.cursor/mcp.json` in your project, or `~/.cursor/mcp.json` fo
 {
   "mcpServers": {
     "autogpt": {
-      "url": "https://backend.agpt.co/api/v2/mcp/",
+      "url": "https://mcp.agpt.co/mcp",
       "headers": {
         "Authorization": "Bearer ${env:AUTOGPT_API_KEY}"
       }
@@ -101,7 +103,7 @@ Add the server to `.vscode/mcp.json`. VS Code asks for the key the first time an
   "servers": {
     "autogpt": {
       "type": "http",
-      "url": "https://backend.agpt.co/api/v2/mcp/",
+      "url": "https://mcp.agpt.co/mcp",
       "headers": {
         "Authorization": "Bearer ${input:autogpt-api-key}"
       }
@@ -132,7 +134,7 @@ Claude Desktop starts local servers, so bridge to the remote one with [`mcp-remo
       "args": [
         "-y",
         "mcp-remote",
-        "https://backend.agpt.co/api/v2/mcp/",
+        "https://mcp.agpt.co/mcp",
         "--header",
         "Authorization:${AUTOGPT_AUTH_HEADER}"
       ],
