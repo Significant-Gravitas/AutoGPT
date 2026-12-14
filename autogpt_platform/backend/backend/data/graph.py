@@ -44,9 +44,12 @@ from backend.blocks import get_block, get_block_definition, get_blocks
 from backend.blocks._base import Block, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
-from backend.blocks.own_model_lists import own_model_replacement
-from backend.data.llm_registry.llm_models import is_llm_model_field
+from backend.blocks.own_model_lists import own_model_replacements
+from backend.data.llm_registry.llm_models import (
+    LEGACY_MODEL_MAPPINGS,
+    LLMModel,
+    is_llm_model_field,
+)
 from backend.data.tenancy import (
     get_user_team_ids,
     tenancy_for_new_row,
@@ -241,12 +244,8 @@ class NodeModel(Node):
         input_default = type_utils.convert(node.constantInput, BlockInput)
         # A node saved on a model its block's own list no longer offers reads
         # as the model it runs, so the builder shows, and saves, that one.
-        if (
-            moved := own_model_replacement(
-                node.agentBlockId, input_default.get("model")
-            )
-        ) is not None:
-            input_default = {**input_default, "model": moved}
+        if moved := own_model_replacements(node.agentBlockId, input_default):
+            input_default = {**input_default, **moved}
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,

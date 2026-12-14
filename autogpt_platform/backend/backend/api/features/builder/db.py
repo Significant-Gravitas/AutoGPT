@@ -19,7 +19,7 @@ from backend.blocks._base import (
     BlockSchema,
     BlockType,
 )
-from backend.blocks.llm import LLMModel
+from backend.data.llm_registry.llm_models import LLMModel
 from backend.data.tenancy import tenancy_for_new_row
 from backend.integrations.providers import ProviderName
 from backend.util.cache import cached
