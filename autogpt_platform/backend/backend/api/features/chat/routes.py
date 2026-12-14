@@ -1672,17 +1672,17 @@ async def delete_session(
             detail=f"Session {session_id} not found or access denied",
         )
     if session_metadata.chat_status != CHAT_STATUS_IDLE:
-        await cancel_session_task(session_id, user_id)
+        stop = await cancel_session_task(session_id, user_id)
+        # Completed without the executor's word; it may still be writing to the chat.
+        if stop.reason == "cancel_published_not_confirmed":
+            raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
 
     deleted = await delete_chat_session(session_id, user_id, organization_id=ctx.org_id)
 
     if not deleted:
         current = await get_chat_session_metadata(session_id, user_id)
         if current is not None and current.chat_status != CHAT_STATUS_IDLE:
-            raise HTTPException(
-                status_code=409,
-                detail="This chat's task could not be stopped. Try again.",
-            )
+            raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
         raise HTTPException(
             status_code=404,
             detail=f"Session {session_id} not found or access denied",
@@ -2274,6 +2274,7 @@ async def reset_copilot_usage(
 # was still tearing the turn down, so timing out here is a normal outcome.
 _CANCEL_CONFIRM_TIMEOUT_SECONDS = 5.0
 _CANCEL_CONFIRM_POLL_INTERVAL_SECONDS = 0.5
+_TASK_NOT_STOPPED = "This chat's task could not be stopped. Try again."
 
 
 async def _stop_follow_ups_best_effort(session_id: str) -> list[str] | None:

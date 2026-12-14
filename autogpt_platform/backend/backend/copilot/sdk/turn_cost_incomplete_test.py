@@ -137,11 +137,16 @@ async def test_a_turn_its_reader_ends_records_what_the_cli_spent(
         else:
             answered = asyncio.Event()
             turn = asyncio.create_task(_read_like_the_executor(run_turn(), answered))
-            await asyncio.wait_for(answered.wait(), timeout=10)
-            if ending == "stop":
+            try:
+                await asyncio.wait_for(answered.wait(), timeout=10)
+                if ending == "stop":
+                    turn.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait_for(turn, timeout=10)
+            finally:
+                # A failed wait leaves the reader parked, under patches about to go.
                 turn.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait_for(turn, timeout=10)
+                await asyncio.wait({turn}, timeout=10)
 
     persist.assert_awaited_once()
     assert persist.await_args.kwargs["cost_usd"] == pytest.approx(_CALL_COST)
