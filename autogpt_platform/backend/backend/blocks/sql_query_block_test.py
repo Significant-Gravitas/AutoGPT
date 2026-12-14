@@ -413,7 +413,7 @@ class TestSanitizeError:
         assert _sanitize_error(error, conn) == error
 
     def test_truncation_cuts_between_words(self):
-        """Half a host name at the cut would not be recognised and scrubbed."""
+        """The kept text ends on a word boundary rather than mid-word."""
         conn = "postgresql://user:pass@1.2.3.4:5432/db"
         host = "db.internal.example.com"
         prefix = "could not translate host name "
@@ -425,6 +425,21 @@ class TestSanitizeError:
         assert result.endswith(
             "could not translate host name <host> to ... [truncated]"
         )
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "x" * (_MAX_ERROR_LENGTH + 100),
+            " " + "x" * (_MAX_ERROR_LENGTH + 100),
+        ],
+        ids=["no_whitespace", "whitespace_only_before_the_cut"],
+    )
+    def test_a_message_with_no_word_boundary_keeps_its_text(self, error: str):
+        """With nothing to cut between, the user still sees the message."""
+        result = _truncate_error(error)
+
+        assert result.startswith("x" * (_MAX_ERROR_LENGTH - 1))
+        assert result.endswith(" ... [truncated]")
 
     @pytest.mark.parametrize(
         ("clause", "kwargs"),

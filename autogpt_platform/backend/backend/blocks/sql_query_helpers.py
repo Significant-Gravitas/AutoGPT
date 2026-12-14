@@ -170,10 +170,11 @@ def _sanitize_error(
 def _truncate_error(error_msg: str) -> str:
     if len(error_msg) <= _MAX_ERROR_LENGTH:
         return error_msg
-    # Cut between words, so the kept text does not end mid-word.
+    # Cut between words, so the kept text does not end mid-word; with no
+    # whitespace to cut on, keep the first characters rather than none.
     whole_words = re.match(r"(?s).*\s", error_msg[: _MAX_ERROR_LENGTH + 1])
     kept = whole_words.group().rstrip() if whole_words else ""
-    return f"{kept} ... [truncated]".lstrip()
+    return f"{kept or error_msg[:_MAX_ERROR_LENGTH]} ... [truncated]".lstrip()
 
 
 def _extract_keyword_tokens(parsed: sqlparse.sql.Statement) -> list[str]:
