@@ -12,7 +12,6 @@ either. The waiter reports that as ``refused`` with the not-started pause,
 which the block turns into an out-of-budget error that skips recovery.
 """
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -29,27 +28,12 @@ from backend.copilot.turn_pause import TurnPause
 from backend.data.execution import ExecutionContext
 
 
-class _PassthroughLeaseGuard:
-    async def run(self, action):
-        return await action
-
-
-@asynccontextmanager
-async def _allow_live_resource_lease(*_args, **_kwargs):
-    yield _PassthroughLeaseGuard()
-
-
 @pytest.fixture(autouse=True)
 def _live_workspace_access():
     """The run's org/team is still live for its user; the checks that refuse
     a revoked one are covered in autopilot_codex_test.py."""
     client = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
-    with (
-        patch("backend.blocks.autopilot.credit_db", return_value=client),
-        patch(
-            "backend.blocks.autopilot.live_resource_lease", _allow_live_resource_lease
-        ),
-    ):
+    with (patch("backend.blocks.autopilot.credit_db", return_value=client),):
         yield
 
 
