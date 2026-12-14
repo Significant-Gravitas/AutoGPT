@@ -253,9 +253,13 @@ async def test_list_schedules_by_a_graph_id_not_in_the_library_is_an_error(
 
     if listed:
         assert isinstance(result, ScheduleListResponse)
+        mock_client.get_execution_schedules.assert_awaited_once_with(
+            graph_id="graph-9", user_id=_USER, include_paused=True
+        )
     else:
         assert isinstance(result, ErrorResponse)
         assert result.error == "graph_not_found"
+        assert "Omit graph_id to list every schedule." in result.message
         mock_client.get_execution_schedules.assert_not_awaited()
 
 

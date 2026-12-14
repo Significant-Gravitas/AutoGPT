@@ -183,6 +183,8 @@ class CreateFolderTool(BaseTool):
                 organization_id=organization_id,
                 team_id=team_id,
             )
+        except NotFoundError as e:
+            return _folder_not_found(e, session_id)
         except Exception as e:
             return ErrorResponse(
                 message=f"Failed to create folder: {error_detail(e, session)}",

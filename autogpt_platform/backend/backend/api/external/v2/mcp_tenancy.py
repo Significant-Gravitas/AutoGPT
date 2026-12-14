@@ -100,6 +100,17 @@ UNTENANTED_ARGS: dict[str, dict[str, str]] = {
 }
 
 
+def strip_tenanted_ids(tool_name: str, args: dict[str, Any]) -> None:
+    """Strip, in place, each id `check_ids_in_tenant` reads, so the tool gets
+    the id that was checked: a padded one would pass and then miss."""
+    for arg in TENANTED_ARGS.get(tool_name, {}):
+        value = args.get(arg)
+        if isinstance(value, str):
+            args[arg] = value.strip()
+        elif isinstance(value, list):
+            args[arg] = [v.strip() if isinstance(v, str) else v for v in value]
+
+
 async def check_ids_in_tenant(
     tool_name: str, args: dict[str, Any], user_id: str, organization_id: str
 ) -> None:

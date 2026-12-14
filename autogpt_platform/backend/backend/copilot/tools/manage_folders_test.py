@@ -587,6 +587,7 @@ async def test_move_agents_keeps_an_external_call_in_its_organization(
 @pytest.mark.parametrize(
     ("tool", "method", "args"),
     [
+        (CreateFolderTool(), "create_folder", {"name": "X", "parent_id": "folder-9"}),
         (UpdateFolderTool(), "update_folder", {"name": "X"}),
         (MoveFolderTool(), "move_folder", {"target_parent_id": None}),
         (DeleteFolderTool(), "delete_folder", {}),

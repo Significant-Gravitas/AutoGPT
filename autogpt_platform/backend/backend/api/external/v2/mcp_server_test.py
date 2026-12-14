@@ -657,6 +657,28 @@ async def test_a_result_leaves_out_the_session_made_for_the_call(
     assert "session_id" not in reply
 
 
+async def test_a_padded_id_reaches_the_tool_as_it_was_checked(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """The organization check reads an id stripped, so the tool gets it
+    stripped too: a padded id would pass the check and then miss."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("list_folders")),
+    )
+    execute = mocker.patch.object(
+        type(TOOL_REGISTRY["list_folders"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
+
+    await _call("list_folders", {"parent_id": "  folder-1 "})
+
+    assert no_tenancy_lookups.await_args.args[1]["parent_id"] == "folder-1"
+    assert execute.await_args.kwargs["parent_id"] == "folder-1"
+
+
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
     mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
 ):

@@ -11,6 +11,7 @@ lists or finds on its own, such as a search by name.
 from prisma.enums import APIKeyPermission
 
 from backend.copilot.model import ChatSession
+from backend.copilot.tools.models import ErrorResponse
 from backend.data.db_accessors import library_db
 
 
@@ -68,3 +69,15 @@ async def graph_in_reach(user_id: str, graph_id: str, session: ChatSession) -> b
         user_id, graph_id, organization_id=external_tenant(session)
     )
     return entry_id is not None
+
+
+def graph_not_found(graph_id: str, listed: str, session: ChatSession) -> ErrorResponse:
+    """The reply to a graph_id filter `graph_in_reach` refused: filtered by a
+    workflow that isn't there, the list would read as one with no `listed`.
+    A deleted workflow's leftovers still list without the filter."""
+    return ErrorResponse(
+        message=f"No workflow with graph_id '{graph_id}' in your library. "
+        f"Omit graph_id to list every {listed}.",
+        error="graph_not_found",
+        session_id=session.session_id,
+    )

@@ -11,7 +11,6 @@ import uuid
 import pytest
 from prisma.models import AgentGraph, LibraryAgent, User
 
-from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
 from .db import get_library_agent_id_by_graph_id
@@ -34,15 +33,14 @@ async def _clean_seeded_rows():
 
 
 async def _user() -> str:
-    user = await get_or_create_user(
-        {
-            "sub": str(uuid.uuid4()),
-            "email": f"lib-lookup-{uuid.uuid4().hex[:8]}@example.com",
-            "name": "Lookup Owner",
-        }
+    """A user made directly: signing one up would also make a personal
+    organization, which the cleanup doesn't delete."""
+    user_id = str(uuid.uuid4())
+    await User.prisma().create(
+        data={"id": user_id, "email": f"lib-lookup-{user_id[:8]}@example.com"}
     )
-    _seeded_user_ids.append(user.id)
-    return user.id
+    _seeded_user_ids.append(user_id)
+    return user_id
 
 
 async def _entries_of_one_graph(

@@ -52,7 +52,11 @@ from backend.api.external.v2.mcp_calls import (
     missing_scopes,
 )
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.external.v2.mcp_tenancy import NotInTenant, check_ids_in_tenant
+from backend.api.external.v2.mcp_tenancy import (
+    NotInTenant,
+    check_ids_in_tenant,
+    strip_tenanted_ids,
+)
 from backend.api.external.v2.mcp_tool_hints import tool_hints
 from backend.api.external.v2.tenancy import (
     RESOURCE_PERMISSIONS,
@@ -498,6 +502,7 @@ def _create_tool_handler(
             raise ToolError(access_token.role_refusal)
 
         user_id = access_token.client_id
+        strip_tenanted_ids(tool.name, kwargs)
         try:
             await check_ids_in_tenant(
                 tool.name, kwargs, user_id, access_token.organization_id

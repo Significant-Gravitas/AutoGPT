@@ -49,7 +49,8 @@ class Miss(BaseModel):
     message: str
     # An id or slug that names nothing is an error, as an unknown id is in
     # every tool; a name search that matched nothing is an answer (None).
-    error: str | None = "agent_not_found"
+    # Required, so each miss names its own code.
+    error: str | None
 
 
 class AgentOutputInput(BaseModel):
@@ -240,7 +241,8 @@ class AgentOutputTool(BaseTool):
                 agent = None
             if agent is None or not in_tenant(agent.organization_id, tenant):
                 return None, Miss(
-                    message=f"Library workflow '{library_agent_id}' not found"
+                    message=f"Library workflow '{library_agent_id}' not found",
+                    error="agent_not_found",
                 )
             return agent, None
 
@@ -250,7 +252,8 @@ class AgentOutputTool(BaseTool):
             graph, _ = await fetch_graph_from_store_slug(username, agent_slug)
             if not graph:
                 return None, Miss(
-                    message=f"Workflow '{store_slug}' not found in marketplace"
+                    message=f"Workflow '{store_slug}' not found in marketplace",
+                    error="agent_not_found",
                 )
 
             # Find in user's library by graph_id
@@ -258,7 +261,8 @@ class AgentOutputTool(BaseTool):
             if not agent or not in_tenant(agent.organization_id, tenant):
                 return None, Miss(
                     message=f"Workflow '{store_slug}' is not in your library. "
-                    "Add it first to see outputs."
+                    "Add it first to see outputs.",
+                    error="agent_not_found",
                 )
             return agent, None
 
