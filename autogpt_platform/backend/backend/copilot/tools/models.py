@@ -169,6 +169,9 @@ class ResponseType(str, Enum):
     SESSION_LIST = "session_list"
     SESSION_MESSAGE = "session_message"
 
+    # Onboarding interview
+    INTERVIEW_ENDED = "interview_ended"
+
 
 # Set while a tool runs for an External API client, such as an MCP client.
 # Its session is made for that one call, so its id means nothing to the client.
@@ -307,19 +310,6 @@ class NoResultsResponse(ToolResponseBase):
     type: ResponseType = ResponseType.NO_RESULTS
     suggestions: list[str] = []
     name: str = "no_results"
-
-
-# Agent details models
-class InputField(BaseModel):
-    """Input field specification."""
-
-    name: str
-    type: str = "string"
-    description: str = ""
-    required: bool = False
-    default: Any | None = None
-    options: list[Any] | None = None
-    format: str | None = None
 
 
 class ExecutionOptions(BaseModel):
@@ -1597,6 +1587,14 @@ class TodoWriteResponse(ToolResponseBase):
 
     type: ResponseType = ResponseType.TODO_WRITE
     todos: list[TodoItem] = Field(default_factory=list)
+
+
+class InterviewEndedResponse(ToolResponseBase):
+    """Response from ``end_interview``: the onboarding interview is closed,
+    and its team starts on ``first_task``."""
+
+    type: ResponseType = ResponseType.INTERVIEW_ENDED
+    first_task: str
 
 
 class PlatformInfoResponse(ToolResponseBase):

@@ -3,16 +3,12 @@ import io
 import logging
 from collections.abc import Awaitable
 from enum import Enum
-from typing import TypeGuard
+from typing import Any, TypeGuard
 
 import httpx
 from fastapi import HTTPException
 from PIL import Image
 from prisma.models import AgentGraph
-from replicate.client import Client as ReplicateClient
-from replicate.client import RetryTransport
-from replicate.exceptions import ReplicateError
-from replicate.helpers import FileOutput
 
 from backend.data.graph import GraphBaseMeta
 from backend.data.redis_client import get_redis_async
@@ -24,6 +20,10 @@ from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
 settings = Settings()
+# Lazily loaded on first v1 thumbnail generation (importing ``replicate`` pulls
+# in ``numpy`` across every backend service that imports ``library.db``). Kept
+# as a module attribute so tests can monkeypatch ``image_gen.ReplicateClient``.
+ReplicateClient: Any = None
 # Per-user cap on agent thumbnails generated with the platform's provider key.
 # Documented in docs/platform/rate-limits.md: update it with any change here.
 DAILY_LIMIT = 25
@@ -117,23 +117,31 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
     name = graph.name
     description = f"{name} ({graph.description})" if graph.description else name
 
+    # FLUX.2 Klein can't spell, and its Replicate API takes no negative prompt,
+    # so the prompt itself asks for a picture without any writing in it.
     prompt = (
-        "Create a visually striking retro-futuristic vector pop art illustration "
-        f'prominently featuring "{name}" in bold typography. The image clearly and '
-        f"literally depicts a {description}, along with recognizable objects directly "
+        "Create a visually striking, purely visual and wordless retro-futuristic "
+        "vector pop art illustration. The image clearly and literally depicts a "
+        f"{description}, through simple physical objects, characters and symbols "
         f"associated with the primary function of a {name}. "
-        f"Ensure the imagery is concrete, intuitive, and immediately understandable, "
-        f"clearly conveying the purpose of a {name}. "
+        "Ensure the imagery is concrete, intuitive, and immediately understandable, "
+        "telling the story through pictures alone. Draw anything that would "
+        "usually carry writing, such as screens, papers, charts or signs, as blank "
+        "shapes, colour blocks or simple pictograms. "
         "Maintain vibrant, limited-palette colors, sharp vector lines, "
         "geometric shapes, flat illustration techniques, and solid colors "
         "without gradients or shading. Preserve a retro-futuristic aesthetic "
         "influenced by mid-century futurism and 1960s psychedelia, "
-        "prioritizing clear visual storytelling and thematic clarity above all else."
+        "prioritizing clear visual storytelling and thematic clarity above all else. "
+        "The image contains no text at all: no letters, words, numbers, labels, "
+        "captions, logos or typography."
     )
 
     auth = {"Authorization": f"Bearer {settings.secrets.replicate_api_key}"}
     # Plain HTTP, not the replicate SDK: for official models Replicate answers
     # with "version": null, which replicate 1.x can't parse.
+    from replicate.client import RetryTransport
+
     transport = RetryTransport(
         _thumbnail_transport(),
         max_attempts=_RETRY_MAX_ATTEMPTS,
@@ -301,7 +309,14 @@ async def _generate_agent_image_v1(agent: GraphBaseMeta | AgentGraph) -> io.Byte
         )
 
         # Set up Replicate client
-        client = ReplicateClient(api_token=settings.secrets.replicate_api_key)
+        from replicate.exceptions import ReplicateError
+        from replicate.helpers import FileOutput
+
+        client_cls = ReplicateClient
+        if client_cls is None:
+            from replicate.client import Client as client_cls
+
+        client = client_cls(api_token=settings.secrets.replicate_api_key)
 
         # Model parameters
         input_data = {
