@@ -471,7 +471,7 @@ def has_description(frontmatter: str) -> bool:
     """Whether the page's frontmatter sets a non-empty description."""
     try:
         fields = next(yaml.safe_load_all(frontmatter), None)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         return False
     return isinstance(fields, dict) and bool(fields.get("description"))
 

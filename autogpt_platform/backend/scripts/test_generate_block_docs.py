@@ -494,6 +494,10 @@ class TestPageDescription:
             ('---\n"description": Create All Quiet incidents.\n---\n\n', True),
             ("---\ndescription: >-\n  Create All Quiet incidents.\n---\n\n", True),
             ("---\ndescription:\n---\n\n", False),
+            (
+                "---\nupdated: 2026-02-30\ndescription: Create incidents.\n---\n\n",
+                False,
+            ),
         ],
     )
     def test_check_reads_the_frontmatter_as_yaml(
