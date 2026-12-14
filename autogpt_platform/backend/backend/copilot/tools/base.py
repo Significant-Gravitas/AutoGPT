@@ -29,6 +29,7 @@ from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
+from backend.data.acting_for import acting_for
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -615,7 +616,9 @@ class BaseTool:
             )
         # Checks, not leases: a tool can run for minutes, and a lease held that
         # long holds up membership changes and the lease slots. What the tool
-        # writes takes a short lease of its own.
+        # writes is checked in the call that writes it: it acts for the user
+        # there, for the access it needs (`acting_for`), so each write on the
+        # database manager's list is refused once that access is gone.
         scope_db = credit_db()
         scope = (user_id, session.organization_id, session.team_id)
         accesses = (self.resource_access, *self.additional_resource_accesses(**kwargs))
@@ -632,7 +635,10 @@ class BaseTool:
         action = self._execute_authorized(user_id, session, tool_call_id, **kwargs)
         for guard in reversed(guards):
             action = guard.run(action, validated=True)
-        return await action
+        with acting_for(
+            user_id, session.organization_id, session.team_id, self.resource_access
+        ):
+            return await action
 
     async def _execute_authorized(
         self,

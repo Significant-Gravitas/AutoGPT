@@ -36,6 +36,7 @@ from backend.copilot.sdk.env import config as chat_config
 from backend.copilot.sdk.file_ref import FileRefExpansionError, expand_file_refs_in_args
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tree import charge_credits
+from backend.data.acting_for import closing_out
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import (
     credit_db,
@@ -892,19 +893,22 @@ async def _settle_block_run(
         delta = cost - debited
         if delta == 0:
             return
-        await credit_db().spend_credits(
-            user_id=user_id,
-            cost=delta,
-            metadata=UsageTransactionMetadata(
-                chat_session_id=session_id,
-                node_exec_id=node_exec_id,
-                block_id=block.id,
-                block=block.name,
-                input={**cost_filter, "reconciled_delta": delta},
-                reason="copilot_block_execution_settlement",
-            ),
-            fail_insufficient_credits=False,
-        )
+        # A close-out, for a run already made: sent without the tool's
+        # scope, so it lands whatever the user's access is by now.
+        with closing_out():
+            await credit_db().spend_credits(
+                user_id=user_id,
+                cost=delta,
+                metadata=UsageTransactionMetadata(
+                    chat_session_id=session_id,
+                    node_exec_id=node_exec_id,
+                    block_id=block.id,
+                    block=block.name,
+                    input={**cost_filter, "reconciled_delta": delta},
+                    reason="copilot_block_execution_settlement",
+                ),
+                fail_insufficient_credits=False,
+            )
     except Exception as e:
         logger.error(
             "BILLING_LEAK: block run not settled — user_id=%s, block_id=%s, "
@@ -974,18 +978,20 @@ async def _refund_block_run(
     """Give back a run's debit. The chat's spend ledger keeps the charge, so
     it errs towards stopping a chat early, never late."""
     try:
-        await credit_db().spend_credits(
-            user_id=user_id,
-            cost=-cost,
-            metadata=UsageTransactionMetadata(
-                chat_session_id=session_id,
-                node_exec_id=node_exec_id,
-                block_id=block.id,
-                block=block.name,
-                input=cost_filter,
-                reason="copilot_block_execution_refund",
-            ),
-        )
+        # A close-out, as the settlement is (`_settle_block_run`).
+        with closing_out():
+            await credit_db().spend_credits(
+                user_id=user_id,
+                cost=-cost,
+                metadata=UsageTransactionMetadata(
+                    chat_session_id=session_id,
+                    node_exec_id=node_exec_id,
+                    block_id=block.id,
+                    block=block.name,
+                    input=cost_filter,
+                    reason="copilot_block_execution_refund",
+                ),
+            )
     except Exception as e:
         logger.error(
             f"Could not refund {cost} credits to user {user_id} for block "

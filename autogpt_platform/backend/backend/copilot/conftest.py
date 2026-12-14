@@ -53,15 +53,15 @@ class _NoCLIPrelaunch:
 
 @pytest.fixture
 def live_workspace_leases(mocker) -> MagicMock:
-    """A turn ``CoPilotProcessor`` runs starts under a live lease on its
-    chat's workspace (``credit_db``) and streams under checks of its access
-    (``_guard_stream_with_live_access``). Both are granted here, the stream
-    passed through as it comes, for suites that drive the processor to test
-    something else; without this they reach the tenancy tables, or a
-    DatabaseManager these tests don't run. Returns the lease's store."""
+    """A turn ``CoPilotProcessor`` runs starts after a check of its user's
+    access to its chat's workspace (``credit_db``) and streams under checks
+    of that access (``_guard_stream_with_live_access``). Both are granted
+    here, the stream passed through as it comes, for suites that drive the
+    processor to test something else; without this they reach the tenancy
+    tables, or a DatabaseManager these tests don't run. Returns the store
+    that answers the check."""
     store = MagicMock()
-    store.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
-    store.release_live_resource_lease = AsyncMock(return_value=True)
+    store.has_live_resource_access = AsyncMock(return_value=True)
     mocker.patch("backend.copilot.executor.processor.credit_db", return_value=store)
     mocker.patch(
         "backend.copilot.executor.processor._guard_stream_with_live_access",

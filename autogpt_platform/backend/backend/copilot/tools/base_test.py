@@ -50,6 +50,7 @@ from backend.copilot.tools.workspace_files import (
 )
 from backend.copilot.trial_reads import shared_trial_read, trial_reads_shared
 from backend.copilot.usage_activation import get_ready_usage_state
+from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
@@ -215,6 +216,36 @@ class TestBaseToolAuthorization:
 
         assert result.success is False
         tool._execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_tool_acts_for_its_user_for_the_access_it_needs(self, monkeypatch):
+        """What a tool writes is checked in the call that writes it: the tool
+        runs acting for its user in the session's scope, for the access it
+        needs (`acting_for`), and leaves no scope behind."""
+        tool = _MultiAccessTool(output_size=100)
+        seen: list[dict[str, str]] = []
+        original = tool._execute
+
+        async def execute(*args, **kwargs):
+            seen.append(acting_for_headers())
+            return await original(*args, **kwargs)
+
+        tool._execute = execute
+        session = MagicMock(
+            session_id="session-1",
+            organization_id="org-1",
+            team_id="team-1",
+            external_caller=False,
+        )
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+
+        await tool.execute("user-1", session, "call-1")
+
+        scope = ActingFor(
+            user_id="user-1", organization_id="org-1", team_id="team-1", access="create"
+        ).model_dump_json()
+        assert (seen, acting_for_headers()) == ([{ACTING_FOR_HEADER: scope}], {})
 
     @pytest.mark.asyncio
     async def test_additional_access_denial_blocks_tool(self, monkeypatch):
@@ -419,7 +450,9 @@ class TestBaseToolAuthorization:
         )
         reader.read_file_head_by_id = AsyncMock(side_effect=lambda _id, n: raw[:n])
         writer = AsyncMock()
-        session = MagicMock(session_id="s-1", external_caller=False)
+        session = MagicMock(
+            session_id="s-1", external_caller=False, organization_id=None, team_id=None
+        )
         db_patch, mgr_patch = _workspace_patches(writer)
 
         with (
@@ -579,6 +612,7 @@ async def _execute_with_flag(tool, flag_on: bool, manager=None):
     session = MagicMock()
     session.session_id = "s-1"
     session.external_caller = False
+    session.organization_id = session.team_id = None
     db_patch, mgr_patch = _workspace_patches(manager or AsyncMock())
     with db_patch, mgr_patch:
         return await tool.execute("user-1", session, "tc-digest")

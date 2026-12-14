@@ -80,6 +80,7 @@ from backend.copilot.turn_pause import TurnPause
 from backend.copilot.turn_tracing import TurnTrace
 from backend.copilot.usage_activation import get_ready_usage_state
 from backend.data import db_accessors
+from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
 from backend.data.model import OAuth2Credentials
 from backend.data.pro_activation import UsageActivationState
 from backend.integrations.codex.transport import (
@@ -261,8 +262,6 @@ def _make_log() -> CoPilotLogMetadata:
 
 def _make_credit_store() -> MagicMock:
     store = MagicMock()
-    store.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
-    store.release_live_resource_lease = AsyncMock(return_value=True)
     store.has_live_resource_access = AsyncMock(return_value=True)
     return store
 
@@ -342,6 +341,46 @@ class TestExecuteAsyncScheduledTurnContext:
             "span_id": "turn-1",
             "turn_id": "turn-1",
         }
+
+    @pytest.mark.asyncio
+    async def test_a_turn_whose_user_has_lost_access_never_starts(self, mocker) -> None:
+        """A check, not a lease, before the turn starts: without its user's
+        access to the session's workspace, no model is asked and the turn
+        ends refused. Its writes are checked again as each is made."""
+        store = _make_credit_store()
+        store.has_live_resource_access = AsyncMock(return_value=False)
+        mocker.patch("backend.copilot.executor.processor.credit_db", return_value=store)
+        stream = MagicMock()
+
+        with (
+            patch(
+                "backend.copilot.executor.processor.ChatConfig",
+                return_value=MagicMock(test_mode=True),
+            ),
+            patch(
+                "backend.copilot.executor.processor.stream_chat_completion_dummy",
+                side_effect=stream,
+            ),
+            patch(
+                "backend.copilot.executor.processor.stream_registry.mark_session_completed",
+                new=AsyncMock(),
+            ),
+            patch(
+                "backend.copilot.model.get_chat_session",
+                new=AsyncMock(return_value=ChatSession.new("user-1", dry_run=False)),
+            ),
+            pytest.raises(RuntimeError, match="workspace_access_revoked"),
+        ):
+            await asyncio.create_task(
+                CoPilotProcessor()._execute_async(
+                    _make_entry(), threading.Event(), MagicMock(), _make_log()
+                )
+            )
+
+        store.has_live_resource_access.assert_awaited_once_with(
+            "user-1", None, None, "execute"
+        )
+        stream.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_typed_turn_is_watched_and_has_no_pins(self) -> None:
@@ -1288,6 +1327,48 @@ async def test_guarded_driver_stream_does_not_leak_callers_leases_into_provider_
 
     assert inherited_contexts == [(), ()]
     assert observed_provider_state == ["unset", "preserved"]
+
+
+@pytest.mark.asyncio
+async def test_the_stream_acts_for_its_user_in_its_steps_and_its_clean_up(
+    mocker,
+) -> None:
+    """Each write the turn makes is checked in the call that makes it: the
+    provider's steps run acting for the user in the session's scope, and so
+    does its clean-up when the stream is closed early, which saves what it
+    has. The caller's own context keeps no scope."""
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    mocker.patch("backend.copilot.executor.processor.credit_db", return_value=scope_db)
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    async def provider_stream():
+        try:
+            seen.append(("step", acting_for_headers()))
+            yield MagicMock()
+            seen.append(("step", acting_for_headers()))
+            yield MagicMock()
+        finally:
+            seen.append(("clean-up", acting_for_headers()))
+
+    guarded = _guard_stream_with_live_access(
+        provider_stream(), "user-1", "org-1", "team-1"
+    )
+    await anext(guarded)
+    await anext(guarded)
+    await guarded.aclose()
+
+    scope = {
+        ACTING_FOR_HEADER: ActingFor(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            access="execute",
+        ).model_dump_json()
+    }
+    assert (seen, acting_for_headers()) == (
+        [("step", scope), ("step", scope), ("clean-up", scope)],
+        {},
+    )
 
 
 @pytest.mark.asyncio

@@ -37,6 +37,12 @@ from backend.copilot.tools.models import (
     ReviewRequiredResponse,
     ToolResponseBase,
 )
+from backend.data.acting_for import (
+    ACTING_FOR_HEADER,
+    ActingFor,
+    acting_for,
+    acting_for_headers,
+)
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.llm_registry import llm_models
 from backend.data.model import (
@@ -568,6 +574,57 @@ async def test_a_run_refunded_before_any_output_is_not_settled_again():
     assert isinstance(response, ErrorResponse)
     assert wallet.paid == 0
     assert wallet.balance == 100
+
+
+class _ScopeRecordingWallet(_Wallet):
+    """A wallet that also keeps the scope each debit was sent with."""
+
+    def __init__(self, balance: int) -> None:
+        super().__init__(balance)
+        self.scopes: list[dict[str, str]] = []
+
+    async def spend_credits(self, **kwargs: Any) -> int:
+        self.scopes.append(acting_for_headers())
+        return await super().spend_credits(**kwargs)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("ends", ["settled", "refunded"])
+async def test_a_runs_debit_acts_for_the_user_and_what_closes_it_out_does_not(
+    ends: str,
+):
+    """The debit before a run starts work, so it is sent acting for the user,
+    as the tool runs, and checked in its call. What settles or refunds the
+    run afterwards pays for or gives back work already done: a close-out,
+    sent without the scope (`closing_out`), so it lands whatever the user's
+    access is by then."""
+    block = AITextGeneratorBlock()
+    wallet = _ScopeRecordingWallet(balance=100)
+
+    async def refuses_the_account(
+        input_data: dict, **kwargs: Any
+    ) -> AsyncIterator[tuple[str, Any]]:
+        raise BlockExecutionError("The account is not connected.", block.name, block.id)
+        yield  # an async generator, as Block.execute is
+
+    with acting_for(_USER, "org-1", "team-1", "execute"):
+        if ends == "settled":
+            # Costs less than its debit, so part of it is given back.
+            with _Provider(block, cost_usd=0.01).serving():
+                await _run_block(block, wallet)
+        else:
+            with (
+                patch.object(block, "execute", refuses_the_account),
+                patch.object(helpers, "_is_setup_card_failure", return_value=True),
+            ):
+                await _run_block(block, wallet)
+
+    scope = {
+        ACTING_FOR_HEADER: ActingFor(
+            user_id=_USER, organization_id="org-1", team_id="team-1", access="execute"
+        ).model_dump_json()
+    }
+    assert wallet.scopes == [scope, {}]
 
 
 @pytest.mark.asyncio(loop_scope="session")
