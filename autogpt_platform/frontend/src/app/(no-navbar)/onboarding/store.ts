@@ -3,10 +3,10 @@ import type { OnboardingWizardProgress } from "@/app/api/__generated__/models/on
 import { cleanWizardText, stepKey, type WizardStepKey } from "./progress";
 
 export const MAX_PAIN_POINT_SELECTIONS = 3;
-export type Step = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
-// The longest layout is self-hosted with the plan and connect steps, plus the
-// sign-in access step for an account that signed up with Microsoft or Google.
-export const MAX_STEP: Step = 8;
+export type Step = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+// The longest layout is self-hosted with the plan, connect, and connectTools
+// steps, plus the sign-in access step for a Microsoft or Google account.
+export const MAX_STEP: Step = 9;
 
 // Every step the wizard can show, numbered for one deployment. Optional
 // steps are absent rather than zero so `currentStep === steps.team` can
@@ -28,6 +28,8 @@ export interface StepLayout {
    *  name it. */
   subscription?: number;
   connect?: number;
+  /** Strictly post-paywall tool connection step using recommended + inbox picks. */
+  connectTools?: number;
   preparing: number;
 }
 
@@ -45,6 +47,7 @@ export const DEFAULT_STEP_ORDER: readonly WizardStepKey[] = [
   "painPoints",
   "subscription",
   "connect",
+  "connectTools",
   "preparing",
 ];
 
@@ -77,13 +80,18 @@ export function resolveStepOrder(
 }
 
 function isMovableStep(key: unknown): key is WizardStepKey {
-  return key !== "preparing" && DEFAULT_STEP_ORDER.some((step) => step === key);
+  return (
+    key !== "preparing" &&
+    key !== "connectTools" &&
+    DEFAULT_STEP_ORDER.some((step) => step === key)
+  );
 }
 
 export function buildStepLayout({
   hasPaywall = false,
   hasPlan = false,
   hasConnect = false,
+  hasConnectTools = false,
   hasAccess = false,
   hasInterview = false,
   order = DEFAULT_STEP_ORDER,
@@ -92,6 +100,8 @@ export function buildStepLayout({
   /** The plan alone, for a deployment with no paywall configured. */
   hasPlan?: boolean;
   hasConnect?: boolean;
+  /** Post-paywall tool connection step. Never shown while a paywall is active. */
+  hasConnectTools?: boolean;
   /** The account signed up with a provider whose data it can also connect. */
   hasAccess?: boolean;
   /** The typed interview with Otto, in the brain dump's place. */
@@ -106,6 +116,7 @@ export function buildStepLayout({
       if (key === "hire") return false;
       if (key === "subscription") return hasPaywall || hasPlan;
       if (key === "connect") return !hasPaywall && hasConnect;
+      if (key === "connectTools") return !hasPaywall && hasConnectTools;
       return true;
     });
   const layout: Partial<Record<keyof StepLayout, number>> = {};

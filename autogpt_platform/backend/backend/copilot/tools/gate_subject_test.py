@@ -103,7 +103,7 @@ def gate():
         discard=AsyncMock(),
     )
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)),
         patch(f"{_GATE}.reads.get_flag_variant", AsyncMock(return_value=True)),
         patch(f"{_GATE}.review_store.find_review", store.find_review),
         patch(f"{_GATE}.review_store.open_review", store.open_review),
@@ -410,7 +410,7 @@ def _flags(auto_mode: bool = True):
     async def read(flag, user_id, default=False):
         return values[flag]
 
-    return patch(f"{_GATE}.is_feature_enabled", AsyncMock(side_effect=read))
+    return patch(f"{_GATE}.get_flag_variant", AsyncMock(side_effect=read))
 
 
 @pytest.mark.parametrize(
@@ -501,7 +501,7 @@ async def test_the_gate_off_resolves_no_subject():
     """Flag off: no subject lookup, so no extra graph or registry work."""
     subject = AsyncMock()
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=False)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=False)),
         patch.object(RunAgentTool, "gate_subject", subject),
         patch.object(RunAgentTool, "_execute", AsyncMock(return_value=_answer())),
         patch(f"{_GATE}.reads.screen_read", AsyncMock(return_value=None)),
@@ -743,7 +743,7 @@ async def test_a_run_looks_its_graph_up_once(gate, gate_on):
     graph = _graph([_node("send", GmailSendBlock(), {})])
     lookup = AsyncMock(return_value=(graph, MagicMock(id="lib-1")))
     with (
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=gate_on)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=gate_on)),
         patch(_AGENT_GRAPH, lookup),
         patch.object(RunAgentTool, "_run_agent", AsyncMock(return_value=_answer())),
         patch.object(

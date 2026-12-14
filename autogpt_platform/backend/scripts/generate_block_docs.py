@@ -304,6 +304,7 @@ def file_path_to_title(file_path: str) -> str:
         "Hubspot": "HubSpot",
         "Allquiet": "All Quiet",
         "Anysearch": "AnySearch",
+        "Heygen": "HeyGen",
         "Linkedin": "LinkedIn",
         "Tiktok": "TikTok",
         "Youtube": "YouTube",
