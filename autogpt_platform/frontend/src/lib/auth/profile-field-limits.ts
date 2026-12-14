@@ -25,14 +25,28 @@ export function assertProfileFieldsFit(
   fields: unknown,
   maxLengths = MAX_LENGTHS,
 ) {
-  if (typeof fields !== "object" || fields === null) return;
+  const oversized = oversizedProfileField(fields, maxLengths);
+  if (!oversized) return;
+  throw new APIError("BAD_REQUEST", {
+    code: INVALID_PROFILE_FIELD_CODE,
+    message: `${oversized.field} must be text of at most ${oversized.maxLength} characters`,
+  });
+}
+
+/**
+ * The first field that is not text within its limit, or null when each fits.
+ * For a caller that answers with its own refusal instead of this one.
+ */
+export function oversizedProfileField(
+  fields: unknown,
+  maxLengths = MAX_LENGTHS,
+) {
+  if (typeof fields !== "object" || fields === null) return null;
   for (const [field, maxLength] of Object.entries(maxLengths)) {
     const value = (fields as Record<string, unknown>)[field];
     if (value === undefined || value === null) continue;
     if (typeof value === "string" && value.length <= maxLength) continue;
-    throw new APIError("BAD_REQUEST", {
-      code: INVALID_PROFILE_FIELD_CODE,
-      message: `${field} must be text of at most ${maxLength} characters`,
-    });
+    return { field, maxLength };
   }
+  return null;
 }
