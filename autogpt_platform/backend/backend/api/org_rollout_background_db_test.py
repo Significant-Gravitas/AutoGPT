@@ -1,8 +1,10 @@
 """The background start gate (`backend.api.org_rollout.background_start_allowed`)
 against Postgres: real grants, organization switches, memberships and
 invitations, read through the cached query requests use
-(`backend.data.org_access.has_org_access`), and a schedule's firing
-(`backend.executor.scheduler._execute_graph`) that asks it.
+(`backend.data.org_access.has_org_access`), and the starts that ask it: a
+workflow schedule's firing (`backend.executor.scheduler._execute_graph`), an
+Otto turn a schedule starts (`_execute_copilot_turn`), and a background
+subtask's follow-up (`backend.copilot.background_delivery`).
 
 Switching an organization off stops what starts there next, never what is
 running, and never removes a schedule: a firing it refuses waits for the next
@@ -21,6 +23,7 @@ from prometheus_client import REGISTRY
 
 from backend.api import org_rollout
 from backend.api.request_path.conftest import Account, Accounts
+from backend.copilot import background_delivery
 from backend.data import tenancy
 from backend.data.db import prisma
 from backend.data.org_access import forget_org_access
@@ -118,6 +121,92 @@ def firing(monkeypatch: pytest.MonkeyPatch) -> Firing:
     return fire
 
 
+@pytest.fixture
+def otto_turn(monkeypatch: pytest.MonkeyPatch) -> Firing:
+    """Fires a one-shot Otto turn of the account's in a scope, into a fresh
+    chat, and says whether it started: past the gate, it reaches its
+    admission, which starts nothing here. What the firing asks besides the
+    gate answers yes; a refused one is put back, never dropped."""
+    # Shared with a workflow schedule's firing, which counts its runs too.
+    db = MagicMock(
+        has_live_resource_access=AsyncMock(return_value=True),
+        increment_onboarding_runs=AsyncMock(),
+    )
+    admitted = AsyncMock(return_value=None)
+    put_back = AsyncMock()
+    dropped = AsyncMock()
+    monkeypatch.setattr(scheduler, "get_database_manager_async_client", lambda: db)
+    monkeypatch.setattr(
+        scheduler,
+        "resolve_default_chat_route",
+        AsyncMock(return_value=("platform", None)),
+    )
+    monkeypatch.setattr(scheduler, "_admit_scheduled_turn", admitted)
+    monkeypatch.setattr(
+        scheduler,
+        "get_scheduler_client",
+        lambda: SimpleNamespace(add_copilot_turn_schedule=put_back),
+    )
+    monkeypatch.setattr(scheduler, "_drop_job_from_routine", dropped)
+
+    async def fire(account: Account, org_id: str, team_id: str | None) -> bool:
+        admitted.reset_mock()
+        args = scheduler.CopilotTurnJobArgs(
+            schedule_id=f"turn-{uuid.uuid4().hex[:8]}",
+            user_id=account.user_id,
+            session_id=None,
+            message="Check in on the launch",
+            run_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+            organization_id=org_id,
+            team_id=team_id,
+        )
+        await scheduler._execute_copilot_turn(**args.model_dump(mode="json"))
+        dropped.assert_not_awaited()
+        return admitted.await_count == 1
+
+    return fire
+
+
+@pytest.fixture
+def follow_up(monkeypatch: pytest.MonkeyPatch) -> Firing:
+    """Sweeps a finished subtask of the account's whose follow-up waits, in
+    a chat in the scope, and says whether the follow-up was delivered. What
+    the sweep reads besides the gate answers as for an open account."""
+    delivered = AsyncMock()
+    chat = SimpleNamespace(organization_id=None, team_id=None)
+    chats = MagicMock(
+        get_chat_session_status=AsyncMock(return_value="idle"),
+        get_chat_session_metadata=AsyncMock(return_value=chat),
+    )
+    monkeypatch.setattr(background_delivery, "chat_db", lambda: chats)
+    monkeypatch.setattr(
+        background_delivery, "is_user_refused", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(background_delivery, "keep_tree_alive", AsyncMock())
+    monkeypatch.setattr(background_delivery, "_deliver", delivered)
+    monkeypatch.setattr(background_delivery, "_refused_followups", {})
+
+    async def sweep(account: Account, org_id: str, team_id: str | None) -> bool:
+        delivered.reset_mock()
+        chat.organization_id, chat.team_id = org_id, team_id
+        task: Any = SimpleNamespace(
+            id=f"task-{uuid.uuid4().hex[:8]}",
+            user_id=account.user_id,
+            parent_session_id="parent-1",
+            child_session_id="child-1",
+            context=SimpleNamespace(
+                child_envelope=None, organization_id=org_id, team_id=team_id
+            ),
+            wake_suppressed=False,
+            outcome="completed",
+            followup_state="waiting",
+        )
+        await background_delivery._reconcile(task)
+        return delivered.await_count == 1
+
+    return sweep
+
+
 async def _switch_on(org_id: str, by: Account) -> None:
     await prisma.organizationaccess.create(
         data={"organizationId": org_id, "grantedByUserId": by.user_id}
@@ -184,6 +273,56 @@ async def test_a_switched_off_org_starts_no_scheduled_run_until_switched_back_on
     assert fired == [True, False, True]
 
 
+async def test_otto_starts_are_gated_as_a_workflow_schedule_is(
+    accounts: Accounts,
+    flag: _Flag,
+    firing: Firing,
+    otto_turn: Firing,
+    follow_up: Firing,
+):
+    """A member whose only way into organizations is the org itself. A
+    workflow schedule's firing, an Otto turn a schedule starts and a
+    follow-up get one answer each time: all start while the org is on, none
+    once it is switched off, all again when it is back on or the flag turns
+    on for them, and all in the member's own personal scope throughout."""
+    member, org_id, team_id = await _member_of_a_team_org(accounts)
+    admin = await accounts.personal()
+    starts = (firing, otto_turn, follow_up)
+
+    async def each_start(org: str, team: str | None) -> list[bool]:
+        _forget(member)
+        return [await start(member, org, team) for start in starts]
+
+    async def in_the_org_and_at_home() -> list[list[bool]]:
+        return [
+            await each_start(org_id, team_id),
+            await each_start(member.org_id, member.team_id),
+        ]
+
+    await _switch_on(org_id, admin)
+    on = await in_the_org_and_at_home()
+    await _switch_off(org_id)
+    off = await in_the_org_and_at_home()
+    await _switch_on(org_id, admin)
+    back_on = await in_the_org_and_at_home()
+    await _switch_off(org_id)
+    flag.on.add(member.user_id)
+    flag_on = await in_the_org_and_at_home()
+
+    everywhere, at_home_only = [[True] * 3] * 2, [[False] * 3, [True] * 3]
+    assert {
+        "on": on,
+        "off": off,
+        "back on": back_on,
+        "flag on": flag_on,
+    } == {
+        "on": everywhere,
+        "off": at_home_only,
+        "back on": everywhere,
+        "flag on": everywhere,
+    }
+
+
 async def test_a_flag_on_member_starts_in_an_org_switched_off_or_never_on(
     accounts: Accounts, flag: _Flag
 ):
@@ -223,15 +362,19 @@ async def test_a_flag_only_member_is_refused_once_the_flag_turns_off(
 
 
 async def test_an_unanswered_flag_holds_a_firing_until_it_answers(
-    accounts: Accounts, flag: _Flag, firing: Firing
+    accounts: Accounts,
+    flag: _Flag,
+    firing: Firing,
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    """PostHog can't answer for a person the flag alone lets in: their
-    schedule starts no run, counted as the flag unanswered, and is neither
-    removed nor anything stopped. Once the flag answers, the next tick fires
-    it."""
+    """PostHog, configured here, can't answer for a person the flag alone
+    lets in: their schedule starts no run, counted as the flag unanswered,
+    and is neither removed nor anything stopped. Once the flag answers, the
+    next tick fires it."""
     member, org_id, team_id = await _member_of_a_team_org(accounts)
     flag.on.add(member.user_id)
     flag.answering = False
+    monkeypatch.setattr(org_rollout.flag_backend, "is_configured", lambda: True)
     _forget(member)
     unanswered = _refused("schedule", "flag_unanswered")
     fired = [await firing(member, org_id, team_id)]
@@ -287,9 +430,9 @@ async def test_a_personal_owner_without_organizations_starts_at_home_only(
     is."""
     me = await accounts.personal()
     other_team = await accounts.team(me.org_id, me)
-    rollout_reads = AsyncMock(wraps=org_rollout.org_collaboration_enabled)
+    rollout_reads = AsyncMock(wraps=org_rollout.org_collaboration_answer)
     locks = MagicMock(side_effect=AssertionError("the gate takes no lock"))
-    monkeypatch.setattr(org_rollout, "org_collaboration_enabled", rollout_reads)
+    monkeypatch.setattr(org_rollout, "org_collaboration_answer", rollout_reads)
     monkeypatch.setattr(tenancy, "_lock_live_scope", locks)
     monkeypatch.setattr(tenancy, "_lock_advisory_scope", locks)
     _forget(me)

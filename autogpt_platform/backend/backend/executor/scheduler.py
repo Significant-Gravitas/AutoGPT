@@ -65,7 +65,11 @@ from backend.api.features.onboarding_dump.retention import (
     purge_expired_recordings,
 )
 from backend.api.features.onboarding_dump.storage import RECORDING_PURGE_INTERVAL
-from backend.api.org_rollout import background_start_allowed, background_start_refused
+from backend.api.org_rollout import (
+    BackgroundRefusal,
+    background_start_refusal,
+    count_refused_background_start,
+)
 from backend.blocks import get_blocks
 from backend.copilot.active_turns import ConcurrentTurnLimitError, SessionNotIdle
 from backend.copilot.at_reset import (
@@ -433,10 +437,11 @@ async def _execute_graph(**kwargs):
                 args.graph_id,
             )
             return
-        if not await background_start_allowed(
+        reason = await background_start_refusal(
             args.user_id, args.organization_id, args.team_id
-        ):
-            reason = await background_start_refused("schedule", args.user_id)
+        )
+        if reason is not None:
+            count_refused_background_start("schedule", reason)
             # Kept, not failed: the next tick asks again, so the schedule runs
             # once organizations are on for its owner again.
             logger.info(
@@ -835,6 +840,10 @@ async def _execute_copilot_turn(**kwargs):
                 args.schedule_id,
             )
             return
+        if await _organizations_refuse(args):
+            return
+        # Organizations on again: switched off later, its 90 days start over.
+        args = args.model_copy(update={"rollout_wait_count": 0})
         # Resolve the target session.  ``session_id=None`` means "fire into
         # a fresh chat" — create one now so the user has somewhere visible
         # for the scheduled message to land.  For an explicit session_id
@@ -983,6 +992,10 @@ async def _execute_copilot_turn(**kwargs):
                 scope_updates["expert_id"] = session.expert_id
             if scope_updates:
                 args = args.model_copy(update=scope_updates)
+            # A turn saved without a scope runs in its chat's, recovered just
+            # now: asked about that scope here, as any other turn was above.
+            if "organization_id" in scope_updates and await _organizations_refuse(args):
+                return
             if args.expert_id is not None:
                 expert_status = await _expert_scope_status(args.user_id, args.expert_id)
                 if expert_status != "active":
@@ -1297,8 +1310,14 @@ _USAGE_WAIT_SPREAD_SECONDS = 300
 # runs within the hour of the renewal; it gives up after 90 days.
 _PLAN_ENDED_RECHECK = timedelta(hours=1)
 _MAX_PLAN_ENDED_WAITS = 24 * 90
+# A one-shot Otto turn the organization rollout refused (organizations off for
+# its owner there, `background_start_refusal`) checks again hourly too, so it
+# runs within the hour of organizations coming back on; it gives up after 90
+# days.
+_ROLLOUT_RECHECK = timedelta(hours=1)
+_MAX_ROLLOUT_WAITS = 24 * 90
 _RetryKind = Literal[
-    "cap", "expert_lookup", "plan_lookup", "limits", "usage", "plan_ended"
+    "cap", "expert_lookup", "plan_lookup", "limits", "usage", "plan_ended", "rollout"
 ]
 # The job field that counts each kind of retry: the one list the retry path
 # and the plan hold read.
@@ -1309,11 +1328,14 @@ _RETRY_COUNT_FIELDS: dict[_RetryKind, str] = {
     "limits": "limits_retry_count",
     "usage": "usage_wait_count",
     "plan_ended": "plan_ended_wait_count",
+    "rollout": "rollout_wait_count",
 }
-# Every retry count but the plan's own, which each hourly re-check starts
-# over: only the re-checks count toward the hold's 90 days.
-_RETRIES_EACH_PLAN_RECHECK_STARTS_OVER = {
-    field: 0 for kind, field in _RETRY_COUNT_FIELDS.items() if kind != "plan_ended"
+# The holds that check again hourly, for up to 90 days each.
+_HOURLY_HOLDS: frozenset[_RetryKind] = frozenset({"plan_ended", "rollout"})
+# Every retry count but the holds' own, which each hourly re-check starts
+# over: only a hold's own re-checks count toward its 90 days.
+_RETRIES_EACH_HOURLY_RECHECK_STARTS_OVER = {
+    field: 0 for kind, field in _RETRY_COUNT_FIELDS.items() if kind not in _HOURLY_HOLDS
 }
 _MAX_RETRIES: dict[_RetryKind, int] = {
     "cap": _MAX_CAP_RETRIES,
@@ -1322,6 +1344,7 @@ _MAX_RETRIES: dict[_RetryKind, int] = {
     "limits": _MAX_LIMITS_RETRIES,
     "usage": _MAX_USAGE_WAITS,
     "plan_ended": _MAX_PLAN_ENDED_WAITS,
+    "rollout": _MAX_ROLLOUT_WAITS,
 }
 # How long a skipped run may spend telling its chat why. It holds a pooled
 # scheduler worker meanwhile, and the skip itself has already happened.
@@ -1395,11 +1418,26 @@ async def _hold_one_shot_until_plan_renewed(args: "CopilotTurnJobArgs") -> bool:
     hour into the hold and another a month later are two outages, not one
     job spending its retries, and must not add up to dropping it."""
     return await _reschedule_one_shot(
-        args.model_copy(update=_RETRIES_EACH_PLAN_RECHECK_STARTS_OVER),
+        args.model_copy(update=_RETRIES_EACH_HOURLY_RECHECK_STARTS_OVER),
         reason="ended organization plan",
         name_suffix="plan-wait",
         retry_kind="plan_ended",
         run_at=datetime.now(tz=timezone.utc) + _PLAN_ENDED_RECHECK,
+    )
+
+
+async def _hold_one_shot_until_organizations_are_on(
+    args: "CopilotTurnJobArgs",
+) -> bool:
+    """Keep a one-shot the organization rollout refused, checking again
+    hourly, so it runs once organizations are on for its owner there again
+    instead of being dropped, as one held for an ended plan does."""
+    return await _reschedule_one_shot(
+        args.model_copy(update=_RETRIES_EACH_HOURLY_RECHECK_STARTS_OVER),
+        reason="organizations off for its owner",
+        name_suffix="rollout-wait",
+        retry_kind="rollout",
+        run_at=datetime.now(tz=timezone.utc) + _ROLLOUT_RECHECK,
     )
 
 
@@ -1430,7 +1468,11 @@ async def _reschedule_one_shot(
         logger.log(
             # A limit that is still used up, or a plan still not renewed, is
             # the owner's state, not a fault.
-            (logging.INFO if retry_kind in ("usage", "plan_ended") else logging.ERROR),
+            (
+                logging.INFO
+                if retry_kind == "usage" or retry_kind in _HOURLY_HOLDS
+                else logging.ERROR
+            ),
             f"Dropping one-shot copilot turn for session "
             f"{_session_id_label(args)} — exhausted {max_retries} "
             f"retry/retries after {reason}",
@@ -1473,7 +1515,7 @@ async def _reschedule_one_shot(
             credential_pins=args.credential_pins,
             # And the filter the scheduling turn ran under.
             permissions=args.permissions,
-            plan_hold=retry_kind == "plan_ended",
+            plan_hold=retry_kind in _HOURLY_HOLDS,
         )
         logger.info(
             f"Rescheduled one-shot copilot turn for session "
@@ -1579,6 +1621,69 @@ _AT_RESET_CANCEL_SHARE_TIMEOUT_SECONDS = 2
 _MAX_AT_RESET_RETRIES = 12
 
 
+async def _otto_start_refusal(
+    args: "CopilotTurnJobArgs",
+) -> BackgroundRefusal | None:
+    """Why the organization rollout refuses an Otto turn a schedule starts
+    in its scope, or None when it may start: the answer a signed-in request
+    there gets (`background_start_refusal`), or ``unreadable`` when that
+    answer couldn't be read. A turn saved before turns had a scope names
+    none, and is asked again once its chat's scope is recovered; one into a
+    fresh chat runs as its owner's own, as the access read lets it. Asked
+    about no scope, the gate would refuse it for every account with
+    organizations off."""
+    if args.organization_id is None:
+        return None
+    try:
+        return await background_start_refusal(
+            args.user_id, args.organization_id, args.team_id
+        )
+    except Exception:
+        # Not knowing is no start: held as a refusal, a one-shot keeps its
+        # place instead of being lost once APScheduler has dropped it.
+        logger.warning(
+            f"Could not read whether organizations are on for scheduled copilot "
+            f"turn {args.schedule_id}",
+            exc_info=True,
+        )
+        return "unreadable"
+
+
+async def _organizations_refuse(args: "CopilotTurnJobArgs") -> bool:
+    """Whether the organization rollout refuses an Otto turn a schedule
+    starts (`_otto_start_refusal`); a refused one is skipped or held
+    (`_skip_otto_turn_organizations_refuse`)."""
+    refusal = await _otto_start_refusal(args)
+    if refusal is None:
+        return False
+    await _skip_otto_turn_organizations_refuse(args, refusal)
+    return True
+
+
+async def _skip_otto_turn_organizations_refuse(
+    args: "CopilotTurnJobArgs", refusal: BackgroundRefusal
+) -> None:
+    """Skip an Otto turn a schedule starts in a scope where organizations are
+    off for its owner (`background_start_refusal`), as a workflow schedule's
+    firing is skipped there: a cron schedule stays registered and asks again
+    at its next tick. APScheduler drops a one-shot once it fires, so a
+    one-shot checks again hourly, as one held for an ended plan does, and is
+    dropped after 90 days. The chat is told nothing: organizations off is
+    its owner's state everywhere, not this turn's."""
+    count_refused_background_start("otto_schedule", refusal)
+    if args.run_at is None:
+        outcome = "the schedule stays registered"
+    elif await _hold_one_shot_until_organizations_are_on(args):
+        outcome = "the one-shot checks again in an hour"
+    else:
+        outcome = "the one-shot is dropped"
+    logger.info(
+        f"Skipping scheduled copilot turn {args.schedule_id}: organizations are "
+        f"off for its owner in {args.organization_id}/{args.team_id} "
+        f"({refusal}); {outcome}"
+    )
+
+
 async def _execute_at_reset_turn(args: "CopilotTurnJobArgs", kind: AtResetKind) -> None:
     """Fire a "Resume at reset" or "Send at reset" the user set on a chat.
 
@@ -1591,6 +1696,13 @@ async def _execute_at_reset_turn(args: "CopilotTurnJobArgs", kind: AtResetKind) 
         chat = await _at_reset_chat(args)
         if chat is None:
             return
+        refusal = await _otto_start_refusal(args)
+        if refusal is not None:
+            count_refused_background_start("otto_schedule", refusal)
+            await _hold_at_reset_turn_until_organizations_are_on(args)
+            return
+        # Organizations on again: switched off later, its 90 days start over.
+        args = args.model_copy(update={"rollout_wait_count": 0})
         # Before the verdict, which would fire a chat on the person's own
         # connection into a read-only organization, or drop one on the
         # platform's for the allowance an ended plan leaves.
@@ -1748,6 +1860,32 @@ async def _hold_at_reset_turn_until_plan_renewed(args: "CopilotTurnJobArgs") -> 
     )
 
 
+async def _hold_at_reset_turn_until_organizations_are_on(
+    args: "CopilotTurnJobArgs",
+) -> None:
+    """Keep an at-reset turn in a scope where organizations are off for its
+    owner (`background_start_refusal`), checking again hourly, so it fires
+    within the hour of their coming back on; as one held for an ended plan
+    does, it gives up after 90 days."""
+    label = _session_id_label(args)
+    waits = args.rollout_wait_count
+    if waits >= _MAX_ROLLOUT_WAITS:
+        logger.info(
+            f"Dropping {args.purpose}-at-reset turn for session {label}: "
+            f"organizations were not on for its owner in {waits} hourly checks"
+        )
+        return
+    logger.info(
+        f"{args.purpose}-at-reset turn for session {label} waits: organizations "
+        "are off for its owner there; checking again in an hour"
+    )
+    await _readd_at_reset_turn(
+        args.model_copy(update={"rollout_wait_count": waits + 1}),
+        run_at=datetime.now(tz=timezone.utc) + _ROLLOUT_RECHECK,
+        retries=0,
+    )
+
+
 async def _rearm_at_reset_turn(args: "CopilotTurnJobArgs", *, reason: str) -> None:
     """Try an at-reset turn again in five minutes, a bounded number of times."""
     label = _session_id_label(args)
@@ -1809,6 +1947,7 @@ async def _put_back_at_reset_turn(
             user_timezone=args.user_timezone,
             cap_retry_count=retries,
             plan_ended_wait_count=args.plan_ended_wait_count,
+            rollout_wait_count=args.rollout_wait_count,
             organization_id=args.organization_id,
             team_id=args.team_id,
             expert_id=args.expert_id,
@@ -3127,6 +3266,9 @@ class CopilotTurnJobArgs(BaseModel):
     # How often a one-shot has already waited for its organization's ended
     # plan to be renewed.
     plan_ended_wait_count: int = 0
+    # How often a one-shot has already waited for organizations to be on for
+    # its owner there again (`background_start_refusal`).
+    rollout_wait_count: int = 0
     # Persisted so ``_reschedule_one_shot_after_cap`` can preserve the user's
     # timezone when re-creating a one-shot job after a concurrency-cap miss —
     # otherwise the rescheduled job's trigger defaults to UTC and the timezone
@@ -4345,6 +4487,7 @@ class Scheduler(AppService):
         routine_schedule_id: str | None = None,
         usage_wait_count: int = 0,
         plan_ended_wait_count: int = 0,
+        rollout_wait_count: int = 0,
         purpose: Literal["followup", "resume", "send"] = "followup",
         schedule_id: str | None = None,
         created_at: datetime | None = None,
@@ -4376,8 +4519,9 @@ class Scheduler(AppService):
         *permissions* is the filter of the turn making the schedule; every
         fire runs under it.
 
-        *plan_hold* marks the hourly re-check of a follow-up held for an
-        ended plan, which isn't recorded as a new follow-up.
+        *plan_hold* marks the hourly re-check of a held follow-up, held for
+        an ended plan or for organizations off for its owner, which isn't
+        recorded as a new follow-up.
         """
         # Mirror add_graph_execution_schedule: validate the expert scope at
         # creation (active, owned, PRIVATE) and pin the schedule to the
@@ -4411,6 +4555,7 @@ class Scheduler(AppService):
             limits_retry_count=limits_retry_count,
             usage_wait_count=usage_wait_count,
             plan_ended_wait_count=plan_ended_wait_count,
+            rollout_wait_count=rollout_wait_count,
             user_timezone=user_timezone,
             organization_id=organization_id,
             team_id=team_id,
@@ -4442,9 +4587,10 @@ class Scheduler(AppService):
         )
         # The feed and the schedule metrics count a follow-up when it is set,
         # and each time a refused fire is retried, but not each hourly
-        # re-check of one held for an ended plan, which would count it every
-        # hour for up to 90 days. An at-reset turn, put back under its own id
-        # whenever it can't fire yet, is never counted.
+        # re-check of one held for an ended plan or for organizations off,
+        # which would count it every hour for up to 90 days. An at-reset turn,
+        # put back under its own id whenever it can't fire yet, is never
+        # counted.
         if purpose == "followup" and not plan_hold:
             _record_copilot_turn_schedule_created(
                 job_args, job, title=name or message[:80] or "Follow-up"

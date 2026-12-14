@@ -1146,11 +1146,11 @@ async def test_expert_preset_trigger_fails_closed_when_tenancy_lookup_fails(mock
 
 @pytest.fixture(autouse=True)
 def allow_live_resource_access(mocker):
-    # The owner may start background work there too (`background_start_allowed`).
+    # The owner may start background work there too (`background_start_refusal`).
     mocker.patch.object(
         ingress_router,
-        "background_start_allowed",
-        new=AsyncMock(return_value=True),
+        "background_start_refusal",
+        new=AsyncMock(return_value=None),
     )
     return mocker.patch.object(
         ingress_router,

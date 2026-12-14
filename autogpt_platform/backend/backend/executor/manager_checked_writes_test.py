@@ -26,7 +26,7 @@ from backend.data.graph import Node
 from backend.data.model import GraphExecutionStats, NodeExecutionStats
 from backend.data.scoped_writes import ScopedWriteRefused
 from backend.executor.manager import ExecutionProcessor
-from backend.executor.manager_tenancy_test import RUN_SCOPE, named_scope
+from backend.executor.run_scope_test_support import RUN_SCOPE, named_scope
 from backend.executor.utils import LogMetadata, NodeExecutionProgress
 
 _GRAPH_EXEC_ID = str(uuid.uuid4())

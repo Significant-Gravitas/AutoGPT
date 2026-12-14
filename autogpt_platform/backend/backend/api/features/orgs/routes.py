@@ -20,7 +20,7 @@ from backend.api.live_auth import (
     requires_live_org_permission,
     requires_live_spend_view,
 )
-from backend.api.org_rollout import org_rollout_cleanup
+from backend.api.org_rollout import forget_personal_scope, org_rollout_cleanup
 from backend.data import org_spend
 from backend.data.entitlement import covering_org_to_open
 from backend.data.spend_view import SpendView
@@ -367,7 +367,11 @@ async def convert_org(
 ) -> OrgResponse:
     _verify_org_path(ctx, org_id)
     await require_org_creation(ctx.user_id)
-    return await org_db.convert_personal_org(org_id, ctx.user_id)
+    converted = await org_db.convert_personal_org(org_id, ctx.user_id)
+    # The account has a new personal org: the background start gate looks it
+    # up again rather than reading this one as personal.
+    forget_personal_scope(ctx.user_id)
+    return converted
 
 
 # --- Members ---

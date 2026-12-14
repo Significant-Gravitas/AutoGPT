@@ -27452,6 +27452,11 @@
             "title": "Plan Ended Wait Count",
             "default": 0
           },
+          "rollout_wait_count": {
+            "type": "integer",
+            "title": "Rollout Wait Count",
+            "default": 0
+          },
           "user_timezone": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "User Timezone"

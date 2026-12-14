@@ -56,9 +56,14 @@ def rollout_reads(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """Every read of the rollout, wherever it would be asked from, answering
     no: a write that asked would be refused."""
     reads = AsyncMock(return_value=False)
+
+    async def answer(user_id: str) -> tuple[bool, bool]:
+        return await reads(user_id), True
+
     monkeypatch.setattr(rollout, "org_collaboration_enabled", reads)
     monkeypatch.setattr(rollout, "has_org_access", reads)
     monkeypatch.setattr(org_rollout, "org_collaboration_enabled", reads)
+    monkeypatch.setattr(org_rollout, "org_collaboration_answer", answer)
     monkeypatch.setattr(org_access, "has_org_access", reads)
     return reads
 

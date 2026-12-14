@@ -8,7 +8,12 @@ from backend.data.org_access import (
     has_org_access_now,
     has_own_org_access,
 )
-from backend.util.feature_flag import Flag, _env_flag_override, is_feature_enabled
+from backend.util.feature_flag import (
+    Flag,
+    _env_flag_override,
+    evaluate_feature_flag,
+    is_feature_enabled,
+)
 
 
 async def require_org_collaboration(
@@ -41,6 +46,16 @@ async def org_collaboration_enabled(
     if await is_feature_enabled(Flag.SHOW_ORG_SETTINGS, user_id, default=False):
         return True
     return recheck_refusal and await org_access_granted_now(user_id)
+
+
+async def org_collaboration_answer(user_id: str) -> tuple[bool, bool]:
+    """``(enabled, authoritative)``: whether *user_id* may use organizations,
+    as `org_collaboration_enabled` reads it without its recheck, and whether
+    that answer is a real one. A no is authoritative unless the rollout flag
+    gave no answer and its default stood in (`evaluate_feature_flag`)."""
+    if await org_access_granted(user_id):
+        return True, True
+    return await evaluate_feature_flag(Flag.SHOW_ORG_SETTINGS, user_id, default=False)
 
 
 async def org_access_granted(user_id: str) -> bool:

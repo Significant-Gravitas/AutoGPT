@@ -24,7 +24,7 @@ def live_trigger():
 
     with (
         patch(f"{_PATH}.has_live_resource_access", AsyncMock(return_value=True)),
-        patch(f"{_PATH}.background_start_allowed", AsyncMock(return_value=True)),
+        patch(f"{_PATH}.background_start_refusal", AsyncMock(return_value=None)),
         patch(f"{_PATH}._live_preset_webhook_trigger", attached),
     ):
         yield
