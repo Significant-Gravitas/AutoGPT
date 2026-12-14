@@ -331,7 +331,7 @@ asyncio.run(main())
 
 It prints `COMPLETED {'greeting': ['Hello, Ada!']}`. Change the name and inputs to run one of your own agents.
 
-* `execution.status` is the status when the call returned. While the run is still going, the result carries `check_after_seconds`: about when the run should be done, worked out from how long the agent's recent runs took, between 5 and 60 seconds, or 10 seconds with no history. Call `view_agent_output` again then.
+* `execution.status` is the status when the call returned. While the run is still going, the result carries `check_after_seconds`, when to call `view_agent_output` again: about when the run should be done, worked out from how long the workflow's recent runs took. Once a run has taken longer than usual, it's a wait that grows with how far the run has overrun, so a stuck run is checked less and less often. It's between 5 and 60 seconds, or 10 seconds with no history.
 * Without `execution_id`, `view_agent_output` reads the agent's latest run and also lists recent runs in `available_executions`. Their statuses can lag behind, so read the status from `execution`.
 * Check for failure in two places. The result's `is_error` flag is set when a call fails or is refused: an unknown tool, a missing permission, an error inside the tool. A tool that ran but couldn't do what you asked, for example because an ID doesn't exist, returns an ordinary result whose JSON is `{"type": "error", "message": "..."}`. The `payload` helper above handles both.
 * `find_library_agent` returns `{"type": "no_results"}` when nothing matches.

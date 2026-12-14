@@ -117,10 +117,14 @@ def _past_run(status: ExecutionStatus, seconds: float) -> SimpleNamespace:
         ([_past_run(ExecutionStatus.COMPLETED, 30)], 33, 5),
         ([_past_run(ExecutionStatus.COMPLETED, 30)], 70, 40),
         ([_past_run(ExecutionStatus.COMPLETED, 30)], 1000, 60),
+        # Queued, not started yet: the whole median is still ahead.
+        ([_past_run(ExecutionStatus.COMPLETED, 30)], None, 30),
     ],
 )
 def test_a_running_run_says_when_to_check_back(recent, elapsed, expected):
-    running = SimpleNamespace(started_at=_NOW - timedelta(seconds=elapsed))
+    running = SimpleNamespace(
+        started_at=None if elapsed is None else _NOW - timedelta(seconds=elapsed)
+    )
 
     assert check_back_seconds(running, recent, now=_NOW) == expected
 

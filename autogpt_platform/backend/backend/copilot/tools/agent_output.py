@@ -77,8 +77,11 @@ def check_back_seconds(
         if execution.started_at
         else 0.0
     )
-    remaining = statistics.median(durations) - elapsed
-    return int(min(max(abs(remaining), _CHECK_BACK_MIN), _CHECK_BACK_MAX))
+    median = statistics.median(durations)
+    # Before the median, the time left; past it, as long again as the run has
+    # overrun, so a stuck run is asked about less and less often.
+    wait = median - elapsed if elapsed < median else elapsed - median
+    return int(min(max(wait, _CHECK_BACK_MIN), _CHECK_BACK_MAX))
 
 
 async def _finished_runs(
