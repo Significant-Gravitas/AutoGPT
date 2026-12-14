@@ -48,6 +48,7 @@ from backend.copilot.tools.models import (
     AgentOutputResponse,
     ErrorResponse,
     FolderDeletedResponse,
+    NoResultsResponse,
 )
 from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
 from backend.util.exceptions import GraphValidationError
@@ -705,6 +706,34 @@ async def test_a_client_gets_full_links_to_the_app(
         "https://app.example/library/agents/la-1",
         "No runs yet. Open it at https://app.example/library/agents/la-1.",
     )
+
+
+async def test_a_page_inside_the_clients_own_query_reaches_it_as_written(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """The server hands the call's own strings to the serializer, so a search
+    echoed in the reply keeps the client's words, while a page the tool names
+    on its own becomes a full link."""
+    mocker.patch.object(tool_models._config, "frontend_base_url", "https://app.example")
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("find_library_agent")),
+    )
+
+    async def answer(self, user_id, session, query: str = "", **kwargs):
+        return NoResultsResponse(
+            message=f"No workflows matching '{query}' found.",
+            suggestions=["Check your library at /library"],
+            session_id=None,
+        )
+
+    mocker.patch.object(type(TOOL_REGISTRY["find_library_agent"]), "_execute", answer)
+
+    result = await _call("find_library_agent", {"query": "search /library"})
+
+    reply = json.loads(result.content[0].text)
+    assert reply["message"] == "No workflows matching 'search /library' found."
+    assert reply["suggestions"] == ["Check your library at https://app.example/library"]
 
 
 async def test_a_workspace_path_that_looks_like_a_page_reaches_a_client_as_written(

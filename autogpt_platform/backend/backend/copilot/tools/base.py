@@ -44,6 +44,7 @@ from .models import (
     ResponseType,
     ToolResponseBase,
     answering_external_caller,
+    caller_strings,
 )
 
 if TYPE_CHECKING:
@@ -590,7 +591,9 @@ class BaseTool:
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
             answering_external_caller(
-                session.external_caller, not self.echoes_caller_paths
+                session.external_caller,
+                not self.echoes_caller_paths,
+                caller_strings(kwargs) if session.external_caller else (),
             ),
             tool_span(
                 self.name,

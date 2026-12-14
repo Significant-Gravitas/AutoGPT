@@ -1,7 +1,7 @@
 """Pydantic models for tool responses."""
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -188,6 +188,11 @@ _external_caller: ContextVar[bool] = ContextVar("tool_external_caller", default=
 # False while a tool runs whose text echoes the caller's own paths (the
 # workspace file tools): a file at /library is a path, not the Library page.
 _text_names_pages: ContextVar[bool] = ContextVar("tool_text_names_pages", default=True)
+# The strings the call sent, while its reply is serialized: a page inside one,
+# such as a search for "search /library", is the caller's text, not a link.
+_caller_strings: ContextVar[tuple[str, ...]] = ContextVar(
+    "tool_caller_strings", default=()
+)
 
 # Response fields that hold a path in the app.
 _APP_LINK_FIELDS = ("library_agent_link", "agent_page_link", "billing_url")
@@ -202,16 +207,15 @@ _APP_PAGES = (
     r"settings/[\w-]+",
     r"marketplace/agent/[\w{}-]+(?:/[\w{}-]+)?",
 )
-# One of those pages in a tool's text, not inside a file path, nor opening a
-# quoted value, which is how tools quote what the caller sent ('{query}', a
-# folder's name) and never a page of their own; or a full link, such as one a
-# fetched page carried, which is left as it is with any path in it. Matching the
-# link first keeps a page inside it from being taken. The scheme is bounded: an
-# MCP caller's own text is rewritten here, on the event loop, and an unbounded
-# one rescans a long run of scheme characters from every position in it.
+# One of those pages in a tool's text, not inside a file path; or a full link,
+# such as one a fetched page carried, which is left as it is with any path in
+# it. Matching the link first keeps a page inside it from being taken. The
+# scheme is bounded: an MCP caller's own text is rewritten here, on the event
+# loop, and an unbounded one rescans a long run of scheme characters from every
+# position in it.
 _LINK_OR_PAGE = re.compile(
     r"(?P<link>\b[A-Za-z][A-Za-z0-9+.-]{0,31}://\S+)"
-    rf"|(?P<page>(?<![\w/.:~'])/(?:{'|'.join(_APP_PAGES)})(?![\w/-]|\.\w))"
+    rf"|(?P<page>(?<![\w/.:~])/(?:{'|'.join(_APP_PAGES)})(?![\w/-]|\.\w))"
 )
 # Longer text is sent as written: a tool's own text is far shorter, so text this
 # long is mostly what the caller sent, echoed back.
@@ -225,18 +229,36 @@ FILES_PAGE = "/artifacts"
 
 @contextmanager
 def answering_external_caller(
-    external: bool, text_names_pages: bool = True
+    external: bool,
+    text_names_pages: bool = True,
+    caller_strings: tuple[str, ...] = (),
 ) -> Iterator[None]:
     """While open, a response leaves out its session_id and links to the app in
     full if `external`; its text's pages too, unless `text_names_pages` is
-    false for a tool whose text echoes the caller's paths."""
+    false for a tool whose text echoes the caller's paths. A page inside one of
+    `caller_strings`, the strings the call sent, stays as the caller wrote it."""
     token = _external_caller.set(external)
     pages = _text_names_pages.set(text_names_pages)
+    strings = _caller_strings.set(caller_strings)
     try:
         yield
     finally:
+        _caller_strings.reset(strings)
         _text_names_pages.reset(pages)
         _external_caller.reset(token)
+
+
+def caller_strings(args: Mapping[str, Any]) -> tuple[str, ...]:
+    """The strings a call sent, alone or in a list, which its reply may echo."""
+    strings = [value for value in args.values() if isinstance(value, str)]
+    strings += [
+        item
+        for value in args.values()
+        if isinstance(value, list)
+        for item in value
+        if isinstance(item, str)
+    ]
+    return tuple(strings)
 
 
 def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
@@ -255,16 +277,44 @@ def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
     if not _text_names_pages.get():
         return data
     if message := data.get("message"):
-        data["message"] = _pages_in_full(message, app)
+        data["message"] = _pages_in_full(message, app, _caller_strings.get())
     if suggestions := data.get("suggestions"):
         data["suggestions"] = [_pages_in_full(text, app) for text in suggestions]
     return data
 
 
-def _pages_in_full(text: str, app: str) -> str:
+def _pages_in_full(text: str, app: str, echoed: tuple[str, ...] = ()) -> str:
+    """`text` with each page in the app as a full link, but a page inside one
+    of the `echoed` strings, which the text repeats from the caller."""
     if len(text) > _MAX_REWRITTEN_CHARS:
         return text
-    return _LINK_OR_PAGE.sub(lambda m: m.group("link") or app + m.group("page"), text)
+    kept = _echoed_spans(text, echoed)
+
+    def in_full(match: re.Match[str]) -> str:
+        if match.group("link") or kept[match.start()]:
+            return match.group(0)
+        return app + match.group("page")
+
+    return _LINK_OR_PAGE.sub(in_full, text)
+
+
+def _echoed_spans(text: str, echoed: tuple[str, ...]) -> bytearray:
+    """Marks the text's characters that repeat an echoed string naming a page,
+    as sent or stripped, as tools often strip what they echo."""
+    marks = bytearray(len(text))
+    candidates = {value for string in echoed for value in (string, string.strip())}
+    for value in candidates:
+        if not value or len(value) > len(text) or not _names_a_page(value):
+            continue
+        start = text.find(value)
+        while start != -1:
+            marks[start : start + len(value)] = b"\x01" * len(value)
+            start = text.find(value, start + len(value))
+    return marks
+
+
+def _names_a_page(value: str) -> bool:
+    return any(match.group("page") for match in _LINK_OR_PAGE.finditer(value))
 
 
 # Base response model

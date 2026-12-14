@@ -18,6 +18,7 @@ from backend.copilot.tools.models import (
     PlatformInfoResponse,
     ToolResponseBase,
     answering_external_caller,
+    caller_strings,
 )
 from backend.copilot.tools.workspace_files import (
     WorkspaceFileMetadataResponse,
@@ -156,17 +157,53 @@ def test_an_external_caller_reads_a_page_in_the_text_as_a_full_link(
         "A full link elsewhere: https://example.com/library/agents/la-1",
         "A page inside a full link: https://example.com/?next=/library",
         "The /settings command, which no tool names as a page",
-        "Folder '/library' created successfully!",
-        "No workflows matching '/library/agents/la-1' found in your library.",
         "A scheme after a run: 1-https://example.com/?next=/library",
     ],
 )
 def test_text_that_names_no_page_in_the_app_reaches_an_external_caller_as_is(
     text: str,
 ):
-    """A file path or a full link is not a page in the app, and a quoted value
-    is what the caller sent, such as a folder's name or a search."""
+    """A file path or a full link is not a page in the app."""
     assert _as_sent(ErrorResponse(message=text), external=True)["message"] == text
+
+
+@pytest.mark.parametrize(
+    "sent, text, as_sent",
+    [
+        (
+            "search /library",
+            "No workflows matching 'search /library' found. Check /library.",
+            f"No workflows matching 'search /library' found. Check {APP}/library.",
+        ),
+        (
+            "  /library/agents/la-1 ",
+            "Library workflow '/library/agents/la-1' not found",
+            "Library workflow '/library/agents/la-1' not found",
+        ),
+    ],
+    ids=["a page inside a query of several words", "a value the tool stripped"],
+)
+def test_a_page_inside_what_the_caller_sent_stays_as_written(
+    sent: str, text: str, as_sent: str
+):
+    """A search for "search /library" is the caller's own text, as is a value
+    the tool trimmed before echoing it; a page the tool names beside it still
+    becomes a full link, and so does one in a suggestion."""
+    response = NoResultsResponse(
+        message=text, suggestions=["Check your library at /library"]
+    )
+
+    with answering_external_caller(True, caller_strings=(sent,)):
+        dumped = json.loads(response.model_dump_json(exclude_none=True))
+
+    assert dumped["message"] == as_sent
+    assert dumped["suggestions"] == [f"Check your library at {APP}/library"]
+
+
+def test_the_strings_a_call_sent_are_read_alone_and_in_lists():
+    args = {"query": "search /library", "agent_ids": ["la-1", 2], "page": 3}
+
+    assert caller_strings(args) == ("search /library", "la-1")
 
 
 def test_an_external_caller_reads_a_suggestion_with_a_full_link():
