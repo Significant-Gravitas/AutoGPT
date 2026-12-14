@@ -180,8 +180,17 @@ def test_text_that_names_no_page_in_the_app_reaches_an_external_caller_as_is(
             "Library workflow '/library/agents/la-1' not found",
             "Library workflow '/library/agents/la-1' not found",
         ),
+        (
+            "/library",
+            "Found one for '/library': open it at /library/agents/la-1.",
+            f"Found one for '/library': open it at {APP}/library/agents/la-1.",
+        ),
     ],
-    ids=["a page inside a query of several words", "a value the tool stripped"],
+    ids=[
+        "a page inside a query of several words",
+        "a value the tool stripped",
+        "the tool's longer page that starts with the query",
+    ],
 )
 def test_a_page_inside_what_the_caller_sent_stays_as_written(
     sent: str, text: str, as_sent: str

@@ -284,14 +284,16 @@ def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _pages_in_full(text: str, app: str, echoed: tuple[str, ...] = ()) -> str:
-    """`text` with each page in the app as a full link, but a page inside one
-    of the `echoed` strings, which the text repeats from the caller."""
+    """`text` with each page in the app as a full link, but a page wholly inside
+    one of the `echoed` strings, which the text repeats from the caller: a
+    longer page that only starts with one, such as the tool's own
+    /library/agents/<id> after a search for /library, is the tool's."""
     if len(text) > _MAX_REWRITTEN_CHARS:
         return text
     kept = _echoed_spans(text, echoed)
 
     def in_full(match: re.Match[str]) -> str:
-        if match.group("link") or kept[match.start()]:
+        if match.group("link") or 0 not in kept[match.start() : match.end()]:
             return match.group(0)
         return app + match.group("page")
 
