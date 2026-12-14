@@ -304,6 +304,10 @@ async def _charge_block_credits(
             input=cost_filter,
             reason="copilot_block_execution",
         ),
+        # Minted once for the debit: the database manager's client sends it
+        # again with the same key when an answer is lost, and the key keeps
+        # the resend from debiting twice.
+        transaction_key=str(uuid.uuid4()),
     )
     try:
         # Before the expert metering, which can fail after the debit landed.

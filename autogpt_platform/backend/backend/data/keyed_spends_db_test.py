@@ -1,0 +1,319 @@
+"""A spend sent twice, against Postgres, through the database manager's own
+app and the retrying client its callers use.
+
+The client sends a call again when its answer is lost. The spend's caller
+mints one key for the charge, and the resend carries it (`transaction_key`):
+on each ledger the debit and its row, keyed by it, are one statement, so a key
+already in the ledger rolls the second debit back, and the spend answers with
+the balance the first one left.
+"""
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import timedelta
+
+import httpx
+import pytest
+import pytest_asyncio
+from prisma.enums import CreditTransactionType
+from prisma.models import CreditTransaction, OrgBalance, OrgCreditTransaction
+
+from backend.api.request_path.conftest import Accounts
+from backend.data import credit
+from backend.data.acting_for import acting_for
+from backend.data.checked_writes_test_helpers import database_manager
+from backend.data.credit import UsageTransactionMetadata
+from backend.data.db import prisma
+from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
+from backend.data.org_credit import get_org_credits
+from backend.data.scoped_writes_test import AnotherProcess
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+SPEND = UsageTransactionMetadata(
+    graph_exec_id="graph-exec-1", graph_id="graph-1", node_exec_id="node-exec-1"
+)
+COST = 600
+# Far above anything here takes, so a wrong answer fails rather than hangs.
+WAIT = timedelta(seconds=30)
+
+
+class _LosesTheFirstAnswer(AnotherProcess):
+    """Serves the app as another process would, but loses the answer to the
+    first call of *method* on its way back: the call is made and committed,
+    and the client sees the connection drop, as a lost answer looks, so it
+    sends the call again."""
+
+    def __init__(self, app, method: str) -> None:
+        super().__init__(app)
+        self.method = method
+        self.lost: list[str] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await super().handle_async_request(request)
+        if request.url.path.endswith(f"/{self.method}") and not self.lost:
+            self.lost.append(self.method)
+            await response.aclose()
+            raise httpx.ReadError("the answer was lost", request=request)
+        return response
+
+
+class _Ledger:
+    """One wallet a spend can debit: the user's own (``user``), or a team
+    org's balance (``org``), with what reads and debits it."""
+
+    def __init__(self, kind: str, accounts: Accounts) -> None:
+        self.kind = kind
+        self.accounts = accounts
+        self.user_id = self.org_id = self.team_id = ""
+
+    async def opened(self, balance: int) -> "_Ledger":
+        owner = await self.accounts.personal()
+        if self.kind == "user":
+            self.user_id, self.org_id, self.team_id = (
+                owner.user_id,
+                owner.org_id,
+                owner.team_id,
+            )
+            await prisma.userbalance.upsert(
+                where={"userId": owner.user_id},
+                data={
+                    "create": {"userId": owner.user_id, "balance": balance},
+                    "update": {"balance": balance},
+                },
+            )
+            return self
+        member = await self.accounts.personal()
+        self.org_id, self.team_id = await self.accounts.team_org(owner)
+        await self.accounts.join(member, self.org_id, self.team_id)
+        self.user_id = member.user_id
+        await OrgBalance.prisma().upsert(
+            where={"orgId": self.org_id},
+            data={
+                "create": {"orgId": self.org_id, "balance": balance},
+                "update": {"balance": balance},
+            },
+        )
+        return self
+
+    @property
+    def method(self) -> str:
+        return "spend_credits" if self.kind == "user" else "spend_org_credits"
+
+    async def spend(self, client: DatabaseManagerAsyncClient, key: str) -> int:
+        """Spend ``COST`` with *key*, as the run's pre-flight charge does: in
+        the run's scope, so the database manager checks it in its call."""
+        with acting_for(self.user_id, self.org_id, self.team_id, "execute"):
+            if self.kind == "user":
+                return await client.spend_credits(
+                    user_id=self.user_id,
+                    cost=COST,
+                    metadata=SPEND,
+                    transaction_key=key,
+                )
+            return await client.spend_org_credits(
+                org_id=self.org_id,
+                user_id=self.user_id,
+                cost=COST,
+                metadata=SPEND,
+                team_id=self.team_id,
+                transaction_key=key,
+            )
+
+    async def balance(self) -> int:
+        if self.kind == "user":
+            row = await prisma.userbalance.find_unique_or_raise(
+                where={"userId": self.user_id}
+            )
+            return row.balance
+        return await get_org_credits(self.org_id)
+
+    async def rows(self) -> list[int]:
+        """The amount of each of the ledger's usage rows."""
+        if self.kind == "user":
+            spent = await CreditTransaction.prisma().find_many(
+                where={"userId": self.user_id}
+            )
+        else:
+            spent = await OrgCreditTransaction.prisma().find_many(
+                where={"orgId": self.org_id}
+            )
+        return [row.amount for row in spent]
+
+    async def clean_up(self) -> None:
+        if self.kind == "user":
+            await CreditTransaction.prisma().delete_many(where={"userId": self.user_id})
+            await prisma.userbalance.delete_many(where={"userId": self.user_id})
+            return
+        await OrgCreditTransaction.prisma().delete_many(where={"orgId": self.org_id})
+        await OrgBalance.prisma().delete_many(where={"orgId": self.org_id})
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def accounts() -> AsyncIterator[Accounts]:
+    connected_here = not prisma.is_connected()
+    if connected_here:
+        await prisma.connect()
+    made = Accounts()
+    try:
+        yield made
+    finally:
+        try:
+            await made.clean_up()
+        finally:
+            if connected_here:
+                await prisma.disconnect()
+
+
+@pytest_asyncio.fixture(loop_scope="session", params=["user", "org"])
+async def ledger(
+    request: pytest.FixtureRequest, accounts: Accounts
+) -> AsyncIterator[_Ledger]:
+    made = _Ledger(request.param, accounts)
+    try:
+        yield made
+    finally:
+        await made.clean_up()
+
+
+@pytest.fixture(autouse=True)
+def credits_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A spend is free where credits are off.
+    monkeypatch.setattr(credit.settings.config, "enable_credit", True)
+
+
+@pytest.mark.parametrize("balance", [2 * COST, COST], ids=["room for two", "one"])
+async def test_a_spend_whose_answer_is_lost_is_sent_again_and_debited_once(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, balance: int
+):
+    """The spend is made, and its answer is lost on the way back. The client
+    sends it again with the same key: the ledger has that key, so nothing is
+    debited again, and the resend answers with the balance the spend left.
+    That holds whether the balance has room for the spend twice, when the
+    second debit is rolled back on the key, or only once, when the balance
+    refuses it."""
+    await ledger.opened(balance)
+    transport = _LosesTheFirstAnswer(
+        DatabaseManager().build_fastapi_app(), ledger.method
+    )
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        returned = await ledger.spend(client, str(uuid.uuid4()))
+
+    assert {
+        "lost": transport.lost,
+        "answers": transport.statuses,
+        "returned": returned,
+        "balance": await ledger.balance(),
+        "rows": await ledger.rows(),
+    } == {
+        "lost": [ledger.method],
+        "answers": [200, 200],
+        "returned": balance - COST,
+        "balance": balance - COST,
+        "rows": [-COST],
+    }
+
+
+async def test_two_sends_of_one_spend_at_once_debit_it_once(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
+):
+    """Two sends of one spend reach the ledger together: both wait on the
+    balance's row lock, held here until both are waiting. The first debits;
+    the second, under the same key, is rolled back and answers with the
+    balance the first left, though the balance has room for both."""
+    await ledger.opened(2 * COST)
+    key = str(uuid.uuid4())
+
+    async with database_manager(monkeypatch) as (client, _):
+        async with _the_balance_held(ledger) as release:
+            sends = asyncio.gather(ledger.spend(client, key), ledger.spend(client, key))
+            try:
+                await _until_waiting_on_the_balance(2)
+            finally:
+                release()
+                returned = await sends
+
+    assert {
+        "returned": returned,
+        "balance": await ledger.balance(),
+        "rows": await ledger.rows(),
+    } == {"returned": [COST, COST], "balance": COST, "rows": [-COST]}
+
+
+async def test_an_org_debit_whose_row_cant_be_written_debits_nothing(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The ledger already has a row under the spend's key, so its row can't
+    be written: the debit, in the same statement, rolls back with it, and the
+    balance is left as it was. The spend answers with the balance that row
+    recorded, as a resend of a spend made earlier does."""
+    ledger = await _Ledger("org", accounts).opened(1000)
+    key = str(uuid.uuid4())
+    await prisma.orgcredittransaction.create(
+        data={
+            "transactionKey": key,
+            "orgId": ledger.org_id,
+            "initiatedByUserId": ledger.user_id,
+            "amount": -COST,
+            "type": CreditTransactionType.USAGE,
+            "runningBalance": 400,
+        }
+    )
+    try:
+        async with database_manager(monkeypatch) as (client, _):
+            returned = await ledger.spend(client, key)
+
+        assert {
+            "returned": returned,
+            "balance": await ledger.balance(),
+            "rows": await ledger.rows(),
+        } == {"returned": 400, "balance": 1000, "rows": [-COST]}
+    finally:
+        await ledger.clean_up()
+
+
+@asynccontextmanager
+async def _the_balance_held(ledger: _Ledger):
+    """Hold the ledger's balance row locked, in a transaction of its own, as
+    a spend under way does, until the yielded call lets it go."""
+    held, release = asyncio.Event(), asyncio.Event()
+    table, column, owner = (
+        ("UserBalance", "userId", ledger.user_id)
+        if ledger.kind == "user"
+        else ("OrgBalance", "orgId", ledger.org_id)
+    )
+
+    async def hold() -> None:
+        async with prisma.tx(timeout=WAIT * 2) as tx:
+            await tx.query_raw(
+                f'SELECT "balance" FROM "{table}" WHERE "{column}" = $1 FOR UPDATE',
+                owner,
+            )
+            held.set()
+            await release.wait()
+
+    holding = asyncio.create_task(hold())
+    try:
+        async with asyncio.timeout(WAIT.total_seconds()):
+            await held.wait()
+        yield release.set
+    finally:
+        release.set()
+        await holding
+
+
+async def _until_waiting_on_the_balance(count: int) -> None:
+    """Return once *count* statements are waiting for a balance row's lock."""
+    async with asyncio.timeout(WAIT.total_seconds()):
+        while True:
+            (waiting,) = await prisma.query_raw(
+                "SELECT count(*)::int AS n FROM pg_stat_activity "
+                "WHERE wait_event_type = 'Lock' "
+                "AND (query LIKE '%\"UserBalance\"%' OR query LIKE '%\"OrgBalance\"%')"
+            )
+            if waiting["n"] >= count:
+                return
+            await asyncio.sleep(0.05)

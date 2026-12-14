@@ -254,6 +254,7 @@ class UserCreditBase(ABC):
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         """
         Spend the credits for the user based on the cost.
@@ -268,6 +269,12 @@ class UserCreditBase(ABC):
                 balance may go negative — used by post-flight reconciliation
                 so a delta charge that exceeds the wallet is captured as
                 debt instead of silently leaking.
+            transaction_key (str | None): A key the caller mints once per
+                charge, and sends again with it when the charge is sent
+                again, as the database manager's client does when an answer
+                is lost. A spend whose key is already in the ledger was made:
+                it debits nothing again and returns the balance it left. None
+                makes each call a spend of its own.
 
         Returns:
             int: The remaining balance.
@@ -866,18 +873,31 @@ class UserCredit(UserCreditBase):
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         user_id = self._billing_user(user_id)
         if cost == 0:
             return 0
 
-        balance, _ = await self._add_transaction(
-            user_id=user_id,
-            amount=-cost,
-            transaction_type=CreditTransactionType.USAGE,
-            metadata=SafeJson(metadata.model_dump()),
-            fail_insufficient_credits=fail_insufficient_credits,
-        )
+        try:
+            balance, _ = await self._add_transaction(
+                user_id=user_id,
+                amount=-cost,
+                transaction_type=CreditTransactionType.USAGE,
+                metadata=SafeJson(metadata.model_dump()),
+                fail_insufficient_credits=fail_insufficient_credits,
+                transaction_key=transaction_key,
+            )
+        except (UniqueViolationError, InsufficientBalanceError):
+            # The debit and its row are one statement, so a key already in
+            # the ledger rolls this one back. A balance the first send spent
+            # down refuses this one instead.
+            spent = await self._balance_left_by(user_id, transaction_key)
+            if spent is None:
+                raise
+            # An earlier send of this spend made it, and its answer was lost:
+            # it isn't debited, or topped up, again.
+            return spent
 
         # The debit is committed, so nothing after it may fail the call: the
         # database manager's client retries a failed spend, debiting it again.
@@ -893,6 +913,27 @@ class UserCredit(UserCreditBase):
         # write's barrier has let go, so its bounds never cut it off.
         await after_the_check(top_up)
         return balance
+
+    async def _balance_left_by(
+        self, user_id: str, transaction_key: str | None
+    ) -> int | None:
+        """The balance the spend keyed *transaction_key* left, when the ledger
+        has it; None when it doesn't, or for no key."""
+        if transaction_key is None:
+            return None
+        spent = await CreditTransaction.prisma().find_unique(
+            where={
+                "creditTransactionIdentifier": {
+                    "transactionKey": transaction_key,
+                    "userId": user_id,
+                }
+            }
+        )
+        if spent is None:
+            return None
+        if spent.runningBalance is None:
+            return (await self._get_credits(user_id))[0]
+        return spent.runningBalance
 
     async def _auto_top_up_after_spend(
         self, user_id: str, balance: int, metadata: UsageTransactionMetadata

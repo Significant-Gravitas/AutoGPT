@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 import stripe
 from prisma.enums import CreditTransactionType
+from prisma.errors import DataError
 from prisma.types import OrgCreditTransactionWhereInput
 from pydantic import BaseModel
 
@@ -24,13 +25,14 @@ from backend.data.credit import (
 )
 from backend.data.credit_history import get_credit_history
 from backend.data.db import prisma
+from backend.data.db_errors import UNIQUE_VIOLATION, sqlstate
 from backend.data.model import RefundRequest, TransactionHistory
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.spend_view import SpendView
 from backend.data.stripe_client import stripe_call
 from backend.util.cache import cached
 from backend.util.exceptions import InsufficientBalanceError
-from backend.util.json import SafeJson
+from backend.util.json import SafeJson, dumps
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +96,7 @@ async def spend_org_credits(
     team_id: str | None = None,
     metadata: dict | None = None,
     fail_insufficient_credits: bool = True,
+    transaction_key: str | None = None,
 ) -> int:
     """Atomically spend credits from the org balance.
 
@@ -109,8 +112,13 @@ async def spend_org_credits(
     balance negative instead of raising — reconciliation records real
     provider debt rather than leaking it.
 
-    Uses a single UPDATE ... WHERE balance >= $amount to prevent race
-    conditions. If the UPDATE affects 0 rows, the balance is insufficient.
+    The balance change and its ledger row are one statement, so they land or
+    fail together: a debit guarded by ``WHERE balance >= amount`` that
+    matches no row records nothing. *transaction_key*, minted once per charge
+    by the caller and sent again with it, keys the row
+    (`UserCreditBase.spend_credits`): a spend whose key is already in the
+    ledger fails on its primary key, rolling its own debit back, and returns
+    the balance the first one left.
 
     Returns:
         The remaining balance.
@@ -139,77 +147,109 @@ async def spend_org_credits(
             cost=amount,
             metadata=UsageTransactionMetadata.model_validate(metadata or {}),
             fail_insufficient_credits=fail_insufficient_credits,
+            transaction_key=transaction_key,
         )
 
     if amount == 0:
         return await get_org_credits(org_id)
 
-    if amount > 0 and fail_insufficient_credits:
-        # Atomic deduct — only succeeds if balance >= amount.
-        # Uses RETURNING to get the new balance in the same statement,
-        # avoiding a stale read from a separate query.
+    duplicate: DataError | None = None
+    try:
         result = await prisma.query_raw(
-            """
-            UPDATE "OrgBalance"
-            SET "balance" = "balance" - $1, "updatedAt" = NOW()
-            WHERE "orgId" = $2 AND "balance" >= $1
-            RETURNING "balance"
-            """,
+            # Only a spend that must not overdraw is guarded; a refund
+            # (amount < 0) or a debt-permitted spend always lands, creating the
+            # balance row if needed.
+            _GUARDED_SPEND if amount > 0 and fail_insufficient_credits else _SPEND,
             amount,
             org_id,
+            transaction_key,
+            user_id,
+            team_id,
+            dumps(SafeJson(metadata).data) if metadata else None,
         )
-    else:
-        # Refund (amount < 0) or debt-permitted spend: unguarded upsert so
-        # the adjustment always lands, creating the balance row if needed.
-        result = await prisma.query_raw(
-            """
-            INSERT INTO "OrgBalance" ("orgId", "balance", "updatedAt")
-            VALUES ($2, $1, NOW())
-            ON CONFLICT ("orgId")
-            DO UPDATE SET "balance" = "OrgBalance"."balance" + $1,
-                          "updatedAt" = NOW()
-            RETURNING "balance"
-            """,
-            -amount,
-            org_id,
-        )
+    except DataError as error:
+        if transaction_key is None or sqlstate(error) != UNIQUE_VIOLATION:
+            raise
+        result, duplicate = [], error
+    if result:
+        return result[0]["balance"]
 
-    if not result:
-        # No row matched — insufficient balance
-        current = await get_org_credits(org_id)
-        raise InsufficientBalanceError(
-            f"Organization has {current} credits but needs {amount}",
-            user_id=user_id,
-            balance=current,
-            amount=amount,
-        )
+    spent = await _balance_left_by(org_id, transaction_key)
+    if spent is not None:
+        # An earlier send of this spend made it, and its answer was lost.
+        return spent
+    if duplicate is not None:
+        raise duplicate
+    # No row matched — insufficient balance
+    current = await get_org_credits(org_id)
+    raise InsufficientBalanceError(
+        f"Organization has {current} credits but needs {amount}",
+        user_id=user_id,
+        balance=current,
+        amount=amount,
+    )
 
-    new_balance = result[0]["balance"]
 
-    # Record the transaction
-    tx_data: dict = {
-        "orgId": org_id,
-        "initiatedByUserId": user_id,
-        "amount": -amount,
-        "type": CreditTransactionType.USAGE,
-        "runningBalance": new_balance,
-    }
-    if team_id:
-        tx_data["teamId"] = team_id
-    if metadata:
-        tx_data["metadata"] = SafeJson(metadata)
+# The balance change and its ledger row, in one statement: $1 the amount
+# spent, $2 the org, $3 the transaction key (None for a fresh one), $4 who
+# spent, $5 the team, $6 the metadata as JSON. Each returns the balance left,
+# or no row when the guarded debit's balance can't cover it.
+_RECORD = """
+    INSERT INTO "OrgCreditTransaction" (
+        "transactionKey", "orgId", "initiatedByUserId", "teamId", "amount",
+        "type", "runningBalance", "metadata"
+    )
+    SELECT
+        COALESCE($3::text, gen_random_uuid()::text), $2::text, $4::text, $5::text,
+        -$1::int, 'USAGE'::"CreditTransactionType", changed."balance",
+        $6::jsonb
+    FROM changed
+    RETURNING "runningBalance" AS "balance"
+"""
+_GUARDED_SPEND = (
+    """
+    WITH changed AS (
+        UPDATE "OrgBalance"
+        SET "balance" = "balance" - $1, "updatedAt" = NOW()
+        WHERE "orgId" = $2 AND "balance" >= $1
+        RETURNING "balance"
+    )
+    """
+    + _RECORD
+)
+_SPEND = (
+    """
+    WITH changed AS (
+        INSERT INTO "OrgBalance" ("orgId", "balance", "updatedAt")
+        VALUES ($2, -$1::int, NOW())
+        ON CONFLICT ("orgId")
+        DO UPDATE SET "balance" = "OrgBalance"."balance" - $1,
+                      "updatedAt" = NOW()
+        RETURNING "balance"
+    )
+    """
+    + _RECORD
+)
 
-    # The balance change is committed, so a failed ledger write must not fail
-    # the call: the database manager's client would retry it, changing the
-    # balance again.
-    try:
-        await prisma.orgcredittransaction.create(data=tx_data)
-    except Exception:
-        logger.exception(
-            f"Could not record the usage of org {org_id} (user {user_id}, team "
-            f"{team_id}): {amount} credits, balance now {new_balance}"
-        )
-    return new_balance
+
+async def _balance_left_by(org_id: str, transaction_key: str | None) -> int | None:
+    """The balance the org spend keyed *transaction_key* left, when the ledger
+    has it; None when it doesn't, or for no key."""
+    if transaction_key is None:
+        return None
+    spent = await prisma.orgcredittransaction.find_unique(
+        where={
+            "orgCreditTransactionIdentifier": {
+                "transactionKey": transaction_key,
+                "orgId": org_id,
+            }
+        }
+    )
+    if spent is None:
+        return None
+    if spent.runningBalance is None:
+        return await get_org_credits(org_id)
+    return spent.runningBalance
 
 
 async def top_up_org_credits(
@@ -428,6 +468,7 @@ class OrgCreditModel(UserCreditBase):
         cost: int,
         metadata: UsageTransactionMetadata,
         fail_insufficient_credits: bool = True,
+        transaction_key: str | None = None,
     ) -> int:
         return await spend_org_credits(
             self._org_id,
@@ -435,6 +476,7 @@ class OrgCreditModel(UserCreditBase):
             cost,
             metadata=metadata.model_dump(),
             fail_insufficient_credits=fail_insufficient_credits,
+            transaction_key=transaction_key,
         )
 
     async def top_up_credits(

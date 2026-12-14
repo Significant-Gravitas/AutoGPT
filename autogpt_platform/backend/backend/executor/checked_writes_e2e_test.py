@@ -9,6 +9,9 @@ what it was billed, and, for a team-org run whose member is removed while it
 runs, that nothing it wrote came after the removal. A team-org run whose org
 is switched off while it runs finishes, billed for every step: a switch-off
 stops what starts next (`backend.api.org_rollout.background_start_allowed`).
+A run whose charge is answered and the answer lost on its way back is billed
+once for that step all the same: the executor's client sends the charge
+again, with the key the charge was minted with, and the ledger has it.
 """
 
 import asyncio
@@ -61,11 +64,15 @@ WAITING_STEP_SECONDS = 20
 # waiting, lands in well under a second, twenty times inside the wait.
 SWITCHED_OFF_STEP_COST = 120
 SWITCH_OFF_WAIT_SECONDS = WAITING_STEP_SECONDS
+# The lost-answer test's steps, priced at $1.20 each too.
+KEYED_STEP_COST = 120
 POD_DEADLINE = 600
 
 EXECUTOR_POD = textwrap.dedent(
     """
     import os, sys, threading, uuid
+
+    import httpx
 
     from backend.blocks._base import BlockCost, BlockCostType
     from backend.blocks.basic import StoreValueBlock
@@ -83,6 +90,22 @@ EXECUTOR_POD = textwrap.dedent(
             BLOCK_COSTS[block] = [
                 BlockCost(cost_amount=int(cost), cost_type=BlockCostType.RUN)
             ]
+    # The answer to the first call the test names is lost on its way back,
+    # once the database manager has made the call, as a dropped connection
+    # loses it: the executor's client sends the call again.
+    if lose := os.environ.get("E2E_LOSE_ANSWER_TO"):
+        send, lost = httpx.HTTPTransport.handle_request, []
+
+        def losing(transport, request):
+            response = send(transport, request)
+            if request.url.path.endswith("/" + lose) and not lost:
+                lost.append(lose)
+                response.close()
+                print(f"E2E lost the answer to {lose}", flush=True)
+                raise httpx.ReadError("the answer was lost", request=request)
+            return response
+
+        httpx.HTTPTransport.handle_request = losing
     entry = GraphExecutionEntry.model_validate_json(sys.stdin.read())
     with DatabaseManager():
         init_worker()
@@ -403,6 +426,69 @@ async def test_an_org_switched_off_mid_run_lets_the_run_finish_and_bills_each_st
     ]
 
 
+async def test_a_run_whose_charge_answer_is_lost_bills_each_step_once(
+    runs: _Runs, monkeypatch: pytest.MonkeyPatch
+):
+    """A team-org member's three-step run, each step priced at $1.20 (120
+    credits). The answer to the first step's charge is lost on its way back
+    to the executor, once the database manager has debited it, so the
+    executor's client sends the charge again. The resend carries the key the
+    charge was minted with, and the org's ledger has it: the run completes,
+    billed $3.60 in all, one charge per step."""
+    owner, member = await runs.personal(), await runs.personal()
+    org_id, team_id = await runs.team_org(owner)
+    await runs.join(member, org_id, team_id)
+    await OrgBalance.prisma().upsert(
+        where={"orgId": org_id},
+        data={
+            "create": {"orgId": org_id, "balance": 1000},
+            "update": {"balance": 1000},
+        },
+    )
+    graph_id, version = await runs.workflow_in(
+        member,
+        org_id,
+        team_id,
+        [
+            (StoreValueBlock(), {"input": "a"}),
+            (StoreValueBlock(), {}),
+            (StoreValueBlock(), {}),
+        ],
+    )
+    entry = await _queue(runs, member, org_id, team_id, graph_id, version, monkeypatch)
+
+    returncode, output = await _run_on_an_executor_pod(
+        entry,
+        credits=True,
+        step_cost=KEYED_STEP_COST,
+        lose_the_answer_to="spend_org_credits",
+    )
+
+    run = await get_graph_execution(
+        member.user_id, entry.graph_exec_id, include_node_executions=True
+    )
+    assert run is not None
+    charges = await OrgCreditTransaction.prisma().find_many(
+        where={"orgId": org_id, "type": CreditTransactionType.USAGE}
+    )
+    balance = await OrgBalance.prisma().find_unique_or_raise(where={"orgId": org_id})
+    assert {
+        "an answer was lost": "E2E lost the answer to spend_org_credits" in output,
+        "exit": returncode,
+        "status": run.status,
+        "charges": sorted(row.amount for row in charges),
+        "balance": balance.balance,
+    } == {
+        "an answer was lost": True,
+        "exit": 0,
+        "status": ExecutionStatus.COMPLETED,
+        "charges": [-KEYED_STEP_COST] * 3,
+        "balance": 1000 - 3 * KEYED_STEP_COST,
+    }, output[
+        -6000:
+    ]
+
+
 def _step_name(block_id: str) -> str:
     return "wait" if block_id == CountdownTimerBlock().id else "store"
 
@@ -464,16 +550,23 @@ async def _step_is_running(graph_exec_id: str, block_id: str) -> bool:
 
 
 async def _run_on_an_executor_pod(
-    entry: GraphExecutionEntry, *, credits: bool, step_cost: int = STEP_COST
+    entry: GraphExecutionEntry,
+    *,
+    credits: bool,
+    step_cost: int = STEP_COST,
+    lose_the_answer_to: str | None = None,
 ) -> tuple[int, str]:
     """Run the queued run on a fresh executor pod with its own database
-    manager, with credits on or off and its steps at *step_cost*."""
+    manager, with credits on or off and its steps at *step_cost*. The answer
+    to the pod's first call of *lose_the_answer_to*, if named, is lost on its
+    way back."""
     env = {
         **os.environ,
         **POD_RPC_RETRY_ENV,
         "DATABASE_API_PORT": str(_free_port()),
         "ENABLE_CREDIT": "true" if credits else "false",
         "E2E_STEP_COST": str(step_cost),
+        **({"E2E_LOSE_ANSWER_TO": lose_the_answer_to} if lose_the_answer_to else {}),
     }
     pod = await asyncio.create_subprocess_exec(
         sys.executable,

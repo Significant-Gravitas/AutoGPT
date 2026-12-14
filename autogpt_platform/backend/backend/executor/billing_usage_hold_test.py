@@ -104,7 +104,9 @@ class _Wallet:
     def __init__(self, balance: int) -> None:
         self.balance = balance
 
-    def spend_credits(self, user_id: str, cost: int, metadata) -> int:
+    def spend_credits(
+        self, user_id: str, cost: int, metadata, transaction_key: str | None = None
+    ) -> int:
         if cost > self.balance:
             raise InsufficientBalanceError(
                 user_id=user_id, message="no", balance=self.balance, amount=cost
