@@ -153,9 +153,10 @@ def _started_run(reply: ToolReply) -> str | None:
 _REFUSALS = {
     status.HTTP_409_CONFLICT: (
         "idempotency_key_in_flight",
-        "A call with {key} is still running. Retry once it finishes; if this "
-        "persists, look for its run with view_agent_output before using a new "
-        "key, so the run isn't started twice.",
+        "A call with {key} is still running. Retry once it finishes. If this "
+        "persists, the first call may have started a run it couldn't record: "
+        "ask the user to check the workflow's runs in AutoGPT before you use a "
+        "new key, so the run isn't started twice.",
     ),
     status.HTTP_422_UNPROCESSABLE_CONTENT: (
         "idempotency_key_reused",
