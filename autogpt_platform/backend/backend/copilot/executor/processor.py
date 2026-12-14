@@ -92,7 +92,7 @@ from backend.copilot.turn_tracing import (
     turn_origin,
     turn_transaction,
 )
-from backend.data.acting_for import act_for, acting_for
+from backend.data.acting_for import acting_for, set_acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
     context_without_live_leases,
@@ -179,7 +179,7 @@ async def _guard_stream_with_live_access(
     membership changes and the lease slots. The stream runs without the
     caller's leases, so a lease it takes is a real one.
 
-    The stream acts for the user there (`act_for`), its clean-up too: each
+    The stream acts for the user there (`set_acting_for`), its clean-up too: each
     write it makes on the database manager's list, its messages among them,
     is checked in the call that makes it, and refused once that access is
     gone. What it pays for usage already made, its debits, is sent as a
@@ -188,7 +188,7 @@ async def _guard_stream_with_live_access(
         credit_db(), user_id, organization_id, team_id, "execute"
     )
     provider_context = context_without_live_leases()
-    act_for(provider_context, user_id, organization_id, team_id, "execute")
+    set_acting_for(provider_context, user_id, organization_id, team_id, "execute")
     try:
         await guard.validate()
         guard.start_heartbeat()

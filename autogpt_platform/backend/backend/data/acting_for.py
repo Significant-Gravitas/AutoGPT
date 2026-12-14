@@ -14,7 +14,7 @@ its scope around everything it does, as an Otto turn does around its stream
 and its tools, sends its close-outs inside `closing_out`.
 
 Some work sets its scope in a context it runs in from then on, rather than
-around a block (`act_for`): an Otto turn's stream, whose steps each run in
+around a block (`set_acting_for`): an Otto turn's stream, whose steps each run in
 the one context it was given.
 
 Only calls that cross the database manager's RPC surface are checked. A
@@ -84,7 +84,7 @@ def acting_for(
         _acting_for.reset(token)
 
 
-def act_for(
+def set_acting_for(
     context: Context,
     user_id: str,
     organization_id: str | None,

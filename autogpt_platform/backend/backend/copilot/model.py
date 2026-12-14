@@ -1563,6 +1563,13 @@ async def _save_session_to_db(
                 llm_credential_id=msg.llm_credential_id,
                 trace_id=msg.trace_id,
             )
+        except LiveResourceAccessRevoked:
+            # Checked in its own call (`SCOPED_WRITES`), as the rows were.
+            logger.info(
+                f"Back-fill of stamps for session {session.session_id} seq "
+                f"{msg.sequence} refused: access to its workspace ended"
+            )
+            return
         except Exception as e:
             logger.error(
                 f"Failed to back-fill stamps for session "
@@ -1580,6 +1587,12 @@ async def _save_session_to_db(
                 sequence=msg.sequence,
                 tool_calls=msg.tool_calls or [],
             )
+        except LiveResourceAccessRevoked:
+            logger.info(
+                f"Back-fill of tool_calls for session {session.session_id} seq "
+                f"{msg.sequence} refused: access to its workspace ended"
+            )
+            return
         except Exception as e:
             logger.error(
                 f"Failed to back-fill tool_calls for session "

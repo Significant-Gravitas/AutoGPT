@@ -38,7 +38,7 @@ from backend.data.db_accessors import (
     activity_event_db,
     credit_db,
 )
-from backend.data.tenancy import ResourceAccess
+from backend.data.tenancy import ACCESS_STRICTNESS, ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
 from backend.integrations.credential_scope import credential_scope
 from backend.util import tracing
@@ -342,20 +342,12 @@ def _scalar(value: Any, limit: int | None) -> str:
 # How much each access asks of a member, by the roles that have it
 # (`autogpt_libs.auth.permissions`): a team's viewer may only view, running and
 # creating ask the same of a member, and only a team admin may delete.
-_ACCESS_STRICTNESS: dict[ResourceAccess, int] = {
-    "view": 0,
-    "execute": 1,
-    "create": 1,
-    "delete": 2,
-}
-
-
 def _write_access(accesses: Sequence[ResourceAccess]) -> ResourceAccess:
     """The access a tool run's writes are checked against: the strictest of
     those the tool declared and its turn's own, ``execute``, which the turn
     needs to run at all. Of two that ask the same, the tool's own."""
     candidates: tuple[ResourceAccess, ...] = (*accesses, "execute")
-    return max(candidates, key=_ACCESS_STRICTNESS.__getitem__)
+    return max(candidates, key=ACCESS_STRICTNESS.__getitem__)
 
 
 async def _record_activity(
