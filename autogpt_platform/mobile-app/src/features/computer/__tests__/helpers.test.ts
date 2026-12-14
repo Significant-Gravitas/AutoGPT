@@ -8,13 +8,13 @@ import {
   WATCH_STREAM_SCRIPT,
 } from "../helpers";
 
-const LINK = "/api/proxy/api/internal/desktop-preview?token=gAAAAAB_abc-123%3D%3D";
+const LINK = "/api/proxy/api/desktop-preview?token=gAAAAAB_abc-123%3D%3D";
 const STREAM = "https://6080-box.e2b.app/vnc.html?autoconnect=true&password=secret";
 
 describe("previewToken", () => {
   it.each([
     ["the web's link", LINK],
-    ["a link from before the move to /api/internal", "/api/proxy/api/desktop-preview?token=gAAAAAB_abc-123%3D%3D"],
+    ["a link from after the move to /api/internal", "/api/proxy/api/internal/desktop-preview?token=gAAAAAB_abc-123%3D%3D"],
   ])("reads the token from %s, still encoded", (_case, link) => {
     expect(previewToken(link)).toBe("gAAAAAB_abc-123%3D%3D");
   });

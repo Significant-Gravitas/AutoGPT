@@ -21,15 +21,19 @@ export interface DesktopStreamValue {
   requires_auth?: boolean;
 }
 
-const DESKTOP_PREVIEW_PATH = "/api/proxy/api/internal/desktop-preview";
+// The backend's preview link, and the /api/internal form it will move to: one route.
+const DESKTOP_PREVIEW_PATHS = new Set([
+  "/api/proxy/api/desktop-preview",
+  "/api/proxy/api/internal/desktop-preview",
+]);
 
 function isStreamUrl(url: unknown): url is string {
   if (typeof url !== "string") return false;
   // The frame runs allow-scripts allow-same-origin, so on our own origin it may
   // load only the desktop-preview route, and anywhere else only https.
   if (url.startsWith("/") && !url.startsWith("//")) {
-    return (
-      new URL(url, "https://origin.invalid").pathname === DESKTOP_PREVIEW_PATH
+    return DESKTOP_PREVIEW_PATHS.has(
+      new URL(url, "https://origin.invalid").pathname,
     );
   }
   try {
