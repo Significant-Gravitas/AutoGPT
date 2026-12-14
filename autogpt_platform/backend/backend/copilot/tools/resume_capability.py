@@ -54,8 +54,9 @@ class ResumeCapabilityTool(BaseTool):
     def description(self) -> str:
         return (
             "Resume a run_capability call that returned review_required, after the "
-            "user approved it. Pass the review_id. input_overrides re-runs the call "
-            "with changed input instead (it may ask for approval again)."
+            "user approved it. Pass the review_id. input_overrides: changed MCP "
+            "arguments ask again; changed block input is refused (use "
+            "run_capability)."
         )
 
     @property
@@ -69,7 +70,7 @@ class ResumeCapabilityTool(BaseTool):
                 },
                 "input_overrides": {
                     "type": "object",
-                    "description": "Fields to change before re-running.",
+                    "description": "MCP arguments to change; asks again.",
                 },
             },
             "required": ["review_id"],
