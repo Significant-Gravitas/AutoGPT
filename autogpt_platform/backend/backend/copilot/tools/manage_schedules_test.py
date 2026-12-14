@@ -126,8 +126,9 @@ async def test_list_schedules_returns_graph_kind(list_tool, session):
 
 @pytest.mark.asyncio
 async def test_list_schedules_returns_copilot_turn_kind(list_tool, session):
+    info = _make_copilot_info()
     mock_client = AsyncMock()
-    mock_client.get_execution_schedules = AsyncMock(return_value=[_make_copilot_info()])
+    mock_client.get_execution_schedules = AsyncMock(return_value=[info])
 
     with patch(
         f"{_SCHEDULES_PATH}.get_scheduler_client",
@@ -142,7 +143,8 @@ async def test_list_schedules_returns_copilot_turn_kind(list_tool, session):
     assert summary.kind == "copilot_turn"
     assert summary.session_id == "session-xyz"
     assert summary.message == "check CI on PR #999"
-    assert summary.run_at == "2026-05-22T19:00:00+00:00"
+    assert info.run_at is not None
+    assert summary.run_at == info.run_at.isoformat()
     assert summary.graph_id is None
     assert summary.graph_version is None
 
