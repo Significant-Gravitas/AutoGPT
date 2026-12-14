@@ -10,7 +10,6 @@ for Prisma directly while still exercising the queue's branching.
 import asyncio
 import logging
 import sys
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -25,6 +24,7 @@ from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.copilot.service import EmptyUserMessage
 from backend.copilot.tree import TreeRefusal, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
+from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.util import posthog_client
 
@@ -42,12 +42,9 @@ class _NoopAsyncCM:
 
 
 @pytest.fixture(autouse=True)
-def allow_live_resource_lease(monkeypatch: pytest.MonkeyPatch) -> None:
-    @asynccontextmanager
-    async def allowed(*_args, **_kwargs):
-        yield True
-
-    monkeypatch.setattr(turn_queue, "live_resource_lease", allowed)
+def allow_live_resource_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    monkeypatch.setattr(turn_queue, "credit_db", lambda: scope_db)
     monkeypatch.setattr(turn_queue, "require_exact_chat_session_scope", AsyncMock())
 
 
@@ -330,16 +327,13 @@ async def test_enqueue_turn_treats_duplicate_message_pk_as_already_queued(
 async def test_enqueue_turn_rejects_revoked_workspace_before_any_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    @asynccontextmanager
-    async def denied(*_args, **_kwargs):
-        yield False
-
     db = MagicMock()
     db.get_next_sequence = AsyncMock()
     db.add_chat_message = AsyncMock()
     db.update_chat_session_status = AsyncMock()
     lock = MagicMock(return_value=_NoopAsyncCM())
-    monkeypatch.setattr(turn_queue, "live_resource_lease", denied)
+    denied = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+    monkeypatch.setattr(turn_queue, "credit_db", lambda: denied)
     monkeypatch.setattr(turn_queue, "chat_db", lambda: db)
     monkeypatch.setattr(turn_queue, "_get_session_lock", lock)
 
@@ -359,53 +353,35 @@ async def test_enqueue_turn_rejects_revoked_workspace_before_any_write(
 
 
 @pytest.mark.asyncio
-async def test_enqueue_turn_holds_workspace_lease_through_final_status_write(
+async def test_enqueue_turn_checks_access_then_writes_acting_for_the_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    state = {"active": False}
-
-    @asynccontextmanager
-    async def lease(user_id, organization_id, team_id, access):
-        assert (user_id, organization_id, team_id, access) == (
-            "u1",
-            "org-1",
-            "team-1",
-            "execute",
-        )
-        state["active"] = True
-        try:
-            yield True
-        finally:
-            state["active"] = False
+    """A check first, as the lease's was; then the row and the status flip are
+    sent acting for the user there, so the database manager checks the row in
+    the call that writes it (`backend.data.acting_for`)."""
+    sent: list[tuple[str, dict[str, str]]] = []
 
     async def add_message(**_kwargs):
-        assert state["active"] is True
+        sent.append(("row", acting_for_headers()))
         return _pyd_message()
 
     async def update_status(**_kwargs):
-        assert state["active"] is True
+        sent.append(("flip", acting_for_headers()))
         return True
 
-    async def invalidate(_session_id):
-        assert state["active"] is True
-
+    check = AsyncMock(return_value=True)
     db = MagicMock()
     db.get_next_sequence = AsyncMock(return_value=1)
     db.add_chat_message = AsyncMock(side_effect=add_message)
     db.update_chat_session_status = AsyncMock(side_effect=update_status)
-    monkeypatch.setattr(turn_queue, "live_resource_lease", lease)
     monkeypatch.setattr(
-        turn_queue,
-        "require_exact_chat_session_scope",
-        AsyncMock(side_effect=lambda *_args: assert_lease_active(state)),
+        turn_queue, "credit_db", lambda: MagicMock(has_live_resource_access=check)
     )
     monkeypatch.setattr(turn_queue, "chat_db", lambda: db)
     monkeypatch.setattr(
         turn_queue, "_get_session_lock", lambda _session_id: _NoopAsyncCM()
     )
-    monkeypatch.setattr(
-        turn_queue, "invalidate_session_cache", AsyncMock(side_effect=invalidate)
-    )
+    monkeypatch.setattr(turn_queue, "invalidate_session_cache", AsyncMock())
 
     await turn_queue.enqueue_turn(
         user_id="u1",
@@ -415,11 +391,13 @@ async def test_enqueue_turn_holds_workspace_lease_through_final_status_write(
         message="allowed",
     )
 
-    assert state["active"] is False
-
-
-def assert_lease_active(state: dict[str, bool]) -> None:
-    assert state["active"] is True
+    scope = {
+        ACTING_FOR_HEADER: ActingFor(
+            user_id="u1", organization_id="org-1", team_id="team-1", access="execute"
+        ).model_dump_json()
+    }
+    check.assert_awaited_once_with("u1", "org-1", "team-1", "execute")
+    assert (sent, acting_for_headers()) == ([("row", scope), ("flip", scope)], {})
 
 
 @pytest.mark.asyncio

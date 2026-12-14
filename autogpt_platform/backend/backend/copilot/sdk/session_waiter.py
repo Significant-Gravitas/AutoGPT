@@ -50,7 +50,7 @@ from backend.copilot.response_model import StreamError, StreamFinish
 from backend.copilot.tree import SpawnRequest, TreeRefusal
 from backend.copilot.turn_pause import TurnPause
 from backend.copilot.turn_queue import queued_turn_refusal
-from backend.data.db_accessors import chat_db, live_resource_lease
+from backend.data.db_accessors import chat_db, credit_db
 from backend.data.redis_helpers import RedisListCapacityExceeded
 
 from .stream_accumulator import EventAccumulator, ToolCallEntry, process_event
@@ -288,33 +288,29 @@ async def run_copilot_turn_via_queue(
     try:
         if in_flight:
             raise SessionNotIdle(session_id)
-        async with live_resource_lease(
+        # A check, not a lease: the turn checks again when it starts.
+        if not await credit_db().has_live_resource_access(
             user_id, session.organization_id, session.team_id, "execute"
-        ) as allowed:
-            if not allowed:
-                raise RuntimeError("workspace_access_revoked")
-            action = schedule_turn(
-                session_id=session_id,
-                user_id=user_id,
-                turn_id=turn_id,
-                message=message,
-                tool_call_id=tool_call_id,
-                tool_name=tool_name,
-                organization_id=session.organization_id,
-                team_id=session.team_id,
-                llm_auth_provider=session.metadata.llm_auth_provider,
-                llm_credential_id=session.metadata.llm_credential_id,
-                permissions=permissions,
-                spawn=spawn,
-                message_metadata=message_metadata,
-                delegated=delegated,
-                # A child of an impersonated turn is the admin's work too.
-                impersonated=is_turn_impersonated(),
-            )
-            if hasattr(allowed, "run"):
-                await allowed.run(action)
-            else:
-                await action
+        ):
+            raise RuntimeError("workspace_access_revoked")
+        await schedule_turn(
+            session_id=session_id,
+            user_id=user_id,
+            turn_id=turn_id,
+            message=message,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            llm_auth_provider=session.metadata.llm_auth_provider,
+            llm_credential_id=session.metadata.llm_credential_id,
+            permissions=permissions,
+            spawn=spawn,
+            message_metadata=message_metadata,
+            delegated=delegated,
+            # A child of an impersonated turn is the admin's work too.
+            impersonated=is_turn_impersonated(),
+        )
     except SessionNotIdle:
         if not allow_queue:
             return "refused", SessionResult(

@@ -56,7 +56,7 @@ from backend.copilot.stream_registry import get_session_meta_key
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
     chat_db,
-    live_resource_lease,
+    credit_db,
     require_exact_chat_session_scope,
 )
 from backend.data.redis_client import get_redis_async
@@ -301,55 +301,56 @@ async def queue_user_message(
     :class:`~backend.copilot.service.EmptyUserMessage` and queues nothing.
     """
     message = normalise_user_message(message)
-    async with live_resource_lease(
+    # A check, not a lease: the message goes to Redis, and the drain writes its
+    # row in a call that checks it.
+    if not await credit_db().has_live_resource_access(
         user_id, organization_id, team_id, "execute"
-    ) as allowed:
-        if not allowed:
-            raise LiveResourceAccessRevoked("workspace_access_revoked")
-        # Its sender may be anyone in a multiplayer chat; the chat route
-        # only queues a message onto its own sender's running turn.
-        await require_exact_chat_session_scope(
-            session_id, user_id, organization_id, team_id, participants=True
+    ):
+        raise LiveResourceAccessRevoked("workspace_access_revoked")
+    # Its sender may be anyone in a multiplayer chat; the chat route
+    # only queues a message onto its own sender's running turn.
+    await require_exact_chat_session_scope(
+        session_id, user_id, organization_id, team_id, participants=True
+    )
+
+    resolved_file_ids: list[str] = []
+    if file_ids:
+        resolved = await resolve_workspace_files(
+            user_id,
+            file_ids,
+            organization_id,
+            team_id,
         )
+        resolved_file_ids = [file.id for file in resolved]
 
-        resolved_file_ids: list[str] = []
-        if file_ids:
-            resolved = await resolve_workspace_files(
-                user_id,
-                file_ids,
-                organization_id,
-                team_id,
-            )
-            resolved_file_ids = [file.id for file in resolved]
-
-        pending = PendingMessage(
-            content=message,
-            file_ids=resolved_file_ids,
-            context=context,
-            metadata=metadata or None,
+    pending = PendingMessage(
+        content=message,
+        file_ids=resolved_file_ids,
+        context=context,
+        metadata=metadata or None,
+    )
+    if message_id is not None:
+        pending.id = message_id
+    if require_turn_in_flight:
+        new_len = await push_pending_message_if_session_running(
+            session_id,
+            pending,
+            session_meta_key=get_session_meta_key(session_id),
+            hold_field=STOP_HOLD_FIELD,
+            deduplicate=message_id is not None,
         )
-        if message_id is not None:
-            pending.id = message_id
-        if require_turn_in_flight:
-            new_len = await push_pending_message_if_session_running(
-                session_id,
-                pending,
-                session_meta_key=get_session_meta_key(session_id),
-                hold_field=STOP_HOLD_FIELD,
-                deduplicate=message_id is not None,
-            )
-            return QueuePendingMessageResponse(
-                buffer_length=new_len or 0,
-                max_buffer_length=MAX_PENDING_MESSAGES,
-                turn_in_flight=new_len is not None,
-            )
-
-        new_len = await push_pending_message(session_id, pending)
         return QueuePendingMessageResponse(
-            buffer_length=new_len,
+            buffer_length=new_len or 0,
             max_buffer_length=MAX_PENDING_MESSAGES,
-            turn_in_flight=await is_turn_in_flight(session_id),
+            turn_in_flight=new_len is not None,
         )
+
+    new_len = await push_pending_message(session_id, pending)
+    return QueuePendingMessageResponse(
+        buffer_length=new_len,
+        max_buffer_length=MAX_PENDING_MESSAGES,
+        turn_in_flight=await is_turn_in_flight(session_id),
+    )
 
 
 async def resolve_attachments_for_http(

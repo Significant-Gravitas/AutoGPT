@@ -79,10 +79,11 @@ from backend.copilot.tree import (
 )
 from backend.copilot.trial_cost_context import TrialCostContext, restore_cost_context
 from backend.copilot.usage_state import LimitWindow
+from backend.data.acting_for import acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
     chat_db,
-    live_resource_lease,
+    credit_db,
     require_exact_chat_session_scope,
 )
 from backend.data.entitlement import is_user_paywalled, org_plan_has_ended
@@ -249,11 +250,14 @@ async def enqueue_turn(
         # Promotion replays this row as the turn's message and later turns
         # replay it as history, so it is normalised before it is stored.
         message = normalise_user_message(message)
-    async with live_resource_lease(
+    # A check, not a lease; the row is checked again in the call that writes
+    # it, acting for the user there (`acting_for`). The status flip isn't: a
+    # queued chat whose owner has lost access is put back when promoted.
+    if not await credit_db().has_live_resource_access(
         user_id, organization_id, team_id, "execute"
-    ) as allowed:
-        if not allowed:
-            raise LiveResourceAccessRevoked("workspace_access_revoked")
+    ):
+        raise LiveResourceAccessRevoked("workspace_access_revoked")
+    with acting_for(user_id, organization_id, team_id, "execute"):
         await require_exact_chat_session_scope(
             session_id, user_id, organization_id, team_id
         )
@@ -609,61 +613,59 @@ async def _promote_head(user_id: str) -> bool | None:
         # ``mark_session_completed`` → ``release_turn_slot``.
         slot = TurnSlot(user_id, head.session_id)
         slot.admitted = True
-        async with live_resource_lease(
+        # A check, not a lease: the turn checks again when it starts.
+        if not await credit_db().has_live_resource_access(
             user_id, head.organization_id, head.team_id, "execute"
-        ) as allowed:
-            if not allowed:
-                await chat_db().update_chat_session_status(
-                    session_id=head.session_id,
-                    expect_status=CHAT_STATUS_RUNNING,
-                    status=CHAT_STATUS_QUEUED,
-                )
-                await invalidate_session_cache(head.session_id)
-                return False
-            # Missing legacy attribution must not be guessed from today's plan or
-            # the completing turn's context. Keep such work queued for recovery.
-            cost_context = TrialCostContext.model_validate(metadata.get("cost_context"))
-            with restore_cost_context(user_id, cost_context):
-                await dispatch_turn(
-                    slot,
-                    session_id=head.session_id,
-                    user_id=user_id,
-                    turn_id=turn_id,
-                    message=pending.content,
-                    is_user_message=pending.role == "user",
-                    context=metadata.get("context"),
-                    file_ids=metadata.get("file_ids"),
-                    # Session-anchored tenancy: promoted turns attribute to the
-                    # session's org/team, same as directly-dispatched turns —
-                    # without this, capped users' queued turns would lose their
-                    # org context on promotion.
-                    organization_id=head.organization_id,
-                    team_id=head.team_id,
-                    model=metadata.get("model"),
-                    llm_auth_provider=head.metadata.llm_auth_provider,
-                    llm_credential_id=head.metadata.llm_credential_id,
-                    permissions=_promotion_permissions(head, metadata, spawned=spawned),
-                    request_arrival_at=float(metadata.get("request_arrival_at") or 0.0),
-                    impersonated=metadata.get("impersonated") is True,
-                    tool_call_id=metadata.get("tool_call_id") or "chat_stream",
-                    tool_name=metadata.get("tool_name") or "chat",
-                    message_metadata=metadata if background else None,
-                    unattended=background,
-                    credential_pins=(
-                        {
-                            key: CredentialPin.model_validate(value)
-                            for key, value in metadata.get(
-                                "credential_pins", {}
-                            ).items()
-                        }
-                        if background
-                        else None
-                    ),
-                    # A typed message is a root, as the chat route makes it, not the
-                    # child of the turn this hook runs in; a wake or a child brings its own.
-                    envelope=queued_envelope,
-                    root=queued_envelope is None,
-                )
+        ):
+            await chat_db().update_chat_session_status(
+                session_id=head.session_id,
+                expect_status=CHAT_STATUS_RUNNING,
+                status=CHAT_STATUS_QUEUED,
+            )
+            await invalidate_session_cache(head.session_id)
+            return False
+        # Missing legacy attribution must not be guessed from today's plan or
+        # the completing turn's context. Keep such work queued for recovery.
+        cost_context = TrialCostContext.model_validate(metadata.get("cost_context"))
+        with restore_cost_context(user_id, cost_context):
+            await dispatch_turn(
+                slot,
+                session_id=head.session_id,
+                user_id=user_id,
+                turn_id=turn_id,
+                message=pending.content,
+                is_user_message=pending.role == "user",
+                context=metadata.get("context"),
+                file_ids=metadata.get("file_ids"),
+                # Session-anchored tenancy: promoted turns attribute to the
+                # session's org/team, same as directly-dispatched turns —
+                # without this, capped users' queued turns would lose their
+                # org context on promotion.
+                organization_id=head.organization_id,
+                team_id=head.team_id,
+                model=metadata.get("model"),
+                llm_auth_provider=head.metadata.llm_auth_provider,
+                llm_credential_id=head.metadata.llm_credential_id,
+                permissions=_promotion_permissions(head, metadata, spawned=spawned),
+                request_arrival_at=float(metadata.get("request_arrival_at") or 0.0),
+                impersonated=metadata.get("impersonated") is True,
+                tool_call_id=metadata.get("tool_call_id") or "chat_stream",
+                tool_name=metadata.get("tool_name") or "chat",
+                message_metadata=metadata if background else None,
+                unattended=background,
+                credential_pins=(
+                    {
+                        key: CredentialPin.model_validate(value)
+                        for key, value in metadata.get("credential_pins", {}).items()
+                    }
+                    if background
+                    else None
+                ),
+                # A typed message is a root, as the chat route makes it, not the
+                # child of the turn this hook runs in; a wake or a child brings its own.
+                envelope=queued_envelope,
+                root=queued_envelope is None,
+            )
     except TreeRefusal as refused:
         # Only a stored envelope is re-checked here; a root is never refused.
         await _refuse_queued_turn(

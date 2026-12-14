@@ -12,7 +12,13 @@ from backend.copilot.executor.utils import enqueue_cancel_task, get_session_lock
 from backend.copilot.model import _get_session_lock, invalidate_session_cache
 from backend.copilot.tree import TurnEnvelope, keep_tree_alive
 from backend.copilot.turn_queue import cancel_queued_turn, dispatch_next_for_user
-from backend.data.db_accessors import background_task_db, chat_db, live_resource_lease
+from backend.data.acting_for import acting_for
+from backend.data.db_accessors import (
+    LiveResourceAccessRevoked,
+    background_task_db,
+    chat_db,
+    credit_db,
+)
 from backend.data.redis_client import get_redis_async
 from backend.data.user import is_user_refused
 
@@ -151,30 +157,38 @@ async def _deliver(task: BackgroundTask) -> None:
     parent = await chat_db().get_chat_session_metadata(task.parent_session_id)
     if parent is None:
         return
-    # Queued under a live lease on the chat's scope, as every queued turn is
-    # (``enqueue_turn``): while its owner may not run work there, the
-    # continuation waits for the next sweep. A chat whose scope no longer
-    # matches the task's is closed by the enqueue below.
-    async with live_resource_lease(
+    # Queued as every queued turn is (``enqueue_turn``): checked first, then
+    # in the call that queues it, acting for the owner in the chat's scope.
+    # While its owner may not run work there, the continuation waits for the
+    # next sweep. A chat whose scope no longer matches the task's is closed by
+    # the enqueue below.
+    if not await credit_db().has_live_resource_access(
         task.user_id, parent.organization_id, parent.team_id, "execute"
-    ) as allowed:
-        if not allowed:
+    ):
+        return
+    async with _get_session_lock(task.parent_session_id) as locked:
+        if not locked:
             return
-        async with _get_session_lock(task.parent_session_id) as locked:
-            if not locked:
-                return
-            status = await chat_db().get_chat_session_status(task.parent_session_id)
-            if status != "idle":
-                return
-            envelope = continuation_envelope(task)
-            metadata = task_metadata(task, "followup", envelope)
-            metadata["background_task_notice"] = task.id
-            metadata["display_content"] = (
-                f"Background subtask {outcome_label(task)}. Otto is following up."
-            )
-            queued = await background_task_db().enqueue_background_followup(
-                task.id, task.user_id, continuation_message(task), metadata
-            )
+        status = await chat_db().get_chat_session_status(task.parent_session_id)
+        if status != "idle":
+            return
+        envelope = continuation_envelope(task)
+        metadata = task_metadata(task, "followup", envelope)
+        metadata["background_task_notice"] = task.id
+        metadata["display_content"] = (
+            f"Background subtask {outcome_label(task)}. Otto is following up."
+        )
+        try:
+            with acting_for(
+                task.user_id, parent.organization_id, parent.team_id, "execute"
+            ):
+                queued = await background_task_db().enqueue_background_followup(
+                    task.id, task.user_id, continuation_message(task), metadata
+                )
+        except LiveResourceAccessRevoked:
+            # Refused in its call: its owner lost access meanwhile, so it
+            # waits for the next sweep, as above.
+            return
     if queued in ("queued", "delivered"):
         await invalidate_session_cache(task.parent_session_id)
     if queued == "queued":

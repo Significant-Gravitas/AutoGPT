@@ -1,7 +1,6 @@
 """Unit tests for pending_message_helpers."""
 
 import asyncio
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock
@@ -32,14 +31,11 @@ from backend.data.workspace_scope import WorkspaceAccessDeniedError
 
 @pytest.fixture(autouse=True)
 def allow_live_scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The caller may act in its chat's scope. The tests of the workspace lease
+    """The caller may act in its chat's scope. The tests of the access check
     and the scope check replace these with their own."""
 
-    @asynccontextmanager
-    async def allowed(*_args, **_kwargs):
-        yield True
-
-    monkeypatch.setattr(helpers_module, "live_resource_lease", allowed)
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    monkeypatch.setattr(helpers_module, "credit_db", lambda: scope_db)
     monkeypatch.setattr(helpers_module, "require_exact_chat_session_scope", AsyncMock())
 
 
@@ -193,12 +189,9 @@ async def test_is_turn_in_flight_raises_when_chat_status_lookup_fails(
 async def test_queue_user_message_rejects_revoked_workspace_before_redis_push(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    @asynccontextmanager
-    async def denied(*_args, **_kwargs):
-        yield False
-
     push = AsyncMock()
-    monkeypatch.setattr(helpers_module, "live_resource_lease", denied)
+    denied = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+    monkeypatch.setattr(helpers_module, "credit_db", lambda: denied)
     monkeypatch.setattr(helpers_module, "push_pending_message", push)
 
     with pytest.raises(LiveResourceAccessRevoked):
@@ -214,44 +207,31 @@ async def test_queue_user_message_rejects_revoked_workspace_before_redis_push(
 
 
 @pytest.mark.asyncio
-async def test_queue_user_message_holds_workspace_lease_through_redis_push(
+async def test_queue_user_message_checks_access_before_the_redis_push(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    state = {"active": False}
+    """A check, not a lease: the message goes to Redis, and the drain writes
+    its row in a call that checks it again."""
+    order: list[str] = []
 
-    @asynccontextmanager
-    async def lease(user_id, organization_id, team_id, access):
-        assert (user_id, organization_id, team_id, access) == (
-            "user-1",
-            "org-1",
-            "team-1",
-            "execute",
-        )
-        state["active"] = True
-        try:
-            yield True
-        finally:
-            state["active"] = False
-
-    async def push(_session_id, _pending):
-        assert state["active"] is True
-        return 1
-
-    async def in_flight(_session_id):
-        assert state["active"] is True
+    async def check(*scope):
+        order.append(f"check {scope}")
         return True
 
-    monkeypatch.setattr(helpers_module, "live_resource_lease", lease)
+    async def push(_session_id, _pending):
+        order.append("push")
+        return 1
+
     monkeypatch.setattr(
         helpers_module,
-        "require_exact_chat_session_scope",
-        AsyncMock(side_effect=lambda *_args, **_kwargs: assert_lease_active(state)),
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(side_effect=check)),
     )
     monkeypatch.setattr(
         helpers_module, "push_pending_message", AsyncMock(side_effect=push)
     )
     monkeypatch.setattr(
-        helpers_module, "is_turn_in_flight", AsyncMock(side_effect=in_flight)
+        helpers_module, "is_turn_in_flight", AsyncMock(return_value=True)
     )
 
     response = await queue_user_message(
@@ -263,23 +243,14 @@ async def test_queue_user_message_holds_workspace_lease_through_redis_push(
     )
 
     assert response.buffer_length == 1
-    assert state["active"] is False
-
-
-def assert_lease_active(state: dict[str, bool]) -> None:
-    assert state["active"] is True
+    assert order == ["check ('user-1', 'org-1', 'team-1', 'execute')", "push"]
 
 
 @pytest.mark.asyncio
 async def test_queue_user_message_rejects_scope_mismatch_before_redis_push(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    @asynccontextmanager
-    async def allowed(*_args, **_kwargs):
-        yield True
-
     push = AsyncMock()
-    monkeypatch.setattr(helpers_module, "live_resource_lease", allowed)
     monkeypatch.setattr(
         helpers_module,
         "require_exact_chat_session_scope",
@@ -1642,12 +1613,6 @@ async def test_a_queued_message_gets_the_same_input_normalisation_as_a_direct_on
         pushed.append(pending)
         return len(pushed)
 
-    @asynccontextmanager
-    async def allowed(*_args, **_kwargs):
-        yield True
-
-    monkeypatch.setattr(helpers_module, "live_resource_lease", allowed)
-    monkeypatch.setattr(helpers_module, "require_exact_chat_session_scope", AsyncMock())
     monkeypatch.setattr(helpers_module, "push_pending_message", push)
     monkeypatch.setattr(helpers_module, "push_pending_message_if_session_running", push)
     monkeypatch.setattr(
@@ -1672,8 +1637,10 @@ async def test_a_queued_message_with_nothing_of_the_users_own_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pushed = AsyncMock()
-    lease = MagicMock()
-    monkeypatch.setattr(helpers_module, "live_resource_lease", lease)
+    check = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        helpers_module, "credit_db", lambda: MagicMock(has_live_resource_access=check)
+    )
     monkeypatch.setattr(helpers_module, "push_pending_message", pushed)
     monkeypatch.setattr(
         helpers_module, "push_pending_message_if_session_running", pushed
@@ -1689,7 +1656,7 @@ async def test_a_queued_message_with_nothing_of_the_users_own_is_refused(
         )
 
     pushed.assert_not_awaited()
-    lease.assert_not_called()
+    check.assert_not_awaited()
 
 
 @pytest.mark.asyncio
