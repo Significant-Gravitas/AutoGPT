@@ -14,6 +14,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolRequest, CallToolRequestParams
 from prisma.enums import APIKeyPermission
 
+from backend.api.external.v2 import idempotency as idempotency_store
 from backend.api.external.v2.mcp_calls import RETRY_KEY, TOOL_LIMITERS
 from backend.api.external.v2.mcp_server import TenantedAccessToken, create_mcp_server
 from backend.copilot.tools import TOOL_REGISTRY
@@ -298,7 +299,28 @@ async def test_a_key_that_is_not_a_short_string_is_refused(
 ):
     failed, reply = await _call({**RUN, RETRY_KEY: key})
 
-    assert failed and "must be a string" in reply["text"]
+    assert failed and reply["error"] == "idempotency_key_invalid"
+    assert "must be a string" in reply["message"]
+    tool.assert_not_awaited()
+
+
+async def test_a_caller_without_permission_hears_that_before_a_bad_key(
+    tool: mock.AsyncMock, mocker: pytest_mock.MockFixture
+):
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=TenantedAccessToken(
+            token="agpt_test",
+            client_id="user-1",
+            scopes=[],
+            organization_id="org-1",
+            team_id="team-1",
+        ),
+    )
+
+    failed, reply = await _call({**RUN, RETRY_KEY: 7})
+
+    assert failed and "Missing required permission" in reply["text"]
     tool.assert_not_awaited()
 
 
@@ -392,42 +414,119 @@ async def test_a_retry_for_a_run_that_is_gone_says_so(
     assert tool.await_count == 1
 
 
+_OURS = SimpleNamespace(id="agent-1", name="Mail digest", organization_id="org-1")
+_UNTAGGED = SimpleNamespace(id="agent-1", name="Mail digest", organization_id=None)
+_THEIRS = SimpleNamespace(id="agent-9", name="Theirs", organization_id="org-2")
+_ARCHIVED = SimpleNamespace(id="agent-0", name="Old digest", organization_id="org-1")
+
+
 @pytest.mark.parametrize(
-    "entry, named",
+    "live, archived, named",
     [
-        (
-            SimpleNamespace(id="agent-1", name="Mail digest", organization_id="org-1"),
-            True,
-        ),
-        (SimpleNamespace(id="agent-1", name="Mail digest", organization_id=None), True),
-        (SimpleNamespace(id="agent-9", name="Theirs", organization_id="org-2"), False),
-        (None, False),
+        (_OURS, _ARCHIVED, "agent-1"),
+        (_UNTAGGED, None, "agent-1"),
+        (None, _ARCHIVED, "agent-0"),
+        (_THEIRS, _ARCHIVED, None),
+        (None, None, None),
     ],
-    ids=["this-organization", "untagged", "another-organization", "none"],
+    ids=[
+        "live beside an archived one",
+        "untagged",
+        "archived only",
+        "another organization",
+        "none",
+    ],
 )
-async def test_a_retry_names_only_the_library_entry_the_first_call_could_run(
-    tool: mock.AsyncMock, mocker: pytest_mock.MockFixture, entry, named
+async def test_a_retry_names_the_library_entry_the_first_call_ran(
+    tool: mock.AsyncMock, mocker: pytest_mock.MockFixture, live, archived, named
 ):
-    """`run_agent` reuses an archived entry, and never one in another organization."""
-    lookup = mocker.patch(
+    """Found as `run_agent` finds it: a live entry first, then an archived one,
+    and never one in another organization."""
+
+    async def lookup(
+        user_id: str, graph_id: str, include_archived: bool = False
+    ) -> SimpleNamespace | None:
+        assert (user_id, graph_id) == ("user-1", "graph-1")
+        return archived if include_archived else live
+
+    mocker.patch(
         "backend.api.external.v2.mcp_idempotency.library_db"
         ".get_library_agent_by_graph_id",
         new_callable=mock.AsyncMock,
-        return_value=entry,
+        side_effect=lookup,
     )
     await _call({**RUN, RETRY_KEY: "k-1"})
 
     failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
 
     assert not failed and retry["execution_id"] == "run-1"
-    lookup.assert_awaited_once_with("user-1", "graph-1", include_archived=True)
     if named:
-        assert retry["graph_name"] == "Mail digest"
-        assert retry["library_agent_id"] == "agent-1"
+        assert retry["library_agent_id"] == named
     else:
         assert retry["graph_name"] == "graph-1"
         assert "library_agent_id" not in retry
         assert "library_agent_link" not in retry
+
+
+async def test_a_run_named_only_in_the_reply_still_keeps_its_key(
+    tool: mock.AsyncMock,
+):
+    """A run the hook never reported, which the tool's reply names, is recorded
+    too, so a run started outside the hook can't free its key."""
+
+    async def start_unreported(*_args: Any, **_kwargs: Any) -> ExecutionStartedResponse:
+        return ExecutionStartedResponse(
+            message="Started",
+            execution_id="run-quiet",
+            graph_id="graph-1",
+            graph_name="Mail digest",
+            session_id=None,
+        )
+
+    tool.side_effect = start_unreported
+
+    await _call({**RUN, RETRY_KEY: "k-1"})
+    failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert not failed and retry["execution_id"] == "run-quiet"
+    assert tool.await_count == 1
+
+
+async def test_a_call_cancelled_while_recording_its_run_still_records_it(
+    tool: mock.AsyncMock, key_store: dict[str, str]
+):
+    """The write that points the key at the run finishes even when the call is
+    cancelled during it; cut off, it would leave every retry refused."""
+    writing, finish, written = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    redis = idempotency_store.get_redis_async.return_value
+    plain_set = redis.set.side_effect
+
+    async def slow_record(name: str, value: str, nx: bool = False, ex: int = 0):
+        if not nx:  # the record; the claim sets with nx
+            writing.set()
+            await finish.wait()
+        result = await plain_set(name, value, nx=nx, ex=ex)
+        if not nx:
+            written.set()
+        return result
+
+    redis.set.side_effect = slow_record
+    first = asyncio.create_task(_call({**RUN, RETRY_KEY: "k-1"}))
+    try:
+        async with asyncio.timeout(30):
+            await writing.wait()
+    finally:
+        first.cancel()
+        await asyncio.wait([first], timeout=30)
+    finish.set()
+    async with asyncio.timeout(30):
+        await written.wait()
+
+    failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert first.done()
+    assert not failed and retry["execution_id"] == "run-1"
+    assert tool.await_count == 1
 
 
 async def test_a_retry_whose_run_cant_be_read_says_to_retry_shortly(

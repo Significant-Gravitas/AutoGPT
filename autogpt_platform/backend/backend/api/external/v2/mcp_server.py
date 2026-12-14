@@ -53,11 +53,7 @@ from backend.api.external.v2.mcp_calls import (
     missing_scopes,
     take_server_arguments,
 )
-from backend.api.external.v2.mcp_idempotency import (
-    ToolReply,
-    retry_key,
-    run_with_retry_key,
-)
+from backend.api.external.v2.mcp_idempotency import ToolReply, run_with_retry_key
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_tenancy import check_ids_in_tenant
 from backend.api.external.v2.mcp_tool_hints import tool_hints
@@ -496,7 +492,8 @@ def _create_tool_handler(
             raise ToolError("Authentication required")
 
         check_arguments(tool, kwargs)
-        key = retry_key(take_server_arguments(tool, kwargs).get(RETRY_KEY))
+        # Checked by run_with_retry_key, after the caller's permissions.
+        sent_key = take_server_arguments(tool, kwargs).get(RETRY_KEY)
         if missing := missing_scopes(
             tool, required_scopes, kwargs, access_token.scopes
         ):
@@ -510,7 +507,7 @@ def _create_tool_handler(
         reply = await run_with_retry_key(
             tool.name,
             kwargs,
-            key,
+            sent_key,
             access_token,
             lambda: _run_tool(tool, kwargs, access_token),
         )

@@ -181,7 +181,7 @@ class RunClaim:
         claimed = _parse(stored)
         if claimed is not None and claimed.get("request") != self.fingerprint:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"{IDEMPOTENCY_HEADER} '{self.key}' was already used for a "
                 "different request. Use a new key for a new request.",
             )

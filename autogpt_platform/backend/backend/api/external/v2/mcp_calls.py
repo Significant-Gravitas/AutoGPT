@@ -162,7 +162,8 @@ def starts_a_paid_run(args: dict[str, Any]) -> bool:
 
     Read with the tool's own model, so this check and the tool agree on what
     the arguments ask for: a blank `cron` is no schedule to either. Arguments
-    the model refuses start nothing.
+    the model refuses count as a run, so the key is claimed; the tool then
+    refuses them, queues nothing, and the key is freed.
     """
     try:
         params = RunAgentInput(**args)
