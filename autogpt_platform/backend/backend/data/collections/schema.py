@@ -197,7 +197,9 @@ async def _retype(
         )
     # After every row, so the source matches the options the rows settled on.
     for update in updates:
-        source = _converted_source(target, {field.name: update.pop("s_raw")})
+        source = _converted_source(
+            target, {field.name: update.pop("s_raw")}, fields.zone
+        )
         if source is not None:
             update["s_op"] = "set" if field.name in source else "drop"
             update["s"] = source.get(field.name)
@@ -210,15 +212,17 @@ async def _retype(
     fields.changed = True
 
 
-def _converted_source(field: CollectionField, raw: Any) -> dict[str, Any] | None:
-    """A row's last automated values with *field*'s in its new type, or without
-    it where it can't convert, so the next write of it counts as new; None when
-    the row has none to convert."""
+def _converted_source(
+    field: CollectionField, raw: Any, zone: str
+) -> dict[str, Any] | None:
+    """A row's last automated values with *field*'s in its new type, read in the
+    owner's *zone* as its rows are, or without it where it can't convert, so the
+    next write of it counts as new; None when the row has none to convert."""
     source = raw if isinstance(raw, dict) else {}
     if source.get(field.name) is None:
         return None
     try:
-        return {**source, field.name: as_stored(field, source[field.name])}
+        return {**source, field.name: as_stored(field, source[field.name], zone=zone)}
     except (TypeError, ValueError):
         return {k: v for k, v in source.items() if k != field.name}
 
