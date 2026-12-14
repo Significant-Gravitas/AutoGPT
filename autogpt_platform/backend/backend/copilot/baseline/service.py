@@ -8,6 +8,7 @@ shared tool registry as the SDK path.
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import math
@@ -228,7 +229,6 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
-from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
 from backend.util.llm.provider_billing import (
     PROVIDER_UNAVAILABLE_CODE,
@@ -1726,7 +1726,9 @@ def _history_tool_call(tool_call: LLMToolCall) -> dict[str, Any]:
         args = None
     if dispatch := resolve_tool_dispatch(name, args):
         # Not orjson: ``input`` text decodes integers past its 64-bit limit.
-        name, arguments = dispatch.name, json.dumps(dispatch.args)
+        # Strict JSON, as history is replayed to the provider every turn.
+        with contextlib.suppress(ValueError):
+            name, arguments = dispatch.name, json.dumps(dispatch.args, allow_nan=False)
     return {
         "id": tool_call.id,
         "type": "function",
@@ -1861,7 +1863,11 @@ def _append_gap_to_builder(
             if msg.tool_calls:
                 for tc in msg.tool_calls:
                     fn = tc.get("function", {}) if isinstance(tc, dict) else {}
-                    input_data = util_json.loads(fn.get("arguments", "{}"), fallback={})
+                    # Not orjson: it reads an integer past 64 bits as a float.
+                    try:
+                        input_data = json.loads(fn.get("arguments") or "{}")
+                    except (ValueError, RecursionError):
+                        input_data = {}
                     content_blocks.append(
                         {
                             "type": "tool_use",

@@ -224,6 +224,23 @@ def test_baseline_history_row_names_the_inner_call(inner, name, call, args):
     assert json.loads(row["function"]["arguments"]) == args
 
 
+def test_baseline_history_keeps_a_call_whose_input_is_not_strict_json():
+    """History is replayed to the provider every turn, and ``NaN`` is no JSON."""
+    state = _BaselineStreamState()
+    arguments = json.dumps({"action": "preset.list", "input": '{"n": NaN}'})
+    response = LLMLoopResponse(
+        response_text="",
+        tool_calls=[LLMToolCall(id="call-1", name="workflow", arguments=arguments)],
+        raw_response=None,
+    )
+
+    with _dispatch_of(_StubTool("list_presets")):
+        _begin_baseline_tool_round(state, response)
+
+    [row] = state.session_messages[-1].tool_calls or []
+    assert row["function"] == {"name": "workflow", "arguments": arguments}
+
+
 @pytest.mark.asyncio
 async def test_baseline_answers_a_malformed_input_without_running_anything():
     """What the model sees for a malformed ``input``: the dispatcher's own
