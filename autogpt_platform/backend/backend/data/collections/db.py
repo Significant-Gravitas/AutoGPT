@@ -688,15 +688,25 @@ async def change_schema(
     user_id: str, collection: str, change: SchemaChange
 ) -> CollectionInfo:
     """The owner's change to a collection's name, fields or key."""
-    async with transaction() as tx:
-        await computed.lock_for_change(tx, user_id, collection)
-        locked = await _lock(tx, user_id, collection, create=False)
-        if change.rename and _name_key(change.rename) != locked.nameKey:
-            await _refuse_taken_name(tx, user_id, change.rename)
-        updated = await apply_schema_change(tx, locked, change, user_id)
-        count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
-    if change.recomputes():
-        await computed.recompute(user_id, updated.id)
+    claimed: str | None = None
+    try:
+        async with transaction() as tx:
+            await computed.lock_for_change(tx, user_id, collection)
+            locked = await _lock(tx, user_id, collection, create=False)
+            if change.recomputes():
+                await computed.claim_recompute(locked)
+                claimed = locked.id
+            if change.rename and _name_key(change.rename) != locked.nameKey:
+                await _refuse_taken_name(tx, user_id, change.rename)
+            updated = await apply_schema_change(tx, locked, change, user_id)
+            count = await CollectionRow.prisma(tx).count(
+                where={"collectionId": locked.id}
+            )
+        if claimed and computed.formulas_moved(locked, updated):
+            await computed.recompute(user_id, updated.id)
+    finally:
+        if claimed:
+            await computed.release_recompute(claimed)
     return _info(updated, count)
 
 

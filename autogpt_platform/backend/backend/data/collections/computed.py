@@ -10,6 +10,7 @@ from typing import Any
 from prisma.models import Collection, CollectionRow, CollectionRowLink
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.redis_client import get_redis_async
 from backend.util.json import SafeJson
 
 from . import history
@@ -22,6 +23,9 @@ from .rule_model import NO_CAUSE, RuleCause
 logger = logging.getLogger(__name__)
 
 RECOMPUTE_BATCH = 500
+# A recompute renews its claim on the collection each batch; one that died lets
+# go after this long.
+RECOMPUTE_CLAIM_SECONDS = 120
 # How often a refresh re-reads a row another write keeps changing; after that the
 # row's formulas wait for its next write, which works them out again.
 REFRESH_TRIES = 3
@@ -302,14 +306,51 @@ async def recompute(user_id: str, collection_id: str) -> None:
             await _recompute_batches(user_id, reader.id)
 
 
+def formulas_moved(before: Collection, after: Collection) -> bool:
+    """Whether a field's type or formula differs, so a stored formula value can."""
+    return _shapes(before) != _shapes(after)
+
+
+def _shapes(collection: Collection) -> dict[str, tuple[Any, Any]]:
+    return {
+        field.name: (field.type, field.formula)
+        for field in stored_fields(collection.fields)
+    }
+
+
+async def claim_recompute(collection: Collection) -> None:
+    """One recompute of a collection at a time: refused while another runs."""
+    redis = await get_redis_async()
+    claimed = await redis.set(
+        _claim_key(collection.id), "1", nx=True, ex=RECOMPUTE_CLAIM_SECONDS
+    )
+    if not claimed:
+        raise CollectionError(
+            f"'{collection.name}' is still working out its formulas; change it "
+            "again when that's done"
+        )
+
+
+async def release_recompute(collection_id: str) -> None:
+    redis = await get_redis_async()
+    await redis.delete(_claim_key(collection_id))
+
+
+def _claim_key(collection_id: str) -> str:
+    return f"collection:recompute:{collection_id}"
+
+
 async def _recompute_batches(user_id: str, collection_id: str) -> None:
+    redis = await get_redis_async()
     await _set_recomputing(collection_id, True)
     try:
         after = ""
         while after is not None:
+            await redis.set(_claim_key(collection_id), "1", ex=RECOMPUTE_CLAIM_SECONDS)
             after = await _recompute_batch(user_id, collection_id, after)
     finally:
         await _set_recomputing(collection_id, False)
+        await release_recompute(collection_id)
 
 
 async def _recompute_batch(user_id: str, collection_id: str, after: str) -> str | None:
