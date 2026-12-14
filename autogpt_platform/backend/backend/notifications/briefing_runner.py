@@ -36,7 +36,9 @@ from backend.notifications.briefing_period import (
 )
 from backend.notifications.dedupe import (
     PASS_CLAIM_TTL_SECONDS,
+    claim_alert_send,
     claim_once,
+    release_alert_send,
     release_claim,
 )
 from backend.notifications.queue import queue_pass_work
@@ -185,17 +187,51 @@ async def _flush_user_alerts(
     ):
         logger.info("Dropping alert whose source condition changed")
         return
-    delivered = await deliver_notification(
-        alerts.alert_event(user_id, built.data, built.authorization_scopes, delivery_id)
-    )
-    if delivered:
-        await _db().finalize_alert_delivery(
-            user_id,
-            built.condition_ids,
-            built.authorization_scopes,
-            datetime.now(tz=timezone.utc),
-            revisions=built.revisions,
+    if not await _still_authorized(user_id, built.authorization_scopes):
+        logger.info("Dropping alert for a scope the user may no longer be told about")
+        return
+    # The daily cap, claimed as the email goes: the conditions it stamps can't
+    # count it, since one whose conditions were all raised again while it was
+    # sent stamps none (`build_alert_email` still counts the stamps too).
+    on_day = alerts.alert_cap_day()
+    if not await claim_alert_send(
+        user_id, alerts.MAX_ALERT_EMAILS_PER_DAY, on_day, delivery_id
+    ):
+        logger.info(
+            f"User {user_id} hit the {alerts.MAX_ALERT_EMAILS_PER_DAY}-alert daily "
+            f"cap; folding {len(built.condition_ids)} conditions into the next "
+            "briefing"
         )
+        await _db().mark_alert_conditions_deferred(built.condition_ids)
+        return
+    try:
+        delivered = await deliver_notification(
+            alerts.alert_event(
+                user_id, built.data, built.authorization_scopes, delivery_id
+            )
+        )
+    except BaseException:
+        await release_alert_send(user_id, on_day, delivery_id)
+        raise
+    if not delivered:
+        await release_alert_send(user_id, on_day, delivery_id)
+        return
+    await _db().finalize_alert_delivery(
+        user_id,
+        built.condition_ids,
+        built.authorization_scopes,
+        datetime.now(tz=timezone.utc),
+        revisions=built.revisions,
+    )
+
+
+class BriefingScopeLost(Exception):
+    """A briefing dropped just before its send: the user lost a scope it
+    speaks for while it was built. Raised, not returned, so `run_pass_work`
+    gives its claim back and the consumer runs the pass again, which builds
+    it for the scopes left. No other pass would come for it this period:
+    `send_due_briefings` publishes once an hour, and only in the user's
+    briefing hour (`is_briefing_due`)."""
 
 
 async def _build_and_send_briefing(
@@ -234,6 +270,11 @@ async def _build_and_send_briefing(
     ):
         logger.info("Dropping briefing whose attention condition changed")
         return
+    if not await _still_authorized(user_id, built.authorization_scopes):
+        raise BriefingScopeLost(
+            "Dropped a briefing for a scope the user may no longer be told "
+            "about; its pass runs again for the scopes left"
+        )
     delivered = await deliver_notification(
         briefing.briefing_event(
             user_id, built.data, built.authorization_scopes, delivery_id
@@ -248,6 +289,18 @@ async def _build_and_send_briefing(
             now,
             revisions=built.revisions,
         )
+
+
+async def _still_authorized(user_id: str, scopes: list[NotificationScope]) -> bool:
+    """Whether the user may still be told about every scope an email speaks
+    for: the plain read again (`authorized_notification_scopes`), just before
+    the send, holding nothing. A removal that commits while the email is built
+    drops it, and the next pass resolves that scope's conditions and sends for
+    the rest: the next alert flush, or the briefing's own pass run again
+    (`BriefingScopeLost`). One that commits while it is sent doesn't stop
+    it."""
+    still = await authorized_notification_scopes(user_id, scopes)
+    return scope_keys(still) >= scope_keys(scopes)
 
 
 async def _resolve_denied(

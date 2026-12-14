@@ -12,7 +12,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from redis.cluster import key_slot
 
-from backend.notifications.dedupe import claim_daily_send, release_daily_send
+from backend.notifications.dedupe import (
+    claim_alert_send,
+    claim_daily_send,
+    release_alert_send,
+    release_daily_send,
+)
 
 DAY = date(2026, 8, 3)
 
@@ -26,8 +31,8 @@ def _redis():
             if reservation_key in reservations:
                 return reservations[reservation_key]
             limit = int(args[0])
-            counts[counter_key] = counts.get(counter_key, 0) + 1
-            allowed = int(counts[counter_key] <= limit)
+            allowed = int(counts.get(counter_key, 0) < limit)
+            counts[counter_key] = counts.get(counter_key, 0) + allowed
             reservations[reservation_key] = allowed
             return allowed
         if reservations.pop(reservation_key, 0) == 1:
@@ -161,3 +166,34 @@ def test_zero_survives_the_read_back_from_the_database():
 
     source = inspect.getsource(user_db)
     assert "maxEmailsPerDay or 3" not in source
+
+
+@pytest.mark.asyncio
+async def test_an_alert_flush_retried_claims_its_email_once():
+    """The alert cap is claimed under the flush's delivery id: the same flush
+    again takes no second email of the day, and its own counter is the
+    alerts' alone."""
+    client = _redis()
+    with patch(
+        "backend.notifications.dedupe.get_redis_async", AsyncMock(return_value=client)
+    ):
+        await claim_daily_send("u1", 5, DAY, "a-briefing")
+        claims = [
+            await claim_alert_send("u1", 2, DAY, "alert_flush:u1:09:00"),
+            await claim_alert_send("u1", 2, DAY, "alert_flush:u1:09:00"),
+            await claim_alert_send("u1", 2, DAY, "alert_flush:u1:09:01"),
+            await claim_alert_send("u1", 2, DAY, "alert_flush:u1:09:02"),
+        ]
+
+    assert claims == [True, True, True, False]
+
+
+@pytest.mark.asyncio
+async def test_an_alert_not_delivered_gives_its_email_of_the_day_back():
+    client = _redis()
+    with patch(
+        "backend.notifications.dedupe.get_redis_async", AsyncMock(return_value=client)
+    ):
+        assert await claim_alert_send("u1", 1, DAY, "alert_flush:u1:09:00") is True
+        await release_alert_send("u1", DAY, "alert_flush:u1:09:00")
+        assert await claim_alert_send("u1", 1, DAY, "alert_flush:u1:09:01") is True
