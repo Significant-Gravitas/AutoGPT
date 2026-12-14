@@ -21,6 +21,7 @@ from backend.blocks.replicate._helper import (
     run_prediction,
     save_output_files,
 )
+from backend.data.block import BlockInput
 from backend.data.execution import ExecutionContext
 from backend.data.model import APIKeyCredentials, CredentialsField, SchemaField
 from backend.util.type import MediaFileType
@@ -28,18 +29,34 @@ from backend.util.type import MediaFileType
 
 # Model name enum
 class ReplicateFluxModelName(str, Enum):
+    @classmethod
+    def _missing_(cls, value: object) -> "ReplicateFluxModelName | None":
+        """A node saved on a model this list no longer offers runs on its
+        replacement (``RETIRED_FLUX_MODELS``)."""
+        return _replacement_for(value)
+
     FLUX_SCHNELL = ("Flux Schnell",)
-    FLUX_PRO = ("Flux Pro",)
     FLUX_PRO1_1 = ("Flux Pro 1.1",)
 
     @property
     def api_name(self):
         api_names = {
             ReplicateFluxModelName.FLUX_SCHNELL: "black-forest-labs/flux-schnell",
-            ReplicateFluxModelName.FLUX_PRO: "black-forest-labs/flux-pro",
             ReplicateFluxModelName.FLUX_PRO1_1: "black-forest-labs/flux-1.1-pro",
         }
         return api_names[self]
+
+
+# Models this block offered that Replicate has deprecated, and what a node
+# saved on one runs on: the replacement Replicate names.
+RETIRED_FLUX_MODELS: dict[str, ReplicateFluxModelName] = {
+    "Flux Pro": ReplicateFluxModelName.FLUX_PRO1_1,
+}
+
+
+def _replacement_for(value: object) -> ReplicateFluxModelName | None:
+    """The current model a saved retired value runs as; None for any other."""
+    return RETIRED_FLUX_MODELS.get(value) if isinstance(value, str) else None
 
 
 # Image type Enum
@@ -116,6 +133,21 @@ class ReplicateFluxAdvancedModelBlock(Block):
             default=2,
             title="Safety Tolerance",
         )
+
+        @classmethod
+        def validate_data(
+            cls,
+            data: BlockInput,
+            exclude_fields: set[str] | None = None,
+        ) -> str | None:
+            """Check a node saved on a retired model as its replacement: the
+            JSON schema lists only the current models, so it would refuse the
+            saved value before the ``replicate_model_name`` field resolves it.
+            Works on a copy, so the caller's data keeps the saved value."""
+            replacement = _replacement_for(data.get("replicate_model_name"))
+            if replacement is not None:
+                data = {**data, "replicate_model_name": replacement.value}
+            return super().validate_data(data, exclude_fields=exclude_fields)
 
     class Output(BlockSchemaOutput):
         result: str = SchemaField(
