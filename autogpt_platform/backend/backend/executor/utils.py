@@ -2128,6 +2128,8 @@ async def _add_graph_execution(
                     team_id=team_id,
                 )
                 graph_exec.status = ExecutionStatus.REVIEW
+                # Parked, it still starts once approved, so a retry key keeps it.
+                await report_started_run(graph_exec.id)
                 return graph_exec
 
     # Generate execution context if it's not provided

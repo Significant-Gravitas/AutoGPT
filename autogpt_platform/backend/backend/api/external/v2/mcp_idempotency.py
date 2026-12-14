@@ -79,6 +79,8 @@ async def run_with_retry_key(
 
     Only a call that starts a paid run takes the key: a schedule is safe to
     repeat already, since the duplicate check returns the existing schedule.
+    Arguments the tool's model refuses still claim the key; the tool refuses
+    them and queues nothing, which frees it.
     """
     try:
         key = retry_key(sent_key)
@@ -118,6 +120,8 @@ async def _run_recorded(
     """
 
     async def record(run_id: str) -> None:
+        if claim.run_id is not None:
+            return  # the key stays on the first run the call queued
         claim.run_id = run_id  # the run's key from here, however the call ends
         # Shielded: a write cut off by a cancelled call would leave the key on
         # no run, refusing every retry as in flight until it expires.
@@ -149,7 +153,9 @@ def _started_run(reply: ToolReply) -> str | None:
 _REFUSALS = {
     status.HTTP_409_CONFLICT: (
         "idempotency_key_in_flight",
-        "A call with {key} is still running. Retry once it finishes.",
+        "A call with {key} is still running. Retry once it finishes; if this "
+        "persists, look for its run with view_agent_output before using a new "
+        "key, so the run isn't started twice.",
     ),
     status.HTTP_422_UNPROCESSABLE_CONTENT: (
         "idempotency_key_reused",

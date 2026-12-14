@@ -31,6 +31,7 @@ from backend.data.execution import (
 )
 from backend.data.graph import GraphSettings, Link, Node
 from backend.data.model import APIKeyCredentials, CredentialsMetaInput, User
+from backend.executor.run_started import reporting_started_runs
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
     CRED_ERR_INVALID_TYPE_MISMATCH,
@@ -3408,13 +3409,20 @@ async def test_expert_execution_at_threshold_is_parked_unpublished(
     _mock_expert_personal_tenancy(mocker)
     needed = _spend_needed()
     required, park, queue = _mock_spend_gate(mocker, needed)
+    reported: list[str] = []
 
-    result = await add_graph_execution(
-        graph_id="g", user_id="owner", expert_id="expert-1"
-    )
+    async def report(run_id: str) -> None:
+        reported.append(run_id)
+
+    with reporting_started_runs(report):
+        result = await add_graph_execution(
+            graph_id="g", user_id="owner", expert_id="expert-1"
+        )
 
     required.assert_awaited_once_with("owner", "expert-1")
     assert result.status == ExecutionStatus.REVIEW
+    # Parked, it starts once approved, so a retry key must keep pointing at it.
+    assert reported == ["exec-id"]
     park_kwargs = park.await_args.kwargs
     assert park_kwargs["graph_exec_id"] == "exec-id"
     assert park_kwargs["needed"] is needed

@@ -229,9 +229,17 @@ def _failed(**_kwargs: Any) -> ErrorResponse:
 async def test_a_call_that_started_no_run_frees_its_key(
     tool: mock.AsyncMock, key_store: dict[str, str], first_answer
 ):
-    """Fixed and sent again under the same key, the call runs."""
+    """Fixed and sent again under the same key, the call runs, and its run
+    holds the key."""
     starts = tool.side_effect
-    tool.side_effect = [first_answer(), await starts()]
+    calls = count()
+
+    async def first_then_start(*args: Any, **kwargs: Any) -> Any:
+        if next(calls) == 0:
+            return first_answer()
+        return await starts(*args, **kwargs)
+
+    tool.side_effect = first_then_start
 
     await _call({**RUN, "inputs": {}, RETRY_KEY: "k-1"})
     assert key_store == {}
@@ -240,6 +248,9 @@ async def test_a_call_that_started_no_run_frees_its_key(
     assert not failed
     assert reply["type"] == "execution_started"
     assert tool.await_count == 2
+    assert [json.loads(v)["run"] for v in key_store.values()] == [
+        reply["execution_id"]
+    ]
 
 
 async def test_a_call_refused_before_the_tool_frees_its_key(
@@ -492,6 +503,30 @@ async def test_a_run_named_only_in_the_reply_still_keeps_its_key(
     assert tool.await_count == 1
 
 
+async def test_a_call_that_reports_a_second_run_keeps_its_key_on_the_first(
+    tool: mock.AsyncMock, key_store: dict[str, str]
+):
+    """run_agent queues one run; were a second reported, a retry must still
+    get the run the first answer named."""
+
+    async def start_two(*_args: Any, **_kwargs: Any) -> ExecutionStartedResponse:
+        await report_started_run("run-a")
+        await report_started_run("run-b")
+        return ExecutionStartedResponse(
+            message="Started",
+            execution_id="run-a",
+            graph_id="graph-1",
+            graph_name="Mail digest",
+            session_id=None,
+        )
+
+    tool.side_effect = start_two
+
+    await _call({**RUN, RETRY_KEY: "k-1"})
+
+    assert [json.loads(v)["run"] for v in key_store.values()] == ["run-a"]
+
+
 async def test_a_call_cancelled_while_recording_its_run_still_records_it(
     tool: mock.AsyncMock, key_store: dict[str, str]
 ):
@@ -518,9 +553,12 @@ async def test_a_call_cancelled_while_recording_its_run_still_records_it(
     finally:
         first.cancel()
         await asyncio.wait([first], timeout=30)
-    finish.set()
-    async with asyncio.timeout(30):
-        await written.wait()
+        # Released on every path, and waited for once started, so the
+        # shielded writer never outlives the test.
+        finish.set()
+        if writing.is_set():
+            async with asyncio.timeout(30):
+                await written.wait()
 
     failed, retry = await _call({**RUN, RETRY_KEY: "k-1"})
 

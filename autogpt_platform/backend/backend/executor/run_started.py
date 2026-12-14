@@ -20,7 +20,9 @@ _listener: ContextVar[RunListener | None] = ContextVar(
 
 @contextmanager
 def reporting_started_runs(listener: RunListener) -> Iterator[None]:
-    """Hand `listener` the id of each run queued inside this block."""
+    """Hand `listener` the id of each run queued inside this block. A task
+    started inside it copies the listener, so its runs are reported too; a
+    listener that wants one run keeps the first."""
     token = _listener.set(listener)
     try:
         yield
