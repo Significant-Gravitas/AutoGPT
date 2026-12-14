@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from backend.notifications import review_alerts
-from backend.notifications.push.triggers_test import _first_by
+from backend.notifications.push.triggers_test import _first_by, _snapshot
 
 
 @pytest.fixture
@@ -15,6 +15,7 @@ def alerts(mocker):
         raise_alert_condition=AsyncMock(),
     )
     mocker.patch.object(review_alerts, "alerts_db", db)
+    mocker.patch.object(review_alerts, "transaction", _snapshot)
     mocker.patch.object(review_alerts, "push_review_waiting", AsyncMock())
     return db
 
@@ -110,18 +111,6 @@ async def test_a_failed_read_of_the_old_count_still_raises_the_alert(mocker, ale
     alerts.raise_alert_condition.assert_awaited_once()
     previous_count = review_alerts.push_review_waiting.call_args.args[3]
     assert previous_count == 0
-
-
-@pytest.mark.asyncio
-async def test_a_review_counted_but_not_yet_read_leaves_the_alert_alone(mocker, alerts):
-    # The newest read saw an empty queue; the count, read after it, sees a review.
-    count = _waiting(mocker, [])
-    count.return_value = 1
-
-    await review_alerts.sync_awaiting_review("u1", "graph-12345")
-
-    alerts.resolve_alert_condition.assert_not_awaited()
-    alerts.raise_alert_condition.assert_not_awaited()
 
 
 def _review(node_exec_id: str, hour: int, minute: int):

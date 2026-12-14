@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from operator import attrgetter
 from typing import Literal
@@ -81,6 +82,7 @@ def alerts(mocker):
         raise_alert_condition=AsyncMock(),
     )
     mocker.patch.object(review_alerts, "alerts_db", db)
+    mocker.patch.object(review_alerts, "transaction", _snapshot)
     claimed: set[str] = set()
 
     async def _claim_once(key: str, _ttl_seconds: int) -> bool:
@@ -97,24 +99,15 @@ def _seed_waiting(mocker, count: int, *, first: int = 0) -> None:
     _seed_reviews(mocker, list(range(first, first + count)))
 
 
-def _seed_reviews(mocker, numbers: list[int], *, arriving: int | None = None) -> None:
-    """The queue as the sync may read it: a count and either end, never whole
-    rows. `arriving` joins the queue right after the sync's first read."""
+def _seed_reviews(mocker, numbers: list[int]) -> None:
+    """The queue as the sync reads it: a count and either end, never whole rows."""
     rows = [_review(i) for i in numbers]
 
-    def read(answer):
-        nonlocal arriving
-        result = answer()
-        if arriving is not None:
-            rows.append(_review(arriving))
-            arriving = None
-        return result
-
     async def count(*, where):
-        return read(lambda: len(rows))
+        return len(rows)
 
     async def find_first(*, where, order):
-        return read(lambda: _first_by(rows, order))
+        return _first_by(rows, order)
 
     mocker.patch.object(
         review_alerts.PendingHumanReview,
@@ -138,6 +131,12 @@ def _first_by(rows: list, order):
         ((field, direction),) = key.items()
         rows = sorted(rows, key=attrgetter(field), reverse=direction == "desc")
     return rows[0] if rows else None
+
+
+@asynccontextmanager
+async def _snapshot():
+    """The sync's read transaction; each test's doubles answer its reads."""
+    yield MagicMock(spec_set=["execute_raw"], execute_raw=AsyncMock())
 
 
 @pytest.mark.asyncio
@@ -216,19 +215,6 @@ async def test_a_new_review_after_an_approval_rings_again(
     await _settle()
 
     assert [message.badge for _, message in sent] == [3, 3]
-
-
-@pytest.mark.asyncio
-async def test_a_review_arriving_mid_sync_is_in_the_badge_it_rings_with(
-    mocker, alerts, sent
-):
-    _seed_reviews(mocker, [0, 1], arriving=2)
-
-    await sync_awaiting_review(USER, chat_session_id=SESSION)
-    await _settle()
-
-    ((_, message),) = sent
-    assert message.badge == 3
 
 
 @pytest.mark.asyncio

@@ -21,6 +21,7 @@ from prisma.types import PendingHumanReviewWhereInput
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.data import alerts as alerts_db
 from backend.data.alerts import LIVE_STATUSES
+from backend.data.db import transaction
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
 from backend.notifications.push.triggers import push_review_waiting
@@ -62,22 +63,21 @@ async def sync_awaiting_review(
             return
         where["userId"] = user_id
         where["status"] = ReviewStatus.WAITING
-        # Before the count, so a push's badge always counts the review it claims.
-        newest = await _QueueEnd.prisma().find_first(
-            where=where,
-            # nodeExecId breaks ties, so parallel syncs agree on the newest.
-            order=[{"createdAt": "desc"}, {"nodeExecId": "desc"}],
-        )
-        # Counted, not loaded: runs on every queue change, and rows carry payloads.
-        count = await PendingHumanReview.prisma().count(where=where)
-        first = await _QueueEnd.prisma().find_first(
-            where=where, order={"createdAt": "asc"}
-        )
-        if not count:
+        # One snapshot, so the count always includes the review a push claims.
+        async with transaction() as tx:
+            await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            # Counted, not loaded: runs on every queue change, and rows carry payloads.
+            count = await PendingHumanReview.prisma(tx).count(where=where)
+            newest = await _QueueEnd.prisma(tx).find_first(
+                where=where,
+                # nodeExecId breaks ties, so parallel syncs agree on the newest.
+                order=[{"createdAt": "desc"}, {"nodeExecId": "desc"}],
+            )
+            first = await _QueueEnd.prisma(tx).find_first(
+                where=where, order={"createdAt": "asc"}
+            )
+        if not count or newest is None or first is None:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
-            return
-        # The queue moved between reads; the sync that moved it re-derives the alert.
-        if newest is None or first is None:
             return
 
         oldest = first.createdAt
