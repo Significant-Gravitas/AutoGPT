@@ -2946,14 +2946,6 @@ async def migrate_webhook_presets_to_new_version(
     # already bumped a preset past new_graph.version can't be downgraded
     # between the find_many above and this update.
     ids_to_migrate = [preset.id for preset in candidates if preset.id in compatible_ids]
-    # Each preset stores its trigger config under the key of its own pinned
-    # version's trigger node, so the re-key is one update per old version.
-    ids_by_old_version: dict[int, list[str]] = {}
-    for preset in candidates:
-        if preset.id in compatible_ids:
-            ids_by_old_version.setdefault(preset.agentGraphVersion, []).append(
-                preset.id
-            )
     migrate_where: prisma.types.AgentPresetWhereInput = {
         "id": {"in": ids_to_migrate},
         "userId": user_id,
@@ -2962,6 +2954,15 @@ async def migrate_webhook_presets_to_new_version(
     }
     if in_organizations:
         migrate_where["AND"] = in_organizations
+
+    # Each preset stores its trigger config under the key of its own pinned
+    # version's trigger node, so the re-key is one update per old version.
+    ids_by_old_version: dict[int, list[str]] = {}
+    for preset in candidates:
+        if preset.id in compatible_ids:
+            ids_by_old_version.setdefault(preset.agentGraphVersion, []).append(
+                preset.id
+            )
 
     # reassign_ids() gives every node a new UUID when an agent is edited, so a
     # preset's stored `_node_input_mask_{old_prefix}` key would no longer match
@@ -2975,10 +2976,8 @@ async def migrate_webhook_presets_to_new_version(
             where=migrate_where,
             data={"agentGraphVersion": new_graph.version},
         )
-        # The old trigger node names the row, so no stored config is read to
-        # find it. Scoped to presets now pinned to this version so a preset that
-        # a concurrent activation already bumped past it isn't re-keyed to the
-        # wrong node.
+        # The old trigger node names the row, so no stored config is read; the
+        # version scope keeps a preset bumped past it mid-move from being re-keyed.
         for version, preset_ids in ids_by_old_version.items():
             await prisma.models.AgentNodeExecutionInputOutput.prisma(tx).update_many(
                 where={
