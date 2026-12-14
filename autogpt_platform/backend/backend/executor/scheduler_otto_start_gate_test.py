@@ -159,6 +159,52 @@ async def test_a_turn_saved_before_turns_had_a_scope_starts_without_asking(otto)
     otto.admitted.assert_awaited_once()
 
 
+async def test_a_turn_saved_without_a_scope_is_asked_once_its_chats_is_recovered(
+    otto, mocker
+):
+    """A follow-up saved before turns had a scope, into an existing chat, runs
+    in that chat's scope, which is recovered from the chat: the gate is asked
+    about that scope then, and refuses it there as it would any other turn."""
+    otto.gate.return_value = "off"
+    chat = mocker.MagicMock(
+        organization_id=ORG, team_id=TEAM, expert_id=None, archived_at=None
+    )
+    chat.metadata.llm_auth_provider = "platform"
+    mocker.patch.object(
+        scheduler, "get_chat_session", new=mocker.AsyncMock(return_value=chat)
+    )
+    mocker.patch.object(
+        scheduler,
+        "get_chat_session_metadata",
+        new=mocker.AsyncMock(return_value=SimpleNamespace(archived_at=None)),
+    )
+    saved = _turn(session_id="session-1").model_dump(mode="json")
+    for scope in ("organization_id", "team_id", "expert_id"):
+        del saved[scope]
+
+    await scheduler._execute_copilot_turn(**saved)
+
+    otto.gate.assert_awaited_once_with("owner", ORG, TEAM)
+    otto.admitted.assert_not_awaited()
+    assert otto.put_back.await_args.kwargs["rollout_wait_count"] == 1
+
+
+async def test_a_one_shot_whose_gate_read_fails_is_held_not_lost(otto):
+    """Whether organizations are on couldn't be read: no start, and the
+    one-shot, which APScheduler has dropped once fired, is put back an hour
+    on rather than lost, counted as unreadable."""
+    otto.gate.side_effect = ConnectionError("The database manager is gone")
+    counted_before = _refused("unreadable")
+
+    await _fire(_turn())
+
+    otto.admitted.assert_not_awaited()
+    assert {
+        "counted": _refused("unreadable") - counted_before,
+        "held": otto.put_back.await_args.kwargs["rollout_wait_count"],
+    } == {"counted": 1, "held": 1}
+
+
 @pytest.fixture
 def at_reset(mocker, otto) -> SimpleNamespace:
     """A resume at the budget reset of a chat in a team org: the chat is

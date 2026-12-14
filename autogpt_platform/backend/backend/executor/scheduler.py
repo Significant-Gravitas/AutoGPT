@@ -840,9 +840,7 @@ async def _execute_copilot_turn(**kwargs):
                 args.schedule_id,
             )
             return
-        refusal = await _otto_start_refusal(args)
-        if refusal is not None:
-            await _skip_otto_turn_organizations_refuse(args, refusal)
+        if await _organizations_refuse(args):
             return
         # Organizations on again: switched off later, its 90 days start over.
         args = args.model_copy(update={"rollout_wait_count": 0})
@@ -994,6 +992,10 @@ async def _execute_copilot_turn(**kwargs):
                 scope_updates["expert_id"] = session.expert_id
             if scope_updates:
                 args = args.model_copy(update=scope_updates)
+            # A turn saved without a scope runs in its chat's, recovered just
+            # now: asked about that scope here, as any other turn was above.
+            if "organization_id" in scope_updates and await _organizations_refuse(args):
+                return
             if args.expert_id is not None:
                 expert_status = await _expert_scope_status(args.user_id, args.expert_id)
                 if expert_status != "active":
@@ -1624,15 +1626,38 @@ async def _otto_start_refusal(
 ) -> BackgroundRefusal | None:
     """Why the organization rollout refuses an Otto turn a schedule starts
     in its scope, or None when it may start: the answer a signed-in request
-    there gets (`background_start_refusal`). A turn saved before turns had a
-    scope names none and runs as its owner's own, as the access read lets
-    it; asked about no scope, the gate would refuse it for every account
-    with organizations off."""
+    there gets (`background_start_refusal`), or ``unreadable`` when that
+    answer couldn't be read. A turn saved before turns had a scope names
+    none, and is asked again once its chat's scope is recovered; one into a
+    fresh chat runs as its owner's own, as the access read lets it. Asked
+    about no scope, the gate would refuse it for every account with
+    organizations off."""
     if args.organization_id is None:
         return None
-    return await background_start_refusal(
-        args.user_id, args.organization_id, args.team_id
-    )
+    try:
+        return await background_start_refusal(
+            args.user_id, args.organization_id, args.team_id
+        )
+    except Exception:
+        # Not knowing is no start: held as a refusal, a one-shot keeps its
+        # place instead of being lost once APScheduler has dropped it.
+        logger.warning(
+            f"Could not read whether organizations are on for scheduled copilot "
+            f"turn {args.schedule_id}",
+            exc_info=True,
+        )
+        return "unreadable"
+
+
+async def _organizations_refuse(args: "CopilotTurnJobArgs") -> bool:
+    """Whether the organization rollout refuses an Otto turn a schedule
+    starts (`_otto_start_refusal`); a refused one is skipped or held
+    (`_skip_otto_turn_organizations_refuse`)."""
+    refusal = await _otto_start_refusal(args)
+    if refusal is None:
+        return False
+    await _skip_otto_turn_organizations_refuse(args, refusal)
+    return True
 
 
 async def _skip_otto_turn_organizations_refuse(
@@ -4494,10 +4519,9 @@ class Scheduler(AppService):
         *permissions* is the filter of the turn making the schedule; every
         fire runs under it.
 
-        *plan_hold* marks the hourly re-check of a follow-up held for an
-        ended plan, or for organizations off for its owner, which isn't
-        recorded as a new follow-up. It keeps the name it had before the
-        second hold, as callers of an older scheduler send it.
+        *plan_hold* marks the hourly re-check of a held follow-up, held for
+        an ended plan or for organizations off for its owner, which isn't
+        recorded as a new follow-up.
         """
         # Mirror add_graph_execution_schedule: validate the expert scope at
         # creation (active, owned, PRIVATE) and pin the schedule to the

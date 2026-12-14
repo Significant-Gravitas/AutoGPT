@@ -57,7 +57,7 @@ def sweep(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(background_delivery, "keep_tree_alive", AsyncMock())
     monkeypatch.setattr(background_delivery, "background_start_refusal", gate)
     monkeypatch.setattr(background_delivery, "_deliver", delivered)
-    monkeypatch.setattr(background_delivery, "_refused_followups", set())
+    monkeypatch.setattr(background_delivery, "_refused_followups", {})
     return SimpleNamespace(
         tasks=tasks, chat=chat, chats=chats, gate=gate, delivered=delivered
     )
@@ -97,25 +97,35 @@ async def test_a_refused_follow_up_waits_and_is_delivered_once_allowed(sweep):
         "asked about": call(USER_ID, "team-org", "team"),
         "delivered while off": 0,
         "counted": 1,
-        "delivered once on": [call(task)],
+        "delivered once on": [call(task, sweep.chat)],
     }
 
 
-async def test_a_follow_up_refused_again_after_it_closed_is_counted_again(sweep):
-    """A follow-up that leaves the sweep, closed some other way, is
-    forgotten: refused once more later, it counts as a new refusal."""
-    task = _waiting_task()
-    sweep.gate.return_value = "flag_unanswered"
+async def test_a_follow_up_let_through_then_refused_again_is_counted_again(
+    sweep, monkeypatch
+):
+    """One let through is forgotten, so a refusal after it counts as a new
+    one; and past the bound, the oldest refused is forgotten first."""
+    task, other = _waiting_task("task-1"), _waiting_task("task-2")
+    sweep.tasks.append(task)
     counted_before = _refused("flag_unanswered")
 
-    sweep.tasks.append(task)
+    sweep.gate.return_value = "flag_unanswered"
     await background_delivery.reconcile_background_subtasks()
-    sweep.tasks.clear()
+    sweep.gate.return_value = None
     await background_delivery.reconcile_background_subtasks()
-    sweep.tasks.append(task)
+    sweep.gate.return_value = "flag_unanswered"
+    await background_delivery.reconcile_background_subtasks()
+    counted = _refused("flag_unanswered") - counted_before
+
+    monkeypatch.setattr(background_delivery, "_REFUSED_FOLLOWUPS_KEPT", 1)
+    sweep.tasks.append(other)
     await background_delivery.reconcile_background_subtasks()
 
-    assert _refused("flag_unanswered") - counted_before == 2
+    assert {
+        "counted": counted,
+        "kept": list(background_delivery._refused_followups),
+    } == {"counted": 2, "kept": ["task-2"]}
 
 
 @pytest.mark.parametrize("chat_found", [True, False], ids=["unscoped chat", "no chat"])
@@ -135,7 +145,9 @@ async def test_a_follow_up_with_no_scope_to_ask_about_goes_on_unasked(
     await background_delivery.reconcile_background_subtasks()
 
     sweep.gate.assert_not_awaited()
-    sweep.delivered.assert_awaited_once_with(task)
+    sweep.delivered.assert_awaited_once_with(
+        task, sweep.chats.get_chat_session_metadata.return_value
+    )
 
 
 async def test_a_follow_up_already_queued_carries_on_unasked(sweep, monkeypatch):

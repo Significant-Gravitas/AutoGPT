@@ -184,7 +184,7 @@ def follow_up(monkeypatch: pytest.MonkeyPatch) -> Firing:
     )
     monkeypatch.setattr(background_delivery, "keep_tree_alive", AsyncMock())
     monkeypatch.setattr(background_delivery, "_deliver", delivered)
-    monkeypatch.setattr(background_delivery, "_refused_followups", set())
+    monkeypatch.setattr(background_delivery, "_refused_followups", {})
 
     async def sweep(account: Account, org_id: str, team_id: str | None) -> bool:
         delivered.reset_mock()

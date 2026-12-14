@@ -3,9 +3,10 @@
 The flag is not retroactive data revocation: own-personal requests without a
 team keep their normal authorized access, and background work already running
 keeps its recorded scope and finishes. A new background start in a shared
-scope, a schedule firing or a run a trigger starts, is asked what a request
-there is (`background_start_allowed`). Explicit shared scopes are rejected,
-never rewritten.
+scope, a schedule firing, a run a trigger starts or an Otto turn started
+without its user, is asked what a request there is
+(`background_start_refusal`). Explicit shared scopes are rejected, never
+rewritten.
 
 API keys and OAuth tokens are persisted with their scope too, so the flag does
 not gate them: ``credential_scope`` says where one acts, which is where it was
@@ -48,8 +49,9 @@ BackgroundStart = Literal["schedule", "webhook", "otto_schedule", "otto_followup
 # Why the gate refused it: organizations are off for the account ("off"), or
 # the rollout flag gave no answer, because PostHog couldn't answer just then
 # ("flag_unanswered") or isn't configured on this installation at all
-# ("flag_unconfigured"), whose refusals never change.
-BackgroundRefusal = Literal["off", "flag_unanswered", "flag_unconfigured"]
+# ("flag_unconfigured"), whose refusals never change. A scheduled Otto turn
+# whose gate read failed counts as refused too ("unreadable"), so it is held.
+BackgroundRefusal = Literal["off", "flag_unanswered", "flag_unconfigured", "unreadable"]
 
 # Nothing alerts on this yet. A refused schedule fires again at its next tick,
 # and a refused one-shot Otto turn or follow-up waits for a later check; a
@@ -59,7 +61,7 @@ BACKGROUND_STARTS_REFUSED = Counter(
     "autogpt_background_starts_refused",
     "Background starts the organization rollout refused, by what was starting "
     "(schedule, webhook, otto_schedule or otto_followup) and why: off for the "
-    "account, flag_unanswered or flag_unconfigured",
+    "account, flag_unanswered, flag_unconfigured or unreadable",
     labelnames=["start", "reason"],
 )
 
@@ -172,7 +174,8 @@ async def background_start_allowed(
     default_team: DefaultTeamLookup | None = None,
 ) -> bool:
     """Whether work *user_id* set up to run without them may start in this
-    scope (`background_start_refusal`)."""
+    scope (`background_start_refusal`), for a caller that needs no reason,
+    the gate's tests among them."""
     refusal = await background_start_refusal(
         user_id, organization_id, team_id, default_team=default_team
     )
