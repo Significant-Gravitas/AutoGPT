@@ -26,7 +26,6 @@ from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import (
-    _ACCESS_STRICTNESS,
     _DIGEST_PREVIEW_CHARS,
     _DIGEST_THRESHOLD,
     _LARGE_OUTPUT_THRESHOLD,
@@ -61,6 +60,7 @@ from backend.data.db_accessors import (
 )
 from backend.data.pro_activation import UsageActivationState
 from backend.data.subscription_trial import TrialState
+from backend.data.tenancy import ACCESS_STRICTNESS
 from backend.data.workspace import WorkspaceFile
 
 
@@ -203,6 +203,29 @@ class TestBaseToolExecuteLargeOutput:
         assert "<tool-output-truncated" not in str(result.output)
 
 
+def _scope_seen_by(tool, monkeypatch) -> tuple[list[dict[str, str]], MagicMock]:
+    """Record the scope *tool*'s run names (`acting_for_headers`), in a
+    session in ``org-1``/``team-1`` whose access checks all say yes: what
+    each run saw, and the session to run it in."""
+    seen: list[dict[str, str]] = []
+    original = tool._execute
+
+    async def execute(*args, **kwargs):
+        seen.append(acting_for_headers())
+        return await original(*args, **kwargs)
+
+    tool._execute = execute
+    session = MagicMock(
+        session_id="session-1",
+        organization_id="org-1",
+        team_id="team-1",
+        external_caller=False,
+    )
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+    return seen, session
+
+
 class TestBaseToolAuthorization:
     @pytest.mark.asyncio
     async def test_anonymous_call_returns_login_without_executing(self):
@@ -239,22 +262,7 @@ class TestBaseToolAuthorization:
         runs acting for its user in the session's scope, for the access it
         needs (`acting_for`), and leaves no scope behind."""
         tool = _MultiAccessTool(output_size=100)
-        seen: list[dict[str, str]] = []
-        original = tool._execute
-
-        async def execute(*args, **kwargs):
-            seen.append(acting_for_headers())
-            return await original(*args, **kwargs)
-
-        tool._execute = execute
-        session = MagicMock(
-            session_id="session-1",
-            organization_id="org-1",
-            team_id="team-1",
-            external_caller=False,
-        )
-        scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
-        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+        seen, session = _scope_seen_by(tool, monkeypatch)
 
         await tool.execute("user-1", session, "call-1")
 
@@ -292,22 +300,7 @@ class TestBaseToolAuthorization:
         declared and its turn's own, execute: a view tool's writes ask what
         the turn asks, never view alone, and an access a tool adds counts."""
         tool = _DeclaredAccessTool(access, additional)
-        seen: list[dict[str, str]] = []
-        original = tool._execute
-
-        async def execute(*args, **kwargs):
-            seen.append(acting_for_headers())
-            return await original(*args, **kwargs)
-
-        tool._execute = execute
-        session = MagicMock(
-            session_id="session-1",
-            organization_id="org-1",
-            team_id="team-1",
-            external_caller=False,
-        )
-        scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
-        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+        seen, session = _scope_seen_by(tool, monkeypatch)
 
         await tool.execute("user-1", session, "call-1")
 
@@ -1669,7 +1662,7 @@ class TestPersistedGoogleOutputIsFlagged:
 
 
 def test_each_access_asks_as_much_as_the_roles_that_have_it_say():
-    """The order a tool's writes are checked in (`_ACCESS_STRICTNESS`) follows
+    """The order a tool's writes are checked in (`ACCESS_STRICTNESS`) follows
     who may use each access (`autogpt_libs.auth.permissions`): one asks more
     than another when it is had by fewer roles, and the same when by the same
     roles. A change to those roles that breaks the order fails here."""
@@ -1692,7 +1685,7 @@ def test_each_access_asks_as_much_as_the_roles_that_have_it_say():
         b_asks_more = (
             not same and roles[b][0] <= roles[a][0] and roles[b][1] <= roles[a][1]
         )
-        ranked = _ACCESS_STRICTNESS[b] - _ACCESS_STRICTNESS[a]
+        ranked = ACCESS_STRICTNESS[b] - ACCESS_STRICTNESS[a]
         if (same and ranked != 0) or (b_asks_more and ranked <= 0):
             disagreements.append((a, b))
 

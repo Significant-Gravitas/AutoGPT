@@ -567,6 +567,15 @@ async def has_live_tenancy(
 
 
 ResourceAccess = Literal["view", "create", "execute", "delete"]
+# How much each access asks, to rank them: create and execute ask the same
+# (the roles that have one have the other), delete the most. A test pins it
+# to the role tables (`autogpt_libs.auth.permissions`).
+ACCESS_STRICTNESS: dict[ResourceAccess, int] = {
+    "view": 0,
+    "execute": 1,
+    "create": 1,
+    "delete": 2,
+}
 
 _VIEW_ORG_ACTIONS = frozenset({OrgAction.VIEW_ORG, OrgAction.VIEW_RESOURCES})
 _VIEW_TEAM_ACTIONS = frozenset(
@@ -744,6 +753,22 @@ _LIVE_MEMBERSHIP: LiteralString = """
 """
 
 
+def scope_lock_keys(
+    user_id: str, organization_id: str, team_id: str | None
+) -> list[str]:
+    """The advisory locks of a user's scope, in the order membership, role,
+    team and org changes take them: org-user, org, then team when there is
+    one. A check holds their shared side (`_lock_live_scope`); a membership
+    change takes the exclusive side."""
+    keys = [
+        f"tenancy:org-user:{organization_id}:{user_id}",
+        f"tenancy:org:{organization_id}",
+    ]
+    if team_id is not None:
+        keys.append(f"tenancy:team:{team_id}")
+    return keys
+
+
 async def _lock_live_scope(
     client: Prisma,
     user_id: str,
@@ -762,12 +787,9 @@ async def _lock_live_scope(
     The caller reads the membership in a later statement: under READ
     COMMITTED a statement sees what had committed when it began, so a read in
     this one would miss a change it waited for."""
-    keys: list[str] = []
-    if not actor_scope_locked:
-        keys.append(f"tenancy:org-user:{organization_id}:{user_id}")
-    keys.append(f"tenancy:org:{organization_id}")
-    if team_id is not None:
-        keys.append(f"tenancy:team:{team_id}")
+    keys = scope_lock_keys(user_id, organization_id, team_id)
+    if actor_scope_locked:
+        keys = keys[1:]
     if len(keys) > len(_SHARED_LOCKS):
         raise RuntimeError(f"No lock column for {keys[len(_SHARED_LOCKS)]}")
     locks = ", ".join(_SHARED_LOCKS[: len(keys)])

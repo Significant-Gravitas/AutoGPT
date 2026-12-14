@@ -46,6 +46,7 @@ from backend.data.db import prisma
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.db_manager import DatabaseManager
 from backend.data.scoped_writes_test import AnotherProcess
+from backend.data.tenancy import scope_lock_keys
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -258,6 +259,74 @@ async def test_a_save_refused_after_a_removal_leaves_the_session_as_it_was(
     } == {"messages": ["before"], "runs": {"graph-1": 1}}
 
 
+# The writes a chat's save makes apart from its new messages, each as the
+# save sends it: the chat's fields when there are no new messages, a scope
+# change, and the repairs to a message already saved.
+_SAVES_APART: dict[str, Any] = {
+    "the chat's fields": lambda client, chat_id, org_id: client.update_chat_session(
+        session_id=chat_id, successful_agent_runs={"graph-1": 1}
+    ),
+    "a scope change": lambda client, chat_id, org_id: client.update_chat_session(
+        session_id=chat_id,
+        organization_id=org_id,
+        team_id=None,
+        update_tenancy=True,
+    ),
+    "a message's stamps": lambda client, chat_id, org_id: (
+        client.update_chat_message_stamps(
+            session_id=chat_id, sequence=0, model="model-1", routing_source=None
+        )
+    ),
+    "a message's tool calls": lambda client, chat_id, org_id: (
+        client.update_chat_message_tool_calls(
+            session_id=chat_id,
+            sequence=0,
+            tool_calls=[{"id": "call-1", "type": "function"}],
+        )
+    ),
+}
+
+
+@pytest.mark.parametrize("save", list(_SAVES_APART))
+async def test_each_save_apart_from_the_messages_is_refused_after_a_removal(
+    accounts: Accounts,
+    billed_orgs: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    save: str,
+):
+    """A turn saves a message, then the member is removed. Each write a save
+    makes apart from its new messages is checked in its own call, as the
+    messages are, and refused: the chat and the message keep what they had."""
+    member, org_id, team_id, chat_id = await _a_member_with_a_chat(
+        accounts, billed_orgs, 1_000
+    )
+
+    async with database_manager(monkeypatch) as (client, _):
+        with acting_for(member.user_id, org_id, team_id, "execute"):
+            await client.add_chat_messages_batch(
+                session_id=chat_id,
+                messages=[{"role": "assistant", "content": "before"}],
+                start_sequence=0,
+            )
+            await prisma.orgmember.update(
+                where={"orgId_userId": {"orgId": org_id, "userId": member.user_id}},
+                data={"status": OrgMemberStatus.REMOVED},
+            )
+            with pytest.raises(LiveResourceAccessRevoked):
+                await _SAVES_APART[save](client, chat_id, org_id)
+
+    row = await ChatSessionRow.prisma().find_unique_or_raise(where={"id": chat_id})
+    message = await ChatMessage.prisma().find_first_or_raise(
+        where={"sessionId": chat_id}
+    )
+    assert {
+        "runs": row.successfulAgentRuns,
+        "team": row.teamId,
+        "model": message.model,
+        "tool calls": message.toolCalls,
+    } == {"runs": {}, "team": team_id, "model": None, "tool calls": None}
+
+
 async def test_three_billed_turns_at_a_dollar_twenty_bill_three_sixty_with_one_resent(
     accounts: Accounts, billed_orgs: list[str], monkeypatch: pytest.MonkeyPatch
 ):
@@ -296,16 +365,15 @@ async def test_three_billed_turns_at_a_dollar_twenty_bill_three_sixty_with_one_r
 async def _until_the_scopes_locks_are_free(
     user_id: str, org_id: str, team_id: str
 ) -> bool:
-    """Whether a membership change could take every lock of the scope: each is
-    tried on the exclusive side a membership change takes, in a transaction of
-    its own, which fails while a check holds the shared side. Tried for a few
-    seconds, since the tool's own access checks hold them for a moment too."""
-    keys = (
-        f"tenancy:org-user:{org_id}:{user_id}",
-        f"tenancy:org:{org_id}",
-        f"tenancy:team:{team_id}",
-    )
-    for _ in range(60):
+    """Whether a membership change could take every lock of the scope
+    (`scope_lock_keys`, the barrier's own): each is tried on the exclusive
+    side a membership change takes, in a transaction of its own, which fails
+    while a check holds the shared side. Tried for up to 30 seconds, since
+    the tool's own access checks hold them for a moment too, and a check
+    held through the provider's work would hold them all that time."""
+    keys = scope_lock_keys(user_id, org_id, team_id)
+    assert len(keys) == 3, keys
+    for _ in range(600):
         async with prisma.tx() as tx:
             tried = await tx.query_raw(
                 "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) "
