@@ -169,12 +169,12 @@ async def test_a_write_acts_for_no_less_than_its_caller_does_in_the_same_scope(
     ) == written_as
 
 
-async def test_a_write_cancelled_between_its_upload_and_its_record_deletes_the_blob(
+async def test_a_write_cancelled_while_its_record_may_still_land_keeps_its_blob(
     storage,
 ):
-    """Stopped once the blob is uploaded and before its record lands, as its
-    guard stops it when access goes: the blob is deleted, since no row
-    points at it."""
+    """Cancelled once its record's call is on its way: the database manager
+    may still commit the record, so the blob stays rather than be deleted
+    under a row that will name it."""
     database = _DatabaseManager(granted=_EVERY_ACCESS)
     sent, never = asyncio.Event(), asyncio.Event()
 
@@ -199,14 +199,14 @@ async def test_a_write_cancelled_between_its_upload_and_its_record_deletes_the_b
             write.cancel()
             await asyncio.gather(write, return_exceptions=True)
 
-    storage.delete.assert_awaited_once_with(_BLOB)
+    storage.delete.assert_not_awaited()
 
 
-async def test_a_write_its_guard_stops_between_the_upload_and_the_record_deletes_the_blob(
+async def test_a_write_its_guard_stops_while_its_record_is_on_its_way_keeps_its_blob(
     storage, monkeypatch: pytest.MonkeyPatch
 ):
     """Access goes while the record is on its way: the guard's next look
-    stops the write, and the blob it uploaded is deleted."""
+    stops the write, and the blob stays, since the record may still land."""
     monkeypatch.setattr(LiveResourceAccessGuard, "check_interval", 0.01)
     database = _DatabaseManager(granted=_EVERY_ACCESS)
     sent, never = asyncio.Event(), asyncio.Event()
@@ -232,36 +232,30 @@ async def test_a_write_its_guard_stops_between_the_upload_and_the_record_deletes
             write.cancel()
             await asyncio.gather(write, return_exceptions=True)
 
-    storage.delete.assert_awaited_once_with(_BLOB)
+    storage.delete.assert_not_awaited()
 
 
-async def test_a_second_cancel_does_not_stop_the_cleanup(storage):
-    """Cancelled again while it deletes the blob, the write still deletes
-    it: the cleanup is shielded."""
-    database = _DatabaseManager(granted=_EVERY_ACCESS)
-    sent, never, deleting, release, deleted = (asyncio.Event() for _ in range(5))
-
-    async def held(**_row: Any) -> WorkspaceFile:
-        sent.set()
-        await never.wait()
-        raise AssertionError("never answered")
+async def test_a_cancel_does_not_stop_the_cleanup_of_a_refused_write(storage):
+    """The record is refused, and the write is cancelled while it deletes the
+    blob: the blob is still deleted, since the cleanup is shielded."""
+    database = _DatabaseManager(granted={"view"})
+    deleting, release, deleted = (asyncio.Event() for _ in range(3))
 
     async def delete(storage_path: str) -> None:
         deleting.set()
         await release.wait()
         deleted.set()
 
-    database.create_workspace_file = held  # type: ignore[method-assign]
     storage.delete.side_effect = delete
 
     with _served(database):
         write = asyncio.create_task(
-            _manager().write_file(_CONTENT, "notes.txt", scanned_checksums=_SCANNED)
+            _manager("view").write_file(
+                _CONTENT, "notes.txt", scanned_checksums=_SCANNED
+            )
         )
         try:
             async with asyncio.timeout(10):
-                await sent.wait()
-                write.cancel()
                 await deleting.wait()
                 write.cancel()
                 with pytest.raises(asyncio.CancelledError):

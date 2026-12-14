@@ -597,11 +597,21 @@ class WorkspaceManager:
                 if replaced is not None:
                     replaced_storage_path = replaced.storage_path
                     replaced_file_id = replaced.id
+        except asyncio.CancelledError:
+            # Stopped while its record was on its way, as when its guard stops
+            # it: the database manager may still commit the record after this,
+            # so the blob stays rather than be deleted under a row that names
+            # it. At worst it is left with no row.
+            logger.warning(
+                "Workspace write %s stopped while its record may still land; "
+                "keeping its blob",
+                file_id,
+            )
+            raise
         except BaseException:
-            # Cancellation included, as when its guard stops it: a write
-            # stopped between the upload and the record leaves no blob that
-            # no row points at. Shielded so a second cancel can't interrupt
-            # the cleanup itself.
+            # A failure the record's call answered: delete the blob unless the
+            # record landed anyway (`_discard_unwritten`). Shielded so a
+            # cancel can't interrupt the cleanup itself.
             await asyncio.shield(
                 self._discard_unwritten(storage, file_id, [storage_path])
             )
