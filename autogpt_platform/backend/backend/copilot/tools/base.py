@@ -11,7 +11,6 @@ from prisma.enums import APIKeyPermission
 from prisma.errors import ClientNotConnectedError
 
 from backend.copilot.ai_spans import (
-    error_reason,
     mark_tool_failed,
     mark_tool_raised,
     tool_span,
@@ -633,7 +632,7 @@ class BaseTool:
                 ),
                 session_id=session.session_id,
             )
-            mark_tool_failed(error_reason(refusal))
+            mark_tool_failed(refusal.failure_reason())
             return StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
@@ -646,7 +645,7 @@ class BaseTool:
         # does not happen at all.
         if gate_denied(self.name):
             denial = gate_denied_error(self.name, session.session_id)
-            mark_tool_failed(error_reason(denial))
+            mark_tool_failed(denial.failure_reason())
             return StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
@@ -703,7 +702,7 @@ class BaseTool:
             result = await self._execute(user_id, session, **run_kwargs)
             google_data, outside = result.holds_google_data, result.outside
             if result.type == ResponseType.ERROR:
-                mark_tool_failed(error_reason(result))
+                mark_tool_failed(result.failure_reason())
             if user_id:
                 await _record_activity(self, user_id, session, result, kwargs)
             raw_output = full = result.model_dump_json(exclude_none=True)

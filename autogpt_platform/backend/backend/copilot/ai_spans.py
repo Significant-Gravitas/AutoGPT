@@ -28,7 +28,6 @@ PostHog or fails because of it.
 
 import asyncio
 import logging
-import re
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -64,8 +63,6 @@ _current_span_id: ContextVar[str | None] = ContextVar("_current_span_id", defaul
 _current_outcome: ContextVar["SpanOutcome | None"] = ContextVar(
     "_current_outcome", default=None
 )
-# An error code such as ``feature_disabled``; anything else may be free text.
-_ERROR_CODE = re.compile(r"[a-z0-9_]{1,40}")
 
 
 def trace_id_for(entry: "CoPilotExecutionEntry") -> str:
@@ -99,8 +96,8 @@ def current_span_id() -> str | None:
 
 def mark_tool_failed(reason: str) -> None:
     """Mark the running tool call failed: it answered with an error rather
-    than raising one, named by *reason* (``error_reason``). Outside a tool
-    span it does nothing."""
+    than raising one, named by *reason* (a response's ``failure_reason``).
+    Outside a tool span it does nothing."""
     outcome = _current_outcome.get()
     if outcome is not None:
         outcome.is_error = True
@@ -116,16 +113,6 @@ def mark_tool_raised(error: BaseException) -> None:
     if outcome is not None:
         outcome.is_error = True
         outcome.error = type(error).__name__
-
-
-def error_reason(response: object) -> str:
-    """What a tool's error response is named by in its span: its ``error``
-    when that is a code, else its type. Free text never: it can quote the
-    user's content."""
-    code = getattr(response, "error", None)
-    if isinstance(code, str) and _ERROR_CODE.fullmatch(code):
-        return code
-    return type(response).__name__
 
 
 class SpanOutcome(BaseModel):
