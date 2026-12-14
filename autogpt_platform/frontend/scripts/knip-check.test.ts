@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const SCRIPT = join(__dirname, "knip-check.mjs");
 const LIVE_FILE = "src/LibraryDialog.tsx";
+const FOUND_FILE = "src/new/Card.tsx";
 
 let project = "";
 
@@ -23,41 +24,36 @@ afterEach(() => {
 
 describe("knip-check", () => {
   it.each([
-    // The listed export was put to use, and its file is still there.
-    { listedFile: LIVE_FILE, foundFile: "src/other/Widget.tsx", passes: false },
-    // Its file is gone and one of the same name holds the export: a move.
-    {
-      listedFile: "src/old/Card.tsx",
-      foundFile: "src/new/Card.tsx",
-      passes: true,
-    },
-    // Its file is gone, but the export turned up in an unrelated file.
-    {
-      listedFile: "src/old/Card.tsx",
-      foundFile: "src/new/Other.tsx",
-      passes: false,
-    },
+    // The listed export is the one found.
+    { listedFile: FOUND_FILE, passes: true },
+    // The listed one was put to use, and its file is still there.
+    { listedFile: LIVE_FILE, passes: false },
+    // Its file is gone, and a file of the same name elsewhere has one too.
+    { listedFile: "src/old/Card.tsx", passes: false },
+    // Its file is gone, and the export turned up in a file of another name.
+    { listedFile: "src/old/Other.tsx", passes: false },
   ])(
-    "lets a listed default export cover $foundFile only when it moved from $listedFile",
-    ({ listedFile, foundFile, passes }) => {
+    "lets a default export listed in $listedFile cover only itself",
+    ({ listedFile, passes }) => {
       project = makeProject({
         baseline: `${listedFile}: exports default\n`,
         knipIssues: [
-          { file: foundFile, exports: [{ name: "default", line: 3 }] },
+          { file: FOUND_FILE, exports: [{ name: "default", line: 3 }] },
         ],
       });
 
+      // No GITHUB_* variables, so CI's job summary never gets the fixture's findings.
       const result = spawnSync(process.execPath, ["scripts/knip-check.mjs"], {
         cwd: project,
         encoding: "utf8",
         env: {
-          ...process.env,
+          NODE_ENV: "test",
           PATH: `${join(project, "bin")}:${process.env.PATH}`,
         },
       });
 
       expect(result.status).toBe(passes ? 0 : 1);
-      expect(result.stdout.includes(`${foundFile}:3: unused exports`)).toBe(
+      expect(result.stdout.includes(`${FOUND_FILE}:3: unused exports`)).toBe(
         !passes,
       );
     },

@@ -7,10 +7,8 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { basename, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename } from "node:path";
 
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const BASELINE = new URL("../knip-baseline.txt", import.meta.url);
 const HEADER = [
   "# Findings that predate the check; `pnpm knip:check` fails only on what this list lacks.",
@@ -26,8 +24,8 @@ function main() {
     console.log(`Wrote ${findings.length} entries to knip-baseline.txt`);
     return;
   }
-  const { added, moved, stale } = compare(findings, readBaseline());
-  report({ added, moved, stale });
+  const { added, stale } = compare(findings, readBaseline());
+  report({ added, stale });
   process.exitCode = added.length ? 1 : 0;
 }
 
@@ -49,32 +47,18 @@ function compare(findings, baseline) {
   const stale = countBy(baseline);
   for (const key of baseline) decrement(unlisted, key);
   for (const finding of findings) decrement(stale, finding.key);
-  const staleKeys = [...stale].flatMap(([key, n]) => Array(n).fill(key));
-  // A move takes its file along: only an entry whose file is gone can match a
-  // finding with the same type and name in a file of the same name.
-  const movedFrom = countBy(
-    staleKeys
-      .filter((key) => !existsSync(resolve(ROOT, fileOf(key))))
-      .map(moveKeyOf),
-  );
-
-  const added = [];
-  const moved = [];
-  for (const finding of findings) {
-    if (!unlisted.get(finding.key)) continue;
-    decrement(unlisted, finding.key);
-    const moveKey = moveKeyOf(finding.key);
-    if (movedFrom.get(moveKey)) {
-      decrement(movedFrom, moveKey);
-      moved.push(finding);
-    } else {
-      added.push(finding);
-    }
-  }
-  return { added, moved, stale: staleKeys };
+  const added = findings.filter((f) => {
+    if (!unlisted.get(f.key)) return false;
+    decrement(unlisted, f.key);
+    return true;
+  });
+  return {
+    added,
+    stale: [...stale].flatMap(([key, n]) => Array(n).fill(key)),
+  };
 }
 
-function report({ added, moved, stale }) {
+function report({ added, stale }) {
   const inCI = process.env.GITHUB_ACTIONS === "true";
   for (const f of added) {
     const message = `unused ${f.type}: '${f.name}'`;
@@ -92,15 +76,10 @@ function report({ added, moved, stale }) {
         `${added.length} finding(s) knip-baseline.txt does not list. Delete the code, or use it.`,
         "- Used where knip cannot see it (a config file a script names, a file loaded by URL):",
         "  add it to `entry` or `ignore` in knip.json; for an export, tag it `/** @public */`.",
-        "- Its user lands in a later PR of your stack: run `pnpm knip:baseline` and commit knip-baseline.txt.",
+        "- You moved or renamed a listed one, or its user lands in a later PR of your stack:",
+        "  run `pnpm knip:baseline` and commit knip-baseline.txt.",
       ].join("\n"),
     );
-  }
-  if (moved.length) {
-    console.log(
-      `\n${moved.length} listed finding(s) moved to another file; \`pnpm knip:baseline\` refreshes the list:`,
-    );
-    for (const f of moved) console.log(`  ${f.key}`);
   }
   if (stale.length) {
     console.log(
@@ -170,14 +149,6 @@ function readBaseline() {
 function writeBaseline(findings) {
   const keys = findings.map((f) => f.key).sort();
   writeFileSync(BASELINE, [...HEADER, ...keys, ""].join("\n"));
-}
-
-function moveKeyOf(key) {
-  return `${basename(fileOf(key))}: ${key.slice(key.indexOf(": ") + 2)}`;
-}
-
-function fileOf(key) {
-  return key.slice(0, key.indexOf(": "));
 }
 
 function countBy(keys) {

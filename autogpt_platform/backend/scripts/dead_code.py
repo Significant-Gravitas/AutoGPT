@@ -49,8 +49,8 @@ def main() -> None:
         print(f"Wrote {len(findings)} entries to {BASELINE.relative_to(PLATFORM_DIR)}")
         return
 
-    new, moved, stale = compare(findings, read_baseline())
-    report(new, moved, stale)
+    new, stale = compare(findings, read_baseline())
+    report(new, stale)
     sys.exit(1 if new else 0)
 
 
@@ -82,38 +82,19 @@ def find_unused_code() -> list[Finding]:
 
 def compare(
     findings: list[Finding], baseline: list[str]
-) -> tuple[list[Finding], list[Finding], list[str]]:
-    """Split unlisted findings into new and moved ones, and list the gone entries."""
+) -> tuple[list[Finding], list[str]]:
+    """Return the findings the baseline does not list, and its entries that are gone."""
     unlisted = Counter(f.key for f in findings) - Counter(baseline)
     stale = Counter(baseline) - Counter(f.key for f in findings)
-    # A move takes its file along: only an entry whose file is gone can match a
-    # finding with the same kind and name in a file of the same name.
-    moved_from = Counter(
-        _move_key(*key.split(": ", 1))
-        for key in stale.elements()
-        if not (PLATFORM_DIR / key.split(": ", 1)[0]).exists()
-    )
-
     new: list[Finding] = []
-    moved: list[Finding] = []
     for finding in sorted(findings, key=lambda f: (f.path, -f.line)):
-        if not unlisted[finding.key]:
-            continue
-        unlisted[finding.key] -= 1
-        move_key = _move_key(finding.path, f"{finding.typ} {finding.name}")
-        if moved_from[move_key]:
-            moved_from[move_key] -= 1
-            moved.append(finding)
-        else:
+        if unlisted[finding.key]:
+            unlisted[finding.key] -= 1
             new.append(finding)
-    return (
-        sorted(new, key=lambda f: (f.path, f.line)),
-        sorted(moved, key=lambda f: (f.path, f.line)),
-        sorted(stale.elements()),
-    )
+    return sorted(new, key=lambda f: (f.path, f.line)), sorted(stale.elements())
 
 
-def report(new: list[Finding], moved: list[Finding], stale: list[str]) -> None:
+def report(new: list[Finding], stale: list[str]) -> None:
     in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
     baseline = BASELINE.relative_to(PLATFORM_DIR)
     for finding in new:
@@ -130,16 +111,10 @@ def report(new: list[Finding], moved: list[Finding], stale: list[str]) -> None:
             "- Called by name at run time (a framework hook, a registry): add its"
             " name or decorator to [tool.vulture] in backend/pyproject.toml, with"
             " what calls it.\n"
-            "- Its caller lands in a later PR of your stack: run"
-            f" `poetry run dead-code --update` and commit {baseline}."
+            "- You moved or renamed a listed one, or its caller lands in a later PR"
+            " of your stack: run `poetry run dead-code --update` and commit"
+            f" {baseline}."
         )
-    if moved:
-        print(
-            f"\n{len(moved)} listed definition(s) moved to another file;"
-            f" `poetry run dead-code --update` refreshes {baseline}:"
-        )
-        for finding in moved:
-            print(f"  {finding.key}")
     if stale:
         print(
             f"\n{len(stale)} {baseline} entries are gone;"
@@ -164,10 +139,6 @@ def write_baseline(findings: list[Finding]) -> None:
     BASELINE.write_text(
         header + "".join(f"{key}\n" for key in sorted(f.key for f in findings))
     )
-
-
-def _move_key(path: str, symbol: str) -> str:
-    return f"{Path(path).name}: {symbol}"
 
 
 def _entry_point_names() -> set[str]:
