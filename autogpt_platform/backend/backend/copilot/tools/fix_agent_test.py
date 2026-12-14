@@ -9,7 +9,7 @@ from backend.copilot.tools.agent_generator.pipeline import (
     MAX_AGENT_JSON_SIZE,
     fix_validate_and_save,
 )
-from backend.copilot.tools.agent_generator.validation import AgentFixer
+from backend.copilot.tools.agent_generator.validation import AgentFixer, AgentValidator
 from backend.copilot.tools.fix_agent import FixAgentGraphTool
 from backend.copilot.tools.models import ErrorResponse, FixResultResponse
 
@@ -322,6 +322,40 @@ async def test_the_fix_count_past_the_log_cap_is_every_fix_not_the_listed_ones(
     assert len(result.fixes_applied) == AgentFixer.MAX_FIXES_LOGGED + 1
 
 
+@pytest.mark.asyncio
+async def test_the_remaining_error_count_past_the_cap_is_a_floor(tool, session):
+    """The validator lists at most MAX_ERRORS errors and appends one summary
+    line, so a capped run would otherwise report 201 issues as exact."""
+    errors = [f"Error {i}" for i in range(AgentValidator.MAX_ERRORS)]
+    errors.append("More than 200 errors found; the rest are not listed.")
+
+    with _patched_fixer(_agent(), ["Fixed UUID"], errors=errors, truncated=True):
+        result = await tool._execute(
+            user_id=_TEST_USER_ID,
+            session=session,
+            agent_json=_agent(),
+        )
+
+    assert isinstance(result, FixResultResponse)
+    assert "at least 200 issue(s) remain" in result.message
+    assert len(result.remaining_errors) == AgentValidator.MAX_ERRORS + 1
+
+
+@pytest.mark.asyncio
+async def test_an_over_long_id_is_refused_with_the_shared_invalid_code(tool, session):
+    """Every agent-graph tool names an unreadable graph the same way, whatever
+    this tool passes for the missing case."""
+    result = await tool._execute(
+        user_id=_TEST_USER_ID,
+        session=session,
+        agent_json={"nodes": [{"id": "n" * 257}], "links": []},
+    )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "invalid_agent_json"
+    assert "at most 256 characters" in result.message
+
+
 def _agent(nodes_extra: dict | None = None) -> dict:
     node = {
         "id": "node-1",
@@ -340,9 +374,14 @@ def _patched_fixer(
     fixes: list[str],
     errors: list[str] | None = None,
     fixes_count: int | None = None,
+    truncated: bool = False,
 ):
     """The fixer returns fixed_agent and reports fixes; the validator then
-    passes unless given errors."""
+    passes unless given errors.
+
+    ``truncated`` makes the last of ``errors`` the cap's own summary line, as a
+    capped run leaves it.
+    """
     errors = errors or []
     fixer = MagicMock()
     fixer.apply_all_fixes.return_value = fixed_agent
@@ -351,6 +390,8 @@ def _patched_fixer(
     validator = MagicMock()
     validator.validate.return_value = (False, errors[0]) if errors else (True, None)
     validator.errors = errors
+    validator.truncated = truncated
+    validator.listed_error_count = len(errors) - int(truncated)
     with (
         patch(f"{_FIX}.get_blocks_as_dicts", return_value=[]),
         patch(f"{_FIX}.AgentFixer", return_value=fixer),

@@ -52,6 +52,9 @@ class AgentValidator:
 
     def __init__(self):
         self.errors: list[str] = []
+        # Set when the cap ended the run: ``errors`` then carries its own
+        # summary line, and the agent holds more errors than were listed.
+        self.truncated = False
 
     def add_error(self, error_message: str) -> None:
         """Add an error message to the validation errors list.
@@ -1120,11 +1123,13 @@ class AgentValidator:
         """
         logger.info("Validating agent...")
         self.errors = []
+        self.truncated = False
 
         try:
             all_passed = self._run_checks(agent, blocks, library_agents)
         except _TooManyErrors:
             all_passed = False
+            self.truncated = True
             self.errors.append(
                 f"More than {self.MAX_ERRORS} errors found; the rest are not "
                 f"listed. Fix the errors above and validate again."
@@ -1140,6 +1145,14 @@ class AgentValidator:
 
             logger.warning(f"Agent validation failed: {error_message}")
             return False, error_message
+
+    @property
+    def listed_error_count(self) -> int:
+        """Errors listed, without the summary line the cap appends.
+
+        A floor on the agent's errors when ``truncated``: the run stopped there.
+        """
+        return len(self.errors) - 1 if self.truncated else len(self.errors)
 
     def _run_checks(
         self,

@@ -87,7 +87,6 @@ class ValidateAgentGraphTool(BaseTool):
                 "at the workspace workflow file."
             ),
             missing_error="Missing or invalid agent_json parameter",
-            invalid_error="Missing or invalid agent_json parameter",
         )
         if resolve_error is not None:
             return resolve_error
@@ -127,11 +126,19 @@ class ValidateAgentGraphTool(BaseTool):
         errors = validator.errors if hasattr(validator, "errors") else []
         if not errors and error_message:
             errors = [error_message]
+            error_count = len(errors)
+        else:
+            error_count = validator.listed_error_count
+        # Past the cap the run stopped, so the count is a floor.
+        at_least = "at least " if validator.truncated else ""
 
         return ValidationResultResponse(
-            message=f"Found {len(errors)} validation error(s). Fix them and re-validate.",
+            message=(
+                f"Found {at_least}{error_count} validation error(s). "
+                "Fix them and re-validate."
+            ),
             valid=False,
             errors=errors,
-            error_count=len(errors),
+            error_count=error_count,
             session_id=session_id,
         )

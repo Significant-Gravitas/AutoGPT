@@ -833,6 +833,50 @@ class TestValidate:
         assert error_message is not None
         assert len(error_message) < 500_000
 
+    def test_a_capped_run_counts_the_errors_without_its_summary_line(self):
+        """The cap appends a summary line to the list, which is not an error:
+        a count including it reports MAX_ERRORS + 1 as exact."""
+        v = AgentValidator()
+        node = _make_node(
+            node_id="n" * 10_000,
+            block_id="b1",
+            input_default={str(i): 0 for i in range(5_000)},
+        )
+
+        is_valid, _ = v.validate(
+            _make_agent(nodes=[node], links=[]), [_make_block(block_id="b1")]
+        )
+
+        assert is_valid is False
+        assert v.truncated is True
+        assert len(v.errors) == AgentValidator.MAX_ERRORS + 1
+        assert v.listed_error_count == AgentValidator.MAX_ERRORS
+
+    def test_a_run_under_the_cap_counts_every_listed_error(self):
+        v = AgentValidator()
+
+        is_valid, _ = v.validate(_make_agent(), [])
+
+        assert is_valid is False
+        assert v.truncated is False
+        assert v.listed_error_count == len(v.errors)
+
+    def test_a_second_validate_clears_the_cap_of_the_first(self):
+        """``truncated`` is per run, like ``errors``."""
+        v = AgentValidator()
+        node = _make_node(
+            node_id="n" * 10_000,
+            block_id="b1",
+            input_default={str(i): 0 for i in range(5_000)},
+        )
+        v.validate(_make_agent(nodes=[node], links=[]), [_make_block(block_id="b1")])
+        assert v.truncated is True
+
+        v.validate(_make_agent(), [])
+
+        assert v.truncated is False
+        assert v.listed_error_count == len(v.errors)
+
 
 class TestValidateSinkInputExistence:
     """Tests for validate_sink_input_existence."""

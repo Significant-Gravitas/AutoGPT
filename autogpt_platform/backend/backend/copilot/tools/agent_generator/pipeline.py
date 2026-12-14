@@ -170,10 +170,13 @@ async def fix_validate_and_save(
         is_valid, _ = validator.validate(agent_json, blocks, library_agents)
         if not is_valid:
             errors = validator.errors
+            # Past the cap the run stopped, so the count is a floor.
+            count = validator.listed_error_count
+            at_least = "at least " if validator.truncated else ""
             return ErrorResponse(
                 message=(
-                    f"Validation failed with {len(errors)} error"
-                    f"{'s' if len(errors) != 1 else ''}."
+                    f"Validation failed with {at_least}{count} error"
+                    f"{'s' if count != 1 else ''}."
                 ),
                 error="validation_failed",
                 details={"errors": errors},

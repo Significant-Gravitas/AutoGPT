@@ -105,7 +105,6 @@ class FixAgentGraphTool(BaseTool):
                 "at the workspace workflow file."
             ),
             missing_error="Missing or invalid agent_json parameter",
-            invalid_error="Missing or invalid agent_json parameter",
         )
         if resolve_error is not None:
             return resolve_error
@@ -142,11 +141,16 @@ class FixAgentGraphTool(BaseTool):
             validator = AgentValidator()
             is_valid, _ = validator.validate(fixed_agent, blocks)
             remaining_errors = validator.errors if not is_valid else []
+            # Past the cap the run stopped, so the count is a floor.
+            remaining_count = 0 if is_valid else validator.listed_error_count
+            at_least = "at least " if validator.truncated else ""
         except Exception as e:
             logger.warning(f"Post-fix validation error: {e}", exc_info=True)
             remaining_errors = [
                 f"Post-fix validation failed: {error_detail(e, session)}"
             ]
+            remaining_count = len(remaining_errors)
+            at_least = ""
             is_valid = False
 
         if is_valid:
@@ -154,7 +158,7 @@ class FixAgentGraphTool(BaseTool):
         else:
             message = (
                 f"Applied {fixer.fixes_count} fix(es), but "
-                f"{len(remaining_errors)} issue(s) remain. "
+                f"{at_least}{remaining_count} issue(s) remain. "
                 "Review the remaining errors and fix manually."
             )
 
