@@ -105,6 +105,15 @@ def test_diagnostic_never_contains_the_secret_even_from_a_heading() -> None:
     assert failure.step == "section 1 › line 1"
 
 
+def test_a_seeded_value_on_a_whitespace_only_line_is_blocked() -> None:
+    """A seeded value must not appear anywhere: the pattern scans skip a blank
+    line, the seed comparison does not."""
+    seed = "\t" * 8
+    failure = check_skill_bundle({"references/notes.txt": seed}, seeded_values=[seed])
+    assert failure is not None
+    assert failure.pattern_class == "seeded_secret"
+
+
 def test_seeded_secret_in_a_bundle_filename_is_not_echoed() -> None:
     files = {"SKILL.md": "## Steps\n1. ok\n", f"references/{SEEDED}.md": SEEDED}
     failure = check_skill_bundle(files, seeded_values=[SEEDED])

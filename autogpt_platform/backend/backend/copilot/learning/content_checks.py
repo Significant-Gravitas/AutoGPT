@@ -224,14 +224,14 @@ def _check_text(
     section = 0
     step: int | None = None
     for line_number, line in enumerate(text.splitlines(), start=1):
-        if not line or line.isspace():
-            continue
-        if _HEADING_RE.match(line):
-            section += 1
-            step = None
-        step_match = _STEP_RE.match(line)
-        if step_match:
-            step = int(step_match.group(1))
+        blank = not line or line.isspace()
+        if not blank:
+            if _HEADING_RE.match(line):
+                section += 1
+                step = None
+            step_match = _STEP_RE.match(line)
+            if step_match:
+                step = int(step_match.group(1))
         for seed in seeds:
             if seed in line:
                 return ContentCheckFailure(
@@ -239,6 +239,10 @@ def _check_text(
                     step=_location(section, step, line_number),
                     file=file_label,
                 )
+        # A blank line can hold a seed but match no pattern, so the comparison
+        # above runs on every line and the scans below do not.
+        if blank:
+            continue
         scrubbed = _PLACEHOLDER_RE.sub("", line)
         for pattern_class, pattern in _PATTERNS:
             if pattern_class in allowed:
