@@ -14,20 +14,18 @@ refused (`ScopedWriteRefused`). A personal org's owner at its home or in its
 default team takes no lock: no change can end their access there
 (`backend.data.tenancy._live_context_barrier`).
 
-A write commits on its own connection unless the barrier's transaction is
-handed out for data while it runs, to code that may write through it
-(`backend.data.tenancy.transaction_handed_out_for_data`). A barrier inside the
-write that borrows the transaction only for its locks, as a workflow's
-attachment barrier does, doesn't count: what it guards still commits on its
-own connection (`backend.data.tenancy.Borrow`). So unless the transaction was
-handed out for data, the write has happened once it returns, and a failure
-ending the barrier after that, as when the barrier's transaction outlived its
-bound and was rolled back under the write, is logged and counted
-(``overran``) rather than answered: the client would send the write again. A
+A write commits on its own connections, and a transaction the call opens
+holds only locks and the reads under them unless it was handed out for data
+(`backend.data.tenancy.Borrow`). So once the write has returned, a failure
+ending such a transaction doesn't fail the call: the check's own, or one a
+barrier inside the write opened, as a workflow's attachment barrier does where
+the check takes no lock. The transaction records the failure on the call
+(`backend.data.tenancy.live_request_transaction`), and the call logs it,
+counts it (``overran``) and answers: answering with it would have the client
+send the write again, debiting a spend twice or saving a workflow twice. A
 write that outlives the bound has had its locks let go before it commits, so
-a change can land first; that window is counted, not prevented. If the
-transaction was handed out for data, what the write may have written through
-it ended with it, so the failure is the call's.
+a change can land first; that window is counted, not prevented. A transaction
+handed out for data fails the call: what was written through it ended with it.
 
 That behaviour, and the bounds on its transaction (30 s, and 10 s per lock
 wait), are the checked write's own (`backend.data.checked_calls`): every other
@@ -47,13 +45,10 @@ from typing import Any, ParamSpec, TypeVar, cast
 
 from prometheus_client import Counter
 
-from backend.data.acting_for import call_scope
+from backend.data.acting_for import ActingFor, call_scope
 from backend.data.checked_calls import checking_in_call
 from backend.data.db_accessors import LiveResourceAccessRevoked
-from backend.data.tenancy import (
-    live_resource_access_barrier,
-    transaction_handed_out_for_data,
-)
+from backend.data.tenancy import live_resource_access_barrier
 from backend.util.exceptions import NotAuthorizedError
 
 logger = logging.getLogger(__name__)
@@ -64,15 +59,16 @@ R = TypeVar("R")
 # Nothing alerts on these yet. "unscoped" falls as each caller starts naming
 # the scope it writes for; "refused" is a write stopped by a removal;
 # "no_org" is a scope with no organization, which no change can end, so
-# nothing was checked; "overran" is a checked write that was written but
-# whose barrier failed to end, also counted as checked, and logged as an error.
+# nothing was checked; "overran" is a checked write one of whose transactions
+# failed to end after the work it guarded had returned, also counted as
+# checked, and logged as an error.
 SCOPED_WRITE_CALLS = Counter(
     "autogpt_scoped_write_calls",
     "Calls to a database manager write checked in the call that makes it, by "
     "method and outcome: checked (allowed), refused, no_org (a scope with no "
     "organization, let through unchecked), overran (allowed and written, then "
-    "ending the check failed), or unscoped (no scope named: a close-out write, "
-    "or a caller that names none yet)",
+    "ending one of its transactions failed), or unscoped (no scope named: a "
+    "close-out write, or a caller that names none yet)",
     labelnames=["method", "outcome"],
 )
 
@@ -89,10 +85,11 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
     `ScopedWriteRefused` when the scope's access is gone; run as it is when
     the call names none. Work the write put off until the barrier let go
     (`after_the_check`) runs then, before the call returns; its failure is
-    logged, never the write's, which has already happened. So is a failure
-    ending the barrier once *f* has returned (counted as ``overran``), unless
-    the barrier's transaction was handed out for data while *f* ran: then it
-    is the call's failure.
+    logged, never the write's, which has already happened. A failure ending
+    one of the call's transactions after the work it guarded had returned is
+    logged and counted as ``overran`` too, unless that transaction was handed
+    out for data: then the transaction fails the call itself
+    (`backend.data.tenancy.live_request_transaction`).
 
     Raises:
         TypeError: *f* isn't a coroutine function, whose write the barrier
@@ -110,9 +107,7 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
             SCOPED_WRITE_CALLS.labels(name, "unscoped").inc()
             return await write(*args, **kwargs)
         written: Any = None
-        wrote = False
-        handed_out_for_data = False
-        with checking_in_call() as after:
+        with checking_in_call() as call:
             try:
                 async with live_resource_access_barrier(
                     scope.user_id, scope.organization_id, scope.team_id, scope.access
@@ -128,36 +123,15 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
                     SCOPED_WRITE_CALLS.labels(
                         name, "checked" if scope.organization_id else "no_org"
                     ).inc()
-                    # The count is the transaction's, shared by every task
-                    # on it: a hand-out to another task while the write runs
-                    # counts too, which errs toward failing the call.
-                    handed_out_before = transaction_handed_out_for_data()
                     written = await write(*args, **kwargs)
-                    wrote = True
-                    handed_out_for_data = (
-                        transaction_handed_out_for_data() != handed_out_before
-                    )
-            except Exception:
-                # The barrier's transaction was handed out for data while the
-                # write ran: what the write may have written through it ended
-                # with it, so the failure is the call's.
-                if not wrote or handed_out_for_data:
-                    raise
-                # The write has committed, on its own connection: only ending
-                # the barrier failed, as when its transaction outlived its
-                # bound. Answering with that failure would have the client
-                # send the write again, so a spend would be debited twice.
-                SCOPED_WRITE_CALLS.labels(name, "overran").inc()
-                logger.exception(
-                    f"{name} for user {scope.user_id} in {scope.organization_id}/"
-                    f"{scope.team_id} was written, but ending its check failed"
-                )
+            finally:
+                _report_overruns(name, scope, call.overruns)
         # Run here, on the write's own task, once `checking_in_call` has
         # closed: work run inside it would run as a checked write. A task the
         # write started shares this list, so work it puts off after this loop
         # would never run; such a task starts in
         # `context_without_live_tenancy_scopes`, where it runs its work at once.
-        for work in after:
+        for work in call.after:
             try:
                 await work()
             except Exception:
@@ -165,3 +139,19 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
         return written
 
     return cast(Callable[P, R], checked)
+
+
+def _report_overruns(name: str, scope: ActingFor, overruns: list[Exception]) -> None:
+    """Log each failure that ended one of the call's transactions after the
+    work it guarded had returned, and count the call as ``overran`` once. Run
+    however the call ends, so a recorded failure is never lost."""
+    if not overruns:
+        return
+    SCOPED_WRITE_CALLS.labels(name, "overran").inc()
+    for error in overruns:
+        logger.error(
+            f"{name} for user {scope.user_id} in {scope.organization_id}/"
+            f"{scope.team_id} was written, but ending a transaction it opened "
+            "failed",
+            exc_info=error,
+        )

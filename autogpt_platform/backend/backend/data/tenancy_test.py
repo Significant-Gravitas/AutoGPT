@@ -4,6 +4,7 @@ import asyncio
 from contextlib import ExitStack, asynccontextmanager, nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, call
 from uuid import uuid4
 
@@ -683,22 +684,153 @@ async def test_a_barrier_that_borrows_the_transaction_for_its_locks_isnt_counted
 ):
     """Joined only for its locks, it doesn't count as handing the transaction
     out for data, so a checked write around it that has returned is answered
-    once even if ending its check fails (`backend.data.scoped_writes`). Code
-    that joins the transaction without saying what for is counted."""
+    once even if ending the transaction fails (`live_request_transaction`).
+    Code that joins the transaction without saying what for is counted."""
     _transactions_recording_ends(mocker, [])
 
     async with tenancy.live_request_transaction():
-        before = tenancy.transaction_handed_out_for_data()
+        before = _handed_out_for_data()
         async with _LOCK_ONLY_BORROWS[barrier]():
             pass
-        after_the_barrier = tenancy.transaction_handed_out_for_data()
+        after_the_barrier = _handed_out_for_data()
         async with tenancy._request_or_direct_transaction():
             pass
         async with tenancy.live_request_transaction():
             pass
-        after_other_code = tenancy.transaction_handed_out_for_data()
+        after_other_code = _handed_out_for_data()
 
     assert (before, after_the_barrier, after_other_code) == (0, 0, 2)
+
+
+def _handed_out_for_data() -> int:
+    """How many times the transaction open on this task has been handed out
+    for data (`_RequestTransaction.hand_out`)."""
+    active = tenancy._active_live_request_transaction.get()
+    assert active is not None, "no transaction is open on this task"
+    return active.handed_out_for_data
+
+
+@pytest.mark.asyncio
+async def test_a_hand_out_for_anything_but_locks_counts_as_one_for_data():
+    """A kind of borrow added later is counted as one for data until it is
+    taught otherwise, so it errs toward failing a checked write."""
+    shared = tenancy._RequestTransaction(MagicMock(), MagicMock())
+    with shared.hand_out("locks"):
+        pass
+    with shared.hand_out(cast(tenancy.Borrow, "a kind added later")):
+        pass
+
+    assert shared.handed_out_for_data == 1
+
+
+def _transactions_failing_to_end(mocker) -> None:
+    """A client whose every transaction fails to end once the work it guarded
+    has returned, as one the engine ended past its bound does: its commit
+    raises. Work that raises ends it with the work's own error."""
+
+    @asynccontextmanager
+    async def transaction(**_kwargs):
+        yield _tx()
+        raise RuntimeError("Transaction already closed")
+
+    fake_prisma = MagicMock()
+    fake_prisma.tx.side_effect = transaction
+    mocker.patch.object(tenancy, "prisma", fake_prisma)
+
+
+async def _join(borrow: tenancy.Borrow | None, on_another_task: bool) -> None:
+    """Join the transaction open on this task for *borrow*, on this task or on
+    one it starts; with None, join nothing."""
+    if borrow is None:
+        return
+
+    async def joined() -> None:
+        async with tenancy._request_or_direct_transaction(borrow=borrow):
+            pass
+
+    if on_another_task:
+        await asyncio.create_task(joined())
+    else:
+        await joined()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("borrow", "on_another_task", "fails_the_call"),
+    [
+        (None, False, False),
+        ("locks", False, False),
+        ("locks", True, False),
+        ("data", False, True),
+        ("data", True, True),
+    ],
+    ids=[
+        "nothing borrowed",
+        "a borrow for locks",
+        "a borrow for locks on another task",
+        "a borrow for data",
+        "a borrow for data on another task",
+    ],
+)
+async def test_in_a_checked_write_a_transaction_that_fails_to_end_fails_the_call_only_if_handed_out_for_data(
+    mocker,
+    borrow: tenancy.Borrow | None,
+    on_another_task: bool,
+    fails_the_call: bool,
+):
+    """The work the transaction guarded has returned when ending it fails, as
+    when it outlived its bound. In a checked write that work stands unless
+    the transaction was handed out for data, by this task or one it started:
+    the failure is recorded on the call (`transaction_overran`), not raised.
+    Handed out for data, what was written through it ended with it, so the
+    failure is the call's."""
+    _transactions_failing_to_end(mocker)
+    failure: str | None = None
+
+    with checking_in_call() as call:
+        try:
+            async with tenancy.live_request_transaction():
+                await _join(borrow, on_another_task)
+        except RuntimeError as error:
+            failure = str(error)
+
+    closed = "Transaction already closed"
+    assert {
+        "the call failed with": failure,
+        "recorded on the call": [str(error) for error in call.overruns],
+    } == (
+        {"the call failed with": closed, "recorded on the call": []}
+        if fails_the_call
+        else {"the call failed with": None, "recorded on the call": [closed]}
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_transaction_whose_work_failed_fails_with_that_work(mocker):
+    """Only work that has returned is answered for: in a checked write too, a
+    transaction whose work raised fails the call with the work's own error."""
+    _transactions_failing_to_end(mocker)
+
+    with checking_in_call() as call:
+        with pytest.raises(ValueError, match="the work failed"):
+            async with tenancy.live_request_transaction():
+                raise ValueError("the work failed")
+
+    assert call.overruns == []
+
+
+@pytest.mark.asyncio
+async def test_outside_a_checked_write_a_transaction_that_fails_to_end_fails_the_call(
+    mocker,
+):
+    """A request's transaction, or any other call's, fails the call when it
+    fails to end, as it always has: only a checked write answers for the
+    work its transaction guarded."""
+    _transactions_failing_to_end(mocker)
+
+    with pytest.raises(RuntimeError, match="Transaction already closed"):
+        async with tenancy.live_request_transaction():
+            pass
 
 
 @pytest.mark.asyncio
@@ -2161,4 +2293,4 @@ async def test_work_that_outlives_a_checked_write_is_not_one():
         await asyncio.create_task(after_the_check(slow_work), context=outliving)
 
     assert outliving.run(in_a_checked_call) is False
-    assert (ran, put_off) == (["ran"], [])
+    assert (ran, put_off.after) == (["ran"], [])

@@ -45,7 +45,11 @@ from prisma.models import OrgMember, TeamMember
 from prisma.types import AgentGraphWhereInput, TeamMemberWhereInput
 
 from backend.data import live_leases, request_slots
-from backend.data.checked_calls import forget_checked_call, in_a_checked_call
+from backend.data.checked_calls import (
+    forget_checked_call,
+    in_a_checked_call,
+    transaction_overran,
+)
 from backend.data.db import (
     DATABASE_URL,
     HTTP_TIMEOUT,
@@ -92,10 +96,13 @@ _live_transaction_lease_slots: dict[
 
 # What code handed the request's transaction runs on it
 # (`_RequestTransaction.hand_out`). "data": statements of its own, writes
-# among them, which end with the transaction, so a checked write that ran
-# while it was handed out fails with it (`backend.data.scoped_writes`).
-# "locks": only a barrier's locks and the reads it makes under them, in its
-# turns, while what the barrier guards writes on its own connection.
+# among them, which end with the transaction, so in a checked write a failure
+# ending it fails the call (`live_request_transaction`). "locks": only a
+# barrier's locks and the reads it makes under them, in its turns. That is a
+# promise: code that borrows for "locks" hands the transaction to nothing that
+# writes, since what the barrier guards must write on its own connection, and
+# each such borrow is reviewed and listed
+# (`backend/util/architecture_lock_borrows_test.py`).
 Borrow = Literal["data", "locks"]
 
 
@@ -142,11 +149,11 @@ class _RequestTransaction:
         self.joined: dict[asyncio.Task[object], int] = {}
         # How many times the transaction was handed out for data (`hand_out`),
         # to code that may write through it: what it wrote ends with the
-        # transaction (`transaction_handed_out_for_data`). One count for the
+        # transaction (`live_request_transaction`). One count for the
         # transaction, shared by every task on it, the opener's, the ones that
-        # joined it and the ones they started: a checked write that sees it
-        # move may be seeing another task's hand-out, and then fails when it
-        # needn't rather than answer for a write that may be gone.
+        # joined it and the ones they started: a hand-out to another task
+        # fails a checked write too, when it needn't, rather than answer for a
+        # write that may be gone.
         self.handed_out_for_data = 0
         # The tasks `end_joined_tasks` cancelled, already counted.
         self.ended: set[asyncio.Task[object]] = set()
@@ -156,9 +163,10 @@ class _RequestTransaction:
     def hand_out(self, borrow: Borrow) -> Iterator[Prisma]:
         """The transaction, for code on the current task that joins it
         (`live_request_transaction`, `_request_or_direct_transaction`), to
-        run on for *borrow*: a hand-out for "data" is counted, one for "locks"
-        isn't. Every hand-out of the transaction goes through here."""
-        if borrow == "data":
+        run on for *borrow*: a hand-out for anything but "locks" is counted as
+        one for data, so a kind added later fails safe. Every hand-out of the
+        transaction goes through here."""
+        if borrow != "locks":
             self.handed_out_for_data += 1
         with self.joined_by_current_task():
             yield self.tx
@@ -213,17 +221,6 @@ class _RequestTransaction:
 _active_live_request_transaction: ContextVar[_RequestTransaction | None] = ContextVar(
     "active_live_request_transaction", default=None
 )
-
-
-def transaction_handed_out_for_data() -> int | None:
-    """How many times the request transaction open on this task has been
-    handed out for data (`_RequestTransaction.hand_out`), or None with none
-    open. What a checked write wrote through it while it was handed out ends
-    with that transaction (`backend.data.scoped_writes`)."""
-    active = _active_live_request_transaction.get()
-    if active is None or not active.is_open:
-        return None
-    return active.handed_out_for_data
 
 
 live_transaction_lease_prisma = Prisma(
@@ -315,8 +312,7 @@ async def live_request_transaction(
 
     Code that joins the transaction is handed it for *borrow* (`Borrow`): a
     barrier that only takes its locks and reads under them says "locks", and
-    anything else is counted as borrowing it for data, which a checked write
-    reads (`transaction_handed_out_for_data`).
+    anything else is counted as borrowing it for data.
 
     The request ends a child still inside a barrier it joined before it ends
     the transaction, and waits for a turn under way, even if cancelled again
@@ -328,7 +324,17 @@ async def live_request_transaction(
     for a lock at most ``OUTSIDE_REQUEST_LOCK_TIMEOUT``, past which it raises
     `ScopeLocksBusyError`, which the database manager's clients retry. A
     change stuck holding a lock then fails the write rather than keeping its
-    slot. Any other call keeps the 31 minutes and waits for its locks."""
+    slot. Any other call keeps the 31 minutes and waits for its locks.
+
+    In a checked write, a transaction this opens that was never handed out for
+    data can't fail the call once the work it guarded has returned: that work
+    committed on its own connections, and the transaction held only locks and
+    the reads under them. A failure ending it, as when it outlived its 30 s
+    and the engine rolled it back, is recorded on the call instead
+    (`backend.data.checked_calls.transaction_overran`), which logs and counts
+    it and answers. That holds for the check's own transaction and for one a
+    barrier inside the write opens. A transaction handed out for data fails
+    the call: what was written through it ended with it."""
     request_client = client or prisma
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open:
@@ -339,30 +345,47 @@ async def live_request_transaction(
         nested_slot_wait()
 
     bounded = in_a_checked_call() and not in_request()
-    async with request_slot(bounded_wait=bounded_wait):
-        async with request_client.tx(
-            timeout=TRANSACTION_TIMEOUT if bounded else LIVE_ACTION_TRANSACTION_TIMEOUT
-        ) as tx:
-            if bounded:
-                await tx.query_raw(
-                    "SELECT set_config('lock_timeout', $1, true)",
-                    f"{OUTSIDE_REQUEST_LOCK_TIMEOUT // timedelta(milliseconds=1)}ms",
+    opened: _RequestTransaction | None = None
+    guarded_work_returned = False
+    try:
+        async with request_slot(bounded_wait=bounded_wait):
+            async with request_client.tx(
+                timeout=(
+                    TRANSACTION_TIMEOUT if bounded else LIVE_ACTION_TRANSACTION_TIMEOUT
                 )
-            shared = _RequestTransaction(request_client, tx)
-            token = _active_live_request_transaction.set(shared)
-            try:
-                yield tx
-            except DataError as error:
-                if not bounded or sqlstate(error) != LOCK_NOT_AVAILABLE:
-                    raise
-                raise ScopeLocksBusyError(
-                    "A lock this call needs stayed held for "
-                    f"{OUTSIDE_REQUEST_LOCK_TIMEOUT.total_seconds():g}s"
-                ) from error
-            finally:
-                _active_live_request_transaction.reset(token)
-                shared.is_open = False
-                await _to_the_end(shared.end_joined_tasks())
+            ) as tx:
+                if bounded:
+                    await tx.query_raw(
+                        "SELECT set_config('lock_timeout', $1, true)",
+                        f"{OUTSIDE_REQUEST_LOCK_TIMEOUT // timedelta(milliseconds=1)}ms",
+                    )
+                opened = _RequestTransaction(request_client, tx)
+                token = _active_live_request_transaction.set(opened)
+                try:
+                    yield tx
+                    guarded_work_returned = True
+                except DataError as error:
+                    if not bounded or sqlstate(error) != LOCK_NOT_AVAILABLE:
+                        raise
+                    raise ScopeLocksBusyError(
+                        "A lock this call needs stayed held for "
+                        f"{OUTSIDE_REQUEST_LOCK_TIMEOUT.total_seconds():g}s"
+                    ) from error
+                finally:
+                    _active_live_request_transaction.reset(token)
+                    opened.is_open = False
+                    await _to_the_end(opened.end_joined_tasks())
+    except Exception as error:
+        if not (
+            bounded
+            and guarded_work_returned
+            and opened is not None
+            and opened.handed_out_for_data == 0
+        ):
+            raise
+        # The work it guarded has returned, and wrote nothing through it:
+        # failing the call would have the client send that work again.
+        transaction_overran(error)
 
 
 async def _to_the_end(work: Coroutine[object, object, None]) -> None:
