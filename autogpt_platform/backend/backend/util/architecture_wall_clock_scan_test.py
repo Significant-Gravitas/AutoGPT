@@ -35,7 +35,12 @@ import re
 import tokenize
 from collections.abc import Iterator
 
-from backend.util.architecture_test import BACKEND_ROOT, _import_bindings, _module_tree
+from backend.util.architecture_test import (
+    BACKEND_ROOT,
+    _import_bindings,
+    _module_tree,
+    _parsed,
+)
 
 _LIBS_ROOT = BACKEND_ROOT.parents[1] / "autogpt_libs" / "autogpt_libs"
 # Seconds per unit of each wall clock in the `time` module.
@@ -66,11 +71,15 @@ _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _UNKNOWN = ast.Constant(value=None)
 
 
-def wall_clock_bounds(source: str, package: str) -> list[tuple[int, float, bool]]:
+def wall_clock_bounds(
+    source: str, package: str, tree: ast.Module | None = None
+) -> list[tuple[int, float, bool]]:
     """Each assert in *source* that bounds a wall-clock elapsed time from
     above by a known number of seconds: its line, its tightest bound, and
-    whether a ``# wall-clock: <reason>`` comment covers it."""
-    tree = ast.parse(source)
+    whether a ``# wall-clock: <reason>`` comment covers it. *tree* is
+    *source* already parsed, if the caller has it."""
+    if tree is None:
+        tree = ast.parse(source)
     lines = source.splitlines()
     reasons = _reason_lines(source)
     module = _Scope(tree, package, None)
@@ -562,5 +571,5 @@ def _source_tree(module: str) -> tuple[ast.Module, str] | None:
         (base.with_suffix(".py"), module.rpartition(".")[0]),
     ):
         if path.is_file():
-            return ast.parse(path.read_text(encoding="utf-8")), package
+            return _parsed(path), package
     return None

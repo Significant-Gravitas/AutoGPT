@@ -136,6 +136,34 @@ async def test_browse_matches_a_legacy_category_alias():
     assert [s.slug for s in result.skills] == ["legacy-one"]
 
 
+async def test_most_installed_ranks_an_area_by_installs_and_caps_the_list():
+    for slug, installs, categories in [
+        ("seo-brief", 3, ["marketing"]),
+        ("ad-copy", 9, ["marketing"]),
+        ("launch-plan", 5, ["marketing"]),
+        ("ledger-check", 50, ["finance"]),
+    ]:
+        listing = await _make_listing(slug, categories=categories)
+        await prisma.models.SkillListing.prisma().update(
+            where={"id": listing.id}, data={"installCount": installs}
+        )
+    pending = await _make_listing(
+        "pending-one",
+        approved=False,
+        has_approved_version=True,
+        categories=["marketing"],
+    )
+    await prisma.models.SkillListing.prisma().update(
+        where={"id": pending.id}, data={"installCount": 100}
+    )
+
+    in_area = await skill_db.get_most_installed_skills(category="marketing", limit=2)
+    overall = await skill_db.get_most_installed_skills(category=None, limit=2)
+
+    assert [s.slug for s in in_area] == ["ad-copy", "launch-plan"]
+    assert [s.slug for s in overall] == ["ledger-check", "ad-copy"]
+
+
 async def test_browse_search_matches_underscores_literally():
     """`_` in a search is the character, not a one-character wildcard (#15660)."""
     await _make_listing("first_last")

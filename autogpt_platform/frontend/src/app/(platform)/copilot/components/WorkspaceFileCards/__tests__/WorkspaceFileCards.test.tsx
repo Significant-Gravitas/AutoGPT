@@ -24,7 +24,7 @@ vi.mock("../../ArtifactPanel/downloadArtifact", () => ({
     downloadArtifactMock(...(args as [])),
 }));
 
-const downloadFilesAsZipMock = vi.fn(() => Promise.resolve());
+const downloadFilesAsZipMock = vi.fn<() => Promise<string[]>>(async () => []);
 vi.mock(
   "../../ContextPanel/components/FilesTab/helpers",
   async (importOriginal) => {
@@ -134,7 +134,7 @@ afterEach(() => {
   downloadArtifactMock.mockClear();
   downloadArtifactMock.mockImplementation(() => Promise.resolve());
   downloadFilesAsZipMock.mockClear();
-  downloadFilesAsZipMock.mockImplementation(() => Promise.resolve());
+  downloadFilesAsZipMock.mockResolvedValue([]);
   toastSpy.mockClear();
 });
 
@@ -311,6 +311,20 @@ describe("WorkspaceFileCards", () => {
       expect(downloadFilesAsZipMock).toHaveBeenCalledTimes(1),
     );
     expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("names unavailable files when Download all saves a partial archive", async () => {
+    downloadFilesAsZipMock.mockResolvedValue(["uploaded.png"]);
+    render(<WorkspaceFileCards sessionId={SESSION} />);
+
+    fireEvent.click(await screen.findByLabelText("Download all"));
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith({
+        title: "Downloaded 1 of 2 files",
+        description: "Couldn't download: uploaded.png",
+      }),
+    );
   });
 
   it("toasts when Download all fails", async () => {

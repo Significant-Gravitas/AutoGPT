@@ -1,9 +1,18 @@
+---
+description: Read the contact details and shipping addresses saved on a connected Stripe Link account, to fill in checkout fields.
+layout:
+  description:
+    visible: false
+---
+
 # Stripe Link Profile
 <!-- MANUAL: file_description -->
 These read-only blocks retrieve the connected Link account's saved contact and
 shipping information. They can supply checkout fields, but they do not create
 or approve a spend request.
 <!-- END MANUAL -->
+
+[Link by Stripe on AutoGPT](https://agpt.co/integrations/stripe-link/)
 
 ## Stripe Link Get Shipping Address
 

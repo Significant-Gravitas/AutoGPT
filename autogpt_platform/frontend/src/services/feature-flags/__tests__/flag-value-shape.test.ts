@@ -50,4 +50,16 @@ describe("resolveFlagValue", () => {
     expect(resolveFlagValue(Flag.CHAT_PINNING, null)).toBe(false);
     expect(resolveFlagValue(Flag.CHAT_PINNING, undefined)).toBe(false);
   });
+
+  it.each([
+    [Flag.ONBOARDING_STEP_ORDER, []],
+    [Flag.COPILOT_STREAM_SHADOW, 0],
+    [Flag.WORKFLOW_RECORDING, false],
+  ])(
+    "serves %s its default when switched off, as when PostHog lacks it",
+    (flag, fallback) => {
+      expect(resolveFlagValue(flag, null)).toEqual(fallback);
+      expect(resolveFlagValue(flag, false)).toEqual(fallback);
+    },
+  );
 });

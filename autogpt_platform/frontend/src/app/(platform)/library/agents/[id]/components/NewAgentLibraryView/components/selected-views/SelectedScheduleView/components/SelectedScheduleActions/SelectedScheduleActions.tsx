@@ -17,7 +17,7 @@ type Props = {
   agent: LibraryAgent;
   scheduleId: string;
   schedule?: GraphExecutionJobInfo;
-  onDeleted?: () => void;
+  onDeleted?: (deletedScheduleID: string) => void;
   onSelectRun?: (id: string) => void;
 };
 
@@ -76,6 +76,7 @@ export function SelectedScheduleActions({
           <EditScheduleModal
             graphId={agent.graph_id}
             schedule={schedule}
+            agent={agent}
             iconOnly
           />
         )}

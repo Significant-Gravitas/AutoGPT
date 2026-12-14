@@ -173,7 +173,8 @@ describe("MessageResponse links", () => {
 
     await userEvent.keyboard("{Enter}");
 
-    expect(await screen.findByText("https://docs.agpt.co/guide")).toBeTruthy();
+    const url = await screen.findByText("https://docs.agpt.co/guide");
+    expect(url.closest(".ph-no-capture")).not.toBeNull();
     expect(window.open).not.toHaveBeenCalled();
   });
 
