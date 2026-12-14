@@ -1,6 +1,7 @@
 """Tests for chat-turn orchestration — esp. the duplicate-message guard."""
 
 import asyncio
+import contextlib
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -13,6 +14,11 @@ from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.bot.adapters.base import MessageContext
 from backend.copilot.bot.prompt import PendingMessage, format_batch
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
+from backend.data.acting_for import (
+    ACTING_FOR_HEADER,
+    ActingFor,
+    acting_for_headers,
+)
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
 from backend.util.testing import DroppedCancel
 
@@ -26,16 +32,6 @@ from .chat import (
     upload_workspace_file,
 )
 from .models import BotChatRequest, Platform, TurnDenial, WorkspaceUploadRequest
-
-
-@asynccontextmanager
-async def _allow_live_access(*_args, **_kwargs):
-    yield True
-
-
-@asynccontextmanager
-async def _deny_live_access(*_args, **_kwargs):
-    yield False
 
 
 @asynccontextmanager
@@ -55,18 +51,52 @@ def _mock_live_tenant_access():
     orgs.get_user_default_team = AsyncMock(return_value=(None, None))
     with (
         patch(
-            "backend.platform_linking.chat.live_resource_access_barrier",
-            new=_allow_live_access,
-        ),
-        patch(
-            "backend.platform_linking.chat.has_live_resource_access",
-            new=AsyncMock(return_value=True),
+            "backend.platform_linking.chat.credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
         ),
         patch(
             "backend.platform_linking.chat._live_platform_link",
             new=_allow_platform_link,
         ),
         patch("backend.platform_linking.chat.orgs_db", return_value=orgs),
+    ):
+        yield
+
+
+@contextlib.contextmanager
+def _no_database():
+    """This process's Prisma client as the platform-linking service and the
+    bot have it: never connected (`AppService.lifespan` connects Redis only).
+    Any use of it inside fails the test, so a check made locally, from
+    `backend.data.tenancy`, instead of over RPC can't pass."""
+    from backend.data import db
+
+    def touched(*_args, **_kwargs):
+        raise AssertionError("Prisma was used in a process with no database")
+
+    with contextlib.ExitStack() as stack:
+        for name in ("tx", "query_raw", "execute_raw", "query_first", "_execute"):
+            if hasattr(db.prisma, name):
+                stack.enter_context(patch.object(db.prisma, name, new=touched))
+        yield
+
+
+def _scope_of(headers: dict[str, str]) -> tuple[str, str | None, str | None, str]:
+    """The scope a call made under `acting_for` names, from its header."""
+    scope = ActingFor.model_validate_json(headers[ACTING_FOR_HEADER])
+    return scope.user_id, scope.organization_id, scope.team_id, scope.access
+
+
+@pytest.fixture
+def in_a_personal_org():
+    """Every linked user's default scope: their personal org and its default
+    team, as the database manager answers it. With an org id, every check
+    on the way reaches the access read."""
+    with patch(
+        "backend.platform_linking.chat._default_scope",
+        new=AsyncMock(return_value=("personal-org", "default-team")),
     ):
         yield
 
@@ -126,7 +156,11 @@ async def _start_turn_with_writes_mocked(message: str):
     db_mock = MagicMock()
     db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
     writes = SimpleNamespace(
-        create=AsyncMock(return_value=MagicMock(session_id="sess-new")),
+        create=AsyncMock(
+            return_value=MagicMock(
+                session_id="sess-new", organization_id=None, team_id=None
+            )
+        ),
         append=AsyncMock(return_value=MagicMock()),
         dispatch=AsyncMock(),
     )
@@ -227,7 +261,11 @@ class TestStartChatTurn:
             ),
             patch(
                 "backend.platform_linking.chat.create_chat_session",
-                new=AsyncMock(return_value=MagicMock(session_id="sess-new")),
+                new=AsyncMock(
+                    return_value=MagicMock(
+                        session_id="sess-new", organization_id=None, team_id=None
+                    )
+                ),
             ),
             patch(
                 "backend.platform_linking.chat.append_and_save_message",
@@ -319,6 +357,56 @@ class TestStartChatTurn:
         mock_enqueue.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_user_in_an_org_starts_a_turn_with_no_database_here(
+        self, turn_slot, in_a_personal_org
+    ):
+        """Every linked user has an org id. Their turn's checks and writes go
+        to the database manager; nothing here touches Prisma. Its message is
+        written acting for the owner, so it is checked in its own call."""
+        sent_with: list[dict[str, str]] = []
+
+        async def stored(*_args, **_kwargs):
+            sent_with.append(acting_for_headers())
+            return MagicMock()
+
+        db_mock = MagicMock()
+        db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
+        session = MagicMock(
+            session_id="sess-org",
+            organization_id="personal-org",
+            team_id="default-team",
+        )
+        with (
+            patch(
+                "backend.platform_linking.chat.platform_linking_db",
+                return_value=db_mock,
+            ),
+            patch(
+                "backend.platform_linking.chat.create_chat_session",
+                new=AsyncMock(return_value=session),
+            ),
+            patch(
+                "backend.platform_linking.chat.append_and_save_message",
+                new=AsyncMock(side_effect=stored),
+            ),
+            patch(
+                "backend.platform_linking.chat.resolve_default_chat_route",
+                new=AsyncMock(return_value=("platform", None)),
+            ),
+            patch(
+                "backend.platform_linking.chat.dispatch_turn", new=AsyncMock()
+            ) as dispatched,
+        ):
+            with _no_database():
+                handle = await start_chat_turn(_request())
+
+        assert handle.session_id == "sess-org"
+        dispatched.assert_awaited_once()
+        assert [_scope_of(headers) for headers in sent_with] == [
+            ("owner-1", "personal-org", "default-team", "execute")
+        ]
+
+    @pytest.mark.asyncio
     async def test_happy_path_dispatches_inside_the_held_slot(self, turn_slot):
         db_mock = MagicMock()
         db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
@@ -380,7 +468,11 @@ class TestStartChatTurn:
             ),
             patch(
                 "backend.platform_linking.chat.create_chat_session",
-                new=AsyncMock(return_value=MagicMock(session_id="sess-new")),
+                new=AsyncMock(
+                    return_value=MagicMock(
+                        session_id="sess-new", organization_id=None, team_id=None
+                    )
+                ),
             ),
             patch(
                 "backend.platform_linking.chat.resolve_default_chat_route",
@@ -902,10 +994,9 @@ class TestListUserChats:
             guard.run = run
             yield guard
 
-        @asynccontextmanager
         async def live_scope(*args):
             scope_calls.append(args)
-            yield True
+            return True
 
         with (
             patch(
@@ -914,8 +1005,8 @@ class TestListUserChats:
             ),
             patch("backend.platform_linking.chat._live_platform_link", new=live_link),
             patch(
-                "backend.platform_linking.chat.live_resource_access_barrier",
-                new=live_scope,
+                "backend.platform_linking.chat.credit_db",
+                return_value=MagicMock(has_live_resource_access=live_scope),
             ),
             patch("backend.platform_linking.chat.get_user_sessions", new=get_sessions),
         ):
@@ -924,6 +1015,25 @@ class TestListUserChats:
         assert link_calls == [("DISCORD", None, "pu1", "owner-1")]
         assert scope_calls == [("owner-1", None, None, "view")]
         get_sessions.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_user_in_an_org_lists_chats_with_no_database_here(
+        self, in_a_personal_org
+    ):
+        db_mock = MagicMock()
+        db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
+        get_sessions = AsyncMock(return_value=([], 0))
+        with (
+            patch(
+                "backend.platform_linking.chat.platform_linking_db",
+                return_value=db_mock,
+            ),
+            patch("backend.platform_linking.chat.get_user_sessions", new=get_sessions),
+        ):
+            with _no_database():
+                listed = await list_user_chats(Platform.DISCORD, "pu1")
+        assert listed.total == 0
+        assert get_sessions.await_args.kwargs["organization_id"] == "personal-org"
 
     @pytest.mark.asyncio
     async def test_revoked_scope_cannot_list_chats(self):
@@ -936,8 +1046,10 @@ class TestListUserChats:
                 return_value=db_mock,
             ),
             patch(
-                "backend.platform_linking.chat.live_resource_access_barrier",
-                new=_deny_live_access,
+                "backend.platform_linking.chat.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=False)
+                ),
             ),
             patch("backend.platform_linking.chat.get_user_sessions", new=get_sessions),
         ):
@@ -975,6 +1087,26 @@ class TestUploadWorkspaceFile:
                 "backend.platform_linking.chat.WorkspaceManager", return_value=manager
             ),
         )
+
+    @pytest.mark.asyncio
+    async def test_a_user_in_an_org_uploads_with_no_database_here(
+        self, in_a_personal_org
+    ):
+        """The upload's check and its record go to the database manager; the
+        record, acting for the owner, is checked in its own call."""
+        sent_with: list[dict[str, str]] = []
+
+        async def written(**_kwargs):
+            sent_with.append(acting_for_headers())
+            return MagicMock(id="file-1")
+
+        p1, p2, p3 = self._patches(AsyncMock(side_effect=written))
+        with p1, p2, p3, _no_database():
+            result = await upload_workspace_file(self._req())
+        assert (result.file_id, result.error) == ("file-1", None)
+        assert [_scope_of(headers) for headers in sent_with] == [
+            ("owner-1", "personal-org", "default-team", "create")
+        ]
 
     @pytest.mark.asyncio
     async def test_success_returns_file_id(self):
@@ -1644,8 +1776,10 @@ class TestPlatformChatTenantBoundaries:
                 new=AsyncMock(return_value=None),
             ),
             patch(
-                "backend.platform_linking.chat.live_resource_access_barrier",
-                new=_deny_live_access,
+                "backend.platform_linking.chat.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=False)
+                ),
             ),
             patch("backend.platform_linking.chat.create_chat_session", new=create),
         ):

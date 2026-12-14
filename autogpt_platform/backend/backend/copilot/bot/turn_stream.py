@@ -16,12 +16,12 @@ from uuid import uuid4
 
 from backend.copilot.model import get_chat_session
 from backend.copilot.prompting import NO_REPLY
+from backend.data.db_accessors import credit_db
 from backend.data.redis_client import get_redis_async
 from backend.data.sharing.workspace_refs import (
     WorkspaceArtifactLink,
     extract_artifact_links,
 )
-from backend.data.tenancy import live_resource_access_barrier
 from backend.platform_linking.models import ChatTurnHandle, TurnDenial
 from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
@@ -634,32 +634,31 @@ class TurnStreamer:
                 if session is None:
                     return
                 scope = (session.organization_id, session.team_id)
-                async with live_resource_access_barrier(
-                    expected_owner_user_id,
-                    scope[0],
-                    scope[1],
-                    "view",
-                ) as allowed:
-                    if not allowed:
-                        return
-                    session = await get_chat_session(session_id, expected_owner_user_id)
-                    if (
-                        session is None
-                        or (
-                            session.organization_id,
-                            session.team_id,
-                        )
-                        != scope
-                    ):
-                        return
-                    if session.title:
-                        await adapter.rename_thread(
-                            thread_id,
-                            clamp_thread_name(
-                                session.title, adapter.max_thread_name_length
-                            ),
-                        )
-                        return
+                # Asked of the database manager: the bot process has no
+                # database of its own, so a check from `backend.data.tenancy`
+                # would reach a client that isn't connected.
+                if not await credit_db().has_live_resource_access(
+                    expected_owner_user_id, scope[0], scope[1], "view"
+                ):
+                    return
+                session = await get_chat_session(session_id, expected_owner_user_id)
+                if (
+                    session is None
+                    or (
+                        session.organization_id,
+                        session.team_id,
+                    )
+                    != scope
+                ):
+                    return
+                if session.title:
+                    await adapter.rename_thread(
+                        thread_id,
+                        clamp_thread_name(
+                            session.title, adapter.max_thread_name_length
+                        ),
+                    )
+                    return
             except (PlatformLinkRevokedError, ValueError):
                 return
             except Exception:
