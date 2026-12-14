@@ -123,6 +123,7 @@ from backend.copilot.pending_message_recovery import (
 from backend.copilot.pending_messages import (
     PendingMessage,
     drain_pending_messages,
+    drain_pending_reports,
     format_pending_as_user_message,
     pending_message_text,
 )
@@ -3127,7 +3128,8 @@ async def stream_chat_completion_baseline(
 
     async def _drain_pending_mid_loop() -> list[PendingMessage]:
         try:
-            return await drain_pending_messages(session_id)
+            pending = await drain_pending_messages(session_id)
+            return pending + await drain_pending_reports(session_id)
         except Exception:
             logger.warning(
                 "[Baseline] mid-loop drain_pending_messages failed for session %s",

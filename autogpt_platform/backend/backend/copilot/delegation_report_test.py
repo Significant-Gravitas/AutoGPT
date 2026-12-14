@@ -1,12 +1,13 @@
-"""The note a delegated Expert's turn end leaves for the session that delegated it.
+"""The report a delegated Expert's turn end leaves for the session that delegated it.
 
 Driven through the executor's turn end (``mark_session_completed``) against a
-live Redis, so the claim, the waiter marker and the pending buffer run for
-real; only the Postgres reads (the child session, the Expert's name, its open
-reviews) are stood in for.
+live Redis, so the claim, the waiter marker and both lists run for real; only
+the Postgres reads (the child session, the Expert's name, its open reviews) and
+the content judge are stood in for.
 """
 
 import asyncio
+import time
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -14,20 +15,39 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.copilot import delegation_report, result_waiters, stream_registry
+from backend.copilot import (
+    delegation_report,
+    pending_message_reconciliation,
+    result_waiters,
+    stream_registry,
+)
+from backend.copilot.constants import COPILOT_SYSTEM_PREFIX, STREAM_INCOMPLETE_MARKER
 from backend.copilot.continuation import KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE
-from backend.copilot.gate import held
+from backend.copilot.gate import _typed_messages, held
+from backend.copilot.gate.content import ContentVerdict
 from backend.copilot.model import ChatMessage, ChatSession, PendingQuestion
-from backend.copilot.pending_message_helpers import drain_pending_safe
+from backend.copilot.pending_message_helpers import (
+    combine_pending_with_current,
+    drain_pending_safe,
+    drained_rows_entry,
+    stop_follow_ups,
+)
+from backend.copilot.pending_message_recovery import restore_pending_messages
 from backend.copilot.pending_messages import (
+    MAX_PENDING_MESSAGES,
+    REPORT_CLOSE_TAG,
+    REPORT_OPEN_TAG,
     PendingMessage,
-    _buffer_key,
+    PendingReport,
+    _persist_queue_key,
+    _reports_key,
     clear_pending_messages_unsafe,
+    drain_and_format_for_injection,
     drain_pending_messages,
-    format_pending_as_followup,
+    drain_pending_reports,
+    format_pending_as_user_message,
     peek_pending_count,
     push_pending_message,
-    push_pending_message_if_session_running,
 )
 from backend.copilot.result_waiters import awaiting_result, is_result_awaited
 from backend.copilot.sdk.session_waiter import wait_for_session_result
@@ -38,7 +58,7 @@ from backend.util.testing import is_tcp_port_reachable
 
 pytestmark = pytest.mark.skipif(
     not is_tcp_port_reachable(redis_client.HOST, redis_client.PORT),
-    reason="no local Redis reachable; the pending buffer needs one to run",
+    reason="no local Redis reachable; the pending lists need one to run",
 )
 
 USER = "user-delegation-report"
@@ -71,10 +91,11 @@ async def world(monkeypatch, ids):
     async def get_pending_reviews_for_chat_session(session_id: str, user_id: str):
         return open_reviews.get(session_id, [])
 
-    async def recording_push(session_id, message, **kwargs):
+    async def recording_push(session_id, message):
         pushes.append(session_id)
-        return await push_pending_message(session_id, message, **kwargs)
+        return await push_pending_report(session_id, message)
 
+    push_pending_report = delegation_report.push_pending_report
     monkeypatch.setattr(delegation_report, "get_chat_session", get_chat_session)
     monkeypatch.setattr(
         delegation_report, "get_chat_session_metadata", get_chat_session
@@ -91,7 +112,7 @@ async def world(monkeypatch, ids):
             get_pending_reviews_for_chat_session=get_pending_reviews_for_chat_session
         ),
     )
-    monkeypatch.setattr(delegation_report, "push_pending_message", recording_push)
+    monkeypatch.setattr(delegation_report, "push_pending_report", recording_push)
     # The turn end's other steps reach the database; this file is about the report.
     monkeypatch.setattr(stream_registry, "release_turn_slot", AsyncMock())
     monkeypatch.setattr(stream_registry, "dispatch_next_for_user", AsyncMock())
@@ -107,7 +128,11 @@ async def world(monkeypatch, ids):
     redis = await get_redis_async()
     for session_id in (ids.otto, ids.bit, ids.helper):
         await clear_pending_messages_unsafe(session_id)
-        await redis.delete(stream_registry.get_session_meta_key(session_id))
+        await redis.delete(
+            _reports_key(session_id),
+            _persist_queue_key(session_id),
+            stream_registry.get_session_meta_key(session_id),
+        )
 
 
 def add_session(
@@ -140,35 +165,63 @@ async def end_turn(session_id: str, turn_id: str, error: str | None = None) -> N
     )
 
 
-async def test_a_delegated_turn_end_leaves_one_note_the_delegators_next_turn_reads(
+async def next_turn(session_id: str) -> list[PendingMessage]:
+    """What the session's next turn takes at its first look, as both engines do."""
+    return await drain_pending_safe(session_id, drain_backlog=True)
+
+
+def headline(report: PendingMessage) -> str:
+    """The note's first line, inside the block the model reads."""
+    assert report.content.startswith(REPORT_OPEN_TAG)
+    return report.content.split("\n\n", 1)[1].split("\n")[0]
+
+
+async def test_a_delegated_turn_end_leaves_one_report_the_delegators_next_turn_reads(
     world, ids
 ):
     add_session(world, ids.bit, delegated_by=ids.otto)
 
     await end_turn(ids.bit, ids.turn)
 
-    notes = await drain_pending_safe(ids.otto)
-    assert len(notes) == 1
-    assert notes[0].content.startswith(
-        "Bit finished: Opened the draft PR and CI is green."
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == "Bit finished: Opened the draft PR and CI is green."
+    assert "not the user's words" in report.content
+    assert report.report == PendingReport(
+        from_session_id=ids.bit,
+        from_expert_id="expert-bit",
+        from_name="Bit",
+        title="Bit finished",
     )
-    assert notes[0].metadata == {
-        "from_session_id": ids.bit,
-        "from_expert_id": "expert-bit",
-        "from_expert_name": "Bit",
-    }
 
 
-async def test_a_note_outlives_the_buffers_one_hour(world, ids):
+async def test_a_report_waits_a_day_beside_the_hour_long_buffer(world, ids):
     add_session(world, ids.bit, delegated_by=ids.otto)
 
     await end_turn(ids.bit, ids.turn)
 
     redis = await get_redis_async()
-    assert await redis.ttl(_buffer_key(ids.otto)) > 3600
+    assert await redis.ttl(_reports_key(ids.otto)) > 3600
+    assert await peek_pending_count(ids.otto) == 0
 
 
-async def test_no_note_while_the_delegator_waits_on_the_result(world, ids):
+async def test_stop_and_the_follow_up_cap_leave_a_waiting_report_alone(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    await end_turn(ids.bit, ids.turn)
+    await stream_registry.create_session(
+        ids.otto, USER, "", "", turn_id=f"turn-{uuid.uuid4().hex}"
+    )
+
+    for n in range(MAX_PENDING_MESSAGES):
+        await push_pending_message(ids.otto, PendingMessage(content=f"Also {n}."))
+    stopped = await stop_follow_ups(ids.otto)
+
+    assert len(stopped) == MAX_PENDING_MESSAGES
+    assert all(message.report is None for message in stopped)
+    (report,) = await next_turn(ids.otto)
+    assert report.report is not None
+
+
+async def test_no_report_while_the_delegator_waits_on_the_result(world, ids):
     add_session(world, ids.bit, delegated_by=ids.otto)
     await stream_registry.create_session(ids.bit, USER, "", "", turn_id=ids.turn)
     waiter = asyncio.create_task(
@@ -187,10 +240,30 @@ async def test_no_note_while_the_delegator_waits_on_the_result(world, ids):
     )
 
     assert outcome == "completed"
-    assert await drain_pending_safe(ids.otto) == []
+    assert await next_turn(ids.otto) == []
 
 
-async def test_no_note_for_a_session_nobody_delegated(world, ids):
+async def test_a_wait_that_runs_out_after_the_turn_ended_returns_its_outcome(
+    world, ids
+):
+    await stream_registry.create_session(ids.bit, USER, "", "", turn_id=ids.turn)
+    waiter = asyncio.create_task(
+        wait_for_session_result(session_id=ids.bit, user_id=USER, timeout=1)
+    )
+    for _ in range(50):
+        if await is_result_awaited(ids.bit):
+            break
+        await asyncio.sleep(0.02)
+    redis = await get_redis_async()
+    # The status flips before the finish is published, and the wait ends between.
+    await redis.hset(stream_registry.get_session_meta_key(ids.bit), "status", "failed")
+
+    outcome, _ = await waiter
+
+    assert outcome == "failed"
+
+
+async def test_no_report_for_a_session_nobody_delegated(world, ids):
     add_session(world, ids.bit, delegated_by=None)
 
     await end_turn(ids.bit, ids.turn)
@@ -198,7 +271,7 @@ async def test_no_note_for_a_session_nobody_delegated(world, ids):
     assert world.pushes == []
 
 
-async def test_no_note_for_a_thread_handed_off_to_the_expert(world, ids):
+async def test_no_report_for_a_thread_handed_off_to_the_expert(world, ids):
     add_session(world, ids.bit, delegated_by=ids.otto, handed_off=True)
 
     await end_turn(ids.bit, ids.turn)
@@ -207,16 +280,34 @@ async def test_no_note_for_a_thread_handed_off_to_the_expert(world, ids):
 
 
 @pytest.mark.parametrize(
-    "review_open, question, error, headline",
+    "review_open, question, error, expected, title",
     [
-        (True, None, None, "Bit is waiting on your approval."),
-        (False, "Which repo?", None, "Bit is waiting on your answer: Which repo?"),
-        (False, None, "Tool call failed", "Bit stopped on an error before finishing."),
+        (
+            True,
+            None,
+            None,
+            "Bit is waiting on your approval.",
+            "Bit is waiting on your approval",
+        ),
+        (
+            False,
+            "Which repo?",
+            None,
+            "Bit is waiting on your answer: Which repo?",
+            "Bit is waiting on your answer",
+        ),
+        (
+            False,
+            None,
+            "Tool call failed",
+            "Bit stopped on an error.",
+            "Bit stopped on an error",
+        ),
     ],
     ids=["approval", "question", "error"],
 )
 async def test_a_turn_that_did_not_finish_says_why(
-    world, ids, review_open, question, error, headline
+    world, ids, review_open, question, error, expected, title
 ):
     add_session(world, ids.bit, delegated_by=ids.otto)
     if review_open:
@@ -228,25 +319,107 @@ async def test_a_turn_that_did_not_finish_says_why(
 
     await end_turn(ids.bit, ids.turn, error=error)
 
-    notes = await drain_pending_safe(ids.otto)
-    assert [n.content.split("\n")[0] for n in notes] == [headline]
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == expected
+    assert report.report is not None and report.report.title == title
 
 
-async def test_a_note_drained_mid_turn_is_not_shown_as_the_users_words(world, ids):
+async def test_a_report_drained_mid_turn_is_not_shown_as_the_users_words(world, ids):
     add_session(world, ids.bit, delegated_by=ids.otto)
     await push_pending_message(ids.otto, PendingMessage(content="Also check the docs."))
     await end_turn(ids.bit, ids.turn)
 
-    block = format_pending_as_followup(await drain_pending_messages(ids.otto))
+    block = await drain_and_format_for_injection(ids.otto, log_prefix="[test]")
 
     users_words, _, rest = block.partition("</user_follow_up>")
     assert "Also check the docs." in users_words
     assert "Bit finished" not in users_words
+    assert rest.strip().startswith(REPORT_OPEN_TAG)
     assert "Bit finished" in rest and "not the user's words" in rest
 
 
+async def test_a_failed_reports_drain_costs_the_user_none_of_their_follow_ups(
+    world, ids
+):
+    await push_pending_message(ids.otto, PendingMessage(content="Also check the docs."))
+    redis = await get_redis_async()
+    # A string where the list should be: a real Redis error on the pop.
+    await redis.set(_reports_key(ids.otto), "not a list")
+
+    block = await drain_and_format_for_injection(ids.otto, log_prefix="[test]")
+
+    assert "Also check the docs." in block
+
+
+async def test_a_report_at_turn_start_reaches_the_model_in_its_own_block(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    await end_turn(ids.bit, ids.turn)
+
+    (report,) = await next_turn(ids.otto)
+    turn_text = combine_pending_with_current(
+        [report], "And the changelog?", request_arrival_at=time.time()
+    )
+    model_message = format_pending_as_user_message(report)
+
+    assert turn_text == f"{report.content}\n\nAnd the changelog?"
+    assert model_message["content"] == report.content
+    assert report.content.endswith(REPORT_CLOSE_TAG)
+
+
+async def test_a_report_becomes_a_report_row_stored_and_live(world, ids, monkeypatch):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    await end_turn(ids.bit, ids.turn)
+    (report,) = await next_turn(ids.otto)
+    stored = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        pending_message_reconciliation,
+        "chat_db",
+        lambda: SimpleNamespace(get_chat_messages_by_ids=stored),
+    )
+
+    (row,) = await pending_message_reconciliation.reconcile_pending_rows(
+        world.sessions[ids.bit], [report], lambda pm: pm.content
+    )
+    (live,) = drained_rows_entry([report]).messages
+
+    assert report.report is not None
+    expected = {"report": report.report.model_dump()}
+    assert (row.content, row.metadata) == (report.content, expected)
+    assert (live.content, live.metadata) == (report.content, expected)
+
+
+async def test_a_report_row_is_not_what_the_user_typed():
+    report = PendingMessage(
+        content="<report_from_another_chat>…</report_from_another_chat>",
+        report=PendingReport(
+            from_session_id="s", from_name="Bit", title="Bit finished"
+        ),
+    )
+    session = ChatSession.new(USER, dry_run=False)
+    session.messages = [
+        ChatMessage(role="user", content="Open a draft PR."),
+        ChatMessage(
+            role="user", content=report.content, metadata=report.row_metadata()
+        ),
+    ]
+
+    assert _typed_messages(session) == ["Open a draft PR."]
+
+
+async def test_a_restored_report_goes_back_to_the_reports_list(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    await end_turn(ids.bit, ids.turn)
+    (report,) = await next_turn(ids.otto)
+    follow_up = PendingMessage(content="And the docs.")
+
+    await restore_pending_messages(ids.otto, [follow_up, report])
+
+    assert [m.id for m in await drain_pending_messages(ids.otto)] == [follow_up.id]
+    assert [m.id for m in await drain_pending_reports(ids.otto)] == [report.id]
+
+
 @pytest.mark.parametrize(
-    "started, headline",
+    "started, expected",
     [
         (True, "Bit paused. Paused: this task is out of today's budget."),
         (False, "Bit paused. Not started: out of today's budget."),
@@ -254,7 +427,7 @@ async def test_a_note_drained_mid_turn_is_not_shown_as_the_users_words(world, id
     ids=["ran-then-paused", "refused-before-it-ran"],
 )
 async def test_a_turn_that_ended_on_a_budget_pause_says_it_paused(
-    world, ids, started, headline
+    world, ids, started, expected
 ):
     add_session(world, ids.bit, delegated_by=ids.otto)
     session = world.sessions[ids.bit]
@@ -266,8 +439,8 @@ async def test_a_turn_that_ended_on_a_budget_pause_says_it_paused(
 
     await end_turn(ids.bit, ids.turn)
 
-    (note,) = await drain_pending_safe(ids.otto)
-    assert note.content.split("\n")[0] == headline
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == expected
 
 
 @pytest.mark.parametrize(
@@ -286,8 +459,8 @@ async def test_a_turn_resumed_after_a_pause_reports_its_own_end(world, ids, kick
 
     await end_turn(ids.bit, ids.turn)
 
-    (note,) = await drain_pending_safe(ids.otto)
-    assert note.content.split("\n")[0] == "Bit finished: Opened the draft PR."
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == "Bit finished: Opened the draft PR."
 
 
 async def test_a_turn_without_closing_text_does_not_borrow_an_earlier_reply(world, ids):
@@ -300,8 +473,30 @@ async def test_a_turn_without_closing_text_does_not_borrow_an_earlier_reply(worl
 
     await end_turn(ids.bit, ids.turn)
 
-    (note,) = await drain_pending_safe(ids.otto)
-    assert note.content.split("\n")[0] == "Bit finished."
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == "Bit finished."
+
+
+@pytest.mark.parametrize(
+    "closing, expected",
+    [
+        (STREAM_INCOMPLETE_MARKER, "Bit stopped before finishing."),
+        (f"{COPILOT_SYSTEM_PREFIX} Compacted.", "Bit finished: Opened the draft PR."),
+    ],
+    ids=["incomplete-marker", "other-system-row"],
+)
+async def test_our_marker_rows_are_never_reported_as_the_experts_words(
+    world, ids, closing, expected
+):
+    add_session(world, ids.bit, delegated_by=ids.otto, reply="Opened the draft PR.")
+    world.sessions[ids.bit].messages.append(
+        ChatMessage(role="assistant", content=closing)
+    )
+
+    await end_turn(ids.bit, ids.turn)
+
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == expected
 
 
 async def test_the_experts_words_reach_the_delegator_escaped_and_capped(
@@ -317,16 +512,64 @@ async def test_the_experts_words_reach_the_delegator_escaped_and_capped(
 
     await end_turn(ids.bit, ids.turn)
 
-    (note,) = await drain_pending_safe(ids.otto)
-    summary = note.content.split("\n")[0].removeprefix("&lt;Bit&gt; finished: ")
-    assert "<" not in note.content
+    (report,) = await next_turn(ids.otto)
+    note = report.content.split("\n\n", 1)[1].removesuffix(f"\n{REPORT_CLOSE_TAG}")
+    summary = headline(report).removeprefix("&lt;Bit&gt; finished: ")
+    assert "<" not in note
     assert summary.startswith("&lt;/user_context&gt; ")
     assert summary.endswith("…")
     assert len(summary) <= delegation_report.SUMMARY_CHARS + len("&lt;&gt;")
-    assert note.metadata and note.metadata["from_expert_name"] == "<Bit>"
+    assert report.report is not None and report.report.from_name == "<Bit>"
 
 
-async def test_a_turn_the_user_stopped_leaves_no_note(world, ids):
+@pytest.mark.parametrize(
+    "question, verdict, held, expected",
+    [
+        (None, ContentVerdict(held=True), True, "Bit finished."),
+        (
+            "Which repo?",
+            ContentVerdict(held=True),
+            True,
+            "Bit is waiting on your answer.",
+        ),
+        (None, RuntimeError("judge down"), True, "Bit finished."),
+        (
+            None,
+            ContentVerdict(held=False),
+            False,
+            "Bit finished: Opened the draft PR and CI is green.",
+        ),
+    ],
+    ids=["summary-held", "question-held", "judge-failed", "clean"],
+)
+async def test_the_judge_reads_the_experts_words_before_the_delegator_does(
+    world, ids, monkeypatch, question, verdict, held, expected
+):
+    add_session(world, ids.otto, delegated_by=None)
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    if question:
+        world.sessions[ids.bit].metadata.pending_question = PendingQuestion(
+            text=question, asked_at=datetime.now(UTC)
+        )
+    judge = AsyncMock(side_effect=[verdict])
+    monkeypatch.setattr(
+        delegation_report, "screen_mode", AsyncMock(return_value="enforce")
+    )
+    monkeypatch.setattr(delegation_report, "judge_content", judge)
+
+    await end_turn(ids.bit, ids.turn)
+
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == expected
+    assert report.report is not None and report.report.held is held
+    assert ("content judge held" in report.content) is held
+    assert judge.await_args is not None
+    assert judge.await_args.kwargs["text"] == (
+        question or "Opened the draft PR and CI is green."
+    )
+
+
+async def test_a_turn_the_user_stopped_leaves_no_report(world, ids):
     add_session(world, ids.bit, delegated_by=ids.otto)
 
     await end_turn(ids.bit, ids.turn, error=stream_registry.CANCELLED_MESSAGE)
@@ -337,49 +580,23 @@ async def test_a_turn_the_user_stopped_leaves_no_note(world, ids):
     assert world.pushes == []
 
 
-async def test_the_same_turn_ending_twice_leaves_one_note(world, ids):
+async def test_the_same_turn_ending_twice_leaves_one_report(world, ids):
     add_session(world, ids.bit, delegated_by=ids.otto)
 
     await delegation_report.report_to_delegator(USER, ids.bit, ids.turn, failed=False)
     await delegation_report.report_to_delegator(USER, ids.bit, ids.turn, failed=False)
 
-    assert len(await drain_pending_safe(ids.otto)) == 1
+    assert len(await next_turn(ids.otto)) == 1
 
 
-async def test_a_note_goes_one_hop_up_a_delegation_chain(world, ids):
+async def test_a_report_goes_one_hop_up_a_delegation_chain(world, ids):
     add_session(world, ids.bit, delegated_by=ids.otto)
     add_session(world, ids.helper, delegated_by=ids.bit)
 
     await end_turn(ids.helper, ids.turn)
 
-    assert len(await drain_pending_safe(ids.bit)) == 1
-    assert await drain_pending_safe(ids.otto) == []
-
-
-@pytest.mark.parametrize("running", [False, True], ids=["idle", "mid-turn"])
-async def test_a_later_message_to_the_delegator_keeps_the_notes_day(
-    world, ids, running
-):
-    add_session(world, ids.bit, delegated_by=ids.otto)
-    await end_turn(ids.bit, ids.turn)
-
-    follow_up = PendingMessage(content="And update the docs.")
-    if running:
-        await stream_registry.create_session(
-            ids.otto, USER, "", "", turn_id=f"turn-{uuid.uuid4().hex}"
-        )
-        await push_pending_message_if_session_running(
-            ids.otto,
-            follow_up,
-            session_meta_key=stream_registry.get_session_meta_key(ids.otto),
-            hold_field=stream_registry.STOP_HOLD_FIELD,
-        )
-    else:
-        await push_pending_message(ids.otto, follow_up)
-
-    redis = await get_redis_async()
-    assert await peek_pending_count(ids.otto) == 2
-    assert await redis.ttl(_buffer_key(ids.otto)) > 3600
+    assert len(await next_turn(ids.bit)) == 1
+    assert await next_turn(ids.otto) == []
 
 
 async def test_a_short_wait_does_not_cut_a_longer_waits_count_short(ids):

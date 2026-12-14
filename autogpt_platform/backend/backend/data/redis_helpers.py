@@ -129,7 +129,7 @@ return items
 #   ARGV[2]  expected current value
 #   ARGV[3]  list value
 #   ARGV[4]  max list length
-#   ARGV[5]  list TTL seconds, never shortening a longer one already set
+#   ARGV[5]  list TTL seconds
 #   ARGV[6]  message ID used to recover an expired receipt
 #   ARGV[7]  optional closed-by field (see _POP_OR_CLOSE_LUA), "" for none
 #   ARGV[8]  owner field the closed-by field must match to refuse
@@ -172,9 +172,7 @@ if redis.call('LLEN', KEYS[2]) >= tonumber(ARGV[4]) then
     return -2
 end
 redis.call('RPUSH', KEYS[2], ARGV[3])
-if redis.call('TTL', KEYS[2]) < tonumber(ARGV[5]) then
-    redis.call('EXPIRE', KEYS[2], tonumber(ARGV[5]))
-end
+redis.call('EXPIRE', KEYS[2], tonumber(ARGV[5]))
 if #KEYS == 3 then
     redis.call('SET', KEYS[3], '1', 'EX', tonumber(ARGV[5]))
 end
@@ -214,9 +212,7 @@ if redis.call('LLEN', KEYS[1]) >= tonumber(ARGV[2]) then
     return -2
 end
 local length = redis.call('RPUSH', KEYS[1], ARGV[1])
-if redis.call('TTL', KEYS[1]) < tonumber(ARGV[3]) then
-    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
-end
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
 return length
 """
 
@@ -386,8 +382,7 @@ async def capped_rpush(
 ) -> int:
     """Atomically RPUSH *value*, trim to *max_len*, set TTL, and return LLEN.
 
-    Returns the list length after the push+trim. A longer TTL already on the
-    list is kept, so a short-lived entry cannot expire a long-lived one early.
+    Returns the list length after the push+trim.
 
     Atomicity: MULTI/EXEC so a concurrent LPOP can never observe the
     list transiently over ``max_len``.
@@ -398,8 +393,7 @@ async def capped_rpush(
     pipe = redis.pipeline(transaction=True)
     pipe.rpush(key, value)
     pipe.ltrim(key, -max_len, -1)
-    pipe.expire(key, ttl_seconds, nx=True)
-    pipe.expire(key, ttl_seconds, gt=True)
+    pipe.expire(key, ttl_seconds)
     pipe.llen(key)
     results = cast("list[Any]", await pipe.execute())
     return int(results[-1])
@@ -413,8 +407,7 @@ async def bounded_rpush(
     max_len: int,
     ttl_seconds: int,
 ) -> int:
-    """Push without evicting accepted items or shortening a longer TTL already
-    on the list; reject a full list atomically."""
+    """Push without evicting accepted items; reject a full list atomically."""
     length = int(
         await cast(
             "Any", redis.eval(_BOUNDED_RPUSH_LUA, 1, key, value, max_len, ttl_seconds)

@@ -174,6 +174,8 @@ async def wait_for_session_result(
                 session_id=session_id,
                 subscriber_queue=queue,
             )
+        if outcome == "running":
+            outcome = await _outcome_at_deadline(session_id, queue, acc)
 
         result.response_text = "".join(acc.response_parts)
         result.tool_calls = list(acc.tool_calls)
@@ -196,6 +198,29 @@ async def wait_for_session_result(
             outcome = "refused"
             result.refusal = _budget_refusal(pause)
         return outcome, result
+
+
+async def _outcome_at_deadline(
+    session_id: str,
+    queue: asyncio.Queue[stream_registry.StreamEntry],
+    acc: EventAccumulator,
+) -> SessionOutcome:
+    """A turn ends in the registry before its finish reaches this listener,
+    and the end reports to the delegator only when nobody waits, so a wait
+    that ran out reads what has arrived and the turn's status."""
+    while not queue.empty():
+        _, event = queue.get_nowait()
+        process_event(event, acc)
+        if isinstance(event, StreamFinish):
+            return "completed"
+        if isinstance(event, StreamError):
+            return "failed"
+    status = await stream_registry.get_session_status(session_id)
+    if status == "completed":
+        return "completed"
+    if status == "failed":
+        return "failed"
+    return "running"
 
 
 def _budget_refusal(pause: TurnPause) -> str:

@@ -20,7 +20,7 @@ import time
 from collections.abc import AsyncGenerator, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import orjson
 from pydantic import BaseModel, ValidationError
@@ -1411,6 +1411,13 @@ async def get_session(session_id: str) -> ActiveSession | None:
         return None
 
     return _parse_session_meta(meta, session_id)
+
+
+async def get_session_status(session_id: str) -> str:
+    """The status the session's meta holds now, empty when it has no meta."""
+    redis = await get_redis_async()
+    status = await cast("Any", redis.hget(_get_session_meta_key(session_id), "status"))
+    return status or ""
 
 
 async def get_active_session(

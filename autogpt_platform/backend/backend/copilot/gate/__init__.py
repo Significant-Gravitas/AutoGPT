@@ -25,7 +25,8 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.context import get_current_envelope
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
-from backend.copilot.model import ChatSession, chat_of_origin
+from backend.copilot.model import ChatSession, ChatSessionInfo, chat_of_origin
+from backend.copilot.pending_messages import is_report_row
 from backend.copilot.tree import raise_ceiling, spent_past_ceiling
 from backend.copilot.trial_cost_context import capture_cost_context
 from backend.platform_linking.models import Platform
@@ -150,7 +151,7 @@ async def gate_mode(user_id: str | None, session: ChatSession) -> GateMode:
 
 
 async def answered_from_chat_of_origin(
-    user_id: str | None, session: ChatSession
+    user_id: str | None, session: ChatSessionInfo
 ) -> bool:
     """Whether a signed-in user can answer a card for this session's work.
 
@@ -169,7 +170,7 @@ async def answered_from_chat_of_origin(
     )
 
 
-def resolve_mode(session: ChatSession) -> AutopilotMode:
+def resolve_mode(session: ChatSessionInfo) -> AutopilotMode:
     if session.metadata.source_platform in LINKED_CHAT_PLATFORMS:
         return "auto"
     return session.metadata.autopilot_mode or DEFAULT_MODE
@@ -668,8 +669,8 @@ def _judged_args(
 
 def _typed_messages(session: ChatSession, upto: int | None = None) -> list[str]:
     """What the user typed, oldest first, among the first ``upto`` messages when
-    given; an answered card's rows and a row of nothing but the server's context
-    are not the user's words."""
+    given; an answered card's rows, a report from another chat and a row of
+    nothing but the server's context are not the user's words."""
     # Deferred: copilot.service imports the tool registry, which imports this gate.
     from backend.copilot.service import strip_injected_context_for_display
 
@@ -679,6 +680,7 @@ def _typed_messages(session: ChatSession, upto: int | None = None) -> list[str]:
         if message.role == "user"
         and message.content
         and not held.is_answer_row(message)
+        and not is_report_row(message.metadata)
     ]
     return [message for message in typed if message.strip()]
 

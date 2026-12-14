@@ -17,8 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.copilot.pending_messages import (
     FOLLOW_UP_CLOSE_TAG,
     FOLLOW_UP_OPEN_TAG,
-    REPORTS_CLOSE_TAG,
-    REPORTS_OPEN_TAG,
+    REPORT_CLOSE_TAG,
+    REPORT_OPEN_TAG,
 )
 from backend.copilot.provider_failure import ProviderFailure
 from backend.copilot.provider_failure import classify as classify_provider_failure
@@ -76,17 +76,17 @@ _SECRET_ASSIGNMENT_PATTERN = re.compile(
     r"(?:\"(?:\\.|[^\"])*\"|'(?:\\.|[^'])*'|[^\s,;]+)"
 )
 # A block the PostToolUse hook injected, wrapper included: the user's queued
-# messages, or reports from other chats. `format_pending_as_followup` escapes
-# the tags inside each message, so a block's own tags are the only raw ones in
-# it. Greedy up to the next opening tag, never past it, so two blocks never
+# messages, or a report from another chat. `format_pending_as_followup` and
+# `report_block` escape the tags inside each message, so a block's own tags are
+# the only raw ones in it. Greedy up to the next opening tag, never past it, so two blocks never
 # merge into one match that carries the CLI's text between them.
-_ANY_OPEN_TAG = f"{re.escape(FOLLOW_UP_OPEN_TAG)}|{re.escape(REPORTS_OPEN_TAG)}"
+_ANY_OPEN_TAG = f"{re.escape(FOLLOW_UP_OPEN_TAG)}|{re.escape(REPORT_OPEN_TAG)}"
 _FOLLOW_UP_BLOCK = re.compile(
     "|".join(
         f"{re.escape(open_tag)}(?:(?!{_ANY_OPEN_TAG}).)*{re.escape(close_tag)}"
         for open_tag, close_tag in (
             (FOLLOW_UP_OPEN_TAG, FOLLOW_UP_CLOSE_TAG),
-            (REPORTS_OPEN_TAG, REPORTS_CLOSE_TAG),
+            (REPORT_OPEN_TAG, REPORT_CLOSE_TAG),
         )
     ),
     re.DOTALL,
@@ -1298,7 +1298,7 @@ def _followup_after_results(messages: object, call_ids: list[str]) -> str | None
     these tool results.
 
     The PostToolUse hook hands them over as ``<user_follow_up>`` and
-    ``<reports_from_other_chats>`` blocks in its context, which the CLI sends
+    ``<report_from_another_chat>`` blocks in its context, which the CLI sends
     after the result: for a non-Claude model name, in a ``system`` message
     after the result's message (CLI 2.1.284 and 2.1.296); older builds, in a
     text block beside the result. Only the blocks

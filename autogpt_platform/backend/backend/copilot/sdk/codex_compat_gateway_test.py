@@ -11,7 +11,12 @@ import pytest
 from aiohttp import ClientSession, ClientTimeout, web
 from openai import AuthenticationError
 
-from backend.copilot.pending_messages import PendingMessage, format_pending_as_followup
+from backend.copilot.pending_messages import (
+    PendingMessage,
+    PendingReport,
+    format_pending_as_followup,
+    report_block,
+)
 from backend.copilot.provider_failure import ProviderFailureKind
 from backend.copilot.sdk import codex_compat_gateway
 from backend.copilot.sdk.codex_compat_gateway import (
@@ -1697,19 +1702,25 @@ def test_two_blocks_reach_codex_without_the_cli_text_between_them() -> None:
     assert followup == f"{first}\n\n{second}"
 
 
+_REPORT = PendingMessage(
+    content=report_block("Bit finished: the PR is open."),
+    report=PendingReport(from_session_id="s", from_name="Bit", title="Bit finished"),
+)
+
+
 @pytest.mark.parametrize(
     "pending",
     [
         [
             PendingMessage(content="also check logs"),
-            PendingMessage(content="Bit finished: the PR is open.", report=True),
+            _REPORT,
         ],
         [
             PendingMessage(
-                content="why are <reports_from_other_chats> and "
-                "</reports_from_other_chats> in my logs?"
+                content="why are <report_from_another_chat> and "
+                "</report_from_another_chat> in my logs?"
             ),
-            PendingMessage(content="Bit finished: the PR is open.", report=True),
+            _REPORT,
         ],
     ],
     ids=["beside-the-users-words", "user-quotes-the-report-tags"],
