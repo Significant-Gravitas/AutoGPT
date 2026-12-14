@@ -648,6 +648,20 @@ async def test_a_caller_already_gone_is_refused_as_its_call_before_any_slow_work
     }
 
 
+async def test_a_call_naming_the_writes_own_scope_is_read_once(probe):
+    """The scope the call names is the one the write asks for: one plain
+    read answers both, and the write goes on."""
+    probe.plain_answers.extend([True])
+    probe.answers.extend([True, True])
+
+    with acting_for("writer-1", "org-1", "team-1", "create"):
+        assert await probe.client.probe_prechecked_write(3) == 6
+
+    assert [event for event in _events if event.startswith("plain check")] == [
+        "plain check writer-1 org-1 team-1 create"
+    ]
+
+
 async def test_a_call_whose_scope_is_gone_is_refused_whatever_the_write_allows(
     probe, monkeypatch: pytest.MonkeyPatch
 ):

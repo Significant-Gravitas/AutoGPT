@@ -1413,6 +1413,33 @@ async def test_a_failed_update_prunes_only_the_webhook_it_registered(
 
 
 @pytest.mark.asyncio
+async def test_an_update_whose_check_fails_to_end_after_the_swap_prunes_the_replaced_webhook(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The swap committed, then the check around it failed to end: the
+    webhook it replaced is attached to nothing, so it is pruned before the
+    failure is raised. The new one is asked too, and kept by the prune while
+    it is attached."""
+
+    @contextlib.asynccontextmanager
+    async def fails_to_end(*_args):
+        yield
+        raise RuntimeError("the check failed to end")
+
+    monkeypatch.setattr(f"{_PATH}.checked_writes", fails_to_end)
+    with _update_patches(current=_preset(webhook_id="wh-old")) as m:
+        with pytest.raises(RuntimeError, match="failed to end"):
+            await update_triggered_preset(
+                user_id=_USER,
+                preset_id="preset-1",
+                inputs={"repo": "owner/repo"},
+                credentials={},
+            )
+    m["set_webhook"].assert_awaited_once()
+    assert m["prune"].await_args_list == [call(_USER, "wh-new"), call(_USER, "wh-old")]
+
+
+@pytest.mark.asyncio
 async def test_reconfiguring_a_trigger_on_someone_elses_workflow_registers_it_in_the_users_org():
     """The webhook moves to the user's own org and still gets only the trigger
     config, with the regular inputs stored beside it."""

@@ -209,13 +209,15 @@ async def refuse_without_access(
     whatever the write's own arguments allow. Its clients get the same answer
     whichever check sees it first."""
     check = _check_where_it_writes.get()
+    named = None
     if check is not None and not check.made:
         scope = check.scope
-        if not await has_live_resource_access(
-            scope.user_id, scope.organization_id, scope.team_id, scope.access
-        ):
+        named = (scope.user_id, scope.organization_id, scope.team_id, scope.access)
+        if not await has_live_resource_access(*named):
             check.made = True
             raise _refused(check.name, scope)
+    if named == (user_id, organization_id, team_id, access):
+        return  # Just read: the write asks what its call names.
     if not await has_live_resource_access(user_id, organization_id, team_id, access):
         raise NotAuthorizedError("Resource scope is inactive")
 

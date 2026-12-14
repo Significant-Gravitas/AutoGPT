@@ -68,11 +68,11 @@ def in_a_checked_call() -> bool:
 
 async def after_the_check(work: Callable[[], Awaitable[None]]) -> None:
     """Run *work*, slow work outside the database, once the checked write this
-    runs in has let go of its barrier, before its call returns; anywhere else,
-    now, and so in a task that outlived its call, whose barrier has let go
-    and which would never run it. Put off, it runs as any other call's work,
-    not as a checked write, and its failure is logged rather than the
-    write's."""
+    runs in has let go of its barrier, before its call returns. Anywhere
+    else it runs now: outside any checked write, and in a task that outlived
+    its call (the call has closed, so nothing would run it later). Put off,
+    it runs as any other call's work, not as a checked write, and its
+    failure is logged rather than the write's."""
     call = _checked_call.get()
     if call is None or call.closed:
         await work()
