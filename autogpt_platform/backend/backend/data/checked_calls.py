@@ -9,32 +9,37 @@ nothing open takes a slot (`backend.data.tenancy`). Every other barrier call
 keeps the locks and the bounds it has always had, so a call site takes these
 on only when its writes move onto the check.
 
-There too, a transaction the call opens that was never handed out for data
+There too, a transaction the call opens that was never borrowed for data
 can't fail the call once the work it guarded has returned: what that work
 wrote committed on its own connections. A failure ending it is recorded on
-the call instead (`transaction_overran`), which logs and counts it.
+the call instead (`transaction_overran`), which logs and counts it, and one
+recorded after the call has closed is logged at once.
 
 Slow work outside the database that a checked write starts, such as charging
 a card, waits until the barrier has let go (`after_the_check`): inside it, it
 would run against those bounds.
 """
 
+import logging
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+logger = logging.getLogger(__name__)
+
 
 class CheckedCall:
     """A checked write's call while it runs: the work it put off until its
-    barrier has let go (`after_the_check`), and the failures that ended its
+    barrier has let go (`after_the_check`), the failures that ended its
     transactions after the work they guarded had returned
-    (`transaction_overran`)."""
+    (`transaction_overran`), and whether it has closed, its overruns read."""
 
-    __slots__ = ("after", "overruns")
+    __slots__ = ("after", "overruns", "closed")
 
     def __init__(self) -> None:
         self.after: list[Callable[[], Awaitable[None]]] = []
         self.overruns: list[Exception] = []
+        self.closed = False
 
 
 _checked_call: ContextVar[CheckedCall | None] = ContextVar("checked_call", default=None)
@@ -43,14 +48,15 @@ _checked_call: ContextVar[CheckedCall | None] = ContextVar("checked_call", defau
 @contextmanager
 def checking_in_call() -> Iterator[CheckedCall]:
     """While open, the barriers this call opens follow the rule's own
-    behaviour (`in_a_checked_call`). Yields the call: the caller runs the
-    work it put off once this has closed, on the write's own task, and logs
-    and counts its overruns."""
+    behaviour (`in_a_checked_call`). Yields the call: the caller logs and
+    counts its overruns before this closes, and runs the work it put off once
+    this has closed, on the write's own task."""
     call = CheckedCall()
     token = _checked_call.set(call)
     try:
         yield call
     finally:
+        call.closed = True
         _checked_call.reset(token)
 
 
@@ -75,7 +81,9 @@ def transaction_overran(error: Exception) -> None:
     """Record *error* on the checked write this runs in: it ended one of the
     write's transactions after the work that transaction guarded had
     returned (`backend.data.tenancy.live_request_transaction`). The write's
-    call logs and counts it, and answers.
+    call logs and counts it, and answers. A task the write started that
+    outlived its call records it once the call has read its overruns, so it
+    is logged here instead.
 
     Raises:
         RuntimeError: this runs in no checked write, so nothing would answer
@@ -84,6 +92,13 @@ def transaction_overran(error: Exception) -> None:
     call = _checked_call.get()
     if call is None:
         raise RuntimeError("Only a checked write records an overrun") from error
+    if call.closed:
+        logger.error(
+            "A task a checked write started failed ending one of its "
+            "transactions after the write's call had answered",
+            exc_info=error,
+        )
+        return
     call.overruns.append(error)
 
 

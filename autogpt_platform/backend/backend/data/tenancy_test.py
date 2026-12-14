@@ -682,45 +682,63 @@ _LOCK_ONLY_BORROWS = {
 async def test_a_barrier_that_borrows_the_transaction_for_its_locks_isnt_counted(
     mocker, barrier: str
 ):
-    """Joined only for its locks, it doesn't count as handing the transaction
-    out for data, so a checked write around it that has returned is answered
-    once even if ending the transaction fails (`live_request_transaction`).
-    Code that joins the transaction without saying what for is counted."""
+    """Joined only for its locks, it doesn't count as borrowing the
+    transaction for data, so a checked write around it that has returned is
+    answered once even if ending the transaction fails
+    (`live_request_transaction`). Code that joins the transaction without
+    saying what for is counted."""
     _transactions_recording_ends(mocker, [])
 
-    async with tenancy.live_request_transaction():
-        before = _handed_out_for_data()
+    async with tenancy.live_request_transaction(borrow="locks"):
+        before = _borrowed_for_data()
         async with _LOCK_ONLY_BORROWS[barrier]():
             pass
-        after_the_barrier = _handed_out_for_data()
+        after_the_barrier = _borrowed_for_data()
         async with tenancy._request_or_direct_transaction():
             pass
         async with tenancy.live_request_transaction():
             pass
-        after_other_code = _handed_out_for_data()
+        after_other_code = _borrowed_for_data()
 
     assert (before, after_the_barrier, after_other_code) == (0, 0, 2)
 
 
-def _handed_out_for_data() -> int:
-    """How many times the transaction open on this task has been handed out
-    for data (`_RequestTransaction.hand_out`)."""
+def _borrowed_for_data() -> int:
+    """How many times the transaction open on this task has been borrowed
+    for data, by its opener or by code it was handed out to."""
     active = tenancy._active_live_request_transaction.get()
     assert active is not None, "no transaction is open on this task"
-    return active.handed_out_for_data
+    return active.borrowed_for_data
 
 
 @pytest.mark.asyncio
 async def test_a_hand_out_for_anything_but_locks_counts_as_one_for_data():
     """A kind of borrow added later is counted as one for data until it is
     taught otherwise, so it errs toward failing a checked write."""
-    shared = tenancy._RequestTransaction(MagicMock(), MagicMock())
+    shared = tenancy._RequestTransaction(MagicMock(), MagicMock(), borrow="locks")
     with shared.hand_out("locks"):
         pass
     with shared.hand_out(cast(tenancy.Borrow, "a kind added later")):
         pass
 
-    assert shared.handed_out_for_data == 1
+    assert shared.borrowed_for_data == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("opened_for", "counted"),
+    [("locks", 0), ("data", 1), (cast(tenancy.Borrow, "a kind added later"), 1)],
+    ids=["for locks", "for data", "for a kind added later"],
+)
+async def test_the_openers_own_borrow_counts_as_a_hand_out_does(
+    opened_for: tenancy.Borrow, counted: int
+):
+    """The code that opens the transaction runs on it too: opened for
+    anything but "locks", it is counted as borrowed for data, as a hand-out
+    to code that joins it is."""
+    opened = tenancy._RequestTransaction(MagicMock(), MagicMock(), borrow=opened_for)
+
+    assert opened.borrowed_for_data == counted
 
 
 def _transactions_failing_to_end(mocker) -> None:
@@ -754,15 +772,28 @@ async def _join(borrow: tenancy.Borrow | None, on_another_task: bool) -> None:
         await joined()
 
 
+# The two ways a checked write opens a transaction with nothing open yet:
+# directly, or through a barrier's own transaction, which outside a request
+# stands in for the call's (`_request_or_direct_transaction`).
+_OPENERS = {
+    "opened directly": lambda borrow: tenancy.live_request_transaction(borrow=borrow),
+    "opened by a barrier": lambda borrow: tenancy._request_or_direct_transaction(
+        borrow=borrow
+    ),
+}
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("opener", list(_OPENERS))
 @pytest.mark.parametrize(
-    ("borrow", "on_another_task", "fails_the_call"),
+    ("opened_for", "borrow", "on_another_task", "fails_the_call"),
     [
-        (None, False, False),
-        ("locks", False, False),
-        ("locks", True, False),
-        ("data", False, True),
-        ("data", True, True),
+        ("locks", None, False, False),
+        ("locks", "locks", False, False),
+        ("locks", "locks", True, False),
+        ("locks", "data", False, True),
+        ("locks", "data", True, True),
+        ("data", None, False, True),
     ],
     ids=[
         "nothing borrowed",
@@ -770,26 +801,29 @@ async def _join(borrow: tenancy.Borrow | None, on_another_task: bool) -> None:
         "a borrow for locks on another task",
         "a borrow for data",
         "a borrow for data on another task",
+        "opened for data",
     ],
 )
-async def test_in_a_checked_write_a_transaction_that_fails_to_end_fails_the_call_only_if_handed_out_for_data(
+async def test_in_a_checked_write_a_transaction_that_fails_to_end_fails_the_call_only_if_borrowed_for_data(
     mocker,
+    opener: str,
+    opened_for: tenancy.Borrow,
     borrow: tenancy.Borrow | None,
     on_another_task: bool,
     fails_the_call: bool,
 ):
     """The work the transaction guarded has returned when ending it fails, as
     when it outlived its bound. In a checked write that work stands unless
-    the transaction was handed out for data, by this task or one it started:
-    the failure is recorded on the call (`transaction_overran`), not raised.
-    Handed out for data, what was written through it ended with it, so the
-    failure is the call's."""
+    the transaction was borrowed for data, by its opener, by this task or by
+    one it started: the failure is recorded on the call
+    (`transaction_overran`), not raised. Borrowed for data, what was written
+    through it ended with it, so the failure is the call's."""
     _transactions_failing_to_end(mocker)
     failure: str | None = None
 
     with checking_in_call() as call:
         try:
-            async with tenancy.live_request_transaction():
+            async with _OPENERS[opener](opened_for):
                 await _join(borrow, on_another_task)
         except RuntimeError as error:
             failure = str(error)
