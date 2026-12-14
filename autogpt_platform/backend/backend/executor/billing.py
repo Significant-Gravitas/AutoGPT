@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import math
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -157,6 +158,10 @@ def charge_usage(
             input=matching_filter,
             reason=f"Ran block {node_exec.block_id} {block.name}",
         )
+        # Minted once for the charge: the database manager's client sends
+        # it again with the same key when an answer is lost, and the key
+        # keeps the resend from debiting twice.
+        block_key = str(uuid.uuid4())
         if org_id:
             remaining_balance = db_client.spend_org_credits(
                 org_id=org_id,
@@ -164,12 +169,14 @@ def charge_usage(
                 cost=cost,
                 metadata=block_metadata,
                 team_id=node_exec.execution_context.team_id,
+                transaction_key=block_key,
             )
         else:
             remaining_balance = db_client.spend_credits(
                 user_id=node_exec.user_id,
                 cost=cost,
                 metadata=block_metadata,
+                transaction_key=block_key,
             )
         total_cost += cost
         block_pre_flight = cost
@@ -191,6 +198,7 @@ def charge_usage(
             },
             reason=f"Execution Cost for {usage_count} blocks of ex_id:{node_exec.graph_exec_id} g_id:{node_exec.graph_id}",
         )
+        fee_key = str(uuid.uuid4())
         if org_id:
             remaining_balance = db_client.spend_org_credits(
                 org_id=org_id,
@@ -198,12 +206,14 @@ def charge_usage(
                 cost=cost,
                 metadata=exec_metadata,
                 team_id=node_exec.execution_context.team_id,
+                transaction_key=fee_key,
             )
         else:
             remaining_balance = db_client.spend_credits(
                 user_id=node_exec.user_id,
                 cost=cost,
                 metadata=exec_metadata,
+                transaction_key=fee_key,
             )
         total_cost += cost
 
@@ -303,6 +313,7 @@ def redispatch_reconcile_baseline(node_exec: NodeExecutionEntry) -> int | None:
             block=block.name,
             reason=f"Resumed block {node_exec.block_id} {block.name}",
         )
+        hold_key = str(uuid.uuid4())
         if org_id := billed_org_id(node_exec.execution_context):
             get_db_client().spend_org_credits(
                 org_id=org_id,
@@ -310,10 +321,14 @@ def redispatch_reconcile_baseline(node_exec: NodeExecutionEntry) -> int | None:
                 cost=hold,
                 metadata=metadata,
                 team_id=node_exec.execution_context.team_id,
+                transaction_key=hold_key,
             )
         else:
             get_db_client().spend_credits(
-                user_id=node_exec.user_id, cost=hold, metadata=metadata
+                user_id=node_exec.user_id,
+                cost=hold,
+                metadata=metadata,
+                transaction_key=hold_key,
             )
     return settled + hold
 

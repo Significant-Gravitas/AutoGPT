@@ -402,10 +402,15 @@ async def _spend_credits(
     cost: int,
     metadata: UsageTransactionMetadata,
     fail_insufficient_credits: bool = True,
+    transaction_key: str | None = None,
 ) -> int:
     user_credit_model = await get_user_credit_model(user_id)
     return await user_credit_model.spend_credits(
-        user_id, cost, metadata, fail_insufficient_credits=fail_insufficient_credits
+        user_id,
+        cost,
+        metadata,
+        fail_insufficient_credits=fail_insufficient_credits,
+        transaction_key=transaction_key,
     )
 
 
@@ -445,6 +450,7 @@ async def _spend_org_credits(
     metadata: UsageTransactionMetadata,
     team_id: str | None = None,
     fail_insufficient_credits: bool = True,
+    transaction_key: str | None = None,
 ) -> int:
     return await _spend_org_credits_raw(
         org_id=org_id,
@@ -453,6 +459,7 @@ async def _spend_org_credits(
         team_id=team_id,
         metadata=metadata.model_dump(),
         fail_insufficient_credits=fail_insufficient_credits,
+        transaction_key=transaction_key,
     )
 
 

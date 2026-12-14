@@ -6,6 +6,7 @@ actual logic in db.py / routes.py / team_db.py is exercised.
 """
 
 import inspect
+import json
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -2550,12 +2551,13 @@ class TestOrgCreditsSpend:
         remaining = await spend_org_credits(org_id=ORG_ID, user_id=USER_ID, amount=10)
 
         assert remaining == 90
-
-        # Transaction recorded with negative amount
-        tx_data = self.prisma.orgcredittransaction.create.call_args[1]["data"]
-        assert tx_data["amount"] == -10
-        assert tx_data["orgId"] == ORG_ID
-        assert tx_data["runningBalance"] == 90
+        # The debit and its row, recorded with the negative amount, are one
+        # statement.
+        statement, amount, org_id, *_ = self.prisma.query_raw.call_args.args
+        assert 'INSERT INTO "OrgCreditTransaction"' in statement
+        assert "-$1::int" in statement
+        assert (amount, org_id) == (10, ORG_ID)
+        self.prisma.orgcredittransaction.create.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_spend_credits_insufficient_balance_raises(self):
@@ -2598,8 +2600,9 @@ class TestOrgCreditsSpend:
         result = await spend_org_credits(org_id=ORG_ID, user_id=USER_ID, amount=-5)
 
         assert result == 105
-        tx_data = self.prisma.orgcredittransaction.create.call_args[1]["data"]
-        assert tx_data["amount"] == 5
+        statement, amount, *_ = self.prisma.query_raw.call_args.args
+        assert 'ON CONFLICT ("orgId")' in statement
+        assert amount == -5
 
     @pytest.mark.asyncio
     async def test_spend_credits_with_metadata_and_workspace(self):
@@ -2616,9 +2619,11 @@ class TestOrgCreditsSpend:
             metadata={"reason": "block execution"},
         )
 
-        tx_data = self.prisma.orgcredittransaction.create.call_args[1]["data"]
-        assert tx_data["teamId"] == "ws-1"
-        assert tx_data["metadata"] is not None
+        *_, team_id, metadata = self.prisma.query_raw.call_args.args
+        assert (team_id, json.loads(metadata)) == (
+            "ws-1",
+            {"reason": "block execution"},
+        )
 
     @pytest.mark.asyncio
     async def test_spend_credits_no_balance_row_returns_zero_in_error(self):
