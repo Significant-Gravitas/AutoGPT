@@ -34,8 +34,14 @@ CASES = [
     (
         FieldType.EMAIL,
         "sam@example.com",
-        (" sam@example.com", "sam@example.com"),
+        (" Sam@Example.com", "sam@example.com"),
         "sam at example",
+    ),
+    (
+        FieldType.PHONE,
+        "+31 6 1234 5678",
+        (" (020) 555-0134 ", "(020) 555-0134"),
+        "call me",
     ),
 ]
 
@@ -68,6 +74,7 @@ def test_each_type_stores_converts_and_refuses(
         (["Brightline", "Oko Studio"], FieldType.MULTI_SELECT),
         ("cohort retention chart", FieldType.TEXT),
         ("sam@example.com", FieldType.TEXT),
+        ("+31 6 1234 5678", FieldType.TEXT),
     ],
 )
 def test_an_unknown_field_is_added_with_the_inferred_type(
@@ -180,27 +187,6 @@ def test_a_whole_number_past_float_range_is_refused_not_raised(value: Any) -> No
         fields.coerce_row({"n": value}, grow=False)
 
 
-def test_a_date_key_refuses_fractions_of_a_second_and_other_dates_drop_them() -> None:
-    fields = FieldSet(
-        [
-            CollectionField(name="at", type=FieldType.DATE),
-            CollectionField(name="seen", type=FieldType.DATE),
-        ]
-    )
-
-    with pytest.raises(CollectionError, match="whole seconds"):
-        fields.coerce_row(
-            {"at": "2026-11-22T14:00:00.100Z"}, grow=False, key_field="at"
-        )
-    kept = fields.coerce_row(
-        {"at": "2026-11-22T14:00:00.000Z", "seen": "2026-11-22T14:00:00.100Z"},
-        grow=False,
-        key_field="at",
-    )
-
-    assert kept == {"at": "2026-11-22T14:00:00Z", "seen": "2026-11-22T14:00:00Z"}
-
-
 def test_a_field_a_write_adds_is_named_from_outside() -> None:
     fields = FieldSet([CollectionField(name="sku", type=FieldType.TEXT)])
 
@@ -232,4 +218,27 @@ def test_an_email_is_one_address_of_bounded_length(text: str, fits: bool):
         assert coerce(field, text) == text
     else:
         with pytest.raises(ValueError):
+            coerce(field, text)
+
+
+@pytest.mark.parametrize(
+    "text, fits",
+    [
+        ("+31 6 1234 5678", True),
+        ("(+44) 20 7946 0958", True),
+        ("+1 (555) 010-4477", True),
+        ("12345", True),
+        ("1234", False),
+        ("+-() 12", False),
+        ("555.010.4477", False),
+        ("+31 6 1234 567a", False),
+        ("ext 12345", False),
+    ],
+)
+def test_a_phone_number_is_digits_and_separators_kept_as_typed(text: str, fits: bool):
+    field = CollectionField(name="phone", type=FieldType.PHONE)
+    if fits:
+        assert coerce(field, text) == text
+    else:
+        with pytest.raises(ValueError, match="not a phone number"):
             coerce(field, text)

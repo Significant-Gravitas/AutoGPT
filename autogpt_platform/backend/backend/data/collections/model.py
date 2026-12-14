@@ -29,8 +29,26 @@ class FieldType(str, Enum):
     SELECT = "select"
     MULTI_SELECT = "multi_select"
     CHECKBOX = "checkbox"
-    URL = "url"
-    EMAIL = "email"
+    URL = "text.url"
+    EMAIL = "text.email"
+    PHONE = "text.phone"
+
+    @property
+    def is_text(self) -> bool:
+        """Text, plain or with a format: searched, matched and sorted as text."""
+        return self is FieldType.TEXT or self.value.startswith("text.")
+
+
+# The types a key can have; a type added later is refused until it is listed here.
+KEY_TYPES = frozenset(
+    {
+        FieldType.TEXT,
+        FieldType.NUMBER,
+        FieldType.URL,
+        FieldType.EMAIL,
+        FieldType.PHONE,
+    }
+)
 
 
 class CollectionField(BaseModel):

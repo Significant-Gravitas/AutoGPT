@@ -31144,8 +31144,9 @@
           "select",
           "multi_select",
           "checkbox",
-          "url",
-          "email"
+          "text.url",
+          "text.email",
+          "text.phone"
         ],
         "title": "FieldType"
       },

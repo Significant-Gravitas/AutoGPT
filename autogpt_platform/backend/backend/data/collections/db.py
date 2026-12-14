@@ -14,7 +14,14 @@ from prisma.models import Collection, CollectionRow
 from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
-from .fields import FieldSet, as_stored, check_field_name, check_row_size, key_text
+from .fields import (
+    FieldSet,
+    check_field_name,
+    check_key_field,
+    check_row_size,
+    coerce,
+    key_text,
+)
 from .merge import (
     HeldBy,
     RowState,
@@ -109,7 +116,7 @@ async def write_rows(
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
         result = WriteResult(collection=_info(locked, count), rows=[])
         for index, raw in enumerate(rows):
-            values = fields.coerce_row(raw, grow=True, key_field=key_field)
+            values = fields.coerce_row(raw, grow=True)
             key = key_text(values.get(key_field)) if key_field else None
             step = f"{write_id}#{index}" if write_id and len(rows) > 1 else write_id
             existing = await _existing(tx, locked.id, key, None if key else step)
@@ -165,7 +172,7 @@ async def update_row(
         fields = FieldSet(_fields(locked))
         row = await _one(tx, locked, key=key, row_id=row_id)
         key_field = _key_field(fields, locked.keyField)
-        coerced = fields.coerce_row(values, grow=True, key_field=key_field)
+        coerced = fields.coerce_row(values, grow=True)
         merged = automated_write(_state(row), coerced, _by(writer))
         saved = row
         if merged.changed:
@@ -278,7 +285,7 @@ async def add_row(
         locked = await _lock(tx, user_id, collection_id, create=False)
         fields = FieldSet(_fields(locked))
         key_field = _key_field(fields, locked.keyField)
-        coerced = fields.coerce_row(values, grow=False, key_field=key_field)
+        coerced = fields.coerce_row(values, grow=False)
         key = key_text(coerced.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, None)
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
@@ -312,7 +319,7 @@ async def edit_row(
                 _record(row),
             )
         key_field = _key_field(fields, locked.keyField)
-        edited = fields.coerce_row(values, grow=False, key_field=key_field)
+        edited = fields.coerce_row(values, grow=False)
         merged = person_edit(_state(row), edited)
         key = key_text(merged.state.data.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, row.id)
@@ -440,7 +447,7 @@ async def _create(
     for spec in specs:
         check_field_name(spec.name)
         fields.add(CollectionField(**spec.model_dump(), named_from_outside=outside))
-    key = fields.require(key_field).name if key_field else None
+    key = check_key_field(fields, key_field) if key_field else None
     return await Collection.prisma(tx).create(
         data={
             "userId": user_id,
@@ -635,7 +642,7 @@ def _lookup_key(row: Collection, key: str | None) -> str | None:
     if key_field is None:
         raise CollectionError(f"'{row.name}' has no key field; name the row by its id")
     try:
-        return key_text(as_stored(fields.require(key_field), key))
+        return key_text(coerce(fields.require(key_field), key))
     except (TypeError, ValueError):
         return key
 

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from backend.data.db import execute_raw_with_schema
 from backend.util.json import SafeJson
 
-from .fields import FieldSet, key_text
+from .fields import FieldSet, check_key_field, key_text
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
@@ -50,7 +50,7 @@ async def apply_schema_change(
     if change.clear_key:
         key_field = None
     if change.key_field:
-        key_field = fields.require(change.key_field).name
+        key_field = check_key_field(fields, change.key_field)
     # A key field removed and added back under its name leaves the old keys behind.
     if key_field != locked.keyField or key_removed:
         await _rekey(tx, locked, key_field)

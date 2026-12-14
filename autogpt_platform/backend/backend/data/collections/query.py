@@ -18,9 +18,7 @@ from .model import (
     Sort,
 )
 
-_TEXTUAL = {FieldType.TEXT, FieldType.URL, FieldType.EMAIL, FieldType.SELECT}
 _ORDERED = {FieldType.NUMBER, FieldType.DATE}
-_SEARCHED = _TEXTUAL | {FieldType.MULTI_SELECT}
 
 
 class Params:
@@ -39,7 +37,7 @@ def where_clause(fields: FieldSet, query: RowQuery | None, params: Params) -> st
         return " AND ".join(parts)
     parts += [_condition(fields, c, params) for c in query.conditions]
     if query.search and query.search.strip():
-        searched = [f for f in fields.fields if f.type in _SEARCHED]
+        searched = [f for f in fields.fields if _searched(f)]
         if searched:
             pattern = params.add(f"%{_escape_like(query.search.strip())}%")
             parts.append(
@@ -126,6 +124,9 @@ def _equals(field: CollectionField, value: Any, params: Params) -> str:
         return f"{_text(name)} = {params.add(day)}"
     if field.type is FieldType.MULTI_SELECT:
         return _has_option(name, _one_option(field, value), params)
+    if field.type.is_text:
+        # Converted as a write is, so an email matches in the case it was stored in.
+        value = _value(field, value)
     return f"lower({_text(name)}) = lower({params.add(str(value).strip())})"
 
 
@@ -133,7 +134,7 @@ def _contains(field: CollectionField, value: Any, params: Params) -> str:
     name = params.add(field.name)
     if field.type is FieldType.MULTI_SELECT:
         return _has_option(name, _one_option(field, value), params)
-    if field.type not in _TEXTUAL:
+    if not _searched(field):
         raise CollectionError(f"'contains' does not apply to {field.type.value} fields")
     pattern = params.add(f"%{_escape_like(str(value).strip())}%")
     return f"{_text(name)} ILIKE {pattern} ESCAPE '\\'"
@@ -188,6 +189,13 @@ def _value(field: CollectionField, value: Any) -> Any:
         return coerce(field, value)
     except (TypeError, ValueError) as e:
         raise CollectionError(f"Filter on '{field.name}': {e}") from e
+
+
+def _searched(field: CollectionField) -> bool:
+    return field.type.is_text or field.type in (
+        FieldType.SELECT,
+        FieldType.MULTI_SELECT,
+    )
 
 
 def _one_option(field: CollectionField, value: Any) -> str:

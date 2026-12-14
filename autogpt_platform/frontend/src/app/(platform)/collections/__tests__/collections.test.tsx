@@ -829,3 +829,28 @@ test("a collection that fails to load offers a retry instead of reading as gone"
     await screen.findByRole("heading", { name: "Follow-ups" }),
   ).toBeDefined();
 });
+
+test("a phone cell shows the number as typed and offers to call it", async () => {
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={[
+        { field: "what", type: "text" },
+        { field: "phone", type: "text.phone" },
+      ]}
+      rows={[
+        row("r7", { what: "Ring Nordkai back", phone: "+31 20 555 0134" }),
+      ]}
+      total={1}
+      readOnly={false}
+    />,
+  );
+
+  const call = await screen.findByRole("link", { name: "Call" });
+  expect(call.getAttribute("href")).toBe("tel:+31205550134");
+  expect(call.getAttribute("target")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Edit phone of Ring Nordkai back" })
+      .textContent,
+  ).toBe("+31 20 555 0134");
+});

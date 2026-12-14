@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
+  cellLink,
   cellText,
   editText,
   fieldValue,
@@ -15,7 +16,6 @@ import {
   parseInput,
   type TableColumn,
   type TableRow,
-  webAddress,
 } from "../helpers";
 import { HeldValue } from "./HeldValue/HeldValue";
 import { heldOf } from "./HeldValue/helpers";
@@ -152,10 +152,10 @@ function CellValue({
   }
   if (draft === null) {
     const text = cellText(column, value);
-    const link = webAddress(column, value);
+    const link = cellLink(column, value);
     if (readOnly) {
       return link ? (
-        <Link href={link} isExternal>
+        <Link href={link.href} isExternal={link.external}>
           {text}
         </Link>
       ) : (
@@ -180,8 +180,8 @@ function CellValue({
           <Display column={column} text={text} />
         </button>
         {link ? (
-          <Link href={link} isExternal>
-            Open
+          <Link href={link.href} isExternal={link.external}>
+            {link.action}
           </Link>
         ) : null}
       </div>

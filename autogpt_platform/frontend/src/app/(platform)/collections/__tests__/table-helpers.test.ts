@@ -1,5 +1,6 @@
 import { heldOf } from "@/app/(platform)/collections/components/CollectionTable/components/HeldValue/helpers";
 import {
+  cellLink,
   cellText,
   editText,
   fieldValue,
@@ -8,7 +9,6 @@ import {
   rowLabel,
   type TableColumn,
   type TableRow,
-  webAddress,
 } from "@/app/(platform)/collections/components/CollectionTable/helpers";
 import { afterEach, expect, test } from "vitest";
 
@@ -71,6 +71,27 @@ test.each([
   ["oko.example", null],
   [42, null],
 ])("a url cell links only a web address: %s", (value, linked) => {
-  expect(webAddress({ field: "site", type: "url" }, value)).toBe(linked);
-  expect(webAddress({ field: "site", type: "text" }, value)).toBeNull();
+  const link = cellLink({ field: "site", type: "text.url" }, value);
+
+  expect(link?.href ?? null).toBe(linked);
+  expect(cellLink({ field: "site", type: "text" }, value)).toBeNull();
+});
+
+test.each([
+  ["+31 20 555 0134", "tel:+31205550134"],
+  ["(040) 555-0199", "tel:0405550199"],
+  ["(+44) 20 7946 0958", "tel:+442079460958"],
+  ["", null],
+])("a phone cell calls the number it shows: %s", (value, called) => {
+  const phone: TableColumn = { field: "phone", type: "text.phone" };
+
+  expect(cellLink(phone, value)?.href ?? null).toBe(called);
+  expect(cellText(phone, value)).toBe(value);
+  expect(cellLink({ field: "phone", type: "text" }, value)).toBeNull();
+});
+
+test("a url, email or phone cell edits in the box its browser keyboard suits", () => {
+  expect(inputType("text.url")).toBe("url");
+  expect(inputType("text.email")).toBe("email");
+  expect(inputType("text.phone")).toBe("tel");
 });
