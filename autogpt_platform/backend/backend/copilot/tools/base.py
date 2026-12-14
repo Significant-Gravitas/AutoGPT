@@ -405,6 +405,10 @@ class BaseTool:
     # run such a call on its own, in the order the model wrote it, so a copy
     # made beside the command building the file never stores half of it.
     writes_files: bool = False
+    # True where the tool's text echoes the caller's own paths (the workspace
+    # file tools): an External API client then gets it as written, since a
+    # file at /library is a path there, not the Library page.
+    echoes_caller_paths: bool = False
 
     @property
     def name(self) -> str:
@@ -568,7 +572,9 @@ class BaseTool:
             tool_transaction(self.name, tool_call_id, session.session_id) as span,
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
-            answering_external_caller(session.external_caller),
+            answering_external_caller(
+                session.external_caller, not self.echoes_caller_paths
+            ),
             tool_span(
                 self.name,
                 user_id=user_id,

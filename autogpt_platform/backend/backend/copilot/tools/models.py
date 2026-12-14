@@ -184,33 +184,50 @@ class ResponseType(str, Enum):
 # while the tool runs is changed for the client, and there `model_dump()` does
 # what `model_dump_json()` does. A response serialized afterwards is unchanged.
 _external_caller: ContextVar[bool] = ContextVar("tool_external_caller", default=False)
+# False while a tool runs whose text echoes the caller's own paths (the
+# workspace file tools): a file at /library is a path, not the Library page.
+_text_names_pages: ContextVar[bool] = ContextVar("tool_text_names_pages", default=True)
 
 # Response fields that hold a path in the app.
 _APP_LINK_FIELDS = ("library_agent_link", "agent_page_link", "billing_url")
-# The app's pages a tool's text names, as path patterns.
+# The app's pages a tool's text names, as path patterns. Kept by hand in step
+# with the paths the tools write, such as find_library_agent's "/library" and
+# run_agent's "/library/agents/<id>": a page missing here reaches an External
+# API client as a path, which opens nothing outside the app.
 _APP_PAGES = (
     r"library/agents/[\w{}-]+",
     r"library",
     r"build\?flowID=[\w-]+",
-    r"settings(?:/[\w-]+)?",
+    r"settings/[\w-]+",
     r"marketplace/agent/[\w{}-]+(?:/[\w{}-]+)?",
 )
-# One of those pages in a tool's text, not inside a full link or a file path.
-_APP_PAGE = re.compile(rf"(?<![\w/.:~])/(?:{'|'.join(_APP_PAGES)})(?![\w/-]|\.\w)")
-# The app's Files page, where a signed-in user finds a workspace file. An
-# external client gets it in place of a `workspace://` reference only the chat
-# resolves; a signed download link would leave a working secret in its chat.
+# One of those pages in a tool's text, not inside a file path; or a full link,
+# such as one a fetched page carried, which is left as it is with any path in
+# it. Matching the link first keeps a page inside it from being taken.
+_LINK_OR_PAGE = re.compile(
+    r"(?P<link>\b[A-Za-z][A-Za-z0-9+.-]*://\S+)"
+    rf"|(?P<page>(?<![\w/.:~])/(?:{'|'.join(_APP_PAGES)})(?![\w/-]|\.\w))"
+)
+# The app's Files page (the frontend's `src/app/(platform)/artifacts` route),
+# where a signed-in user finds a workspace file. An external client gets it in
+# place of a `workspace://` reference only the chat resolves; a signed download
+# link would leave a working secret in its chat.
 FILES_PAGE = "/artifacts"
 
 
 @contextmanager
-def answering_external_caller(external: bool) -> Iterator[None]:
+def answering_external_caller(
+    external: bool, text_names_pages: bool = True
+) -> Iterator[None]:
     """While open, a response leaves out its session_id and links to the app in
-    full if `external`."""
+    full if `external`; its text's pages too, unless `text_names_pages` is
+    false for a tool whose text echoes the caller's paths."""
     token = _external_caller.set(external)
+    pages = _text_names_pages.set(text_names_pages)
     try:
         yield
     finally:
+        _text_names_pages.reset(pages)
         _external_caller.reset(token)
 
 
@@ -227,6 +244,8 @@ def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
     download_url = data.get("download_url")
     if download_url and download_url.startswith("workspace://"):
         data["download_url"] = app + FILES_PAGE
+    if not _text_names_pages.get():
+        return data
     if message := data.get("message"):
         data["message"] = _pages_in_full(message, app)
     if suggestions := data.get("suggestions"):
@@ -235,7 +254,7 @@ def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _pages_in_full(text: str, app: str) -> str:
-    return _APP_PAGE.sub(lambda page: app + page.group(0), text)
+    return _LINK_OR_PAGE.sub(lambda m: m.group("link") or app + m.group("page"), text)
 
 
 # Base response model

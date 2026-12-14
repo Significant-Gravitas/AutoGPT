@@ -7,7 +7,7 @@ import json
 import pytest
 import pytest_mock
 
-from backend.copilot.tools import models
+from backend.copilot.tools import TOOL_REGISTRY, models
 from backend.copilot.tools.models import (
     FILES_PAGE,
     AgentSavedResponse,
@@ -18,7 +18,10 @@ from backend.copilot.tools.models import (
     ToolResponseBase,
     answering_external_caller,
 )
-from backend.copilot.tools.workspace_files import WorkspaceWriteResponse
+from backend.copilot.tools.workspace_files import (
+    WorkspaceFileMetadataResponse,
+    WorkspaceWriteResponse,
+)
 
 APP = "https://app.example"
 
@@ -38,6 +41,19 @@ def _as_sent(response: ToolResponseBase, external: bool) -> dict:
 def _written_file() -> WorkspaceWriteResponse:
     return WorkspaceWriteResponse(
         message="Wrote q3.csv to workspace (12 bytes)",
+        file_id="f-1",
+        name="q3.csv",
+        path="/reports/q3.csv",
+        mime_type="text/csv",
+        size_bytes=12,
+        download_url="workspace://f-1#text/csv",
+    )
+
+
+def _file_metadata() -> WorkspaceFileMetadataResponse:
+    """What read_workspace_file answers for a file too large to inline."""
+    return WorkspaceFileMetadataResponse(
+        message="File: q3.csv at workspace:/reports/q3.csv",
         file_id="f-1",
         name="q3.csv",
         path="/reports/q3.csv",
@@ -115,6 +131,10 @@ def test_a_link_to_the_app_is_full_only_for_an_external_caller(
             f"Add credits at {APP}/settings/billing.",
         ),
         ("[Open it](/library/agents/la-1)", f"[Open it]({APP}/library/agents/la-1)"),
+        (
+            "Fetched https://example.com/?next=/library; see /library",
+            f"Fetched https://example.com/?next=/library; see {APP}/library",
+        ),
     ],
 )
 def test_an_external_caller_reads_a_page_in_the_text_as_a_full_link(
@@ -133,6 +153,8 @@ def test_an_external_caller_reads_a_page_in_the_text_as_a_full_link(
         "Read /settings.json first.",
         f"Already a full link: {APP}/library/agents/la-1",
         "A full link elsewhere: https://example.com/library/agents/la-1",
+        "A page inside a full link: https://example.com/?next=/library",
+        "The /settings command, which no tool names as a page",
     ],
 )
 def test_text_that_names_no_page_in_the_app_reaches_an_external_caller_as_is(
@@ -154,15 +176,44 @@ def test_an_external_caller_reads_a_suggestion_with_a_full_link():
     ]
 
 
-def test_an_external_caller_finds_a_workspace_file_on_the_files_page():
+@pytest.mark.parametrize("response", [_written_file(), _file_metadata()])
+def test_an_external_caller_finds_a_workspace_file_on_the_files_page(
+    response: ToolResponseBase,
+):
     """A `workspace://` reference opens only in the chat, and a signed download
     link would leave a working secret in the client's chat log."""
-    assert _as_sent(_written_file(), external=True)["download_url"] == (
-        f"{APP}{FILES_PAGE}"
-    )
-    assert _as_sent(_written_file(), external=False)["download_url"] == (
+    assert _as_sent(response, external=True)["download_url"] == f"{APP}{FILES_PAGE}"
+    assert _as_sent(response, external=False)["download_url"] == (
         "workspace://f-1#text/csv"
     )
+
+
+def test_a_tool_that_echoes_the_callers_paths_keeps_its_text_as_written():
+    """A workspace file at /library is a path, not the Library page; the file
+    still links to the Files page."""
+    response = _written_file()
+    response.message = "Wrote library to workspace at /library"
+
+    with answering_external_caller(True, text_names_pages=False):
+        sent = json.loads(response.model_dump_json(exclude_none=True))
+
+    assert sent["message"] == "Wrote library to workspace at /library"
+    assert sent["download_url"] == f"{APP}{FILES_PAGE}"
+
+
+@pytest.mark.parametrize(
+    "tool, echoes",
+    [
+        ("list_workspace_files", True),
+        ("read_workspace_file", True),
+        ("write_workspace_file", True),
+        ("delete_workspace_file", True),
+        ("find_library_agent", False),
+        ("view_agent_output", False),
+    ],
+)
+def test_only_the_workspace_file_tools_echo_the_callers_paths(tool: str, echoes: bool):
+    assert TOOL_REGISTRY[tool].echoes_caller_paths is echoes
 
 
 def test_a_python_dump_for_an_external_caller_has_the_full_links():

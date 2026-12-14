@@ -686,6 +686,31 @@ async def test_a_client_gets_full_links_to_the_app(
     )
 
 
+async def test_a_workspace_path_that_looks_like_a_page_reaches_a_client_as_written(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """A workspace file tool echoes the client's own paths: a file at /library
+    is not the Library page."""
+    mocker.patch.object(tool_models._config, "frontend_base_url", "https://app.example")
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("read_workspace_file")),
+    )
+    mocker.patch.object(
+        type(TOOL_REGISTRY["read_workspace_file"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(
+            message="File not found at path: /library", session_id=None
+        ),
+    )
+
+    result = await _call("read_workspace_file", {"path": "/library"})
+
+    reply = json.loads(result.content[0].text)
+    assert reply["message"] == "File not found at path: /library"
+
+
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
     mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
 ):
