@@ -412,8 +412,9 @@ class BaseTool:
     writes_files: bool = False
     # True where the tool's text echoes values the caller chose that can read
     # as a page in the app (workspace paths, folder names, a docs path): an
-    # External API client then gets that text as written, since a file or
-    # folder named /library is not the Library page. `execute` reads it, so a
+    # External API client then gets all of the tool's message and suggestions
+    # as written, since a file or folder named /library is not the Library
+    # page; its link fields still become full links. `execute` reads it, so a
     # tool another tool's `_execute` calls directly answers under the outer
     # tool's setting.
     echoes_caller_paths: bool = False
