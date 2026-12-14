@@ -2132,21 +2132,57 @@ async def _in_the_sweep(task: BackgroundTask) -> bool:
     return task.id in {each.id for each in swept}
 
 
+async def _made_the_oldest(task: BackgroundTask) -> None:
+    """Make *task* the row the sweep takes first, so rows other tests left
+    can't push it out of the sweep's batch."""
+    await db.execute_raw_with_schema(
+        """UPDATE {schema_prefix}"ChatBackgroundTask"
+        SET "updatedAt"=TIMESTAMP '2000-01-01' WHERE id=$1""",
+        task.id,
+    )
+
+
+async def _put_off_for(task: BackgroundTask) -> timedelta:
+    """How long until the sweep may take *task* (`list_background_tasks`),
+    to the millisecond its row keeps."""
+    rows = await db.query_raw_with_schema(
+        """SELECT EXTRACT(EPOCH FROM "updatedAt" - CURRENT_TIMESTAMP)::float8
+        AS seconds FROM {schema_prefix}"ChatBackgroundTask" WHERE id=$1""",
+        task.id,
+    )
+    return timedelta(seconds=rows[0]["seconds"])
+
+
 async def test_a_follow_up_put_off_is_left_out_of_the_sweep_until_then(world: World):
-    """A follow-up waiting for its busy chat, put off for an hour, isn't in
-    the sweep's batch, which goes to follow-ups that may go now. Put off for
-    no time, it is back in it."""
+    """A follow-up waiting for its busy chat is in the sweep's batch, the
+    first row it takes. Put off for an hour, it isn't, whatever else is
+    waiting. Put off for no time, it is due again."""
     task = await world.launch()
     await world.finish_child(task)
 
+    await _made_the_oldest(task)
     before = await _in_the_sweep(task)
     await background_task_db.defer_background_followup(task.id, world.user_id, 3600)
     while_put_off = await _in_the_sweep(task)
     await background_task_db.defer_background_followup(task.id, world.user_id, 0)
-    after = await _in_the_sweep(task)
+    after = await _put_off_for(task) < timedelta(seconds=1)
 
     assert {"before": before, "put off": while_put_off, "after": after} == {
         "before": True,
         "put off": False,
         "after": True,
     }
+
+
+async def test_a_follow_up_is_put_off_for_a_day_at_most(world: World):
+    """Asked to wait ten days, a follow-up waits a day: the next asked is
+    never further off than that."""
+    task = await world.launch()
+    await world.finish_child(task)
+
+    await background_task_db.defer_background_followup(
+        task.id, world.user_id, timedelta(days=10).total_seconds()
+    )
+    put_off_for = await _put_off_for(task)
+
+    assert round(put_off_for / timedelta(hours=1)) == 24

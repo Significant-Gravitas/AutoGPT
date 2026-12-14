@@ -15,7 +15,11 @@ from pytest_snapshot.plugin import Snapshot
 from backend.api.rest_api import app as rest_app
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.onboarding_steps import OnboardingStep
-from backend.util.exceptions import MissingConfigError, NotAuthorizedError
+from backend.util.exceptions import (
+    MissingConfigError,
+    NotAuthorizedError,
+    WebhookRegistrationError,
+)
 from backend.util.models import MAX_PAGE, Pagination
 
 from . import model as library_model
@@ -188,6 +192,27 @@ def test_execute_a_webhook_triggered_preset_returns_400(
     assert response.status_code == 400
     assert "can't be run directly" in response.json()["detail"]
     add.assert_not_awaited()
+
+
+def test_a_trigger_update_the_provider_refuses_returns_400(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """A webhook the provider wouldn't register, or confirm in time, is a bad
+    request on update as it is at setup, not a server error."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    mocker.patch(
+        "backend.api.features.library.routes.presets.update_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookRegistrationError(
+            "Could not update trigger configuration: the provider took too long "
+            "to confirm the change. Try again."
+        ),
+    )
+
+    response = client.patch("/presets/p-1", json={})
+
+    assert response.status_code == 400
+    assert "took too long" in response.json()["detail"]
 
 
 @pytest.mark.parametrize(

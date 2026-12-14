@@ -367,10 +367,20 @@ async def suppress_background_followup(task_id: str, user_id: str) -> None:
     await _close(db.prisma, task_id, user_id)
 
 
+# The longest a follow-up is put off in one go.
+_LONGEST_DEFERRAL_SECONDS = 24 * 60 * 60
+
+
 async def defer_background_followup(task_id: str, user_id: str, seconds: float) -> None:
-    """Leave a waiting follow-up out of the sweep for *seconds*
+    """Leave a waiting follow-up out of the sweep for *seconds*, at most a day
     (`list_background_tasks`), as one the organization rollout refused waits
-    to be asked again."""
+    to be asked again.
+
+    A task's ``updatedAt`` is also when the sweep may next take it: the sweep
+    takes only tasks whose ``updatedAt`` has passed. So any write that sets it
+    to now, as Prisma's ``@updatedAt`` does on every update of the row, ends a
+    deferral early, which is safe: the follow-up is only asked sooner."""
+    seconds = min(max(seconds, 0.0), _LONGEST_DEFERRAL_SECONDS)
     await db.execute_raw_with_schema(
         """UPDATE {schema_prefix}"ChatBackgroundTask"
         SET "updatedAt"=CURRENT_TIMESTAMP + make_interval(secs => $3::float8)
