@@ -197,8 +197,10 @@ it("shows a named kickoff status and withholds the empty composer", () => {
       />
     </Wrapper>,
   );
-  expect(screen.getByRole("status").textContent).toContain(
-    "Opening Maria's workspace",
+  const status = screen.getByRole("status");
+  expect(status.textContent).toContain("Getting Maria ready");
+  expect(status.textContent).toContain(
+    "Reading the role and notes you gave them",
   );
   expect(screen.queryByPlaceholderText(/What's your role/)).toBeNull();
 });

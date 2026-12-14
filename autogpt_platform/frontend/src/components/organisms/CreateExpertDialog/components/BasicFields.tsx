@@ -33,6 +33,7 @@ export function BasicFields({ dialog }: Props) {
         placeholder={`e.g. ${nameExampleFor(form.category)}`}
         maxLength={NAME_MAX_LENGTH}
         autoComplete="off"
+        autoFocus
         wrapperClassName="mb-0"
       />
       <Select
@@ -64,6 +65,7 @@ export function BasicFields({ dialog }: Props) {
         size="inline"
         rightIcon={<Icon icon={ArrowRight02Icon} size={14} aria-hidden />}
         onClick={dialog.openAdvanced}
+        data-stage-focus="basic"
         className="self-start"
       >
         Add more advanced options

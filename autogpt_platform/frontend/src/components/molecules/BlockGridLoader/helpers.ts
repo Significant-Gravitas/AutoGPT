@@ -4,15 +4,15 @@
 export const GRID_SIZE = 5;
 
 // A slab's top face is a diamond this wide and tall; its sides hang below.
-export const TILE = { halfWidth: 14, halfHeight: 8, depth: 6 } as const;
+export const TILE = { halfWidth: 18, halfHeight: 10, depth: 8 } as const;
 
 // Cells sit further apart than a tile is wide, which leaves the gaps the wave
 // shows through.
-const CELL = { halfWidth: 17, halfHeight: 10 } as const;
+const CELL = { halfWidth: 22, halfHeight: 13 } as const;
 
 // How far a slab lifts at the top of the wave; the `block-rise` keyframes in
 // tailwind.config.ts move by the same amount.
-const RISE = 10;
+const RISE = 12;
 const WAVE_STEP_MS = 110;
 const WAVE_PERIOD_MS = 1800;
 

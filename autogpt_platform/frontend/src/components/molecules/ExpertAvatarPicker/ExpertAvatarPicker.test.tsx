@@ -5,7 +5,11 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, test, vi } from "vitest";
 import { StrictMode } from "react";
-import { ExpertAvatarPicker } from "./ExpertAvatarPicker";
+import {
+  ExpertAvatarPicker,
+  ExpertAvatarPickerView,
+} from "./ExpertAvatarPicker";
+import { useExpertAvatarPicker } from "./useExpertAvatarPicker";
 
 import { defaultAvatarUrl } from "./helpers";
 
@@ -261,3 +265,40 @@ vi.mock("@/lib/auth/actions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth/actions")>()),
   getWebSocketToken: async () => ({ token: "test-token" }),
 }));
+
+function InlinePicker({ name }: { name: string }) {
+  const picker = useExpertAvatarPicker({ name, category: "finance" });
+  return (
+    <>
+      <ExpertAvatarPickerView name={name} picker={picker} layout="inline" />
+      <output data-testid="selected">{picker.selectedUrl}</output>
+    </>
+  );
+}
+
+test("the inline layout swaps the avatar in place with no confirm step", async () => {
+  server.use(...completesAs("https://cdn.test/generated.png"));
+  render(<InlinePicker name="Nova" />);
+
+  expect(screen.queryByRole("button", { name: "Use this avatar" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Upload a picture" }),
+  ).toBeDefined();
+
+  await userEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+
+  await waitFor(() =>
+    expect(screen.getByTestId("selected").textContent).toBe(
+      "https://cdn.test/generated.png",
+    ),
+  );
+  expect(
+    screen.getByRole("img", { name: "Nova" }).getAttribute("src"),
+  ).toContain("generated.png");
+});
+
+test("the inline layout stands in for a name that is not typed yet", () => {
+  render(<InlinePicker name="" />);
+
+  expect(screen.getByRole("img", { name: /Your expert/ })).toBeDefined();
+});

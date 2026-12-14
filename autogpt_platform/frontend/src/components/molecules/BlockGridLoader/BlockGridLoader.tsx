@@ -52,7 +52,7 @@ export function BlockGridLoader({ title, steps = [], className }: Props) {
             viewBox={`-1 -1 ${TILE_WIDTH + 2} ${TILE_HEIGHT + 2}`}
             width={TILE_WIDTH + 2}
             height={TILE_HEIGHT + 2}
-            className="absolute top-(--block-top) left-(--block-left) animate-block-rise stroke-fill-subtle [animation-delay:var(--block-delay)] motion-reduce:animate-none"
+            className="absolute top-(--block-top) left-(--block-left) animate-block-rise stroke-fill-subtle motion-reduce:animate-none"
             style={
               {
                 "--block-left": `${block.left - 1}px`,
