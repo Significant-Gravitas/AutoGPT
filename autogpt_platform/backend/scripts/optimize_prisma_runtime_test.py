@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import os
 import shutil
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, ForwardRef
@@ -507,6 +509,17 @@ def test_optimize_installed_prisma_package_copy(tmp_path: Path) -> None:
     copied = tmp_path / "prisma_installed_copy"
     shutil.copytree(src_prisma, copied, ignore=shutil.ignore_patterns("__pycache__"))
 
+    rewritten_rel_paths = (
+        "__init__.py",
+        "types.py",
+        "actions.py",
+        "client.py",
+        "_builder.py",
+    )
+    original_modes = {
+        rel: stat.S_IMODE((copied / rel).stat().st_mode) for rel in rewritten_rel_paths
+    }
+
     result = optimize_prisma_runtime.optimize_prisma_package(copied)
     (
         stripped_types,
@@ -534,18 +547,66 @@ def test_optimize_installed_prisma_package_copy(tmp_path: Path) -> None:
     )
 
     if sys.platform != "win32":
-        for rel in (
-            "__init__.py",
-            "types.py",
-            "actions.py",
-            "_actions_impl.py",
-            "client.py",
-            "_builder.py",
-            "models/__init__.py",
-        ):
+        for rel in rewritten_rel_paths:
+            mode = stat.S_IMODE((copied / rel).stat().st_mode)
+            assert (
+                mode == original_modes[rel]
+            ), f"{rel} mode changed: {oct(original_modes[rel])} -> {oct(mode)}"
+        for rel in ("_actions_impl.py", "models/__init__.py"):
             mode = stat.S_IMODE((copied / rel).stat().st_mode)
             assert mode & 0o444 == 0o444, f"{rel} is not world-readable: {oct(mode)}"
         models_dir_mode = stat.S_IMODE((copied / "models").stat().st_mode)
         assert (
             models_dir_mode & 0o555 == 0o555
         ), f"models/ is not world-traversable: {oct(models_dir_mode)}"
+
+
+def test_optimize_models_fails_when_both_models_py_and_pkg_are_missing(
+    tmp_path: Path,
+) -> None:
+    prisma_dir = tmp_path / "prisma_missing_models"
+    prisma_dir.mkdir()
+    with pytest.raises(RuntimeError, match="prisma generate"):
+        optimize_prisma_runtime.optimize_models(prisma_dir)
+
+
+def test_partial_types_callback_clears_stale_split_models(tmp_path: Path) -> None:
+    # Build a fake `prisma` package with a stale split `models/` lacking StoreAgent
+    # alongside a freshly rendered `models.py` defining StoreAgent.
+    fake_prisma = tmp_path / "prisma"
+    stale_models = fake_prisma / "models"
+    stale_models.mkdir(parents=True)
+    (fake_prisma / "__init__.py").write_text("", encoding="utf-8")
+    (stale_models / "__init__.py").write_text(
+        "# stale split package without StoreAgent\n", encoding="utf-8"
+    )
+    (fake_prisma / "models.py").write_text(
+        "class StoreAgent:\n    source = 'fresh'\n", encoding="utf-8"
+    )
+
+    partial_types_path = (
+        Path(__file__).resolve().parent.parent / "backend" / "data" / "partial_types.py"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = f"{tmp_path}{os.pathsep}{env.get('PYTHONPATH', '')}"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import importlib.util\n"
+                f"spec = importlib.util.spec_from_file_location('partial_types', {str(partial_types_path)!r})\n"
+                "assert spec is not None and spec.loader is not None\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(mod)\n"
+                "assert mod.StoreAgentWithRank.source == 'fresh'\n"
+            ),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert not stale_models.exists()

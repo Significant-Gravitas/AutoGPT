@@ -69,7 +69,7 @@ def _invalidate_pycache(path: Path) -> None:
         if entry.name.startswith(prefix) and entry.suffix == ".pyc":
             try:
                 entry.unlink()
-            except OSError:
+            except FileNotFoundError:
                 pass
 
 
@@ -78,7 +78,9 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
     Preserves the existing file mode (defaulting to ``0o644`` for newly created
     files) because ``tempfile.mkstemp`` creates ``0o600`` files, which would be
-    unreadable by non-root runtime users inside container images.
+    unreadable by non-root runtime users inside container images. Evicts stale
+    ``.pyc`` entries before publishing so a read-only ``__pycache__`` fails
+    loudly instead of leaving stale bytecode loadable.
     """
     target_mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     fd, tmp_name = tempfile.mkstemp(
@@ -91,8 +93,8 @@ def _atomic_write_text(path: Path, content: str) -> None:
             handle.write(content)
             handle.flush()
         os.chmod(tmp_name, target_mode)
-        os.replace(tmp_name, path)
         _invalidate_pycache(path)
+        os.replace(tmp_name, path)
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -427,7 +429,13 @@ def optimize_models(prisma_dir: Path) -> int:
     models_path = prisma_dir / "models.py"
     models_pkg = prisma_dir / "models"
     if not models_path.is_file():
-        return 0
+        pkg_init = models_pkg / "__init__.py"
+        if pkg_init.is_file() and MARKER in pkg_init.read_text(encoding="utf-8"):
+            return 0
+        raise RuntimeError(
+            "prisma/models.py and optimized prisma/models/ package are both missing; "
+            "run `prisma generate` before optimizing"
+        )
     source = models_path.read_text(encoding="utf-8")
     if MARKER in source:
         return 0
