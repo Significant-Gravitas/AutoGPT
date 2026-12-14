@@ -63,16 +63,17 @@ async def test_a_morning_briefing_is_sent(set_live_leases, mode) -> None:
     assert not tenancy._live_transaction_lease_holders
 
 
-async def test_with_every_lease_held_the_same_briefing_is_refused(
+async def test_with_every_lease_held_the_same_briefing_is_sent(
     set_live_leases,
 ) -> None:
+    """A briefing takes no lease: it reads the user's access once and is
+    sent holding nothing, whatever the lease mode."""
     set_live_leases(LiveLeaseMode.ALL)
     morning = await _Briefing.for_new_account()
 
-    with pytest.raises(LeaseRoutingUnavailable):
-        await morning.send()
+    await morning.send()
 
-    morning.deliver.assert_not_called()
+    morning.deliver.assert_awaited_once()
 
 
 @pytest.mark.parametrize("mode", PERSONAL_UNHELD)
@@ -144,6 +145,7 @@ class _Briefing:
                 data=MagicMock(),
                 attention_condition_ids=[str(uuid4())],
                 authorization_scopes=authorized,
+                revisions=None,
             )
 
         with (

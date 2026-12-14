@@ -17,6 +17,7 @@ The lifecycle the alert engine drives off this table:
 """
 
 import logging
+from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
 
@@ -29,6 +30,7 @@ from backend.data.db import prisma
 from backend.data.notifications import NotificationScope
 from backend.data.tenancy import (
     agent_graph_attachment_barriers,
+    alert_condition_delivery_barriers,
     alert_condition_identity_mutation_barrier,
     alert_condition_mutation_barriers,
 )
@@ -68,6 +70,9 @@ class AlertConditionDTO(BaseModel):
     organization_id: str | None = None
     team_id: str | None = None
     source_graph_execution_id: str | None = None
+    # The row's revision: what a finalize compares (`revisions_of`). None
+    # from a database manager from before it.
+    updated_at: datetime | None = None
 
     @staticmethod
     def from_db(model: AlertCondition) -> "AlertConditionDTO":
@@ -84,7 +89,37 @@ class AlertConditionDTO(BaseModel):
             organization_id=model.organizationId,
             team_id=model.teamId,
             source_graph_execution_id=model.sourceGraphExecutionId,
+            updated_at=model.updatedAt,
         )
+
+
+def revisions_of(conditions: Iterable[AlertConditionDTO]) -> dict[str, datetime] | None:
+    """Each condition's revision, its row's ``updatedAt`` when an email about
+    it was built, for the email's finalize to compare (`finalize_alert_delivery`,
+    `finalize_briefing_delivery`). None when any lacks one, as one read from
+    a database manager from before revisions does: then it finalizes as
+    before."""
+    revisions: dict[str, datetime] = {}
+    for condition in conditions:
+        if condition.updated_at is None:
+            return None
+        revisions[condition.id] = condition.updated_at
+    return revisions
+
+
+def _still_these_revisions(
+    condition_ids: list[str], revisions: dict[str, datetime]
+) -> AlertConditionWhereInput:
+    """The rows of *condition_ids* still at the revision the email was built
+    from: one raised again since went out with older content, so it stays
+    to be reported again."""
+    return {
+        "OR": [
+            {"id": condition_id, "updatedAt": revisions[condition_id]}
+            for condition_id in condition_ids
+            if condition_id in revisions
+        ]
+    }
 
 
 async def raise_alert_condition(
@@ -380,22 +415,35 @@ async def finalize_alert_delivery(
     condition_ids: list[str],
     authorization_scopes: list[NotificationScope],
     delivered_at: datetime,
+    revisions: dict[str, datetime] | None = None,
 ) -> None:
+    """Mark the conditions an alert was sent for as sent: those still
+    pending in the scopes it was sent in, and, given *revisions*
+    (`revisions_of`), still at the revision the email was built from. Under
+    the conditions' locks (`alert_condition_delivery_barriers`), in every
+    organization, so a change to one either lands first and is kept, or
+    waits for this: a condition resolved, or raised again, while the email
+    was on its way stays as that left it. Without *revisions*, as from a
+    caller from before them, the revision isn't compared."""
     if not condition_ids:
         return
+    where: AlertConditionWhereInput = {
+        "id": {"in": condition_ids},
+        "userId": user_id,
+        "status": AlertConditionStatus.PENDING,
+        "OR": [_scope_where(scope) for scope in authorization_scopes],
+    }
+    if revisions is not None:
+        where["AND"] = [_still_these_revisions(condition_ids, revisions)]
     try:
-        await AlertCondition.prisma().update_many(
-            where={
-                "id": {"in": condition_ids},
-                "userId": user_id,
-                "status": AlertConditionStatus.PENDING,
-                "OR": [_scope_where(scope) for scope in authorization_scopes],
-            },
-            data={
-                "status": AlertConditionStatus.SENT,
-                "sentAt": delivered_at,
-            },
-        )
+        async with alert_condition_delivery_barriers(condition_ids):
+            await AlertCondition.prisma().update_many(
+                where=where,
+                data={
+                    "status": AlertConditionStatus.SENT,
+                    "sentAt": delivered_at,
+                },
+            )
     except Exception as e:
         raise DatabaseError(f"Failed to finalize alert delivery: {e}") from e
 
@@ -447,18 +495,29 @@ async def finalize_briefing_delivery(
     authorization_scopes: list[NotificationScope],
     delivered_at: datetime,
     scheduled_for: datetime,
+    revisions: dict[str, datetime] | None = None,
 ) -> None:
+    """Mark a briefing sent: the attention conditions it reported, those
+    still live and unbriefed in the scopes it was sent in and, given
+    *revisions*, still at the revision it was built from, under their locks
+    as `finalize_alert_delivery` takes them; and the user's last briefing."""
+    where: AlertConditionWhereInput = {
+        "id": {"in": condition_ids},
+        "userId": user_id,
+        "status": {"in": LIVE_STATUSES},
+        "briefedAt": None,
+        "OR": [_scope_where(scope) for scope in authorization_scopes],
+    }
+    if revisions is not None:
+        where["AND"] = [_still_these_revisions(condition_ids, revisions)]
     try:
-        async with prisma.tx() as tx:
+        async with (
+            alert_condition_delivery_barriers(condition_ids),
+            prisma.tx() as tx,
+        ):
             if condition_ids:
                 await tx.alertcondition.update_many(
-                    where={
-                        "id": {"in": condition_ids},
-                        "userId": user_id,
-                        "briefedAt": None,
-                        "OR": [_scope_where(scope) for scope in authorization_scopes],
-                    },
-                    data={"briefedAt": delivered_at},
+                    where=where, data={"briefedAt": delivered_at}
                 )
             await tx.user.update_many(
                 where={
