@@ -15,6 +15,7 @@ import {
   parseInput,
   type TableColumn,
   type TableRow,
+  webAddress,
 } from "../helpers";
 import { HeldValue } from "./HeldValue/HeldValue";
 import { heldOf } from "./HeldValue/helpers";
@@ -151,8 +152,7 @@ function CellValue({
   }
   if (draft === null) {
     const text = cellText(column, value);
-    const link =
-      column.type === "url" && typeof value === "string" ? value : null;
+    const link = webAddress(column, value);
     if (readOnly) {
       return link ? (
         <Link href={link} isExternal>

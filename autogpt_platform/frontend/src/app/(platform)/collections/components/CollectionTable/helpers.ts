@@ -24,6 +24,12 @@ export function cellText(column: TableColumn, value: unknown): string {
   return String(value);
 }
 
+/** A url cell's address when it is a web address, the only kind the table links. */
+export function webAddress(column: TableColumn, value: unknown): string | null {
+  if (column.type !== "url" || typeof value !== "string") return null;
+  return /^https?:\/\//i.test(value.trim()) ? value.trim() : null;
+}
+
 /** "INV-2003": the row as its first column names it. */
 export function rowLabel(columns: TableColumn[], row: TableRow) {
   return (

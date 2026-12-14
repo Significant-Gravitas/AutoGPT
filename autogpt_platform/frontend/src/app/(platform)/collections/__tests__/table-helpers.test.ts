@@ -8,6 +8,7 @@ import {
   rowLabel,
   type TableColumn,
   type TableRow,
+  webAddress,
 } from "@/app/(platform)/collections/components/CollectionTable/helpers";
 import { afterEach, expect, test } from "vitest";
 
@@ -60,4 +61,16 @@ test("a day-only date stays a day", () => {
   expect(inputType("date")).toBe("date");
   expect(editText("2026-11-22", "date")).toBe("2026-11-22");
   expect(parseInput("date", "2026-11-22")).toBe("2026-11-22");
+});
+
+test.each([
+  ["https://oko.example/pricing", "https://oko.example/pricing"],
+  [" HTTP://lumen.example ", "HTTP://lumen.example"],
+  ["mailto:ap@oko.example", null],
+  ["ftp://oko.example/price.csv", null],
+  ["oko.example", null],
+  [42, null],
+])("a url cell links only a web address: %s", (value, linked) => {
+  expect(webAddress({ field: "site", type: "url" }, value)).toBe(linked);
+  expect(webAddress({ field: "site", type: "text" }, value)).toBeNull();
 });
