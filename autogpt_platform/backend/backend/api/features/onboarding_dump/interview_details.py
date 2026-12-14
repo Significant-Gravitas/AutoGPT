@@ -43,14 +43,13 @@ from backend.copilot.onboarding_interview_details import (
 from backend.copilot.token_tracking import persist_and_record_usage
 from backend.data.redis_client import AsyncRedisClient, get_redis_async
 from backend.data.redis_helpers import incr_with_ttl
+from backend.util.metrics import enable_sentry_sdk_integration
 from backend.util.settings import Settings
 from backend.voice_relay.config import DETAILS_MODEL, price_of
 
 
 def Client(*args: Any, **kwargs: Any) -> "GeminiClient":
     from google.genai import Client as _RealClient
-
-    from backend.util.metrics import enable_sentry_sdk_integration
 
     enable_sentry_sdk_integration("google_genai")
     return _RealClient(*args, **kwargs)

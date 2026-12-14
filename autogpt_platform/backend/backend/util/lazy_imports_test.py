@@ -508,19 +508,28 @@ import sys
 
 # Clean subprocess has no pytest loaded, so sentry_init() actually runs.
 os.environ.pop("PYTEST_CURRENT_TEST", None)
-os.environ["SENTRY_DSN"] = "https://key@o1.ingest.us.sentry.io/1"
+os.environ["SENTRY_DSN"] = "https://key@sentry.invalid/1"
 
 import sentry_sdk
-from backend.util import metrics
+from backend.util import clients, metrics
 
 metrics.sentry_init()
 client = sentry_sdk.get_client()
 assert client.is_active()
+assert {"fastapi", "starlette", "httpx", "redis", "aiohttp"} <= set(client.integrations)
 
-for heavy in ("anthropic", "openai", "google.genai", "sqlalchemy"):
+for heavy in ("anthropic", "openai", "google.genai", "sqlalchemy", "mcp"):
     assert heavy not in sys.modules, f"sentry_init eagerly imported {heavy}"
 
-# Lazily enabling an LLM SDK integration attaches it to the active client.
+# Shared OpenAI client factory attaches the deferred OpenAI integration.
+clients._openai_client("sk-test")
+assert "openai" in client.integrations
+from sentry_sdk.integrations.openai import OpenAIIntegration
+oai_inst = client.get_integration(OpenAIIntegration)
+assert oai_inst is not None
+assert oai_inst.include_prompts is False
+
+# Lazily enabling Anthropic attaches it with prompts disabled.
 metrics.enable_sentry_sdk_integration("anthropic")
 assert "anthropic" in client.integrations
 from sentry_sdk.integrations.anthropic import AnthropicIntegration

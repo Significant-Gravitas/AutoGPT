@@ -23,13 +23,12 @@ from backend.api.features.experts.avatar_design import (
     AvatarInlay,
     AvatarShape,
 )
+from backend.util.metrics import enable_sentry_sdk_integration
 from backend.util.settings import Settings
 
 
 def Client(*args: Any, **kwargs: Any) -> "GeminiClient":
     from google.genai import Client as _RealClient
-
-    from backend.util.metrics import enable_sentry_sdk_integration
 
     enable_sentry_sdk_integration("google_genai")
     return _RealClient(*args, **kwargs)
@@ -37,8 +36,6 @@ def Client(*args: Any, **kwargs: Any) -> "GeminiClient":
 
 def AsyncOpenAI(*args: Any, **kwargs: Any) -> "OpenAIAsyncClient":
     from openai import AsyncOpenAI as _RealAsyncOpenAI
-
-    from backend.util.metrics import enable_sentry_sdk_integration
 
     enable_sentry_sdk_integration("openai")
     return _RealAsyncOpenAI(*args, **kwargs)

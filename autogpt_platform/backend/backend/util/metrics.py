@@ -818,16 +818,24 @@ _SENTRY_SDK_INTEGRATIONS: dict[str, tuple[str, str, str, dict[str, Any]]] = {
         "openai",
         "sentry_sdk.integrations.openai",
         "OpenAIIntegration",
-        {},
+        {"include_prompts": False},
     ),
     "google_genai": (
         "google.genai",
         "sentry_sdk.integrations.google_genai",
         "GoogleGenAIIntegration",
-        {},
+        {"include_prompts": False},
     ),
 }
+# Optional library integrations enabled at ``sentry_init`` only when the
+# process has already imported that library (e.g. SQLAlchemy in scheduler,
+# MCP in rest_server), preserving spans without adding startup imports elsewhere.
+_SENTRY_LOADED_LIBRARY_INTEGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("sqlalchemy", "sentry_sdk.integrations.sqlalchemy", "SqlalchemyIntegration"),
+    ("mcp", "sentry_sdk.integrations.mcp", "MCPIntegration"),
+)
 _SENTRY_SDK_INTEGRATION_LOCK = threading.Lock()
+_SENTRY_SDK_INTEGRATIONS_FAILED: set[tuple[int, str]] = set()
 
 
 def _build_sentry_integration(
@@ -850,15 +858,22 @@ def enable_sentry_sdk_integration(
     client = sentry_sdk.get_client()
     if not client.is_active():
         return
-    if sdk_name in client.integrations:
+    fail_key = (id(client), sdk_name)
+    if sdk_name in client.integrations or fail_key in _SENTRY_SDK_INTEGRATIONS_FAILED:
         return
     _, module_path, class_name, kwargs = _SENTRY_SDK_INTEGRATIONS[sdk_name]
     with _SENTRY_SDK_INTEGRATION_LOCK:
         client = sentry_sdk.get_client()
-        if not client.is_active() or sdk_name in client.integrations:
+        fail_key = (id(client), sdk_name)
+        if (
+            not client.is_active()
+            or sdk_name in client.integrations
+            or fail_key in _SENTRY_SDK_INTEGRATIONS_FAILED
+        ):
             return
         integration = _build_sentry_integration(module_path, class_name, kwargs)
         if integration is None:
+            _SENTRY_SDK_INTEGRATIONS_FAILED.add(fail_key)
             return
         try:
             installed = setup_integrations(
@@ -867,6 +882,7 @@ def enable_sentry_sdk_integration(
                 options=client.options,
             )
         except DidNotEnable:
+            _SENTRY_SDK_INTEGRATIONS_FAILED.add(fail_key)
             return
         client.integrations.update(installed)
 
@@ -882,6 +898,11 @@ def sentry_init():
             integration = _build_sentry_integration(module_path, class_name)
             if integration is not None:
                 optional_integrations.append(integration)
+        for target_mod, module_path, class_name in _SENTRY_LOADED_LIBRARY_INTEGRATIONS:
+            if target_mod in sys.modules:
+                integration = _build_sentry_integration(module_path, class_name)
+                if integration is not None:
+                    optional_integrations.append(integration)
         for (
             target_mod,
             module_path,

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 from backend.copilot.config import ChatConfig
 from backend.copilot.token_tracking import persist_and_record_usage
 from backend.copilot.trial_cost_context import attributed_usage
+from backend.util.metrics import enable_sentry_sdk_integration
 from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -150,8 +151,6 @@ def _speech_client() -> AsyncOpenAI:
     if not api_key:
         raise SpeechUnavailable("no OpenAI API key configured")
     from openai import AsyncOpenAI
-
-    from backend.util.metrics import enable_sentry_sdk_integration
 
     enable_sentry_sdk_integration("openai")
 

@@ -29,6 +29,7 @@ from backend.integrations.codex.models import (
     CodexRateLimitWindow,
     CodexReasoningEffort,
 )
+from backend.util.metrics import enable_sentry_sdk_integration
 from backend.util.request import Requests
 
 logger = logging.getLogger(__name__)
@@ -55,8 +56,6 @@ def build_client(credentials: OAuth2Credentials) -> AsyncOpenAI:
     happened to create it first.
     """
     from openai import AsyncOpenAI
-
-    from backend.util.metrics import enable_sentry_sdk_integration
 
     enable_sentry_sdk_integration("openai")
 

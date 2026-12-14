@@ -135,6 +135,12 @@ class AutoGPTFalkorDriver(FalkorDriver):
         """
         if database == self._database:
             return self
+        # Upstream also special-cases ``default_group_id`` ('\\_') and maps it to
+        # a 'default_db' database. That branch is unreachable here: both
+        # graphiti.py clone sites call validate_group_id() first, whose
+        # ^[a-zA-Z0-9_-]+$ pattern rejects the backslash, and the group_id=None
+        # path never clones. Noted rather than mirrored — if it ever did become
+        # reachable, this would create a graph literally named '\\_'.
         return AutoGPTFalkorDriver(
             falkor_db=self.client, database=database, build_indices=False
         )
@@ -142,12 +148,33 @@ class AutoGPTFalkorDriver(FalkorDriver):
     async def execute_query(
         self, cypher_query_, **kwargs
     ) -> tuple[list[dict[str, Any]], list[str], None] | None:
-        """Run a Cypher query, retrying transient pending-queue overflow."""
+        """Run a Cypher query, retrying transient pending-queue overflow.
+
+        "Max pending queries exceeded" is FalkorDB backpressure: the shared
+        server's pending-query queue is full under concurrent memory traffic
+        (ingest fan-out, warm-context searches, community rebuilds). It clears
+        within milliseconds, so the rejected query is retried with jittered
+        exponential backoff. Only an exhausted retry budget reaches Sentry —
+        intermediate attempts stay silent. Every other error (Cypher typo,
+        missing graph, connection teardown) fails fast on the first attempt,
+        exactly as upstream ``FalkorDriver.execute_query``.
+
+        Reimplemented rather than delegating to ``super()`` so per-attempt
+        logging is under our control; the result-shaping mirrors upstream.
+        graphiti's saves of a fact run as merges (``merging_save``), and its
+        reads leave the embeddings out of what they return
+        (``without_embeddings``), and a BFS read walks each origin once
+        (``distinct_origins``).
+        """
         cypher_query_ = _driver.merging_save(cypher_query_)
         cypher_query_ = _driver.without_embeddings(
             cypher_query_, _driver._strip_cypher_noise(cypher_query_)
         )
         graph = self._get_graph(self._database)
+        # falkordb's async ``Graph.query`` is typed as its sync counterpart in
+        # the stubs (returns a bare ``QueryResult``, params typed narrowly);
+        # cast to the real awaitable/param types rather than suppress. Same
+        # runtime call upstream ``FalkorDriver.execute_query`` makes.
         params = cast(
             dict[str, object],
             convert_datetimes_to_strings(
@@ -166,6 +193,21 @@ class AutoGPTFalkorDriver(FalkorDriver):
             except Exception as e:
                 message = str(e).lower()
                 if read_only and _driver._EMPTY_KEY_ERROR in message:
+                    # No graph for this group yet, which simply means no
+                    # memories. Return an empty result rather than raising —
+                    # and deliberately do NOT retry via ``graph.query``, since
+                    # that would materialize the graph and reintroduce the bug
+                    # this routing exists to prevent.
+                    #
+                    # CAVEAT: FalkorDB checks key existence BEFORE
+                    # read-only-ness, so a MISCLASSIFIED WRITE against a
+                    # missing graph lands here rather than in the RO-violation
+                    # branch below, and is silently dropped. The classifier
+                    # covers every write in graphiti-core and this repo today
+                    # (clause keywords + write procedures), but log the query
+                    # so a future novel write clause is traceable rather than
+                    # invisible. Debug level because a genuine read against a
+                    # group with no memories yet is entirely normal and common.
                     _driver.logger.debug(
                         "Read on a group with no graph yet; returning empty. "
                         "Query: %s",
@@ -173,6 +215,16 @@ class AutoGPTFalkorDriver(FalkorDriver):
                     )
                     return [], [], None
                 if read_only and _driver._RO_VIOLATION in message:
+                    # The classifier called a write read-only. Degrade to the
+                    # write path and log the query so the missing clause or
+                    # procedure can be added to _WRITE_CLAUSE_RE /
+                    # _WRITE_PROCEDURE_RE.
+                    #
+                    # `read_only = False` + `continue` retries on the SAME
+                    # attempt: the counter is not advanced here, so the write
+                    # actually runs. Consuming an attempt instead would, on the
+                    # final attempt or with max_attempts=1, skip the write
+                    # entirely and fall through to the "unreachable" assertion.
                     _driver.logger.warning(
                         "Query classified read-only but rejected by RO_QUERY; "
                         "retrying as a write. Query: %s",
@@ -194,6 +246,9 @@ class AutoGPTFalkorDriver(FalkorDriver):
                     await _driver.sleep(delay)
                     attempt += 1
                     continue
+                # ``params`` hold user memory content (names, facts) — omit them
+                # from this Sentry-routed log to avoid leaking PII. The exception
+                # and query text are enough to triage a genuine failure.
                 _driver._UPSTREAM_QUERY_LOGGER.error(
                     f"Error executing FalkorDB query: {e}\n{cypher_query_}"
                 )
@@ -207,18 +262,27 @@ class AutoGPTFalkorDriver(FalkorDriver):
 
     @staticmethod
     async def _dispatch(graph, cypher_query_, params, read_only: bool) -> Any:
+        """Issue one attempt on the read-only or writing transport.
+
+        ``GRAPH.RO_QUERY`` cannot materialize a graph; ``GRAPH.QUERY`` does,
+        even for a bare MATCH. Keeping the choice here means every caller goes
+        through one place.
+        """
         if read_only:
             return await cast(Awaitable[Any], graph.ro_query(cypher_query_, params))
         return await cast(Awaitable[Any], graph.query(cypher_query_, params))
 
     @staticmethod
     def _pending_queue_retry_delay(attempt: int) -> float:
+        """Jittered exponential backoff (capped) so retries drain the queue over
+        time and don't synchronize across concurrent callers."""
         base = _driver.graphiti_config.falkordb_query_backoff_base
         delay = base * (2**attempt) + random.uniform(0, base)
         return min(delay, _driver._MAX_RETRY_DELAY_SECONDS)
 
     @staticmethod
     def _to_records(result) -> tuple[list[dict[str, Any]], list[str], None]:
+        """Mirror of upstream's list-of-lists → list-of-dicts result shaping."""
         header = [h[1] for h in result.header]
         records = [
             {name: (row[i] if i < len(row) else None) for i, name in enumerate(header)}

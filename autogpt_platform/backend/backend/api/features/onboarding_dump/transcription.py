@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from openai import AsyncOpenAI
 
 from backend.api.features.onboarding_dump.models import MAX_DURATION_SECS
+from backend.util.metrics import enable_sentry_sdk_integration
 from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -109,8 +110,6 @@ def get_stt_client() -> AsyncOpenAI | None:
     if not api_key:
         return None
     from openai import AsyncOpenAI
-
-    from backend.util.metrics import enable_sentry_sdk_integration
 
     enable_sentry_sdk_integration("openai")
 

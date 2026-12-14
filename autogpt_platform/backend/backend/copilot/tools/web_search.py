@@ -42,6 +42,7 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.credit_billing import tool_spend_refusal
 from backend.copilot.model import ChatSession
 from backend.copilot.token_tracking import persist_and_record_usage
+from backend.util.metrics import enable_sentry_sdk_integration
 
 from .base import BaseTool
 from .external_scope import error_detail
@@ -53,8 +54,6 @@ from .models import ErrorResponse, ToolResponseBase, WebSearchResponse, WebSearc
 # the ``AsyncOpenAI(...)`` call without eagerly importing the OpenAI SDK.
 def AsyncOpenAI(*args: Any, **kwargs: Any) -> _AsyncOpenAI:
     from openai import AsyncOpenAI as _RealAsyncOpenAI
-
-    from backend.util.metrics import enable_sentry_sdk_integration
 
     enable_sentry_sdk_integration("openai")
     return _RealAsyncOpenAI(*args, **kwargs)
