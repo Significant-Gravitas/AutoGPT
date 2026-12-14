@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from backend.data.alerts import _still_these_revisions
 from backend.data.checked_writes_test_support import served
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.data.notifications import NotificationScope
@@ -65,4 +66,12 @@ async def test_a_database_manager_from_before_revisions_ignores_them(
     assert {"answers": transport.statuses, "finalized": _finalized} == {
         "answers": [200, 200],
         "finalized": [("alert", ["c-1"]), ("briefing", ["c-2"])],
+    }
+
+
+def test_a_condition_given_no_revision_is_matched_by_its_id_alone():
+    """No builder leaves one out, but one would still be finalized, as with
+    no revisions at all, rather than never."""
+    assert _still_these_revisions(["c-1", "c-2"], {"c-1": NOW}) == {
+        "OR": [{"id": "c-1", "updatedAt": NOW}, {"id": "c-2"}]
     }

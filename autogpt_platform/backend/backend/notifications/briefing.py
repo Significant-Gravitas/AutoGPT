@@ -60,8 +60,8 @@ class BuiltBriefing(BaseModel):
     data: BriefingData
     attention_condition_ids: list[str]
     authorization_scopes: list[NotificationScope]
-    # Each reported condition's revision when the briefing was built
-    # (`revisions_of`).
+    # Each reported condition's updatedAt when the briefing was built
+    # (`revisions_of`); None means finalize skips the revision compare.
     revisions: dict[str, datetime] | None = None
 
 
