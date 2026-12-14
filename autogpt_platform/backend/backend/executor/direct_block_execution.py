@@ -174,7 +174,7 @@ def _selected_provider(
         )
     except TypeError:  # An unhashable selection; validation reports it.
         return None
-    return getattr(provider, "value", provider)
+    return provider.value if provider else None
 
 
 def _selection(
