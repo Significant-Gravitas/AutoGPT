@@ -535,6 +535,8 @@ def test_the_driver_inherits_only_the_reviewed_cua_settings() -> None:
         "CUA_DRIVER_RS_TELEMETRY_ENABLED",
         "CUA_DRIVER_RS_UPDATE_CHECK",
         "CUA_DRIVER_POLICY_FILE",
+        # Set by the shim, to its own folder (the tests below).
+        *driver.DRIVER_STATE_SETTINGS,
     }
     assert env["CUA_DRIVER_PERMISSION_MODE"] == "standard"
     assert env["PATH"] == "/usr/bin" and env["DISPLAY"] == ":0"
@@ -558,6 +560,140 @@ def test_the_driver_inherits_none_of_the_shims_own_settings() -> None:
 
     assert not [name for name in env if name.upper().startswith("AUTOGPT_SHIM_")]
     assert env["PATH"] == "/usr/bin" and env["DISPLAY"] == ":0"
+
+
+def test_the_driver_keeps_what_it_owns_in_the_shims_own_folder() -> None:
+    """The shim's driver was given no folder, so it kept its state where a
+    cua-driver the person installed themselves keeps it, under their home
+    folder: it read that one's Computer History preference at every start,
+    its browser profiles were that one's, and `doctor` moved an older
+    install's telemetry identity for it, under a lock file it made there."""
+    from autogpt_local_executor import machine_identity
+
+    env = driver.driver_environment(None, {"PATH": "/usr/bin"})
+
+    # Beside the machine ID's stored value, which outlives a reinstall and
+    # an update, and which AUTOGPT_SHIM_FALLBACK_DIR moves (conftest sets it).
+    folder = machine_identity.seed_path().with_name("cua-driver")
+    assert folder.parent == Path(os.environ["AUTOGPT_SHIM_FALLBACK_DIR"])
+    assert driver.driver_state_folder() == folder
+    assert {name: env[name] for name in driver.DRIVER_STATE_SETTINGS} == {
+        "CUA_DRIVER_RS_HOME": str(folder),
+        "CUA_DRIVER_TELEMETRY_HOME": str(folder),
+        "CUA_DRIVER_BROWSER_PROFILE_ROOT": str(folder / "browser-profiles"),
+        "CUA_DRIVER_CURSOR_THEME_DIR": str(folder / "cursor-themes"),
+    }
+    # Asking where the folder is makes nothing.
+    assert not folder.exists()
+
+
+def test_a_persons_own_driver_folders_never_reach_the_shims_driver() -> None:
+    """A value the person set for their own cua-driver (in a shell profile,
+    say) would point the shim's driver at that one's folder. The driver's
+    home was passed on as it was found."""
+    theirs = {
+        "CUA_DRIVER_RS_HOME": "/home/me/.cua-driver",
+        "CUA_DRIVER_TELEMETRY_HOME": "/home/me/.cua-driver",
+        "CUA_DRIVER_BROWSER_PROFILE_ROOT": "/home/me/.local/state/cua-driver/browser-profiles",
+        "CUA_DRIVER_CURSOR_THEME_DIR": "/home/me/.local/share/cua-driver/cursor-themes",
+        # Where a driver finds its install, and cua's other programs their
+        # settings: the shim sets neither, and neither passes.
+        "CUA_DRIVER_HOME": "/home/me/.cua-driver",
+        "CUA_DRIVER_LOCAL_HOME": "/home/me/.cua-driver-local",
+        "CUA_HOME": "/home/me/.cua",
+        # Windows reads a variable's name in any case.
+        "cua_driver_rs_home": "/home/me/.cua-driver",
+    }
+
+    env = driver.driver_environment(None, {"PATH": "/usr/bin", **theirs})
+
+    assert not [value for value in env.values() if value.startswith("/home/me/")]
+    assert {name for name in env if "HOME" in name.upper()} == {
+        "CUA_DRIVER_RS_HOME",
+        "CUA_DRIVER_TELEMETRY_HOME",
+    }
+    assert set(driver.DRIVER_STATE_SETTINGS) <= set(env)
+    assert not set(driver.DRIVER_STATE_SETTINGS) & driver._INHERITED_CUA_SETTINGS
+
+
+def test_the_drivers_folder_is_in_the_shims_wherever_that_is(tmp_path, monkeypatch) -> None:
+    """With no setting the shim's folder is ~/.autogpt-local-executor. One
+    that names it by a relative path names it from the shim's own folder,
+    which a Linux driver doesn't start in, and the driver refuses a relative
+    folder for its cursor themes."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("AUTOGPT_SHIM_FALLBACK_DIR")
+
+    assert driver.driver_state_folder() == (
+        tmp_path / "home" / ".autogpt-local-executor" / "cua-driver"
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", "kept")
+
+    assert driver.driver_state_folder() == Path.cwd() / "kept" / "cua-driver"
+    assert all(Path(value).is_absolute() for value in driver.driver_state_settings().values())
+
+
+def test_an_account_with_no_home_folder_still_gets_a_drivers_environment(monkeypatch) -> None:
+    """The shim's folder is named by the home folder, and Python raises
+    where it can find none. `doctor` runs the driver without the shim's
+    start, which stops on that first, and must not stop on it here."""
+
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.delenv("AUTOGPT_SHIM_FALLBACK_DIR", raising=False)
+
+    assert driver.driver_state_folder() is None
+    env = driver.driver_environment(None, {"CUA_DRIVER_RS_HOME": "/home/me/.cua-driver"})
+
+    assert not set(driver.DRIVER_STATE_SETTINGS) & set(env)
+    assert env["DO_NOT_TRACK"] == "1" and env["CUA_DRIVER_RS_UPDATE_CHECK"] == "false"
+
+
+def test_a_folder_that_is_set_is_the_drivers_with_no_home_folder_to_name(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """With the shim's folder set, the driver's is in it whether or not the
+    account has a home folder. The home folder was looked up before the
+    setting was read, so an account without one lost the driver's folders
+    of its own, setting or no setting."""
+
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "kept"))
+
+    assert driver.driver_state_folder() == tmp_path / "kept" / "cua-driver"
+    env = driver.driver_environment(None, {"CUA_DRIVER_RS_HOME": "/home/me/.cua-driver"})
+
+    assert {name: env[name] for name in driver.DRIVER_STATE_SETTINGS} == (
+        driver.driver_state_settings()
+    )
+    assert env["CUA_DRIVER_RS_HOME"] == str(tmp_path / "kept" / "cua-driver")
+
+
+async def test_the_driver_the_bridge_starts_is_given_the_shims_folder(
+    fake_log: Path, monkeypatch
+) -> None:
+    """What the daemon's driver starts with, a person's own setting in the
+    shim's environment notwithstanding."""
+    monkeypatch.setenv("CUA_DRIVER_RS_HOME", "/home/me/.cua-driver")
+    monkeypatch.setenv("CUA_DRIVER_TELEMETRY_HOME", "/home/me/.cua-driver")
+    bridge = _bridge()
+    try:
+        await bridge.snapshot()
+    finally:
+        await bridge.close()
+
+    [started] = _records(fake_log, "initialize")
+    assert {
+        name: started["env"][name] for name in driver.DRIVER_STATE_SETTINGS
+    } == driver.driver_state_settings()
+    assert started["env"]["CUA_DRIVER_RS_HOME"] == str(driver.driver_state_folder())
 
 
 async def test_the_policy_file_is_private_and_removed_with_the_bridge(fake_log: Path) -> None:
@@ -802,6 +938,43 @@ async def test_a_missing_driver_is_a_missing_dependency(tmp_path: Path) -> None:
         await bridge.snapshot()
 
     assert raised.value.code == ErrorCode.DEPENDENCY_MISSING
+
+
+async def test_a_driver_that_cannot_be_run_is_named_as_what_is_missing(tmp_path: Path) -> None:
+    """A driver that is there and can't be started (its permission to run
+    was lost, say) was reported as a missing dependency that named none, so
+    the platform advised the package's extras, which have nothing to do
+    with it."""
+
+    class CannotRun:
+        alive = False
+
+        def __init__(self, argv: list[str], **kwargs: Any) -> None:
+            pass
+
+        async def start(self, *, timeout: float) -> Any:
+            raise PermissionError(13, "Permission denied")
+
+        def stderr_tail(self, lines: int) -> str:
+            return ""
+
+        async def close(self) -> None:
+            pass
+
+    there = tmp_path / "cua-driver"
+    there.write_bytes(b"")
+    there.chmod(0o755)
+    bridge = CuaDriverBridge(
+        tools=frozenset({"click"}),
+        binary=there,
+        client_factory=CannotRun,
+    )
+    with pytest.raises(DriverUnavailable) as raised:
+        await bridge.snapshot()
+
+    assert "did not start" in raised.value.message
+    assert raised.value.code == ErrorCode.DEPENDENCY_MISSING
+    assert raised.value.details == {"dependency": "cua-driver"}
 
 
 async def test_a_driver_that_fails_to_start_says_why(fake_log, monkeypatch) -> None:
@@ -3079,6 +3252,9 @@ async def test_computer_use_off_refuses_everything(make_handler) -> None:
 
     assert isinstance(response, ErrorMessage)
     assert response.payload.code == ErrorCode.CAPABILITY_NOT_GRANTED
+    # Off is something a person did here, and no longer the state a
+    # computer is in until somebody opts in.
+    assert response.payload.message == "Computer use is turned off on this computer."
 
 
 async def test_screenshots_are_relayed_up_to_the_rate_limit(make_handler) -> None:
@@ -4637,15 +4813,21 @@ async def test_a_child_session_starts_while_another_chats_call_holds_the_driver(
             await asyncio.sleep(0.02)
 
         await child._preflight_computer_use()  # doesn't raise
+        # And says nothing of computer use: the check didn't run, which is
+        # no finding that it can't work.
+        assert child._computer_use_problem is None
         result = await slow
-        # The parent, which owns the driver, still fails a check that can't run.
+        # The parent, which owns the driver, makes something of a check that
+        # can't run: it goes on without computer use, which HELLO offers on
+        # macOS only once a check has passed, and says that it did not start.
         busy = asyncio.create_task(driver.call_tool("drag", {"pid": -2}, timeout=30))
         for _ in range(250):
             if len(_records(fake_log, "call")) >= 2:
                 break
             await asyncio.sleep(0.02)
-        with pytest.raises(daemon_module.DaemonPreflightError):
-            await parent._preflight_computer_use()
+        await parent._preflight_computer_use()
+        assert parent._computer_use_problem == "not_starting"
+        assert driver.permissions_granted is False
         await busy
     finally:
         await parent._computer_handler.close()

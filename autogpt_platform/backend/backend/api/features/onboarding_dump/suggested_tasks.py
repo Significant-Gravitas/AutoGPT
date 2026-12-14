@@ -251,7 +251,11 @@ async def _default_tasks(user_id: str, *, storing: bool) -> list[SuggestedTask]:
     user_role, pain_points = await service.read_wizard_answers(user_id)
     if not user_role:
         return as_tasks(intro.fallback_prompts())
-    templates = await list_templates() if storing else await service.safe_templates()
+    templates = (
+        await list_templates(user_id=user_id)
+        if storing
+        else await service.safe_templates(user_id)
+    )
     prompts, _ = role_tasks.role_plan(user_role, pain_points, templates)
     return as_tasks(prompts)
 

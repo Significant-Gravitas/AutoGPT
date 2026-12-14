@@ -60,6 +60,11 @@ class FolderCheckTimeout(TimeoutError):
 @dataclass
 class _Look:
     done: concurrent.futures.Future[Any]
+    # `done` for the event loop: the one wrapper of it, which the look's own
+    # caller and every request behind it wait on. Each wrap puts a callback
+    # on the worker's future that stays until the worker returns, so a wrap
+    # for each wait grew without limit on a share that never answers.
+    waiting: asyncio.Future[Any]
     # Done once the look is given up on (abandoned), for the requests
     # waiting behind it, which are answered then and not at their deadlines.
     given_up: asyncio.Future[None]
@@ -142,7 +147,7 @@ class FolderChecks:
             # up on: what this request is told then (a look given up on at
             # its folder, every thread held by one) it is told at once.
             await asyncio.wait(
-                {asyncio.wrap_future(look.done) for look in wait_for}
+                {look.waiting for look in wait_for}
                 | {look.given_up for look in wait_for if not look.abandoned},
                 timeout=remaining,
                 return_when=asyncio.FIRST_COMPLETED,
@@ -151,29 +156,31 @@ class FolderChecks:
         if remaining <= 0:
             raise FolderCheckTimeout("The folder didn't answer in time; try again later.")
 
-        mine = _Look(concurrent.futures.Future(), loop.create_future())
+        outcome: concurrent.futures.Future[Any] = concurrent.futures.Future()
         # Running from here on, so that a caller that stops waiting can't
         # cancel it under another's feet.
-        mine.done.set_running_or_notify_cancel()
+        outcome.set_running_or_notify_cancel()
 
         def work() -> None:
             try:
                 result = look()
             except BaseException as exc:
-                mine.done.set_exception(exc)
+                outcome.set_exception(exc)
             else:
-                mine.done.set_result(result)
+                outcome.set_result(result)
 
         try:
             threading.Thread(target=work, name="autogpt-shim-folder-check", daemon=True).start()
         except RuntimeError as exc:
             raise FolderCheckTimeout("The folder couldn't be looked at; try again later.") from exc
+        # Wrapped once, here, as the look is put where other requests find
+        # it. The wrapper takes the look's failure, whoever watched it.
+        mine = _Look(outcome, asyncio.wrap_future(outcome), loop.create_future())
+        mine.waiting.add_done_callback(_retrieved)
         self._looks[key] = mine
-        waiting = asyncio.wrap_future(mine.done)
-        waiting.add_done_callback(_retrieved)
         try:
             async with asyncio.timeout(remaining):
-                return await asyncio.shield(waiting)
+                return await asyncio.shield(mine.waiting)
         except TimeoutError:
             if mine.done.done():
                 # It returned as the time ran out, or the TimeoutError is

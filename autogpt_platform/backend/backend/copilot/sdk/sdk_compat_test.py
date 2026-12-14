@@ -290,6 +290,13 @@ _KNOWN_GOOD_BUNDLED_CLI_VERSIONS: frozenset[str] = frozenset(
         #           build_sdk_env() CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
         #           guard remains required -- see
         #           cli_openrouter_compat_test.py, which CI runs.
+        "2.1.337",  # claude-agent-sdk 0.2.190 -- 2.1.288+ and 2.1.300+ fix
+        #           --resume losing context a compaction restored or kept.
+        #           Still sends the context-management-2025-06-27 beta
+        #           header without CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1
+        #           (the strict xfail in cli_openrouter_compat_test.py still
+        #           fails), and the env var still strips it.  Verified via
+        #           cli_openrouter_compat_test.py.
     }
 )
 

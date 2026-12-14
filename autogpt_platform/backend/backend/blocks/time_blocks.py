@@ -1,6 +1,6 @@
-import asyncio
 import logging
 import time
+from asyncio import sleep
 from datetime import datetime, timedelta
 from typing import Any, Literal, Union
 from zoneinfo import ZoneInfo
@@ -312,7 +312,10 @@ class GetCurrentDateBlock(Block):
 
         # Get the appropriate timezone
         tz = _get_timezone(input_data.format_type, effective_timezone)
-        current_date = datetime.now(tz=tz) - timedelta(days=offset)
+        try:
+            current_date = datetime.now(tz=tz) - timedelta(days=offset)
+        except OverflowError as exc:
+            raise ValueError("Days Offset is out of range") from exc
 
         if isinstance(input_data.format_type, DateISO8601Format):
             # ISO 8601 date format is YYYY-MM-DD
@@ -521,5 +524,5 @@ class CountdownTimerBlock(Block):
 
         for _ in range(repeat):
             if total_seconds > 0:
-                await asyncio.sleep(total_seconds)
+                await sleep(total_seconds)
             yield "output_message", input_data.input_message

@@ -5,6 +5,7 @@ This module defines the FastAPI application for the v2 external API.
 """
 
 from fastapi import FastAPI
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from backend.api.middleware.security import SecurityHeadersMiddleware
 from backend.api.utils.openapi import sort_openapi
@@ -12,7 +13,7 @@ from backend.api.utils.openapi import sort_openapi
 from .body_limit import BodySizeLimitMiddleware
 from .errors import add_v2_exception_handlers
 from .global_rate_limit import GlobalRateLimitMiddleware
-from .mcp_server import mcp_mount
+from .mcp_server import MCP_PATH, mcp_mount
 from .routes import v2_router
 
 DESCRIPTION = """
@@ -152,11 +153,34 @@ v2_app = FastAPI(
     ],
 )
 
+
+class MCPPathWithoutSlash:
+    """Serves the MCP server's URL without its trailing slash as the mount
+    serves it with one, instead of redirecting: Claude's connector check sends
+    the URL that way and follows no redirect. The protected resource document
+    names this URL as the resource."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        bare = scope.get("root_path", "") + MCP_PATH
+        if scope["type"] == "http" and scope["path"] == bare:
+            # In place, not on a copy: the platform app's body limit keeps this
+            # scope and stands aside only if v2's own limit marks it.
+            scope["path"] = f"{bare}/"
+            if "raw_path" in scope:
+                scope["raw_path"] += b"/"
+        await self.app(scope, receive, send)
+
+
 v2_app.add_middleware(GlobalRateLimitMiddleware)
 # Inside the security headers, so its 413 carries them; outside the rate
 # limiter, so a body declared too long is refused before any credential check.
 v2_app.add_middleware(BodySizeLimitMiddleware)
 v2_app.add_middleware(SecurityHeadersMiddleware)
+# Outermost, so every middleware and the router see the path with its slash.
+v2_app.add_middleware(MCPPathWithoutSlash)
 v2_app.include_router(v2_router)
 
 # Mounted sub-apps do NOT inherit exception handlers from the parent app,
@@ -165,7 +189,7 @@ add_v2_exception_handlers(v2_app)
 
 # MCP server (Copilot tools via Streamable HTTP). The platform app's lifespan
 # runs it; see `MCPMount`.
-v2_app.mount("/mcp", mcp_mount)
+v2_app.mount(MCP_PATH, mcp_mount)
 
 # Sort OpenAPI schema to eliminate diff on refactors
 sort_openapi(v2_app)

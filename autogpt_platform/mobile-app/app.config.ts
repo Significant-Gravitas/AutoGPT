@@ -1,24 +1,28 @@
 import type { ConfigContext, ExpoConfig } from "expo/config";
 
-// app.json holds the store app. Every other build is "AutoGPT Dev", with its own
-// ID and link scheme, so both apps fit on one phone and a sign-in started in one
-// never comes back to the other. The web picks the matching scheme in
-// frontend/src/app/(platform)/auth/integrations/native-return.ts.
+// Google's iOS sign-in comes back to the app through its iOS client's
+// reversed ID, which the build has to register. A build without that client
+// leaves the plugin out, and the app offers no Google sign-in on iOS.
 export default function appConfig({ config }: ConfigContext): ExpoConfig {
-  const base = config as ExpoConfig;
-  if (process.env.APP_VARIANT === "production") return base;
-
+  const iosClientID = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
+  const plugins = config.plugins ?? [];
   return {
-    ...base,
-    name: `${base.name} Dev`,
-    scheme: `${base.scheme}-dev`,
-    ios: {
-      ...base.ios,
-      bundleIdentifier: `${base.ios?.bundleIdentifier}.dev`,
-    },
-    android: {
-      ...base.android,
-      package: `${base.android?.package}.dev`,
-    },
+    ...config,
+    name: config.name ?? "AutoGPT",
+    slug: config.slug ?? "autogpt-mobile",
+    plugins: iosClientID
+      ? [
+          ...plugins,
+          [
+            "@react-native-google-signin/google-signin",
+            { iosUrlScheme: reversedClientID(iosClientID) },
+          ],
+        ]
+      : plugins,
   };
+}
+
+// "123-abc.apps.googleusercontent.com" → "com.googleusercontent.apps.123-abc"
+function reversedClientID(clientID: string) {
+  return clientID.split(".").reverse().join(".");
 }
