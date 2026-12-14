@@ -9,6 +9,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sdk import service
 from backend.copilot.tools import page_suggestion, skill_matching, skill_matching_test
 from backend.copilot.transcript import TranscriptDownload, cli_session_path
+from backend.data.collections.tenancy import Tenancy
 
 available_skills = skill_matching_test.available_skills
 
@@ -72,6 +73,11 @@ async def test_a_page_suggestion_does_not_replay_from_cli_history(
     )
     monkeypatch.setattr(
         page_suggestion, "pages_disabled_tools", AsyncMock(return_value=frozenset())
+    )
+    monkeypatch.setattr(
+        page_suggestion,
+        "acting_tenancy",
+        AsyncMock(return_value=Tenancy(organization_id="org-transcript-test")),
     )
     notice = await page_suggestion.build_page_suggestion_notice(
         "user-1", ChatSession.new(user_id="user-1", dry_run=False)
