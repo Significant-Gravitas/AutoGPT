@@ -616,12 +616,15 @@ def generate_overview_table(blocks: list[BlockDoc], block_dir_prefix: str = "") 
 
     # GitBook YAML frontmatter
     lines.append("---")
+    lines.append(
+        "description: A list of every AutoGPT block, grouped by what it does, with a one-line summary of each and a link to its inputs, outputs and use cases."
+    )
     lines.append("layout:")
     lines.append("  width: default")
     lines.append("  title:")
     lines.append("    visible: true")
     lines.append("  description:")
-    lines.append("    visible: true")
+    lines.append("    visible: false")
     lines.append("  tableOfContents:")
     lines.append("    visible: false")
     lines.append("  outline:")
