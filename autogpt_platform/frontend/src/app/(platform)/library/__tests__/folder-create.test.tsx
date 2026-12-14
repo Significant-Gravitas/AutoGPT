@@ -35,7 +35,7 @@ vi.mock("@/app/(platform)/library/components/LazyEmojiPicker", () => ({
 const PAGE = { total_pages: 1, current_page: 1, page_size: 20 };
 const GENERIC = "Failed to create folder. Please try again.";
 const AT_THE_CAP =
-  "You can have at most 1,000 folders. Delete one to make another.";
+  "You can have at most 1,000 folders. Delete the ones you no longer need to make room.";
 const TAKEN = "A folder with this name already exists in this location";
 
 // The bodies api/utils/exceptions.py sends for a refused create.

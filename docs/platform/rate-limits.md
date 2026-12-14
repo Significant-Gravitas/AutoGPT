@@ -119,10 +119,10 @@ Each schedule stores at most 1 MiB of inputs, measured as JSON (for a follow-up 
 
 ### Library folders
 
-You can have up to 1,000 folders in your library, nested at most 32 levels deep. Deleted folders don't count. A new folder past either limit is refused, and so is a move that would put any folder deeper than 32 levels. Deleting a folder makes room for another.
+You can have up to 1,000 folders in your library, nested at most 32 levels deep. Deleted folders don't count. A new folder past either limit is refused, and so is a move that would put any folder deeper than 32 levels. Deleting folders you no longer need makes room for another.
 
 - **Counted per:** account.
-- **What you see:** `400` and "You can have at most 1,000 folders. Delete one to make another." or "Folders cannot be nested more than 32 levels deep".
+- **What you see:** `400` and "You can have at most 1,000 folders. Delete the ones you no longer need to make room." or "Folders cannot be nested more than 32 levels deep".
 - Not configurable.
 
 ### Generated workflow images

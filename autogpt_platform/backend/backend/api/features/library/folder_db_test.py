@@ -15,6 +15,7 @@ import prisma.models
 import pytest
 
 from backend.api.features.library import db
+from backend.api.features.library import model as library_model
 from backend.api.features.library.exceptions import (
     FolderAlreadyExistsError,
     FolderValidationError,
@@ -175,6 +176,30 @@ async def test_a_folder_stored_deeper_than_the_cap_takes_no_new_child(
         await db.create_folder(user_id, "Deeper", parent_id=deepest_id)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_stored_loop_does_not_nest_the_tree_past_the_cap(
+    server: SpinTestServer,
+):
+    """A loop of more than ``MAX_FOLDER_DEPTH`` folders numbers one of them past
+    the cap and the next from 1, so attaching that one would hand back the whole
+    loop as a chain one level too deep. Concurrent moves can store such a loop."""
+    user_id = await _user()
+    loop_size = db.MAX_FOLDER_DEPTH + 1
+    deepest_id = await _store_chain(user_id, loop_size)
+    first = await prisma.models.LibraryFolder.prisma().find_first(
+        where={"userId": user_id, "parentId": None}
+    )
+    assert first
+    await prisma.models.LibraryFolder.prisma().update(
+        where={"id": first.id}, data={"parentId": deepest_id}
+    )
+
+    tree = await db.get_folder_tree(user_id)
+
+    assert len(db.collect_tree_ids(tree)) == loop_size
+    assert _levels(tree) <= db.MAX_FOLDER_DEPTH
+
+
 def test_folder_depths_survive_long_chains_and_cycles():
     chain: dict[str, str | None] = {str(i): str(i - 1) for i in range(1, 5000)}
     chain["0"] = None
@@ -185,6 +210,14 @@ def test_folder_depths_survive_long_chains_and_cycles():
     # An orphan counts from the top; a cycle ends the walk instead of spinning.
     assert db._folder_depths({"orphan": "gone"}) == {"orphan": 1}
     assert set(db._folder_depths({"a": "b", "b": "a"})) == {"a", "b"}
+
+
+def _levels(folders: list[library_model.LibraryFolderTree]) -> int:
+    """How deep the deepest branch of ``folders`` nests."""
+    return max(
+        (1 + _levels(folder.children) for folder in folders),
+        default=0,
+    )
 
 
 async def _store_chain(user_id: str, depth: int) -> str:

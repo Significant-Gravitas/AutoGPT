@@ -1620,10 +1620,13 @@ async def get_folder_tree(
     root_folders: list[library_model.LibraryFolderTree] = []
     for folder in all_folders:
         tree_folder = folder_map[folder.id]
+        # A loop in stored parentage numbers one folder past the cap and the next
+        # from 1, so only a parent exactly one level up keeps the nesting bounded.
         if (
             folder.parentId
             and folder.parentId in folder_map
             and depths[folder.id] <= MAX_FOLDER_DEPTH
+            and depths[folder.parentId] == depths[folder.id] - 1
         ):
             folder_map[folder.parentId].children.append(tree_folder)
         else:
@@ -1762,7 +1765,7 @@ async def create_folder(
     if live_folders >= MAX_FOLDERS_PER_USER:
         raise FolderValidationError(
             f"You can have at most {MAX_FOLDERS_PER_USER:,} folders. "
-            "Delete one to make another."
+            "Delete the ones you no longer need to make room."
         )
 
     # Build data dict conditionally - don't include Parent key if no parent_id
