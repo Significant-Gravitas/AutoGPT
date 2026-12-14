@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, ForwardRef
+from unittest.mock import patch
 
 import pytest
 
@@ -50,7 +53,9 @@ def test_optimize_types_strips_typeddicts_and_keeps_literals(tmp_path: Path) -> 
         _cleanup_modules("prisma_types_case")
 
 
-def test_optimize_actions_defers_impl_import_until_first_use(tmp_path: Path) -> None:
+def test_optimize_actions_defers_impl_import_and_replaces_slotted_subclass(
+    tmp_path: Path,
+) -> None:
     prisma_dir = tmp_path / "prisma_actions_case"
     prisma_dir.mkdir()
     (prisma_dir / "__init__.py").write_text("", encoding="utf-8")
@@ -76,25 +81,91 @@ def test_optimize_actions_defers_impl_import_until_first_use(tmp_path: Path) -> 
         mod = importlib.import_module("prisma_actions_case.actions")
         assert "prisma_actions_case._actions_impl" not in sys.modules
 
-        class _Client:
-            user: Any = None
+        class _SlottedBase:
+            __slots__ = ("user",)
 
-        client = _Client()
+            def __init__(self) -> None:
+                self.user: Any = None
+
+        class _DictSubclass(_SlottedBase):
+            """Mirrors _ThreadBoundPrisma: slotted Prisma base with a __dict__ subclass."""
+
+            extra: str
+
+        client = _DictSubclass()
+        client.extra = "in-dict"
         client.user = mod.UserActions["UserModel"](client, "UserModel")
         # Constructing the lazy action wrapper does not import _actions_impl.
         assert "prisma_actions_case._actions_impl" not in sys.modules
 
-        # First real query materializes _actions_impl and replaces client.user in place.
+        # First real query materializes _actions_impl and replaces the slot in place.
         assert client.user.find_first() == (client, "UserModel")
         assert "prisma_actions_case._actions_impl" in sys.modules
         assert type(client.user).__name__ == "UserActions"
         assert mod.UserActions.marker == "real"
+
+        # Subsequent constructions after _impl is loaded return real instances directly.
+        direct = mod.UserActions["UserModel"](client, "UserModel")
+        assert type(direct).__name__ == "UserActions"
     finally:
         sys.path.remove(str(tmp_path))
         _cleanup_modules("prisma_actions_case")
 
 
-def test_optimize_models_splits_per_model_and_validates_forward_refs(
+def test_optimize_actions_handles_regeneration_and_atomic_publish_failure(
+    tmp_path: Path,
+) -> None:
+    prisma_dir = tmp_path / "prisma_actions_regen_case"
+    prisma_dir.mkdir()
+    (prisma_dir / "__init__.py").write_text("", encoding="utf-8")
+    v1_source = (
+        "class UserActions:\n"
+        "    version = 'v1'\n"
+        "    def __class_getitem__(cls, model):\n"
+        "        return cls\n"
+    )
+    (prisma_dir / "actions.py").write_text(v1_source, encoding="utf-8")
+    assert optimize_prisma_runtime.optimize_actions(prisma_dir) is True
+
+    # Simulate `prisma generate` rewriting actions.py while leaving _actions_impl.py.
+    v2_source = (
+        "class UserActions:\n"
+        "    version = 'v2'\n"
+        "    def __class_getitem__(cls, model):\n"
+        "        return cls\n"
+    )
+    (prisma_dir / "actions.py").write_text(v2_source, encoding="utf-8")
+
+    # If publishing the new proxy fails, actions.py remains intact and retry succeeds.
+    real_atomic_write = optimize_prisma_runtime._atomic_write_text
+
+    def fail_on_actions(path: Path, content: str) -> None:
+        if path.name == "actions.py":
+            raise OSError("disk full")
+        real_atomic_write(path, content)
+
+    with patch.object(
+        optimize_prisma_runtime, "_atomic_write_text", side_effect=fail_on_actions
+    ):
+        with pytest.raises(OSError, match="disk full"):
+            optimize_prisma_runtime.optimize_actions(prisma_dir)
+
+    assert (prisma_dir / "actions.py").read_text(encoding="utf-8") == v2_source
+
+    # Retry succeeds and refreshes _actions_impl.py to v2.
+    assert optimize_prisma_runtime.optimize_actions(prisma_dir) is True
+    assert optimize_prisma_runtime.optimize_actions(prisma_dir) is False
+
+    sys.path.insert(0, str(tmp_path))
+    try:
+        mod = importlib.import_module("prisma_actions_regen_case.actions")
+        assert mod.UserActions.version == "v2"
+    finally:
+        sys.path.remove(str(tmp_path))
+        _cleanup_modules("prisma_actions_regen_case")
+
+
+def test_optimize_models_splits_and_replaces_stale_package_on_regenerate(
     tmp_path: Path,
 ) -> None:
     prisma_dir = tmp_path / "prisma_models_case"
@@ -147,6 +218,44 @@ def test_optimize_models_splits_per_model_and_validates_forward_refs(
         inst = parent_cls.model_validate({"id": "p1", "children": [{"id": "c1"}]})
         assert inst.id == "p1"
         assert inst.children is not None and inst.children[0].id == "c1"
+    finally:
+        sys.path.remove(str(tmp_path))
+        _cleanup_modules("prisma_models_case")
+
+    # Simulate `prisma generate` writing a fresh models.py next to the old models/
+    # package: Child is removed, Parent gets a new field, and BrandNew is added.
+    (prisma_dir / "models.py").write_text(
+        "from typing import Optional\n"
+        "from . import actions, bases\n"
+        "_bool = bool\n"
+        "_int = int\n"
+        "_float = float\n"
+        "_str = str\n\n"
+        "class Parent(bases._PrismaModel):\n"
+        "    id: _str\n"
+        "    label: Optional[_str] = None\n\n"
+        "class BrandNew(bases._PrismaModel):\n"
+        "    id: _str\n\n"
+        "from . import models\n"
+        "model_rebuild(Parent)\n"
+        "model_rebuild(BrandNew)\n",
+        encoding="utf-8",
+    )
+
+    assert optimize_prisma_runtime.optimize_models(prisma_dir) == 2
+    assert not (prisma_dir / "models.py").exists()
+    assert not (prisma_dir / "models" / "_m_Child.py").exists()
+    assert (prisma_dir / "models" / "_m_BrandNew.py").is_file()
+
+    sys.path.insert(0, str(tmp_path))
+    try:
+        importlib.invalidate_caches()
+        models_pkg = importlib.import_module("prisma_models_case.models")
+        parent = models_pkg.Parent.model_validate({"id": "p2", "label": "fresh"})
+        assert parent.label == "fresh"
+        assert models_pkg.BrandNew.model_validate({"id": "b1"}).id == "b1"
+        with pytest.raises(AttributeError):
+            _ = models_pkg.Child
     finally:
         sys.path.remove(str(tmp_path))
         _cleanup_modules("prisma_models_case")
@@ -215,10 +324,16 @@ def test_optimize_builder_resolves_forward_refs_and_skips_relations(
         _cleanup_modules("prisma_builder_case")
 
 
-def test_optimize_client_and_init_defer_eager_bindings(tmp_path: Path) -> None:
+def test_optimize_client_and_init_preserve_tail_exports_and_wildcard_import(
+    tmp_path: Path,
+) -> None:
     prisma_dir = tmp_path / "prisma_client_case"
     prisma_dir.mkdir()
     (prisma_dir / "__init__.py").write_text(
+        "LOGGING_CONFIGURED = False\n"
+        "def setup_logging() -> None:\n"
+        "    global LOGGING_CONFIGURED\n"
+        "    LOGGING_CONFIGURED = True\n"
         "try:\n"
         "    from .client import *  # noqa: I001, TID251\n"
         "    from .fields import *  # noqa: TID251\n"
@@ -229,12 +344,21 @@ def test_optimize_client_and_init_defer_eager_bindings(tmp_path: Path) -> None:
         "        partials as partials,  # noqa: TID251\n"
         "    )\n"
         "except ModuleNotFoundError:\n"
-        "    pass\n",
+        "    pass\n"
+        "\n"
+        "setup_logging()\n",
         encoding="utf-8",
     )
     (prisma_dir / "enums.py").write_text("STATUS = 'ok'\n", encoding="utf-8")
+    (prisma_dir / "bases.py").write_text("BASE = 1\n", encoding="utf-8")
+    (prisma_dir / "partials.py").write_text("PARTIAL = 1\n", encoding="utf-8")
     (prisma_dir / "models.py").write_text("class User:\n    pass\n", encoding="utf-8")
     (prisma_dir / "types.py").write_text("X = 1\n", encoding="utf-8")
+    (prisma_dir / "_fields.py").write_text(
+        "__all__ = ('Json', 'Base64')\nclass Json: pass\nclass Base64: pass\n",
+        encoding="utf-8",
+    )
+    (prisma_dir / "fields.py").write_text("from ._fields import *\n", encoding="utf-8")
     (prisma_dir / "actions.py").write_text(
         "class UserActions:\n"
         "    def __class_getitem__(cls, item):\n"
@@ -243,6 +367,10 @@ def test_optimize_client_and_init_defer_eager_bindings(tmp_path: Path) -> None:
     )
     (prisma_dir / "client.py").write_text(
         "from . import actions, models\n"
+        "__all__ = ('ENGINE_TYPE', 'SCHEMA_PATH', 'BINARY_PATHS', 'Prisma')\n"
+        "ENGINE_TYPE = 'binary'\n"
+        "SCHEMA_PATH = 'schema.prisma'\n"
+        "BINARY_PATHS = {}\n"
         "class Prisma:\n"
         "    __slots__ = ('connected', 'user')\n"
         "    def __init__(self):\n"
@@ -265,11 +393,86 @@ def test_optimize_client_and_init_defer_eager_bindings(tmp_path: Path) -> None:
         assert "prisma_client_case.types" not in sys.modules
 
         pkg = sys.modules["prisma_client_case"]
+        assert pkg.LOGGING_CONFIGURED is True
+        assert pkg.SCHEMA_PATH == "schema.prisma"
+        assert pkg.ENGINE_TYPE == "binary"
+        assert pkg.BINARY_PATHS == {}
+
         client = pkg.Prisma()
         assert client.connected is False
         bound = client.user
         assert bound[0] is client
         assert bound[1].__name__ == "User"
+
+        # Cold wildcard import resolves lazy exports via __all__ + __getattr__.
+        _cleanup_modules("prisma_client_case")
+        ns: dict[str, Any] = {}
+        exec("from prisma_client_case import *", ns)
+        for name in (
+            "Prisma",
+            "Json",
+            "Base64",
+            "SCHEMA_PATH",
+            "ENGINE_TYPE",
+            "models",
+        ):
+            assert name in ns, f"{name} missing from wildcard import"
     finally:
         sys.path.remove(str(tmp_path))
         _cleanup_modules("prisma_client_case")
+
+
+def test_optimize_client_and_init_fail_loudly_on_unmatched_source(
+    tmp_path: Path,
+) -> None:
+    prisma_dir = tmp_path / "prisma_mismatch_case"
+    prisma_dir.mkdir()
+    (prisma_dir / "client.py").write_text("class Prisma:\n    pass\n", encoding="utf-8")
+    (prisma_dir / "__init__.py").write_text("X = 1\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="Prisma.__init__"):
+        optimize_prisma_runtime.optimize_client(prisma_dir)
+    with pytest.raises(RuntimeError, match="generated import block"):
+        optimize_prisma_runtime.optimize_init(prisma_dir)
+
+
+def test_optimize_installed_prisma_package_copy(tmp_path: Path) -> None:
+    spec = importlib.util.find_spec("prisma")
+    if spec is None or not spec.submodule_search_locations:
+        pytest.skip("installed prisma package not available")
+
+    src_prisma = Path(next(iter(spec.submodule_search_locations)))
+    if (
+        not (src_prisma / "client.py").is_file()
+        or not (src_prisma / "models.py").is_file()
+    ):
+        pytest.skip("installed prisma client not generated or already split")
+
+    copied = tmp_path / "prisma_installed_copy"
+    shutil.copytree(src_prisma, copied, ignore=shutil.ignore_patterns("__pycache__"))
+
+    result = optimize_prisma_runtime.optimize_prisma_package(copied)
+    (
+        stripped_types,
+        lazied_actions,
+        deferred_rebuilds,
+        patched_builder,
+        lazied_client,
+        lazied_init,
+    ) = result
+    assert stripped_types > 0
+    assert lazied_actions is True
+    assert deferred_rebuilds > 0
+    assert patched_builder is True
+    assert lazied_client > 0
+    assert lazied_init is True
+
+    # Second run is completely idempotent.
+    assert optimize_prisma_runtime.optimize_prisma_package(copied) == (
+        0,
+        False,
+        0,
+        False,
+        0,
+        False,
+    )

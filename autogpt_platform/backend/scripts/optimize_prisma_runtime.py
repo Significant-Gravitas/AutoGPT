@@ -5,15 +5,18 @@ With ``recursive_type_depth = -1`` in ``schema.prisma``, ``prisma-client-py``
 generates large eager modules that every backend Python process pays for at
 import time:
 
-1. ``prisma/types.py`` (~14 MB, ~48k static ``TypedDict`` definitions) is
-   evaluated eagerly at import time even though ``TypedDict``'s runtime
-   behavior is ``dict`` and ``gen-prisma-stub`` already emits ``types.pyi``
-   for static type checking.
-2. ``prisma/actions.py`` (~3.9 MB) is loaded eagerly by ``prisma.client`` even
-   in services that never execute a Prisma query.
-3. ``prisma/models.py`` (~960 KiB) calls ``model_rebuild()`` on all ~118
-   mutually-recursive models at import time, even though Pydantic v2 builds
-   each model's validator lazily on first use.
+1. ``prisma/types.py`` defines static ``TypedDict`` classes eagerly at import
+   time even though ``TypedDict``'s runtime behavior is ``dict`` and
+   ``gen-prisma-stub`` already emits ``types.pyi`` for static type checking.
+2. ``prisma/actions.py`` is loaded eagerly by ``prisma.client`` even in
+   services that never execute a Prisma query.
+3. ``prisma/models.py`` calls ``model_rebuild()`` on all mutually-recursive
+   models at import time, even though Pydantic v2 builds each model's validator
+   lazily on first use.
+
+Note: because eager ``model_rebuild()`` calls are removed, any custom subclass
+of a relational Prisma model defined outside ``prisma.models`` should call
+``model_rebuild()`` explicitly before validation.
 
 Run right after ``prisma generate && gen-prisma-stub`` during backend image
 builds (``poetry run optimize-prisma-runtime``). Idempotent and pure stdlib,
@@ -24,11 +27,73 @@ from __future__ import annotations
 
 import ast
 import base64
+import os
+import re
+import shutil
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
 MARKER = "# optimized-prisma-runtime"
+
+_FALLBACK_CLIENT_EXPORTS = (
+    "ENGINE_TYPE",
+    "SCHEMA_PATH",
+    "BINARY_PATHS",
+    "Batch",
+    "Prisma",
+    "Client",
+    "load_env",
+    "register",
+    "get_client",
+    "HttpConfig",
+    "DatasourceOverride",
+)
+_FALLBACK_FIELD_EXPORTS = ("Json", "Base64")
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Write *content* to a temp file in ``path.parent`` and atomically replace *path*."""
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _extract_module_all(module_path: Path) -> tuple[str, ...] | None:
+    """Return string names listed in top-level ``__all__`` of *module_path*, if present."""
+    if not module_path.is_file():
+        return None
+    tree = ast.parse(module_path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == "__all__"
+        ):
+            try:
+                value = ast.literal_eval(node.value)
+            except (ValueError, SyntaxError):
+                return None
+            if isinstance(value, (tuple, list)) and all(
+                isinstance(item, str) for item in value
+            ):
+                return tuple(value)
+    return None
 
 
 def _is_typeddict_class(node: ast.stmt) -> bool:
@@ -152,21 +217,22 @@ def optimize_types(prisma_dir: Path) -> int:
 
     new_source = "\n".join(kept_chunks)
     ast.parse(new_source)
-    types_path.write_text(new_source, encoding="utf-8")
+    _atomic_write_text(types_path, new_source)
     return len(stripped_names)
 
 
 def optimize_actions(prisma_dir: Path) -> bool:
-    """Defer loading the ~3.9 MB ``prisma/actions.py`` until a Prisma query is actually invoked."""
+    """Defer loading ``prisma/actions.py`` until a Prisma query is actually invoked."""
     actions_path = prisma_dir / "actions.py"
     impl_path = prisma_dir / "_actions_impl.py"
-    if impl_path.exists():
-        return False
     source = actions_path.read_text(encoding="utf-8")
     if MARKER in source:
-        return False
+        if impl_path.is_file():
+            return False
+        raise RuntimeError(
+            "prisma/actions.py is marked optimized but prisma/_actions_impl.py is missing"
+        )
 
-    actions_path.rename(impl_path)
     proxy_source = f'''{MARKER}
 """Lazy proxy for generated Prisma model actions."""
 
@@ -208,18 +274,20 @@ class _LazyActionInstance:
             if self._model_param is not None:
                 cls = cls[self._model_param]
             self._real = cls(*self._args, **self._kwargs)
-            # Replace the proxy attribute on the Prisma client instance so subsequent
+            # Replace the proxy attribute on the Prisma client instance (covering
+            # both __dict__ and __slots__ attributes on subclasses) so subsequent
             # queries incur zero proxy overhead.
             if self._args:
                 client = self._args[0]
+                replaced = False
                 client_dict = getattr(client, "__dict__", None)
                 if isinstance(client_dict, dict):
                     for key, value in client_dict.items():
                         if value is self:
                             client_dict[key] = self._real
+                            replaced = True
                             break
-                else:
-                    replaced = False
+                if not replaced:
                     for cls_in_mro in type(client).__mro__:
                         slots = getattr(cls_in_mro, "__slots__", ())
                         if isinstance(slots, str):
@@ -248,10 +316,17 @@ class _LazyActionClass:
         self._name = name
         self._model_param = model_param
 
-    def __getitem__(self, model_param: Any) -> _LazyActionClass:
+    def __getitem__(self, model_param: Any) -> Any:
+        if _impl is not None:
+            return getattr(_impl, self._name)[model_param]
         return _LazyActionClass(self._name, model_param)
 
-    def __call__(self, *args: Any, **kwargs: Any) -> _LazyActionInstance:
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        if _impl is not None:
+            cls = getattr(_impl, self._name)
+            if self._model_param is not None:
+                cls = cls[self._model_param]
+            return cls(*args, **kwargs)
         return _LazyActionInstance(self._name, self._model_param, args, kwargs)
 
     def __getattr__(self, attr: str) -> Any:
@@ -267,6 +342,10 @@ _proxies: dict[str, _LazyActionClass] = {{}}
 def __getattr__(name: str) -> Any:
     if name.startswith("__") and name.endswith("__"):
         raise AttributeError(name)
+    if _impl is not None:
+        value = getattr(_impl, name)
+        globals()[name] = value
+        return value
     if name.endswith("Actions"):
         proxy = _proxies.get(name)
         if proxy is None:
@@ -278,7 +357,11 @@ def __getattr__(name: str) -> Any:
     return value
 '''
     ast.parse(proxy_source)
-    actions_path.write_text(proxy_source, encoding="utf-8")
+    # Publish _actions_impl.py first while leaving actions.py intact, then
+    # atomically replace actions.py with the proxy so a mid-write failure never
+    # leaves the package unusable.
+    _atomic_write_text(impl_path, source)
+    _atomic_write_text(actions_path, proxy_source)
     return True
 
 
@@ -295,11 +378,14 @@ def optimize_models(prisma_dir: Path) -> int:
        namespace (``models``, ``enums``, ``fields``, ``types``, ``datetime``, ...).
     3. The ``_m_`` filename prefix avoids any attribute collision between the
        submodule and the exported model class on ``prisma.models``.
+
+    If ``prisma generate`` was re-run over an already-optimized package, a fresh
+    unmarked ``prisma/models.py`` will sit beside the stale ``prisma/models/``
+    directory; this function detects that case and cleanly replaces the old
+    split package before removing ``models.py``.
     """
     models_path = prisma_dir / "models.py"
     models_pkg = prisma_dir / "models"
-    if models_pkg.is_dir() and (models_pkg / "__init__.py").is_file():
-        return 0
     if not models_path.is_file():
         return 0
     source = models_path.read_text(encoding="utf-8")
@@ -366,8 +452,6 @@ def optimize_models(prisma_dir: Path) -> int:
     if not model_chunks:
         return removed_rebuilds
 
-    models_pkg.mkdir(exist_ok=True)
-
     # Adjust relative imports from `from .` to `from ..` inside `prisma/models/_common.py`.
     common_source = "".join(header_chunks)
     common_source = (
@@ -381,8 +465,8 @@ def optimize_models(prisma_dir: Path) -> int:
         f"{MARKER}\n" + common_source + "\nfrom . import log, _created_partial_types\n"
     )
     ast.parse(common_source)
-    (models_pkg / "_common.py").write_text(common_source, encoding="utf-8")
 
+    generated_files: dict[str, str] = {"_common.py": common_source}
     for model_name, chunks in model_chunks.items():
         mod_source = (
             f"{MARKER}\n"
@@ -392,7 +476,7 @@ def optimize_models(prisma_dir: Path) -> int:
             + "\nfrom .. import models, actions\n"
         )
         ast.parse(mod_source)
-        (models_pkg / f"_m_{model_name}.py").write_text(mod_source, encoding="utf-8")
+        generated_files[f"_m_{model_name}.py"] = mod_source
 
     model_names = sorted(model_chunks)
     proxy_source = (
@@ -430,7 +514,29 @@ def optimize_models(prisma_dir: Path) -> int:
         "    return sorted(set(globals()) | set(_MODEL_NAMES))\n"
     )
     ast.parse(proxy_source)
-    (models_pkg / "__init__.py").write_text(proxy_source, encoding="utf-8")
+    generated_files["__init__.py"] = proxy_source
+
+    staging_dir = Path(tempfile.mkdtemp(prefix=".models.", dir=prisma_dir))
+    backup_dir: Path | None = None
+    try:
+        for filename, content in generated_files.items():
+            (staging_dir / filename).write_text(content, encoding="utf-8")
+
+        if models_pkg.exists():
+            backup_dir = Path(tempfile.mkdtemp(prefix=".models.old.", dir=prisma_dir))
+            backup_dir.rmdir()
+            os.replace(models_pkg, backup_dir)
+
+        os.replace(staging_dir, models_pkg)
+    except BaseException:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        if backup_dir is not None and backup_dir.exists() and not models_pkg.exists():
+            os.replace(backup_dir, models_pkg)
+        raise
+    else:
+        if backup_dir is not None and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
     models_path.unlink()
     return removed_rebuilds
 
@@ -441,8 +547,6 @@ def optimize_client(prisma_dir: Path) -> int:
     source = client_path.read_text(encoding="utf-8")
     if MARKER in source:
         return 0
-
-    import re
 
     pattern = re.compile(
         r"^        self\.([A-Za-z0-9_]+) = actions\.([A-Za-z0-9_]+)\[models\.([A-Za-z0-9_]+)\]\(self, models\.\3\)\n$",
@@ -458,10 +562,12 @@ def optimize_client(prisma_dir: Path) -> int:
         out_lines.append(line)
 
     if not bindings:
-        return 0
+        raise RuntimeError(
+            "prisma/client.py did not match expected Prisma.__init__ model-action pattern"
+        )
 
     new_source = "".join(out_lines)
-    # Attach lazy __getattr__ on Prisma right after `Client = Prisma` (or end of file).
+    # Attach lazy __getattr__ on Prisma at end of file.
     hook_code = (
         f"\n_PRISMA_MODEL_ACTIONS = {bindings!r}\n\n"
         "def _prisma_getattr(self, name: str):\n"
@@ -478,7 +584,7 @@ def optimize_client(prisma_dir: Path) -> int:
     )
     new_source += hook_code
     ast.parse(new_source)
-    client_path.write_text(new_source, encoding="utf-8")
+    _atomic_write_text(client_path, new_source)
     return len(bindings)
 
 
@@ -486,35 +592,83 @@ def optimize_init(prisma_dir: Path) -> bool:
     """Defer ``prisma.client``/``prisma.models``/``prisma.types`` imports in ``prisma/__init__.py``.
 
     Services that only import ``prisma.enums`` or ``prisma.errors`` then skip
-    loading the generated client, models, and httpx altogether.
+    loading the generated client, models, and httpx altogether, while trailing
+    package setup (such as ``setup_logging()``) and public/wildcard exports stay
+    intact.
     """
     init_path = prisma_dir / "__init__.py"
     source = init_path.read_text(encoding="utf-8")
     if MARKER in source:
         return False
 
-    old_block = (
-        "try:\n"
-        "    from .client import *  # noqa: I001, TID251\n"
-        "    from .fields import *  # noqa: TID251\n"
-        "    from . import (\n"
-        "        bases as bases,  # noqa: TID251\n"
-        "        types as types,  # noqa: TID251\n"
-        "        models as models,  # noqa: TID251\n"
-        "        partials as partials,  # noqa: TID251\n"
-        "    )\n"
+    tree = ast.parse(source)
+    target_try: ast.Try | None = None
+    for node in tree.body:
+        if not isinstance(node, ast.Try):
+            continue
+        has_client_star = any(
+            isinstance(stmt, ast.ImportFrom)
+            and stmt.level == 1
+            and stmt.module == "client"
+            and any(alias.name == "*" for alias in stmt.names)
+            for stmt in node.body
+        )
+        if has_client_star:
+            target_try = node
+            break
+
+    if target_try is None or target_try.lineno is None or target_try.end_lineno is None:
+        raise RuntimeError(
+            "prisma/__init__.py did not match expected generated import block"
+        )
+
+    extracted_client_all = _extract_module_all(prisma_dir / "client.py")
+    client_wildcard = list(
+        extracted_client_all if extracted_client_all is not None else ("Prisma",)
     )
-    if old_block not in source:
-        return False
+    client_exports = list(client_wildcard)
+    for fallback_name in _FALLBACK_CLIENT_EXPORTS:
+        if fallback_name not in client_exports:
+            client_exports.append(fallback_name)
+
+    extracted_field_all = _extract_module_all(
+        prisma_dir / "_fields.py"
+    ) or _extract_module_all(prisma_dir / "fields.py")
+    field_wildcard = (
+        list(extracted_field_all) if extracted_field_all is not None else []
+    )
+    field_exports = list(
+        extracted_field_all
+        if extracted_field_all is not None
+        else _FALLBACK_FIELD_EXPORTS
+    )
+
+    eager_star_submodules = ("bases", "types", "models", "partials")
+    lazy_submodules = (
+        *eager_star_submodules,
+        "client",
+        "fields",
+        "actions",
+        "enums",
+    )
+
+    wildcard_exports = sorted(
+        set(eager_star_submodules) | set(client_wildcard) | set(field_wildcard)
+    )
 
     new_block = (
         "import importlib as _importlib\n"
-        "_LAZY_SUBMODULES = frozenset({'bases', 'types', 'models', 'partials', 'client', 'fields', 'actions', 'enums'})\n"
-        "_LAZY_FROM_FIELDS = frozenset({'Json', 'Base64'})\n"
-        "_LAZY_FROM_CLIENT = frozenset({\n"
-        "    'Prisma', 'Client', 'Batch', 'register', 'get_client', 'load_env',\n"
-        "    'HttpConfig', 'DatasourceOverride', 'MODEL_MAPPING',\n"
-        "})\n"
+        f"_LAZY_SUBMODULES = frozenset({sorted(lazy_submodules)!r})\n"
+        f"_LAZY_FROM_FIELDS = frozenset({sorted(field_exports)!r})\n"
+        f"_LAZY_FROM_CLIENT = frozenset({sorted(client_exports)!r})\n"
+        "__all__ = sorted(\n"
+        "    {\n"
+        "        name\n"
+        "        for name in globals()\n"
+        "        if not name.startswith('_') and name != 'TYPE_CHECKING'\n"
+        "    }\n"
+        f"    | set({wildcard_exports!r})\n"
+        ")\n\n\n"
         "def __getattr__(name: str):\n"
         "    if name.startswith('__') and name.endswith('__'):\n"
         "        raise AttributeError(name)\n"
@@ -534,14 +688,14 @@ def optimize_init(prisma_dir: Path) -> bool:
         "            globals()[name] = val\n"
         "            return val\n"
         "    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')\n"
-        "if False:\n"
-        "    pass\n"
     )
-    # Replace the entire `try: ... except ModuleNotFoundError: ...` block cleanly.
-    idx = source.index(old_block)
-    new_source = f"{MARKER}\n" + source[:idx] + new_block
+
+    lines = source.splitlines(keepends=True)
+    prefix = "".join(lines[: target_try.lineno - 1])
+    suffix = "".join(lines[target_try.end_lineno :])
+    new_source = f"{MARKER}\n" + prefix + new_block + suffix
     ast.parse(new_source)
-    init_path.write_text(new_source, encoding="utf-8")
+    _atomic_write_text(init_path, new_source)
     return True
 
 
@@ -626,7 +780,7 @@ def optimize_builder(prisma_dir: Path) -> bool:
         old_loop, new_loop, 1
     )
     ast.parse(new_source)
-    builder_path.write_text(new_source, encoding="utf-8")
+    _atomic_write_text(builder_path, new_source)
     return True
 
 
