@@ -243,15 +243,16 @@ def test_an_inner_opt_out_leaves_the_reply_around_it_rewritten():
 def test_a_long_run_without_spaces_is_rewritten_in_one_pass():
     """An MCP caller's own text is echoed into replies and rewritten on the
     event loop, so a long run of scheme characters costs one pass rather than
-    one per position in it: unbounded, this took seconds."""
+    one per position in it: unbounded, this took seconds of CPU. Timed in the
+    thread's CPU time, which a stalled runner doesn't add to."""
     text = "a-" * 45_000 + " Open /library."
 
-    started = time.perf_counter()
+    started = time.thread_time()
     sent = _as_sent(ErrorResponse(message=text), external=True)["message"]
-    elapsed = time.perf_counter() - started
+    spent = time.thread_time() - started
 
     assert sent.endswith(f" Open {APP}/library.")
-    assert elapsed < 1.0
+    assert spent < 1.0
 
 
 def test_text_past_the_cap_reaches_an_external_caller_as_written():
