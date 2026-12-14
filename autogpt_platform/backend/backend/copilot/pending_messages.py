@@ -58,8 +58,8 @@ PENDING_BUFFER_FULL_REFUSAL = (
 
 # Ephemeral buffer: undrained messages are safe to drop at TTL expiry.
 _PENDING_KEY_PREFIX = "copilot:pending:"
-# Reports from other chats wait beside the buffer, for the next turn rather than
-# the running one, so Stop, the cap and the buffer's hour never reach them.
+# Reports from other chats wait beside the buffer, so Stop, the cap and the
+# buffer's hour never reach them. Documented in docs/platform/rate-limits.md.
 _REPORTS_KEY_PREFIX = "copilot:pending-reports:"
 MAX_PENDING_REPORTS = 50
 REPORT_TTL_SECONDS = 24 * 3600
@@ -164,10 +164,6 @@ class PendingMessage(BaseModel):
 def is_report_row(metadata: dict[str, Any] | None) -> bool:
     """Whether a stored row is a report from another chat, not the user's words."""
     return metadata is not None and REPORT_METADATA_KEY in metadata
-
-
-def _reports_key(session_id: str) -> str:
-    return f"{_REPORTS_KEY_PREFIX}{session_id}"
 
 
 def _buffer_key(session_id: str) -> str:
@@ -421,6 +417,10 @@ async def push_pending_report(session_id: str, message: PendingMessage) -> int:
         f"(reports waiting={length})"
     )
     return length
+
+
+def _reports_key(session_id: str) -> str:
+    return f"{_REPORTS_KEY_PREFIX}{session_id}"
 
 
 async def push_pending_message_if_session_running(

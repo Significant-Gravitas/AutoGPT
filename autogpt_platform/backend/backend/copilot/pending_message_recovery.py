@@ -45,6 +45,8 @@ async def restore_pending_messages(
 ) -> None:
     """Put accepted messages ahead of newer arrivals without evicting either,
     each back in the list it came from."""
+    if not messages:
+        return
     reports = [message for message in messages if message.report is not None]
     messages = [message for message in messages if message.report is None]
     redis = await get_redis_async()

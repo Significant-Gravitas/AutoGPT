@@ -29,6 +29,7 @@ export function ReportRow({ report, content, readOnly }: Props) {
               size={14}
               tone="subtle"
               className="shrink-0"
+              aria-hidden="true"
             />
             <Text as="span" variant="small" weight="medium" tone="secondary">
               {report.title}
@@ -54,6 +55,7 @@ export function ReportRow({ report, content, readOnly }: Props) {
             variant="small"
             mono
             tone="body"
+            translate="no"
             className="break-words whitespace-pre-wrap"
           >
             {content}

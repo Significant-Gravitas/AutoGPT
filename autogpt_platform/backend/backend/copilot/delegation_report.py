@@ -44,15 +44,6 @@ _CLAIM_PREFIX = "copilot:delegation-report:"
 _JUDGED_AS = "get_sub_session_result"
 
 
-class _Outcome(BaseModel):
-    # Follows the sender's name: "finished", "is waiting on your answer".
-    title: str
-    # The Expert's own words the note carries, which the judge reads first.
-    words: str = ""
-    # Our text after the title, never judged.
-    detail: str = ""
-
-
 async def report_to_delegator(
     user_id: str, session_id: str, turn_id: str, *, failed: bool
 ) -> None:
@@ -101,7 +92,7 @@ async def _report(user_id: str, session_id: str, turn_id: str, *, failed: bool) 
     )
 
 
-async def _outcome(user_id: str, session: ChatSession, *, failed: bool) -> _Outcome:
+async def _outcome(user_id: str, session: ChatSession, *, failed: bool) -> "_Outcome":
     reviews = await review_db().get_pending_reviews_for_chat_session(
         session.session_id, user_id
     )
@@ -122,7 +113,7 @@ async def _outcome(user_id: str, session: ChatSession, *, failed: bool) -> _Outc
     return _Outcome(title="finished", words=closing)
 
 
-def _note(name: str, session_id: str, outcome: _Outcome, *, held: bool) -> str:
+def _note(name: str, session_id: str, outcome: "_Outcome", *, held: bool) -> str:
     """What Otto reads; ``report_block`` wraps it."""
     headline = f"{escape_prompt_xml_tags(name)} {outcome.title}"
     if outcome.words and not held:
@@ -135,6 +126,15 @@ def _note(name: str, session_id: str, outcome: _Outcome, *, held: bool) -> str:
     if held:
         pointer = f"The content judge held its words. {pointer}"
     return f"{headline}\n(From the chat {session_id}. {pointer})"
+
+
+class _Outcome(BaseModel):
+    # Follows the sender's name: "finished", "is waiting on your answer".
+    title: str
+    # The Expert's own words the note carries, which the judge reads first.
+    words: str = ""
+    # Our text after the title, never judged.
+    detail: str = ""
 
 
 def _this_turn(session: ChatSession) -> list[ChatMessage]:
