@@ -62,15 +62,20 @@ async def test_exact_live_alert_source_is_deliverable() -> None:
 
 
 @pytest.fixture
-def condition_locks(monkeypatch: pytest.MonkeyPatch) -> None:
+def condition_locks(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     """The conditions' locks a finalize takes, without a database
-    (`send_holds_nothing_db_test` takes them for real)."""
+    (`send_holds_nothing_db_test` takes them for real), and the transaction
+    they are held in."""
+    tx = MagicMock()
+    tx.alertcondition.update_many = AsyncMock()
+    tx.user.update_many = AsyncMock()
 
     @asynccontextmanager
     async def held(_condition_ids, client=None):
-        yield
+        yield tx
 
     monkeypatch.setattr(alerts_module, "alert_condition_delivery_barriers", held)
+    return tx
 
 
 @pytest.mark.asyncio
@@ -94,20 +99,36 @@ async def test_alert_finalizer_is_exact_and_compare_and_swap() -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("condition_locks")
 async def test_older_briefing_cannot_move_cadence_backwards() -> None:
-    tx = MagicMock()
-    tx.alertcondition.update_many = AsyncMock()
-    tx.user.update_many = AsyncMock()
-    context = MagicMock()
-    context.__aenter__ = AsyncMock(return_value=tx)
-    context.__aexit__ = AsyncMock(return_value=False)
+    """With no condition to mark, only the user's last briefing is stamped,
+    in no transaction of its own."""
     fake_prisma = MagicMock()
-    fake_prisma.tx.return_value = context
+    fake_prisma.user.update_many = AsyncMock()
     with patch("backend.data.alerts.prisma", fake_prisma):
         await finalize_briefing_delivery("user-1", [], [NotificationScope()], NOW, NOW)
 
-    where = tx.user.update_many.await_args.kwargs["where"]
+    where = fake_prisma.user.update_many.await_args.kwargs["where"]
     assert where["OR"] == [
         {"lastBriefingAt": None},
         {"lastBriefingAt": {"lt": NOW}},
     ]
-    assert tx.user.update_many.await_args.kwargs["data"] == {"lastBriefingAt": NOW}
+    assert fake_prisma.user.update_many.await_args.kwargs["data"] == {
+        "lastBriefingAt": NOW
+    }
+    fake_prisma.tx.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_briefing_is_finalized_in_its_locks_own_transaction(
+    condition_locks: MagicMock,
+) -> None:
+    """Its conditions and the user's last briefing are stamped in the
+    transaction their locks are held in, opening no second one."""
+    fake_prisma = MagicMock()
+    with patch("backend.data.alerts.prisma", fake_prisma):
+        await finalize_briefing_delivery(
+            "user-1", ["condition-1"], [NotificationScope()], NOW, NOW
+        )
+
+    condition_locks.alertcondition.update_many.assert_awaited_once()
+    condition_locks.user.update_many.assert_awaited_once()
+    fake_prisma.tx.assert_not_called()
