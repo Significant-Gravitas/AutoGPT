@@ -111,9 +111,22 @@ def _api(*, server_linked: bool = True, user_linked: bool = True) -> MagicMock:
     return api
 
 
-@contextlib.asynccontextmanager
-async def _allow_live_access(*_args, **_kwargs):
-    yield True
+@contextlib.contextmanager
+def _no_database():
+    """This process's Prisma client as the bot has it: never connected
+    (`AppService.lifespan` connects Redis only). Any use of it inside fails
+    the test, so a check made locally, from `backend.data.tenancy`, instead
+    of over RPC can't pass."""
+    from backend.data import db
+
+    def touched(*_args, **_kwargs):
+        raise AssertionError("Prisma was used in a process with no database")
+
+    with contextlib.ExitStack() as stack:
+        for name in ("tx", "query_raw", "execute_raw", "query_first", "_execute"):
+            if hasattr(db.prisma, name):
+                stack.enter_context(patch.object(db.prisma, name, new=touched))
+        yield
 
 
 def _chat_session(title: str | None):
@@ -1022,6 +1035,8 @@ class TestBatching:
 
     @pytest.mark.asyncio
     async def test_channel_thread_renames_from_generated_chat_title(self):
+        """Its chat is in an org: the access check goes to the database
+        manager, and nothing here touches Prisma."""
         api = _api()
 
         async def title_stream(*args, **kwargs):
@@ -1046,14 +1061,17 @@ class TestBatching:
                 new=get_session,
             ),
             patch(
-                "backend.copilot.bot.turn_stream.live_resource_access_barrier",
-                new=_allow_live_access,
+                "backend.copilot.bot.turn_stream.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
             ),
             patch(
                 "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
+            _no_database(),
         ):
             await handler._stream_batch(
                 [PendingMessage(username="Bently", user_id="u1", text="hi")],
@@ -1108,8 +1126,10 @@ class TestBatching:
                 new=get_session,
             ),
             patch(
-                "backend.copilot.bot.turn_stream.live_resource_access_barrier",
-                new=_allow_live_access,
+                "backend.copilot.bot.turn_stream.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
             ),
             patch(
                 "backend.copilot.bot.turn_stream.sleep",
@@ -1162,8 +1182,10 @@ class TestBatching:
                 new=get_session,
             ),
             patch(
-                "backend.copilot.bot.turn_stream.live_resource_access_barrier",
-                new=_allow_live_access,
+                "backend.copilot.bot.turn_stream.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
             ),
             patch(
                 "backend.copilot.bot.turn_stream.sleep",

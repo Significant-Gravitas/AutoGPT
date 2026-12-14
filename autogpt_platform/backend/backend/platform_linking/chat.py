@@ -37,8 +37,10 @@ from backend.copilot.service import EmptyUserMessage, normalise_user_message
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.tree import root_envelope
 from backend.copilot.turn_queue import count_inflight_turns
+from backend.data.acting_for import acting_for
 from backend.data.db_accessors import (
     acquire_named_lease,
+    credit_db,
     orgs_db,
     platform_linking_db,
     release_live_lease,
@@ -47,7 +49,7 @@ from backend.data.db_accessors import (
 from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.data.lease_mode import is_unheld
-from backend.data.tenancy import has_live_resource_access, live_resource_access_barrier
+from backend.data.tenancy import ResourceAccess
 from backend.data.user import is_user_banned
 from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
@@ -330,6 +332,23 @@ async def resolve_chat_owner(request: BotChatRequest) -> str:
     )
 
 
+async def _may(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
+) -> bool:
+    """Whether *user_id* may still act with *access* there, asked of the
+    database manager. This process has no database of its own
+    (`AppService.lifespan` connects Redis only), so a check from
+    `backend.data.tenancy` would reach a client that isn't connected; and
+    the writes that follow go through the database manager too, checked in
+    their own call where they name a scope (`acting_for`)."""
+    return await credit_db().has_live_resource_access(
+        user_id, organization_id, team_id, access
+    )
+
+
 @asynccontextmanager
 async def _live_platform_link(
     platform: str,
@@ -396,13 +415,11 @@ async def upload_workspace_file(
     try:
 
         async def write_upload():
-            async with live_resource_access_barrier(
-                owner_user_id, org_id, team_id, "create"
-            ) as allowed:
-                if not allowed:
-                    raise NotFoundError(
-                        "The session for the uploaded files no longer exists."
-                    )
+            if not await _may(owner_user_id, org_id, team_id, "create"):
+                raise NotFoundError(
+                    "The session for the uploaded files no longer exists."
+                )
+            with acting_for(owner_user_id, org_id, team_id, "create"):
                 workspace = await workspace_db().get_or_create_workspace(owner_user_id)
                 manager = WorkspaceManager(
                     owner_user_id,
@@ -474,27 +491,24 @@ async def _resolve_or_create_session(
         ):
             session = None
     if session is None:
-        async with live_resource_access_barrier(
-            owner_user_id, org_id, team_id, "create"
-        ) as allowed:
-            if not allowed:
-                raise NotFoundError("The selected workspace is no longer available.")
-            llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
-                owner_user_id
-            )
-            session = await create_chat_session(
-                owner_user_id,
-                dry_run=False,
-                organization_id=org_id,
-                team_id=team_id,
-                source_platform=source_platform,
-                llm_auth_provider=llm_auth_provider,
-                llm_credential_id=llm_credential_id,
-                expert_id=expert_id,
-            )
-            if not _session_in_scope(session, org_id, team_id):
-                raise NotFoundError("The selected workspace is no longer available.")
-    elif not await has_live_resource_access(
+        if not await _may(owner_user_id, org_id, team_id, "create"):
+            raise NotFoundError("The selected workspace is no longer available.")
+        llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
+            owner_user_id
+        )
+        session = await create_chat_session(
+            owner_user_id,
+            dry_run=False,
+            organization_id=org_id,
+            team_id=team_id,
+            source_platform=source_platform,
+            llm_auth_provider=llm_auth_provider,
+            llm_credential_id=llm_credential_id,
+            expert_id=expert_id,
+        )
+        if not _session_in_scope(session, org_id, team_id):
+            raise NotFoundError("The selected workspace is no longer available.")
+    elif not await _may(
         owner_user_id, session.organization_id, session.team_id, "execute"
     ):
         raise NotFoundError("The selected workspace is no longer available.")
@@ -612,11 +626,13 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
         session_id = session.session_id
         model, notice = await resolve_turn_model(owner_user_id, request.model, session)
 
-        async with live_resource_access_barrier(
+        if not await _may(
             owner_user_id, session.organization_id, session.team_id, "execute"
-        ) as allowed:
-            if not allowed:
-                raise NotFoundError("The selected workspace is no longer available.")
+        ):
+            raise NotFoundError("The selected workspace is no longer available.")
+        with acting_for(
+            owner_user_id, session.organization_id, session.team_id, "execute"
+        ):
             try:
                 async with acquire_turn_slot(
                     owner_user_id, session_id, capacity=inflight_cap
@@ -813,37 +829,34 @@ async def list_user_chats(
 
     async def list_linked_chats() -> ListUserChatsResponse:
         org_id, team_id = await _default_scope(owner_user_id)
-        async with live_resource_access_barrier(
-            owner_user_id, org_id, team_id, "view"
-        ) as allowed:
-            if not allowed:
-                raise NotFoundError("The selected workspace is no longer available.")
-            sessions, total = await get_user_sessions(
-                owner_user_id,
-                limit=safe_limit,
-                offset=safe_offset,
-                organization_id=org_id,
-                team_id=team_id,
-                team_ids=[team_id] if team_id is not None else [],
-            )
-            visible_sessions = [
-                session
-                for session in sessions
-                if (session.organization_id, session.team_id) == (org_id, team_id)
-            ]
-            if len(visible_sessions) != len(sessions):
-                total = len(visible_sessions)
-            return ListUserChatsResponse(
-                sessions=[
-                    ChatSessionSummary(
-                        session_id=s.session_id,
-                        title=s.title,
-                        updated_at=s.updated_at,
-                    )
-                    for s in visible_sessions
-                ],
-                total=total,
-            )
+        if not await _may(owner_user_id, org_id, team_id, "view"):
+            raise NotFoundError("The selected workspace is no longer available.")
+        sessions, total = await get_user_sessions(
+            owner_user_id,
+            limit=safe_limit,
+            offset=safe_offset,
+            organization_id=org_id,
+            team_id=team_id,
+            team_ids=[team_id] if team_id is not None else [],
+        )
+        visible_sessions = [
+            session
+            for session in sessions
+            if (session.organization_id, session.team_id) == (org_id, team_id)
+        ]
+        if len(visible_sessions) != len(sessions):
+            total = len(visible_sessions)
+        return ListUserChatsResponse(
+            sessions=[
+                ChatSessionSummary(
+                    session_id=s.session_id,
+                    title=s.title,
+                    updated_at=s.updated_at,
+                )
+                for s in visible_sessions
+            ],
+            total=total,
+        )
 
     async with _live_platform_link(
         platform.value,
