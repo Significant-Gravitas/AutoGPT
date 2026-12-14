@@ -197,9 +197,11 @@ SERVER_INSTRUCTIONS = (
     "get_agent_building_guide first, check the JSON with validate_agent_graph, "
     "save it with create_agent (edit_agent saves a new version), start it with "
     "run_agent, and read its results with view_agent_output, calling again "
-    "while the run is still going. Runs cost the user's AutoGPT credits, and "
-    "run_agent refuses on a zero balance. Files saved with write_workspace_file "
-    "go to the user's AutoGPT workspace."
+    "while the run is still going. Runs can cost the user's AutoGPT credits, "
+    "and on a zero balance run_agent refuses to start one now; scheduling one "
+    "still works. Files saved with write_workspace_file go to the user's "
+    "AutoGPT workspace. Some tools need permissions your sign-in or key may "
+    "not grant, so you may not see every tool named here."
 )
 
 
