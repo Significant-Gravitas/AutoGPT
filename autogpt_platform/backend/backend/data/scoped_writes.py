@@ -15,8 +15,9 @@ default team takes no lock: no change can end their access there
 (`backend.data.tenancy._live_context_barrier`).
 
 A write commits on its own connections, and a transaction the call opens
-holds only locks and the reads under them unless it was handed out for data
-(`backend.data.tenancy.Borrow`). So once the write has returned, a failure
+holds only locks and the reads under them unless it was borrowed for data,
+by its opener or by code that joined it (`backend.data.tenancy.Borrow`). So
+once the write has returned, a failure
 ending such a transaction doesn't fail the call: the check's own, or one a
 barrier inside the write opened, as a workflow's attachment barrier does where
 the check takes no lock. The transaction records the failure on the call
@@ -25,7 +26,7 @@ counts it (``overran``) and answers: answering with it would have the client
 send the write again, debiting a spend twice or saving a workflow twice. A
 write that outlives the bound has had its locks let go before it commits, so
 a change can land first; that window is counted, not prevented. A transaction
-handed out for data fails the call: what was written through it ended with it.
+borrowed for data fails the call: what was written through it ended with it.
 
 That behaviour, and the bounds on its transaction (30 s, and 10 s per lock
 wait), are the checked write's own (`backend.data.checked_calls`): every other

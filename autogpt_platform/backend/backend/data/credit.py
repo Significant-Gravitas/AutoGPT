@@ -14,7 +14,13 @@ from prisma.enums import (
     SubscriptionTier,
 )
 from prisma.errors import DataError, PrismaError, UniqueViolationError
-from prisma.models import CreditRefundRequest, CreditTransaction, User, UserBalance
+from prisma.models import (
+    CreditRefundRequest,
+    CreditTransaction,
+    OrgCreditTransaction,
+    User,
+    UserBalance,
+)
 from prisma.types import (
     CreditRefundRequestCreateInput,
     CreditTransactionWhereInput,
@@ -158,6 +164,20 @@ CHECKOUT_SESSION_ID_PLACEHOLDER = "{CHECKOUT_SESSION_ID}"
 
 # Stripe caps a USD charge at 8 digits, $999,999.99 (https://stripe.com/docs/currencies).
 MAX_TOP_UP_AMOUNT = 99_999_900
+
+
+def repeats_the_charge(
+    spent: CreditTransaction | OrgCreditTransaction, cost: int
+) -> bool:
+    """Whether *spent*, the ledger's row under a spend's key, is the charge a
+    resend of that spend repeats: a usage row for the same amount, still
+    active. The org ledger also asks for the same member and team
+    (`backend.data.org_credit`)."""
+    return (
+        spent.type == CreditTransactionType.USAGE
+        and spent.amount == -cost
+        and spent.isActive
+    )
 
 
 def _sanitize_datafast_id(value: str | None) -> str | None:
@@ -932,16 +952,14 @@ class UserCredit(UserCreditBase):
         )
         if spent is None:
             return None
-        if not (
-            spent.type == CreditTransactionType.USAGE
-            and spent.amount == -cost
-            and spent.isActive
-        ):
+        if not repeats_the_charge(spent, cost):
             raise ValueError(
                 f"Spend key {transaction_key} already names another charge on "
                 f"user {user_id}'s ledger"
             )
         if spent.runningBalance is None:
+            # Defensive: the statement that writes a keyed spend's row
+            # records its balance, so none is expected without one.
             return (await self._get_credits(user_id))[0]
         return spent.runningBalance
 

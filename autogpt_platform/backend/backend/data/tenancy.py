@@ -94,15 +94,15 @@ _live_transaction_lease_slots: dict[
 ] = {}
 
 
-# What code handed the request's transaction runs on it
-# (`_RequestTransaction.hand_out`). "data": statements of its own, writes
-# among them, which end with the transaction, so in a checked write a failure
-# ending it fails the call (`live_request_transaction`). "locks": only a
+# What code that opens the request's transaction, or is handed it, runs on it
+# (`live_request_transaction`, `_RequestTransaction.hand_out`). "data":
+# statements of its own, writes among them, which end with the transaction, so
+# in a checked write a failure ending it fails the call. "locks": only a
 # barrier's locks and the reads it makes under them, in its turns. That is a
 # promise: code that borrows for "locks" hands the transaction to nothing that
 # writes, since what the barrier guards must write on its own connection, and
-# each such borrow is reviewed and listed
-# (`backend/util/architecture_lock_borrows_test.py`).
+# each such borrow is reviewed and listed, as is each function that passes its
+# caller's borrow on (`backend/util/architecture_lock_borrows_test.py`).
 Borrow = Literal["data", "locks"]
 
 
@@ -132,12 +132,12 @@ class _RequestTransaction:
         "is_open",
         "opener",
         "joined",
-        "handed_out_for_data",
+        "borrowed_for_data",
         "ended",
         "turn_holder",
     )
 
-    def __init__(self, client: Prisma, tx: Prisma) -> None:
+    def __init__(self, client: Prisma, tx: Prisma, *, borrow: Borrow) -> None:
         self.client = client
         self.tx = tx
         self.turn = asyncio.Lock()
@@ -147,14 +147,16 @@ class _RequestTransaction:
         # one that joined it or reuses locks taken in it, with how many such
         # barriers it is in.
         self.joined: dict[asyncio.Task[object], int] = {}
-        # How many times the transaction was handed out for data (`hand_out`),
-        # to code that may write through it: what it wrote ends with the
-        # transaction (`live_request_transaction`). One count for the
-        # transaction, shared by every task on it, the opener's, the ones that
-        # joined it and the ones they started: a hand-out to another task
-        # fails a checked write too, when it needn't, rather than answer for a
-        # write that may be gone.
-        self.handed_out_for_data = 0
+        # How many times the transaction was handed out for data, to code that
+        # may write through it: what it wrote ends with the transaction
+        # (`live_request_transaction`). The opener's own *borrow* counts, as
+        # each hand-out to code that joins it does (`hand_out`), and anything
+        # but "locks" counts as data, so a kind added later fails safe. One
+        # count for the transaction, shared by every task on it, the opener's,
+        # the ones that joined it and the ones they started: a hand-out to
+        # another task fails a checked write too, when it needn't, rather than
+        # answer for a write that may be gone.
+        self.borrowed_for_data = 0 if borrow == "locks" else 1
         # The tasks `end_joined_tasks` cancelled, already counted.
         self.ended: set[asyncio.Task[object]] = set()
         self.turn_holder: asyncio.Task[object] | None = None
@@ -165,9 +167,10 @@ class _RequestTransaction:
         (`live_request_transaction`, `_request_or_direct_transaction`), to
         run on for *borrow*: a hand-out for anything but "locks" is counted as
         one for data, so a kind added later fails safe. Every hand-out of the
-        transaction goes through here."""
+        transaction to code that joins it goes through here; its opener's
+        borrow is counted when it is opened."""
         if borrow != "locks":
-            self.handed_out_for_data += 1
+            self.borrowed_for_data += 1
         with self.joined_by_current_task():
             yield self.tx
 
@@ -310,9 +313,10 @@ async def live_request_transaction(
     wait for the request's, which waits for the child. Work that outlives the
     request starts without it (`context_without_live_tenancy_scopes`).
 
-    Code that joins the transaction is handed it for *borrow* (`Borrow`): a
-    barrier that only takes its locks and reads under them says "locks", and
-    anything else is counted as borrowing it for data.
+    Code that opens the transaction, or joins one open already, says what it
+    runs on it (*borrow*, `Borrow`): a barrier that only takes its locks and
+    reads under them says "locks", and anything else is counted as borrowing
+    it for data, the opener's own borrow as much as a joiner's.
 
     The request ends a child still inside a barrier it joined before it ends
     the transaction, and waits for a turn under way, even if cancelled again
@@ -326,15 +330,16 @@ async def live_request_transaction(
     change stuck holding a lock then fails the write rather than keeping its
     slot. Any other call keeps the 31 minutes and waits for its locks.
 
-    In a checked write, a transaction this opens that was never handed out for
-    data can't fail the call once the work it guarded has returned: that work
-    committed on its own connections, and the transaction held only locks and
-    the reads under them. A failure ending it, as when it outlived its 30 s
-    and the engine rolled it back, is recorded on the call instead
+    In a checked write, a transaction this opens that was never borrowed for
+    data, by its opener or by code that joined it, can't fail the call once
+    the work it guarded has returned: that work committed on its own
+    connections, and the transaction held only locks and the reads under
+    them. A failure on the way out, as when it outlived its 30 s and the
+    engine rolled it back, is recorded on the call instead
     (`backend.data.checked_calls.transaction_overran`), which logs and counts
     it and answers. That holds for the check's own transaction and for one a
-    barrier inside the write opens. A transaction handed out for data fails
-    the call: what was written through it ended with it."""
+    barrier inside the write opens. A transaction borrowed for data fails the
+    call: what was written through it ended with it."""
     request_client = client or prisma
     active = _active_live_request_transaction.get()
     if active is not None and active.is_open:
@@ -359,7 +364,7 @@ async def live_request_transaction(
                         "SELECT set_config('lock_timeout', $1, true)",
                         f"{OUTSIDE_REQUEST_LOCK_TIMEOUT // timedelta(milliseconds=1)}ms",
                     )
-                opened = _RequestTransaction(request_client, tx)
+                opened = _RequestTransaction(request_client, tx, borrow=borrow)
                 token = _active_live_request_transaction.set(opened)
                 try:
                     yield tx
@@ -380,11 +385,13 @@ async def live_request_transaction(
             bounded
             and guarded_work_returned
             and opened is not None
-            and opened.handed_out_for_data == 0
+            and opened.borrowed_for_data == 0
         ):
             raise
-        # The work it guarded has returned, and wrote nothing through it:
-        # failing the call would have the client send that work again.
+        # The work it guarded has returned, and nothing wrote through it. So
+        # any failure on the way out counts as the transaction's overrun:
+        # ending it, waiting for the tasks that joined it, giving its slot
+        # back. Failing the call would have the client send that work again.
         transaction_overran(error)
 
 
