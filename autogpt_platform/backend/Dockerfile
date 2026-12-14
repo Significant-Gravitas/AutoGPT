@@ -210,8 +210,8 @@ COPY --from=docs-filter /docs /app/docs
 # and generate the build-time lazy block manifest so services avoid eagerly
 # importing all ~695 blocks at startup.
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
-    poetry install --no-ansi --only-root \
-    && poetry run generate-block-manifest
+    poetry install --no-ansi --only-root
+RUN poetry run generate-block-manifest
 
 # The skills catalog publish-skills-catalog publishes, last so an edit to it
 # rebuilds only this layer.
