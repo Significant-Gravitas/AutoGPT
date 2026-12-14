@@ -1604,14 +1604,16 @@ async def agent_graph_view_barrier(
 async def alert_condition_delivery_barriers(
     condition_ids: list[str] | set[str] | tuple[str, ...],
     client: Prisma | None = None,
-) -> AsyncIterator[None]:
+) -> AsyncIterator[Prisma]:
+    """The shared side of each condition's lock, held in a transaction of its
+    own, which it yields for writes to make under them."""
     request_client = client or prisma
     async with request_client.tx(timeout=LIVE_ACTION_TRANSACTION_TIMEOUT) as tx:
         for condition_id in sorted(set(condition_ids)):
             await _lock_advisory_scope(
                 tx, f"alert-condition:{condition_id}", shared=True
             )
-        yield
+        yield tx
 
 
 @asynccontextmanager

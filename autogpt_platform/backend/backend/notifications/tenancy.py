@@ -43,11 +43,15 @@ async def authorized_notification_scopes(
             for scope in remote
         )
     )
-    denied = [scope for scope, ok in zip(remote, allowed) if not ok]
+    denied = scope_keys([scope for scope, ok in zip(remote, allowed) if not ok])
     if denied:
         logger.info(
             "Dropping %s revoked notification scopes for user %s",
             len(denied),
             user_id,
         )
-    return [scope for scope in normalized if scope not in denied]
+    return [
+        scope
+        for scope in normalized
+        if (scope.organization_id, scope.team_id) not in denied
+    ]
