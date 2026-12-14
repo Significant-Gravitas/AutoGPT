@@ -49,6 +49,19 @@ async def test_a_forget_whose_end_cannot_be_recorded_stays_running(
 
 
 @pytest.mark.asyncio
+async def test_a_record_write_that_fails_part_way_writes_nothing(lock_redis) -> None:
+    """A running mark written without the record's expiry would outlive the
+    forget that failed to start."""
+    lock_redis.expire = AsyncMock(side_effect=ConnectionError("redis down"))
+
+    with pytest.raises(forget_marker.ForgetNoteError):
+        async with forget_marker.forgetting("user-a"):
+            pass
+
+    assert not lock_redis.sets.get(forget_marker._key("user-a"))
+
+
+@pytest.mark.asyncio
 async def test_a_forget_that_died_a_day_ago_still_keeps_blocks_out(
     lock_redis,
 ) -> None:
@@ -89,9 +102,24 @@ async def test_without_a_forget_only_blocks_older_than_a_day_go(lock_redis) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_damaged_record_keeps_no_block(lock_redis) -> None:
+@pytest.mark.parametrize(
+    "member",
+    [
+        "ended|not a time",
+        "ended|2026-12-01T12:00:00",
+        "running|2026-12-01T12:00:00|x",
+        "since|2026-12-01T12:00:00",
+    ],
+    ids=[
+        "garbled",
+        "ended-without-timezone",
+        "running-without-timezone",
+        "since-without-timezone",
+    ],
+)
+async def test_a_damaged_record_keeps_no_block(lock_redis, member) -> None:
     with_forget_record(lock_redis, "user-a", began=_LONG_AGO)
-    lock_redis.sets[forget_marker._key("user-a")].add("ended|not a time")
+    lock_redis.sets[forget_marker._key("user-a")].add(member)
 
     assert await forget_marker.keep_blocks_sent_after("user-a") is None
 

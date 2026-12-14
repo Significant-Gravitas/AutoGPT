@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
-from pydantic import BaseModel, TypeAdapter
+from pydantic import AwareDatetime, BaseModel, TypeAdapter
 
 from backend.data.redis_client import get_redis_async
 
@@ -56,7 +56,7 @@ async def forgetting(user_id: str) -> AsyncIterator[None]:
     leaves it running, so no chat keeps a block until ``_RUNNING_LIMIT``."""
     running = f"{_RUNNING}|{_now()}|{secrets.token_hex(8)}"
     try:
-        await _add(user_id, running)
+        await _write(user_id, running)
     except Exception as exc:
         raise ForgetNoteError("could not record the memory forget") from exc
     try:
@@ -79,7 +79,7 @@ async def keep_blocks_sent_after(user_id: str) -> datetime | None:
         )
         record = _Record.read(members)
         if record.since is None:
-            await _add(user_id, f"{_SINCE}|{now.isoformat()}")
+            await _write(user_id, f"{_SINCE}|{now.isoformat()}")
             return None
     except Exception:
         logger.warning("Could not read the memory forget record", exc_info=True)
@@ -94,14 +94,8 @@ async def keep_blocks_sent_after(user_id: str) -> datetime | None:
 
 
 async def _record_end(user_id: str, running: str) -> None:
-    # The end goes in before the running mark comes out, so a failure between
-    # them leaves the forget running rather than unrecorded.
     try:
-        await _add(user_id, f"{_ENDED}|{_now()}")
-        redis = await asyncio.wait_for(get_redis_async(), _REDIS_TIMEOUT_SECONDS)
-        await asyncio.wait_for(
-            redis.srem(_key(user_id), running), _REDIS_TIMEOUT_SECONDS
-        )
+        await _write(user_id, f"{_ENDED}|{_now()}", replacing=running)
     except Exception:
         logger.warning(
             "Could not record a memory forget's end; the user's chats keep no "
@@ -110,14 +104,17 @@ async def _record_end(user_id: str, running: str) -> None:
         )
 
 
-async def _add(user_id: str, member: str) -> None:
+async def _write(user_id: str, member: str, *, replacing: str | None = None) -> None:
+    # One transaction: a member left without the record's expiry, or a running
+    # mark gone without its end, would outlive what it records.
     redis = await asyncio.wait_for(get_redis_async(), _REDIS_TIMEOUT_SECONDS)
     key = _key(user_id)
-    await asyncio.wait_for(redis.sadd(key, member), _REDIS_TIMEOUT_SECONDS)
-    await asyncio.wait_for(
-        redis.expire(key, int(_RECORD_LIFETIME.total_seconds())),
-        _REDIS_TIMEOUT_SECONDS,
-    )
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.sadd(key, member)
+        if replacing is not None:
+            pipe.srem(key, replacing)
+        pipe.expire(key, int(_RECORD_LIFETIME.total_seconds()))
+        await asyncio.wait_for(pipe.execute(), _REDIS_TIMEOUT_SECONDS)
 
 
 def _now() -> str:
@@ -151,4 +148,5 @@ class _Record(BaseModel):
 
 
 _MEMBER = TypeAdapter(str)
-_TIME = TypeAdapter(datetime)
+# A member without a timezone is damaged: compared with an aware time, it raises.
+_TIME = TypeAdapter(AwareDatetime)

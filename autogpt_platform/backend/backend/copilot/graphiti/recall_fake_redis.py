@@ -1,6 +1,6 @@
 """The recall tests' in-memory Redis. Not collected by pytest."""
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 
 from backend.copilot.dream.locks import EXTEND_SCRIPT, UNLOCK_SCRIPT
@@ -65,6 +65,10 @@ class FakeRedis:
         self.ttls[key] = int(ttl_seconds)
         return key in self.values
 
+    def pipeline(self, *, transaction: bool) -> "FakeTransaction":
+        assert transaction, "only transactions are modelled"
+        return FakeTransaction(self)
+
     async def eval(self, script: str, numkeys: int, key: str, *args: object) -> int:
         token, *rest = (str(arg) for arg in args)
         if self.values.get(key) != token:
@@ -76,6 +80,41 @@ class FakeRedis:
             self.ttls[key] = int(rest[0])
             return 1
         raise NotImplementedError("FakeRedis runs only the lock scripts")
+
+
+class FakeTransaction:
+    """A ``pipeline(transaction=True)``: its commands run on ``execute``,
+    all or none, as MULTI/EXEC applies them."""
+
+    def __init__(self, redis: FakeRedis) -> None:
+        self._redis = redis
+        self._queued: list[Callable[[], Awaitable[object]]] = []
+
+    async def __aenter__(self) -> "FakeTransaction":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self._queued.clear()
+
+    def sadd(self, name: str, *values: object) -> None:
+        self._queued.append(lambda: self._redis.sadd(name, *values))
+
+    def srem(self, name: str, *values: object) -> None:
+        self._queued.append(lambda: self._redis.srem(name, *values))
+
+    def expire(self, key: str, ttl_seconds: int) -> None:
+        self._queued.append(lambda: self._redis.expire(key, ttl_seconds))
+
+    async def execute(self) -> list[object]:
+        sets = {name: set(bucket) for name, bucket in self._redis.sets.items()}
+        ttls = dict(self._redis.ttls)
+        try:
+            return [await run() for run in self._queued]
+        except Exception:
+            self._redis.sets, self._redis.ttls = sets, ttls
+            raise
+        finally:
+            self._queued.clear()
 
 
 def with_forget_record(
