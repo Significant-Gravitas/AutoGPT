@@ -700,6 +700,46 @@ async def test_a_padded_id_reaches_the_tool_as_it_was_checked(
     assert execute.await_args.kwargs["parent_id"] == "folder-1"
 
 
+@pytest.mark.parametrize(
+    ("tool", "args", "blank"),
+    [
+        (
+            "move_folder",
+            {"folder_id": "folder-1", "target_parent_id": "   "},
+            "target_parent_id",
+        ),
+        (
+            "move_agents_to_folder",
+            {"agent_ids": ["agent-1"], "folder_id": "   "},
+            "folder_id",
+        ),
+    ],
+)
+async def test_a_blank_folder_target_reaches_the_tool_as_sent(
+    mocker: pytest_mock.MockerFixture,
+    no_tenancy_lookups: mock.AsyncMock,
+    tool: str,
+    args: dict[str, Any],
+    blank: str,
+):
+    """A blank target names no folder, and the tool looks it up and answers
+    not found; stripped to "", it would read as no folder and write one."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes(tool)),
+    )
+    execute = mocker.patch.object(
+        type(TOOL_REGISTRY[tool]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
+
+    await _call(tool, args)
+
+    assert execute.await_args.kwargs[blank] == "   "
+
+
 @pytest.mark.parametrize("billing", [False, True], ids=["billing off", "billing on"])
 async def test_platform_info_reaches_a_client_without_ottos_instructions(
     mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock, billing: bool

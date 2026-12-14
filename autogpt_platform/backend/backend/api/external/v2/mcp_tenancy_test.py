@@ -195,22 +195,37 @@ async def test_an_id_is_checked_the_way_the_tool_reads_it(library: MagicMock):
     library.get_folder.assert_awaited_once_with("folder-1", USER)
 
 
-def test_the_tool_gets_each_checked_id_stripped():
+@pytest.mark.parametrize(
+    ("tool", "sent", "received"),
+    [
+        (
+            "move_agents_to_folder",
+            {"agent_ids": [" agent-1", "agent-2 "], "folder_id": "  f-1 ", "n": " k "},
+            {"agent_ids": ["agent-1", "agent-2"], "folder_id": "f-1", "n": " k "},
+        ),
+        (
+            "move_agents_to_folder",
+            {"agent_ids": ["agent-1", "  "], "folder_id": "   "},
+            {"agent_ids": ["agent-1", "  "], "folder_id": "   "},
+        ),
+        (
+            "move_folder",
+            {"folder_id": " f-1 ", "target_parent_id": "   "},
+            {"folder_id": "f-1", "target_parent_id": "   "},
+        ),
+    ],
+    ids=["padded ids", "blank agent and folder ids", "a blank target folder"],
+)
+def test_the_tool_gets_each_checked_id_stripped(tool: str, sent: dict, received: dict):
     """The handler strips before the check, so the id that passed is the one
-    the tool reads; an argument the check doesn't read is left as sent."""
-    args = {
-        "agent_ids": [" agent-1", "agent-2 "],
-        "folder_id": "  folder-1 ",
-        "note": "  kept ",
-    }
+    the tool reads. A blank id stays as sent, so the tool answers it as not
+    found rather than reading "" as no folder; an argument the check doesn't
+    read is left alone."""
+    args = {k: list(v) if isinstance(v, list) else v for k, v in sent.items()}
 
-    strip_tenanted_ids("move_agents_to_folder", args)
+    strip_tenanted_ids(tool, args)
 
-    assert args == {
-        "agent_ids": ["agent-1", "agent-2"],
-        "folder_id": "folder-1",
-        "note": "  kept ",
-    }
+    assert args == received
 
 
 async def test_a_run_in_another_organization_is_not_found(runs: MagicMock):

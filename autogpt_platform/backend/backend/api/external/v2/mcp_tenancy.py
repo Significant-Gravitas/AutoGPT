@@ -102,13 +102,16 @@ UNTENANTED_ARGS: dict[str, dict[str, str]] = {
 
 def strip_tenanted_ids(tool_name: str, args: dict[str, Any]) -> None:
     """Strip, in place, each id `check_ids_in_tenant` reads, so the tool gets
-    the id that was checked: a padded one would pass and then miss."""
+    the id that was checked: a padded one would pass and then miss.
+
+    A blank id names nothing and stays as sent, for the tool to answer as not
+    found: stripped to "", a tool reads it as no folder at all."""
     for arg in TENANTED_ARGS.get(tool_name, {}):
         value = args.get(arg)
         if isinstance(value, str):
-            args[arg] = value.strip()
+            args[arg] = value.strip() or value
         elif isinstance(value, list):
-            args[arg] = [v.strip() if isinstance(v, str) else v for v in value]
+            args[arg] = [(v.strip() or v) if isinstance(v, str) else v for v in value]
 
 
 async def check_ids_in_tenant(
