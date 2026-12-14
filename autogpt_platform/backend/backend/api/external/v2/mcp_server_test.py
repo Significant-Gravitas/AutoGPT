@@ -663,7 +663,7 @@ async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=_token(*_tool_scopes("delete_folder")),
     )
-    mocker.patch("backend.copilot.gate.is_feature_enabled", return_value=True)
+    mocker.patch("backend.copilot.gate.get_flag_variant", return_value=True)
     mocker.patch(
         "backend.copilot.gate.supervise",
         return_value=Judgement(allowed=False, reason="Nobody asked for it."),
