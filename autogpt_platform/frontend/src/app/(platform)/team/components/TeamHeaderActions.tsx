@@ -1,11 +1,16 @@
 "use client";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { CreateExpertDialog } from "@/components/organisms/CreateExpertDialog/CreateExpertDialog";
+import { useTeamHeaderActions } from "./useTeamHeaderActions";
 
 export function TeamHeaderActions() {
+  const { isCreateOpen, createRole, openCreate, closeCreate } =
+    useTeamHeaderActions();
+
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button as="NextLink" href="/raise" variant="secondary" size="small">
+      <Button variant="secondary" size="small" onClick={openCreate}>
         Create an Expert
       </Button>
       <Button
@@ -16,6 +21,11 @@ export function TeamHeaderActions() {
       >
         Hire expert
       </Button>
+      <CreateExpertDialog
+        open={isCreateOpen}
+        onClose={closeCreate}
+        initialRole={createRole}
+      />
     </div>
   );
 }

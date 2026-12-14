@@ -144,7 +144,7 @@ tester.run("no-raw-palette-classes", rule("no-raw-palette-classes"), {
     // ds-colour-exempt.json: a user-picked palette.
     {
       code: `const swatch = "bg-rose-300";`,
-      filename: "src/app/(platform)/raise/components/ColorStep/helpers.ts",
+      filename: "src/components/molecules/ExpertAvatar/color-options.ts",
     },
     // ...or one class a file may keep.
     {

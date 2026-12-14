@@ -1,5 +1,10 @@
-import { OrbitLoader } from "../../../OrbitLoader/OrbitLoader";
-import { Text } from "@/components/atoms/Text/Text";
+import { BlockGridLoader } from "@/components/molecules/BlockGridLoader/BlockGridLoader";
+
+const KICKOFF_STEPS = [
+  "Reading the role and notes you gave them",
+  "Setting up their workspace",
+  "Writing their first message to you",
+];
 
 interface Props {
   expertName?: string;
@@ -7,22 +12,15 @@ interface Props {
 
 export function ExpertKickoffLoader({ expertName }: Props) {
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="flex h-full flex-1 flex-col items-center justify-center gap-4 text-center"
-    >
-      <OrbitLoader size={32} />
-      <div>
-        <Text variant="large" weight="medium" leading="6" tone="primary">
-          {expertName
-            ? `Opening ${expertName}'s workspace`
-            : "Opening workspace"}
-        </Text>
-        <Text variant="body" leading="5" tone="muted" className="mt-1">
-          Your expert is getting ready to start.
-        </Text>
-      </div>
+    <div className="flex h-full flex-1 items-center justify-center">
+      <BlockGridLoader
+        title={
+          expertName
+            ? `Getting ${expertName} ready`
+            : "Getting your expert ready"
+        }
+        steps={KICKOFF_STEPS}
+      />
     </div>
   );
 }
