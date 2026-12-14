@@ -77,7 +77,9 @@ class _Balance:
     async def get_credits(self, user_id: str) -> int:
         return self.credits
 
-    async def spend_credits(self, *, user_id: str, cost: int, metadata) -> int:
+    async def spend_credits(
+        self, *, user_id: str, cost: int, metadata, transaction_key: str | None = None
+    ) -> int:
         assert user_id == "user-1"
         self.credits -= cost
         self.events.append(f"charged {cost}")

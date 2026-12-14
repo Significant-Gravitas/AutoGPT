@@ -92,13 +92,11 @@ from backend.copilot.turn_tracing import (
     turn_origin,
     turn_transaction,
 )
+from backend.data.acting_for import act_for, acting_for
 from backend.data.db_accessors import (
-    UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
     LiveResourceAccessGuard,
-    acquire_named_live_resource_lease,
     context_without_live_leases,
     credit_db,
-    release_live_lease,
 )
 from backend.data.user import account_refusal
 from backend.executor.cluster_lock import ClusterLock
@@ -179,11 +177,18 @@ async def _guard_stream_with_live_access(
     the first check that says no. Checks, not a lease: a turn can wait on the
     model and its tools for minutes, and a lease held that long holds up
     membership changes and the lease slots. The stream runs without the
-    caller's leases, so a lease it takes is a real one."""
+    caller's leases, so a lease it takes is a real one.
+
+    The stream acts for the user there (`act_for`), its clean-up too: each
+    write it makes on the database manager's list, its messages among them,
+    is checked in the call that makes it, and refused once that access is
+    gone. What it pays for usage already made, its debits, is sent as a
+    close-out (`closing_out`), and lands anyway."""
     guard = LiveResourceAccessGuard(
         credit_db(), user_id, organization_id, team_id, "execute"
     )
     provider_context = context_without_live_leases()
+    act_for(provider_context, user_id, organization_id, team_id, "execute")
     try:
         await guard.validate()
         guard.start_heartbeat()
@@ -195,7 +200,10 @@ async def _guard_stream_with_live_access(
             yield event
     finally:
         await guard.stop_heartbeat()
-        with contextlib.suppress(Exception):
+        with (
+            contextlib.suppress(Exception),
+            acting_for(user_id, organization_id, team_id, "execute"),
+        ):
             await stream.aclose()
 
 
@@ -480,12 +488,19 @@ async def _refuse_turn(
     engines end a landed turn with. A scheduled turn's watch sees it too, so
     its streak counts the run as not run rather than as one that tried
     nothing. PostHog hears of it as ``chat_blocked`` for *surface*.
+
+    The save acts for the user in the chat's scope, as the turn's own writes
+    do (`_guard_stream_with_live_access`), so it is refused once their access
+    there is gone: best effort, as the save always is (`record_refusal`).
     """
     track_turn_pause(entry.user_id, pause, surface=surface)
     maybe_append_user_message(
         session, entry.message or None, entry.is_user_message, entry.message_metadata
     )
-    await record_refusal(session, pause)
+    with acting_for(
+        session.user_id, session.organization_id, session.team_id, "execute"
+    ):
+        await record_refusal(session, pause)
     for chunk in (
         StreamStart(messageId=str(uuid.uuid4()), sessionId=entry.session_id),
         StreamTurnPaused.of(pause),
@@ -860,7 +875,6 @@ class CoPilotProcessor:
         # Re-published with the error: the client keys its dialogs on the code.
         error_code: str | None = None
         credential_lease = None
-        dispatch_lease_id: str | None = None
         cost_context_stack = AsyncExitStack()
         scheduled_watch = ScheduledTurnWatch.for_entry(entry)
         credit_turn: CreditBilledTurn | None = None
@@ -979,15 +993,15 @@ class CoPilotProcessor:
                 session.team_id,
             ):
                 raise RuntimeError("copilot_session_tenancy_mismatch")
-            dispatch_lease_id = await acquire_named_live_resource_lease(
-                credit_db(),
+            # Checked once here, before anything starts; each of the turn's
+            # writes is checked again in the call that makes it
+            # (`_guard_stream_with_live_access`).
+            if not await credit_db().has_live_resource_access(
                 session.user_id,
                 session.organization_id,
                 session.team_id,
                 "execute",
-                idle_seconds=UNRENEWED_LIVE_LEASE_IDLE_SECONDS,
-            )
-            if dispatch_lease_id is None:
+            ):
                 raise RuntimeError("workspace_access_revoked")
             cost_context_stack.enter_context(credential_scope(session.organization_id))
             # The allowance, budget and tier checks that set up the turn share
@@ -1267,10 +1281,6 @@ class CoPilotProcessor:
                 turn_id=entry.turn_id,
                 stream=heartbeat_stream,
             )
-            await release_live_lease(
-                credit_db().release_live_resource_lease, dispatch_lease_id
-            )
-            dispatch_lease_id = None
             # Explicit aclose() on early exit: ``async for … break`` does
             # not close the generator, so GeneratorExit would never reach
             # stream_chat_completion_sdk, leaving its stream lock held
@@ -1340,15 +1350,6 @@ class CoPilotProcessor:
             # passed on after the last one.
             deferred = DeferredCancel()
             try:
-                if dispatch_lease_id is not None:
-                    try:
-                        await release_live_lease(
-                            credit_db().release_live_resource_lease, dispatch_lease_id
-                        )
-                    except Exception as release_err:
-                        log.error(
-                            f"Failed to release Copilot dispatch lease: {release_err}"
-                        )
                 if credential_lease is not None:
                     try:
                         await deferred.finish(credential_lease.release())

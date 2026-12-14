@@ -9,7 +9,13 @@ not a body field: a server without the check ignores it, so either side of a
 rollout can go first.
 
 A write sent without a scope is a close-out: a run's final status, its stats,
-a refund. Those land whatever the caller's access is by then.
+a refund. Those land whatever the caller's access is by then. Work that sets
+its scope around everything it does, as an Otto turn does around its stream
+and its tools, sends its close-outs inside `closing_out`.
+
+Some work sets its scope in a context it runs in from then on, rather than
+around a block (`act_for`): an Otto turn's stream, whose steps each run in
+the one context it was given.
 
 Only calls that cross the database manager's RPC surface are checked. A
 process with Prisma connected calls the same functions in process
@@ -25,7 +31,7 @@ see one either.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -72,6 +78,42 @@ def acting_for(
             access=access,
         )
     )
+    try:
+        yield
+    finally:
+        _acting_for.reset(token)
+
+
+def act_for(
+    context: Context,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
+) -> None:
+    """`acting_for` for *context*, a context made for work that runs in it
+    from now on, as a stream's steps do (`Context.run`). It keeps no token to
+    undo, so it sets the scope only there: never in the context its caller
+    runs in, which `Context.run` refuses to enter a second time."""
+    scope = ActingFor(
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        access=access,
+    )
+    context.run(_acting_for.set, scope)
+
+
+@contextmanager
+def closing_out() -> Iterator[None]:
+    """Send the database manager calls made inside without a scope, inside
+    `acting_for` too: close-out writes for work already done, which land
+    whatever the caller's access is by then, such as a turn's debit for what
+    its model used, or a block run's settlement or refund. A scope set
+    around work that makes both kinds of write, as Otto's turns set theirs,
+    would otherwise reach these too, and a refusal would leave the usage
+    unbilled."""
+    token = _acting_for.set(None)
     try:
         yield
     finally:

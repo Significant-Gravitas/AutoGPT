@@ -24,10 +24,12 @@ from backend.copilot.chat_platform_header import strip_chat_platform_header
 from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
+from backend.data.acting_for import acting_for, closing_out
 from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
     chat_db,
-    live_resource_lease,
+    credit_db,
     require_exact_chat_session_scope,
     understanding_db,
 )
@@ -1262,81 +1264,82 @@ async def _update_title_async(
     persistence and cost recording are run as independent best-effort
     steps — a failure in one does not cancel the other, so a flaky
     Prisma call on cost recording never costs us the generated title.
+
+    For a signed-in user, the model call runs while their access to the
+    chat's workspace is checked once a second, and stops when it ends. The
+    title is written acting for them there (`acting_for`), so the write is
+    refused once that access is gone. The model call's cost is a close-out:
+    once the call has finished, the provider has charged for it, so its cost
+    is recorded whatever their access is by then, even when the check after
+    the call says no.
     """
-
-    async def generate_persist_and_record() -> None:
-        if user_id:
-            await require_exact_chat_session_scope(
-                session_id,
-                user_id,
-                organization_id,
-                team_id,
-            )
-        title, response = await _generate_session_title(
-            strip_chat_platform_header(message, bridge_origin=bridge_origin),
-            user_id,
-            session_id,
-        )
-
-        if user_id:
-            try:
-                await require_exact_chat_session_scope(
-                    session_id,
-                    user_id,
-                    organization_id,
-                    team_id,
-                )
-                await update_session_title(
-                    session_id, user_id, title, only_if_empty=True
-                )
-                logger.debug("Generated title for session %s", session_id)
-            except LiveResourceAccessRevoked:
-                raise
-            except Exception as e:
-                logger.warning(
-                    "Failed to persist session title for %s: %s", session_id, e
-                )
-
-        if response is not None:
-            try:
-                await _record_title_generation_cost(
-                    response=response, user_id=user_id, session_id=session_id
-                )
-            except Exception as e:
-                logger.warning(
-                    "Failed to record title generation cost for %s: %s", session_id, e
-                )
-
+    prompt = strip_chat_platform_header(message, bridge_origin=bridge_origin)
     if user_id is None:
-        await generate_persist_and_record()
+        _, response = await _generate_session_title(prompt, user_id, session_id)
+        await _record_title_cost(response, user_id, session_id)
         return
 
     session = await get_chat_session_metadata(session_id, user_id)
     if session is None:
         return
-    organization_id, team_id = session.organization_id, session.team_id
+    scope = (user_id, session.organization_id, session.team_id)
+    guard = LiveResourceAccessGuard(credit_db(), *scope, "execute")
+    # The model call's answer, once it has one. When the check after the call
+    # says no, `guard.run` raises instead of returning it, and the call's cost
+    # still has to be recorded: this is the only way out for it then.
+    finished: list[ChatCompletion | None] = []
+
+    async def generate() -> tuple[str, ChatCompletion | None]:
+        generated = await _generate_session_title(prompt, user_id, session_id)
+        finished.append(generated[1])
+        return generated
+
     try:
-        async with live_resource_lease(
-            user_id,
-            organization_id,
-            team_id,
-            "execute",
-        ) as allowed:
-            if not allowed:
-                return
-            await require_exact_chat_session_scope(
-                session_id,
-                user_id,
-                organization_id,
-                team_id,
-            )
-            action = generate_persist_and_record()
-            if hasattr(allowed, "run"):
-                await allowed.run(action)
-            else:
-                await action
+        await require_exact_chat_session_scope(session_id, *scope)
+        title, response = await guard.run(generate())
     except LiveResourceAccessRevoked:
-        logger.info("Skipped session title after resource access was revoked")
+        logger.info(
+            "Dropped the title for session %s: access to its workspace ended "
+            "while the title was being generated",
+            session_id,
+        )
+        if finished:
+            await _record_title_cost(finished[0], user_id, session_id)
+        return
+    try:
+        with acting_for(*scope, "execute"):
+            await require_exact_chat_session_scope(session_id, *scope)
+            await update_session_title(session_id, user_id, title, only_if_empty=True)
+        logger.debug("Generated title for session %s", session_id)
+    except LiveResourceAccessRevoked:
+        logger.info(
+            "Dropped the title for session %s: access to its workspace ended "
+            "after the title was generated, before it was written",
+            session_id,
+        )
+    except Exception as e:
+        logger.warning("Failed to persist session title for %s: %s", session_id, e)
+    await _record_title_cost(response, user_id, session_id)
+
+
+async def _record_title_cost(
+    response: ChatCompletion | None, user_id: str | None, session_id: str
+) -> None:
+    """Record what a title's model call cost: a close-out, for a call already
+    made, so it is sent without the user's scope (`closing_out`). Defensive
+    today: none of the writes it makes is on the database manager's list, so
+    none is checked; this keeps it landing if one is added."""
+    if response is None:
+        return
+    try:
+        with closing_out():
+            await _record_title_generation_cost(
+                response=response, user_id=user_id, session_id=session_id
+            )
+    except Exception as e:
+        logger.warning(
+            "Failed to record title generation cost for %s: %s", session_id, e
+        )
 
 
 async def assign_user_to_session(
