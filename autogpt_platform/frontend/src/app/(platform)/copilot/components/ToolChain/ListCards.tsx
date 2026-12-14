@@ -135,9 +135,7 @@ export function ScheduleCreatedCard({
   recurring,
   href,
 }: ScheduleCreatedProps) {
-  const when = [detail, nextRunTime && formatWhen(nextRunTime)]
-    .filter(Boolean)
-    .join(" · ");
+  const when = nextRunTime ? formatWhen(nextRunTime) : null;
   return (
     <div
       data-testid="schedule-card"
@@ -156,10 +154,12 @@ export function ScheduleCreatedCard({
         >
           {title}
         </Text>
-        {when && (
+        {(detail || when) && (
           <p className="flex items-center gap-1 text-caption text-foreground-tertiary">
             {recurring && <Icon icon={RepeatIcon} size={11} />}
-            <span className="truncate">{when}</span>
+            {detail && <span className="min-w-0 truncate">{detail}</span>}
+            {detail && when && <span aria-hidden="true">·</span>}
+            {when && <span className="shrink-0">{when}</span>}
           </p>
         )}
       </div>

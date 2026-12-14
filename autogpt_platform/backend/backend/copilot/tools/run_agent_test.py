@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import orjson
 import pytest
+from prisma.models import AgentPreset
 from pydantic import SecretStr
 
 from backend.api.features.library import db as library_db_module
@@ -1187,16 +1188,21 @@ async def test_a_schedule_answers_with_its_schedule_and_still_saves_a_preset(
 
     assert isinstance(response.output, str)
     result_data = orjson.loads(response.output)
-    assert result_data["type"] == "schedule_created"
-    assert (
-        result_data["schedule_id"]
-        == fake_scheduler.add_execution_schedule.return_value.id
-    )
-    assert "execution_id" not in result_data
-    assert result_data["name"] == "My Schedule"
-    assert result_data["cron"] == "0 10 * * *"
-    assert result_data["timezone"] == "UTC"
-    assert result_data["saved_preset_id"]
+    try:
+        assert result_data["type"] == "schedule_created"
+        assert (
+            result_data["schedule_id"]
+            == fake_scheduler.add_execution_schedule.return_value.id
+        )
+        assert "execution_id" not in result_data
+        assert result_data["name"] == "My Schedule"
+        assert result_data["cron"] == "0 10 * * *"
+        assert result_data["timezone"] == "UTC"
+        assert result_data["saved_preset_id"]
+    finally:
+        # The preset is real: leave nothing for the session's later tests.
+        if preset_id := result_data.get("saved_preset_id"):
+            await AgentPreset.prisma().delete_many(where={"id": preset_id})
 
 
 @pytest.mark.asyncio(loop_scope="session")

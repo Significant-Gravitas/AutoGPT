@@ -8,6 +8,7 @@ import {
   ScheduleCreatedCard,
   ScheduleList,
 } from "../ListCards";
+import { formatWhen } from "../resultHelpers";
 
 describe("FeatureRequestList", () => {
   afterEach(cleanup);
@@ -100,10 +101,29 @@ describe("ScheduleCreatedCard", () => {
     );
 
     expect(screen.getByText("Morning digest")).toBeDefined();
-    expect(screen.getByText(/^Runs Daily Digest · /)).toBeDefined();
+    expect(screen.getByText("Runs Daily Digest")).toBeDefined();
+    expect(screen.getByText(formatWhen("2026-08-21T10:00:00Z"))).toBeDefined();
     expect(
       screen.getByRole("link", { name: "Open schedule" }).getAttribute("href"),
     ).toBe("/library/agents/lib-1?activeTab=scheduled&activeItem=sched-1");
+  });
+
+  it("lets only what the schedule runs give way to a long workflow name", () => {
+    const detail = `Runs ${"A very long workflow name ".repeat(6).trim()}`;
+    render(
+      <ScheduleCreatedCard
+        title="Morning digest"
+        detail={detail}
+        nextRunTime="2026-08-21T10:00:00Z"
+        recurring
+      />,
+    );
+
+    const runs = screen.getByText(detail);
+    expect(runs.className).toContain("truncate");
+    const time = screen.getByText(formatWhen("2026-08-21T10:00:00Z"));
+    expect(time.className).not.toContain("truncate");
+    expect(runs.contains(time)).toBe(false);
   });
 });
 

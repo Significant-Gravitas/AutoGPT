@@ -60,6 +60,7 @@ import {
   isEmptyResult,
   isWebhookIngressUrl,
   NOTHING_FOUND,
+  scheduleDetail,
   scheduleFromRunOutput,
   str,
   stripBaseFields,
@@ -342,9 +343,7 @@ function toolCard(
         return (
           <ScheduleCreatedCard
             title={schedule.name}
-            detail={
-              schedule.workflowName ? `Runs ${schedule.workflowName}` : null
-            }
+            detail={scheduleDetail(schedule)}
             nextRunTime={schedule.nextRunTime}
             recurring
             href={schedule.href}

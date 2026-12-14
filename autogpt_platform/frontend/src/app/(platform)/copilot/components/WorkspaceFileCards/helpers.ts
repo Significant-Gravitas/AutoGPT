@@ -1,5 +1,9 @@
 import type { ToolUIPart, UIMessage } from "ai";
-import { asObject, str } from "../ToolChain/resultHelpers";
+import {
+  asObject,
+  isLegacyScheduleReply,
+  str,
+} from "../ToolChain/resultHelpers";
 import {
   getAgentDisplayName,
   withToolDisplayNames,
@@ -88,9 +92,9 @@ export function getSessionActivity(messages: UIMessage[]): {
           (execution ? str(execution, "status") : null);
         const graphId = str(output, "graph_id", "agent_id");
         if (executionId) {
-          // Agent schedules ride the same execution_started envelope with a
-          // SCHEDULED status and the schedule id in execution_id.
-          if (status === "SCHEDULED") {
+          // A chat saved before schedules got their own reply holds one as a
+          // run's reply, with status SCHEDULED and its id in execution_id.
+          if (isLegacyScheduleReply(output)) {
             schedules.set(executionId, {
               scheduleId: executionId,
               name:

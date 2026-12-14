@@ -229,6 +229,8 @@ export interface RunSchedule {
   scheduleID: string;
   name: string;
   workflowName: string | null;
+  // The call found this schedule already there, so it created nothing.
+  alreadyScheduled: boolean;
   nextRunTime: string | null;
   href: string | null;
 }
@@ -250,20 +252,37 @@ export function scheduleFromRunOutput(
       workflowName ??
       "Schedule",
     workflowName,
+    alreadyScheduled: output.already_scheduled === true,
     nextRunTime: str(output, "next_run_time"),
     href: libraryAgentID
-      ? `/library/agents/${libraryAgentID}?activeTab=scheduled&activeItem=${scheduleID}`
+      ? `/library/agents/${encodeURIComponent(libraryAgentID)}?activeTab=scheduled&activeItem=${encodeURIComponent(scheduleID)}`
       : str(output, "library_agent_link"),
   };
 }
 
+// What the schedule card says under its name: what the schedule runs, and that
+// the call found it already there rather than making a second one.
+export function scheduleDetail(schedule: RunSchedule): string | null {
+  const runs = schedule.workflowName ? `Runs ${schedule.workflowName}` : null;
+  if (!schedule.alreadyScheduled) return runs;
+  return runs ? `Already scheduled · ${runs}` : "Already scheduled";
+}
+
+// Chats saved before schedules got their own reply hold a run's reply with
+// status SCHEDULED and the schedule's id in execution_id. Every reader of a
+// run_agent reply asks this, so none takes such a schedule for a run.
+export function isLegacyScheduleReply(
+  output: Record<string, unknown>,
+): boolean {
+  return (
+    output.type !== "schedule_created" &&
+    str(output, "status")?.toUpperCase() === "SCHEDULED"
+  );
+}
+
 function runScheduleID(output: Record<string, unknown>): string | null {
   if (output.type === "schedule_created") return str(output, "schedule_id");
-  // Chats saved before schedules got their own reply hold a run's reply with
-  // status SCHEDULED and the schedule's id in execution_id.
-  if (str(output, "status")?.toUpperCase() === "SCHEDULED") {
-    return str(output, "execution_id");
-  }
+  if (isLegacyScheduleReply(output)) return str(output, "execution_id");
   return null;
 }
 

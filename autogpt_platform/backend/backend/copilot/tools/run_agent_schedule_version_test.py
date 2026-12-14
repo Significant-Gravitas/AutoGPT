@@ -64,7 +64,8 @@ async def test_scheduling_a_workflow_already_scheduled_adds_no_second_one():
         team_id="team",
         name="Trending check",
         next_run_time="2026-09-09T17:00:00+00:00",
-        timezone="UTC",
+        # Not UTC, so the answer's time shows whether it was converted.
+        timezone="Europe/London",
     )
     scheduler = MagicMock(
         get_execution_schedules=AsyncMock(return_value=[existing]),
@@ -88,15 +89,16 @@ async def test_scheduling_a_workflow_already_scheduled_adds_no_second_one():
             {"repo": "AutoGPT"},
             "Daily trending",
             "0 12 * * *",
-            "UTC",
+            "Europe/London",
         )
     assert isinstance(result, ScheduleCreatedResponse)
     assert result.schedule_id == "noon-check"
     assert result.already_scheduled is True
     assert result.name == "Trending check"
     assert result.next_run_time == convert_utc_time_to_user_timezone(
-        "2026-09-09T17:00:00+00:00", "UTC"
+        "2026-09-09T17:00:00+00:00", "Europe/London"
     )
+    assert result.next_run_time != "2026-09-09T17:00:00+00:00"
     assert "no second schedule was added" in result.message
     scheduler.add_execution_schedule.assert_not_awaited()
 
