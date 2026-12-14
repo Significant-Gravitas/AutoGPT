@@ -57,6 +57,9 @@ from backend.blocks.io import AgentInputBlock
 from backend.copilot import db as copilot_db
 from backend.copilot import model as copilot_model
 from backend.copilot.credential_selection import CredentialPin
+from backend.copilot.graphiti import erase as graphiti_erase
+from backend.copilot.graphiti import ingest as graphiti_ingest
+from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools.models import ErrorResponse
 from backend.copilot.tools.routines import ScheduleRoutineTool
@@ -8336,6 +8339,76 @@ async def test_reset_waits_for_a_turn_in_flight(
         where={"id": thread}
     )
     assert still_open is not None and still_open.archivedAt is None
+
+
+class _FakeExpertGraph:
+    """An expert's FalkorDB graph reduced to the names of what is in it: the
+    reset's erase counts and deletes them, the ingestion worker adds an
+    episode to it."""
+
+    def __init__(self, nodes: list[str]) -> None:
+        self.nodes = list(nodes)
+
+    def driver(self, _scope: MemoryScope) -> MagicMock:
+        driver = MagicMock()
+        driver.execute_query = AsyncMock(side_effect=self._query)
+        driver.close = AsyncMock()
+        return driver
+
+    async def _query(self, query: str, **_kwargs):
+        if "DETACH DELETE" in query:
+            self.nodes.clear()
+            return ([], None, None)
+        return ([{"c": len(self.nodes)}], None, None)
+
+    async def add_episode(self, _client, _group_id, payload, _episode=None):
+        self.nodes.append(payload["name"])
+        return SimpleNamespace(edges=[])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_episode_queued_before_a_reset_is_not_written_after_it(
+    server: SpinTestServer, test_user, mocker
+):
+    """An episode already queued for memory ingestion when the expert is
+    reset must not land in the erased graph once the worker reaches it."""
+    expert_id, _, thread = await _hire_with_history(test_user.id)
+    scope = MemoryScope.for_expert(test_user.id, expert_id)
+    graph = _FakeExpertGraph(["what the expert learned before"])
+    mocker.patch.object(graphiti_erase, "open_driver", new=graph.driver)
+    mocker.patch.object(
+        graphiti_ingest, "get_graphiti_client", AsyncMock(return_value=MagicMock())
+    )
+    mocker.patch.object(graphiti_ingest, "ensure_indices_once", AsyncMock())
+    mocker.patch.object(graphiti_ingest, "_add_episode", new=graph.add_episode)
+    mocker.patch.object(
+        graphiti_ingest, "ensure_scope_scheduled", AsyncMock(return_value={})
+    )
+    mocker.patch.object(graphiti_ingest, "_WORKER_IDLE_TIMEOUT", 0.05)
+    mocker.patch.object(expert_reset, "_erase_computer", AsyncMock(return_value=True))
+    mocker.patch.object(expert_reset, "emit_funnel_event")
+
+    # Queued the way a chat queues it; its worker is held back until the
+    # reset is done.
+    with patch.object(graphiti_ingest, "_ingestion_worker", AsyncMock()):
+        assert await graphiti_ingest.enqueue_episode(
+            scope,
+            thread,
+            name="queued before the reset",
+            episode_body="Remember the codeword HERON.",
+        )
+    state = graphiti_ingest._get_loop_state()
+    queue = state.group_queues.pop(scope.group_id)
+    state.group_workers.pop(scope.group_id)
+
+    result = await expert_reset.reset_expert(test_user.id, expert_id)
+    assert result.memory_nodes_erased == 1
+    assert graph.nodes == []
+
+    await graphiti_ingest._ingestion_worker(test_user.id, scope.group_id, queue)
+
+    assert queue.empty()
+    assert graph.nodes == []
 
 
 @pytest.mark.asyncio(loop_scope="session")
