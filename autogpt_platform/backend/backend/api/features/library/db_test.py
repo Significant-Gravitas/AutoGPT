@@ -3094,8 +3094,10 @@ async def test_agent_organizations_are_read_by_either_id(server: SpinTestServer)
     graph_id = str(uuid.uuid4())
     try:
         for owner in (user_id, stranger_id):
-            await get_or_create_user(
-                {"sub": owner, "email": f"orgs-{owner}@example.com"}
+            # Not get_or_create_user: that provisions a personal organization
+            # and team per user, which no delete here reaches.
+            await prisma.models.User.prisma().create(
+                data={"id": owner, "email": f"orgs-{owner}@example.com"}
             )
         for version in (1, 2, 3):
             await prisma.models.AgentGraph.prisma().create(
