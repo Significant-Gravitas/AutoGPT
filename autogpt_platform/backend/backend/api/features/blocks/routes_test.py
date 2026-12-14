@@ -506,6 +506,8 @@ _OPENAI_KEY_META = {
     "type": "api_key",
     "title": "Mine",
 }
+_ANTHROPIC_KEY = _OPENAI_KEY.model_copy(update={"provider": "anthropic"})
+_ANTHROPIC_KEY_META = {**_OPENAI_KEY_META, "provider": "anthropic"}
 
 
 @pytest.mark.parametrize(
@@ -532,6 +534,12 @@ _OPENAI_KEY_META = {
             _OPENAI_KEY,
             "needs credentials from anthropic in field 'credentials'",
             id="another-providers",
+        ),
+        pytest.param(
+            {"prompt": "hi", "credentials": _ANTHROPIC_KEY_META},
+            _ANTHROPIC_KEY,
+            "needs credentials from openai in field 'credentials'",
+            id="another-provider-than-the-default-models",
         ),
     ],
 )
