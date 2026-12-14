@@ -28,7 +28,7 @@ export function useTeamsSection({ orgId }: Args) {
   const [teamToDelete, setTeamToDelete] = useState<TeamResponse | null>(null);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
 
-  const teamsQuery = useGetV2ListWorkspaces(orgId, {
+  const teamsQuery = useGetV2ListWorkspaces(orgId, undefined, {
     query: {
       enabled: Boolean(orgId),
       select: (res) => res.data as TeamResponse[],
