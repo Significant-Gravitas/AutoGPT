@@ -25,6 +25,7 @@ from backend.copilot.constants import COPILOT_SYSTEM_PREFIX, STREAM_INCOMPLETE_M
 from backend.copilot.continuation import KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE
 from backend.copilot.gate import _typed_messages, held
 from backend.copilot.gate.content import ContentVerdict
+from backend.copilot.gate.review import turn_of
 from backend.copilot.model import ChatMessage, ChatSession, PendingQuestion
 from backend.copilot.pending_message_helpers import (
     combine_pending_with_current,
@@ -48,9 +49,11 @@ from backend.copilot.pending_messages import (
     format_pending_as_user_message,
     peek_pending_count,
     push_pending_message,
+    report_block,
 )
 from backend.copilot.result_waiters import awaiting_result, is_result_awaited
 from backend.copilot.sdk.session_waiter import wait_for_session_result
+from backend.copilot.tools.expert_delegation import is_card_retry
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
 from backend.data import redis_client
 from backend.data.redis_client import get_redis_async
@@ -577,12 +580,68 @@ async def test_a_turn_the_user_stopped_leaves_no_report(world, ids):
     assert world.pushes == []
 
 
+def test_a_report_row_is_neither_the_users_newest_message_nor_a_turn():
+    session = ChatSession.new(USER, dry_run=False)
+    session.messages = [
+        ChatMessage(role="user", content="Try handing the weekly report to Bit again."),
+        ChatMessage(role="assistant", content="Handing it to Bit."),
+        ChatMessage(
+            role="user",
+            content=report_block("Bit finished."),
+            metadata={"report": {"from_session_id": "b", "from_name": "Bit"}},
+        ),
+    ]
+
+    assert is_card_retry(session, "Bit")
+    assert turn_of(session) == 1
+    assert delegation_report._this_turn(session) == session.messages[1:][::-1]
+
+
 async def test_the_same_turn_ending_twice_leaves_one_report(world, ids):
     add_session(world, ids.bit, delegated_by=ids.otto)
 
-    await delegation_report.report_to_delegator(USER, ids.bit, ids.turn, failed=False)
-    await delegation_report.report_to_delegator(USER, ids.bit, ids.turn, failed=False)
+    for _ in range(2):
+        draft = await delegation_report.draft_report(
+            USER, ids.bit, ids.turn, failed=False
+        )
+        if draft is not None:
+            await delegation_report.send_report(USER, draft)
 
+    assert len(await next_turn(ids.otto)) == 1
+
+
+async def test_the_chat_hears_its_turn_ended_before_the_judge_reads_the_report(
+    world, ids, monkeypatch
+):
+    add_session(world, ids.otto, delegated_by=None)
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    order: list[str] = []
+    publish = stream_registry.publish_chunk
+    read = delegation_report.get_chat_session
+
+    async def recording_publish(turn_id, chunk, **kwargs):
+        order.append(type(chunk).__name__)
+        return await publish(turn_id, chunk, **kwargs)
+
+    async def recording_read(session_id, user_id):
+        order.append("read")
+        return await read(session_id, user_id)
+
+    async def judge(**_):
+        order.append("judge")
+        return ContentVerdict(held=False)
+
+    monkeypatch.setattr(stream_registry, "publish_chunk", recording_publish)
+    monkeypatch.setattr(delegation_report, "get_chat_session", recording_read)
+    monkeypatch.setattr(
+        delegation_report, "screen_mode", AsyncMock(return_value="enforce")
+    )
+    monkeypatch.setattr(delegation_report, "judge_content", judge)
+
+    await end_turn(ids.bit, ids.turn)
+
+    # The turn's rows are read before its end lets another turn add to them.
+    assert order.index("read") < order.index("StreamFinish") < order.index("judge")
     assert len(await next_turn(ids.otto)) == 1
 
 
@@ -594,6 +653,17 @@ async def test_a_report_goes_one_hop_up_a_delegation_chain(world, ids):
 
     assert len(await next_turn(ids.bit)) == 1
     assert await next_turn(ids.otto) == []
+
+
+async def test_a_wait_that_outlives_its_count_leaves_none_behind(ids):
+    redis = await get_redis_async()
+    key = result_waiters._key(ids.bit)
+    async with awaiting_result(ids.bit, timeout=5):
+        await redis.delete(key)
+
+    assert await redis.exists(key) == 0
+    async with awaiting_result(ids.bit, timeout=5):
+        assert await is_result_awaited(ids.bit)
 
 
 async def test_a_short_wait_does_not_cut_a_longer_waits_count_short(ids):

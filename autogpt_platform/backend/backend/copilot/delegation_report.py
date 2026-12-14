@@ -29,6 +29,7 @@ from backend.copilot.pending_messages import (
     REPORT_TTL_SECONDS,
     PendingMessage,
     PendingReport,
+    is_report_row,
     push_pending_report,
     report_block,
 )
@@ -44,45 +45,72 @@ _CLAIM_PREFIX = "copilot:delegation-report:"
 _JUDGED_AS = "get_sub_session_result"
 
 
-async def report_to_delegator(
+async def draft_report(
     user_id: str, session_id: str, turn_id: str, *, failed: bool
-) -> None:
-    """Leave one report for *session_id*'s delegator about the turn that just ended."""
+) -> "ReportDraft | None":
+    """Read what the turn that just ended has to report to *session_id*'s
+    delegator, before its end is published: a turn it lets start adds rows."""
     try:
-        await _report(user_id, session_id, turn_id, failed=failed)
+        return await _draft(user_id, session_id, turn_id, failed=failed)
     except Exception:
         logger.warning(
-            f"Could not report turn {turn_id} of session {session_id} to its "
+            f"Could not read turn {turn_id} of session {session_id} for its "
             "delegator",
+            exc_info=True,
+        )
+        return None
+
+
+async def send_report(user_id: str, draft: "ReportDraft") -> None:
+    """Judge the draft's words and leave the report; the judge can take seconds."""
+    try:
+        await _send(user_id, draft)
+    except Exception:
+        logger.warning(
+            f"Could not report session {draft.session_id} to {draft.delegator_id}",
             exc_info=True,
         )
 
 
-async def _report(user_id: str, session_id: str, turn_id: str, *, failed: bool) -> None:
+async def _draft(
+    user_id: str, session_id: str, turn_id: str, *, failed: bool
+) -> "ReportDraft | None":
     # Most turns end in a session nobody delegated, decided without the history.
     info = await get_chat_session_metadata(session_id, user_id)
     if info is None:
-        return
+        return None
     delegator_id = info.metadata.delegated_by_session_id
     # A handoff gives the thread to the Expert; nobody is waiting for a report.
     if delegator_id is None or info.metadata.handed_off_from_expert_id:
-        return
+        return None
     session = await get_chat_session(session_id, user_id)
     if session is None:
-        return
+        return None
     note_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{session_id}:{turn_id}"))
     if not await _claim(note_id):
-        return
-    name = await _sender_name(user_id, session)
-    outcome = await _outcome(user_id, session, failed=failed)
-    held = bool(outcome.words) and await _held(user_id, delegator_id, outcome.words)
+        return None
+    return ReportDraft(
+        delegator_id=delegator_id,
+        note_id=note_id,
+        session_id=session_id,
+        expert_id=session.expert_id,
+        outcome=await _outcome(user_id, session, failed=failed),
+    )
+
+
+async def _send(user_id: str, draft: "ReportDraft") -> None:
+    name = await _sender_name(user_id, draft.expert_id)
+    outcome = draft.outcome
+    held = bool(outcome.words) and await _held(
+        user_id, draft.delegator_id, outcome.words
+    )
     await push_pending_report(
-        delegator_id,
+        draft.delegator_id,
         PendingMessage(
-            id=note_id,
-            content=report_block(_note(name, session_id, outcome, held=held)),
+            id=draft.note_id,
+            content=report_block(_note(name, draft.session_id, outcome, held=held)),
             report=PendingReport(
-                from_session_id=session_id,
+                from_session_id=draft.session_id,
                 from_name=name,
                 title=f"{name} {outcome.title}",
                 held=held,
@@ -136,6 +164,14 @@ class _Outcome(BaseModel):
     detail: str = ""
 
 
+class ReportDraft(BaseModel):
+    delegator_id: str
+    note_id: str
+    session_id: str
+    expert_id: str | None
+    outcome: _Outcome
+
+
 def _this_turn(session: ChatSession) -> list[ChatMessage]:
     """The rows after the message that started the turn, newest first."""
     return list(takewhile(lambda m: not _starts_a_turn(m), reversed(session.messages)))
@@ -143,8 +179,8 @@ def _this_turn(session: ChatSession) -> list[ChatMessage]:
 
 def _starts_a_turn(message: ChatMessage) -> bool:
     # "Keep going" and the resume at a budget reset run as a turn whose
-    # message is a note rather than the user's.
-    return message.role == "user" or (
+    # message is a note rather than the user's; a report starts none.
+    return (message.role == "user" and not is_report_row(message.metadata)) or (
         message.role == "assistant" and message.content in KICKOFF_NOTES
     )
 
@@ -191,13 +227,11 @@ async def _held(user_id: str, delegator_id: str, words: str) -> bool:
     return verdict.held
 
 
-async def _sender_name(user_id: str, session: ChatSession) -> str:
+async def _sender_name(user_id: str, expert_id: str | None) -> str:
     # A sub-session with no Expert is a subtask, as the chat calls it.
-    if session.expert_id is None:
+    if expert_id is None:
         return "Subtask"
-    expert = await experts_db().get_expert(
-        user_id, session.expert_id, include_workflows=False
-    )
+    expert = await experts_db().get_expert(user_id, expert_id, include_workflows=False)
     return expert.name if expert else "Your expert"
 
 

@@ -24,6 +24,7 @@ from backend.copilot.constants import (
     COPILOT_NODE_PREFIX,
 )
 from backend.copilot.model import ChatSession
+from backend.copilot.pending_messages import is_report_row
 
 # The shared-chat redactor's key walk. It leaves strings as written, so the
 # card shows what the call will send.
@@ -357,7 +358,11 @@ async def open_review_row(
 
 
 def turn_of(session: ChatSession) -> int:
-    return sum(1 for m in session.messages if m.role == "user")
+    return sum(
+        1
+        for m in session.messages
+        if m.role == "user" and not is_report_row(m.metadata)
+    )
 
 
 def payload_headline(payload: dict[str, Any]) -> str:

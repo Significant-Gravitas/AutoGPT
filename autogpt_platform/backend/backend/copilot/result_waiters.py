@@ -17,6 +17,10 @@ _KEY_PREFIX = "copilot:result-waiters:"
 # Outlives the longest wait, so a waiter that dies without its decrement cannot
 # hold the count up for long.
 _SLACK_SECONDS = 60
+# A wait that outlived its key must not leave a -1 that hides the next waiter.
+_DECR_IF_COUNTED = (
+    "if redis.call('exists', KEYS[1]) == 1 then return redis.call('decr', KEYS[1]) end"
+)
 
 
 @asynccontextmanager
@@ -43,7 +47,7 @@ async def awaiting_result(session_id: str, timeout: float) -> AsyncIterator[None
         if counted:
             try:
                 redis = await get_redis_async()
-                await redis.decr(key)
+                await redis.eval(_DECR_IF_COUNTED, 1, key)
             except Exception:
                 logger.warning(
                     f"Could not unmark session {session_id} as awaited", exc_info=True

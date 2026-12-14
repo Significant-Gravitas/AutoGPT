@@ -19,6 +19,7 @@ from typing import Any
 from backend.api.features.experts.models import Expert
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.model import ChatSession, get_chat_session, get_user_sessions
+from backend.copilot.pending_messages import is_report_row
 from backend.copilot.tree import MAX_DEPTH
 from backend.data.db_accessors import experts_db
 
@@ -88,7 +89,7 @@ def is_card_retry(session: ChatSession, expert_name: str) -> bool:
     in step.
     """
     for message in reversed(session.messages):
-        if message.role == "user":
+        if message.role == "user" and not is_report_row(message.metadata):
             pattern = rf"Try handing .+ to {re.escape(expert_name)} again\."
             return re.fullmatch(pattern, (message.content or "").strip()) is not None
     return False

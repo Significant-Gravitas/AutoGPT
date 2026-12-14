@@ -1263,11 +1263,12 @@ async def mark_session_completed(
 
     # Only the call that ended the turn reports it, so the executor's safety-net
     # call after a delivered result or a Stop cannot report an error.
+    report = None
     if user_id and error_message != CANCELLED_MESSAGE and not result_awaited:
         # Deferred like the gate below: the report reaches back through the tools.
-        from backend.copilot.delegation_report import report_to_delegator
+        from backend.copilot.delegation_report import draft_report
 
-        await report_to_delegator(
+        report = await draft_report(
             user_id, session_id, turn_id, failed=bool(error_message)
         )
 
@@ -1360,6 +1361,12 @@ async def mark_session_completed(
                     f"Failed to publish copilot completion notification "
                     f"for session {session_id}: {e}"
                 )
+
+    # Its judge can take seconds, so the report waits until the chat has its end.
+    if report is not None:
+        from backend.copilot.delegation_report import send_report
+
+        await send_report(user_id, report)
 
     return True
 
