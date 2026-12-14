@@ -165,24 +165,22 @@ def _render(node: ast.AST, tainted: dict[str, object]) -> object:
     if isinstance(node, ast.Constant):
         return node.value if isinstance(node.value, str) else repr(node.value)
     if isinstance(node, ast.JoinedStr):
-        return "".join(
-            _text(
+        return _joined(
+            [
                 _render(
                     part.value if isinstance(part, ast.FormattedValue) else part,
                     tainted,
                 )
-            )
-            for part in node.values
+                for part in node.values
+            ]
         )
     if isinstance(node, ast.BinOp):
-        return _text(_render(node.left, tainted)) + _text(_render(node.right, tainted))
+        return _joined([_render(node.left, tainted), _render(node.right, tainted)])
     if isinstance(node, (ast.IfExp, ast.BoolOp)):
         options = (
             [node.body, node.orelse] if isinstance(node, ast.IfExp) else node.values
         )
-        # Every alternative, so a branch holding the secret under a name the
-        # scrubber doesn't mask is checked too, not only the first that holds it.
-        return [_render(option, tainted) for option in options]
+        return _Either(_render(option, tainted) for option in options)
     if isinstance(node, (ast.Tuple, ast.List)):
         return [_render(element, tainted) for element in node.elts]
     if isinstance(node, ast.Dict):
@@ -204,13 +202,33 @@ def _is_unwrap(node: ast.AST) -> bool:
     )
 
 
+class _Either(list):
+    """A conditional's possible values, each checked on its own, so a branch
+    holding the secret under a name the scrubber doesn't mask fails too."""
+
+
+def _joined(parts: list[object]) -> object:
+    """``parts`` concatenated, once per combination the conditionals among them
+    allow, so every string the code can build is checked on its own."""
+    joined = [""]
+    for part in parts:
+        joined = [done + _text(option) for done in joined for option in _options(part)]
+    return joined[0] if len(joined) == 1 else _Either(joined)
+
+
+def _options(value: object) -> Iterator[object]:
+    if isinstance(value, _Either):
+        for option in value:
+            yield from _options(option)
+    else:
+        yield value
+
+
 def _holds(value: object) -> bool:
     return _SECRET in json.dumps(value, default=str)
 
 
 def _text(value: object) -> str:
-    if isinstance(value, list):
-        return "".join(_text(part) for part in value)
     return value if isinstance(value, str) else "x"
 
 
@@ -254,6 +272,12 @@ def _as_sent(value: object) -> object:
             "{'login': c.key.get_secret_value()})",
             ["params"],
         ),
+        # A conditional in string building: every string it can build is checked.
+        (
+            "login = ('' if f else 'password=') + c.password.get_secret_value()",
+            ["login"],
+        ),
+        ("login = 'password=' + c.password.get_secret_value()", []),
         ("pair = (creds.username.get_secret_value(), 'x')", ["pair"]),
         ("params = {'appkey': creds.api_key.get_secret_value()}", ["params"]),
         ("params = {'api_key': creds.api_key.get_secret_value()}", []),
