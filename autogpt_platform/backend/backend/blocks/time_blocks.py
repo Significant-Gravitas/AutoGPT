@@ -18,6 +18,7 @@ from backend.blocks._base import (
 from backend.blocks.data_manipulation import _json_bytes
 from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
+from backend.util.exceptions import BlockInputError
 
 # Shared timezone literal type for all time/date blocks
 TimezoneLiteral = Literal[
@@ -530,10 +531,14 @@ class CountdownTimerBlock(Block):
             _json_bytes(input_data.input_message) * repeat if repeat > 1 else 0
         )
         if repeated_bytes > MAX_REPEATED_MESSAGE_BYTES:
-            raise ValueError(
-                f"Repeating the message {repeat} times would output "
-                f"{repeated_bytes / 2**20:.1f} MiB, more than the limit of "
-                f"{MAX_REPEATED_MESSAGE_BYTES / 2**20:g} MiB"
+            raise BlockInputError(
+                message=(
+                    f"Repeating the message {repeat} times would output "
+                    f"{repeated_bytes / 2**20:.1f} MiB, more than the limit of "
+                    f"{MAX_REPEATED_MESSAGE_BYTES / 2**20:g} MiB"
+                ),
+                block_name=self.name,
+                block_id=self.id,
             )
 
         for _ in range(repeat):

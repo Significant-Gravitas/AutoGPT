@@ -13,6 +13,7 @@ from backend.blocks.time_blocks import (
     TimeStrftimeFormat,
 )
 from backend.data.execution import ExecutionContext
+from backend.util.exceptions import BlockInputError
 
 
 async def _collect_single_output(output_stream):
@@ -142,7 +143,7 @@ async def test_a_repeated_countdown_message_is_bounded_in_total(
     )
     outputs = block.run(input_data=input_data)
     if not allowed:
-        with pytest.raises(ValueError, match="more than the limit"):
+        with pytest.raises(BlockInputError, match="more than the limit"):
             await outputs.__anext__()
         return
     messages = [value async for _, value in outputs]
@@ -164,5 +165,5 @@ async def test_a_repeated_message_is_measured_as_json_not_by_length(message):
     # JSON, so a count that is not the JSON size lets them through.
     block = CountdownTimerBlock()
     input_data = block.input_schema(input_message=message, seconds=0, repeat=1_000)
-    with pytest.raises(ValueError, match="more than the limit"):
+    with pytest.raises(BlockInputError, match="more than the limit"):
         await block.run(input_data=input_data).__anext__()
