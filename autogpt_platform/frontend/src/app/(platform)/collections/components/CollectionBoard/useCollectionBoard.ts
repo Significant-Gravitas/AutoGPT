@@ -1,6 +1,6 @@
 import type { PageCollectionBoard } from "@/app/api/__generated__/models/pageCollectionBoard";
 import { useState } from "react";
-import type { TableRow } from "../CollectionTable/helpers";
+import { fieldValue, type TableRow } from "../CollectionTable/helpers";
 import { useRowWrites } from "../CollectionTable/useRowWrites";
 import { useRowButtons } from "../RowButtons/useRowButtons";
 
@@ -25,7 +25,7 @@ export function useCollectionBoard({ section, canEdit, onRunStarted }: Args) {
 
   /** Dragging a card to another column is an edit of the field it groups by. */
   function move(row: TableRow, option: string | null) {
-    if ((row.values[section.group_by] ?? null) === option) return;
+    if ((fieldValue(row, section.group_by) ?? null) === option) return;
     void writes.saveCell(row, section.group_by, option);
   }
 

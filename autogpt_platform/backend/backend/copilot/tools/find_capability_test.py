@@ -13,7 +13,7 @@ from backend.data.model import APIKeyCredentials
 
 from ._test_data import make_session
 from .find_capability import NEEDS_EXPERT_GRANT, FindCapabilityTool
-from .models import CapabilityListResponse
+from .models import CapabilityListResponse, NoResultsResponse
 
 USER = "user-find-cap"
 GITHUB_STATE = ConnectionState(providers=frozenset({"github"}))
@@ -114,7 +114,12 @@ async def test_search_offers_a_flagged_block_only_while_its_flag_is_on(flag_on: 
         result = await FindCapabilityTool()._execute(
             USER, make_session(USER), query="AddToCollectionBlock"
         )
-    listed = getattr(result, "capabilities", []) + getattr(result, "fallback", [])
+    assert isinstance(result, (CapabilityListResponse, NoResultsResponse)), result
+    listed = (
+        result.capabilities + result.fallback
+        if isinstance(result, CapabilityListResponse)
+        else []
+    )
     assert ("AddToCollectionBlock" in [c["name"] for c in listed]) is flag_on
 
 

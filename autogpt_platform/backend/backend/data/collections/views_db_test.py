@@ -11,6 +11,8 @@ from backend.util.test import SpinTestServer
 
 from . import db
 from .model import (
+    OTTO,
+    OWNER,
     Aggregate,
     CollectionError,
     Condition,
@@ -55,6 +57,7 @@ async def _follow_ups(user_id: str) -> None:
             FieldSpec(name="due", type=FieldType.DATE),
             FieldSpec(name="hours", type=FieldType.NUMBER),
         ],
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -187,6 +190,7 @@ async def test_a_renamed_field_keeps_its_rows_and_its_old_name_writes_to_it(
         user_id,
         found.id,
         SchemaChange(rename_fields=[FieldRename(field="hours", to="estimate")]),
+        writer=OWNER,
     )
     await db.update_row(user_id, found.id, {"hours": 4}, writer=NUDGE, row_id=row.id)
 
@@ -215,6 +219,7 @@ async def test_a_choice_on_a_row_read_before_a_rename_is_refused_as_stale(
         user_id,
         found.id,
         SchemaChange(rename_fields=[FieldRename(field="hours", to="estimate")]),
+        writer=OWNER,
     )
 
     with pytest.raises(StaleRowError):
@@ -238,6 +243,7 @@ async def test_a_type_change_converts_every_value(user_id: str):
         user_id,
         "Weekly KPIs",
         SchemaChange(change_types=[TypeChange(field="orders", type=FieldType.NUMBER)]),
+        writer=OWNER,
     )
 
     assert {f.name: f.type for f in converted.fields}["orders"] is FieldType.NUMBER
@@ -259,6 +265,7 @@ async def test_retyping_the_key_field_rekeys_its_rows(user_id: str):
         user_id,
         "Stock",
         SchemaChange(change_types=[TypeChange(field="sku", type=FieldType.NUMBER)]),
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -284,7 +291,74 @@ async def test_retyping_the_key_field_is_refused_when_two_keys_become_one(
             user_id,
             "Stock",
             SchemaChange(change_types=[TypeChange(field="sku", type=FieldType.NUMBER)]),
+            writer=OWNER,
         )
+
+
+@pytest.mark.parametrize(
+    "made_by,renamed_by,outside",
+    [(OWNER, OWNER, False), (OWNER, OTTO, True), (NUDGE, OWNER, True)],
+    ids=["the owner's own", "Otto's rename", "the owner's rename of a workflow's"],
+)
+async def test_a_rename_names_the_field_by_who_gave_any_of_its_names(
+    user_id: str, made_by: str, renamed_by: str, outside: bool
+):
+    await db.create_collection(
+        user_id,
+        "Leads",
+        [FieldSpec(name="hours", type=FieldType.NUMBER)],
+        writer=made_by,
+    )
+
+    renamed = await db.change_schema(
+        user_id,
+        "Leads",
+        SchemaChange(rename_fields=[FieldRename(field="hours", to="estimate")]),
+        writer=renamed_by,
+    )
+
+    (field,) = renamed.fields
+    assert (field.name, field.aliases) == ("estimate", ["hours"])
+    assert field.named_from_outside is outside
+
+
+async def test_a_key_retyped_to_a_date_refuses_fractions_of_a_second(user_id: str):
+    await db.create_collection(
+        user_id,
+        "Readings",
+        [
+            FieldSpec(name="taken_at", type=FieldType.TEXT),
+            FieldSpec(name="seen_at", type=FieldType.TEXT),
+        ],
+        key_field="taken_at",
+        writer=OWNER,
+    )
+    stamp = "2026-11-22T14:00:00.200Z"
+    await db.write_rows(
+        user_id, "Readings", [{"taken_at": stamp, "seen_at": stamp}], writer=NUDGE
+    )
+
+    with pytest.raises(CollectionError, match="a date key keeps whole seconds"):
+        await db.change_schema(
+            user_id,
+            "Readings",
+            SchemaChange(
+                change_types=[TypeChange(field="taken_at", type=FieldType.DATE)]
+            ),
+            writer=OWNER,
+        )
+    await db.change_schema(
+        user_id,
+        "Readings",
+        SchemaChange(change_types=[TypeChange(field="seen_at", type=FieldType.DATE)]),
+        writer=OWNER,
+    )
+
+    (row,) = (await db.query_rows(user_id, "Readings", RowQuery())).rows
+    assert (row.key, row.values) == (
+        stamp,
+        {"taken_at": stamp, "seen_at": "2026-11-22T14:00:00Z"},
+    )
 
 
 async def _stock(user_id: str, skus: list[str]) -> None:
@@ -296,6 +370,7 @@ async def _stock(user_id: str, skus: list[str]) -> None:
             FieldSpec(name="on_hand", type=FieldType.NUMBER),
         ],
         key_field="sku",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id, "Stock", [{"sku": sku, "on_hand": 3} for sku in skus], writer=NUDGE
@@ -317,6 +392,7 @@ async def test_a_type_change_that_would_lose_a_value_is_refused(user_id: str):
             SchemaChange(
                 change_types=[TypeChange(field="what", type=FieldType.NUMBER)]
             ),
+            writer=OWNER,
         )
 
     page = await db.query_rows(user_id, "Notes", RowQuery())
@@ -330,6 +406,7 @@ async def test_a_type_change_converts_a_value_held_over_a_hand_edit(user_id: str
         user_id,
         "Deliveries",
         SchemaChange(change_types=[TypeChange(field="eta", type=FieldType.NUMBER)]),
+        writer=OWNER,
     )
 
     row = await db.get_row(user_id, "Deliveries", row_id=row_id)
@@ -347,6 +424,7 @@ async def test_a_type_change_is_refused_while_a_held_value_would_not_fit(
             user_id,
             "Deliveries",
             SchemaChange(change_types=[TypeChange(field="eta", type=FieldType.NUMBER)]),
+            writer=OWNER,
         )
 
 

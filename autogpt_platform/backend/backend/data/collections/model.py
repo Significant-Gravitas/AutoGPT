@@ -40,6 +40,9 @@ class CollectionField(BaseModel):
     unit: str | None = None
     # Earlier names of a renamed field, so a writer using one still lands here.
     aliases: list[str] = Field(default_factory=list)
+    # Named by a workflow, Otto, an expert or an import rather than the owner:
+    # outside text, which Otto's read screen judges.
+    named_from_outside: bool = False
 
 
 class FieldSpec(BaseModel):
@@ -72,6 +75,8 @@ class CollectionInfo(BaseModel):
     revision: int
     row_count: int = 0
     updated_at: datetime
+    # As on a field: the name came from someone other than the owner.
+    named_from_outside: bool = False
 
 
 class HeldFrom(BaseModel):
@@ -121,7 +126,8 @@ ConditionOp = Literal[
     "next_days",
     "this_month",
 ]
-Scalar = Annotated[str, Field(max_length=500)] | float | bool | None
+# int before float: pydantic would read 1042 as 1042.0, and a long id would lose digits.
+Scalar = Annotated[str, Field(max_length=500)] | int | float | bool | None
 
 
 class Condition(BaseModel):

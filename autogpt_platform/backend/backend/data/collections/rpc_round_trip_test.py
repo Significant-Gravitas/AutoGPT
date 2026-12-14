@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from backend.util.service import _build_return_adapter
+from backend.util.service import _build_return_adapter, resolve_type_hints
 
 from . import db
 from .model import (
@@ -80,7 +80,10 @@ ROW = CollectionRowRecord(
 def test_collection_models_survive_the_rpc_round_trip(
     func: Any, returns: Any, value: Any
 ) -> None:
-    adapter = _build_return_adapter(func, returns, func.__name__)
+    # What the client builds its adapter from, so a lost annotation can't pass.
+    annotation = resolve_type_hints(func).get("return")
+    assert annotation == returns
+    adapter = _build_return_adapter(func, annotation, func.__name__)
     payload = json.loads(json.dumps(adapter.dump_python(value, mode="json")))
 
     assert adapter.validate_python(payload) == value

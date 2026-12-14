@@ -10,6 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, test, vi } from "vitest";
+import { runInputs } from "../../collections/components/RowButtons/helpers";
 import PageViewPage from "../[id]/page";
 
 const mockToast = vi.hoisted(() => vi.fn());
@@ -265,4 +266,47 @@ test("cards show their fields and a chart with nothing to show says so", async (
   expect(cards).toBeDefined();
   expect(screen.getByText("1 of 4 rows")).toBeDefined();
   expect(screen.getByText("Nothing to chart yet.")).toBeDefined();
+});
+
+test("a card reads only its row's own fields, so one named like an object method shows empty", async () => {
+  serve();
+  const row = idea("i1", "cohort retention chart", 1900, "New");
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json({
+        ...page(),
+        sections: [
+          {
+            kind: "collection_board",
+            index: 0,
+            ...IDEAS,
+            group_by: "status",
+            card_title: { field: "constructor", type: "text" },
+            card_fields: [{ field: "toString", type: "text" }],
+            read_only: false,
+            buttons: [],
+            columns: [{ option: "New", total: 1, rows: [row] }],
+          },
+        ],
+      }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  expect(
+    await screen.findByRole("combobox", { name: "Move card" }),
+  ).toBeDefined();
+  expect(screen.getByText("Untitled")).toBeDefined();
+  expect(screen.getByText("–")).toBeDefined();
+  // The client reads the row's dates as Dates; the served fixture keeps them as text.
+  const record = {
+    ...row,
+    created_at: new Date(row.created_at),
+    updated_at: new Date(row.updated_at),
+  };
+  expect(
+    runInputs({ ...DRAFT, inputs: { keyword: "valueOf" } }, record),
+  ).toEqual({
+    keyword: null,
+  });
 });

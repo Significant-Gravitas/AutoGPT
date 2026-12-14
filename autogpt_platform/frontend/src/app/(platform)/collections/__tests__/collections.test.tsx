@@ -685,3 +685,177 @@ test("the plain view renames a field and exports its rows", async () => {
     "/api/proxy/api/collections/col-1/export",
   );
 });
+
+test("Enter and then Tab before the save lands saves the edit once", async () => {
+  mockToast.mockClear();
+  const sent: number[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let revision = 3;
+  server.use(
+    http.patch(`${BASE}/rows/:rowID`, async ({ request }) => {
+      const body = (await request.json()) as { based_on: number };
+      sent.push(body.based_on);
+      await held;
+      if (body.based_on !== revision) {
+        return HttpResponse.json(
+          { detail: "This row changed since you opened it" },
+          { status: 409 },
+        );
+      }
+      revision += 1;
+      return HttpResponse.json({ ...QUOTE, revision });
+    }),
+  );
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={[
+        { field: "label", type: "text" },
+        { field: "what", type: "text" },
+      ]}
+      rows={[row("r6", { label: "Oko", what: "Call" })]}
+      total={1}
+      readOnly={false}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit what of Oko" }),
+  );
+  const box = screen.getByLabelText("what of Oko");
+  await userEvent.clear(box);
+  await userEvent.type(box, "Call back{Enter}");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  await userEvent.tab();
+  release();
+
+  expect(
+    await screen.findByRole("button", { name: "Edit what of Oko" }),
+  ).toBeDefined();
+  expect(sent).toEqual([3]);
+  expect(mockToast).not.toHaveBeenCalled();
+});
+
+test("saves in one row before the table refreshes each start from the last one's version", async () => {
+  mockToast.mockClear();
+  const sent: number[] = [];
+  let revision = 3;
+  let rowReads = 0;
+  let releaseRows = () => {};
+  const rowsHeld = new Promise<void>((resolve) => (releaseRows = resolve));
+  const fields = [...COLLECTION.fields, { name: "paid", type: "checkbox" }];
+  const kickoff = { ...KICKOFF, values: { ...KICKOFF.values, paid: false } };
+  async function save(request: Request) {
+    const body = (await request.json()) as { based_on: number };
+    sent.push(body.based_on);
+    if (body.based_on !== revision) {
+      return HttpResponse.json(
+        { detail: "This row changed since you opened it" },
+        { status: 409 },
+      );
+    }
+    revision += 1;
+    return HttpResponse.json({ ...kickoff, revision });
+  }
+  server.use(
+    http.get(BASE, () =>
+      HttpResponse.json({
+        collection: { ...COLLECTION, fields },
+        limits: LIMITS,
+      }),
+    ),
+    // Only the first read answers until the end: the table keeps version 3.
+    http.get(`${BASE}/rows`, async () => {
+      rowReads += 1;
+      if (rowReads > 1) await rowsHeld;
+      return HttpResponse.json({ rows: [kickoff], total: 1, waiting: 1 });
+    }),
+    http.patch(`${BASE}/rows/:rowID`, ({ request }) => save(request)),
+    http.post(`${BASE}/rows/:rowID/accept`, ({ request }) => save(request)),
+  );
+  render(<CollectionViewPage />);
+  const label = "Book Oko Studio's kickoff";
+
+  await userEvent.click(
+    await screen.findByRole("checkbox", { name: `done of ${label}` }),
+  );
+  // The refetch a save asks for is how its answer shows it has been read.
+  await waitFor(() => expect(rowReads).toBeGreaterThanOrEqual(2));
+  await userEvent.click(
+    screen.getByRole("checkbox", { name: `paid of ${label}` }),
+  );
+  await waitFor(() => expect(rowReads).toBeGreaterThanOrEqual(3));
+  await userEvent.click(
+    screen.getByRole("button", {
+      name: `Kickoff planner wrote a newer due of ${label}`,
+    }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Use 2026-12-04" }),
+  );
+  await waitFor(() => expect(sent).toHaveLength(3));
+  releaseRows();
+
+  expect(sent).toEqual([3, 4, 5]);
+  await waitFor(() => expect(rowReads).toBeGreaterThanOrEqual(4));
+  expect(mockToast).not.toHaveBeenCalled();
+});
+
+test("a date cell holding a timestamp opens with it and keeps the time when saved", async () => {
+  const writes: { method: string; url: string; body: unknown }[] = [];
+  serve(writes);
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={[
+        { field: "label", type: "text" },
+        { field: "due", type: "date" },
+      ]}
+      rows={[row("r8", { label: "Oko", due: "2026-11-22T14:00:00Z" })]}
+      total={1}
+      readOnly={false}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Edit due of Oko" }),
+  );
+  const box = screen.getByLabelText("due of Oko") as HTMLInputElement;
+  expect(box.type).toBe("datetime-local");
+  expect(box.value).toBe("2026-11-22T14:00");
+  fireEvent.change(box, { target: { value: "2026-11-23T09:30" } });
+  await userEvent.type(box, "{Enter}");
+
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].body).toEqual({
+    values: { due: "2026-11-23T09:30:00Z" },
+    based_on: 3,
+  });
+});
+
+test("a collection that fails to load offers a retry instead of reading as gone", async () => {
+  serve([]);
+  let failing = true;
+  server.use(
+    http.get(BASE, () =>
+      failing
+        ? HttpResponse.json({ detail: "Database busy" }, { status: 500 })
+        : HttpResponse.json({ collection: COLLECTION, limits: LIMITS }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  expect(
+    await screen.findByText(/error when retrieving this collection:/),
+  ).toBeDefined();
+  expect(
+    screen.queryByText("This collection is no longer available"),
+  ).toBeNull();
+  failing = false;
+  await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+  expect(
+    await screen.findByRole("heading", { name: "Follow-ups" }),
+  ).toBeDefined();
+});

@@ -6,15 +6,17 @@ import uuid
 from typing import Any
 
 import pytest
-from prisma.models import CollectionRow
+from prisma.models import Collection, CollectionRow
 
 from backend.api.model import CreateGraph
+from backend.data.db import transaction
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.test import SpinTestServer
 
 from . import db
 from .model import (
+    OWNER,
     Aggregate,
     CollectionError,
     CollectionNotFoundError,
@@ -61,6 +63,7 @@ async def _invoices(user_id: str) -> str:
             FieldSpec(name="status", type=FieldType.SELECT, options=["Booked"]),
         ],
         key_field="invoice_no",
+        writer=OWNER,
     )
     return created.id
 
@@ -437,7 +440,9 @@ async def test_the_owner_changes_the_key_fields_and_name(user_id: str):
     )
 
     with pytest.raises(CollectionError, match="cannot be the key"):
-        await db.change_schema(user_id, collection, SchemaChange(key_field="supplier"))
+        await db.change_schema(
+            user_id, collection, SchemaChange(key_field="supplier"), writer=OWNER
+        )
     changed = await db.change_schema(
         user_id,
         collection,
@@ -447,6 +452,7 @@ async def test_the_owner_changes_the_key_fields_and_name(user_id: str):
             add_fields=[FieldSpec(name="received", type=FieldType.DATE)],
             key_field="amount",
         ),
+        writer=OWNER,
     )
 
     assert changed.name == "Supplier invoices"
@@ -472,6 +478,7 @@ async def test_a_key_field_removed_and_added_back_drops_the_old_keys(user_id: st
             add_fields=[FieldSpec(name="invoice_no", type=FieldType.TEXT)],
             key_field="invoice_no",
         ),
+        writer=OWNER,
     )
     added = await _upsert(user_id, {"invoice_no": "INV-1", "amount": 7})
 
@@ -484,20 +491,11 @@ async def test_a_rename_to_only_spaces_is_refused(user_id: str):
     await _invoices(user_id)
 
     with pytest.raises(CollectionError, match="1 to 80 characters"):
-        await db.change_schema(user_id, "Invoices", SchemaChange(rename="   "))
+        await db.change_schema(
+            user_id, "Invoices", SchemaChange(rename="   "), writer=OWNER
+        )
 
     assert await db.get_collection(user_id, "Invoices") is not None
-
-
-async def test_only_the_users_own_workflows_count_as_made_by_them(
-    user_id: str, server: SpinTestServer
-):
-    graph = await server.agent_server.test_create_graph(
-        CreateGraph(graph=create_test_graph()), user_id
-    )
-
-    assert await db.graph_created_by(user_id, graph.id) is True
-    assert await db.graph_created_by(await _user(), graph.id) is False
 
 
 async def test_a_held_value_names_its_workflow_and_keep_mine_declines_it(
@@ -576,7 +574,9 @@ async def test_dropping_a_field_drops_its_held_value_and_where_it_came_from(
     await db.edit_row(user_id, collection, row.id, {"amount": 2}, based_on=1)
     await _upsert(user_id, {"invoice_no": "INV-4", "amount": 3})
 
-    await db.change_schema(user_id, collection, SchemaChange(remove_fields=["amount"]))
+    await db.change_schema(
+        user_id, collection, SchemaChange(remove_fields=["amount"]), writer=OWNER
+    )
 
     stored = await CollectionRow.prisma().find_unique(where={"id": row.id})
     assert stored is not None
@@ -597,9 +597,164 @@ async def test_renaming_a_field_moves_its_held_value_and_where_it_came_from(
         user_id,
         collection,
         SchemaChange(rename_fields=[FieldRename(field="amount", to="total")]),
+        writer=OWNER,
     )
 
     after = await db.get_row(user_id, collection, key="INV-5")
     assert after is not None
     assert after.pending == {"total": 3}
     assert after.pending_from["total"].writer == INTAKE
+
+
+async def test_a_retried_keyed_add_returns_its_first_row(user_id: str):
+    await _invoices(user_id)
+
+    async def add(write_id: str) -> WriteResult:
+        return await db.write_rows(
+            user_id,
+            "Invoices",
+            [{"invoice_no": "INV-1", "amount": 640}],
+            writer=INTAKE,
+            write_id=write_id,
+        )
+
+    first = await add("exec-1")
+    retried = await add("exec-1")
+
+    assert (first.added, retried.added) == (1, 0)
+    assert retried.rows[0].id == first.rows[0].id
+    with pytest.raises(CollectionError, match="exists"):
+        await add("exec-2")
+
+
+async def test_a_row_delete_waits_for_a_write_holding_the_collection(user_id: str):
+    await _invoices(user_id)
+    await _upsert(user_id, {"invoice_no": "INV-1"})
+
+    async with transaction() as tx:
+        await db._lock(tx, user_id, "Invoices", create=False)
+        delete = asyncio.create_task(
+            db.delete_rows(user_id, "Invoices", keys=["INV-1"])
+        )
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(delete), 0.5)
+
+    assert await asyncio.wait_for(delete, 10) == 1
+
+
+async def test_the_owner_lock_leaves_the_users_other_inserts_alone(user_id: str):
+    async with transaction() as tx:
+        await db._lock_owner(tx, user_id)
+        # Its foreign key takes KEY SHARE on the user's row, which FOR UPDATE blocks.
+        made = await asyncio.wait_for(
+            Collection.prisma().create(
+                data={"userId": user_id, "name": "Elsewhere", "nameKey": "elsewhere"}
+            ),
+            5,
+        )
+
+    assert made.userId == user_id
+
+
+async def test_a_select_key_is_found_in_any_case(user_id: str):
+    for name, kind, stored in [
+        ("Bookings", FieldType.SELECT, "Booked"),
+        ("Tags", FieldType.MULTI_SELECT, ["Red", "Blue"]),
+    ]:
+        await db.create_collection(
+            user_id,
+            name,
+            [FieldSpec(name="state", type=kind)],
+            key_field="state",
+            writer=OWNER,
+        )
+        await db.write_rows(user_id, name, [{"state": stored}], writer=INTAKE)
+    booked = await db.get_row(user_id, "Bookings", key="booked")
+    tagged = await db.get_row(user_id, "Tags", key='["red", "BLUE"]')
+
+    updated = await db.update_row(
+        user_id, "Bookings", {"note": "paid"}, writer=INTAKE, key="BOOKED"
+    )
+    deleted = await db.delete_rows(user_id, "Tags", keys=['["Red", "Blue"]'])
+
+    assert booked is not None and booked.values["state"] == "Booked"
+    assert tagged is not None and tagged.values["state"] == ["Red", "Blue"]
+    assert updated.values == {"state": "Booked", "note": "paid"}
+    assert deleted == 1
+
+
+async def test_a_row_id_wins_over_a_key_on_a_keyless_collection(user_id: str):
+    written = await db.write_rows(
+        user_id, "Leads", [{"name": "Brightline"}], writer=INTAKE
+    )
+    row_id = written.rows[0].id
+
+    read = await db.get_row(user_id, "Leads", key="unused", row_id=row_id)
+    updated = await db.update_row(
+        user_id, "Leads", {"stage": "won"}, writer=INTAKE, key="unused", row_id=row_id
+    )
+
+    assert read is not None and read.id == row_id
+    assert updated.values == {"name": "Brightline", "stage": "won"}
+
+
+async def test_an_integer_filter_matches_text_and_long_ids(user_id: str):
+    await db.create_collection(
+        user_id,
+        "Orders",
+        [
+            FieldSpec(name="invoice_no", type=FieldType.TEXT),
+            FieldSpec(name="order_id", type=FieldType.NUMBER),
+        ],
+        writer=OWNER,
+    )
+    await db.write_rows(
+        user_id,
+        "Orders",
+        [
+            {"invoice_no": "1042", "order_id": 9007199254740993},
+            {"invoice_no": "1043", "order_id": 9007199254740992},
+        ],
+        writer=INTAKE,
+    )
+
+    async def matching(field: str, value: int) -> list[str]:
+        query = RowQuery.model_validate_json(
+            f'{{"conditions":[{{"field":"{field}","op":"is","value":{value}}}]}}'
+        )
+        page = await db.query_rows(user_id, "Orders", query)
+        return [r.values["invoice_no"] for r in page.rows]
+
+    assert await matching("invoice_no", 1042) == ["1042"]
+    assert await matching("order_id", 9007199254740993) == ["1042"]
+
+
+async def test_two_timestamps_a_fraction_of_a_second_apart_never_share_a_key(
+    user_id: str,
+):
+    await db.create_collection(
+        user_id,
+        "Readings",
+        [
+            FieldSpec(name="taken_at", type=FieldType.DATE),
+            FieldSpec(name="seen_at", type=FieldType.DATE),
+        ],
+        key_field="taken_at",
+        writer=OWNER,
+    )
+    later = "2026-11-22T14:00:00.200Z"
+
+    first = await db.write_rows(
+        user_id,
+        "Readings",
+        [{"taken_at": "2026-11-22T14:00:00Z", "seen_at": later}],
+        writer=INTAKE,
+    )
+    with pytest.raises(CollectionError, match="whole seconds"):
+        await db.write_rows(
+            user_id, "Readings", [{"taken_at": later}], writer=INTAKE, match_on_key=True
+        )
+
+    assert first.rows[0].values["seen_at"] == "2026-11-22T14:00:00Z"
+    page = await db.query_rows(user_id, "Readings", RowQuery())
+    assert page.total == 1

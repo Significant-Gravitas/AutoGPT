@@ -359,6 +359,16 @@ def platform_cost_db():
     return platform_cost_db
 
 
+def execution_cost_db():
+    if db.is_connected():
+        from backend.data import execution_cost_summary as _execution_cost_db
+
+        return _execution_cost_db
+    from backend.util.clients import get_database_manager_async_client
+
+    return get_database_manager_async_client()
+
+
 def activity_event_db():
     if db.is_connected():
         from backend.data import activity_event as _activity_event_db
@@ -553,3 +563,16 @@ def scheduled_chats_db():
         scheduled_chats_db = get_database_manager_async_client()
 
     return scheduled_chats_db
+
+
+def org_access_db():
+    if db.is_connected():
+        from backend.data import org_access as _org_access_db
+
+        org_access_db = _org_access_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        org_access_db = get_database_manager_async_client()
+
+    return org_access_db

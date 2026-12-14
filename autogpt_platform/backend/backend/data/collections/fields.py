@@ -8,6 +8,8 @@ from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+from backend.util.json import sanitize_string
+
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
@@ -22,6 +24,8 @@ from .model import (
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 _INTEGER = re.compile(r"[+-]?\d+")
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+# Only the extended form: fromisoformat also reads "20261122-1" and "2026-W47-1".
+_EXTENDED_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}.*)?")
 _TRUE = {"true", "yes", "1"}
 _FALSE = {"false", "no", "0", ""}
 
@@ -64,9 +68,12 @@ class FieldSet:
         self.changed = True
         return field
 
-    def coerce_row(self, values: dict[str, Any], *, grow: bool) -> dict[str, Any]:
+    def coerce_row(
+        self, values: dict[str, Any], *, grow: bool, key_field: str | None = None
+    ) -> dict[str, Any]:
         """*values* keyed by canonical field name and converted to each type;
-        with *grow*, an unknown name becomes a field of the inferred type."""
+        with *grow*, an unknown name becomes a field of the inferred type. Only
+        an automated write grows a collection, so such a name is from outside."""
         row: dict[str, Any] = {}
         for name, value in values.items():
             field = self.find(name)
@@ -76,13 +83,19 @@ class FieldSet:
                         f"This collection has no field named '{name}'"
                     )
                 field = self.add(
-                    CollectionField(name=name.strip(), type=infer_type(value))
+                    CollectionField(
+                        name=name.strip(),
+                        type=infer_type(value),
+                        named_from_outside=True,
+                    )
                 )
-            row[field.name] = self._coerce(field, value)
+            row[field.name] = self._coerce(field, value, key=field.name == key_field)
         return row
 
-    def _coerce(self, field: CollectionField, value: Any) -> Any:
+    def _coerce(self, field: CollectionField, value: Any, *, key: bool) -> Any:
         try:
+            if key and field.type is FieldType.DATE:
+                _whole_seconds(value)
             converted = coerce(field, value)
         except (TypeError, ValueError) as e:
             raise CollectionError(f"Field '{field.name}': {e}") from e
@@ -96,9 +109,7 @@ class FieldSet:
         for option in picked:
             if option is None:
                 continue
-            known = next(
-                (o for o in field.options if o.casefold() == option.casefold()), None
-            )
+            known = _known_option(field, option)
             if known is None:
                 if len(field.options) >= MAX_OPTIONS:
                     raise CollectionError(
@@ -116,12 +127,30 @@ class FieldSet:
 
 def coerce(field: CollectionField, value: Any) -> Any:
     """*value* as *field*'s type, converted only where nothing is lost; None clears."""
+    value = _without_control_chars(value)
     if value is None:
         return None
     if field.type is FieldType.MULTI_SELECT:
         items = value if isinstance(value, list) else [value]
         return [_option(item) for item in items if item is not None]
     return _COERCERS[field.type](value)
+
+
+def as_stored(field: CollectionField, value: Any) -> Any:
+    """*value* in the form a write to *field* stores it, options matched without
+    case but never added: what a key lookup compares."""
+    if field.type is FieldType.MULTI_SELECT and isinstance(value, str):
+        # A multi-select key comes back from a row as JSON text.
+        try:
+            value = json.loads(value) if value.strip().startswith("[") else value
+        except ValueError:
+            pass
+    converted = coerce(field, value)
+    if field.type not in (FieldType.SELECT, FieldType.MULTI_SELECT):
+        return converted
+    if not isinstance(converted, list):
+        return _known_option(field, converted) or converted
+    return list(dict.fromkeys(_known_option(field, o) or o for o in converted))
 
 
 def infer_type(value: Any) -> FieldType:
@@ -182,14 +211,20 @@ def _text(value: Any) -> str:
 def _number(value: Any) -> int | float:
     if isinstance(value, bool):
         raise ValueError("a checkbox value is not a number")
-    if isinstance(value, (int, float)):
+    if isinstance(value, int):
+        return _storable(value)
+    if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError("not a finite number")
         return value
     if isinstance(value, str) and _NUMBER.fullmatch(text := value.strip()):
         # Whole numbers skip float, whose 53 bits would merge two long ids into one key.
         if _INTEGER.fullmatch(text):
-            return int(text)
+            try:
+                whole = int(text)
+            except ValueError:  # past Python's 4,300-digit conversion limit
+                raise ValueError("too large a number to store") from None
+            return _storable(whole)
         number = float(text)
         if not math.isfinite(number):
             raise ValueError("not a finite number")
@@ -248,7 +283,7 @@ _COERCERS = {
 
 
 def _as_date(text: str) -> str | None:
-    if len(text) < 10 or not text[:4].isdigit():
+    if not _EXTENDED_DATE.fullmatch(text):
         return None
     try:
         if len(text) == 10:
@@ -263,8 +298,47 @@ def _as_date(text: str) -> str | None:
 def _is_http_url(text: str) -> bool:
     if any(c.isspace() for c in text):
         return False
-    parsed = urlparse(text)
+    try:
+        parsed = urlparse(text)
+    except ValueError:  # "http://[draft" is no address, but urlparse raises on it
+        return False
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def _known_option(field: CollectionField, option: str) -> str | None:
+    return next((o for o in field.options if o.casefold() == option.casefold()), None)
+
+
+def _storable(number: int) -> int:
+    # Past float range a number can't be compared, summed or shown, nor written as text.
+    try:
+        float(number)
+    except OverflowError:
+        raise ValueError("too large a number to store") from None
+    return number
+
+
+def _whole_seconds(value: Any) -> None:
+    """Refuse a timestamp with fractions of a second for a key, where cutting
+    them would merge two rows."""
+    if not isinstance(value, str) or _as_date(text := value.strip()) is None:
+        return
+    if len(text) > 10:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if moment.microsecond:
+            raise ValueError(
+                f"'{_short(value)}' has fractions of a second, and a date key "
+                "keeps whole seconds"
+            )
+
+
+def _without_control_chars(value: Any) -> Any:
+    """The text the database keeps of *value*, so a key and its value agree."""
+    if isinstance(value, str):
+        return sanitize_string(value)
+    if isinstance(value, list):
+        return [sanitize_string(v) if isinstance(v, str) else v for v in value]
+    return value
 
 
 def _plain(value: Any) -> str:

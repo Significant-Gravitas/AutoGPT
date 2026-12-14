@@ -1,6 +1,5 @@
-"""The owner's changes to a collection's shape: its name, fields and key.
-
-Never a workflow's: a block can only add fields, by writing them.
+"""Changes to a collection's shape, its name, fields and key, by the owner or
+Otto. Never a workflow's: a block can only add fields, by writing them.
 """
 
 from typing import Annotated, Any
@@ -50,8 +49,9 @@ class SchemaChange(BaseModel):
 
 
 async def apply_schema_change(
-    tx: Any, locked: Collection, change: SchemaChange
+    tx: Any, locked: Collection, change: SchemaChange, *, outside: bool
 ) -> Collection:
+    """*outside*: the change is not the owner's, so a name it gives is outside text."""
     fields = FieldSet([CollectionField.model_validate(f) for f in locked.fields])
     key_field = locked.keyField
     key_removed = False
@@ -76,14 +76,18 @@ async def apply_schema_change(
         if key_field == old.name:
             key_field = new
         old.name = new
+        # The old name stays on as an alias, so an outside one keeps the field declared.
+        old.named_from_outside = old.named_from_outside or outside
         fields.changed = True
     key_retyped = False
     for retype in change.change_types:
         field = fields.require(retype.field)
         key_retyped |= field.name == key_field and field.type is not retype.type
-        await _retype(tx, locked.id, fields, field, retype.type)
+        await _retype(
+            tx, locked.id, fields, field, retype.type, key=field.name == key_field
+        )
     for spec in change.add_fields:
-        fields.add(CollectionField(**spec.model_dump()))
+        fields.add(CollectionField(**spec.model_dump(), named_from_outside=outside))
     if change.clear_key:
         key_field = None
     if change.key_field:
@@ -102,7 +106,11 @@ async def apply_schema_change(
             raise CollectionError(
                 f"A collection name is 1 to {MAX_NAME_CHARS} characters"
             )
-        data |= {"name": clean, "nameKey": clean.casefold()}
+        data |= {
+            "name": clean,
+            "nameKey": clean.casefold(),
+            "namedFromOutside": outside,
+        }
     if fields.changed or key_field != locked.keyField:
         data["revision"] = {"increment": 1}
     updated = await Collection.prisma(tx).update(where={"id": locked.id}, data=data)
@@ -139,6 +147,8 @@ async def _retype(
     fields: FieldSet,
     field: CollectionField,
     to: FieldType,
+    *,
+    key: bool,
 ) -> None:
     """Every row's value, and every value held back on it, converted to *to*,
     refused while any would lose data."""
@@ -164,6 +174,11 @@ async def _retype(
             except CollectionError:
                 failed.append(str(values[field.name]))
                 continue
+            if key:
+                # The key's own rule refuses outright: a date key keeps whole seconds.
+                staged.coerce_row(
+                    {field.name: values[field.name]}, grow=False, key_field=field.name
+                )
             update[column] = SafeJson({**values, **converted})
         if update:
             updates.append((row.id, update))

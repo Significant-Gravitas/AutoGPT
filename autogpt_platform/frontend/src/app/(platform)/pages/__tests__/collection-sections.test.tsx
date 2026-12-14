@@ -1,10 +1,16 @@
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
 import PageViewPage from "../[id]/page";
+import { Page } from "../components/Page/Page";
 import PagesListPage from "../page";
 
 const params = vi.hoisted(() => ({ search: "" }));
@@ -210,4 +216,49 @@ test("with no collections the tab says how one is made", async () => {
   render(<PagesListPage />);
 
   expect(await screen.findByText("No collections yet")).toBeDefined();
+});
+
+test("moving a collection table closes its open new row rather than carrying it to the other", async () => {
+  function table(index: number, collectionID: string, name: string) {
+    return {
+      kind: "collection_table",
+      index,
+      collection_id: collectionID,
+      collection_name: name,
+      columns: [{ field: "name", type: "text" }],
+      rows: [],
+      total: 0,
+      filter: [],
+      read_only: false,
+    };
+  }
+  function twoTables(first: string, second: string) {
+    const names: Record<string, string> = { leads: "Leads", orders: "Orders" };
+    return {
+      id: "page-1",
+      title: "Sales",
+      revision: 1,
+      has_previous: false,
+      sections: [
+        table(0, first, names[first]),
+        table(1, second, names[second]),
+      ],
+    } as unknown as ResolvedPage;
+  }
+  const live = {
+    pageKey: "page-1",
+    onRunStarted: vi.fn(),
+    onReviewed: vi.fn(),
+  };
+  const { rerender } = render(
+    <Page page={twoTables("leads", "orders")} live={live} />,
+  );
+
+  await userEvent.click(screen.getAllByRole("button", { name: "Add row" })[0]);
+  const form = screen.getByRole("form", { name: "New row" });
+  await userEvent.type(within(form).getByLabelText("name"), "Acme");
+  rerender(<Page page={twoTables("orders", "leads")} live={live} />);
+
+  expect(screen.queryByRole("form", { name: "New row" })).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Add row" })).toHaveLength(2);
 });
