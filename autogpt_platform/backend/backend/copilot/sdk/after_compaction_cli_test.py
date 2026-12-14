@@ -15,12 +15,10 @@ and none is bundled.
 import asyncio
 import json
 import os
-import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
-from aiohttp import web
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 from pydantic import BaseModel
 
@@ -28,16 +26,18 @@ from backend.copilot.context_blocks import ContextBlock, render_context_blocks
 
 from . import after_compaction_handout
 from .after_compaction import fit_after_compaction, utf16_len
-from .cli_openrouter_compat_test import _resolve_cli_path
 from .compaction import CompactionTracker
+from .fake_anthropic_test_support import (
+    CapturedRequest,
+    is_summary_request,
+    start_fake_anthropic_api,
+)
+from .real_cli_test_support import BIG_TURN, compacting_cli_env, configured_cli_path
 from .security_hooks import create_security_hooks
 
 _CLI_HOOK_CAP = 10_000
 _LEAD = "The conversation was just compacted; here are its first blocks again:\n\n"
 _REMINDER = "SessionStart hook additional context: "
-# Small enough that two big turns push the CLI over its compaction trigger.
-_CONTEXT_WINDOW_TOKENS = 50_000
-_BIG_TURN = "The quick brown fox jumps over the lazy dog near the riverbank. " * 1_800
 
 
 def _block(tag: str, lines: int, line: str) -> ContextBlock:
@@ -63,7 +63,7 @@ def _first_turn_blocks() -> list[ContextBlock]:
 async def test_over_cap_context_reaches_the_model_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    cli = _resolve_cli_path()
+    cli = configured_cli_path()
     if cli is None:
         pytest.skip("No Claude Code CLI binary bundled or configured")
     # A run inside Claude Code inherits its CLAUDE_* flags.
@@ -98,7 +98,7 @@ async def test_each_compaction_counts_once_for_the_tracker_and_the_resend(
     """The PreCompact hook (what ``CompactionTracker`` counts) and the
     SessionStart re-send each fire once per compaction the CLI runs, so
     every compaction the turn records gets its context back."""
-    cli = _resolve_cli_path()
+    cli = configured_cli_path()
     if cli is None:
         pytest.skip("No Claude Code CLI binary bundled or configured")
     for key in [k for k in os.environ if k.startswith("CLAUDE")]:
@@ -117,7 +117,7 @@ async def test_each_compaction_counts_once_for_the_tracker_and_the_resend(
         timeout=180,
     )
 
-    summaries = sum(1 for r in requests if _is_summary_request(r))
+    summaries = sum(1 for r in requests if is_summary_request(r))
     assert summaries >= 2
     assert tracker.attempt_count == len(rebuilds) == summaries
 
@@ -130,8 +130,8 @@ async def _requests_around_a_compaction(
     on_compact: Callable[[str], None] | None = None,
     turns: int = 3,
 ) -> list[dict]:
-    requests: list[dict] = []
-    runner, port = await _start_stub_api(requests)
+    captured: list[CapturedRequest] = []
+    runner, port = await start_fake_anthropic_api(captured)
     try:
         await _drive_cli(
             cli,
@@ -143,7 +143,7 @@ async def _requests_around_a_compaction(
         )
     finally:
         await runner.cleanup()
-    return requests
+    return [request.payload() for request in captured]
 
 
 async def _drive_cli(
@@ -157,16 +157,7 @@ async def _drive_cli(
 ) -> None:
     work = tmp_path / "work"
     work.mkdir()
-    env = {
-        "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
-        "ANTHROPIC_AUTH_TOKEN": "stub",
-        "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
-        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(_CONTEXT_WINDOW_TOKENS),
-        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(_CONTEXT_WINDOW_TOKENS),
-        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "90",
-        "DISABLE_TELEMETRY": "1",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-    }
+    env = compacting_cli_env(port, tmp_path / "config")
     options = ClaudeAgentOptions(
         cwd=str(work),
         env=env,
@@ -185,87 +176,9 @@ async def _drive_cli(
     )
     async with ClaudeSDKClient(options=options) as client:
         for _ in range(turns):
-            await client.query(_BIG_TURN)
+            await client.query(BIG_TURN)
             async for _ in client.receive_response():
                 pass
-
-
-async def _start_stub_api(requests: list[dict]) -> tuple[web.AppRunner, int]:
-    """An Anthropic API that answers every call with a short streamed reply,
-    reporting usage that grows with the conversation."""
-
-    async def messages(request: web.Request) -> web.StreamResponse:
-        payload = await request.json()
-        requests.append(payload)
-        compacting = _is_summary_request(payload)
-        text = "<summary>Earlier turns.</summary>" if compacting else "noted"
-        tokens = 1 if compacting else len(json.dumps(payload.get("messages"))) // 4
-        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
-        await response.prepare(request)
-        for event in _reply_events(payload.get("model", ""), text, tokens):
-            await response.write(
-                f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
-            )
-        await response.write_eof()
-        return response
-
-    async def count_tokens(_: web.Request) -> web.Response:
-        return web.json_response({"input_tokens": 1})
-
-    app = web.Application(client_max_size=1024**3)
-    app.router.add_post("/v1/messages", messages)
-    app.router.add_post("/v1/messages/count_tokens", count_tokens)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    try:
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-    except BaseException:
-        await runner.cleanup()
-        raise
-    return runner, runner.addresses[0][1]
-
-
-def _is_summary_request(payload: dict) -> bool:
-    """The CLI's compaction request: its last message asks for the summary."""
-    last = (payload.get("messages") or [{}])[-1]
-    return "detailed summary of the conversation" in json.dumps(last)
-
-
-def _reply_events(model: str, text: str, input_tokens: int) -> list[dict]:
-    usage = {"input_tokens": input_tokens, "output_tokens": 1}
-    return [
-        {
-            "type": "message_start",
-            "message": {
-                "id": f"msg_stub_{uuid.uuid4().hex}",
-                "type": "message",
-                "role": "assistant",
-                "model": model,
-                "content": [],
-                "stop_reason": None,
-                "stop_sequence": None,
-                "usage": usage,
-            },
-        },
-        {
-            "type": "content_block_start",
-            "index": 0,
-            "content_block": {"type": "text", "text": ""},
-        },
-        {
-            "type": "content_block_delta",
-            "index": 0,
-            "delta": {"type": "text_delta", "text": text},
-        },
-        {"type": "content_block_stop", "index": 0},
-        {
-            "type": "message_delta",
-            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-            "usage": usage,
-        },
-        {"type": "message_stop"},
-    ]
 
 
 class _Block(BaseModel):

@@ -16,7 +16,7 @@ from aiohttp import web
 from backend.copilot.sdk.cost_tracking import read_cli_session_usage
 from backend.copilot.transcript import cli_session_cost_usd, cli_session_path
 
-from .cli_openrouter_compat_test import _resolve_cli_path
+from .real_cli_test_support import configured_cli_path
 
 _MODEL = "claude-sonnet-5-5"
 _CALL_USAGE = {
@@ -29,7 +29,7 @@ _CALL_USAGE = {
 
 @pytest.mark.asyncio
 async def test_resumed_cli_total_is_restored_cost_plus_this_call(tmp_path, monkeypatch):
-    cli = _resolve_cli_path()
+    cli = configured_cli_path()
     if cli is None or not cli.is_file():
         pytest.skip("No Claude Code CLI binary available")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))

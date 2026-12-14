@@ -55,249 +55,21 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import os
-import re
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
-from aiohttp import web
 
-logger = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# Forbidden patterns we scan for in captured request bodies
-# ---------------------------------------------------------------------------
-
-# Substring of the context-management beta string that OpenRouter rejects
-# (upstream issue #789).  Can appear in either `betas` arrays or the
-# `anthropic-beta` header value sent by the CLI.
-_FORBIDDEN_CONTEXT_MANAGEMENT_BETA = "context-management-2025-06-27"
-
-
-def _body_contains_tool_reference_block(body_text: str) -> bool:
-    """Return True if *body_text* contains a ``tool_reference`` content
-    block anywhere in its structure.
-
-    We parse the JSON and walk it rather than relying on substring
-    matches because the CLI is free to emit either ``{"type": "tool_reference"}``
-    (with spaces) or the compact ``{"type":"tool_reference"}`` form,
-    and we must catch both.  Falls back to a whitespace-tolerant
-    regex when the body isn't valid JSON — the Messages API always
-    sends JSON, but the fallback keeps the detector honest on
-    malformed / partial bodies a fuzzer might produce.
-    """
-    try:
-        payload = json.loads(body_text)
-    except (ValueError, TypeError):
-        # Whitespace-tolerant fallback: allow any whitespace between
-        # the key, colon, and value quoted string.
-        return bool(re.search(r'"type"\s*:\s*"tool_reference"', body_text))
-
-    def _walk(node: Any) -> bool:
-        if isinstance(node, dict):
-            if node.get("type") == "tool_reference":
-                return True
-            return any(_walk(v) for v in node.values())
-        if isinstance(node, list):
-            return any(_walk(v) for v in node)
-        return False
-
-    return _walk(payload)
-
-
-def _scan_request_for_forbidden_patterns(
-    body_text: str,
-    headers: dict[str, str],
-) -> list[str]:
-    """Return a list of forbidden patterns found in *body_text* / *headers*.
-
-    Empty list = clean request.  Non-empty = the CLI is sending one of the
-    OpenRouter-incompatible features.
-    """
-    findings: list[str] = []
-    if _body_contains_tool_reference_block(body_text):
-        findings.append(
-            "`tool_reference` content block in request body — "
-            "PR #12294 / CLI 2.1.69 regression"
-        )
-    if _FORBIDDEN_CONTEXT_MANAGEMENT_BETA in body_text:
-        findings.append(
-            f"{_FORBIDDEN_CONTEXT_MANAGEMENT_BETA!r} in request body — "
-            "anthropics/claude-agent-sdk-python#789"
-        )
-    # Header values are case-insensitive in HTTP — aiohttp normalises
-    # incoming names but values are stored as-is.
-    for header_name, header_value in headers.items():
-        if header_name.lower() == "anthropic-beta":
-            if _FORBIDDEN_CONTEXT_MANAGEMENT_BETA in header_value:
-                findings.append(
-                    f"{_FORBIDDEN_CONTEXT_MANAGEMENT_BETA!r} in "
-                    "`anthropic-beta` header — issue #789"
-                )
-    return findings
-
-
-# ---------------------------------------------------------------------------
-# Fake Anthropic Messages API
-# ---------------------------------------------------------------------------
-#
-# We need to give the CLI a *successful* response so it doesn't error out
-# before we get a chance to inspect the request.  The minimal thing the
-# CLI accepts is a streamed (SSE) message-start → content-block-delta →
-# message-stop sequence.
-#
-# We don't strictly *need* the CLI to accept the response — we already
-# have the request body by the time we send any reply — but giving it a
-# valid stream means the assertion failure (if any) is the *only*
-# failure mode in the test, not "CLI exited 1 because we sent garbage".
-
-
-def _build_streaming_message_response() -> str:
-    """Return an SSE-formatted body containing a minimal Anthropic
-    Messages API streamed response.
-
-    This is the smallest stream that the Claude Code CLI will accept
-    end-to-end without errors.  Each line is one SSE event."""
-    events: list[dict[str, Any]] = [
-        {
-            "type": "message_start",
-            "message": {
-                "id": "msg_test",
-                "type": "message",
-                "role": "assistant",
-                "content": [],
-                "model": "claude-test",
-                "stop_reason": None,
-                "stop_sequence": None,
-                "usage": {"input_tokens": 1, "output_tokens": 1},
-            },
-        },
-        {
-            "type": "content_block_start",
-            "index": 0,
-            "content_block": {"type": "text", "text": ""},
-        },
-        {
-            "type": "content_block_delta",
-            "index": 0,
-            "delta": {"type": "text_delta", "text": "ok"},
-        },
-        {"type": "content_block_stop", "index": 0},
-        {
-            "type": "message_delta",
-            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-            "usage": {"output_tokens": 1},
-        },
-        {"type": "message_stop"},
-    ]
-    return "".join(
-        f"event: {evt['type']}\ndata: {json.dumps(evt)}\n\n" for evt in events
-    )
-
-
-class _CapturedRequest:
-    """One request the fake server received."""
-
-    def __init__(self, path: str, headers: dict[str, str], body: str) -> None:
-        self.path = path
-        self.headers = headers
-        self.body = body
-
-
-async def _start_fake_anthropic_server(
-    captured: list[_CapturedRequest],
-) -> tuple[web.AppRunner, int]:
-    """Start an aiohttp server pretending to be the Anthropic API.
-
-    All POSTs to ``/v1/messages`` are recorded into *captured* and
-    answered with a valid streaming response.  Returns ``(runner, port)``
-    so the caller can ``await runner.cleanup()`` when finished.
-    """
-
-    async def messages_handler(request: web.Request) -> web.StreamResponse:
-        body = await request.text()
-        captured.append(
-            _CapturedRequest(
-                path=request.path,
-                headers={k: v for k, v in request.headers.items()},
-                body=body,
-            )
-        )
-        # Stream a minimal valid response so the CLI doesn't error out
-        # before we can inspect what it sent.
-        response = web.StreamResponse(
-            status=200,
-            headers={
-                "Content-Type": "text/event-stream",
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-            },
-        )
-        await response.prepare(request)
-        await response.write(_build_streaming_message_response().encode("utf-8"))
-        await response.write_eof()
-        return response
-
-    app = web.Application()
-    app.router.add_post("/v1/messages", messages_handler)
-    # OAuth/profile endpoints the CLI may probe — answer 404 so it falls
-    # through quickly without retrying.
-    app.router.add_route("*", "/{tail:.*}", lambda _r: web.Response(status=404))
-
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-
-    server = site._server
-    assert server is not None
-    sockets = getattr(server, "sockets", None)
-    assert sockets is not None
-    port: int = sockets[0].getsockname()[1]
-    return runner, port
-
+from .fake_anthropic_test_support import CapturedRequest, start_fake_anthropic_api
+from .real_cli_test_support import (
+    configured_cli_path,
+    scan_request_for_forbidden_patterns,
+)
 
 # ---------------------------------------------------------------------------
 # CLI invocation
 # ---------------------------------------------------------------------------
-
-
-def _resolve_cli_path() -> Path | None:
-    """Return the Claude Code CLI binary the SDK would use.
-
-    Honours the same override mechanism as ``service.py`` /
-    ``ChatConfig.claude_agent_cli_path``: checks either the Pydantic-
-    prefixed ``CHAT_CLAUDE_AGENT_CLI_PATH`` or the unprefixed
-    ``CLAUDE_AGENT_CLI_PATH`` env var first, then falls back to the
-    bundled binary that ships with the installed ``claude-agent-sdk``
-    wheel. The two env var names are accepted at the config layer via
-    ``ChatConfig.get_claude_agent_cli_path`` and mirrored here so the
-    reproduction test picks up the same override regardless of which
-    form an operator sets.
-    """
-    override = os.environ.get("CHAT_CLAUDE_AGENT_CLI_PATH") or os.environ.get(
-        "CLAUDE_AGENT_CLI_PATH"
-    )
-    if override:
-        candidate = Path(override)
-        return candidate if candidate.is_file() else None
-
-    try:
-        from typing import cast
-
-        from claude_agent_sdk._internal.transport.subprocess_cli import (
-            SubprocessCLITransport,
-        )
-
-        bundled = cast(str, SubprocessCLITransport._find_bundled_cli(None))
-        return Path(bundled) if bundled else None
-    except (ImportError, AttributeError) as e:  # pragma: no cover - import-time guard
-        logger.warning("Could not locate bundled Claude CLI: %s", e)
-        return None
 
 
 async def _run_cli_against_fake_server(
@@ -393,11 +165,11 @@ async def _run_cli_against_fake_server(
 async def _run_reproduction(
     *,
     extra_env: dict[str, str] | None = None,
-) -> tuple[int, str, str, list[_CapturedRequest]]:
+) -> tuple[int, str, str, list[CapturedRequest]]:
     """Spawn the CLI against a fake Anthropic API and return what the
     server saw.
     """
-    cli_path = _resolve_cli_path()
+    cli_path = configured_cli_path()
     if cli_path is None or not cli_path.is_file():
         pytest.skip(
             "No Claude Code CLI binary available (neither bundled nor "
@@ -405,8 +177,8 @@ async def _run_reproduction(
             "CHAT_CLAUDE_AGENT_CLI_PATH); cannot reproduce."
         )
 
-    captured: list[_CapturedRequest] = []
-    upstream_runner, upstream_port = await _start_fake_anthropic_server(captured)
+    captured: list[CapturedRequest] = []
+    upstream_runner, upstream_port = await start_fake_anthropic_api(captured)
 
     try:
         returncode, stdout, stderr = await _run_cli_against_fake_server(
@@ -422,7 +194,7 @@ async def _run_reproduction(
 
 
 def _assert_no_forbidden_patterns(
-    captured: list[_CapturedRequest], returncode: int, stderr: str
+    captured: list[CapturedRequest], returncode: int, stderr: str
 ) -> None:
     if not captured:
         pytest.skip(
@@ -435,7 +207,7 @@ def _assert_no_forbidden_patterns(
 
     all_findings: list[str] = []
     for req in captured:
-        findings = _scan_request_for_forbidden_patterns(req.body, req.headers)
+        findings = scan_request_for_forbidden_patterns(req.body, req.headers)
         if findings:
             all_findings.extend(f"{req.path}: {finding}" for finding in findings)
 
@@ -500,143 +272,3 @@ def test_subprocess_module_available():
     main reproduction test can spawn the CLI.  Catches sandboxed CI
     runners that block subprocess execution before the slow test runs."""
     assert subprocess.__name__ == "subprocess"
-
-
-# ---------------------------------------------------------------------------
-# Pure helper unit tests — pin the forbidden-pattern detection so any
-# future drift in the scanner is caught fast, even when the slow
-# end-to-end CLI subprocess test isn't runnable.
-# ---------------------------------------------------------------------------
-
-
-class TestScanRequestForForbiddenPatterns:
-    def test_clean_body_returns_empty_findings(self):
-        body = '{"model": "claude-opus-4.6", "messages": [{"role": "user", "content": "hi"}]}'
-        assert _scan_request_for_forbidden_patterns(body, {}) == []
-
-    def test_detects_tool_reference_in_body(self):
-        body = (
-            '{"messages": [{"role": "user", "content": ['
-            '{"type": "tool_reference", "tool_name": "find"}'
-            "]}]}"
-        )
-        findings = _scan_request_for_forbidden_patterns(body, {})
-        assert len(findings) == 1
-        assert "tool_reference" in findings[0]
-        assert "PR #12294" in findings[0]
-
-    def test_detects_context_management_in_body(self):
-        body = '{"betas": ["context-management-2025-06-27"]}'
-        findings = _scan_request_for_forbidden_patterns(body, {})
-        assert len(findings) == 1
-        assert "context-management-2025-06-27" in findings[0]
-        assert "#789" in findings[0]
-
-    def test_detects_context_management_in_anthropic_beta_header(self):
-        findings = _scan_request_for_forbidden_patterns(
-            body_text="{}",
-            headers={"anthropic-beta": "context-management-2025-06-27"},
-        )
-        assert len(findings) == 1
-        assert "anthropic-beta" in findings[0]
-
-    def test_detects_context_management_in_uppercase_header_name(self):
-        # HTTP header names are case-insensitive — make sure the
-        # scanner handles a server that didn't normalise names.
-        findings = _scan_request_for_forbidden_patterns(
-            body_text="{}",
-            headers={"Anthropic-Beta": "context-management-2025-06-27, other"},
-        )
-        assert len(findings) == 1
-
-    def test_ignores_unrelated_header_values(self):
-        findings = _scan_request_for_forbidden_patterns(
-            body_text="{}",
-            headers={
-                "authorization": "Bearer secret",
-                "anthropic-beta": "fine-grained-tool-streaming-2025",
-            },
-        )
-        assert findings == []
-
-    def test_detects_both_patterns_simultaneously(self):
-        body = (
-            '{"betas": ["context-management-2025-06-27"], '
-            '"messages": [{"role": "user", "content": ['
-            '{"type": "tool_reference", "tool_name": "find"}'
-            "]}]}"
-        )
-        findings = _scan_request_for_forbidden_patterns(body, {})
-        # Both patterns hit, in stable order: tool_reference then betas.
-        assert len(findings) == 2
-        assert "tool_reference" in findings[0]
-        assert "context-management-2025-06-27" in findings[1]
-
-    def test_detects_compact_tool_reference_without_spaces(self):
-        # Regression guard: the old substring matcher only caught the
-        # prettified form '"type": "tool_reference"' with a space
-        # between the key and the value, so a CLI emitting compact
-        # JSON (e.g. via `json.dumps(separators=(",", ":"))`) could
-        # slip past the scanner and false-pass. The JSON-walking
-        # detector catches both forms.
-        body = '{"messages":[{"role":"user","content":[{"type":"tool_reference","tool_name":"find"}]}]}'
-        findings = _scan_request_for_forbidden_patterns(body, {})
-        assert len(findings) == 1
-        assert "tool_reference" in findings[0]
-
-    def test_detects_tool_reference_in_malformed_body_fallback(self):
-        # When the body isn't valid JSON the helper falls back to a
-        # whitespace-tolerant regex so fuzzed / partial payloads are
-        # still caught.
-        body = 'garbage-prefix{"type"  :  "tool_reference"} trailing'
-        findings = _scan_request_for_forbidden_patterns(body, {})
-        assert len(findings) == 1
-        assert "tool_reference" in findings[0]
-
-
-class TestResolveCliPath:
-    def test_honours_explicit_env_var_when_file_exists(self, tmp_path, monkeypatch):
-        fake_cli = tmp_path / "fake-claude"
-        fake_cli.write_text("#!/bin/sh\necho fake\n")
-        fake_cli.chmod(0o755)
-        monkeypatch.delenv("CHAT_CLAUDE_AGENT_CLI_PATH", raising=False)
-        monkeypatch.setenv("CLAUDE_AGENT_CLI_PATH", str(fake_cli))
-        resolved = _resolve_cli_path()
-        assert resolved == fake_cli
-
-    def test_honours_chat_prefixed_env_var_when_file_exists(
-        self, tmp_path, monkeypatch
-    ):
-        """The Pydantic ``CHAT_`` prefix variant is also honoured.
-
-        Mirrors ``ChatConfig.get_claude_agent_cli_path`` which accepts
-        either ``CHAT_CLAUDE_AGENT_CLI_PATH`` (prefix applied by
-        ``pydantic_settings``) or the unprefixed ``CLAUDE_AGENT_CLI_PATH``
-        form documented in the PR and field docstring.
-        """
-        fake_cli = tmp_path / "fake-claude-prefixed"
-        fake_cli.write_text("#!/bin/sh\necho fake\n")
-        fake_cli.chmod(0o755)
-        monkeypatch.delenv("CLAUDE_AGENT_CLI_PATH", raising=False)
-        monkeypatch.setenv("CHAT_CLAUDE_AGENT_CLI_PATH", str(fake_cli))
-        resolved = _resolve_cli_path()
-        assert resolved == fake_cli
-
-    def test_returns_none_when_env_var_points_to_missing_file(self, monkeypatch):
-        monkeypatch.delenv("CHAT_CLAUDE_AGENT_CLI_PATH", raising=False)
-        monkeypatch.setenv("CLAUDE_AGENT_CLI_PATH", "/nonexistent/path/to/claude")
-        # Should fall through to the bundled binary OR return None,
-        # but never raise.
-        resolved = _resolve_cli_path()
-        # We can't assert exact value (depends on whether the bundled
-        # CLI is installed in the test env) but the function must not
-        # raise — the caller is supposed to handle None gracefully.
-        assert resolved is None or resolved.is_file()
-
-    def test_falls_back_to_bundled_when_env_var_unset(self, monkeypatch):
-        monkeypatch.delenv("CLAUDE_AGENT_CLI_PATH", raising=False)
-        monkeypatch.delenv("CHAT_CLAUDE_AGENT_CLI_PATH", raising=False)
-        # Same caveat as above — returns the bundled path or None,
-        # depending on what's installed in the test env.
-        resolved = _resolve_cli_path()
-        assert resolved is None or resolved.is_file()

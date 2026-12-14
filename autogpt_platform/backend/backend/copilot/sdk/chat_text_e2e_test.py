@@ -34,7 +34,7 @@ from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.transcript import cli_session_path
 
 from . import service as sdk_service
-from .cli_openrouter_compat_test import _resolve_cli_path
+from .real_cli_test_support import configured_cli_path
 
 _NOTE = "The note's own words."
 # A line cut off mid-write, which the upload's strip cannot parse.
@@ -201,7 +201,7 @@ async def test_a_stored_copy_that_cannot_be_deleted_stays_until_a_turn_replaces_
 def _require_cli() -> None:
     """The Linux SDK wheel bundles the CLI, so there a missing one fails the
     test instead of skipping it."""
-    if _resolve_cli_path() is not None:
+    if configured_cli_path() is not None:
         return
     if platform.system() == "Linux":
         pytest.fail("No Claude Code CLI binary: the Linux SDK wheel bundles one")
@@ -288,7 +288,7 @@ def _session_file_as_written(sdk_cwd: str, session_id: str, _log_prefix: str) ->
 def _config() -> ChatConfig:
     """A direct-Anthropic deployment, pinned so the deployment's own settings
     cannot change the path a turn takes, on the CLI ``_require_cli`` found."""
-    cli = _resolve_cli_path()
+    cli = configured_cli_path()
     return sdk_service.config.model_copy(
         update={
             "use_local": False,

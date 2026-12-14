@@ -18,7 +18,7 @@ from claude_agent_sdk import McpSdkServerConfig, create_sdk_mcp_server, tool
 
 from backend.copilot import credit_billing as billing
 from backend.copilot.model import ChatMessage
-from backend.copilot.sdk.cli_openrouter_compat_test import _resolve_cli_path
+from backend.copilot.sdk.real_cli_test_support import configured_cli_path
 
 from . import provider as provider_module
 from .ledger import CreditBilling, PlatformLedger
@@ -47,7 +47,7 @@ async def test_a_turn_whose_tools_pay_is_stopped_at_what_it_holds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if _resolve_cli_path() is None:
+    if configured_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
     scenario = next(s for s in SCENARIOS if s.id == scenario_id)
     session = _session(scenario)

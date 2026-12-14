@@ -25,7 +25,7 @@ from backend.copilot.executor.processor import CoPilotProcessor
 from backend.copilot.model import ChatMessage
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.copilot.sdk import service as sdk_service
-from backend.copilot.sdk.cli_openrouter_compat_test import _resolve_cli_path
+from backend.copilot.sdk.real_cli_test_support import configured_cli_path
 from backend.copilot.turn_budget import TurnBudget
 from backend.data import db_accessors
 
@@ -47,7 +47,7 @@ PROMPT_SECONDS = 5
 @pytest.fixture(autouse=True)
 def _paying_user(monkeypatch: pytest.MonkeyPatch) -> None:
     """A user on a paid plan: no trial, and the budget is not under test."""
-    if _resolve_cli_path() is None:
+    if configured_cli_path() is None:
         pytest.skip("No Claude Code CLI binary available")
     store = MagicMock(get_subscription_trial=AsyncMock(return_value=None))
     monkeypatch.setattr(db_accessors, "credit_db", lambda: store)
