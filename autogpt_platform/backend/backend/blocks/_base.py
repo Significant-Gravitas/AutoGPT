@@ -1119,7 +1119,10 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         # Only a workflow step dispatched again, after a review pause or after
         # a crash mid-step, can have a stored review to honour. Direct block
         # execution (e.g. from the /blocks/{id}/execute API) has no graph
-        # context and never paused.
+        # context and never paused. A transition path: outside Human In The
+        # Loop blocks, which read their own, only steps paused by the removed
+        # per-block review store one. Once none is left in REVIEW, this check
+        # and the executor's marker can go.
         if resumed_from_review and execution_context.graph_exec_id is not None:
             should_pause, input_data = await self.is_block_exec_need_review(
                 input_data,

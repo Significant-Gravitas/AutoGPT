@@ -82,7 +82,9 @@ async def test_a_resumed_step_whose_review_still_waits_holds_without_running():
     review.assert_awaited_once()
     assert review.await_args.kwargs["ask"] is False
     assert review.await_args.kwargs["node_exec_id"] == NODE_EXEC_ID
-    assert run.status == ExecutionStatus.COMPLETED
+    # The step's REVIEW status is written inside the review read mocked here;
+    # review_decision_test.py checks it on a real stack
+    # (test_a_step_paused_before_the_change_waits_while_its_review_waits).
     assert run.outputs == []
 
 
