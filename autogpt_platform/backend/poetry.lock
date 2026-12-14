@@ -7950,6 +7950,18 @@ platformdirs = ">=3.9.1,<5"
 python-discovery = ">=1.6"
 
 [[package]]
+name = "vulture"
+version = "2.16"
+description = "Find dead code"
+optional = false
+python-versions = ">=3.9"
+groups = ["dev"]
+files = [
+    {file = "vulture-2.16-py3-none-any.whl", hash = "sha256:6e0f1c312cef1c87856957e5c2ca9608834a7c794c2180477f30bf0e4cc58eee"},
+    {file = "vulture-2.16.tar.gz", hash = "sha256:f8d9f6e2af03011664a3c6c240c9765b3f392917d3135fddca6d6a68d359f717"},
+]
+
+[[package]]
 name = "watchdog"
 version = "6.0.0"
 description = "Filesystem events monitoring"
@@ -8645,4 +8657,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "5fd295efdcf05393b9f9ae497d9e552c2aea8e614f5a3882f9b5720ab0c26e34"
+content-hash = "181e7273ee8419f2f5dec29b87e0fa4cc9c57ce93ed8ec9c6e004d1dbc0d7463"

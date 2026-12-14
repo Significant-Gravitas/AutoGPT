@@ -473,6 +473,16 @@ class BaseTool:
         """
         return self.parameters
 
+    @property
+    def external_description(self) -> str:
+        """The description the MCP server advertises in place of ``description``.
+
+        Override where ``description`` steers Otto through something only its
+        chat has, such as a card, so an external client's model isn't sent
+        looking for it.
+        """
+        return self.description
+
     def external_permissions(self, args: dict[str, Any]) -> list[APIKeyPermission]:
         """Permissions an external call needs on top of ``allow_external_use``'s.
 
