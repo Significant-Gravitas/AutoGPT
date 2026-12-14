@@ -19,12 +19,14 @@ by the user and would confuse a public reader.
 """
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel
 
 from backend.copilot.gate.held import HeldResult
 from backend.copilot.model import ChatMessage as ChatMessageDomain
 from backend.copilot.model import ChatSessionInfo
+from backend.copilot.pending_messages import REPORT_METADATA_KEY, is_report_row
 from backend.copilot.service import strip_injected_context_for_display
 from backend.copilot.sharing.redaction import (
     redact_held_call_result,
@@ -59,6 +61,9 @@ class SharedChatMessage(BaseModel):
     function_call: dict | None
     sequence: int
     created_at: datetime
+    # Only a report from another chat keeps its marker, so the page draws it
+    # as a report row rather than the owner's own message.
+    metadata: dict[str, Any] | None = None
 
 
 class SharedChatSession(BaseModel):
@@ -145,7 +150,7 @@ def sanitize_chat_message(message: ChatMessageDomain) -> SharedChatMessage:
       a colon (JSON lines, a dict's repr, a window of a JSON file); other
       non-JSON content (free-form strings) passes through unchanged, same
       posture as ``role=assistant``.
-    - Drops the per-row dispatcher metadata entirely.
+    - Drops the per-row dispatcher metadata, all but a report's marker.
     - Drops ``refusal`` (model-internal signal, not user content).
 
     Plain ``content`` on ``role=user`` / ``role=assistant`` is intentionally
@@ -176,4 +181,9 @@ def sanitize_chat_message(message: ChatMessageDomain) -> SharedChatMessage:
         function_call=redact_tool_call(message.function_call),
         sequence=message.sequence or 0,
         created_at=message.created_at or datetime.fromtimestamp(0),
+        metadata=(
+            {REPORT_METADATA_KEY: message.metadata[REPORT_METADATA_KEY]}
+            if message.metadata is not None and is_report_row(message.metadata)
+            else None
+        ),
     )
