@@ -6,7 +6,22 @@ takes the organization's exclusive tenancy lock, while every live check in the
 organization holds the shared side. A use row takes a key-share lock on its
 one membership row and nothing else, and is deleted with the membership."""
 
+from datetime import datetime
+
+from prisma.models import TeamMember
+
 from backend.data.db import execute_raw_with_schema
+
+
+def last_used_at(membership: TeamMember | None) -> datetime | None:
+    """When an active member last used the team, else when they joined it;
+    None for anyone else. *membership* is their ACTIVE row, read with its use
+    row (``include={"Use": True}``)."""
+    if membership is None:
+        return None
+    if membership.Use is not None:
+        return membership.Use.lastUsedAt
+    return membership.joinedAt
 
 
 async def record_team_use(ws_id: str, user_id: str, org_id: str) -> bool:

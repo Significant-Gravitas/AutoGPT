@@ -3,7 +3,7 @@
 workspace list shows it (`backend.api.features.orgs.db.get_personal_org_context`),
 so the web app with organizations off makes no second request for the team."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -36,6 +36,33 @@ async def test_the_default_org_answers_with_its_default_team_as_the_list_shows_i
     assert team["id"] == me.team_id
     assert team["is_default"] is True
     assert team["is_member"] is True
+    assert [entry for entry in listed.json() if entry["id"] == me.team_id] == [team]
+
+
+async def test_the_default_org_reads_the_teams_use_as_the_list_does(
+    api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """With organizations on, once the account uses its default team, both
+    reads give the same use time and role."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    me = await accounts.personal()
+    headers = {**me.signed_in(), "X-Org-Id": me.org_id}
+
+    used = await api.post(
+        f"/api/orgs/{me.org_id}/workspaces/{me.team_id}/used", headers=headers
+    )
+    response = await api.get("/api/orgs/default", headers=me.signed_in())
+    listed = await api.get(f"/api/orgs/{me.org_id}/workspaces", headers=headers)
+
+    assert used.status_code == 204, used.text
+    assert response.status_code == 200, response.text
+    assert listed.status_code == 200, listed.text
+    team = response.json()["default_team"]
+    use = await prisma.teammemberuse.find_unique_or_raise(
+        where={"teamId_userId": {"teamId": me.team_id, "userId": me.user_id}}
+    )
+    assert team["is_team_admin"] is True
+    assert datetime.fromisoformat(team["last_used_at"]) == use.lastUsedAt
     assert [entry for entry in listed.json() if entry["id"] == me.team_id] == [team]
 
 
