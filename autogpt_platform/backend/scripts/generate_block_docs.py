@@ -467,13 +467,22 @@ def description_frontmatter(file_description: str) -> str:
     return f"---\n{dumped}---\n\n"
 
 
-def has_description(frontmatter: str) -> bool:
-    """Whether the page's frontmatter sets a non-empty description."""
+def description_problem(frontmatter: str) -> tuple[str, str] | None:
+    """Why a page has no usable description, as (label, hint), or None if it has one."""
+    if not frontmatter:
+        return (
+            "NO DESCRIPTION",
+            "Run the generator to add one from the file description",
+        )
     try:
         fields = next(yaml.safe_load_all(frontmatter), None)
-    except (yaml.YAMLError, ValueError):
-        return False
-    return isinstance(fields, dict) and bool(fields.get("description"))
+    except (yaml.YAMLError, ValueError) as e:
+        first_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+        return ("INVALID FRONTMATTER", f"Fix the page's YAML frontmatter: {first_line}")
+    description = fields.get("description") if isinstance(fields, dict) else None
+    if not isinstance(description, str) or not description.strip():
+        return ("NO DESCRIPTION", "Add a description: line to the page's frontmatter")
+    return None
 
 
 def integration_link(file_path: str) -> str | None:
@@ -949,12 +958,11 @@ def check_docs_in_sync(
 
         existing_content = full_path.read_text(encoding="utf-8")
         frontmatter, existing_content = split_frontmatter(existing_content)
-        if not has_description(frontmatter):
-            print(f"NO DESCRIPTION: {file_path}")
-            print(
-                "  Run the generator to add one from the file description, "
-                "or add a description: line to the page's frontmatter"
-            )
+        problem = description_problem(frontmatter)
+        if problem:
+            label, hint = problem
+            print(f"{label}: {file_path}")
+            print(f"  {hint}")
             all_match = False
 
         # Always generate title from file path (with fixes applied)

@@ -12,6 +12,7 @@ from scripts.generate_block_docs import (
     check_docs_in_sync,
     class_name_to_display_name,
     collect_orphaned_manual_sections,
+    description_problem,
     extract_manual_content,
     file_path_to_title,
     find_block_manual_content,
@@ -494,6 +495,7 @@ class TestPageDescription:
             ('---\n"description": Create All Quiet incidents.\n---\n\n', True),
             ("---\ndescription: >-\n  Create All Quiet incidents.\n---\n\n", True),
             ("---\ndescription:\n---\n\n", False),
+            ("---\ndescription: ' '\n---\n\n", False),
             (
                 "---\nupdated: 2026-02-30\ndescription: Create incidents.\n---\n\n",
                 False,
@@ -514,6 +516,24 @@ class TestPageDescription:
         doc_path.write_text(frontmatter + body)
 
         assert check_docs_in_sync(output_dir, blocks) is in_sync
+
+    @pytest.mark.parametrize(
+        "frontmatter, label, hint",
+        [
+            ("", "NO DESCRIPTION", "Run the generator"),
+            ("---\nlayout: {}\n---\n\n", "NO DESCRIPTION", "Add a description: line"),
+            (
+                "---\nupdated: 2026-02-30\ndescription: Create incidents.\n---\n\n",
+                "INVALID FRONTMATTER",
+                "Fix the page's YAML frontmatter",
+            ),
+        ],
+    )
+    def test_check_says_what_to_do(self, frontmatter: str, label: str, hint: str):
+        problem = description_problem(frontmatter)
+        assert problem is not None
+        assert problem[0] == label
+        assert problem[1].startswith(hint)
 
 
 FRONTMATTER = "---\ndescription: Create All Quiet incidents.\n---\n\n"
