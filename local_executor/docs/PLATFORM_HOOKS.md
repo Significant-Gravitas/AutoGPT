@@ -494,8 +494,9 @@ OAuth client registration must accept ALL ports in that range as valid
 
 **As built (#13050):** a redirect URI must equal one the client registered,
 so the registration lists all twelve. The command in
-[OAUTH_FLOW.md](OAUTH_FLOW.md) does, and so does the registration that
-preview deployments seed (`api/features/local_executor/preview_seed.py`).
+[OAUTH_FLOW.md](OAUTH_FLOW.md) does, and so does the one definition in
+`api/features/local_executor/oauth_app.py`, which the preview seed and the
+admin route `POST /api/oauth/admin/local-executor` both register.
 
 ### 10.9 Computer-use routing (platform side in #13050)
 

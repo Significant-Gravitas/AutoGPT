@@ -23,6 +23,7 @@ export function RecentWork({ dashboard, className }: Props) {
   const groups = dashboard.recent_work?.groups ?? [];
   const { team, workflows } = splitGroupsBySection(groups);
   const completed = dashboard.recent_work?.completed_count ?? 0;
+  const withErrors = dashboard.recent_work?.completed_with_errors_count ?? 0;
   const failed = dashboard.recent_work?.failed_count ?? 0;
   const isEmpty = groups.length === 0 && !briefing.narrative;
 
@@ -54,6 +55,13 @@ export function RecentWork({ dashboard, className }: Props) {
           <Text variant="small" as="span" tone="muted" tabular>
             {completed} completed
           </Text>
+          {withErrors > 0 ? (
+            // A phone drops "completed" so the card's title stays in view.
+            <Text variant="small" as="span" tone="warning" tabular>
+              {withErrors} <span className="hidden sm:inline">completed </span>
+              with errors
+            </Text>
+          ) : null}
           {failed > 0 ? (
             <Text variant="small" as="span" tone="danger" tabular>
               {failed} failed

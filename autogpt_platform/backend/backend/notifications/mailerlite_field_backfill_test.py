@@ -243,7 +243,7 @@ def configured(monkeypatch):
     fake = SimpleNamespace(secrets=SimpleNamespace(mailerlite_api_token="token"))
     monkeypatch.setattr(mailerlite, "settings", fake)
     sleep = AsyncMock()
-    monkeypatch.setattr(backfill.asyncio, "sleep", sleep)
+    monkeypatch.setattr(backfill, "sleep", sleep)
     return sleep
 
 

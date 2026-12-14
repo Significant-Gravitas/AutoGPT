@@ -5,6 +5,7 @@ import type {
 } from "better-auth";
 import { CODE_PROVIDER_IDS, providerRunsMailbox } from "./mailbox-provider";
 import { ACCOUNT_NOT_LINKED_CODE } from "./microsoft-login";
+import { isNativeRequest } from "./native-session-bearer";
 import {
   SIGN_IN_CODE_LOCKED,
   SIGN_IN_CODE_SENT,
@@ -68,6 +69,11 @@ export async function requireSignInCode(
   }
   const claim = { email, emailVerified: true, profile };
   if (providerRunsMailbox(providerId, claim)) return;
+  // The app has no page to type the code into, and its requests carry no
+  // cookie to finish one with: refuse rather than email a code nobody can use.
+  if (isNativeRequest(ctx.request?.headers ?? ctx.headers)) {
+    return { error: ACCOUNT_NOT_LINKED_CODE };
+  }
   if (await isLockedOut(ctx.context, email)) {
     return { error: SIGN_IN_CODE_LOCKED };
   }

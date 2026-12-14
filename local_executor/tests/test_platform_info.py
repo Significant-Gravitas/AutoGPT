@@ -523,7 +523,10 @@ def test_hello_goes_on_while_the_manager_read_hangs(monkeypatch: pytest.MonkeyPa
         )
 
         assert "computer_use" not in caps
-        assert _answer_within(20, platform_info.computer_use_waits_for_a_display) is True
+        assert (
+            _answer_within(20, platform_info.desktop_for_computer_use)
+            is platform_info.Desktop.NOT_YET
+        )
     finally:
         manager.go.set()
 
@@ -568,26 +571,63 @@ def test_the_systemd_service_advertises_computer_use_once_the_desktop_exports_it
 
 
 @pytest.mark.parametrize(
-    ("platform_name", "env", "waits"),
+    ("platform_name", "env", "desktop"),
     [
-        ("linux", {"AUTOGPT_SHIM_SUPERVISOR": "systemd"}, True),
-        ("linux", {"AUTOGPT_SHIM_SUPERVISOR": "systemd", "DISPLAY": ":0"}, False),
-        ("linux", {}, False),  # run by hand: its environment is its own
-        ("darwin", {"AUTOGPT_SHIM_SUPERVISOR": "launchd"}, False),
+        ("linux", {"AUTOGPT_SHIM_SUPERVISOR": "systemd"}, platform_info.Desktop.NOT_YET),
+        (
+            "linux",
+            {"AUTOGPT_SHIM_SUPERVISOR": "systemd", "DISPLAY": ":0"},
+            platform_info.Desktop.THERE,
+        ),
+        # Run by hand: its environment is its own, and no display will come.
+        ("linux", {}, platform_info.Desktop.NEVER),
+        ("darwin", {"AUTOGPT_SHIM_SUPERVISOR": "launchd"}, platform_info.Desktop.THERE),
+        ("wsl2", {"DISPLAY": ":0"}, platform_info.Desktop.NEVER),
     ],
-    ids=["service-before-the-desktop", "service-with-a-display", "by-hand", "macos"],
+    ids=["service-before-the-desktop", "service-with-a-display", "by-hand", "macos", "wsl2"],
 )
 def test_computer_use_waits_for_a_display_only_where_one_can_come(
-    monkeypatch: pytest.MonkeyPatch, platform_name: str, env: dict[str, str], waits: bool
+    monkeypatch: pytest.MonkeyPatch,
+    platform_name: str,
+    env: dict[str, str],
+    desktop: platform_info.Desktop,
 ) -> None:
     """Only the systemd service, started without a display, gets one later
-    (from the user manager), so only its HELLO is said again for it."""
+    (from the user manager), so only its HELLO is said again for it. One
+    answer says both whether a display is there and whether one can still
+    come, from one look at the display."""
     _session(monkeypatch, platform_name, **env)
     monkeypatch.setattr(
         platform_info, "session_display", platform_info.SessionDisplay(read=_Manager())
     )
 
-    assert platform_info.computer_use_waits_for_a_display() is waits
+    assert platform_info.desktop_for_computer_use() is desktop
+
+
+def test_a_display_that_comes_up_is_never_read_as_none_to_wait_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whether a display was there, and whether one could still come, were
+    two questions, each with its own look at the display. One that came up
+    between the two was missing at the first and there at the second: no
+    display, and none to wait for, so nothing looked again. With every
+    look answered in one, a display is either there or still to come."""
+    _session(monkeypatch, AUTOGPT_SHIM_SUPERVISOR="systemd")
+    monkeypatch.setattr(
+        platform_info, "session_display", platform_info.SessionDisplay(read=_Manager())
+    )
+    looks = 0
+
+    def comes_up_after_the_first_look(_environ: object = None) -> str | None:
+        nonlocal looks
+        looks += 1
+        return "no display yet" if looks == 1 else None
+
+    monkeypatch.setattr(platform_info, "linux_display_problem", comes_up_after_the_first_look)
+
+    assert platform_info.desktop_for_computer_use() is platform_info.Desktop.NOT_YET
+    assert looks == 1
+    assert platform_info.desktop_for_computer_use() is platform_info.Desktop.THERE
 
 
 def test_reading_the_manager_environment_parses_systemctl(monkeypatch: pytest.MonkeyPatch) -> None:

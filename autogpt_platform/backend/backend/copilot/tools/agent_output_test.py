@@ -76,6 +76,24 @@ def test_completed_with_failed_node_warns():
     assert "show_execution_details" not in response.message
 
 
+def test_failed_run_exposes_bounded_error_as_untrusted_detail():
+    execution = _execution(with_nodes=True, outputs={}, node_executions=[])
+    execution.status = ExecutionStatus.FAILED
+    execution.stats = GraphExecutionMeta.Stats(error="Unable to start " * 80)
+    tool = AgentOutputTool()
+    response = tool._build_response(
+        _agent(), execution, [], "sess-1", include_run_error=True
+    )
+    assert response.execution is not None
+    assert response.execution.run_error == execution.stats.error[:500]
+    assert response.outside == (response.execution,)
+    assert "Unable to start" not in response.message
+
+    response = tool._build_response(_agent(), execution, [], "sess-1")
+    assert response.execution is not None
+    assert response.execution.run_error is None
+
+
 def test_completed_empty_outputs_without_nodes_nudges_details():
     """Without the per-node trace loaded, the warning nudges a re-call with
     show_execution_details=true."""

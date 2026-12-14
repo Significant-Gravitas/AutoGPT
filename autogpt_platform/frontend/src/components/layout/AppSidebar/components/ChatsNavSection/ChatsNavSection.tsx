@@ -40,7 +40,9 @@ export function ChatsNavSection({ itemVariants }: Props) {
             Next.js requires to be wrapped to avoid forcing the route to
             client-side rendering. */}
           <Suspense fallback={null}>
-            <RecentChats />
+            <div className="opacity-(--sidebar-label-opacity)">
+              <RecentChats />
+            </div>
           </Suspense>
         </CollapsibleNavGroup>
       </div>

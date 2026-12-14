@@ -187,7 +187,10 @@ def _expected(
 ) -> dict:
     """What a stopped turn's cleanup must have done (see _stop_a_turn)."""
     fail_close = call(
-        _SESSION_ID, error_message=processor.SHUTDOWN_ERROR_MESSAGE, turn_id=_TURN_ID
+        _SESSION_ID,
+        error_message=processor.SHUTDOWN_ERROR_MESSAGE,
+        turn_id=_TURN_ID,
+        turn_origin="chat",
     )
     turns_own = call(
         _SESSION_ID,
@@ -195,6 +198,7 @@ def _expected(
         error_code=None,
         skip_error_publish=True,
         turn_id=_TURN_ID,
+        turn_origin="chat",
     )
     return {
         "cancels in flight when the cleanup was held": 0 if reply_sees_the_stop else 1,
