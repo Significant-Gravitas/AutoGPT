@@ -248,9 +248,7 @@ async def test_a_call_that_started_no_run_frees_its_key(
     assert not failed
     assert reply["type"] == "execution_started"
     assert tool.await_count == 2
-    assert [json.loads(v)["run"] for v in key_store.values()] == [
-        reply["execution_id"]
-    ]
+    assert [json.loads(v)["run"] for v in key_store.values()] == [reply["execution_id"]]
 
 
 async def test_a_call_refused_before_the_tool_frees_its_key(
