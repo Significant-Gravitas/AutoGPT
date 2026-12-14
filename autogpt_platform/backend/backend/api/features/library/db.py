@@ -1539,9 +1539,10 @@ async def update_graph_in_library(
 
     The version is built and its credentials checked, refreshing a token that
     has expired, before its database writes and outside their barrier
-    (`checked_writes`); the version it replaces gives up its webhooks after
-    them (`after_the_check`). Only the database writes run under the
-    scope's locks.
+    (`checked_writes`). The version it replaces gives up its webhooks after
+    them: in a checked call, once the call's check has let go; anywhere else,
+    at once (`after_the_check`). In a checked call, only the database writes
+    run under the scope's locks.
     """
     if await graph_db.is_others_graph(graph.id, user_id):
         return await fork_graph_in_library(
@@ -1661,7 +1662,8 @@ async def _update_graph_in_library_locked(
 
 def _numbered(graph_model: graph_db.GraphModel, version: int) -> None:
     """Give *graph_model* and its own nodes *version*; its sub-graphs keep
-    their own."""
+    their own. It stamps a version as `graph_db.make_graph_model` does when it
+    builds the model, so a change to one belongs in the other."""
     graph_model.version = version
     for node in graph_model.nodes:
         node.graph_version = version
@@ -1670,12 +1672,12 @@ def _numbered(graph_model: graph_db.GraphModel, version: int) -> None:
 async def _deactivate_replaced_version(
     graph: graph_db.GraphModel, user_id: str
 ) -> None:
-    """Deregister the webhooks of *graph*, a version a save has replaced, once
-    the save's check has let go. Only a legacy trigger node still has one
-    (triggers moved to presets; see `on_node_deactivate`): it is detached
-    and its webhook pruned here. The save has been made, so a failure is
-    logged rather than failing it, an ordinary save's too; nothing prunes
-    such a webhook later yet, so it stays registered with its provider."""
+    """Deregister the webhooks of *graph*, a version a save has replaced: in
+    a checked call, once the call's check has let go; anywhere else, at once,
+    under the save's barriers (`after_the_check`). Only a legacy trigger node
+    has a webhook of its own (`on_node_deactivate`): it is detached and its
+    webhook pruned here. The save has been made, so a failure is logged, not
+    raised, and leaves the webhook registered with its provider."""
     try:
         await on_graph_deactivate(graph, user_id=user_id)
     except Exception:
@@ -4071,6 +4073,67 @@ async def set_preset_webhook(
     team_id: str | None = None,
     enforce_team_scope: bool = False,
 ) -> library_model.LibraryAgentPreset:
+    scoped, update_data = await _preset_webhook_change(
+        user_id, preset_id, webhook_id, organization_id, team_id, enforce_team_scope
+    )
+    updated = await prisma.models.AgentPreset.prisma().update(
+        where=_scoped_preset_row(user_id, preset_id, scoped),
+        data=update_data,
+        include=AGENT_PRESET_INCLUDE,
+    )
+    if not updated:
+        raise RuntimeError(f"AgentPreset #{preset_id} vanished while updating")
+    return library_model.LibraryAgentPreset.from_db(updated)
+
+
+async def replace_preset_webhook(
+    user_id: str,
+    preset_id: str,
+    webhook_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_team_scope: bool = False,
+) -> tuple[library_model.LibraryAgentPreset, str | None]:
+    """`set_preset_webhook`, and the webhook the preset was attached to just
+    before. That one is read and replaced under the preset's row lock, so of
+    two concurrent changes, each gets back the webhook it replaced: the
+    second, the first's."""
+    scoped, update_data = await _preset_webhook_change(
+        user_id, preset_id, webhook_id, organization_id, team_id, enforce_team_scope
+    )
+    async with transaction() as tx:
+        replaced = await _attached_webhook(tx, preset_id)
+        updated = await prisma.models.AgentPreset.prisma(tx).update(
+            where=_scoped_preset_row(user_id, preset_id, scoped),
+            data=update_data,
+            include=AGENT_PRESET_INCLUDE,
+        )
+    if not updated:
+        raise RuntimeError(f"AgentPreset #{preset_id} vanished while updating")
+    return library_model.LibraryAgentPreset.from_db(updated), replaced
+
+
+async def _attached_webhook(tx: prisma.Prisma, preset_id: str) -> str | None:
+    """The webhook the preset is attached to, read under its row lock, which
+    *tx* holds until it ends."""
+    await _lock_preset_row(tx, preset_id)
+    held = await prisma.models.AgentPreset.prisma(tx).find_unique(
+        where={"id": preset_id}
+    )
+    return held.webhookId if held else None
+
+
+async def _preset_webhook_change(
+    user_id: str,
+    preset_id: str,
+    webhook_id: str | None,
+    organization_id: str | None,
+    team_id: str | None,
+    enforce_team_scope: bool,
+) -> tuple[library_model.LibraryAgentPreset, prisma.types.AgentPresetUpdateInput]:
+    """The preset in the caller's scope, and the update that attaches
+    *webhook_id* to it (detaches its webhook for None), once the webhook is
+    the caller's own and in the preset's scope."""
     scoped = await get_preset(
         user_id,
         preset_id,
@@ -4115,21 +4178,19 @@ async def set_preset_webhook(
             team_id,
         ):
             raise NotFoundError(f"Webhook #{mask_credential(webhook.id)} not found")
+    return scoped, update_data
 
-    updated = await prisma.models.AgentPreset.prisma().update(
-        where={
-            "id": preset_id,
-            "userId": user_id,
-            "organizationId": scoped.organization_id,
-            "teamId": scoped.team_id,
-            "isDeleted": False,
-        },
-        data=update_data,
-        include=AGENT_PRESET_INCLUDE,
-    )
-    if not updated:
-        raise RuntimeError(f"AgentPreset #{preset_id} vanished while updating")
-    return library_model.LibraryAgentPreset.from_db(updated)
+
+def _scoped_preset_row(
+    user_id: str, preset_id: str, scoped: library_model.LibraryAgentPreset
+) -> prisma.types.AgentPresetWhereUniqueInput:
+    return {
+        "id": preset_id,
+        "userId": user_id,
+        "organizationId": scoped.organization_id,
+        "teamId": scoped.team_id,
+        "isDeleted": False,
+    }
 
 
 async def migrate_webhook_presets_to_new_version(

@@ -8,6 +8,7 @@ process would serve it, with the barrier stubbed: the database-backed side is
 in `scoped_writes_db_test.py`."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import copy_context
@@ -118,6 +119,14 @@ async def probe_prechecked_write(value: int) -> int:
     return await probe_slow_write(value)
 
 
+async def probe_unchecked_write(value: int) -> int:
+    """A write served as checking itself where it writes that answers without
+    taking its barrier, as one would once a change dropped its
+    `checked_writes`."""
+    _events.append(f"write {value}")
+    return value
+
+
 class _ProbeManager(DatabaseManager):
     """The database manager's app with the probe's writes, checked in their
     call, or where they write."""
@@ -127,6 +136,7 @@ class _ProbeManager(DatabaseManager):
     probe_write_after_an_overrun = expose(checked_in_call(probe_write_after_an_overrun))
     probe_slow_write = expose(checks_where_it_writes(probe_slow_write))
     probe_prechecked_write = expose(checks_where_it_writes(probe_prechecked_write))
+    probe_unchecked_write = expose(checks_where_it_writes(probe_unchecked_write))
 
 
 class _ProbeClient(AppServiceClient):
@@ -143,6 +153,7 @@ class _ProbeClient(AppServiceClient):
     probe_write_after_an_overrun = _ProbeManager.probe_write_after_an_overrun
     probe_slow_write = _ProbeManager.probe_slow_write
     probe_prechecked_write = _ProbeManager.probe_prechecked_write
+    probe_unchecked_write = _ProbeManager.probe_unchecked_write
 
 
 def _calls(outcome: str, method: str = "probe_write") -> float:
@@ -605,11 +616,10 @@ async def test_a_write_that_checks_itself_named_with_no_scope_takes_its_barrier_
 async def test_a_caller_already_gone_is_refused_as_its_call_before_any_slow_work(
     probe,
 ):
-    """The write's plain check before its slow work finds the access gone,
-    and so has the scope its call names: the refusal is the call's, final
-    and counted, as it would be at the barrier. No slow work starts, and no
-    barrier is taken."""
-    probe.plain_answers.extend([False, False])
+    """The write's plain check before its slow work finds the access its
+    call names gone: the refusal is the call's, final and counted, as it
+    would be at the barrier. No slow work starts, and no barrier is taken."""
+    probe.plain_answers.extend([False])
     before = _calls("refused", "probe_prechecked_write")
 
     with pytest.raises(LiveResourceAccessRevoked):
@@ -621,18 +631,69 @@ async def test_a_caller_already_gone_is_refused_as_its_call_before_any_slow_work
         "answers": probe.transport.statuses,
         "refused": _calls("refused", "probe_prechecked_write") - before,
     } == {
-        "events": [
-            "plain check writer-1 org-1 team-1 create",
-            "plain check user-1 org-1 team-1 create",
-        ],
+        "events": ["plain check user-1 org-1 team-1 create"],
         "answers": [403],
         "refused": 1,
     }
 
 
+async def test_a_call_whose_scope_is_gone_is_refused_whatever_the_write_allows(
+    probe, monkeypatch: pytest.MonkeyPatch
+):
+    """The write's own arguments still allow it, but the access its call
+    names is gone: refused as the call's, final and counted, before any slow
+    work, as its barrier's check would refuse it."""
+
+    async def by_user(
+        user_id: str, organization_id: str | None, team_id: str | None, access: str
+    ) -> bool:
+        _events.append(f"plain check {user_id}")
+        return user_id == "writer-1"
+
+    monkeypatch.setattr(scoped_writes, "has_live_resource_access", by_user)
+    before = _calls("refused", "probe_prechecked_write")
+
+    with pytest.raises(LiveResourceAccessRevoked):
+        with acting_for("user-1", "org-1", "team-1", "create"):
+            await probe.client.probe_prechecked_write(3)
+
+    assert {
+        "events": _events,
+        "answers": probe.transport.statuses,
+        "refused": _calls("refused", "probe_prechecked_write") - before,
+    } == {"events": ["plain check user-1"], "answers": [403], "refused": 1}
+
+
+async def test_a_write_that_answers_without_its_check_is_reported(
+    probe, caplog: pytest.LogCaptureFixture
+):
+    """A write served as checking itself where it writes answers without
+    taking its barrier, though its call named a scope: nothing checked it.
+    It is counted and logged as unchecked."""
+    before = _calls("unchecked", "probe_unchecked_write")
+
+    with caplog.at_level(logging.ERROR, logger=scoped_writes.__name__):
+        with acting_for("user-1", "org-1", "team-1", "create"):
+            answer = await probe.client.probe_unchecked_write(3)
+
+    assert {
+        "answer": answer,
+        "unchecked": _calls("unchecked", "probe_unchecked_write") - before,
+        "logged": [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == scoped_writes.__name__
+        ],
+    } == {
+        "answer": 3,
+        "unchecked": 1,
+        "logged": ["probe_unchecked_write answered without making its check"],
+    }
+
+
 @pytest.mark.parametrize(
     "names_a_scope, plain_answers",
-    [(True, [False, True]), (False, [False])],
+    [(True, [True, False]), (False, [False])],
     ids=["a scope that keeps its access", "no scope"],
 )
 async def test_a_write_its_caller_may_not_make_is_refused_as_the_write(

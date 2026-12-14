@@ -426,7 +426,10 @@ async def test_update_trigger_config_on_a_flat_preset_is_stored_nested(session):
             new=AsyncMock(return_value=(MagicMock(id="wh-1"), None)),
         ),
         patch(f"{tp}.db.update_preset", new=update),
-        patch(f"{tp}.db.set_preset_webhook", new=AsyncMock(return_value=_preset())),
+        patch(
+            f"{tp}.db.replace_preset_webhook",
+            new=AsyncMock(return_value=(_preset(), None)),
+        ),
     ):
         result = await UpdatePresetTool()._execute(
             user_id=_USER,

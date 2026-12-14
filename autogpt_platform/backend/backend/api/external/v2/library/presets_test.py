@@ -817,9 +817,9 @@ async def test_new_inputs_on_a_trigger_without_credentials_move_it_to_its_new_we
         return_value=(Mock(id="hook-2"), None),
     )
     attach = mocker.patch(
-        "backend.api.features.library.db.set_preset_webhook",
+        "backend.api.features.library.db.replace_preset_webhook",
         new_callable=AsyncMock,
-        return_value=_trigger(),
+        return_value=(_trigger(), "hook-1"),
     )
     prune = mocker.patch(
         "backend.api.features.library.triggers._prune_dangling_webhook",
@@ -895,9 +895,9 @@ async def test_new_credentials_alone_move_a_trigger_keeping_its_secret_settings(
         return_value=(Mock(id="hook-2"), None),
     )
     mocker.patch(
-        "backend.api.features.library.db.set_preset_webhook",
+        "backend.api.features.library.db.replace_preset_webhook",
         new_callable=AsyncMock,
-        return_value=_trigger(),
+        return_value=(_trigger(), "hook-1"),
     )
     mocker.patch(
         "backend.api.features.library.triggers._prune_dangling_webhook",
