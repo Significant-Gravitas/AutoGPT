@@ -2216,12 +2216,43 @@ class TestWorkerAnswer:
         with pytest.raises(OperationalError, match=r"\.\.\. \[truncated\]$"):
             _read_worker_answer(raw)
 
+    @pytest.mark.parametrize(
+        ("field", "clause"),
+        [
+            ("username", 'permission denied for user "report reader"'),
+            ("database", 'database "month end" does not exist'),
+        ],
+    )
+    def test_name_holding_a_space_is_scrubbed_before_the_cut(
+        self, monkeypatch, field: str, clause: str
+    ):
+        """The cut lands on whitespace, and a configured name may contain one."""
+        name = clause.split('"')[1]
+        first_word = name.split()[0]
+        prefix = str(OperationalError("SELECT 1", None, Exception("@"))).index("@")
+        filler = _MAX_ERROR_LENGTH - 3 - prefix - clause.index(name) - len(first_word)
+        error = OperationalError(
+            "SELECT 1", None, Exception(f"{'x' * (filler - 1)} {clause} on relation t")
+        )
+        # The cut really does fall inside the name.
+        assert _truncate_error(str(error)).endswith(f"{first_word} ... [truncated]")
+
+        raw = _serve(
+            monkeypatch,
+            error,
+            limit=10_000,
+            url={"drivername": "postgresql", "host": "db.example.com", field: name},
+        )
+
+        assert first_word not in raw.decode()
+
 
 def _serve(
     monkeypatch: pytest.MonkeyPatch,
     outcome: Any,
     query: str = "SELECT 1",
     limit: int = 1_000,
+    url: dict[str, Any] | None = None,
 ) -> bytes:
     """Run the worker's entry point here, with ``_execute_query`` giving ``outcome``."""
 
@@ -2231,7 +2262,7 @@ def _serve(
         return outcome
 
     request = {
-        "url": {"drivername": "postgresql", "host": "db.example.com"},
+        "url": url or {"drivername": "postgresql", "host": "db.example.com"},
         "query": query,
         "timeout": 1,
         "max_rows": 1,

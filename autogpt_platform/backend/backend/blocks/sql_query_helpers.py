@@ -677,13 +677,14 @@ def _serve_query() -> None:
     request = json.loads(sys.stdin.buffer.read())
     _limit_memory(request["memory_limit"])
     limit = request["max_result_bytes"]
+    url = URL.create(**request["url"])
     try:
         # Checked here, inside the worker's limits, rather than by the caller.
         if refusal := _validate_query(request["query"], request["read_only"]):
             answer = json.dumps({"refused": refusal})
         else:
             result = _execute_query(
-                connection_url=URL.create(**request["url"]),
+                connection_url=url,
                 query=request["query"],
                 timeout=request["timeout"],
                 max_rows=request["max_rows"],
@@ -694,8 +695,17 @@ def _serve_query() -> None:
     except MemoryError:
         answer = json.dumps({"refused": _too_large(limit)})
     except Exception as e:
-        # The server chooses an error's text, and so its length.
-        error = [type(e).__name__, _truncate_error(str(e))]
+        # Scrubbed before the cut, which would otherwise split a name past
+        # scrubbing. The pre-resolution hostname never reaches this process.
+        message = _sanitize_error(
+            str(e),
+            url.render_as_string(hide_password=True),
+            host=url.host or "",
+            username=url.username or "",
+            port=url.port or 0,
+            database=url.database or "",
+        )
+        error = [type(e).__name__, message]
         answer = json.dumps({"error": error, "dbapi": isinstance(e, DBAPIError)})
     if len(answer) > limit:
         answer = json.dumps({"refused": _too_large(limit)})
