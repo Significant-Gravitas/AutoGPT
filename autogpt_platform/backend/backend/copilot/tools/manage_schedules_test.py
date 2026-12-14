@@ -232,16 +232,16 @@ async def test_list_schedules_library_agent_not_found(list_tool, session):
 async def test_list_schedules_by_a_graph_id_not_in_the_library_is_an_error(
     list_tool, session, in_library, listed
 ):
-    """Filtered by a workflow that isn't there, the list read as one with no
-    schedules; an unknown id is an error."""
+    """A graph_id filter naming no workflow in the library is graph_not_found,
+    not an empty list."""
     mock_client = AsyncMock()
     mock_client.get_execution_schedules = AsyncMock(return_value=[])
     with (
         patch(
             "backend.copilot.tools.external_scope.library_db",
             return_value=MagicMock(
-                get_library_agent_by_graph_id=AsyncMock(
-                    return_value=MagicMock() if in_library else None
+                get_library_agent_id_by_graph_id=AsyncMock(
+                    return_value="lib-9" if in_library else None
                 )
             ),
         ),

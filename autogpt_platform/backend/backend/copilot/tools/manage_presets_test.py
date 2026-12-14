@@ -82,7 +82,7 @@ async def test_list_empty(session):
 @pytest.mark.asyncio
 async def test_list_populated_with_graph_filter(session):
     ldb = MagicMock()
-    ldb.get_library_agent_by_graph_id = AsyncMock(return_value=MagicMock())
+    ldb.get_library_agent_id_by_graph_id = AsyncMock(return_value="lib-1")
     ldb.list_presets = AsyncMock(
         return_value=MagicMock(presets=[_preset()], pagination=MagicMock(total_items=1))
     )
@@ -102,10 +102,10 @@ async def test_list_populated_with_graph_filter(session):
 
 @pytest.mark.asyncio
 async def test_list_by_a_graph_id_not_in_the_library_is_an_error(session):
-    """Filtered by a workflow that isn't there, the list read as one with no
-    presets; an unknown id is an error."""
+    """A graph_id filter naming no workflow in the library is graph_not_found,
+    not an empty list."""
     ldb = MagicMock()
-    ldb.get_library_agent_by_graph_id = AsyncMock(return_value=None)
+    ldb.get_library_agent_id_by_graph_id = AsyncMock(return_value=None)
     ldb.list_presets = AsyncMock()
     with (
         patch(f"{_PATH}.library_db", return_value=ldb),

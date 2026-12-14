@@ -124,8 +124,8 @@ async def test_an_empty_folder_id_is_refused_rather_than_listing_everything(db):
 
 
 async def test_a_folder_id_that_names_no_folder_is_an_error(db):
-    """It read as an empty folder ("Found 0 file(s) in folder <id>"); an
-    unknown id is an error in every tool."""
+    """An unknown folder id is folder_not_found, as in every tool, not an
+    empty folder."""
     result = await ListWorkspaceFilesTool()._execute(
         "user-1", _session(), folder_id="no-such-folder"
     )

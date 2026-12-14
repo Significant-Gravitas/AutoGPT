@@ -79,37 +79,28 @@ def test_in_tenant(organization_id: str | None, tenant: str | None, visible: boo
 
 
 @pytest.mark.parametrize(
-    "session, organization_id, in_reach",
-    [
-        (_external(), "org-1", True),
-        (_external(), "org-2", False),
-        (_external(), None, True),
-        (_chat(), "org-2", True),
-    ],
-    ids=["own organization", "another organization", "untagged", "chat"],
+    "session, tenant",
+    [(_external(), "org-1"), (_chat(), None)],
+    ids=["mcp call", "chat"],
 )
-async def test_a_graph_filter_reaches_archived_workflows_in_the_organization(
-    session: ChatSession, organization_id: str | None, in_reach: bool
+@pytest.mark.parametrize("entry_id, in_reach", [("lib-1", True), (None, False)])
+async def test_a_graph_filter_reads_only_the_callers_entry_id(
+    session: ChatSession,
+    tenant: str | None,
+    entry_id: str | None,
+    in_reach: bool,
 ):
-    """Archiving keeps a workflow's schedules and presets, so a graph id filter
-    still finds it; an MCP call doesn't reach another organization's."""
-    lookup = AsyncMock(return_value=SimpleNamespace(organization_id=organization_id))
+    """An MCP call looks only in its organization; a chat anywhere. The lookup
+    reads the id alone, archived entries included (see the library's
+    `graph_lookup_db_test.py`), not the entry with its schedules."""
+    lookup = AsyncMock(return_value=entry_id)
     with patch(
         "backend.copilot.tools.external_scope.library_db",
-        return_value=MagicMock(get_library_agent_by_graph_id=lookup),
+        return_value=MagicMock(get_library_agent_id_by_graph_id=lookup),
     ):
         assert await graph_in_reach(USER, "graph-1", session) is in_reach
 
-    lookup.assert_awaited_once_with(USER, "graph-1", include_archived=True)
-
-
-async def test_a_graph_id_not_in_the_library_is_out_of_reach():
-    lookup = AsyncMock(return_value=None)
-    with patch(
-        "backend.copilot.tools.external_scope.library_db",
-        return_value=MagicMock(get_library_agent_by_graph_id=lookup),
-    ):
-        assert not await graph_in_reach(USER, "graph-9", _chat())
+    lookup.assert_awaited_once_with(USER, "graph-1", organization_id=tenant)
 
 
 def test_an_external_call_needs_no_earlier_call_in_its_session():

@@ -60,10 +60,11 @@ def in_tenant(organization_id: str | None, tenant: str | None) -> bool:
 async def graph_in_reach(user_id: str, graph_id: str, session: ChatSession) -> bool:
     """Whether the user's library holds a workflow with this graph id that the
     caller can see. An archived one counts, since archiving keeps its
-    schedules and presets; one in another organization doesn't."""
-    agent = await library_db().get_library_agent_by_graph_id(
-        user_id, graph_id, include_archived=True
+    schedules and presets; one only in another organization doesn't.
+
+    Reads the entry's id alone: the full getter also loads sub-graphs and asks
+    the scheduler for schedule info."""
+    entry_id = await library_db().get_library_agent_id_by_graph_id(
+        user_id, graph_id, organization_id=external_tenant(session)
     )
-    return agent is not None and in_tenant(
-        agent.organization_id, external_tenant(session)
-    )
+    return entry_id is not None

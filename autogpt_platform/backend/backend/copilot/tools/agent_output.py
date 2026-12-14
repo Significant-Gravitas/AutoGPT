@@ -43,8 +43,8 @@ logger = logging.getLogger(__name__)
 _RUN_ERROR_MAX_CHARS = 500
 
 
-class AgentMiss(BaseModel):
-    """Why no workflow was found for the call's identifiers."""
+class Miss(BaseModel):
+    """Why the call's identifiers found no workflow or run."""
 
     message: str
     # An id or slug that names nothing is an error, as an unknown id is in
@@ -221,7 +221,7 @@ class AgentOutputTool(BaseTool):
         store_slug: str | None,
         tenant: str | None = None,
         external_caller: bool = False,
-    ) -> tuple[LibraryAgent | None, AgentMiss | None]:
+    ) -> tuple[LibraryAgent | None, Miss | None]:
         """
         Resolve agent from provided identifiers.
         Returns (library_agent, why none was found).
@@ -239,7 +239,7 @@ class AgentOutputTool(BaseTool):
             except NotFoundError:
                 agent = None
             if agent is None or not in_tenant(agent.organization_id, tenant):
-                return None, AgentMiss(
+                return None, Miss(
                     message=f"Library workflow '{library_agent_id}' not found"
                 )
             return agent, None
@@ -249,14 +249,14 @@ class AgentOutputTool(BaseTool):
             username, agent_slug = store_slug.split("/", 1)
             graph, _ = await fetch_graph_from_store_slug(username, agent_slug)
             if not graph:
-                return None, AgentMiss(
+                return None, Miss(
                     message=f"Workflow '{store_slug}' not found in marketplace"
                 )
 
             # Find in user's library by graph_id
             agent = await lib_db.get_library_agent_by_graph_id(user_id, graph.id)
             if not agent or not in_tenant(agent.organization_id, tenant):
-                return None, AgentMiss(
+                return None, Miss(
                     message=f"Workflow '{store_slug}' is not in your library. "
                     "Add it first to see outputs."
                 )
@@ -272,7 +272,7 @@ class AgentOutputTool(BaseTool):
                     organization_id=tenant,
                 )
                 if not response.agents:
-                    return None, AgentMiss(
+                    return None, Miss(
                         message=f"No workflows matching '{agent_name}' found "
                         "in your library",
                         error=None,
@@ -285,12 +285,12 @@ class AgentOutputTool(BaseTool):
                 # AutoPilot's model reads the text to recover; an External
                 # API client gets none, as `error_detail` gives it none.
                 detail = "an internal error" if external_caller else str(e)
-                return None, AgentMiss(
+                return None, Miss(
                     message=f"Error searching for workflow: {detail}",
                     error="agent_search_failed",
                 )
 
-        return None, AgentMiss(
+        return None, Miss(
             message="Please specify a workflow name, library_agent_id, or store_slug",
             error="missing_identifier",
         )
@@ -309,11 +309,11 @@ class AgentOutputTool(BaseTool):
     ) -> tuple[
         GraphExecution | GraphExecutionWithNodes | None,
         list[GraphExecutionMeta],
-        str | None,
+        Miss | None,
     ]:
         """
         Fetch execution(s) based on filters.
-        Returns (single_execution, available_executions_meta, error_message).
+        Returns (single_execution, available_executions_meta, miss).
 
         Args:
             include_running: If True, also look for running/queued executions (for waiting)
@@ -331,7 +331,14 @@ class AgentOutputTool(BaseTool):
                 include_node_executions=include_node_executions,
             )
             if not execution or not _run_visible(execution, expert_id, tenant):
-                return None, [], f"Execution '{execution_id}' not found"
+                return (
+                    None,
+                    [],
+                    Miss(
+                        message=f"Execution '{execution_id}' not found",
+                        error="execution_not_found",
+                    ),
+                )
             return execution, [], None
 
         # Determine which statuses to query
@@ -618,7 +625,7 @@ class AgentOutputTool(BaseTool):
         )
 
         if agent is None:
-            miss = miss or AgentMiss(message="Workflow not found")
+            assert miss is not None  # _resolve_agent says why for every miss
             if miss.error is not None:
                 return ErrorResponse(
                     message=miss.message, error=miss.error, session_id=session_id
@@ -639,7 +646,7 @@ class AgentOutputTool(BaseTool):
         wait_timeout = input_data.wait_if_running
 
         # Fetch execution(s) - include running if we're going to wait
-        execution, available_executions, exec_error = await self._get_execution(
+        execution, available_executions, exec_miss = await self._get_execution(
             expert_id=session.expert_id,
             tenant=tenant,
             user_id=user_id,
@@ -651,11 +658,10 @@ class AgentOutputTool(BaseTool):
             include_node_executions=input_data.show_execution_details,
         )
 
-        if exec_error:
-            # The one error _get_execution gives: no such run in reach.
+        if exec_miss:
             return ErrorResponse(
-                message=exec_error,
-                error="execution_not_found",
+                message=exec_miss.message,
+                error=exec_miss.error,
                 session_id=session_id,
             )
 

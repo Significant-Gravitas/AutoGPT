@@ -279,6 +279,7 @@ async def test_agent_id_does_not_fall_back_to_query_search(tool, session):
         )
 
     assert isinstance(result, ErrorResponse)
+    assert result.error == "agent_not_found"
     list_all.assert_not_awaited()
 
 

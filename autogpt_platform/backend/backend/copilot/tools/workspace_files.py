@@ -488,7 +488,10 @@ class ListWorkspaceFilesTool(BaseTool):
             if folder_id and folder_id not in {f.id for f in folders}:
                 # Listed, a folder that isn't there would read as an empty one.
                 return ErrorResponse(
-                    message=f"Folder '{folder_id}' not found in the workspace",
+                    message=(
+                        f"Folder '{folder_id}' not found among the folders "
+                        "this call can see"
+                    ),
                     error="folder_not_found",
                     session_id=session_id,
                 )
