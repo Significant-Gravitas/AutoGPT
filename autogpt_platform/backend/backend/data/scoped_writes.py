@@ -14,13 +14,20 @@ refused (`ScopedWriteRefused`). A personal org's owner at its home or in its
 default team takes no lock: no change can end their access there
 (`backend.data.tenancy._live_context_barrier`).
 
-The write itself commits on its own connection: none of the listed writes
-writes through the barrier's transaction. So once it returns it has happened,
-and a failure ending the barrier after that, as when the barrier's transaction
-outlived its bound and was rolled back under the write, is logged and counted
+A write commits on its own connection unless the barrier's transaction is
+handed out for data while it runs, to code that may write through it
+(`backend.data.tenancy.transaction_handed_out_for_data`). A barrier inside the
+write that borrows the transaction only for its locks, as a workflow's
+attachment barrier does, doesn't count: what it guards still commits on its
+own connection (`backend.data.tenancy.Borrow`). So unless the transaction was
+handed out for data, the write has happened once it returns, and a failure
+ending the barrier after that, as when the barrier's transaction outlived its
+bound and was rolled back under the write, is logged and counted
 (``overran``) rather than answered: the client would send the write again. A
-write that outlives the bound has had its locks let go before it commits, so a
-change can land first; that window is counted, not prevented.
+write that outlives the bound has had its locks let go before it commits, so
+a change can land first; that window is counted, not prevented. If the
+transaction was handed out for data, what the write may have written through
+it ended with it, so the failure is the call's.
 
 That behaviour, and the bounds on its transaction (30 s, and 10 s per lock
 wait), are the checked write's own (`backend.data.checked_calls`): every other
@@ -43,7 +50,10 @@ from prometheus_client import Counter
 from backend.data.acting_for import call_scope
 from backend.data.checked_calls import checking_in_call
 from backend.data.db_accessors import LiveResourceAccessRevoked
-from backend.data.tenancy import live_resource_access_barrier
+from backend.data.tenancy import (
+    live_resource_access_barrier,
+    transaction_handed_out_for_data,
+)
 from backend.util.exceptions import NotAuthorizedError
 
 logger = logging.getLogger(__name__)
@@ -80,7 +90,9 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
     the call names none. Work the write put off until the barrier let go
     (`after_the_check`) runs then, before the call returns; its failure is
     logged, never the write's, which has already happened. So is a failure
-    ending the barrier once *f* has returned (counted as ``overran``).
+    ending the barrier once *f* has returned (counted as ``overran``), unless
+    the barrier's transaction was handed out for data while *f* ran: then it
+    is the call's failure.
 
     Raises:
         TypeError: *f* isn't a coroutine function, whose write the barrier
@@ -99,6 +111,7 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
             return await write(*args, **kwargs)
         written: Any = None
         wrote = False
+        handed_out_for_data = False
         with checking_in_call() as after:
             try:
                 async with live_resource_access_barrier(
@@ -115,10 +128,20 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
                     SCOPED_WRITE_CALLS.labels(
                         name, "checked" if scope.organization_id else "no_org"
                     ).inc()
+                    # The count is the transaction's, shared by every task
+                    # on it: a hand-out to another task while the write runs
+                    # counts too, which errs toward failing the call.
+                    handed_out_before = transaction_handed_out_for_data()
                     written = await write(*args, **kwargs)
                     wrote = True
+                    handed_out_for_data = (
+                        transaction_handed_out_for_data() != handed_out_before
+                    )
             except Exception:
-                if not wrote:
+                # The barrier's transaction was handed out for data while the
+                # write ran: what the write may have written through it ended
+                # with it, so the failure is the call's.
+                if not wrote or handed_out_for_data:
                     raise
                 # The write has committed, on its own connection: only ending
                 # the barrier failed, as when its transaction outlived its

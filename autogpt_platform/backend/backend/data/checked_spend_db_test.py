@@ -52,6 +52,9 @@ SPEND = UsageTransactionMetadata(
 # runs before the write in it, the scope's lock and a membership read, takes a
 # small fraction of it even on a slow runner.
 SHORT_BOUND = timedelta(seconds=5)
+# How long the engine may take to end that transaction once it is past its
+# bound, before the test gives up: twelve times the bound.
+CHECK_ENDS_WITHIN = SHORT_BOUND * 12
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -77,7 +80,7 @@ def credits_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @asynccontextmanager
-async def _database_manager(
+async def database_manager(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[tuple[DatabaseManagerAsyncClient, AnotherProcess]]:
     """The executor's retrying client, answered by the database manager's
@@ -119,7 +122,7 @@ async def test_a_charge_after_a_removal_is_refused_and_its_refund_still_lands(
             where={"orgId_userId": {"orgId": org_id, "userId": member.user_id}},
             data={"status": OrgMemberStatus.SUSPENDED},
         )
-        async with _database_manager(monkeypatch) as (client, transport):
+        async with database_manager(monkeypatch) as (client, transport):
             with pytest.raises(ScopedWriteRefused):
                 with acting_for(member.user_id, org_id, team_id, "execute"):
                     await client.spend_org_credits(
@@ -191,7 +194,7 @@ async def test_a_spend_charges_the_card_for_its_top_up_after_its_check(
 
     monkeypatch.setattr(UserCredit, "_top_up_credits", card_charged)
     try:
-        async with _database_manager(monkeypatch) as (client, transport):
+        async with database_manager(monkeypatch) as (client, transport):
             with acting_for(me.user_id, me.org_id, workspace, "execute"):
                 returned = await client.spend_org_credits(
                     org_id=me.org_id,
@@ -225,11 +228,12 @@ async def test_a_spend_that_outlives_its_checks_bound_is_debited_once(
 ):
     """A personal org's owner, in another workspace of it, so the spend's
     check holds the scope's locks in a bounded transaction. The debit commits,
-    on its own connection, then the write runs on past the bound, which rolls
-    the check's transaction back under it, so ending the check fails. The call
-    answers with the balance all the same and isn't sent again: the owner is
-    debited once, and the overrun is counted. Answered as an error, the call
-    would be sent again and the balance, enough for two, debited twice."""
+    on its own connection, then the write runs on until the engine has ended
+    the check's transaction for outliving its bound, so ending the check
+    fails. The call answers with the balance all the same and isn't sent
+    again: the owner is debited once, and the overrun is counted. Answered as
+    an error, the call would be sent again and the balance, enough for two,
+    debited twice."""
     monkeypatch.setattr(tenancy, "TRANSACTION_TIMEOUT", SHORT_BOUND)
     me = await accounts.personal()
     workspace = await accounts.team(me.org_id, me)
@@ -245,14 +249,15 @@ async def test_a_spend_that_outlives_its_checks_bound_is_debited_once(
     async def debit_then_outlive_the_bound(
         self: UserCredit, *args: Any, **kwargs: Any
     ) -> tuple[int, str]:
+        check = await the_checks_transaction()
         debited = await debit(self, *args, **kwargs)
-        await asyncio.sleep(SHORT_BOUND.total_seconds() + 1)
+        await until_it_has_ended(check)
         return debited
 
     monkeypatch.setattr(UserCredit, "_add_transaction", debit_then_outlive_the_bound)
-    overran_before = _overran("spend_org_credits")
+    overran_before = overruns("spend_org_credits")
     try:
-        async with _database_manager(monkeypatch) as (client, transport):
+        async with database_manager(monkeypatch) as (client, transport):
             with acting_for(me.user_id, me.org_id, workspace, "execute"):
                 returned = await client.spend_org_credits(
                     org_id=me.org_id,
@@ -269,14 +274,48 @@ async def test_a_spend_that_outlives_its_checks_bound_is_debited_once(
             "returned": returned,
             "answers": transport.statuses,
             "usage": [row.amount for row in usage],
-            "overran": _overran("spend_org_credits") - overran_before,
+            "overran": overruns("spend_org_credits") - overran_before,
         } == {"returned": 600, "answers": [200], "usage": [-600], "overran": 1}
     finally:
         await CreditTransaction.prisma().delete_many(where={"userId": me.user_id})
         await prisma.userbalance.delete_many(where={"userId": me.user_id})
 
 
-def _overran(method: str) -> float:
+async def the_checks_transaction() -> dict[str, Any]:
+    """The backend that runs the check's transaction, the write's barrier's,
+    and when that transaction started: read on the transaction itself."""
+    active = tenancy._active_live_request_transaction.get()
+    assert active is not None, "the spend's check holds no transaction"
+    (check,) = await active.tx.query_raw(
+        "SELECT pid, xact_start::text AS started FROM pg_stat_activity "
+        "WHERE pid = pg_backend_pid()"
+    )
+    return check
+
+
+async def until_it_has_ended(check: dict[str, Any]) -> None:
+    """Return once the check's transaction has ended: its backend runs no
+    transaction, or another one. The engine ends it once it is past its
+    bound; one that outlasts ``CHECK_ENDS_WITHIN`` fails the test."""
+    try:
+        async with asyncio.timeout(CHECK_ENDS_WITHIN.total_seconds()):
+            while True:
+                now = await prisma.query_raw(
+                    "SELECT xact_start::text AS started FROM pg_stat_activity "
+                    "WHERE pid = $1",
+                    check["pid"],
+                )
+                if not now or now[0]["started"] != check["started"]:
+                    return
+                await asyncio.sleep(0.1)
+    except TimeoutError:
+        raise AssertionError(
+            "The check's transaction was still open after CHECK_ENDS_WITHIN "
+            f"({CHECK_ENDS_WITHIN.total_seconds():g}s): the engine never ended it"
+        ) from None
+
+
+def overruns(method: str) -> float:
     return (
         REGISTRY.get_sample_value(
             "autogpt_scoped_write_calls_total",

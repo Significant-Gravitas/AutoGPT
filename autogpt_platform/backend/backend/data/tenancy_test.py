@@ -42,10 +42,12 @@ def test_live_action_transaction_timeout_uses_real_minutes():
 
 def _tx() -> MagicMock:
     """A transaction that answers any statement: a checked write's first one
-    outside a request bounds its lock waits (`live_request_transaction`)."""
+    outside a request bounds its lock waits (`live_request_transaction`). It
+    finds no workflow version (`live_agent_graph_access_barrier`)."""
     tx = MagicMock()
     tx.query_raw = AsyncMock(return_value=[])
     tx.execute_raw = AsyncMock(return_value=0)
+    tx.agentgraph.find_first = AsyncMock(return_value=None)
     return tx
 
 
@@ -655,6 +657,48 @@ async def test_the_request_ends_a_task_still_inside_a_barrier_on_it_first(
 
     assert order == ["task cancelled", "transaction ends"]
     assert _outlived("cancelled") == before + 1
+
+
+# Each barrier that joins the request's transaction only to take its locks,
+# and read under them: what it guards writes on its own connection.
+_LOCK_ONLY_BORROWS = {
+    "a scope's check": lambda: tenancy._live_context_barrier(*_SCOPE),
+    "the actor's lock": lambda: tenancy._live_actor_context(*_SCOPE[:2]),
+    "a workflow's attachment": lambda: tenancy.agent_graph_attachment_barriers(
+        ["graph-1"]
+    ),
+    "a change to a workflow's attachments": lambda: (
+        tenancy.agent_graph_attachment_mutation_barrier("graph-1")
+    ),
+    "a workflow version's access": lambda: tenancy.live_agent_graph_access_barrier(
+        *_SCOPE, "execute", "graph-1", 1
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("barrier", list(_LOCK_ONLY_BORROWS))
+async def test_a_barrier_that_borrows_the_transaction_for_its_locks_isnt_counted(
+    mocker, barrier: str
+):
+    """Joined only for its locks, it doesn't count as handing the transaction
+    out for data, so a checked write around it that has returned is answered
+    once even if ending its check fails (`backend.data.scoped_writes`). Code
+    that joins the transaction without saying what for is counted."""
+    _transactions_recording_ends(mocker, [])
+
+    async with tenancy.live_request_transaction():
+        before = tenancy.transaction_handed_out_for_data()
+        async with _LOCK_ONLY_BORROWS[barrier]():
+            pass
+        after_the_barrier = tenancy.transaction_handed_out_for_data()
+        async with tenancy._request_or_direct_transaction():
+            pass
+        async with tenancy.live_request_transaction():
+            pass
+        after_other_code = tenancy.transaction_handed_out_for_data()
+
+    assert (before, after_the_barrier, after_other_code) == (0, 0, 2)
 
 
 @pytest.mark.asyncio

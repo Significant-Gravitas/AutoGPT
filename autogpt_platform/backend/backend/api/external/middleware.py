@@ -102,7 +102,10 @@ async def _live_authorization_principal(
         if not hold_until_return:
             await _check_live_principal(prisma, auth, permissions, lock=False)
         return
-    async with live_request_transaction(prisma, bounded_wait=bounded_wait) as tx:
+    # Only the credential's rows, locked and read, run on it.
+    async with live_request_transaction(
+        prisma, bounded_wait=bounded_wait, borrow="locks"
+    ) as tx:
         await _check_live_principal(tx, auth, permissions, lock=True)
         if hold_until_return:
             yield
