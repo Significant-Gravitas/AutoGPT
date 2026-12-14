@@ -26,7 +26,8 @@ async def record_team_use(
 ) -> None:
     """Record that the caller used a team they're an active member of just now.
     404 for anyone else, so a team someone only looks at never joins their
-    list."""
+    list. 403 when organizations are off for the caller, or when the request
+    is made in another organization than the path's."""
     await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")

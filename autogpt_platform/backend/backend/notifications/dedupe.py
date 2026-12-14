@@ -94,17 +94,19 @@ async def release_claim(key: str) -> None:
 # the right day, and are dropped well before they could be reused.
 _DAILY_COUNTER_TTL_SECONDS = 60 * 60 * 48
 
+# Counts only a claim it allows. A refused one takes nothing, so once a claim
+# it was refused behind is given back (`_RELEASE_DAILY_SEND_SCRIPT`), the
+# next send may go.
 _CLAIM_DAILY_SEND_SCRIPT = """
 local existing = redis.call('GET', KEYS[2])
 if existing then
   return tonumber(existing)
 end
-local sent = redis.call('INCR', KEYS[1])
-if sent == 1 then
-  redis.call('EXPIRE', KEYS[1], ARGV[2])
-end
 local allowed = 0
-if sent <= tonumber(ARGV[1]) then
+if tonumber(redis.call('GET', KEYS[1]) or '0') < tonumber(ARGV[1]) then
+  if redis.call('INCR', KEYS[1]) == 1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[2])
+  end
   allowed = 1
 end
 redis.call('SET', KEYS[2], allowed, 'EX', ARGV[2])
@@ -124,9 +126,11 @@ return 1
 """
 
 
-def _daily_send_keys(user_id: str, on_day: date, delivery_id: str) -> tuple[str, str]:
+def _daily_send_keys(
+    user_id: str, on_day: date, delivery_id: str, counter: str = "daily_send"
+) -> tuple[str, str]:
     slot_tag = f"{user_id}:{on_day.isoformat()}"
-    counter_key = f"{_PREFIX}:daily_send:{{{slot_tag}}}"
+    counter_key = f"{_PREFIX}:{counter}:{{{slot_tag}}}"
     return counter_key, f"{counter_key}:delivery:{delivery_id}"
 
 
@@ -151,9 +155,41 @@ async def claim_daily_send(
     """
     if limit <= 0:
         return False
-    counter_key, reservation_key = _daily_send_keys(
-        user_id, on_day, delivery_id or str(uuid4())
+    return await _claim_counted_send(
+        _daily_send_keys(user_id, on_day, delivery_id or str(uuid4())), limit, user_id
     )
+
+
+async def release_daily_send(user_id: str, on_day: date, delivery_id: str) -> None:
+    await _release_counted_send(_daily_send_keys(user_id, on_day, delivery_id), user_id)
+
+
+async def claim_alert_send(
+    user_id: str, limit: int, on_day: date, delivery_id: str
+) -> bool:
+    """Take one of the user's alert emails for `on_day`, or refuse: the alert
+    cap, counted when an email is about to go, under the flush's
+    *delivery_id*, so a flush retried claims once. Its conditions' stamps
+    can't count it: one whose conditions were all raised again while it was
+    sent stamps none. Fails open on a Redis error, as `claim_daily_send`
+    does; the stamps' count still caps the alerts then
+    (`backend.notifications.alerts.build_alert_email`)."""
+    return await _claim_counted_send(
+        _daily_send_keys(user_id, on_day, delivery_id, counter="alert_send"),
+        limit,
+        user_id,
+    )
+
+
+async def release_alert_send(user_id: str, on_day: date, delivery_id: str) -> None:
+    """Give an alert email's claim back once it wasn't delivered."""
+    await _release_counted_send(
+        _daily_send_keys(user_id, on_day, delivery_id, counter="alert_send"), user_id
+    )
+
+
+async def _claim_counted_send(keys: tuple[str, str], limit: int, user_id: str) -> bool:
+    counter_key, reservation_key = keys
     try:
         redis_client = await get_redis_async()
         allowed = await cast(
@@ -170,15 +206,16 @@ async def claim_daily_send(
         return bool(allowed)
     except Exception:
         logger.warning(
-            "Daily-send counter unavailable for %s; allowing the send",
+            "Send counter %s unavailable for %s; allowing the send",
+            counter_key,
             user_id,
             exc_info=True,
         )
         return True
 
 
-async def release_daily_send(user_id: str, on_day: date, delivery_id: str) -> None:
-    counter_key, reservation_key = _daily_send_keys(user_id, on_day, delivery_id)
+async def _release_counted_send(keys: tuple[str, str], user_id: str) -> None:
+    counter_key, reservation_key = keys
     try:
         redis_client = await get_redis_async()
         await cast(
@@ -193,7 +230,8 @@ async def release_daily_send(user_id: str, on_day: date, delivery_id: str) -> No
         )
     except Exception:
         logger.warning(
-            "Could not release daily-send reservation for %s",
+            "Could not release the reservation on %s for %s",
+            counter_key,
             user_id,
             exc_info=True,
         )

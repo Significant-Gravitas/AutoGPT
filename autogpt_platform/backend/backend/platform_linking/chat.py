@@ -1,12 +1,15 @@
 """Chat-turn orchestration for the platform bot bridge."""
 
-import asyncio
 import logging
-from contextlib import asynccontextmanager
-from typing import AsyncIterator, Awaitable, TypeVar
+from functools import partial
+from typing import Awaitable, TypeVar
 from uuid import uuid4
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
+from backend.api.org_rollout import (
+    background_start_refusal,
+    count_refused_background_start,
+)
 from backend.copilot.active_turns import (
     ConcurrentTurnLimitError,
     TurnSlot,
@@ -39,19 +42,17 @@ from backend.copilot.tree import root_envelope
 from backend.copilot.turn_queue import count_inflight_turns
 from backend.data.acting_for import acting_for
 from backend.data.db_accessors import (
-    acquire_named_lease,
+    PlatformLinkLost,
+    PlatformLinkOwnerGuard,
     credit_db,
     orgs_db,
     platform_linking_db,
-    release_live_lease,
     workspace_db,
 )
 from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
-from backend.data.lease_mode import is_unheld
 from backend.data.tenancy import ResourceAccess
 from backend.data.user import is_user_banned
-from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
 from backend.util.settings import Settings
 from backend.util.workspace import WorkspaceManager
@@ -80,51 +81,6 @@ logger = logging.getLogger(__name__)
 CHAT_TOOL_CALL_ID = "chat_stream"
 CHAT_TOOL_NAME = "chat"
 T = TypeVar("T")
-
-
-class PlatformLinkLeaseGuard:
-    def __init__(self, link_db, lease_id: str) -> None:
-        self._link_db = link_db
-        self.lease_id = lease_id
-
-    async def validate(self) -> None:
-        try:
-            active = await self._link_db.is_platform_link_lease_active(self.lease_id)
-        except Exception as error:
-            raise NotFoundError("The platform link is no longer active.") from error
-        if not active:
-            raise NotFoundError("The platform link is no longer active.")
-
-    async def _wait_for_loss(self) -> None:
-        """Ends when a check fails, or when it is cancelled, even by a cancel
-        a check dropped: `run` waits for it to end before it returns."""
-        while True:
-            raise_a_dropped_cancel()
-            await asyncio.sleep(0.1)
-            await self.validate()
-
-    async def run(self, action: Awaitable[T]) -> T:
-        if is_unheld(self.lease_id):
-            # Nothing is held, so there is nothing to lose while it runs.
-            return await action
-        action_task = asyncio.ensure_future(action)
-        loss_task = asyncio.create_task(self._wait_for_loss())
-        try:
-            done, _ = await asyncio.wait(
-                (action_task, loss_task),
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if loss_task in done:
-                action_task.cancel()
-                await asyncio.gather(action_task, return_exceptions=True)
-                await loss_task
-            result = await action_task
-            await self.validate()
-            return result
-        finally:
-            if not loss_task.done():
-                loss_task.cancel()
-            await asyncio.gather(loss_task, return_exceptions=True)
 
 
 def _session_matches_scope(
@@ -157,6 +113,18 @@ def _unavailable_denial() -> TurnDenial:
     return TurnDenial(
         reason="unavailable",
         message="Chat is temporarily unavailable — please try again in a moment.",
+    )
+
+
+def _organizations_off_denial() -> TurnDenial:
+    """The organization rollout refused the turn in its chat's scope
+    (`_start_refusal`). Its wording waits on a product call."""
+    return TurnDenial(
+        reason="organizations_off",
+        message=(
+            "Otto can't start this chat here because organizations aren't "
+            "turned on for your account. Start a new chat to continue."
+        ),
     )
 
 
@@ -349,33 +317,51 @@ async def _may(
     )
 
 
-@asynccontextmanager
-async def _live_platform_link(
+async def _link_still_owned(
     platform: str,
     platform_server_id: str | None,
     platform_user_id: str,
-    expected_owner_user_id: str,
-) -> AsyncIterator[PlatformLinkLeaseGuard]:
+    owner_user_id: str,
+) -> bool:
+    """Whether the platform link still belongs to *owner_user_id*, read as
+    `resolve_owner` reads it: a closed account's link counts as unlinked."""
     db = platform_linking_db()
-    lease_id = await acquire_named_lease(
-        db,
-        lambda name: db.acquire_platform_link_lease(
-            platform, platform_server_id, platform_user_id, lease_id=name
-        ),
-        db.release_platform_link_lease,
-    )
-    try:
-        current_owner = await resolve_owner(
+    if platform_server_id:
+        owner = await db.find_server_link_owner(
+            platform, platform_server_id, open_only=True
+        )
+    else:
+        owner = await db.find_user_link_owner(
+            platform, platform_user_id, open_only=True
+        )
+    return owner == owner_user_id
+
+
+async def _while_linked(
+    platform: str,
+    platform_server_id: str | None,
+    platform_user_id: str,
+    owner_user_id: str,
+    action: Awaitable[T],
+) -> T:
+    """*action*, done for a platform link's owner only while the link is still
+    theirs: checked before it starts, once a second while it runs, and after
+    it ends (`PlatformLinkOwnerGuard`). Nothing is held, so an unlink waits for
+    nothing; the action is stopped within a check of it."""
+    link = PlatformLinkOwnerGuard(
+        partial(
+            _link_still_owned,
             platform,
             platform_server_id,
             platform_user_id,
-        )
-        if current_owner != expected_owner_user_id:
-            raise NotFoundError("The platform link is no longer active.")
-        yield PlatformLinkLeaseGuard(db, lease_id)
-    finally:
-        if not await release_live_lease(db.release_platform_link_lease, lease_id):
-            raise NotFoundError("The platform link is no longer active.")
+            owner_user_id,
+        ),
+        f"{platform}:{platform_server_id or platform_user_id}",
+    )
+    try:
+        return await link.run(action)
+    except PlatformLinkLost as lost:
+        raise NotFoundError("The platform link is no longer active.") from lost
 
 
 async def upload_workspace_file(
@@ -437,13 +423,13 @@ async def upload_workspace_file(
                     overwrite=True,
                 )
 
-        async with _live_platform_link(
+        stored = await _while_linked(
             request.platform.value,
             request.platform_server_id,
             request.platform_user_id,
             owner_user_id,
-        ) as link_guard:
-            stored = await link_guard.run(write_upload())
+            write_upload(),
+        )
     except VirusDetectedError:
         return WorkspaceUploadResult(filename=request.filename, error="virus_detected")
     except VirusScanError:
@@ -572,13 +558,13 @@ async def ensure_chat_session(
         )
         return EnsureSessionResult(session_id=session.session_id)
 
-    async with _live_platform_link(
+    return await _while_linked(
         platform.value,
         platform_server_id,
         platform_user_id,
         owner_user_id,
-    ) as link_guard:
-        return await link_guard.run(ensure_linked_session())
+        ensure_linked_session(),
+    )
 
 
 async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
@@ -623,6 +609,11 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
             owner_user_id, request.expert_id, request.platform_server_id
         )
         session = await _turn_session(request, owner_user_id)
+        denial = await _start_refusal(owner_user_id, session)
+        if denial is not None:
+            return ChatTurnHandle(
+                session_id="", turn_id="", user_id=owner_user_id, denial=denial
+            )
         session_id = session.session_id
         model, notice = await resolve_turn_model(owner_user_id, request.model, session)
 
@@ -656,13 +647,13 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
             notice=notice,
         )
 
-    async with _live_platform_link(
+    return await _while_linked(
         request.platform.value,
         request.platform_server_id,
         request.platform_user_id,
         owner_user_id,
-    ) as link_guard:
-        return await link_guard.run(start_linked_turn())
+        start_linked_turn(),
+    )
 
 
 async def _turn_session(request: BotChatRequest, owner_user_id: str) -> ChatSession:
@@ -784,6 +775,41 @@ async def _turn_tenancy(
     return await orgs_db().get_user_default_team(owner_user_id)
 
 
+async def _start_refusal(owner_user_id: str, session: ChatSession) -> TurnDenial | None:
+    """Why a turn may not start in its session's scope, or None when it may.
+    A chat platform's message starts work its owner isn't there for, so it
+    asks what a schedule or a trigger asks (`background_start_refusal`). A
+    bot chat runs in its owner's personal scope, which that always lets
+    through, so this refuses only a session from elsewhere. One that names
+    no organization is its owner's own."""
+    organization_id, team_id = await _turn_tenancy(owner_user_id, session)
+    if organization_id is None:
+        return None
+    try:
+        refusal = await background_start_refusal(
+            owner_user_id, organization_id, team_id
+        )
+    except Exception:
+        logger.warning(
+            f"Bot chat turn for ...{owner_user_id[-8:]} refused: could not read "
+            f"whether its owner may start work in {organization_id}/{team_id}",
+            exc_info=True,
+        )
+        count_refused_background_start("bot_turn", "unreadable")
+        return _unavailable_denial()
+    if refusal is None:
+        return None
+    count_refused_background_start("bot_turn", refusal)
+    logger.info(
+        f"Bot chat turn for ...{owner_user_id[-8:]} refused in "
+        f"{organization_id}/{team_id}: the organization rollout said {refusal}"
+    )
+    if refusal == "flag_unanswered":
+        # The rollout couldn't say; one that could might allow it.
+        return _unavailable_denial()
+    return _organizations_off_denial()
+
+
 async def list_user_experts(
     platform: Platform, platform_user_id: str, platform_server_id: str | None
 ) -> list[BotExpert]:
@@ -858,10 +884,6 @@ async def list_user_chats(
             total=total,
         )
 
-    async with _live_platform_link(
-        platform.value,
-        None,
-        platform_user_id,
-        owner_user_id,
-    ) as link_guard:
-        return await link_guard.run(list_linked_chats())
+    return await _while_linked(
+        platform.value, None, platform_user_id, owner_user_id, list_linked_chats()
+    )

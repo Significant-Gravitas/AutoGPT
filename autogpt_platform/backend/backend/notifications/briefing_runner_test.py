@@ -21,6 +21,24 @@ def server() -> None:
     return None
 
 
+@pytest.fixture(autouse=True)
+def alert_claims() -> SimpleNamespace:
+    """The alert cap's claim at delivery (`claim_alert_send`), granted, with
+    nothing kept: every flush here is one stand-in account's, so the real
+    counter would cap them across tests. The claim itself is
+    `daily_cap_test`'s, and the cap it keeps `finalize_revisions_db_test`'s.
+    The day it counts on is pinned, so a test run across midnight UTC claims,
+    gives back and asserts on the same day."""
+    claim, release = AsyncMock(return_value=True), AsyncMock()
+    day = NOW.date()
+    with (
+        patch.object(briefing_runner, "claim_alert_send", claim),
+        patch.object(briefing_runner, "release_alert_send", release),
+        patch.object(briefing_runner.alerts, "alert_cap_day", return_value=day),
+    ):
+        yield SimpleNamespace(claim=claim, release=release, day=day)
+
+
 def _candidates(users: list) -> object:
     """Stand-in for the paged async generator `_briefing_candidates` returns."""
 
@@ -381,6 +399,91 @@ async def test_an_alert_is_sent_holding_nothing_and_then_finalized():
     assert order == ["stale checked", "deliver", "finalize"]
 
 
+def _one_alert(scope: NotificationScope) -> tuple[SimpleNamespace, SimpleNamespace]:
+    """A built alert for one condition in *scope*, and a client that would
+    send and finalize it."""
+    built = SimpleNamespace(
+        data=object(),
+        condition_ids=["condition-1"],
+        authorization_scopes=[scope],
+        revisions=None,
+    )
+    client = make_db_client(
+        get_user_notification_preference=AsyncMock(
+            return_value=SimpleNamespace(alerts_enabled=True)
+        ),
+        get_pending_alert_condition_scopes=AsyncMock(return_value=[scope]),
+        get_stale_alert_condition_ids=AsyncMock(return_value=[]),
+        finalize_alert_delivery=AsyncMock(),
+        mark_alert_conditions_deferred=AsyncMock(),
+    )
+    return built, client
+
+
+@pytest.mark.asyncio
+async def test_an_alert_over_the_daily_cap_at_delivery_is_deferred(alert_claims):
+    """The cap's claim refuses as the email would go: nothing is sent, and
+    its conditions are deferred into the next briefing, as when the stamps
+    say the cap is reached."""
+    alert_claims.claim.return_value = False
+    built, client = _one_alert(NotificationScope())
+    deliver = AsyncMock(return_value=True)
+    with (
+        patch.object(briefing_runner, "_db", return_value=client),
+        patch.object(
+            briefing_runner.alerts, "build_alert_email", AsyncMock(return_value=built)
+        ),
+        patch.object(briefing_runner.alerts, "alert_event", return_value=object()),
+    ):
+        await briefing_runner._flush_user_alerts("user-1", "delivery-1", deliver)
+
+    deliver.assert_not_awaited()
+    client.mark_alert_conditions_deferred.assert_awaited_once_with(["condition-1"])
+    client.finalize_alert_delivery.assert_not_awaited()
+    alert_claims.claim.assert_awaited_once_with(
+        "user-1",
+        briefing_runner.alerts.MAX_ALERT_EMAILS_PER_DAY,
+        alert_claims.day,
+        "delivery-1",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome", [False, ConnectionError("the email service is down")]
+)
+async def test_an_alert_not_delivered_gives_its_claim_back(
+    alert_claims, outcome: bool | Exception
+):
+    """An email the send didn't deliver, or that raised, counts toward no
+    cap: its claim is released, and nothing is finalized."""
+    built, client = _one_alert(NotificationScope())
+    deliver = (
+        AsyncMock(side_effect=outcome)
+        if isinstance(outcome, Exception)
+        else AsyncMock(return_value=outcome)
+    )
+    with (
+        patch.object(briefing_runner, "_db", return_value=client),
+        patch.object(
+            briefing_runner.alerts, "build_alert_email", AsyncMock(return_value=built)
+        ),
+        patch.object(briefing_runner.alerts, "alert_event", return_value=object()),
+    ):
+        if isinstance(outcome, Exception):
+            with pytest.raises(ConnectionError):
+                await briefing_runner._flush_user_alerts(
+                    "user-1", "delivery-1", deliver
+                )
+        else:
+            await briefing_runner._flush_user_alerts("user-1", "delivery-1", deliver)
+
+    alert_claims.release.assert_awaited_once_with(
+        "user-1", alert_claims.day, "delivery-1"
+    )
+    client.finalize_alert_delivery.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_stale_alert_source_is_dropped_without_delivery_or_mutation():
     user = _user()
@@ -580,6 +683,49 @@ async def test_a_briefing_is_sent_holding_nothing_and_then_finalized():
         )
 
     assert order == ["stale checked", "deliver", "finalize"]
+
+
+@pytest.mark.asyncio
+async def test_a_briefing_for_a_scope_lost_while_it_was_built_is_dropped():
+    """Access is read again just before the send, on its own read: a
+    briefing with no attention conditions makes no stale check. The member
+    is removed while it is built, so it isn't sent or finalized, and the
+    drop raises, so its pass runs again (`BriefingScopeLost`)."""
+    user = _user()
+    scope = NotificationScope(organization_id="org-1", team_id="team-1")
+    access = {"stands": True}
+
+    async def authorized(_user_id, candidates):
+        return [s for s in candidates if s.organization_id is None or access["stands"]]
+
+    async def build(*_args):
+        access["stands"] = False
+        return SimpleNamespace(
+            data=object(),
+            attention_condition_ids=[],
+            authorization_scopes=[scope],
+            revisions=None,
+        )
+
+    deliver = AsyncMock(return_value=True)
+    client = make_db_client(
+        get_briefing_candidate=AsyncMock(return_value=user),
+        get_briefing_resource_scopes=AsyncMock(return_value=[scope]),
+        finalize_briefing_delivery=AsyncMock(),
+    )
+    with (
+        patch.object(briefing_runner.briefing, "build_briefing", build),
+        patch.object(briefing_runner.briefing, "briefing_event", return_value=object()),
+        patch.object(briefing_runner, "_db", return_value=client),
+        patch.object(briefing_runner, "authorized_notification_scopes", authorized),
+        pytest.raises(briefing_runner.BriefingScopeLost),
+    ):
+        await briefing_runner._build_and_send_briefing(
+            user.id, NOW, "delivery-1", deliver
+        )
+
+    deliver.assert_not_awaited()
+    client.finalize_briefing_delivery.assert_not_awaited()
 
 
 @pytest.mark.asyncio
