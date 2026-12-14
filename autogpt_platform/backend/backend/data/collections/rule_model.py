@@ -92,6 +92,9 @@ class RuleCause(BaseModel):
     # What it changes is recorded and matched by no rule: a value a row looks up
     # from the written one.
     quiet: bool = False
+    # Set with quiet on a value a row looks up from the written one, so its
+    # history entry says why no rule ran.
+    looked_up: bool = False
 
 
 class RuleStart(BaseModel):

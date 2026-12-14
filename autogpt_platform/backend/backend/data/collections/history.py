@@ -211,6 +211,7 @@ async def _record(
             "causeRuleId": cause.rule_id,
             "depth": cause.depth,
             "ruleCheck": watched,
+            "lookedUp": cause.looked_up,
             "runId": ran.run_id if ran else cause.run_id,
             "sessionId": cause.session_id,
             **({"meta": SafeJson(ran.model_dump())} if ran else {}),
@@ -286,6 +287,7 @@ def _change(record: CollectionRowChange) -> RowChange:
             "ran": record.meta if isinstance(record.meta, dict) else None,
             "run_id": record.runId,
             "session_id": record.sessionId,
+            "looked_up": record.lookedUp,
         }
     )
 

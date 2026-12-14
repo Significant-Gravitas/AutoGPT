@@ -41433,6 +41433,11 @@
           "library_agent_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Library Agent Id"
+          },
+          "looked_up": {
+            "type": "boolean",
+            "title": "Looked Up",
+            "default": false
           }
         },
         "type": "object",

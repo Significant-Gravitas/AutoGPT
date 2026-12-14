@@ -337,19 +337,20 @@ async def test_a_value_read_through_a_link_follows_the_linked_row(
 
 
 @pytest.mark.parametrize(
-    "field, change, starts",
+    "field, change, looked_up",
     [
-        ("size", "headcount", 0),
-        ("size", "company deleted", 0),
-        ("total", "line added", 1),
-        ("total", "line deleted", 1),
-        ("weighted", "own amount", 1),
+        ("size", "headcount", True),
+        ("size", "company deleted", True),
+        ("total", "line added", False),
+        ("total", "line deleted", False),
+        ("weighted", "own amount", False),
     ],
 )
 async def test_a_deals_rule_starts_on_its_own_change_or_its_total_not_on_a_lookup(
-    user_id: str, crm: dict[str, str], field: str, change: str, starts: int
+    user_id: str, crm: dict[str, str], field: str, change: str, looked_up: bool
 ):
-    """A company every deal reads would otherwise start a run per deal."""
+    """A company every deal reads would otherwise start a run per deal. The
+    history entry of a looked-up value says so."""
     await db.write_rows(
         user_id,
         "Deals",
@@ -371,9 +372,16 @@ async def test_a_deals_rule_starts_on_its_own_change_or_its_total_not_on_a_looku
 
     await _change(user_id, change)
 
-    assert (await _values(user_id, "Deals", "Annual")).get(field) != was
+    annual = await db.get_row(user_id, "Deals", key="Annual")
+    assert annual is not None and annual.values.get(field) != was
     claimed = await rule_dispatch.claim_rule_starts()
-    assert len([s for s in claimed if s.rule_id == rule]) == starts
+    assert len([s for s in claimed if s.rule_id == rule]) == (0 if looked_up else 1)
+    (entry, *_) = [
+        c
+        for c in await db.row_history(user_id, crm["deals"], annual.id)
+        if c.kind == "changed" and field in c.changes
+    ]
+    assert entry.looked_up == looked_up
 
 
 async def test_a_changed_formula_recomputes_in_batches_behind_a_marker(

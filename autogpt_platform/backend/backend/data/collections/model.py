@@ -227,6 +227,8 @@ class RowChange(BaseModel):
     run_id: str | None = None
     session_id: str | None = None
     library_agent_id: str | None = None
+    # A formula's value looked up from another row changed, which runs no rule.
+    looked_up: bool = False
 
 
 class RowNote(BaseModel):

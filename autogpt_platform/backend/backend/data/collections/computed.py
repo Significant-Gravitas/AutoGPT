@@ -250,7 +250,7 @@ async def refresh_reading(
             collection,
             sorted(looking_up - rolling_up),
             writer=writer,
-            cause=cause.model_copy(update={"quiet": True}),
+            cause=cause.model_copy(update={"quiet": True, "looked_up": True}),
         )
 
 
