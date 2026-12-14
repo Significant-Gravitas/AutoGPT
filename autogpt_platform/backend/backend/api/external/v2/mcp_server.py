@@ -569,7 +569,7 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
         fn=_create_tool_handler(tool, required_scopes),
         name=tool.name,
         title=hints.title,
-        description=tool.description,
+        description=tool.external_description,
         parameters=input_schema(tool),
         fn_metadata=_PASSTHROUGH_META,
         is_async=True,
