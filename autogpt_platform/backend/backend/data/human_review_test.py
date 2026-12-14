@@ -21,6 +21,15 @@ from backend.data.human_review import (
 )
 
 
+@pytest.fixture(autouse=True)
+def no_alert_sync(mocker: pytest_mock.MockFixture):
+    """The real alert sync opens a transaction on the session's client, from these
+    tests' own loops; `notifications/review_alerts_test.py` covers it."""
+    return mocker.patch(
+        "backend.data.human_review.sync_awaiting_review", new=AsyncMock()
+    )
+
+
 @pytest.fixture
 def sample_db_review():
     """Create a sample database review object"""
