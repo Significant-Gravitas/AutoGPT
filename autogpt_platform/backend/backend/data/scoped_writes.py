@@ -40,7 +40,9 @@ is by then, or a caller that names no scope yet.
 import functools
 import inspect
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any, ParamSpec, TypeVar, cast
 
 from prometheus_client import Counter
@@ -48,7 +50,11 @@ from prometheus_client import Counter
 from backend.data.acting_for import ActingFor, call_scope
 from backend.data.checked_calls import checking_in_call
 from backend.data.db_accessors import LiveResourceAccessRevoked
-from backend.data.tenancy import live_resource_access_barrier
+from backend.data.tenancy import (
+    ResourceAccess,
+    has_live_resource_access,
+    live_resource_access_barrier,
+)
 from backend.util.exceptions import NotAuthorizedError
 
 logger = logging.getLogger(__name__)
@@ -106,39 +112,176 @@ def checked_in_call(f: Callable[P, R]) -> Callable[P, R]:
         if scope is None:
             SCOPED_WRITE_CALLS.labels(name, "unscoped").inc()
             return await write(*args, **kwargs)
-        written: Any = None
-        with checking_in_call() as call:
-            try:
-                async with live_resource_access_barrier(
-                    scope.user_id, scope.organization_id, scope.team_id, scope.access
-                ) as allowed:
-                    if not allowed:
-                        SCOPED_WRITE_CALLS.labels(name, "refused").inc()
-                        logger.info(
-                            f"Refused {name} for user {scope.user_id} in "
-                            f"{scope.organization_id}/{scope.team_id}: no "
-                            f"{scope.access} access there any more"
-                        )
-                        raise ScopedWriteRefused("workspace_access_revoked")
-                    SCOPED_WRITE_CALLS.labels(
-                        name, "checked" if scope.organization_id else "no_org"
-                    ).inc()
-                    written = await write(*args, **kwargs)
-            finally:
-                _report_overruns(name, scope, call.overruns)
-        # Run here, on the write's own task, once `checking_in_call` has
-        # closed: work run inside it would run as a checked write. A task the
-        # write started shares this list, so work it puts off after this loop
-        # would never run; such a task starts in
-        # `context_without_live_tenancy_scopes`, where it runs its work at once.
-        for work in call.after:
-            try:
-                await work()
-            except Exception:
-                logger.exception(f"Work {name} put off until after its check failed")
+        async with _the_check(name, scope):
+            written = await write(*args, **kwargs)
         return written
 
     return cast(Callable[P, R], checked)
+
+
+def checks_where_it_writes(f: Callable[P, R]) -> Callable[P, R]:
+    """*f*, a write on the list that takes its own barrier around its database
+    writes (`checked_writes`), and does slow work outside the database before
+    it, or puts it off until after it (`after_the_check`): refreshing a
+    credential's token, registering or deregistering a webhook with its
+    provider. With the scope its call names, that barrier is the call's
+    check, as `checked_in_call`'s is for a whole call, so the slow work runs
+    under none of the scope's locks; run as it is when the call names none.
+
+    Raises:
+        TypeError: *f* isn't a coroutine function.
+    """
+    if not inspect.iscoroutinefunction(f):
+        raise TypeError(f"{f.__name__} can't be checked in its call: not async")
+    name = f.__name__
+    write = cast(Callable[P, Awaitable[Any]], f)
+
+    @functools.wraps(f)
+    async def checked(*args: P.args, **kwargs: P.kwargs) -> Any:
+        scope = call_scope()
+        if scope is None:
+            SCOPED_WRITE_CALLS.labels(name, "unscoped").inc()
+            return await write(*args, **kwargs)
+        token = _check_where_it_writes.set(_CheckWhereItWrites(name, scope))
+        try:
+            return await write(*args, **kwargs)
+        finally:
+            _check_where_it_writes.reset(token)
+
+    return cast(Callable[P, R], checked)
+
+
+@asynccontextmanager
+async def checked_writes(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
+) -> AsyncIterator[None]:
+    """The barrier a write that checks itself where it writes takes around
+    its database writes, and only those (`checks_where_it_writes`):
+    *user_id*'s *access* in the organization and team, refused with
+    `NotAuthorizedError`, as it always has been.
+
+    In the call of such a write that names a scope, the first one is also
+    that call's check: inside the scope's barrier, a checked write
+    (`backend.data.checked_calls`), counted and refused with
+    `ScopedWriteRefused` as `checked_in_call`'s is. What it put off until
+    after the check (`after_the_check`) runs once the check has let go.
+    Anywhere else, in a request or a call that names no scope, it is the
+    barrier alone."""
+    check = _check_where_it_writes.get()
+    if check is None or check.made:
+        async with _barrier(user_id, organization_id, team_id, access):
+            yield
+        return
+    check.made = True
+    async with _the_check(check.name, check.scope):
+        async with _barrier(user_id, organization_id, team_id, access):
+            yield
+
+
+async def refuse_without_access(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
+) -> None:
+    """A plain check of *user_id*'s *access* there, with no lock, for a write
+    that checks itself where it writes to make before its slow work: a
+    caller whose access is already gone starts none of it, refused with
+    `NotAuthorizedError` as its barrier refuses. The barrier checks again,
+    under the scope's locks (`checked_writes`).
+
+    In a call that names a scope whose access is gone too, the refusal is the
+    call's check's, `ScopedWriteRefused` and counted, as it would be at the
+    barrier: its clients get the same answer whichever check sees it first."""
+    if await has_live_resource_access(user_id, organization_id, team_id, access):
+        return
+    check = _check_where_it_writes.get()
+    if check is not None and not check.made:
+        scope = check.scope
+        if not await has_live_resource_access(
+            scope.user_id, scope.organization_id, scope.team_id, scope.access
+        ):
+            check.made = True
+            raise _refused(check.name, scope)
+    raise NotAuthorizedError("Resource scope is inactive")
+
+
+class _CheckWhereItWrites:
+    """A call to a write that checks itself where it writes, the scope the
+    call names, and whether its check has been made (`checked_writes`)."""
+
+    __slots__ = ("name", "scope", "made")
+
+    def __init__(self, name: str, scope: ActingFor) -> None:
+        self.name = name
+        self.scope = scope
+        self.made = False
+
+
+_check_where_it_writes: ContextVar[_CheckWhereItWrites | None] = ContextVar(
+    "check_where_it_writes", default=None
+)
+
+
+@asynccontextmanager
+async def _the_check(name: str, scope: ActingFor) -> AsyncIterator[None]:
+    """The check of a write *name* whose call names *scope*: what runs inside
+    runs in the scope's barrier, as a checked write, and is refused with
+    `ScopedWriteRefused` when the access is gone. Its overruns are logged and
+    counted, and what it put off runs once the barrier has let go."""
+    with checking_in_call() as call:
+        try:
+            async with live_resource_access_barrier(
+                scope.user_id, scope.organization_id, scope.team_id, scope.access
+            ) as allowed:
+                if not allowed:
+                    raise _refused(name, scope)
+                SCOPED_WRITE_CALLS.labels(
+                    name, "checked" if scope.organization_id else "no_org"
+                ).inc()
+                yield
+        finally:
+            _report_overruns(name, scope, call.overruns)
+    # Run here, on the write's own task, once `checking_in_call` has closed:
+    # work run inside it would run as a checked write. A task the write
+    # started shares this list, so work it puts off after this loop would
+    # never run; such a task starts in `context_without_live_tenancy_scopes`,
+    # where it runs its work at once.
+    for work in call.after:
+        try:
+            await work()
+        except Exception:
+            logger.exception(f"Work {name} put off until after its check failed")
+
+
+def _refused(name: str, scope: ActingFor) -> ScopedWriteRefused:
+    """The refusal of a write *name* whose call names *scope*, counted and
+    logged."""
+    SCOPED_WRITE_CALLS.labels(name, "refused").inc()
+    logger.info(
+        f"Refused {name} for user {scope.user_id} in "
+        f"{scope.organization_id}/{scope.team_id}: no "
+        f"{scope.access} access there any more"
+    )
+    return ScopedWriteRefused("workspace_access_revoked")
+
+
+@asynccontextmanager
+async def _barrier(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
+) -> AsyncIterator[None]:
+    async with live_resource_access_barrier(
+        user_id, organization_id, team_id, access
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        yield
 
 
 def _report_overruns(name: str, scope: ActingFor, overruns: list[Exception]) -> None:

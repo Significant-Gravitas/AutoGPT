@@ -241,7 +241,11 @@ from backend.data.push_subscription import (
     get_user_push_subscriptions,
     increment_fail_count,
 )
-from backend.data.scoped_writes import ScopedWriteRefused, checked_in_call
+from backend.data.scoped_writes import (
+    ScopedWriteRefused,
+    checked_in_call,
+    checks_where_it_writes,
+)
 from backend.data.stripe_reconciliation import reconcile_all_stripe_tiers
 from backend.data.subscription_trial import (
     get_subscription_trial,
@@ -395,6 +399,22 @@ access, writes and lets go, all in that call (`backend.data.scoped_writes`).
 Every other call, and one of these that names no scope, runs as it is: a
 close-out write such as a run's final status, stats or refund is made without
 a scope on purpose, so it lands whatever the caller's access is by then."""
+
+WRITES_CHECKED_WHERE_THEY_WRITE: frozenset[str] = frozenset(
+    {
+        "create_graph_in_library",
+        "update_graph_in_library",
+        "setup_triggered_preset",
+        "update_triggered_preset",
+        "delete_preset_with_webhook_cleanup",
+    }
+)
+"""Writes on `SCOPED_WRITES` that do slow work outside the database: they
+check credentials, refresh a token, or register a webhook with its provider
+before their database writes, and deregister one after. Their call's check is
+the barrier each takes around its database writes alone
+(`backend.data.scoped_writes.checked_writes`), not one around the whole call,
+so that work runs under none of the scope's locks."""
 
 
 async def _spend_credits(
@@ -556,7 +576,9 @@ class DatabaseManager(AppService):
         """
         if name is not None:
             f.__name__ = name
-        if f.__name__ in SCOPED_WRITES:
+        if f.__name__ in WRITES_CHECKED_WHERE_THEY_WRITE:
+            f = checks_where_it_writes(f)
+        elif f.__name__ in SCOPED_WRITES:
             f = checked_in_call(f)
         return cast(Callable[Concatenate[object, P], R], expose(f))
 

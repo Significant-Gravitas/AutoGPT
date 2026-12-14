@@ -14,10 +14,8 @@ from backend.api.features.orgs.db import resolve_member_tenancy
 from backend.data.graph import get_graph
 from backend.data.integrations import get_webhook
 from backend.data.model import CredentialsMetaInput, GraphInput
-from backend.data.tenancy import (
-    agent_graph_attachment_barrier,
-    live_resource_access_barrier,
-)
+from backend.data.scoped_writes import checked_writes, refuse_without_access
+from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.executor.utils import (
     _enforce_expert_credential_scope,
     make_node_credentials_input_map,
@@ -30,7 +28,6 @@ from backend.integrations.webhooks.utils import (
 from backend.util.exceptions import (
     InvalidInputError,
     MissingConfigError,
-    NotAuthorizedError,
     NotFoundError,
 )
 from backend.util.url_redaction import mask_credential
@@ -77,28 +74,24 @@ async def setup_triggered_preset(
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> models.LibraryAgentPreset:
-    async with live_resource_access_barrier(
-        user_id, organization_id, team_id, "create"
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Resource scope is inactive")
-        async with agent_graph_attachment_barrier(graph_id):
-            return await _setup_triggered_preset_locked(
-                user_id=user_id,
-                graph_id=graph_id,
-                graph_version=graph_version,
-                name=name,
-                description=description,
-                trigger_config=trigger_config,
-                agent_credentials=agent_credentials,
-                constant_inputs=constant_inputs,
-                expert_id=expert_id,
-                organization_id=organization_id,
-                team_id=team_id,
-            )
+    await refuse_without_access(user_id, organization_id, team_id, "create")
+    return await _setup_triggered_preset(
+        user_id=user_id,
+        graph_id=graph_id,
+        graph_version=graph_version,
+        name=name,
+        description=description,
+        trigger_config=trigger_config,
+        agent_credentials=agent_credentials,
+        constant_inputs=constant_inputs,
+        expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        checked_in=(organization_id, team_id),
+    )
 
 
-async def _setup_triggered_preset_locked(
+async def _setup_triggered_preset(
     *,
     user_id: str,
     graph_id: str,
@@ -111,6 +104,7 @@ async def _setup_triggered_preset_locked(
     expert_id: str | None = None,
     organization_id: str | None = None,
     team_id: str | None = None,
+    checked_in: tuple[str | None, str | None],
 ) -> models.LibraryAgentPreset:
     """Create a webhook-triggered ``LibraryAgentPreset`` for the given graph.
 
@@ -127,6 +121,13 @@ async def _setup_triggered_preset_locked(
 
     Fetches the graph itself (rather than taking a ``GraphModel``) so it can run
     as an RPC endpoint without serializing the whole graph across the boundary.
+
+    The webhook is registered with its provider before the preset's database
+    writes and outside their barrier (`checked_writes`, for the scope the call
+    asked for, *checked_in*): only the writes run under the scope's locks,
+    and `create_preset` reads the graph again there. A webhook registered for
+    a setup that then fails, refused by that barrier among others, is
+    deregistered.
 
     Raises:
         NotFoundError: if the graph no longer exists / isn't accessible.
@@ -260,23 +261,24 @@ async def _setup_triggered_preset_locked(
         raise InvalidInputError(f"Could not set up webhook: {feedback}")
 
     try:
-        return await db.create_preset(
-            user_id=user_id,
-            preset=models.LibraryAgentPresetCreatable(
-                graph_id=graph.id,
-                graph_version=graph.version,
-                name=name,
-                description=description,
-                inputs=preset_inputs,
-                credentials=agent_credentials,
-                is_active=True,
-            ),
-            webhook_id=new_webhook.id,
-            expert_id=expert_id,
-            organization_id=organization_id,
-            team_id=team_id,
-            enforce_scope=True,
-        )
+        async with checked_writes(user_id, *checked_in, "create"):
+            return await db.create_preset(
+                user_id=user_id,
+                preset=models.LibraryAgentPresetCreatable(
+                    graph_id=graph.id,
+                    graph_version=graph.version,
+                    name=name,
+                    description=description,
+                    inputs=preset_inputs,
+                    credentials=agent_credentials,
+                    is_active=True,
+                ),
+                webhook_id=new_webhook.id,
+                expert_id=expert_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                enforce_scope=True,
+            )
     except Exception:
         # Until it is attached, a webhook registered for this setup is orphaned.
         await _prune_dangling_webhook(user_id, new_webhook.id)
@@ -296,36 +298,23 @@ async def update_triggered_preset(
     team_id: str | None = None,
     enforce_team_scope: bool = False,
 ) -> models.LibraryAgentPreset:
-    async with live_resource_access_barrier(
-        user_id, organization_id, team_id, "create"
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Resource scope is inactive")
-        current = await db.get_preset(
-            user_id,
-            preset_id,
-            organization_id,
-            team_id,
-            enforce_team_scope,
-        )
-        if not current:
-            raise NotFoundError(f"Preset #{preset_id} not found")
-        async with agent_graph_attachment_barrier(current.graph_id):
-            return await _update_triggered_preset_locked(
-                user_id=user_id,
-                preset_id=preset_id,
-                inputs=inputs,
-                credentials=credentials,
-                name=name,
-                description=description,
-                is_active=is_active,
-                organization_id=organization_id,
-                team_id=team_id,
-                enforce_team_scope=enforce_team_scope,
-            )
+    await refuse_without_access(user_id, organization_id, team_id, "create")
+    return await _update_triggered_preset(
+        user_id=user_id,
+        preset_id=preset_id,
+        inputs=inputs,
+        credentials=credentials,
+        name=name,
+        description=description,
+        is_active=is_active,
+        organization_id=organization_id,
+        team_id=team_id,
+        enforce_team_scope=enforce_team_scope,
+        checked_in=(organization_id, team_id),
+    )
 
 
-async def _update_triggered_preset_locked(
+async def _update_triggered_preset(
     *,
     user_id: str,
     preset_id: str,
@@ -337,6 +326,7 @@ async def _update_triggered_preset_locked(
     organization_id: str | None = None,
     team_id: str | None = None,
     enforce_team_scope: bool = False,
+    checked_in: tuple[str | None, str | None],
 ) -> models.LibraryAgentPreset:
     """Update a preset, re-registering its webhook if the trigger config changed.
 
@@ -345,6 +335,11 @@ async def _update_triggered_preset_locked(
     graph has a webhook trigger node, the webhook is re-registered with the new
     config and the previously-attached webhook is pruned if it becomes dangling.
     Name/description/active-status changes don't touch the webhook.
+
+    The new webhook is registered with its provider before the preset's
+    database writes and outside their barrier (`checked_writes`, for the
+    scope the call asked for, *checked_in*), and the old one deregistered
+    after it: only the writes run under the scope's locks.
 
     Raises:
         NotFoundError: if the preset (or, when reconfiguring, its graph) is gone.
@@ -464,27 +459,29 @@ async def _update_triggered_preset_locked(
             inputs = stored_inputs
 
     try:
-        updated = await db.update_preset(
-            user_id=user_id,
-            preset_id=preset_id,
-            inputs=inputs,
-            credentials=credentials,
-            name=name,
-            description=description,
-            is_active=is_active,
-            organization_id=organization_id,
-            team_id=team_id,
-            enforce_team_scope=enforce_team_scope,
-        )
-        if new_webhook:
-            updated = await db.set_preset_webhook(
-                user_id,
-                preset_id,
-                new_webhook.id,
-                organization_id,
-                team_id,
-                enforce_team_scope,
-            )
+        async with checked_writes(user_id, *checked_in, "create"):
+            async with agent_graph_attachment_barrier(current.graph_id):
+                updated = await db.update_preset(
+                    user_id=user_id,
+                    preset_id=preset_id,
+                    inputs=inputs,
+                    credentials=credentials,
+                    name=name,
+                    description=description,
+                    is_active=is_active,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                    enforce_team_scope=enforce_team_scope,
+                )
+                if new_webhook:
+                    updated = await db.set_preset_webhook(
+                        user_id,
+                        preset_id,
+                        new_webhook.id,
+                        organization_id,
+                        team_id,
+                        enforce_team_scope,
+                    )
     except Exception:
         # Until it is attached, a webhook registered for this update is orphaned.
         if new_webhook and new_webhook.id != current.webhook_id:
@@ -506,11 +503,18 @@ async def delete_preset_with_webhook_cleanup(
     team_id: str | None = None,
     enforce_team_scope: bool = False,
 ) -> None:
-    async with live_resource_access_barrier(
-        user_id, organization_id, team_id, "delete"
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Resource scope is inactive")
+    """Delete a preset and prune its webhook if it becomes dangling.
+
+    Shared by the ``DELETE /presets/{id}`` route and the copilot ``delete_preset``
+    tool. Detaches the webhook from the preset and deletes the preset under
+    the barrier (`checked_writes`), then prunes the webhook (deregisters with
+    the provider + deletes) if no other trigger references it, once the
+    barrier has let go.
+
+    Raises:
+        NotFoundError: if the preset doesn't exist for this user.
+    """
+    async with checked_writes(user_id, organization_id, team_id, "delete"):
         preset = await db.get_preset(
             user_id,
             preset_id,
@@ -521,28 +525,27 @@ async def delete_preset_with_webhook_cleanup(
         if not preset:
             raise NotFoundError(f"Preset #{preset_id} not found")
         async with agent_graph_attachment_barrier(preset.graph_id):
-            await _delete_preset_with_webhook_cleanup_locked(
+            detached = await _delete_preset_locked(
                 user_id=user_id,
                 preset_id=preset_id,
                 organization_id=organization_id,
                 team_id=team_id,
                 enforce_team_scope=enforce_team_scope,
             )
+    if detached:
+        await _prune_dangling_webhook(user_id, detached)
 
 
-async def _delete_preset_with_webhook_cleanup_locked(
+async def _delete_preset_locked(
     *,
     user_id: str,
     preset_id: str,
     organization_id: str | None = None,
     team_id: str | None = None,
     enforce_team_scope: bool = False,
-) -> None:
-    """Delete a preset and prune its webhook if it becomes dangling.
-
-    Shared by the ``DELETE /presets/{id}`` route and the copilot ``delete_preset``
-    tool. Detaches the webhook from the preset first, then prunes it (deregisters
-    with the provider + deletes) if no other trigger references it.
+) -> str | None:
+    """Detach the preset's webhook and delete the preset; the webhook it was
+    attached to, for the caller to prune.
 
     Raises:
         NotFoundError: if the preset doesn't exist for this user.
@@ -566,7 +569,6 @@ async def _delete_preset_with_webhook_cleanup_locked(
             team_id,
             enforce_team_scope,
         )
-        await _prune_dangling_webhook(user_id, preset.webhook_id)
 
     await db.delete_preset(
         user_id,
@@ -575,6 +577,7 @@ async def _delete_preset_with_webhook_cleanup_locked(
         team_id,
         enforce_team_scope,
     )
+    return preset.webhook_id
 
 
 def refuse_direct_run(preset: models.LibraryAgentPreset) -> None:

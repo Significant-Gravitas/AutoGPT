@@ -155,7 +155,12 @@ VIEW_BARRIERS: dict[str, str] = {
         "renames a chat platform's thread, outside any request, so it holds "
         "its locks"
     ),
-    "data/scoped_writes.py::checked_in_call.checked": (
+    "data/scoped_writes.py::_barrier": (
+        "passes the access a write that checks itself names for the database "
+        "writes it makes once its slow work is done (create, run or delete), "
+        "so it holds its locks while it writes"
+    ),
+    "data/scoped_writes.py::_the_check": (
         "passes the access a database manager call names for the write it "
         "makes, outside any request, so it holds its locks while it writes"
     ),
