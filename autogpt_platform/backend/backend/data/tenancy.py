@@ -372,10 +372,13 @@ async def live_request_transaction(
                 except DataError as error:
                     if not bounded or sqlstate(error) != LOCK_NOT_AVAILABLE:
                         raise
-                    raise ScopeLocksBusyError(
+                    busy = ScopeLocksBusyError(
                         "A lock this call needs stayed held for "
                         f"{OUTSIDE_REQUEST_LOCK_TIMEOUT.total_seconds():g}s"
-                    ) from error
+                    )
+                    busy.lock = _waiting_for_lock.get() or "work"
+                    _waiting_for_lock.set(None)
+                    raise busy from error
                 finally:
                     _active_live_request_transaction.reset(token)
                     opened.is_open = False
@@ -784,7 +787,24 @@ async def _lock_live_scope(
     if len(keys) > len(_SHARED_LOCKS):
         raise RuntimeError(f"No lock column for {keys[len(_SHARED_LOCKS)]}")
     locks = ", ".join(_SHARED_LOCKS[: len(keys)])
+    waiting = _waiting_for_lock.set("scope")
     await client.execute_raw("SELECT " + locks, *keys)
+    _waiting_for_lock.reset(waiting)
+
+
+# The kind of advisory lock a statement is waiting for: set before it waits
+# and cleared once it has the lock, so a wait past `lock_timeout` names it
+# (`ScopeLocksBusyError.lock`), and one on a lock the write's own statements
+# took finds it unset ("work").
+_waiting_for_lock: ContextVar[str | None] = ContextVar(
+    "waiting_for_advisory_lock", default=None
+)
+
+
+def _lock_kind(key: str) -> str:
+    """The kind of an advisory lock, from its key: `tenancy:org-user:o:u` is
+    "org-user", `agent-graph:g` is "agent-graph"."""
+    return key.removeprefix("tenancy:").split(":", 1)[0]
 
 
 # One column per key of `_lock_live_scope`, in the order of its keys.
@@ -801,15 +821,17 @@ async def _lock_advisory_scope(
     """*scope*'s advisory lock, then each of *more*'s in the order given, all
     in one statement: exclusive, or *shared*."""
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    waiting = _waiting_for_lock.set(_lock_kind(scope))
     if not more:
         await client.execute_raw(f"SELECT {lock}(hashtextextended($1, 0))", scope)
-        return
-    await client.execute_raw(
-        f"SELECT {lock}(hashtextextended(k.key, 0)) "
-        "FROM unnest($1::text[]) WITH ORDINALITY AS k(key, position) "
-        "ORDER BY k.position",
-        [scope, *more],
-    )
+    else:
+        await client.execute_raw(
+            f"SELECT {lock}(hashtextextended(k.key, 0)) "
+            "FROM unnest($1::text[]) WITH ORDINALITY AS k(key, position) "
+            "ORDER BY k.position",
+            [scope, *more],
+        )
+    _waiting_for_lock.reset(waiting)
 
 
 async def lock_live_org_scope(client: Prisma, organization_id: str) -> None:

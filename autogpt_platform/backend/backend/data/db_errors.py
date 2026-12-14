@@ -28,6 +28,7 @@ from prisma.engine import AsyncAbstractEngine, AsyncQueryEngine
 from prisma.errors import DataError
 from prisma.http_abstract import AbstractResponse
 from prisma.utils import is_dict
+from prometheus_client import Counter
 
 # The server can't be reached (P1001), was reached but timed out (P1002), the
 # server closed the connection (P1017).
@@ -41,6 +42,13 @@ BACKEND_TERMINATED = "57P01"
 LOCK_NOT_AVAILABLE = "55P03"
 # A row's key is already taken, as a ledger row's is by a spend sent again.
 UNIQUE_VIOLATION = "23505"
+# The query waited out the connection pool's timeout for a connection.
+POOL_TIMEOUT = "P2024"
+
+POOL_TIMEOUTS = Counter(
+    "autogpt_db_pool_timeouts_total",
+    "Queries that waited out the database connection pool's timeout (P2024)",
+)
 # A raw query reports a Postgres error as P2010, with the SQLSTATE in its meta.
 # Any other query reports it as an error with no code, whose message embeds the
 # error as Rust prints it. Every string in it is quoted, with its own quotes
@@ -84,6 +92,8 @@ class _QueryEngine(AsyncQueryEngine):
             # AttributeError instead of raising the error's own class.
             if user_facing.get("meta", {}) is None:
                 user_facing["meta"] = {}
+            if user_facing.get("error_code") == POOL_TIMEOUT:
+                POOL_TIMEOUTS.inc()
             if _cured_by_a_retry(user_facing):
                 raise DatabaseConnectionError(error)
         return super()._process_response_data(data=data, response=response)
