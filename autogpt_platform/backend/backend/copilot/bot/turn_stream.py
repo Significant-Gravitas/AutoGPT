@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from backend.copilot.model import get_chat_session
 from backend.copilot.prompting import NO_REPLY
-from backend.data.db_accessors import credit_db
+from backend.data.db_accessors import PlatformLinkLost, credit_db
 from backend.data.redis_client import get_redis_async
 from backend.data.sharing.workspace_refs import (
     WorkspaceArtifactLink,
@@ -41,6 +41,7 @@ from .bot_backend import (
     BotStreamError,
     ChatTurnDeniedError,
     PlatformLinkRevokedError,
+    platform_link_guard,
 )
 from .config import SESSION_TTL
 from .options import TurnOptions
@@ -413,7 +414,7 @@ class TurnStreamer:
             if error.args != (PLATFORM_LINK_REVOKED_CANCEL_MESSAGE,):
                 raise
             link_revoked = True
-            logger.info("Platform link lease lost while streaming to %s", target_id)
+            logger.info("Platform link lost while delivering to %s", target_id)
             return
         except BotStreamError as exc:
             # Stream couldn't complete (timeout, subscribe fail, backend stream
@@ -615,51 +616,46 @@ class TurnStreamer:
         platform_user_id: str,
         expected_owner_user_id: str,
     ) -> None:
+        link = platform_link_guard(
+            self._api,
+            platform,
+            platform_server_id,
+            platform_user_id,
+            expected_owner_user_id,
+        )
+
+        async def rename() -> bool:
+            """Whether nothing is left to try: renamed, or never to be."""
+            session = await get_chat_session(session_id, expected_owner_user_id)
+            if session is None:
+                return True
+            scope = (session.organization_id, session.team_id)
+            # Asked of the database manager: the bot process has no
+            # database of its own, so a check from `backend.data.tenancy`
+            # would reach a client that isn't connected.
+            if not await credit_db().has_live_resource_access(
+                expected_owner_user_id, scope[0], scope[1], "view"
+            ):
+                return True
+            session = await get_chat_session(session_id, expected_owner_user_id)
+            if session is None or (session.organization_id, session.team_id) != scope:
+                return True
+            if not session.title:
+                return False
+            await adapter.rename_thread(
+                thread_id,
+                clamp_thread_name(session.title, adapter.max_thread_name_length),
+            )
+            return True
+
         for attempt in range(TITLE_RENAME_ATTEMPTS):
-            lease_id: str | None = None
             try:
-                lease_id = await self._api.acquire_platform_link_lease(
-                    platform,
-                    platform_server_id,
-                    platform_user_id,
-                )
-                if not await self._api.is_platform_link_owner(
-                    platform,
-                    platform_server_id,
-                    platform_user_id,
-                    expected_owner_user_id,
-                ):
+                # Only while the link is still the owner's: checked before,
+                # during and after (`PlatformLinkOwnerGuard`). A check that
+                # gets no answer is tried again on the next attempt.
+                if await link.run(rename()):
                     return
-                session = await get_chat_session(session_id, expected_owner_user_id)
-                if session is None:
-                    return
-                scope = (session.organization_id, session.team_id)
-                # Asked of the database manager: the bot process has no
-                # database of its own, so a check from `backend.data.tenancy`
-                # would reach a client that isn't connected.
-                if not await credit_db().has_live_resource_access(
-                    expected_owner_user_id, scope[0], scope[1], "view"
-                ):
-                    return
-                session = await get_chat_session(session_id, expected_owner_user_id)
-                if (
-                    session is None
-                    or (
-                        session.organization_id,
-                        session.team_id,
-                    )
-                    != scope
-                ):
-                    return
-                if session.title:
-                    await adapter.rename_thread(
-                        thread_id,
-                        clamp_thread_name(
-                            session.title, adapter.max_thread_name_length
-                        ),
-                    )
-                    return
-            except (PlatformLinkRevokedError, ValueError):
+            except (PlatformLinkLost, ValueError):
                 return
             except Exception:
                 logger.warning(
@@ -669,14 +665,6 @@ class TurnStreamer:
                     TITLE_RENAME_ATTEMPTS,
                     exc_info=True,
                 )
-            finally:
-                if lease_id is not None:
-                    try:
-                        released = await self._api.release_platform_link_lease(lease_id)
-                    except Exception:
-                        return
-                    if not released:
-                        return
             if attempt < TITLE_RENAME_ATTEMPTS - 1:
                 await sleep(TITLE_RENAME_INTERVAL_SECONDS)
 

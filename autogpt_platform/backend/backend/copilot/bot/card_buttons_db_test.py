@@ -103,10 +103,7 @@ class _InProcessBot:
         client.resolve_server_link = AsyncMock(return_value=MagicMock(linked=True))
         client.answer_channel_card = AsyncMock(side_effect=cards.answer_card)
         client.start_chat_turn = AsyncMock(side_effect=bot_chat.start_chat_turn)
-        # The linking owner is the one talking, so the link's lease is theirs.
-        client.acquire_platform_link_lease = AsyncMock(return_value="lease-1")
-        client.release_platform_link_lease = AsyncMock(return_value=True)
-        client.is_platform_link_lease_active = AsyncMock(return_value=True)
+        # The linking owner is the one talking, so the link is theirs.
         client.is_platform_link_owner = AsyncMock(return_value=True)
         self.api = BotBackend.__new__(BotBackend)
         self.api._client = client

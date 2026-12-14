@@ -122,12 +122,9 @@ async def test_the_bot_names_the_failure_the_engine_reported(turn):
 
     with patch("backend.copilot.bot.bot_backend.get_platform_linking_manager_client"):
         bot = BotBackend()
-    # The bot streams only while it holds the platform link's lease and the
-    # link still belongs to the turn's user.
+    # The bot streams only while the platform link still belongs to the
+    # turn's user.
     bot._client = MagicMock()
-    bot._client.acquire_platform_link_lease = AsyncMock(return_value="lease-1")
-    bot._client.release_platform_link_lease = AsyncMock(return_value=True)
-    bot._client.is_platform_link_lease_active = AsyncMock(return_value=True)
     bot._client.is_platform_link_owner = AsyncMock(return_value=True)
     handle = ChatTurnHandle(session_id=session_id, turn_id=turn_id, user_id="user-1")
     with pytest.raises(BotStreamError) as raised:
