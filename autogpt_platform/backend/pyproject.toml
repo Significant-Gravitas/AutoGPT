@@ -255,6 +255,7 @@ ignore_names = [
     "_get_socket",
     "wrap_str_format",
     "__getattr__",
+    "__dir__",
     "get_tokens",
     "set_tokens",
     "get_client_info",
