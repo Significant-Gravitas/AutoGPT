@@ -180,8 +180,9 @@ def _render(node: ast.AST, tainted: dict[str, object]) -> object:
         options = (
             [node.body, node.orelse] if isinstance(node, ast.IfExp) else node.values
         )
-        rendered = [_render(option, tainted) for option in options]
-        return next((value for value in rendered if _holds(value)), rendered[0])
+        # Every alternative, so a branch holding the secret under a name the
+        # scrubber doesn't mask is checked too, not only the first that holds it.
+        return [_render(option, tainted) for option in options]
     if isinstance(node, (ast.Tuple, ast.List)):
         return [_render(element, tainted) for element in node.elts]
     if isinstance(node, ast.Dict):
@@ -208,6 +209,8 @@ def _holds(value: object) -> bool:
 
 
 def _text(value: object) -> str:
+    if isinstance(value, list):
+        return "".join(_text(part) for part in value)
     return value if isinstance(value, str) else "x"
 
 
@@ -235,6 +238,22 @@ def _as_sent(value: object) -> object:
         ),
         ("token = a.get_secret_value() if a else None", []),
         ("login = a.get_secret_value() if a else None", ["login"]),
+        # Every alternative is checked, not only the first one holding the secret.
+        (
+            "params = ({'api_key': c.key.get_secret_value()} if f "
+            "else {'login': c.key.get_secret_value()})",
+            ["params"],
+        ),
+        (
+            "params = ({'api_key': c.key.get_secret_value()} if f "
+            "else {'password': c.key.get_secret_value()})",
+            [],
+        ),
+        (
+            "params = ({'api_key': c.key.get_secret_value()} or "
+            "{'login': c.key.get_secret_value()})",
+            ["params"],
+        ),
         ("pair = (creds.username.get_secret_value(), 'x')", ["pair"]),
         ("params = {'appkey': creds.api_key.get_secret_value()}", ["params"]),
         ("params = {'api_key': creds.api_key.get_secret_value()}", []),
