@@ -365,6 +365,7 @@ async def test_flux_advanced_block_runs_official_model(fake_api):
             credentials=TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
             prompt="a lake at sunrise",
         ),
+        execution_context=_context(),
     )
 
     assert outputs == {"result": IMAGE_URL}
