@@ -33,7 +33,6 @@ from prisma.enums import OwnerType, TeamJoinPolicy
 from prisma.models import OrgMember, Team, TeamMember
 
 from backend.data.db import prisma
-from backend.data.tenancy import org_role_grants_resources
 from backend.util.exceptions import NotAuthorizedError
 
 
@@ -222,37 +221,75 @@ async def _decide(
     )
     if org_member is None:
         return NOT_A_MEMBER, None, None
-    org_action, team_action = _ROLES[action]
+    org_action, _ = _ROLES[action]
     if team_id is None:
         if check_org_permission(_context(org_member), org_action):
             return None, TeamAccess.MEMBER, None
         return ROLE_REFUSES, None, None
     if not check_org_permission(_context(org_member), OrgAction.VIEW_RESOURCES):
         return ROLE_REFUSES, None, None
-    team, team_member, access = await _team_standing(db, org_member, team_id)
-    if access is None:
-        return NOT_IN_THE_TEAM, None, team
+    team, team_member = await _team_with_membership(db, org_member, team_id)
+    refusal, access = decide_in_team(_context(org_member), team, team_member, action)
+    return refusal, access, team
+
+
+def decide_in_team(
+    org_context: RequestContext,
+    team: Team | None,
+    team_member: TeamMember | None,
+    action: SharedAction,
+) -> tuple[str | None, TeamAccess | None]:
+    """Why someone may not do *action* to a row *team* owns, None when they
+    may, and how they stand there: MEMBER in it, VIEW from outside it
+    (`team_access`), or None. *org_context* is their active organization
+    membership's roles, with whether the organization is personal, and
+    *team_member* their active membership of *team*, live or deleted
+    (archived), which gives no one access.
+
+    The one rule for a team's rows: `shared_role_refusal` answers with it,
+    and so does the All teams page's workflow count
+    (`team_details.may_view_workflows`), so the count can't disagree with
+    what the library lets them see.
+    """
+    if not check_org_permission(org_context, OrgAction.VIEW_RESOURCES):
+        return ROLE_REFUSES, None
+    live = team if team is not None and team.archivedAt is None else None
+    access = team_access(
+        is_org_owner=org_context.is_org_owner,
+        is_org_admin=org_context.is_org_admin,
+        # The check above: an org role that may view resources covers them.
+        org_role_grants_resources=True,
+        org_is_personal=org_context.org_is_personal,
+        team_is_live=live is not None,
+        team_is_open=live is not None and live.joinPolicy == TeamJoinPolicy.OPEN,
+        is_active_team_member=live is not None and team_member is not None,
+    )
+    if access is None or live is None:
+        return NOT_IN_THE_TEAM, None
     if action is SharedAction.REMOVE_CONNECTION and check_org_permission(
-        _context(org_member), OrgAction.MANAGE_ORG_CREDENTIALS
+        org_context, OrgAction.MANAGE_ORG_CREDENTIALS
     ):
         # The org's owner and admins remove a team's connection, in the team
         # or not; outside it they still may not use one.
-        return None, access, team
-    if access is TeamAccess.VIEW:
+        return None, access
+    if access is TeamAccess.VIEW or team_member is None:
         # Looking is all they may do there; anything else takes joining.
-        refusal = None if action is SharedAction.VIEW else NOT_IN_THE_TEAM
-        return refusal, access, team
-    if check_team_permission(_context(org_member, team_member), team_action):
-        return None, access, team
-    return ROLE_REFUSES, access, team
+        return (None if action is SharedAction.VIEW else NOT_IN_THE_TEAM), access
+    in_team = org_context.in_team(
+        live.id,
+        is_admin=team_member.isAdmin,
+        is_billing_manager=team_member.isBillingManager,
+    )
+    if check_team_permission(in_team, _ROLES[action][1]):
+        return None, access
+    return ROLE_REFUSES, access
 
 
-async def _team_standing(
+async def _team_with_membership(
     db: Prisma, org_member: OrgMember, team_id: str
-) -> tuple[Team | None, TeamMember | None, TeamAccess | None]:
-    """The organization's team *team_id*, live or deleted (archived), the org
-    member's active membership of it, and `team_access` there, which a
-    deleted team gives no one."""
+) -> tuple[Team | None, TeamMember | None]:
+    """The organization's team *team_id*, live or deleted (archived), and the
+    org member's active membership of a live one."""
     team = await db.team.find_first(
         where={"id": team_id, "orgId": org_member.orgId},
         # Only the caller's own membership: `grant_access._no_access_reason`
@@ -263,32 +300,21 @@ async def _team_standing(
     )
     live = team if team is not None and team.archivedAt is None else None
     team_member = live.Members[0] if live and live.Members else None
-    access = team_access(
-        is_org_owner=org_member.isOwner,
-        is_org_admin=org_member.isAdmin,
-        org_role_grants_resources=org_role_grants_resources(org_member),
-        org_is_personal=org_member.Org.isPersonal if org_member.Org else None,
-        team_is_live=live is not None,
-        team_is_open=live is not None and live.joinPolicy == TeamJoinPolicy.OPEN,
-        is_active_team_member=team_member is not None,
-    )
-    return team, team_member, access
+    return team, team_member
 
 
-def _context(
-    org_member: OrgMember, team_member: TeamMember | None = None
-) -> RequestContext:
-    """The role flags of these memberships, for the permission matrix."""
+def _context(org_member: OrgMember) -> RequestContext:
+    """The role flags of this organization membership, and whether its
+    organization is personal, for the permission matrix."""
     return RequestContext(
         user_id=org_member.userId,
         org_id=org_member.orgId,
-        team_id=team_member.teamId if team_member else None,
+        team_id=None,
         is_org_owner=org_member.isOwner,
         is_org_admin=org_member.isAdmin,
         is_org_billing_manager=org_member.isBillingManager,
-        is_team_admin=team_member is not None and team_member.isAdmin,
-        is_team_billing_manager=(
-            team_member is not None and team_member.isBillingManager
-        ),
+        is_team_admin=False,
+        is_team_billing_manager=False,
         seat_status="ACTIVE",
+        org_is_personal=org_member.Org.isPersonal if org_member.Org else None,
     )
