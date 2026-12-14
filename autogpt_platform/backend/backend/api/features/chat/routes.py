@@ -2043,10 +2043,12 @@ async def _with_checkpointed_rows(
         *turn.messages,
         *(m for m in page.messages if (m.sequence or 0) >= upper),
     ]
+    oldest_sequence = rows[0].sequence if rows else page.oldest_sequence
     return PaginatedMessages(
         messages=rows,
-        has_more=page.has_more,
-        oldest_sequence=rows[0].sequence if rows else page.oldest_sequence,
+        # Widened down to the chat's first row, there is nothing older to page to.
+        has_more=page.has_more and oldest_sequence != 0,
+        oldest_sequence=oldest_sequence,
         session=page.session,
     )
 

@@ -5993,20 +5993,22 @@ def test_get_session_returns_backward_paginated(
     assert "newest_sequence" not in data
 
 
+@pytest.mark.parametrize("first, has_older", [(1, True), (0, False)])
 def test_get_session_of_a_running_turn_holds_the_rows_its_checkpoint_counts(
-    mocker: pytest_mock.MockerFixture,
+    mocker: pytest_mock.MockerFixture, first: int, has_older: bool
 ) -> None:
-    """A turn longer than the page is returned from its checkpoint's first row."""
+    """A turn longer than the page is returned from its checkpoint's first row;
+    one that starts the chat leaves nothing older to page to."""
     page, mock_paginate = _make_paginated_messages(mocker, has_more=True)
     page.messages = [ChatMessage(role="assistant", content="hi", sequence=60)]
     page.oldest_sequence = 60
     turn_rows = PaginatedMessages(
         messages=[
             ChatMessage(role="assistant", content="hi", sequence=sequence)
-            for sequence in range(1, 60)
+            for sequence in range(first, 60)
         ],
         has_more=False,
-        oldest_sequence=1,
+        oldest_sequence=first,
         session=page.session,
     )
     mock_paginate.side_effect = [page, turn_rows]
@@ -6017,7 +6019,7 @@ def test_get_session_of_a_running_turn_holds_the_rows_its_checkpoint_counts(
         tool_name="",
         turn_id="turn-1",
         checkpoint=chat_routes.stream_registry.TurnCheckpoint(
-            entry_id="9-0", rows=56, sequence=1
+            entry_id="9-0", rows=56, sequence=first
         ),
     )
     mocker.patch(
@@ -6030,10 +6032,10 @@ def test_get_session_of_a_running_turn_holds_the_rows_its_checkpoint_counts(
 
     assert response.status_code == 200
     data = response.json()
-    assert [m["sequence"] for m in data["messages"]] == list(range(1, 61))
-    assert data["oldest_sequence"] == 1
-    assert data["has_more_messages"] is True
-    assert mock_paginate.await_args_list[1].kwargs["after_sequence"] == 1
+    assert [m["sequence"] for m in data["messages"]] == list(range(first, 61))
+    assert data["oldest_sequence"] == first
+    assert data["has_more_messages"] is has_older
+    assert mock_paginate.await_args_list[1].kwargs["after_sequence"] == first
 
 
 def test_get_session_reports_background_state_from_the_durable_record(
