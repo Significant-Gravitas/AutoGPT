@@ -704,7 +704,7 @@ def memory_callback_access(monkeypatch):
             return await action
 
     @asynccontextmanager
-    async def access(scope):
+    async def access(scope, *, starting):
         yield Guard()
 
     monkeypatch.setattr(
