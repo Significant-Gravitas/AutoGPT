@@ -17,14 +17,9 @@ at-least-once and the service can run more than one replica.
 
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from zoneinfo import available_timezones
 
-from backend.data.db_accessors import (
-    agent_graph_attachment_lease,
-    alert_condition_delivery_lease,
-)
 from backend.data.notifications import (
     NotificationEventModel,
     NotificationScope,
@@ -48,9 +43,7 @@ from backend.notifications.queue import queue_pass_work
 from backend.notifications.tenancy import (
     authorized_notification_scopes,
     normalize_scopes,
-    run_with_notification_guards,
     scope_keys,
-    scope_org_ids,
 )
 from backend.util.clients import get_database_manager_async_client
 from backend.util.logging import TruncatedLogger
@@ -176,72 +169,32 @@ async def _flush_user_alerts(
     # to propagate — a transient database failure is what the retry is for.
     preference = await _db().get_user_notification_preference(user_id)
     candidates = await _db().get_pending_alert_condition_scopes(user_id)
-    async with authorized_notification_scopes(user_id, candidates) as (
-        authorized,
-        guards,
+    authorized = await authorized_notification_scopes(user_id, candidates)
+    await _resolve_denied(user_id, candidates, authorized)
+    built = await alerts.build_alert_email(
+        user_id, preference.alerts_enabled, authorized
+    )
+    if built is None:
+        return
+    # Sent holding nothing: a membership change, or a change to a condition,
+    # never waits for an email. A condition changed before the send drops it;
+    # one changed during it is left as the change made it, since finalizing
+    # marks only conditions still pending, under their locks.
+    if await _db().get_stale_alert_condition_ids(
+        user_id, built.condition_ids, built.authorization_scopes, False
     ):
-        denied_keys = scope_keys(candidates) - scope_keys(authorized)
-        if denied_keys:
-            await _db().resolve_alert_conditions_for_scopes(
-                user_id,
-                [
-                    NotificationScope(organization_id=org_id, team_id=team_id)
-                    for org_id, team_id in denied_keys
-                ],
-            )
-        built = await alerts.build_alert_email(
-            user_id, preference.alerts_enabled, authorized
+        logger.info("Dropping alert whose source condition changed")
+        return
+    delivered = await deliver_notification(
+        alerts.alert_event(user_id, built.data, built.authorization_scopes, delivery_id)
+    )
+    if delivered:
+        await _db().finalize_alert_delivery(
+            user_id,
+            built.condition_ids,
+            built.authorization_scopes,
+            datetime.now(tz=timezone.utc),
         )
-        if built is None:
-            return
-        source_graph_ids = await _db().get_alert_condition_source_graph_ids(
-            user_id, built.condition_ids
-        )
-        delivered = False
-        stale_ids: list[str] = []
-        delivered_in = scope_org_ids(built.authorization_scopes)
-        async with AsyncExitStack() as stack:
-            source_guard = None
-            if source_graph_ids:
-                source_guard = await stack.enter_async_context(
-                    agent_graph_attachment_lease(
-                        source_graph_ids, organization_ids=delivered_in
-                    )
-                )
-            condition_guard = await stack.enter_async_context(
-                alert_condition_delivery_lease(
-                    built.condition_ids, organization_ids=delivered_in
-                )
-            )
-            stale_ids = await _db().get_stale_alert_condition_ids(
-                user_id,
-                built.condition_ids,
-                built.authorization_scopes,
-                False,
-            )
-            if stale_ids:
-                logger.info("Dropping alert whose source condition changed")
-            else:
-                delivery = condition_guard.run(
-                    deliver_notification(
-                        alerts.alert_event(
-                            user_id,
-                            built.data,
-                            built.authorization_scopes,
-                            delivery_id,
-                        )
-                    )
-                )
-                if source_guard is not None:
-                    delivery = source_guard.run(delivery)
-                delivered = await run_with_notification_guards(delivery, guards)
-                if delivered:
-                    await _db().finalize_alert_delivery(
-                        user_id,
-                        built.condition_ids,
-                        built.authorization_scopes,
-                        datetime.now(tz=timezone.utc),
-                    )
 
 
 async def _build_and_send_briefing(
@@ -262,81 +215,55 @@ async def _build_and_send_briefing(
     )
     alert_scopes = await _db().get_briefing_alert_condition_scopes(user_id)
     candidates = normalize_scopes([*resource_scopes, *alert_scopes])
-
-    async with authorized_notification_scopes(user_id, candidates) as (
+    authorized = await authorized_notification_scopes(user_id, candidates)
+    await _resolve_denied(user_id, alert_scopes, authorized)
+    built = await briefing.build_briefing(
+        user_id,
+        user.briefing_frequency,
+        user.timezone,
+        now,
         authorized,
-        guards,
+    )
+    if built is None:
+        logger.debug(f"Nothing to brief for user {user_id}")
+        return
+    # Sent holding nothing, as an alert is (`_flush_user_alerts`).
+    if built.attention_condition_ids and await _db().get_stale_alert_condition_ids(
+        user_id, built.attention_condition_ids, built.authorization_scopes, True
     ):
-        denied_alert_keys = scope_keys(alert_scopes) - scope_keys(authorized)
-        if denied_alert_keys:
-            await _db().resolve_alert_conditions_for_scopes(
-                user_id,
-                [
-                    NotificationScope(organization_id=org_id, team_id=team_id)
-                    for org_id, team_id in denied_alert_keys
-                ],
-            )
-        built = await briefing.build_briefing(
+        logger.info("Dropping briefing whose attention condition changed")
+        return
+    delivered = await deliver_notification(
+        briefing.briefing_event(
+            user_id, built.data, built.authorization_scopes, delivery_id
+        )
+    )
+    if delivered:
+        await _db().finalize_briefing_delivery(
             user_id,
-            user.briefing_frequency,
-            user.timezone,
+            built.attention_condition_ids,
+            built.authorization_scopes,
+            datetime.now(tz=timezone.utc),
             now,
-            authorized,
         )
-        if built is None:
-            logger.debug(f"Nothing to brief for user {user_id}")
-            return
-        source_graph_ids = await _db().get_alert_condition_source_graph_ids(
-            user_id, built.attention_condition_ids
+
+
+async def _resolve_denied(
+    user_id: str,
+    candidates: list[NotificationScope],
+    authorized: list[NotificationScope],
+) -> None:
+    """Resolve the live conditions in the scopes of *candidates* the user may
+    no longer be told about: a close-out, which lands whatever their access."""
+    denied_keys = scope_keys(candidates) - scope_keys(authorized)
+    if denied_keys:
+        await _db().resolve_alert_conditions_for_scopes(
+            user_id,
+            [
+                NotificationScope(organization_id=org_id, team_id=team_id)
+                for org_id, team_id in denied_keys
+            ],
         )
-        delivered = False
-        stale_ids: list[str] = []
-        delivered_in = scope_org_ids(built.authorization_scopes)
-        async with AsyncExitStack() as stack:
-            source_guard = None
-            if source_graph_ids:
-                source_guard = await stack.enter_async_context(
-                    agent_graph_attachment_lease(
-                        source_graph_ids, organization_ids=delivered_in
-                    )
-                )
-            condition_guard = None
-            if built.attention_condition_ids:
-                condition_guard = await stack.enter_async_context(
-                    alert_condition_delivery_lease(
-                        built.attention_condition_ids, organization_ids=delivered_in
-                    )
-                )
-                stale_ids = await _db().get_stale_alert_condition_ids(
-                    user_id,
-                    built.attention_condition_ids,
-                    built.authorization_scopes,
-                    True,
-                )
-            if stale_ids:
-                logger.info("Dropping briefing whose attention condition changed")
-            else:
-                delivery = deliver_notification(
-                    briefing.briefing_event(
-                        user_id,
-                        built.data,
-                        built.authorization_scopes,
-                        delivery_id,
-                    )
-                )
-                if condition_guard is not None:
-                    delivery = condition_guard.run(delivery)
-                if source_guard is not None:
-                    delivery = source_guard.run(delivery)
-                delivered = await run_with_notification_guards(delivery, guards)
-                if delivered:
-                    await _db().finalize_briefing_delivery(
-                        user_id,
-                        built.attention_condition_ids,
-                        built.authorization_scopes,
-                        datetime.now(tz=timezone.utc),
-                        now,
-                    )
 
 
 async def _matured_alert_user_ids() -> AsyncIterator[str]:

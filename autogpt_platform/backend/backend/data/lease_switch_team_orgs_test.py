@@ -104,12 +104,13 @@ async def test_scheduling_a_workflow_holds_its_attachment_lease_in_a_team_org(
 
 @pytest.mark.parametrize("org_kind", ["team", "personal"])
 @pytest.mark.parametrize("send", ["briefing", "alert_email"])
-async def test_a_notification_holds_its_leases_in_a_team_org(
+async def test_a_notification_holds_no_lease_in_any_org(
     mocker, send: str, org_kind: str
 ) -> None:
-    """A briefing, or an alert email, about a run and an alert condition: its
-    lease on the user's scopes, its source workflows and its conditions, held
-    in a team org and not in a personal one."""
+    """A briefing, or an alert email, about a run and an alert condition, in
+    a team org or a personal one: it reads the user's access once and is
+    sent holding no lease, on their scopes, its source workflows or its
+    conditions."""
     user_id, org_id, team_id = await _account(f"lease-{send}", org_kind)
     scope = NotificationScope(organization_id=org_id, team_id=team_id)
     scopes = mocker.spy(db_manager, "acquire_live_resource_scopes_lease")
@@ -149,7 +150,7 @@ async def test_a_notification_holds_its_leases_in_a_team_org(
         patch.object(briefing, "briefing_event", return_value=MagicMock()),
         patch.object(alerts, "build_alert_email", side_effect=built),
         patch.object(alerts, "alert_event", return_value=MagicMock()),
-        # The briefing service has no Prisma connection: its scopes lease goes
+        # The briefing service has no Prisma connection: its access reads go
         # to the database manager, here this process.
         patch.object(
             notification_tenancy,
@@ -167,19 +168,21 @@ async def test_a_notification_holds_its_leases_in_a_team_org(
             )
 
     deliver.assert_awaited_once()
-    held = org_kind == "team"
-    assert _scopes_held(scopes) is held
-    assert _held(attachment) is held
-    assert _held(conditions) is held
+    assert (scopes.call_count, attachment.call_count, conditions.call_count) == (
+        0,
+        0,
+        0,
+    )
 
 
 @pytest.mark.parametrize("org_kind", ["team", "personal"])
-async def test_a_verdict_holds_its_leases_in_a_team_org(
+async def test_a_verdict_holds_no_lease_in_any_org(
     mocker, monkeypatch, org_kind: str
 ) -> None:
-    """A review verdict on a listing of an org's workflow: its lease on the
-    user's scope, the workflow and the listing version, held in a team org
-    and not in a personal one."""
+    """A review verdict on a listing of an org's workflow, in a team org or a
+    personal one: it reads the user's access and the reviewed revision once,
+    and is sent holding no lease, on the user's scope, the workflow or the
+    listing version."""
     user_id, org_id, team_id = await _account("lease-verdict", org_kind)
     graph_id, version_id = await _listing_version(user_id, org_id)
     scopes = mocker.spy(db_manager, "acquire_live_resource_scopes_lease")
@@ -220,10 +223,11 @@ async def test_a_verdict_holds_its_leases_in_a_team_org(
         assert await notification_manager._process_user_notification("verdict")
 
     deliver.assert_awaited_once()
-    held = org_kind == "team"
-    assert _scopes_held(scopes) is held
-    assert _held(attachment) is held
-    assert _held(version) is held
+    assert (scopes.call_count, attachment.call_count, version.call_count) == (
+        0,
+        0,
+        0,
+    )
 
 
 class _Scheduled(Exception):
@@ -234,14 +238,6 @@ def _held(acquire: MagicMock) -> bool:
     """Whether the one lease *acquire* was asked for is held."""
     assert acquire.call_count == 1
     return not is_unheld(acquire.spy_return)
-
-
-def _scopes_held(acquire: MagicMock) -> bool:
-    """`_held` for the multi-scope acquire, which returns its lease's id with
-    the scopes the lease covers."""
-    assert acquire.call_count == 1
-    lease_id, _ = acquire.spy_return
-    return not is_unheld(lease_id)
 
 
 async def _account(prefix: str, org_kind: str) -> tuple[str, str, str]:

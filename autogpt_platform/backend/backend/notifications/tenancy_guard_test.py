@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -48,55 +48,40 @@ async def test_guard_cancels_action_when_lease_is_lost() -> None:
 
 
 @pytest.mark.asyncio
-async def test_notification_scopes_renew_their_lease_until_they_end(mocker) -> None:
-    """A caller uses the scopes for as long as it holds them, so their lease is
-    renewed all that time, and released once when they end."""
-    mocker.patch.object(LiveResourceLeaseGuard, "check_interval", 0.01)
-    client = _scopes_client(released=True)
+async def test_notification_scopes_are_those_whose_access_stands(mocker) -> None:
+    """Each organization's scope is read once, a plain check that holds
+    nothing: one whose access is gone is dropped, and a scope with no
+    organization is kept unasked."""
+    elsewhere = NotificationScope(organization_id="org-2", team_id=None)
+    personal = NotificationScope(organization_id=None, team_id=None)
+    client = MagicMock(
+        has_live_resource_access=AsyncMock(
+            side_effect=lambda _user, org, _team, _access: org == "org-1"
+        )
+    )
     mocker.patch.object(
         notification_tenancy, "get_database_manager_async_client", return_value=client
     )
-    renewals = client.is_live_resource_lease_active
 
-    async with authorized_notification_scopes("user-1", [_TEAM_SCOPE]) as (
-        scopes,
-        guards,
-    ):
-        assert scopes == [_TEAM_SCOPE]
-        assert len(guards) == 1
-        for _ in range(500):
-            if renewals.await_count >= 3:
-                break
-            await asyncio.sleep(0.01)
-        assert renewals.await_count >= 3
-    renewed = renewals.await_count
-    await asyncio.sleep(0.05)
+    scopes = await authorized_notification_scopes(
+        "user-1", [_TEAM_SCOPE, elsewhere, personal]
+    )
 
-    assert renewals.await_count == renewed
-    client.release_live_resource_lease.assert_awaited_once_with("lease-1")
+    assert scopes == [personal, _TEAM_SCOPE]
+    assert client.has_live_resource_access.await_args_list == [
+        call("user-1", "org-1", "team-1", "execute"),
+        call("user-1", "org-2", None, "execute"),
+    ]
+    client.acquire_live_resource_scopes_lease.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_notification_scopes_whose_lease_was_lost_raise_as_they_end(
-    mocker,
-) -> None:
-    client = _scopes_client(released=False)
-    mocker.patch.object(
-        notification_tenancy, "get_database_manager_async_client", return_value=client
+async def test_scopes_with_no_organization_ask_nothing(mocker) -> None:
+    personal = NotificationScope(organization_id=None, team_id=None)
+    get_client = mocker.patch.object(
+        notification_tenancy, "get_database_manager_async_client"
     )
 
-    with pytest.raises(LiveResourceAccessRevoked, match="notification_lease_lost"):
-        async with authorized_notification_scopes("user-1", [_TEAM_SCOPE]):
-            pass
+    assert await authorized_notification_scopes("user-1", [personal]) == [personal]
 
-    client.release_live_resource_lease.assert_awaited_once_with("lease-1")
-
-
-def _scopes_client(*, released: bool) -> MagicMock:
-    client = MagicMock()
-    client.acquire_live_resource_scopes_lease = AsyncMock(
-        return_value=("lease-1", [("org-1", "team-1")])
-    )
-    client.is_live_resource_lease_active = AsyncMock(return_value=True)
-    client.release_live_resource_lease = AsyncMock(return_value=released)
-    return client
+    get_client.assert_not_called()

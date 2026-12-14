@@ -29,6 +29,7 @@ from backend.data.db import prisma
 from backend.data.notifications import NotificationScope
 from backend.data.tenancy import (
     agent_graph_attachment_barriers,
+    alert_condition_delivery_barriers,
     alert_condition_identity_mutation_barrier,
     alert_condition_mutation_barriers,
 )
@@ -381,21 +382,27 @@ async def finalize_alert_delivery(
     authorization_scopes: list[NotificationScope],
     delivered_at: datetime,
 ) -> None:
+    """Mark the conditions an alert was sent for as sent: those still
+    pending in the scopes it was sent in. Under the conditions' locks
+    (`alert_condition_delivery_barriers`), in every organization, so a
+    change to one either lands first and is kept, or waits for this: a
+    condition resolved while the email was on its way stays resolved."""
     if not condition_ids:
         return
     try:
-        await AlertCondition.prisma().update_many(
-            where={
-                "id": {"in": condition_ids},
-                "userId": user_id,
-                "status": AlertConditionStatus.PENDING,
-                "OR": [_scope_where(scope) for scope in authorization_scopes],
-            },
-            data={
-                "status": AlertConditionStatus.SENT,
-                "sentAt": delivered_at,
-            },
-        )
+        async with alert_condition_delivery_barriers(condition_ids):
+            await AlertCondition.prisma().update_many(
+                where={
+                    "id": {"in": condition_ids},
+                    "userId": user_id,
+                    "status": AlertConditionStatus.PENDING,
+                    "OR": [_scope_where(scope) for scope in authorization_scopes],
+                },
+                data={
+                    "status": AlertConditionStatus.SENT,
+                    "sentAt": delivered_at,
+                },
+            )
     except Exception as e:
         raise DatabaseError(f"Failed to finalize alert delivery: {e}") from e
 
@@ -448,13 +455,20 @@ async def finalize_briefing_delivery(
     delivered_at: datetime,
     scheduled_for: datetime,
 ) -> None:
+    """Mark a briefing sent: the attention conditions it reported, those
+    still live and unbriefed in the scopes it was sent in, under their locks
+    as `finalize_alert_delivery` takes them, and the user's last briefing."""
     try:
-        async with prisma.tx() as tx:
+        async with (
+            alert_condition_delivery_barriers(condition_ids),
+            prisma.tx() as tx,
+        ):
             if condition_ids:
                 await tx.alertcondition.update_many(
                     where={
                         "id": {"in": condition_ids},
                         "userId": user_id,
+                        "status": {"in": LIVE_STATUSES},
                         "briefedAt": None,
                         "OR": [_scope_where(scope) for scope in authorization_scopes],
                     },
