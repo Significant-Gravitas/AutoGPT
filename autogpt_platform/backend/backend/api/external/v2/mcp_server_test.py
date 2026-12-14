@@ -112,7 +112,7 @@ async def test_the_instructions_name_only_tools_the_server_exposes():
     exposed = {t.name for t in await FastMCP.list_tools(server)}
     instructions = server.instructions or ""
 
-    named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", instructions))
+    named = set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", instructions))
 
     assert {"get_agent_building_guide", "run_agent", "view_agent_output"} <= named
     assert named <= exposed, f"named but not exposed: {sorted(named - exposed)}"
