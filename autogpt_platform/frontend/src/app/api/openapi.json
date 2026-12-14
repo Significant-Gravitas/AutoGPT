@@ -26134,7 +26134,7 @@
           "change_types": {
             "items": { "$ref": "#/components/schemas/TypeChange" },
             "type": "array",
-            "maxItems": 30,
+            "maxItems": 5,
             "title": "Change Types"
           }
         },

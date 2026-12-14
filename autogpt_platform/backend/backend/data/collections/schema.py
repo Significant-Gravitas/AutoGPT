@@ -2,12 +2,13 @@
 Otto. Never a workflow's: a block can only add fields, by writing them.
 """
 
+import json
 from typing import Annotated, Any
 
 from prisma.models import Collection, CollectionRow
 from pydantic import BaseModel, Field
 
-from backend.data.db import execute_raw_with_schema
+from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
 from .fields import FieldSet, as_stored, check_field_name, key_text
@@ -23,6 +24,10 @@ from .model import (
 
 FieldName = Annotated[str, Field(min_length=1, max_length=MAX_FIELD_NAME_CHARS)]
 _CHOICES = {FieldType.SELECT, FieldType.MULTI_SELECT}
+# Each type change reads and rewrites every row, so one request carries a few.
+MAX_TYPE_CHANGES = 5
+# Rows a type change reads, and writes, in one statement.
+RETYPE_BATCH = 500
 
 
 class FieldRename(BaseModel):
@@ -46,7 +51,9 @@ class SchemaChange(BaseModel):
     rename_fields: list[FieldRename] = Field(
         default_factory=list, max_length=MAX_FIELDS
     )
-    change_types: list[TypeChange] = Field(default_factory=list, max_length=MAX_FIELDS)
+    change_types: list[TypeChange] = Field(
+        default_factory=list, max_length=MAX_TYPE_CHANGES
+    )
 
 
 async def apply_schema_change(
@@ -160,46 +167,40 @@ async def _retype(
     options = list(field.options) if {field.type, to} <= _CHOICES else []
     target = CollectionField(name=field.name, type=to, unit=field.unit, options=options)
     staged = FieldSet([target])
-    rows = await CollectionRow.prisma(tx).find_many(
-        where={"collectionId": collection_id}
-    )
-    updates: list[tuple[CollectionRow, dict[str, Any]]] = []
+    updates: list[dict[str, Any]] = []
     failed: list[str] = []
-    for row in rows:
-        update: dict[str, Any] = {}
-        for column, raw in (("data", row.data), ("pending", row.pending)):
-            values = raw if isinstance(raw, dict) else {}
-            if values.get(field.name) is None:
+    async for cell in _cells(tx, collection_id, field.name):
+        update: dict[str, Any] = {"id": cell["id"], "s_raw": cell["s"]}
+        for column in ("d", "p"):
+            raw = cell[column]
+            if raw is None:
                 continue
             try:
-                converted = staged.coerce_row(
-                    {field.name: values[field.name]}, grow=False
-                )
+                converted = staged.coerce_row({field.name: raw}, grow=False)
             except CollectionError:
-                failed.append(str(values[field.name]))
+                failed.append(str(raw))
                 continue
             if key:
                 # The key's own rule refuses outright: a date key keeps whole seconds.
-                staged.coerce_row(
-                    {field.name: values[field.name]}, grow=False, key_field=field.name
-                )
-            update[column] = SafeJson({**values, **converted})
-        updates.append((row, update))
+                staged.coerce_row({field.name: raw}, grow=False, key_field=field.name)
+            update[column] = converted[field.name]
+        if len(update) > 2 or update["s_raw"] is not None:
+            updates.append(update)
     if failed:
         raise CollectionError(
             f"{len(failed)} values in '{field.name}' are not {to.value}, "
             f"'{failed[0][:40]}' among them"
         )
-    for row, update in updates:
-        if update:
-            # As a rename does: an edit or a choice read before this is stale.
-            update["revision"] = {"increment": 1}
-        # After every row, so the source matches the options the rows settled on.
-        source = _converted_source(target, row.sourceData)
+    # After every row, so the source matches the options the rows settled on.
+    for update in updates:
+        source = _converted_source(target, {field.name: update.pop("s_raw")})
         if source is not None:
-            update["sourceData"] = SafeJson(source)
-        if update:
-            await CollectionRow.prisma(tx).update(where={"id": row.id}, data=update)
+            update["s_op"] = "set" if field.name in source else "drop"
+            update["s"] = source.get(field.name)
+    for start in range(0, len(updates), RETYPE_BATCH):
+        await _write_cells(
+            tx, collection_id, field.name, updates[start : start + RETYPE_BATCH]
+        )
     field.type = to
     field.options = staged.require(field.name).options
     fields.changed = True
@@ -216,6 +217,54 @@ def _converted_source(field: CollectionField, raw: Any) -> dict[str, Any] | None
         return {**source, field.name: as_stored(field, source[field.name])}
     except (TypeError, ValueError):
         return {k: v for k, v in source.items() if k != field.name}
+
+
+async def _cells(tx: Any, collection_id: str, name: str):
+    """Each row's value of *name*, held-back value and last automated value, read
+    a batch at a time so a large collection is never held whole."""
+    after = ""
+    while True:
+        batch = await query_raw_with_schema(
+            'SELECT "id", "data" -> $2 AS d, "pending" -> $2 AS p, '
+            '"sourceData" -> $2 AS s FROM {schema_prefix}"CollectionRow" '
+            'WHERE "collectionId" = $1 AND "id" > $3 '
+            f'ORDER BY "id" LIMIT {RETYPE_BATCH}',
+            collection_id,
+            name,
+            after,
+            client=tx,
+        )
+        for cell in batch:
+            yield cell
+        if len(batch) < RETYPE_BATCH:
+            return
+        after = batch[-1]["id"]
+
+
+async def _write_cells(
+    tx: Any, collection_id: str, name: str, updates: list[dict[str, Any]]
+) -> None:
+    # As a rename does: a new revision makes an edit or a choice read before this stale.
+    await execute_raw_with_schema(
+        'UPDATE {schema_prefix}"CollectionRow" r SET '
+        '"data" = CASE WHEN u.d IS NULL THEN r."data" '
+        'ELSE jsonb_set(r."data", ARRAY[$2], u.d) END, '
+        '"pending" = CASE WHEN u.p IS NULL THEN r."pending" '
+        'ELSE jsonb_set(r."pending", ARRAY[$2], u.p) END, '
+        "\"sourceData\" = CASE u.s_op WHEN 'set' "
+        'THEN jsonb_set(r."sourceData", ARRAY[$2], u.s) '
+        'WHEN \'drop\' THEN r."sourceData" - $2 ELSE r."sourceData" END, '
+        '"revision" = r."revision" + '
+        "CASE WHEN u.d IS NULL AND u.p IS NULL THEN 0 ELSE 1 END, "
+        "\"updatedAt\" = (now() AT TIME ZONE 'UTC') "
+        "FROM jsonb_to_recordset($3::jsonb) "
+        "AS u(id text, d jsonb, p jsonb, s jsonb, s_op text) "
+        'WHERE r."id" = u.id AND r."collectionId" = $1',
+        collection_id,
+        name,
+        json.dumps(updates),
+        client=tx,
+    )
 
 
 async def _strip_field(tx: Any, collection_id: str, name: str) -> None:
