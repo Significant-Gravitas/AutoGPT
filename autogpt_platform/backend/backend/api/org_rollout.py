@@ -43,10 +43,11 @@ _cleanup_endpoints: set[Callable[..., object]] = set()
 # The caller's personal org and its default team.
 DefaultTeamLookup = Callable[[str], Awaitable[tuple[str | None, str | None]]]
 # What background work was starting when the gate refused it: a workflow's
-# schedule firing, a webhook's delivery, an Otto turn a schedule starts, or an
-# Otto follow-up to a background subtask.
+# schedule firing, a webhook's delivery, an Otto turn a schedule starts, an
+# Otto follow-up to a background subtask, memory work, or an Otto turn a chat
+# platform's message starts through its owner's link.
 BackgroundStart = Literal[
-    "schedule", "webhook", "otto_schedule", "otto_followup", "memory"
+    "schedule", "webhook", "otto_schedule", "otto_followup", "memory", "bot_turn"
 ]
 # Why the gate refused it: organizations are off for the account ("off"), or
 # the rollout flag gave no answer, because PostHog couldn't answer just then
@@ -59,15 +60,15 @@ RefusalReason = Literal[BackgroundRefusal, "unreadable"]
 
 # Nothing alerts on this yet. A refused schedule fires again at its next tick,
 # and a refused one-shot Otto turn or follow-up waits for a later check; a
-# refused memory maintenance pass skips the scope until the next night, and a
-# refused dream pass fails. A refused webhook delivery is dropped for good, so
-# its count is the one to watch, and "flag_unanswered" is a refusal a
-# reachable PostHog would decide.
+# refused memory maintenance pass skips the scope until the next night, a
+# refused dream pass fails, and a refused bot turn is answered with why. A
+# refused webhook delivery is dropped for good, so its count is the one to
+# watch, and "flag_unanswered" is a refusal a reachable PostHog would decide.
 BACKGROUND_STARTS_REFUSED = Counter(
     "autogpt_background_starts_refused",
     "Background starts the organization rollout refused, by what was starting "
-    "(schedule, webhook, otto_schedule, otto_followup, or memory: a memory "
-    "maintenance or dream pass) and why: off for the account, "
+    "(schedule, webhook, otto_schedule, otto_followup, memory: a memory "
+    "maintenance or dream pass, or bot_turn) and why: off for the account, "
     "flag_unanswered, flag_unconfigured or unreadable",
     labelnames=["start", "reason"],
 )

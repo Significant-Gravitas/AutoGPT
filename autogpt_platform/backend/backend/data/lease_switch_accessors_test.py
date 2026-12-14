@@ -7,8 +7,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from backend.copilot.bot import bot_backend
-from backend.copilot.bot.bot_backend import BotBackend
 from backend.data import db_accessors, lease_holder
 from backend.data.db_accessors import (
     AgentGraphAttachmentLeaseGuard,
@@ -21,7 +19,6 @@ from backend.data.db_accessors import (
     release_live_lease_sync,
 )
 from backend.data.lease_mode import is_unheld, new_unheld_lease_id, unheld_lease_id
-from backend.platform_linking.chat import PlatformLinkLeaseGuard
 from backend.util.settings import LiveLeaseMode
 
 HELD = "lease-1"
@@ -182,43 +179,6 @@ async def test_an_attachment_lease_names_its_orgs_and_takes_no_release_call(
     assert asked.kwargs["organization_ids"] == ["org-1"]
     assert is_unheld(asked.kwargs["lease_id"])
     lease_db.release_agent_graph_attachment_lease.assert_not_called()
-
-
-async def test_the_bot_takes_no_call_for_an_unheld_platform_link_lease(
-    monkeypatch,
-) -> None:
-    client = MagicMock(
-        release_platform_link_lease=AsyncMock(return_value=True),
-        is_platform_link_lease_active=AsyncMock(return_value=True),
-    )
-    monkeypatch.setattr(
-        bot_backend, "get_platform_linking_manager_client", lambda: client
-    )
-    backend = BotBackend()
-    lease_id = new_unheld_lease_id()
-
-    assert await backend.is_platform_link_lease_active(lease_id)
-    assert await backend.release_platform_link_lease(lease_id)
-    client.is_platform_link_lease_active.assert_not_called()
-    client.release_platform_link_lease.assert_not_called()
-
-    assert await backend.release_platform_link_lease(HELD)
-    client.release_platform_link_lease.assert_awaited_once_with(lease_id=HELD)
-
-
-@pytest.mark.parametrize(
-    ("lease_id", "polled"), [(new_unheld_lease_id(), False), (HELD, True)]
-)
-async def test_a_bot_chat_isnt_polled_under_an_unheld_platform_link_lease(
-    lease_id: str, polled: bool
-) -> None:
-    link_db = MagicMock(is_platform_link_lease_active=AsyncMock(return_value=True))
-
-    assert (
-        await PlatformLinkLeaseGuard(link_db, lease_id).run(_done_after(0.3)) == "done"
-    )
-
-    assert bool(link_db.is_platform_link_lease_active.await_count) is polled
 
 
 async def _done_after(seconds: float) -> str:

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from prometheus_client import REGISTRY
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
 from backend.copilot.active_turns import ConcurrentTurnLimitError
@@ -19,11 +20,11 @@ from backend.data.acting_for import (
     ActingFor,
     acting_for_headers,
 )
+from backend.data.db_accessors import PlatformLinkOwnerGuard
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
 from backend.util.testing import DroppedCancel
 
 from .chat import (
-    PlatformLinkLeaseGuard,
     ensure_chat_session,
     evaluate_turn_gate,
     list_user_chats,
@@ -34,15 +35,9 @@ from .chat import (
 from .models import BotChatRequest, Platform, TurnDenial, WorkspaceUploadRequest
 
 
-@asynccontextmanager
-async def _allow_platform_link(*_args, **_kwargs):
-    guard = MagicMock()
-
-    async def run(action):
-        return await action
-
-    guard.run = run
-    yield guard
+async def _while_still_linked(*args):
+    """The work, as if its platform link stays its owner's throughout."""
+    return await args[-1]
 
 
 @pytest.fixture(autouse=True)
@@ -56,11 +51,14 @@ def _mock_live_tenant_access():
                 has_live_resource_access=AsyncMock(return_value=True)
             ),
         ),
-        patch(
-            "backend.platform_linking.chat._live_platform_link",
-            new=_allow_platform_link,
-        ),
+        patch("backend.platform_linking.chat._while_linked", new=_while_still_linked),
         patch("backend.platform_linking.chat.orgs_db", return_value=orgs),
+        # The organization rollout lets the turn start: its refusals are
+        # `TestStartChatTurn`'s rollout tests'.
+        patch(
+            "backend.platform_linking.chat.background_start_refusal",
+            new=AsyncMock(return_value=None),
+        ),
     ):
         yield
 
@@ -102,23 +100,33 @@ def in_a_personal_org():
 
 
 @pytest.mark.asyncio
-async def test_a_link_guard_returns_when_its_check_drops_the_cancel():
+async def test_a_link_guard_returns_when_its_check_drops_the_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+):
     """The work ends while the loop watching the link is mid-check, and that
     check drops the cancel that stops the loop, as a service RPC opening a
-    connection does. The guard still returns, so the link's lease can be
-    released."""
+    connection does. The guard still returns."""
+    monkeypatch.setattr(PlatformLinkOwnerGuard, "check_interval", 0.01)
     check = DroppedCancel(armed=False)
-    guard = PlatformLinkLeaseGuard(
-        MagicMock(is_platform_link_lease_active=check.call), "lease-1"
-    )
+    guard = PlatformLinkOwnerGuard(check.call, "DISCORD:pu1")
 
     async def work() -> str:
         check.armed = True
         await check.in_flight.wait()
         return "done"
 
-    assert await asyncio.wait_for(guard.run(work()), 10) == "done"
+    assert await asyncio.wait_for(guard.run(work(), validated=True), 10) == "done"
     assert check.dropped
+
+
+def _refused_bot_turns(reason: str) -> float:
+    return (
+        REGISTRY.get_sample_value(
+            "autogpt_background_starts_refused_total",
+            {"start": "bot_turn", "reason": reason},
+        )
+        or 0.0
+    )
 
 
 def _owns(answer: bool) -> AsyncMock:
@@ -405,6 +413,100 @@ class TestStartChatTurn:
         assert [_scope_of(headers) for headers in sent_with] == [
             ("owner-1", "personal-org", "default-team", "execute")
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("answer", "reason", "counted"),
+        [
+            ("off", "organizations_off", "off"),
+            ("flag_unconfigured", "organizations_off", "flag_unconfigured"),
+            ("flag_unanswered", "unavailable", "flag_unanswered"),
+            (RuntimeError("the flag could not be read"), "unavailable", "unreadable"),
+        ],
+        ids=["off", "unconfigured", "unanswered", "unreadable"],
+    )
+    async def test_a_turn_the_organization_rollout_refuses_never_starts(
+        self, answer, reason, counted
+    ):
+        """A chat platform's message starts work its owner isn't there for,
+        so its turn asks what a schedule or a trigger asks
+        (`background_start_refusal`), in its session's scope. Refused, it
+        stores and dispatches nothing, and says why; one the rollout couldn't
+        decide is refused as unavailable."""
+        db_mock = MagicMock()
+        db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
+        session = MagicMock(
+            session_id="sess-1", organization_id="org-1", team_id="team-1"
+        )
+        gate = (
+            AsyncMock(side_effect=answer)
+            if isinstance(answer, Exception)
+            else AsyncMock(return_value=answer)
+        )
+        stored, dispatched = AsyncMock(), AsyncMock()
+        before = _refused_bot_turns(counted)
+        with (
+            patch(
+                "backend.platform_linking.chat.platform_linking_db",
+                return_value=db_mock,
+            ),
+            patch(
+                "backend.platform_linking.chat._turn_session",
+                new=AsyncMock(return_value=session),
+            ),
+            patch("backend.platform_linking.chat.background_start_refusal", new=gate),
+            patch("backend.platform_linking.chat.append_and_save_message", new=stored),
+            patch("backend.platform_linking.chat.dispatch_turn", new=dispatched),
+        ):
+            handle = await start_chat_turn(_request())
+
+        assert handle.denial is not None
+        assert (handle.denial.reason, handle.turn_id) == (reason, "")
+        if reason == "organizations_off":
+            assert handle.denial.message == (
+                "Otto can't start this chat here because organizations aren't "
+                "turned on for your account. Start a new chat to continue."
+            )
+        gate.assert_awaited_once_with("owner-1", "org-1", "team-1")
+        assert _refused_bot_turns(counted) - before == 1
+        stored.assert_not_awaited()
+        dispatched.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_turn_in_no_organization_asks_no_rollout(self, turn_slot):
+        """A session that names no organization, from before them, runs in
+        its owner's own scope: the rollout isn't asked."""
+        db_mock = MagicMock()
+        db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
+        session = MagicMock(session_id="sess-new", organization_id=None, team_id=None)
+        gate = AsyncMock(return_value="off")
+        with (
+            patch(
+                "backend.platform_linking.chat.platform_linking_db",
+                return_value=db_mock,
+            ),
+            patch(
+                "backend.platform_linking.chat.create_chat_session",
+                new=AsyncMock(return_value=session),
+            ),
+            patch(
+                "backend.platform_linking.chat.append_and_save_message",
+                new=AsyncMock(return_value=MagicMock()),
+            ),
+            patch(
+                "backend.platform_linking.chat.resolve_default_chat_route",
+                new=AsyncMock(return_value=("platform", None)),
+            ),
+            patch("backend.platform_linking.chat.background_start_refusal", new=gate),
+            patch(
+                "backend.platform_linking.chat.dispatch_turn", new=AsyncMock()
+            ) as dispatched,
+        ):
+            handle = await start_chat_turn(_request())
+
+        assert handle.denial is None
+        dispatched.assert_awaited_once()
+        gate.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_happy_path_dispatches_inside_the_held_slot(self, turn_slot):
@@ -976,23 +1078,16 @@ class TestListUserChats:
         )
 
     @pytest.mark.asyncio
-    async def test_holds_dm_link_and_scope_lease_through_listing(self):
+    async def test_lists_only_while_the_dm_link_and_the_scope_stand(self):
         db_mock = MagicMock()
         db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
         get_sessions = AsyncMock(return_value=([], 0))
         link_calls = []
         scope_calls = []
 
-        @asynccontextmanager
         async def live_link(*args):
-            link_calls.append(args)
-            guard = MagicMock()
-
-            async def run(action):
-                return await action
-
-            guard.run = run
-            yield guard
+            link_calls.append(args[:-1])
+            return await args[-1]
 
         async def live_scope(*args):
             scope_calls.append(args)
@@ -1003,7 +1098,7 @@ class TestListUserChats:
                 "backend.platform_linking.chat.platform_linking_db",
                 return_value=db_mock,
             ),
-            patch("backend.platform_linking.chat._live_platform_link", new=live_link),
+            patch("backend.platform_linking.chat._while_linked", new=live_link),
             patch(
                 "backend.platform_linking.chat.credit_db",
                 return_value=MagicMock(has_live_resource_access=live_scope),
