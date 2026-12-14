@@ -12,6 +12,7 @@ from backend.copilot.tools.expert_resources import (
     GrantExpertCredentialTool,
     InstallExpertWorkflowTool,
     RemoveExpertWorkflowTool,
+    RequestCredentialGrantTool,
     RevokeExpertCredentialTool,
 )
 from backend.copilot.tools.models import ErrorResponse
@@ -221,8 +222,6 @@ async def test_autopilot_lists_an_experts_credentials(experts):
 
 
 async def test_grant_request_keeps_what_it_records_short(experts):
-    from backend.copilot.tools.expert_resources import RequestCredentialGrantTool
-
     chat = MagicMock()
     chat.set_session_pending_question = AsyncMock()
     session = _session("expert-a")
