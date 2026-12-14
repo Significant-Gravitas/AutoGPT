@@ -4,8 +4,8 @@ import { cn } from "@/lib/utils";
 import { getTeamInitial, getTeamTileTone } from "./helpers";
 
 const SIZES = {
-  // A sidebar row's icon slot.
-  row: { box: "size-4.5 rounded", text: "tiny" },
+  // A sidebar row's icon slot, which is larger on a phone.
+  row: { box: "size-4.5 rounded max-md:size-5", text: "tiny" },
   small: { box: "size-6 rounded-md", text: "small" },
   large: { box: "size-10 rounded-md", text: "large" },
 } as const;

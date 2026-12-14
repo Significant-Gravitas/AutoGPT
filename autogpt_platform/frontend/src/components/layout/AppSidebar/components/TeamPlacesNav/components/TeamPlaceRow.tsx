@@ -28,12 +28,16 @@ export function TeamPlaceRow({ team, isActive }: Props) {
         variant="nav"
       >
         <Link href={getTeamPlaceHref(team.id)}>
-          <TeamTile
-            teamId={team.id}
-            name={team.name}
-            isDefault={team.isDefault}
-            size="row"
-          />
+          {/* Not a span: the collapsed rail hides a button's spans, and the
+              tile is the row's icon there. */}
+          <div className="flex shrink-0">
+            <TeamTile
+              teamId={team.id}
+              name={team.name}
+              isDefault={team.isDefault}
+              size="row"
+            />
+          </div>
           <span className="truncate">{team.name}</span>
           {team.isDefault ? (
             <Text
@@ -52,7 +56,7 @@ export function TeamPlaceRow({ team, isActive }: Props) {
               tone="muted"
               role="img"
               aria-label="Private team"
-              className="ml-auto shrink-0"
+              className="ml-auto shrink-0 group-data-[collapsible=icon]:hidden"
             />
           ) : null}
         </Link>
