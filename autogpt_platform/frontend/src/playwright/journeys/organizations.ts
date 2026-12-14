@@ -1,14 +1,119 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type APIResponse, type Page } from "@playwright/test";
 import { backendURL } from "./backend";
 import type { Person } from "./fixtures";
 import { withJourneyDatabase } from "./journey-database";
-import { authHeaders } from "./journey-user";
+import { authHeaders, type JourneyUser } from "./journey-user";
 import { echoGraph, type Workflow } from "./library-organization";
 
 // Organizations, their members and their workflows, set up through the API
-// (a team organization itself in the database, while making one is off): the
-// app has no page for any of them yet. Switching, and what each person then
-// sees, go through the app: organization-menu.ts and library-watch.ts.
+// (a team organization itself in the database): the app has no page for any
+// of them yet. Switching, and what each person then sees, go through the app:
+// organization-menu.ts and library-watch.ts.
+//
+// Organizations are off for everyone the hosted stack serves, as in
+// production. An admin turns them on for one account with a grant, as for a
+// customer (grantOrgAccess), which also switches on the team organizations
+// the account owns, so the people it invites get them too.
+
+const JOURNEY_NOTE = { note: "Organizations journey" };
+
+/** What an admin sees of an account's organizations: its own grant, if any,
+ * and the switch of each team organization it owns. */
+export interface OrgAccessState {
+  grant: unknown;
+  owned_organizations: { org_id: string; enabled: boolean }[];
+}
+
+export async function orgAccessOf(admin: Page, user: JourneyUser) {
+  const response = await admin.request.get(accessURL(user));
+  expect(
+    response.ok(),
+    `reading ${user.email}'s organization access: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+  return (await response.json()) as OrgAccessState;
+}
+
+/** Turns organizations on for `user`, as an admin does for a customer: the
+ * admin API's grant, which also switches on the team organizations `user`
+ * owns now and drops the account's cached answer, so the backend allows
+ * them at once. `admin` is a signed-in platform admin. */
+export async function grantOrgAccess(admin: Page, user: JourneyUser) {
+  const response = await admin.request.put(accessURL(user), {
+    data: JOURNEY_NOTE,
+  });
+  expect(
+    response.ok(),
+    `turning organizations on for ${user.email}: ${response.status()} ${await response.text()}`,
+  ).toBe(true);
+  const status = (await response.json()) as { has_access: boolean };
+  expect(status.has_access, `organizations for ${user.email}`).toBe(true);
+}
+
+/** Puts `user`'s organizations back as `before` found them, for an existing
+ * account (PLAYWRIGHT_JOURNEY_EMAIL) as much as a new one: the grant is
+ * taken back only if it had none, and each team organization it owned then
+ * is switched as it was, since a grant and taking one back switch them all.
+ * Each step is tried whatever the one before answered: a revoke that fails
+ * after switching the organizations off still has them switched back.
+ * Returns what went wrong, or null: a test's clean-up notes a failure rather
+ * than failing on it. */
+export async function restoreOrgAccess(
+  admin: Page,
+  user: JourneyUser,
+  before: OrgAccessState,
+) {
+  const problems: string[] = [];
+  if (before.grant === null) {
+    const problem = await problemOf(
+      `taking organizations back from ${user.email}`,
+      () => admin.request.delete(accessURL(user)),
+    );
+    if (problem) problems.push(problem);
+  }
+  let now: OrgAccessState;
+  try {
+    now = await orgAccessOf(admin, user);
+  } catch (error) {
+    problems.push(`reading ${user.email}'s organizations: ${firstLine(error)}`);
+    return problems.join("; ");
+  }
+  for (const org of before.owned_organizations) {
+    const current = now.owned_organizations.find(
+      (owned) => owned.org_id === org.org_id,
+    );
+    if (!current || current.enabled === org.enabled) continue;
+    const url = `/api/proxy/api/admin/org-access/orgs/${org.org_id}`;
+    const problem = await problemOf(
+      `switching organization ${org.org_id} back`,
+      () =>
+        org.enabled
+          ? admin.request.put(url, { data: JOURNEY_NOTE })
+          : admin.request.delete(url),
+    );
+    if (problem) problems.push(problem);
+  }
+  return problems.length ? problems.join("; ") : null;
+}
+
+async function problemOf(what: string, send: () => Promise<APIResponse>) {
+  try {
+    const response = await send();
+    return response.ok() ? null : `${what} answered ${response.status()}`;
+  } catch (error) {
+    return `${what} failed: ${firstLine(error)}`;
+  }
+}
+
+function firstLine(error: unknown) {
+  return (error instanceof Error ? error.message : String(error)).split(
+    "\n",
+  )[0];
+}
+
+function accessURL(user: JourneyUser) {
+  if (!user.id) throw new Error(`no user id for ${user.email}`);
+  return `/api/proxy/api/admin/org-access/users/${user.id}`;
+}
 
 export interface Org {
   id: string;
@@ -53,9 +158,11 @@ export function teamOrgUnavailable(): string | undefined {
 }
 
 /** A team organization the user owns. The hosted stack refuses to create one
- * until SHOW_ORG_SETTINGS is on (`orgs/rollout.py`), so it is made the way an
- * operator would, in the stack's database: the rows `create_org` in
- * `orgs/db.py` writes. `deleteTeamOrg` deletes it through the API. */
+ * unless organizations are on for the account (`orgs/rollout.py`), so it is
+ * made the way an operator would, in the stack's database: the rows
+ * `create_org` in `orgs/db.py` writes. Until an admin's grant switches it on
+ * (grantOrgAccess), neither its owner nor anyone in it can use it.
+ * `deleteTeamOrg` deletes it through the API, which stays open either way. */
 export async function createTeamOrg(page: Page, stamp: string) {
   // Where the backend is, before anything is made: without it, a remote
   // stack's organization couldn't be used or deleted, only left behind.
@@ -122,7 +229,7 @@ WITH owner AS (
 SELECT id, name, slug, "isPersonal" AS is_personal FROM org`;
 
 /** What the API says to the signed-in user asking it to create a team
- * organization: refused while SHOW_ORG_SETTINGS is off for them. */
+ * organization: refused while organizations are off for them. */
 export async function askToCreateOrg(page: Page, stamp: string) {
   return page.request.post("/api/proxy/api/orgs", {
     data: { name: `Journey org ${stamp}`, slug: `journey-org-${stamp}` },
