@@ -20,8 +20,26 @@ export function cellText(column: TableColumn, value: unknown): string {
       column.unit,
     );
   }
-  if (column.type === "url" && typeof value === "string") return hostOf(value);
+  if (column.type === "text.url" && typeof value === "string") {
+    return hostOf(value);
+  }
   return String(value);
+}
+
+/** Where a cell links: a url cell to a web address, a phone cell to a call. */
+export function cellLink(column: TableColumn, value: unknown) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (column.type === "text.url" && /^https?:\/\//i.test(text)) {
+    return { href: text, action: "Open", external: true };
+  }
+  const digits = text.replace(/\D/g, "");
+  if (column.type === "text.phone" && digits) {
+    // A tel: link takes no spaces or brackets; the cell still shows it as typed.
+    const plus = text.includes("+") ? "+" : "";
+    return { href: `tel:${plus}${digits}`, action: "Call", external: false };
+  }
+  return null;
 }
 
 /** "INV-2003": the row as its first column names it. */
@@ -69,8 +87,9 @@ export function inputType(type: FieldType, value?: unknown) {
   if (type === "date") {
     return hasTime(value) ? ("datetime-local" as const) : ("date" as const);
   }
-  if (type === "url") return "url" as const;
-  if (type === "email") return "email" as const;
+  if (type === "text.url") return "url" as const;
+  if (type === "text.email") return "email" as const;
+  if (type === "text.phone") return "tel" as const;
   return "text" as const;
 }
 

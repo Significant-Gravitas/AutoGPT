@@ -14,8 +14,9 @@ const TYPE_LABELS: Record<FieldType, string> = {
   select: "Select",
   multi_select: "Multi-select",
   checkbox: "Checkbox",
-  url: "Link",
-  email: "Email",
+  "text.url": "Link",
+  "text.email": "Email",
+  "text.phone": "Phone",
 };
 
 interface Props {

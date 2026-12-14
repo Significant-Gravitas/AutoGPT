@@ -389,43 +389,39 @@ async def test_a_rename_names_the_field_by_who_gave_any_of_its_names(
     assert field.named_from_outside is outside
 
 
-async def test_a_key_retyped_to_a_date_refuses_fractions_of_a_second(user_id: str):
+# Each value converts to its type, so only the key rule can refuse the change.
+@pytest.mark.parametrize(
+    "to, value",
+    [
+        (FieldType.DATE, "2026-11-22"),
+        (FieldType.CHECKBOX, "true"),
+        (FieldType.SELECT, "Open"),
+    ],
+    ids=["date", "checkbox", "select"],
+)
+async def test_a_key_retyped_into_a_type_that_cant_be_a_key_is_refused(
+    user_id: str, to: FieldType, value: str
+):
     await db.create_collection(
         user_id,
         "Readings",
-        [
-            FieldSpec(name="taken_at", type=FieldType.TEXT),
-            FieldSpec(name="seen_at", type=FieldType.TEXT),
-        ],
-        key_field="taken_at",
+        [FieldSpec(name="code", type=FieldType.TEXT)],
+        key_field="code",
         writer=OWNER,
     )
-    stamp = "2026-11-22T14:00:00.200Z"
-    await db.write_rows(
-        user_id, "Readings", [{"taken_at": stamp, "seen_at": stamp}], writer=NUDGE
-    )
+    await db.write_rows(user_id, "Readings", [{"code": value}], writer=NUDGE)
 
-    with pytest.raises(CollectionError, match="a date key keeps whole seconds"):
+    with pytest.raises(CollectionError, match="which can't be the key"):
         await db.change_schema(
             user_id,
             "Readings",
-            SchemaChange(
-                change_types=[TypeChange(field="taken_at", type=FieldType.DATE)]
-            ),
+            SchemaChange(change_types=[TypeChange(field="code", type=to)]),
             writer=OWNER,
         )
-    await db.change_schema(
-        user_id,
-        "Readings",
-        SchemaChange(change_types=[TypeChange(field="seen_at", type=FieldType.DATE)]),
-        writer=OWNER,
-    )
 
-    (row,) = (await db.query_rows(user_id, "Readings", RowQuery())).rows
-    assert (row.key, row.values) == (
-        stamp,
-        {"taken_at": stamp, "seen_at": "2026-11-22T14:00:00Z"},
-    )
+    kept = await db.get_collection(user_id, "Readings")
+    assert kept is not None
+    assert (kept.key_field, kept.fields[0].type) == ("code", FieldType.TEXT)
 
 
 async def _stock(user_id: str, skus: list[str]) -> None:

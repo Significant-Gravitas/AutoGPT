@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
-from .fields import FieldSet, as_stored, check_field_name, key_text
+from .fields import FieldSet, as_stored, check_field_name, check_key_field, key_text
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
@@ -91,15 +91,16 @@ async def apply_schema_change(
     for retype in change.change_types:
         field = fields.require(retype.field)
         key_retyped |= field.name == key_field and field.type is not retype.type
-        await _retype(
-            tx, locked.id, fields, field, retype.type, key=field.name == key_field
-        )
+        await _retype(tx, locked.id, fields, field, retype.type)
     for spec in change.add_fields:
         fields.add(CollectionField(**spec.model_dump(), named_from_outside=outside))
     if change.clear_key:
         key_field = None
     if change.key_field:
-        key_field = fields.require(change.key_field).name
+        key_field = check_key_field(fields, change.key_field)
+    elif key_retyped and key_field:
+        # A key retyped into a type that can't be a key is refused like choosing one.
+        check_key_field(fields, key_field)
     # A key field removed and added back under its name leaves the old keys
     # behind, and a retyped key reads "0104" as 104: either way every key is rebuilt.
     if key_field != locked.keyField or key_removed or key_retyped:
@@ -155,8 +156,6 @@ async def _retype(
     fields: FieldSet,
     field: CollectionField,
     to: FieldType,
-    *,
-    key: bool,
 ) -> None:
     """Every row's value, and every value held back on it, converted to *to*,
     refused while any would lose data. The value an automated write last brought
@@ -180,9 +179,6 @@ async def _retype(
             except CollectionError:
                 failed.append(str(raw))
                 continue
-            if key:
-                # The key's own rule refuses outright: a date key keeps whole seconds.
-                staged.coerce_row({field.name: raw}, grow=False, key_field=field.name)
             update[column] = converted[field.name]
         if len(update) > 2 or update["s_raw"] is not None:
             updates.append(update)
