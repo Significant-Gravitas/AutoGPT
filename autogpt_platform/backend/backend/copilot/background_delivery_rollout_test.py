@@ -1,0 +1,154 @@
+"""A background subtask's follow-up starts a turn its owner isn't watching, so
+the sweep that delivers it asks the organization rollout's start gate
+(`backend.api.org_rollout.background_start_refusal`) about the scope of the
+chat it runs in, as a schedule's firing does. Refused, it stays waiting, and
+a later sweep delivers it once organizations are on for its owner there
+again."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, call
+
+import pytest
+from prometheus_client import REGISTRY
+
+from backend.copilot import background_delivery
+
+USER_ID = "owner-1"
+
+
+def _waiting_task(task_id: str = "task-1") -> SimpleNamespace:
+    """A subtask that finished, whose follow-up hasn't been delivered. Its
+    launching turn's scope, as the task recorded it, is not the chat's: the
+    chat's is the one asked about."""
+    return SimpleNamespace(
+        id=task_id,
+        user_id=USER_ID,
+        parent_session_id="parent-1",
+        child_session_id="child-1",
+        context=SimpleNamespace(
+            child_envelope=None, organization_id="recorded-org", team_id="recorded"
+        ),
+        wake_suppressed=False,
+        outcome="completed",
+        followup_state="waiting",
+    )
+
+
+@pytest.fixture
+def sweep(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The sweep over ``tasks``, whose chat is in a team org unless a test
+    moves it, with the gate answering from its ``return_value`` and each
+    delivery recorded. What else it reads answers as for an open account
+    whose subtask is done."""
+    tasks: list[SimpleNamespace] = []
+    listing = MagicMock()
+    listing.list_background_tasks = AsyncMock(side_effect=lambda: list(tasks))
+    chat = SimpleNamespace(organization_id="team-org", team_id="team")
+    chats = MagicMock()
+    chats.get_chat_session_status = AsyncMock(return_value="idle")
+    chats.get_chat_session_metadata = AsyncMock(return_value=chat)
+    gate = AsyncMock(return_value=None)
+    delivered = AsyncMock()
+    monkeypatch.setattr(background_delivery, "background_task_db", lambda: listing)
+    monkeypatch.setattr(background_delivery, "chat_db", lambda: chats)
+    monkeypatch.setattr(
+        background_delivery, "is_user_refused", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(background_delivery, "keep_tree_alive", AsyncMock())
+    monkeypatch.setattr(background_delivery, "background_start_refusal", gate)
+    monkeypatch.setattr(background_delivery, "_deliver", delivered)
+    monkeypatch.setattr(background_delivery, "_refused_followups", set())
+    return SimpleNamespace(
+        tasks=tasks, chat=chat, chats=chats, gate=gate, delivered=delivered
+    )
+
+
+def _refused(reason: str) -> float:
+    return (
+        REGISTRY.get_sample_value(
+            "autogpt_background_starts_refused_total",
+            {"start": "otto_followup", "reason": reason},
+        )
+        or 0.0
+    )
+
+
+async def test_a_refused_follow_up_waits_and_is_delivered_once_allowed(sweep):
+    """Asked about the chat's scope. Refused, it isn't delivered, and is
+    counted once, not on each sweep it waits through. Allowed again, the
+    next sweep delivers it."""
+    task = _waiting_task()
+    sweep.tasks.append(task)
+    sweep.gate.return_value = "off"
+    counted_before = _refused("off")
+
+    await background_delivery.reconcile_background_subtasks()
+    await background_delivery.reconcile_background_subtasks()
+    delivered_while_off = sweep.delivered.await_count
+    sweep.gate.return_value = None
+    await background_delivery.reconcile_background_subtasks()
+
+    assert {
+        "asked about": sweep.gate.await_args_list[0],
+        "delivered while off": delivered_while_off,
+        "counted": _refused("off") - counted_before,
+        "delivered once on": sweep.delivered.await_args_list,
+    } == {
+        "asked about": call(USER_ID, "team-org", "team"),
+        "delivered while off": 0,
+        "counted": 1,
+        "delivered once on": [call(task)],
+    }
+
+
+async def test_a_follow_up_refused_again_after_it_closed_is_counted_again(sweep):
+    """A follow-up that leaves the sweep, closed some other way, is
+    forgotten: refused once more later, it counts as a new refusal."""
+    task = _waiting_task()
+    sweep.gate.return_value = "flag_unanswered"
+    counted_before = _refused("flag_unanswered")
+
+    sweep.tasks.append(task)
+    await background_delivery.reconcile_background_subtasks()
+    sweep.tasks.clear()
+    await background_delivery.reconcile_background_subtasks()
+    sweep.tasks.append(task)
+    await background_delivery.reconcile_background_subtasks()
+
+    assert _refused("flag_unanswered") - counted_before == 2
+
+
+@pytest.mark.parametrize("chat_found", [True, False], ids=["unscoped chat", "no chat"])
+async def test_a_follow_up_with_no_scope_to_ask_about_goes_on_unasked(
+    sweep, chat_found: bool
+):
+    """A chat that names no scope is its owner's own: asked about none, the
+    gate would refuse it for every account with organizations off. A chat
+    that is gone is left to the delivery, which stops at it."""
+    task = _waiting_task()
+    sweep.tasks.append(task)
+    sweep.gate.return_value = "off"
+    sweep.chat.organization_id = sweep.chat.team_id = None
+    if not chat_found:
+        sweep.chats.get_chat_session_metadata.return_value = None
+
+    await background_delivery.reconcile_background_subtasks()
+
+    sweep.gate.assert_not_awaited()
+    sweep.delivered.assert_awaited_once_with(task)
+
+
+async def test_a_follow_up_already_queued_carries_on_unasked(sweep, monkeypatch):
+    """The gate stops starts: a follow-up already queued is recovered as
+    before, whatever the rollout says."""
+    task = _waiting_task()
+    task.followup_state = "queued"
+    sweep.tasks.append(task)
+    sweep.gate.return_value = "off"
+    recovered = AsyncMock()
+    monkeypatch.setattr(background_delivery, "_recover_followup", recovered)
+
+    await background_delivery.reconcile_background_subtasks()
+
+    sweep.gate.assert_not_awaited()
+    recovered.assert_awaited_once_with(task)

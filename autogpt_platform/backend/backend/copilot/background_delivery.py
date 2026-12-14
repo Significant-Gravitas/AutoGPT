@@ -5,6 +5,10 @@ from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
+from backend.api.org_rollout import (
+    background_start_refusal,
+    count_refused_background_start,
+)
 from backend.copilot import stream_registry
 from backend.copilot.active_turns import ORPHAN_RUNNING_RESET_SECONDS
 from backend.copilot.background_task import BackgroundTask, task_metadata
@@ -18,9 +22,16 @@ from backend.data.user import is_user_refused
 
 logger = logging.getLogger(__name__)
 
+# The follow-ups the organization rollout is refusing now, by task id: each
+# is counted and logged once when refused, not on every sweep it waits.
+_refused_followups: set[str] = set()
+
 
 async def reconcile_background_subtasks() -> None:
-    for task in await background_task_db().list_background_tasks():
+    tasks = await background_task_db().list_background_tasks()
+    # A follow-up refused and then closed some other way is forgotten here.
+    _refused_followups.intersection_update(task.id for task in tasks)
+    for task in tasks:
         try:
             await _reconcile(task)
         except Exception:
@@ -90,8 +101,36 @@ async def _reconcile(task: BackgroundTask) -> None:
         await _stop_child(task)
     if task.followup_state == "queued":
         await _recover_followup(task)
-    elif task.followup_state == "waiting":
+    elif task.followup_state == "waiting" and await _organizations_allow(task):
         await _deliver(task)
+
+
+async def _organizations_allow(task: BackgroundTask) -> bool:
+    """Whether a follow-up may start in its chat's scope, where it runs: the
+    answer a signed-in request there gets (`background_start_refusal`). A
+    refused one stays waiting, and the next sweep asks again, so it is
+    delivered once organizations are on for its owner there again; a
+    follow-up already queued or running carries on. A chat that names no
+    scope is its owner's own, and one that is gone is left to the delivery,
+    which stops at it."""
+    chat = await chat_db().get_chat_session_metadata(task.parent_session_id)
+    if chat is None or chat.organization_id is None:
+        return True
+    refusal = await background_start_refusal(
+        task.user_id, chat.organization_id, chat.team_id
+    )
+    if refusal is None:
+        _refused_followups.discard(task.id)
+        return True
+    if task.id not in _refused_followups:
+        _refused_followups.add(task.id)
+        count_refused_background_start("otto_followup", refusal)
+        logger.info(
+            f"Follow-up of background subtask {task.id} waits: organizations "
+            f"are off for its owner in {chat.organization_id}/{chat.team_id} "
+            f"({refusal})"
+        )
+    return False
 
 
 async def _settle_child(

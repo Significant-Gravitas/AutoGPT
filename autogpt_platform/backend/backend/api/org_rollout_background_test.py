@@ -11,10 +11,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 
 from backend.api import org_rollout
-from backend.api.features.orgs import rollout
+from backend.api.features.orgs import rollout, routes
 from backend.util import feature_flag
 
 # The gate's own reads, grants included; each test sets their answers.
@@ -147,19 +148,19 @@ async def test_the_accounts_own_personal_scope_starts_with_no_rollout_read(
     """Most runs are in their owner's personal org: those start on the
     personal org lookup alone, without asking the rollout."""
     rollout_row(granted=False, flag_on=False, override=None)
-    rollout_read = AsyncMock(return_value=False)
-    monkeypatch.setattr(org_rollout, "org_collaboration_enabled", rollout_read)
+    rollout_read = AsyncMock(return_value=(False, True))
+    monkeypatch.setattr(org_rollout, "org_collaboration_answer", rollout_read)
 
     assert await _start_allowed(SCOPES[scope])
     rollout_read.assert_not_awaited()
 
 
-async def test_the_personal_scope_is_looked_up_once_a_minute(
+async def test_a_second_start_reads_the_personal_scope_from_the_cache(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """A firing or a delivery asks the gate each time, but the account's
-    personal org and default team are looked up once and kept a minute: they
-    change only when the personal org is converted into a team org."""
+    personal org and default team are looked up once and kept, for a minute
+    (`ACCESS_CACHE_SECONDS`): a second start doesn't look them up again."""
     user_id = f"user-{uuid.uuid4().hex[:8]}"
     lookup = AsyncMock(return_value=(PERSONAL_ORG, DEFAULT_TEAM))
     monkeypatch.setattr(
@@ -196,3 +197,74 @@ async def test_an_account_whose_personal_org_isnt_found_is_looked_up_again(
         org_rollout._cached_personal_scope.cache_delete(user_id)
 
     assert (answers, lookup.await_count) == ([False, True], 2)
+
+
+@pytest.mark.parametrize(
+    ("flag_answer", "posthog_configured", "reason"),
+    [
+        pytest.param((False, True), True, "off", id="off for the account"),
+        pytest.param((False, False), True, "flag_unanswered", id="unanswered"),
+        pytest.param((False, False), False, "flag_unconfigured", id="unconfigured"),
+    ],
+)
+async def test_a_refusal_says_why_from_the_read_that_refused(
+    rollout_row: RolloutRow,
+    monkeypatch: pytest.MonkeyPatch,
+    flag_answer: tuple[bool, bool],
+    posthog_configured: bool,
+    reason: str,
+):
+    """The account has organizations off, the flag gave no answer, or this
+    installation has no PostHog to ask, whose refusals never change. Told
+    from the one read that refused: a second, which might answer otherwise,
+    would count one start's refusal under another's reason."""
+    rollout_row(granted=False, flag_on=False, override=None)
+    flag = AsyncMock(side_effect=[flag_answer, (True, True)])
+    monkeypatch.setattr(feature_flag, "_evaluate_flag_value", flag)
+    monkeypatch.setattr(
+        org_rollout.flag_backend, "is_configured", lambda: posthog_configured
+    )
+
+    refusal = await org_rollout.background_start_refusal(
+        "user-1", *SCOPES["team org"], default_team=_default_team
+    )
+
+    assert (refusal, flag.await_count) == (reason, 1)
+
+
+async def test_converting_its_personal_org_drops_the_cached_personal_scope(
+    rollout_row: RolloutRow, monkeypatch: pytest.MonkeyPatch
+):
+    """Converting gives the account a new personal org. The process that
+    converted it looks the personal scope up again at once: the old org, a
+    team org now, is asked of the rollout like any other, not read as
+    personal for the rest of the cache's minute."""
+    rollout_row(granted=False, flag_on=False, override=None)
+    user_id = f"user-{uuid.uuid4().hex[:8]}"
+    lookup = AsyncMock(
+        side_effect=[(PERSONAL_ORG, DEFAULT_TEAM), ("new-personal-org", "new-team")]
+    )
+    monkeypatch.setattr(
+        org_rollout, "orgs_db", lambda: SimpleNamespace(get_user_default_team=lookup)
+    )
+    monkeypatch.setattr(routes, "require_org_creation", AsyncMock())
+    monkeypatch.setattr(routes.org_db, "convert_personal_org", AsyncMock())
+    owner = RequestContext(
+        user_id=user_id,
+        org_id=PERSONAL_ORG,
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+    try:
+        before = await org_rollout.background_start_refusal(user_id, PERSONAL_ORG, None)
+        await routes.convert_org(PERSONAL_ORG, owner)
+        after = await org_rollout.background_start_refusal(user_id, PERSONAL_ORG, None)
+    finally:
+        org_rollout._cached_personal_scope.cache_delete(user_id)
+
+    assert (before, after, lookup.await_count) == (None, "off", 2)

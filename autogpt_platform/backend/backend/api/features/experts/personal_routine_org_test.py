@@ -223,6 +223,12 @@ async def test_saved_worker_after_reload_and_scope_mismatch(owner_orgs, monkeypa
         ),
     )
     monkeypatch.setattr(scheduler, "resolve_default_chat_route", route)
+    # Organizations are on for the owner, as their requests in either org
+    # would be let in; the start gate's own cases are in
+    # backend/api/org_rollout_background_*test.py.
+    monkeypatch.setattr(
+        scheduler, "background_start_refusal", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(
         scheduler, "_admit_scheduled_turn", AsyncMock(side_effect=lambda job, *_: job)
     )

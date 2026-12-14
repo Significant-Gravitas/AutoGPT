@@ -24,7 +24,7 @@ from typing import (
 
 from pika.adapters.blocking_connection import BlockingChannel
 from pika.spec import Basic, BasicProperties
-from prometheus_client import Gauge, start_http_server
+from prometheus_client import Counter, Gauge, start_http_server
 from redis.asyncio.lock import Lock as AsyncRedisLock
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
 from sentry_sdk.api import flush as _sentry_flush
@@ -515,6 +515,14 @@ pool_size_gauge = Gauge(
 utilization_gauge = Gauge(
     "execution_manager_utilization_ratio",
     "Ratio of active graph runs to max graph workers",
+)
+# A run's access, read once more after its last step, that couldn't be read:
+# the run ends as it would have, since each output was checked as it was
+# written. Counted, and logged at error, so a lasting fault shows.
+final_access_reads_failed = Counter(
+    "execution_manager_final_access_reads_failed",
+    "Reads of a run's access after its last step that failed, so the run "
+    "ended as it would have",
 )
 
 
@@ -1993,16 +2001,14 @@ class ExecutionProcessor:
                 )
         finally:
             try:
+                # A post refused in its call comes back as False, as does a
+                # run whose access is gone before the first.
                 if not _handle_completion_communications(
                     db_client, graph_exec, exec_meta.status, exec_stats, exec_meta
                 ):
                     log_metadata.warning(
                         "Skipped the expert run post because access was revoked."
                     )
-            except LiveResourceAccessRevoked:
-                log_metadata.warning(
-                    "Stopped the expert run post because access was revoked."
-                )
             finally:
                 _write_the_final_state(
                     db_client, graph_exec, exec_meta.status, exec_stats
@@ -2396,10 +2402,11 @@ class ExecutionProcessor:
             ):
                 try:
                     kept_access = _has_live_execution_access(db_client, graph_exec)
-                except Exception as read_error:
-                    log_metadata.warning(
+                except Exception:
+                    final_access_reads_failed.inc()
+                    log_metadata.exception(
                         "Could not read the run's access after its last step, "
-                        f"so it ends as it would have: {read_error}"
+                        "so it ends as it would have"
                     )
                     kept_access = True
                 if not kept_access:

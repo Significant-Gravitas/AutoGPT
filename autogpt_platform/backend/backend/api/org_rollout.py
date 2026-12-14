@@ -27,27 +27,39 @@ from prometheus_client import Counter
 from pydantic import BaseModel, Field
 
 from backend.api.features.orgs.db import get_user_default_team
-from backend.api.features.orgs.rollout import org_collaboration_enabled
+from backend.api.features.orgs.rollout import (
+    org_collaboration_answer,
+    org_collaboration_enabled,
+)
 from backend.data.db_accessors import orgs_db
 from backend.data.org_access import ACCESS_CACHE_SECONDS
 from backend.data.request_scopes import record_request_context
 from backend.util.cache import cached
-from backend.util.feature_flag import Flag, evaluate_feature_flag
+from backend.util.feature_flag import posthog as flag_backend
 
 _Endpoint = TypeVar("_Endpoint", bound=Callable[..., object])
 _cleanup_endpoints: set[Callable[..., object]] = set()
 # The caller's personal org and its default team.
 DefaultTeamLookup = Callable[[str], Awaitable[tuple[str | None, str | None]]]
-# What background work was starting when the gate refused it.
-BackgroundStart = Literal["schedule", "webhook"]
+# What background work was starting when the gate refused it: a workflow's
+# schedule firing, a webhook's delivery, an Otto turn a schedule starts, or an
+# Otto follow-up to a background subtask.
+BackgroundStart = Literal["schedule", "webhook", "otto_schedule", "otto_followup"]
+# Why the gate refused it: organizations are off for the account ("off"), or
+# the rollout flag gave no answer, because PostHog couldn't answer just then
+# ("flag_unanswered") or isn't configured on this installation at all
+# ("flag_unconfigured"), whose refusals never change.
+BackgroundRefusal = Literal["off", "flag_unanswered", "flag_unconfigured"]
 
-# Nothing alerts on this yet. A refused schedule fires again at its next tick;
-# a refused webhook delivery is dropped for good, so its count is the one to
+# Nothing alerts on this yet. A refused schedule fires again at its next tick,
+# and a refused one-shot Otto turn or follow-up waits for a later check; a
+# refused webhook delivery is dropped for good, so its count is the one to
 # watch, and "flag_unanswered" is a refusal a reachable PostHog would decide.
 BACKGROUND_STARTS_REFUSED = Counter(
     "autogpt_background_starts_refused",
     "Background starts the organization rollout refused, by what was starting "
-    "(schedule or webhook) and why: off for the account, or flag_unanswered",
+    "(schedule, webhook, otto_schedule or otto_followup) and why: off for the "
+    "account, flag_unanswered or flag_unconfigured",
     labelnames=["start", "reason"],
 )
 
@@ -111,24 +123,30 @@ async def require_personal_scope_without_collaboration(
     )
 
 
-async def background_start_allowed(
+async def background_start_refusal(
     user_id: str,
     organization_id: str | None,
     team_id: str | None,
     *,
     default_team: DefaultTeamLookup | None = None,
-) -> bool:
-    """Whether work *user_id* set up to run without them may start in this
-    scope: a schedule firing, or a run a trigger starts. It's the answer a
-    signed-in request there gets (`require_personal_scope_without_collaboration`),
-    from the same function and the same 60 s shared cache. It is asked the
+) -> BackgroundRefusal | None:
+    """None when work *user_id* set up to run without them may start in this
+    scope: a schedule firing, a run a trigger starts, an Otto turn a schedule
+    starts or an Otto follow-up. Otherwise why not, from the very read that
+    refused it.
+
+    It's the answer a signed-in request there gets
+    (`require_personal_scope_without_collaboration`): the account's own grant,
+    from the same 60 s shared cache, then the rollout flag. It is asked the
     other way round, so the common case reads no rollout: the account's own
     personal scope first, then whether the account may use organizations.
 
     The personal scope is looked up once a minute at most
     (`_personal_scope_of`). That lookup takes none of the scope's locks, but
     makes the account's personal org if it has none yet, as every first
-    touch of an account does (`get_user_default_team`).
+    touch of an account does (`get_user_default_team`). It reads through the
+    DatabaseManager where the process has no Prisma, as Otto's executor and
+    the scheduler have none.
 
     Only starts ask. Work already running finishes, as a request already past
     the gate finishes its handler; whether its user is still a member there is
@@ -137,22 +155,35 @@ async def background_start_allowed(
     *default_team* replaces the lookup, for a test."""
     lookup = default_team or _personal_scope_of
     if await _personal_scope_from_lookup(user_id, organization_id, team_id, lookup):
-        return True
-    return await org_collaboration_enabled(user_id)
+        return None
+    enabled, authoritative = await org_collaboration_answer(user_id)
+    if enabled:
+        return None
+    if authoritative:
+        return "off"
+    return "flag_unanswered" if flag_backend.is_configured() else "flag_unconfigured"
 
 
-async def background_start_refused(start: BackgroundStart, user_id: str) -> str:
-    """Count a start `background_start_allowed` refused, and say why: the
-    rollout flag gave no answer (``flag_unanswered``: PostHog unreachable or
-    its definitions not loaded), so a later start may pass, or the account
-    has organizations ``off``. Asked only after a refusal, and it doesn't
-    change the answer: the flag is evaluated once more, in this process."""
-    _, answered = await evaluate_feature_flag(
-        Flag.SHOW_ORG_SETTINGS, user_id, default=False
+async def background_start_allowed(
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    *,
+    default_team: DefaultTeamLookup | None = None,
+) -> bool:
+    """Whether work *user_id* set up to run without them may start in this
+    scope (`background_start_refusal`)."""
+    refusal = await background_start_refusal(
+        user_id, organization_id, team_id, default_team=default_team
     )
-    reason = "off" if answered else "flag_unanswered"
+    return refusal is None
+
+
+def count_refused_background_start(
+    start: BackgroundStart, reason: BackgroundRefusal
+) -> None:
+    """Count a start the gate refused, by what was starting and why."""
     BACKGROUND_STARTS_REFUSED.labels(start, reason).inc()
-    return reason
 
 
 async def _personal_scope_of(user_id: str) -> tuple[str | None, str | None]:
@@ -161,12 +192,21 @@ async def _personal_scope_of(user_id: str) -> tuple[str | None, str | None]:
     return await _cached_personal_scope(user_id) or (None, None)
 
 
+def forget_personal_scope(user_id: str) -> None:
+    """Drop this process's cached personal scope of *user_id*
+    (`_cached_personal_scope`), once the account has converted its personal
+    org into a team org and so has a new one: its next start looks it up
+    again. Another process's catches up within the minute it is kept."""
+    _cached_personal_scope.cache_delete(user_id)
+
+
 @cached(maxsize=4096, ttl_seconds=ACCESS_CACHE_SECONDS, cache_none=False)
 async def _cached_personal_scope(user_id: str) -> tuple[str, str | None] | None:
     """`_personal_scope_of`, kept a minute in this process. Neither changes
     but by converting the personal org into a team org, which gives the
-    account a new one; for up to that minute the gate may still read the old
-    one as personal, which an account that converted, and so may use
+    account a new one: the process that converts it forgets the old one at
+    once (`forget_personal_scope`), and another may read it as personal for
+    up to that minute, which an account that converted, and so may use
     organizations, would pass anyway. None, not cached, when the account has
     none and making one failed."""
     org_id, team_id = await orgs_db().get_user_default_team(user_id)

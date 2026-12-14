@@ -41,8 +41,8 @@ from backend.api.features.library.db import set_preset_webhook, update_preset
 from backend.api.features.library.model import LibraryAgentPreset, split_trigger_inputs
 from backend.api.middleware.body_limit import MiB, request_body_limit
 from backend.api.org_rollout import (
-    background_start_allowed,
-    background_start_refused,
+    background_start_refusal,
+    count_refused_background_start,
 )
 from backend.blocks.mcp.helpers import is_manual_mcp_credential
 from backend.copilot.scheduled_chats.reconnect import (
@@ -1885,13 +1885,14 @@ async def _owner_may_start_a_run(
     webhook: Webhook, webhook_id: str, org_id: str, team_id: str | None
 ) -> bool:
     """Whether the webhook's owner may start background work in the scope,
-    as a signed-in request there would be let in (`background_start_allowed`).
+    as a signed-in request there would be let in (`background_start_refusal`).
     A delivery can't wait for a later tick, so a refused one is dropped, as
     one in a scope its owner has left is: logged at warning and counted, with
-    whether the rollout flag went unanswered."""
-    if await background_start_allowed(webhook.user_id, org_id, team_id):
+    the reason the gate's own read gave."""
+    reason = await background_start_refusal(webhook.user_id, org_id, team_id)
+    if reason is None:
         return True
-    reason = await background_start_refused("webhook", webhook.user_id)
+    count_refused_background_start("webhook", reason)
     logger.warning(
         "Dropped a delivery of webhook %s: organizations aren't on for its "
         "owner in its org (%s)",

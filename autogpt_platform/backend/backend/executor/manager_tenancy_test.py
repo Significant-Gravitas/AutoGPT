@@ -2,8 +2,9 @@ import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from prometheus_client import REGISTRY
 
-from backend.data.acting_for import ActingFor, acting_for_headers
+from backend.data.acting_for import ActingFor
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.execution import (
     ExecutionContext,
@@ -22,6 +23,7 @@ from backend.executor.manager import (
     _moderate_execution_inputs,
     _moderate_execution_outputs,
 )
+from backend.executor.run_scope_test_support import RUN_SCOPE, named_scope
 from backend.util.exceptions import (
     ExecutionFailureReason,
     InsufficientBalanceError,
@@ -176,18 +178,6 @@ async def test_denied_activity_lease_never_fetches_or_sends_execution_content():
     generate.assert_not_called()
 
 
-# The run's scope, as each write made for it names it (`acting_for`).
-RUN_SCOPE = ActingFor(
-    user_id="user-1", organization_id="org-1", team_id="team-1", access="execute"
-)
-
-
-def named_scope() -> ActingFor | None:
-    """The scope a database manager call made now would name, if any."""
-    sent = acting_for_headers()
-    return ActingFor.model_validate_json(sent["X-Acting-For"]) if sent else None
-
-
 def test_a_run_whose_access_is_gone_posts_nothing_at_completion():
     db_client = MagicMock()
     db_client.has_live_resource_access.return_value = False
@@ -271,7 +261,13 @@ def _queued_node_execution() -> NodeExecutionEntry:
 
 
 def _run_dispatch(
-    processor, db_client, graph_exec, completed=None, node_status=None, stats=None
+    processor,
+    db_client,
+    graph_exec,
+    completed=None,
+    node_status=None,
+    stats=None,
+    log_metadata=None,
 ):
     if completed is None:
         completed = MagicMock()
@@ -300,7 +296,7 @@ def _run_dispatch(
         return processor._on_graph_execution(
             graph_exec=graph_exec,
             cancel=threading.Event(),
-            log_metadata=MagicMock(),
+            log_metadata=log_metadata or MagicMock(),
             execution_stats=stats or GraphExecutionStats(),
             cluster_lock=MagicMock(),
         )[1]
@@ -644,8 +640,11 @@ def test_a_run_that_reported_a_typed_failure_keeps_it_after_its_user_lost_access
 def test_a_run_whose_access_cant_be_read_after_its_last_step_ends_as_it_would():
     """Every step succeeded and each output was checked as it was written,
     so the read after the last step only picks the run's label. When it
-    can't be made, the run ends COMPLETED, as it would have."""
+    can't be made, the run ends COMPLETED, as it would have, and the failed
+    read is counted and logged at error, so a lasting fault shows."""
     reads: list[bool] = []
+    failed_before = _final_access_reads_failed()
+    log = MagicMock()
 
     def answer(read: int) -> bool:
         if read:
@@ -664,8 +663,37 @@ def test_a_run_whose_access_cant_be_read_after_its_last_step_ends_as_it_would():
         ),
         patch("backend.executor.manager.send_rate_limited_discord_alert") as alert,
     ):
-        status = _run_dispatch(processor, db_client, _graph_execution(), node_run)
+        status = _run_dispatch(
+            processor, db_client, _graph_execution(), node_run, log_metadata=log
+        )
 
     assert (status, reads) == (ExecutionStatus.COMPLETED, [True])
     assert db_client.has_live_resource_access.call_count == 2
     alert.assert_not_called()
+    assert {
+        "counted": _final_access_reads_failed() - failed_before,
+        "logged at error, with its traceback": [
+            logged.args[0]
+            for logged in log.exception.call_args_list
+            if "after its last step" in logged.args[0]
+        ],
+        "logged as a warning": [
+            logged.args[0]
+            for logged in log.warning.call_args_list
+            if "after its last step" in logged.args[0]
+        ],
+    } == {
+        "counted": 1,
+        "logged at error, with its traceback": [
+            "Could not read the run's access after its last step, so it ends as "
+            "it would have"
+        ],
+        "logged as a warning": [],
+    }
+
+
+def _final_access_reads_failed() -> float:
+    return (
+        REGISTRY.get_sample_value("execution_manager_final_access_reads_failed_total")
+        or 0.0
+    )
