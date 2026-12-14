@@ -274,19 +274,26 @@ async def update_preset(
     # Webhook re-registration + old-webhook pruning lives in the shared
     # update_triggered_preset (see triggers.py) so the copilot update_preset tool
     # reuses the exact same logic. NotFoundError/InvalidInputError are mapped to
-    # 404/400 by the global exception handlers.
-    return await update_triggered_preset(
-        user_id=user_id,
-        preset_id=preset_id,
-        inputs=preset.inputs,
-        credentials=preset.credentials,
-        name=preset.name,
-        description=preset.description,
-        is_active=preset.is_active,
-        organization_id=ctx.org_id,
-        team_id=ctx.team_id,
-        enforce_team_scope=True,
-    )
+    # 404/400 by the global exception handlers; a webhook the provider
+    # wouldn't register (or confirm in time) is a 400, as at setup.
+    try:
+        return await update_triggered_preset(
+            user_id=user_id,
+            preset_id=preset_id,
+            inputs=preset.inputs,
+            credentials=preset.credentials,
+            name=preset.name,
+            description=preset.description,
+            is_active=preset.is_active,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+            enforce_team_scope=True,
+        )
+    except WebhookRegistrationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Could not update the trigger: {e}",
+        )
 
 
 @router.delete(

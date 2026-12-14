@@ -33,13 +33,13 @@ from backend.data.user import is_user_refused
 
 logger = logging.getLogger(__name__)
 
-# The follow-ups the organization rollout is refusing now, by task id, so
-# each refusal is counted and logged once, not on every sweep it waits
-# through. Kept in this process, oldest first: one let through is forgotten,
-# and past the bound the oldest goes (a restart, or one dropped, is counted
-# again when next refused).
+# The follow-ups the organization rollout is refusing now, by task id, and
+# why, so each refusal is counted and logged once per reason, not on every
+# sweep it waits through. Kept in this process, oldest first: one let through
+# is forgotten, and past the bound the oldest goes (a restart, or one dropped,
+# is counted again when next refused).
 _REFUSED_FOLLOWUPS_KEPT = 10_000
-_refused_followups: dict[str, None] = {}
+_refused_followups: dict[str, RefusalReason] = {}
 
 # How long a follow-up the organization rollout refused is left out of the
 # sweep before it is asked again (`defer_background_followup`), so refused
@@ -160,8 +160,9 @@ async def _organizations_allow(
     if refusal is None:
         _refused_followups.pop(task.id, None)
         return True
-    if task.id not in _refused_followups:
-        _refused_followups[task.id] = None
+    if _refused_followups.get(task.id) != refusal:
+        _refused_followups.pop(task.id, None)
+        _refused_followups[task.id] = refusal
         if len(_refused_followups) > _REFUSED_FOLLOWUPS_KEPT:
             del _refused_followups[next(iter(_refused_followups))]
         count_refused_background_start("otto_followup", refusal)
@@ -184,11 +185,14 @@ async def _organizations_allow(
 
 async def _ask_again_later(task: BackgroundTask, refusal: RefusalReason) -> None:
     """Leave a refused follow-up out of the sweep until it is worth asking
-    again (`_ASK_AGAIN_AFTER`). Best effort: a database manager from before
-    this, or a failed write, leaves it in the sweep, asked each time."""
+    again (`_ASK_AGAIN_AFTER`). Best effort: a write that fails leaves it in
+    the sweep, asked each time until one succeeds."""
+    # Outside the `try`: a reason with no wait of its own fails loudly rather
+    # than leaving every follow-up it refuses in the sweep.
+    seconds = _ASK_AGAIN_AFTER[refusal].total_seconds()
     try:
         await background_task_db().defer_background_followup(
-            task.id, task.user_id, _ASK_AGAIN_AFTER[refusal].total_seconds()
+            task.id, task.user_id, seconds
         )
     except Exception:
         logger.debug(

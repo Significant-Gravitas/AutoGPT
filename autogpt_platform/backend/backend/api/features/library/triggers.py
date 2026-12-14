@@ -347,7 +347,9 @@ async def _setup_triggered_preset(
                 new_webhook = await _set_up(
                     set_up_in_place, failure=failure, in_place=True
                 )
-            assert new_webhook is not None
+            if new_webhook is None:
+                # One branch above set it; never reached.
+                raise RuntimeError("No webhook was set up for the trigger")
             return await db.create_preset(
                 user_id=user_id,
                 preset=models.LibraryAgentPresetCreatable(
@@ -585,6 +587,11 @@ async def _update_triggered_preset(
         # Until it is attached, a webhook registered for this update is orphaned.
         if new_webhook and new_webhook.id != current.webhook_id:
             await _prune_dangling_webhook(user_id, new_webhook.id)
+        # A failure after the swap committed (the barrier failing to end) leaves
+        # the webhook it replaced attached to nothing. A prune only removes a
+        # webhook nothing references, so each is safe to ask.
+        if new_webhook and replaced and replaced != new_webhook.id:
+            await _prune_dangling_webhook(user_id, replaced)
         raise
 
     # Clean up the webhook this update replaced, if it's no longer referenced:

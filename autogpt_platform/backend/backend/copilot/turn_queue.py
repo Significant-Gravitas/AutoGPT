@@ -254,9 +254,8 @@ async def enqueue_turn(
     # (`acting_for`), which the database manager checks again in its call
     # when this process writes through it, as Otto's executor does; the chat
     # route writes with its own Prisma client, where the scope checks
-    # nothing (the in-request sites are a later PR). The status flip isn't
-    # checked: a queued chat whose owner has lost access is put back when
-    # promoted.
+    # nothing. The status flip isn't checked: a queued chat whose owner has
+    # lost access is put back when promoted.
     if not await credit_db().has_live_resource_access(
         user_id, organization_id, team_id, "execute"
     ):
