@@ -52,7 +52,7 @@ from redis.asyncio import Redis
 
 from backend.copilot import database_manager_fixtures
 
-from . import recall_forget, scope_lock
+from . import recall_forget, reset_generation, scope_lock
 from .client import _build_graphiti
 from .config import graphiti_config
 from .falkordb_driver import AutoGPTFalkorDriver
@@ -148,12 +148,14 @@ def stub_graphiti_client():
 @pytest.fixture(autouse=True)
 def lock_redis(mocker: MockerFixture) -> FakeRedis:
     """Every test's own in-memory Redis for the graph write lock
-    (``scope_lock.py``), so no unit test reaches for a real one; the live
-    tests' ``scope_graph`` swaps in FalkorDB's own (``live_lock``)."""
+    (``scope_lock.py``) and reset generation (``reset_generation.py``), so
+    no unit test reaches for a real one; the live tests' ``scope_graph``
+    swaps in FalkorDB's own (``live_lock``)."""
     redis = FakeRedis()
-    mocker.patch.object(
-        scope_lock, "get_redis_async", mocker.AsyncMock(return_value=redis)
-    )
+    for module in (scope_lock, reset_generation):
+        mocker.patch.object(
+            module, "get_redis_async", mocker.AsyncMock(return_value=redis)
+        )
     return redis
 
 
@@ -179,9 +181,10 @@ async def live_lock(
         password=graphiti_config.falkordb_password or None,
         decode_responses=True,
     )
-    mocker.patch.object(
-        scope_lock, "get_redis_async", mocker.AsyncMock(return_value=redis)
-    )
+    for module in (scope_lock, reset_generation):
+        mocker.patch.object(
+            module, "get_redis_async", mocker.AsyncMock(return_value=redis)
+        )
     try:
         yield redis
     finally:

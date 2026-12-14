@@ -29,7 +29,7 @@ from backend.api.features.experts.routines import install_routines
 from backend.blocks.desktop._common import expert_volume_name
 from backend.copilot.config import ChatConfig
 from backend.copilot.constants import COPILOT_SESSION_PREFIX
-from backend.copilot.graphiti.erase import erase_scope
+from backend.copilot.graphiti.reset_generation import erase_scope_for_reset
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.model import invalidate_session_cache
 from backend.copilot.scheduled_chats.forget import forget_routine
@@ -93,8 +93,10 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
     if await _has_turn_in_flight(user_id, expert_id):
         raise ExpertBusyError(expert.name)
 
+    # Each erase also moves the graph's reset generation on, so an episode
+    # queued before it is dropped instead of written into the erased graph.
     scope = MemoryScope.for_expert(user_id, expert_id)
-    memory_nodes = await erase_scope(scope)
+    memory_nodes = await erase_scope_for_reset(scope)
     computer_erased = await _erase_computer(expert_id)
     template = (
         await prisma.models.Expert.prisma().find_unique(
@@ -109,11 +111,10 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
         routines = await _reset_routines(user_id, expert_id, template.id)
     chats = await _archive_chats(user_id, expert_id)
     approvals = await _decline_waiting_approvals(user_id, expert_id)
-    # Again, now nothing can reach the archived chats: catches an episode
-    # whose ingestion landed while the steps above ran. One queued before the
-    # reset can still land later; closing that needs a reset generation the
-    # ingestion worker checks (follow-up on SECRT-2692).
-    memory_nodes += await erase_scope(scope)
+    # Again, now nothing can reach the archived chats: erases an episode
+    # whose ingestion landed while the steps above ran, and drops every one
+    # still queued from them.
+    memory_nodes += await erase_scope_for_reset(scope)
     logger.info(
         f"Reset expert #{expert_id}: {memory_nodes} memory nodes, computer "
         f"{'erased' if computer_erased else 'untouched'}, {routines} routines, "
