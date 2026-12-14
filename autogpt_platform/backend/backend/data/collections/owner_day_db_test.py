@@ -11,7 +11,16 @@ from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
 from . import db
-from .model import OTTO, OWNER, Aggregate, Condition, FieldSpec, FieldType, RowQuery
+from .model import (
+    OTTO,
+    OWNER,
+    Aggregate,
+    Condition,
+    FieldSpec,
+    FieldType,
+    RowQuery,
+    workflow_writer,
+)
 from .schema import SchemaChange, TypeChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -115,6 +124,44 @@ async def test_text_turned_into_a_date_reads_a_time_in_the_owners_zone(
 
     (row,) = (await db.query_rows(user_id, collection_id, RowQuery())).rows
     assert row.values["at"] == "2026-11-18T02:00:00Z"
+
+
+async def test_after_text_turns_into_a_date_the_workflows_same_time_is_not_held_again(
+    server: SpinTestServer,
+):
+    user_id = await _owner(NEW_YORK)
+    collection_id = await _meetings(user_id, at=FieldType.TEXT)
+    sync = workflow_writer("graph-calendar")
+    first = await db.write_rows(
+        user_id,
+        collection_id,
+        [{"name": "standup", "at": "2026-11-17T21:00"}],
+        writer=sync,
+    )
+    (row,) = first.rows
+    await db.edit_row(
+        user_id,
+        collection_id,
+        row.id,
+        {"at": "2026-11-20T09:00"},
+        based_on=row.revision,
+    )
+    await db.change_schema(
+        user_id,
+        collection_id,
+        SchemaChange(change_types=[TypeChange(field="at", type=FieldType.DATE)]),
+        writer=OWNER,
+    )
+
+    again = await db.update_row(
+        user_id,
+        collection_id,
+        {"name": "standup", "at": "2026-11-17T21:00"},
+        writer=sync,
+        key="standup",
+    )
+
+    assert (again.values["at"], again.pending) == ("2026-11-20T14:00:00Z", {})
 
 
 async def test_today_is_the_owners_day_when_no_date_is_given(server: SpinTestServer):
