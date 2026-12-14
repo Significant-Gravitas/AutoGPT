@@ -9,6 +9,7 @@ import pytest
 from pydantic import SecretStr
 
 from backend.blocks._base import BlockType
+from backend.blocks.basic import StoreValueBlock
 from backend.copilot.context import _current_permissions
 from backend.copilot.permissions import CopilotPermissions
 from backend.data.model import APIKeyCredentials
@@ -643,6 +644,50 @@ class TestRunBlockAsksNothingItself:
         assert not isinstance(response, ReviewRequiredResponse)
         assert response.success is True
         own_review.assert_not_awaited()
+        open_review.assert_not_awaited()
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_a_real_block_runs_without_reading_a_review(self):
+        """Through the block's own execute path, which reads a stored review
+        for any step marked as resumed: a chat call is never marked, so no
+        review is read or opened."""
+        block = StoreValueBlock()
+        read_review = AsyncMock()
+        open_review = AsyncMock()
+        users = MagicMock()
+        users.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
+        with (
+            _patched_block(block, workspace=_workspace_db("test-workspace-id")),
+            patch("backend.copilot.tools.helpers.user_db", return_value=users),
+            patch(
+                "backend.copilot.tools.helpers.credit_db", return_value=_StubCreditDB()
+            ),
+            patch(
+                "backend.copilot.tools.helpers.block_usage_cost", return_value=(0, {})
+            ),
+            patch(
+                "backend.copilot.tools.helpers.IntegrationCredentialsManager",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "backend.blocks.helpers.review.HITLReviewHelper.handle_review_decision",
+                read_review,
+            ),
+            patch(
+                "backend.blocks.helpers.review.HITLReviewHelper.get_or_create_human_review",
+                open_review,
+            ),
+        ):
+            response = await _run_block(
+                make_session(user_id=_TEST_USER_ID),
+                block.id,
+                {"input": "sent"},
+                dry_run=False,
+            )
+
+        assert isinstance(response, BlockOutputResponse), response
+        assert response.success is True
+        read_review.assert_not_awaited()
         open_review.assert_not_awaited()
 
 
