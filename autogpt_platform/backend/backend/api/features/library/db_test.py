@@ -9,6 +9,7 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import prisma.enums
+import prisma.errors
 import prisma.fields
 import prisma.models
 import pytest
@@ -4587,3 +4588,28 @@ async def test_list_library_agents_search_rejects_nul(mocker):
     with pytest.raises(ValueError, match="NUL"):
         await db.list_library_agents("test-user", search_term="a\x00b")
     mock_library_agent.return_value.find_many.assert_not_called()
+
+
+@pytest.mark.parametrize(("keyed", "asked"), [(False, 1), (True, 2)])
+@pytest.mark.asyncio
+async def test_a_new_graphs_entry_refused_on_its_key_is_asked_again_only_when_keyed(
+    mocker, keyed: bool, asked: int
+):
+    """Another send of a keyed save can add the entry between the upsert's
+    read and its insert, so the upsert is asked once more; an unkeyed save
+    has no other send, and its refusal is raised at once."""
+    refused = prisma.errors.UniqueViolationError(
+        {"user_facing_error": {"message": "Unique constraint failed"}}
+    )
+    create = mocker.patch(
+        "backend.api.features.library.db.create_library_agent",
+        new_callable=AsyncMock,
+        side_effect=refused,
+    )
+
+    with pytest.raises(prisma.errors.UniqueViolationError):
+        await db._library_entry_of_new_graph(
+            MagicMock(), "user-1", None, False, "org-1", "team-1", keyed=keyed
+        )
+
+    assert create.await_count == asked

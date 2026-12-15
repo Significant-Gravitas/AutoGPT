@@ -1441,15 +1441,14 @@ async def create_graph_in_library(
     *new_graph_id*, minted by the caller once per workflow, is the new
     workflow's id: a resend of this call, made when its answer was lost,
     finds version 1 of it, saved by the caller, and answers with it and its
-    library entry rather than saving a second workflow. The entry is an
-    upsert, so a first send that ended between the two is finished by the
-    resend. That is looked up before the graph is built, so a resend checks
-    no credential and refreshes no token."""
+    library entry rather than saving a second workflow
+    (`_library_entry_of_made_graph`). That is looked up before the graph is
+    built, so a resend checks no credential and refreshes no token."""
     if organization_id is None:
         organization_id, team_id = await orgs_db.get_user_default_team(user_id)
     if made := await _workflow_made(new_graph_id, user_id, organization_id, team_id):
         async with checked_writes(user_id, organization_id, team_id, "create"):
-            return made, await _library_entry_of_new_graph(
+            return made, await _library_entry_of_made_graph(
                 made, user_id, folder_id, is_hidden, organization_id, team_id
             )
     await refuse_without_access(user_id, organization_id, team_id, "create")
@@ -1473,7 +1472,7 @@ async def create_graph_in_library(
             made = await _workflow_made(new_graph_id, user_id, organization_id, team_id)
             if made is None:
                 raise
-            return made, await _library_entry_of_new_graph(
+            return made, await _library_entry_of_made_graph(
                 made, user_id, folder_id, is_hidden, organization_id, team_id
             )
 
@@ -1488,20 +1487,37 @@ async def _workflow_made(
     team: what a send of a create keyed by it made. None for no key."""
     if graph_id is None:
         return None
-    organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
-    saved = await prisma.models.AgentGraph.prisma().find_first(
-        where={
-            "id": graph_id,
-            "version": 1,
-            "createdByUserId": user_id,
-            "organizationId": organization_id,
-            "teamId": team_id,
-        }
+    return await _version_saved(
+        graph_id, user_id, organization_id, team_id, {"version": 1}
     )
-    if saved is None:
-        return None
-    return await graph_db.get_graph(
-        graph_id, 1, user_id=user_id, skip_access_check=True
+
+
+async def _library_entry_of_made_graph(
+    graph: graph_db.GraphModel,
+    user_id: str,
+    folder_id: str | None,
+    is_hidden: bool,
+    organization_id: str | None,
+    team_id: str | None,
+) -> library_model.LibraryAgent:
+    """The library entry of *graph*, version 1 of a workflow a send of this
+    create saved: the workflow's entry as it stands, which a later save may
+    have moved to its own version, and which a resend leaves there. Only
+    where that send stopped before adding the entry is one added, as it
+    would have been (`_library_entry_of_new_graph`)."""
+    stored_org, stored_team = await canonical_personal_scope(organization_id, team_id)
+    entry = await get_library_agent_by_graph_id(
+        user_id,
+        graph.id,
+        include_archived=True,
+        organization_id=stored_org,
+        team_id_restriction=stored_team,
+        exact_scope=True,
+    )
+    if entry is not None:
+        return entry
+    return await _library_entry_of_new_graph(
+        graph, user_id, folder_id, is_hidden, organization_id, team_id, keyed=True
     )
 
 
@@ -1569,7 +1585,13 @@ async def _create_graph_in_library_locked(
         save_key=save_key,
     )
     return created_graph, await _library_entry_of_new_graph(
-        created_graph, user_id, folder_id, is_hidden, organization_id, team_id
+        created_graph,
+        user_id,
+        folder_id,
+        is_hidden,
+        organization_id,
+        team_id,
+        keyed=save_key is not None,
     )
 
 
@@ -1580,13 +1602,16 @@ async def _library_entry_of_new_graph(
     is_hidden: bool,
     organization_id: str | None,
     team_id: str | None,
+    *,
+    keyed: bool,
 ) -> library_model.LibraryAgent:
     """The library entry of a graph just saved, made or found as it is
     (`create_library_agent` is an upsert).
 
-    The upsert reads, then inserts: another send of the same save can insert
-    the entry between the two, which refuses this one's insert on the
-    entry's key. Asked again, the upsert finds that entry."""
+    The upsert reads, then inserts: another send of the same save, *keyed*,
+    can insert the entry between the two, which refuses this one's insert on
+    the entry's key. Asked again, the upsert finds that entry. An unkeyed
+    save has no other send, so a refusal is raised."""
 
     async def entry() -> library_model.LibraryAgent:
         library_agents = await create_library_agent(
@@ -1604,6 +1629,8 @@ async def _library_entry_of_new_graph(
     try:
         return await entry()
     except prisma.errors.UniqueViolationError:
+        if not keyed:
+            raise
         return await entry()
 
 
@@ -1700,19 +1727,33 @@ async def _version_saved_under(
     team_id: str | None,
 ) -> graph_db.GraphModel | None:
     """The version of *graph_id* that *user_id* saved under *save_key* in the
-    organization and team, as the database stores them (a version is saved
-    only in its graph's scope): what a send of a save keyed by it made. None
-    for no key."""
+    organization and team: what a send of a save keyed by it made. None for
+    no key."""
     if save_key is None:
         return None
+    return await _version_saved(
+        graph_id, user_id, organization_id, team_id, {"saveKey": save_key}
+    )
+
+
+async def _version_saved(
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    which: prisma.types.AgentGraphWhereInput,
+) -> graph_db.GraphModel | None:
+    """The version of *graph_id* *which* names that *user_id* saved in the
+    organization and team, as the database stores them (a version is saved
+    only in its graph's scope); None when there is none."""
     organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
     saved = await prisma.models.AgentGraph.prisma().find_first(
         where={
             "id": graph_id,
-            "saveKey": save_key,
             "createdByUserId": user_id,
             "organizationId": organization_id,
             "teamId": team_id,
+            **which,
         }
     )
     if saved is None:
@@ -1750,11 +1791,6 @@ async def _update_graph_in_library_locked(
         user_id,
         organization_id=organization_id,
         team_id=team_id,
-    )
-    current_active_version = (
-        next((v for v in existing_versions if v.is_active), None)
-        if existing_versions
-        else None
     )
 
     target_library_agent = await get_library_agent_by_graph_id(
@@ -1798,6 +1834,18 @@ async def _update_graph_in_library_locked(
     )
 
     if created_graph.is_active:
+        # The active version other than this save's own. A resend whose first
+        # send saved the version, active, and stopped before activating it
+        # finds both active, and replaces the other one as that send would
+        # have; after a first send that finished, there is none.
+        replaced = next(
+            (
+                v
+                for v in existing_versions
+                if v.is_active and v.version != created_graph.version
+            ),
+            None,
+        )
         await graph_db.set_graph_active_version(
             graph_id=created_graph.id,
             version=created_graph.version,
@@ -1805,12 +1853,7 @@ async def _update_graph_in_library_locked(
             organization_id=organization_id,
             team_id=team_id,
         )
-        # A resend finds its own version already active, replacing nothing.
-        if (
-            current_active_version
-            and current_active_version.version != created_graph.version
-        ):
-            replaced = current_active_version
+        if replaced is not None:
 
             async def deactivate_the_replaced_version() -> None:
                 await _deactivate_replaced_version(replaced, user_id)
@@ -3836,30 +3879,31 @@ async def create_preset(
     *preset_id*, minted by the caller once per preset, is the new preset's
     id: a resend of this call, made when its answer was lost, finds the
     preset its first send made and answers with it (`created_once`), looked
-    up before the count of presets, which the first one now adds to."""
+    up inside the access barrier, as for a first send, and before the count
+    of presets, which the first one now adds to."""
 
     async def made() -> library_model.LibraryAgentPreset | None:
         return await preset_made(user_id, preset_id, preset.graph_id)
 
     async def make() -> library_model.LibraryAgentPreset:
-        async with live_resource_access_barrier(
-            user_id, organization_id, team_id, "create"
-        ) as allowed:
-            if not allowed:
-                raise NotAuthorizedError("Resource scope is inactive")
-            async with agent_graph_attachment_barrier(preset.graph_id):
-                return await _create_preset_locked(
-                    user_id,
-                    preset,
-                    webhook_id=webhook_id,
-                    expert_id=expert_id,
-                    organization_id=organization_id,
-                    team_id=team_id,
-                    enforce_scope=enforce_scope,
-                    preset_id=preset_id,
-                )
+        async with agent_graph_attachment_barrier(preset.graph_id):
+            return await _create_preset_locked(
+                user_id,
+                preset,
+                webhook_id=webhook_id,
+                expert_id=expert_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                enforce_scope=enforce_scope,
+                preset_id=preset_id,
+            )
 
-    return await created_once(preset_id, made, make)
+    async with live_resource_access_barrier(
+        user_id, organization_id, team_id, "create"
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        return await created_once(preset_id, made, make)
 
 
 async def preset_made(

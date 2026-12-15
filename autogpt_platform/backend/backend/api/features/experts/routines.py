@@ -419,9 +419,14 @@ async def create_routine(
 
     *routine_id*, minted by the caller once per routine, is the new routine's
     id: a resend of this call, made when its answer was lost, finds the
-    routine its first send made and answers with it (`created_once`), looked
-    up before a time that has passed since, or the cron count, could refuse
-    it."""
+    routine its first send made and answers with it (`created_once`). That is
+    looked up once the owner and the user's access are checked, as for a first
+    send, and before a time that has passed since, or the cron count, could
+    refuse it."""
+    await _owned_owner(user_id, expert_id)
+    saved_org = None
+    if expert_id is None:
+        saved_org, _ = await personal_routine_scope(user_id, organization_id, "create")
 
     async def made() -> ExpertRoutine | None:
         owner: prisma.types.ExpertRoutineWhereInput = (
@@ -446,7 +451,7 @@ async def create_routine(
             session_id=session_id,
             grants_credentials=grants_credentials,
             credential_pins=credential_pins,
-            organization_id=organization_id,
+            saved_org=saved_org,
             routine_id=routine_id,
         )
 
@@ -465,10 +470,12 @@ async def _create_routine(
     session_id: str | None,
     grants_credentials: bool,
     credential_pins: CredentialPins | None,
-    organization_id: str | None,
+    saved_org: str | None,
     routine_id: str | None,
 ) -> ExpertRoutine:
-    """Record standing work worked out with the owner in conversation.
+    """Record standing work worked out with the owner in conversation, for
+    *expert_id*, which the user owns, or, with none, in the user's
+    organization *saved_org* (`create_routine` checks both).
 
     ``key`` stays null: this came from a conversation rather than a roster, so
     nothing syncs it and no roster edit can ever reach it. It is created OFF for
@@ -483,10 +490,6 @@ async def _create_routine(
     chat. *grants_credentials* still defaults true rather than being assumed,
     so an owner who wants a routine that only reads and drafts can say so.
     """
-    await _owned_owner(user_id, expert_id)
-    saved_org = None
-    if expert_id is None:
-        saved_org, _ = await personal_routine_scope(user_id, organization_id, "create")
     if not title.strip() or not prompt.strip():
         raise ValueError("A routine needs a title and a prompt.")
     if bool(crons) == (run_at is not None):

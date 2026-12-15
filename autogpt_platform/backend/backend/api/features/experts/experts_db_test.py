@@ -6303,8 +6303,8 @@ async def test_update_soul_fields_if_current_sent_again_answers_applied(
 ):
     """A resend of the edit, made when its client lost the first send's
     answer, finds the field moved by that first send to what it sends: the
-    same success, not "someone else changed it". One sending something else
-    is refused."""
+    same success, not "someone else changed it", and no second
+    writing-style event. One sending something else is refused."""
     template = await _seed_template(name="Maria", preload_listings=[])
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
     before = hired.expert.voice_preferences
@@ -6317,11 +6317,15 @@ async def test_update_soul_fields_if_current_sent_again_answers_applied(
             expected_voice_preferences=before,
         )
 
-    first = await send("Warm and concise.")
-    resent = await send("Warm and concise.")
-    other = await send("Something else.")
+    with patch.object(experts_db, "_emit_writing_style_added") as emitted:
+        first = await send("Warm and concise.")
+        resent = await send("Warm and concise.")
+        other = await send("Something else.")
 
     assert (first, resent, other) == (True, True, False)
+    emitted.assert_called_once_with(
+        test_user.id, hired.expert.id, before, "Warm and concise."
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -6363,15 +6367,25 @@ async def test_update_soul_if_current_sent_again_answers_with_the_soul(
     server: SpinTestServer, test_user
 ):
     """A resend of the whole-soul edit finds the soul its first send wrote,
-    and answers with the expert as that send did."""
+    and answers with the expert as that send did. An edit from the same
+    preview to another soul is refused."""
     expert_id = await _expert_with_known_soul(test_user.id)
 
     first = await _apply_next_soul(test_user.id, expert_id)
     resent = await _apply_next_soul(test_user.id, expert_id)
+    other = await experts_db.update_soul_if_current(
+        test_user.id,
+        expert_id,
+        _NEXT_SOUL.model_copy(update={"identity": "You are someone else."}),
+        expected_name=_CURRENT_SOUL.name,
+        expected_identity=_CURRENT_SOUL.identity,
+        expected_voice_preferences=_CURRENT_SOUL.voice_preferences,
+        expected_boundaries=_CURRENT_SOUL.boundaries,
+    )
 
     assert [
-        expert and (expert.name, expert.identity) for expert in (first, resent)
-    ] == [(_NEXT_SOUL.name, _NEXT_SOUL.identity)] * 2
+        expert and (expert.name, expert.identity) for expert in (first, resent, other)
+    ] == [(_NEXT_SOUL.name, _NEXT_SOUL.identity)] * 2 + [None]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -7963,6 +7977,35 @@ async def test_a_routine_create_sent_again_records_it_once(
         "answered": [first_key, first_key, raced_key, raced_key],
         "rows": sorted([first_key, raced_key]),
     }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_create_sent_again_for_an_expert_since_archived_is_refused(
+    server: SpinTestServer, test_user
+):
+    """The resend is checked as its first send was, before its routine is
+    looked up: once the expert is archived, the resend is refused, not
+    answered with the routine its first send recorded."""
+    template = await _seed_template(name="Gone", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    key = str(uuid.uuid4())
+
+    def send():
+        return experts_db.create_routine(
+            test_user.id,
+            hired.expert.id,
+            title="Morning triage",
+            prompt="Read overnight tickets and rank them.",
+            crons=["H 8 * * 1-5"],
+            routine_id=key,
+        )
+
+    first = await send()
+    await experts_db.archive_expert(test_user.id, hired.expert.id)
+
+    with pytest.raises(RoutineNotFoundError):
+        await send()
+    assert first.id == key
 
 
 @pytest.mark.asyncio(loop_scope="session")

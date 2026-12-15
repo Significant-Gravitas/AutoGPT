@@ -15,6 +15,7 @@ refused."""
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -41,7 +42,7 @@ from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManager
 from backend.data.integrations import Webhook
 from backend.integrations.providers import ProviderName
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -274,6 +275,38 @@ async def test_two_sends_of_one_preset_at_once_make_it_once(
     } == {"answered": [key, key], "presets": [(key, False)]}
 
 
+async def test_a_preset_sent_again_without_access_is_refused(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The resend is checked as its first send was, inside the barrier that
+    checks the user's access, before its preset is looked up: once that
+    access is gone, it is refused, not answered with the preset."""
+    me = await accounts.personal()
+    workflow = await accounts.workflow(me)
+    key = str(uuid.uuid4())
+
+    def send() -> Any:
+        return library_db.create_preset(
+            me.user_id,
+            _preset(workflow.graph_id),
+            organization_id=me.org_id,
+            team_id=me.team_id,
+            preset_id=key,
+        )
+
+    first = await send()
+
+    @asynccontextmanager
+    async def access_gone(*_args: Any) -> AsyncIterator[bool]:
+        yield False
+
+    monkeypatch.setattr(library_db, "live_resource_access_barrier", access_gone)
+    with pytest.raises(NotAuthorizedError):
+        await send()
+
+    assert first.id == key
+
+
 async def _delete_preset(client: Any, me: Account, preset_id: str) -> None:
     await client.delete_preset_with_webhook_cleanup(
         user_id=me.user_id,
@@ -437,6 +470,28 @@ async def test_a_send_that_missed_the_new_workflow_before_it_was_saved_saves_it_
     } == {"answered": [key, key], "versions": [(1, key)]}
 
 
+async def test_a_new_workflow_resent_after_a_later_save_keeps_its_one_entry(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The workflow is made, then saved again, which moves its library entry
+    to version 2, and then the create's resend arrives: it finds version 1
+    and answers with it and the entry as it stands, rather than adding a
+    second entry, at version 1."""
+    me = await accounts.personal()
+    monkeypatch.setattr(library_db, "on_graph_deactivate", AsyncMock())
+    key = str(uuid.uuid4())
+
+    async with database_manager(monkeypatch) as (client, _):
+        await _new_workflow(client, me, key)
+        await _save(client, me, key, str(uuid.uuid4()))
+        resent, entry = await _new_workflow(client, me, key)
+
+    assert {
+        "answered": (resent.version, entry.graph_version),
+        "entries": await _entries(me, key),
+    } == {"answered": (1, 2), "entries": [2]}
+
+
 async def _save(client: Any, me: Account, graph_id: str, key: str) -> Any:
     return await client.update_graph_in_library(
         graph_db.Graph(id=graph_id, name="Saved", description=f"Edited {key}"),
@@ -488,7 +543,9 @@ async def test_a_save_whose_answer_is_lost_adds_one_version(
 
 
 async def _active(graph_id: str) -> list[int]:
-    rows = await prisma.agentgraph.find_many(where={"id": graph_id, "isActive": True})
+    rows = await prisma.agentgraph.find_many(
+        where={"id": graph_id, "isActive": True}, order={"version": "asc"}
+    )
     return [row.version for row in rows]
 
 
@@ -525,6 +582,55 @@ async def test_a_save_resent_after_a_later_save_leaves_the_later_one_standing(
         "versions": [(1, None), (2, save_a), (3, save_b)],
         "entries": [3],
         "active": [3],
+    }
+
+
+async def test_a_save_resent_after_its_first_send_stopped_short_finishes_it(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The first send saved its version, active, and stopped before it
+    activated it, so both it and version 1 are active. The resend finds its
+    version and finishes the save as that send would have: version 1 is
+    deactivated, its webhooks given up (`on_graph_deactivate`), and the
+    entry points at the saved version."""
+    me = await accounts.personal()
+    workflow, _ = await library_db.create_graph_in_library(
+        graph_db.Graph(name="Saved", description=""),
+        me.user_id,
+        organization_id=me.org_id,
+        team_id=me.team_id,
+    )
+    deactivate = AsyncMock()
+    monkeypatch.setattr(library_db, "on_graph_deactivate", deactivate)
+    key = str(uuid.uuid4())
+    stopped_short = graph_db.make_graph_model(
+        graph_db.Graph(id=workflow.id, name="Saved", description="Edited"),
+        me.user_id,
+    )
+    stopped_short.reassign_ids(user_id=me.user_id, reassign_graph_id=False)
+    library_db._numbered(stopped_short, 2)
+    await graph_db.create_graph(
+        stopped_short,
+        me.user_id,
+        organization_id=me.org_id,
+        team_id=me.team_id,
+        save_key=key,
+    )
+    assert await _active(workflow.id) == [1, 2]
+
+    async with database_manager(monkeypatch) as (client, _):
+        resent, entry = await _save(client, me, workflow.id, key)
+
+    assert {
+        "answered": (resent.version, entry.graph_version),
+        "versions": await _versions(workflow.id),
+        "active": await _active(workflow.id),
+        "replaced": [call.args[0].version for call in deactivate.await_args_list],
+    } == {
+        "answered": (2, 2),
+        "versions": [(1, None), (2, key)],
+        "active": [2],
+        "replaced": [1],
     }
 
 
@@ -685,7 +791,7 @@ async def test_a_trigger_whose_answer_is_lost_is_set_up_once(
         "lost": ["setup_triggered_preset"],
         "answered": (key, provider.registered[0]),
         "presets": [(key, False)],
-        "registered": provider.registered[:1],
+        "registered": [made.webhook_id],
         "pruned": [],
         "answered unchecked": 0,
     }
