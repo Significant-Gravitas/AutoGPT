@@ -35,22 +35,26 @@ vi.mock("next/script", () => ({
   ),
 }));
 
-// The root layout re-renders on client navigation only through usePathname.
+// The root layout re-renders on client navigation only through usePathname,
+// and Next writes the new URL to history in an insertion effect after that render.
 const route = vi.hoisted(() => ({
-  pathname: "/",
+  url: "/",
   listeners: new Set<() => void>(),
 }));
 vi.mock("next/navigation", async () => {
-  const { useSyncExternalStore } = await import("react");
+  const { useInsertionEffect, useSyncExternalStore } = await import("react");
   return {
-    usePathname: () =>
-      useSyncExternalStore(
+    usePathname: () => {
+      const url = useSyncExternalStore(
         (listener) => {
           route.listeners.add(listener);
           return () => route.listeners.delete(listener);
         },
-        () => route.pathname,
-      ),
+        () => route.url,
+      );
+      useInsertionEffect(() => setBrowserURL(url), [url]);
+      return new URL(url, "https://platform.agpt.co").pathname;
+    },
   };
 });
 
@@ -77,11 +81,8 @@ afterEach(() => {
 });
 
 function setPage(path: string, referrer: string) {
-  const { happyDOM } = window as unknown as {
-    happyDOM?: { setURL: (url: string) => void };
-  };
-  happyDOM?.setURL(`https://platform.agpt.co${path}`);
-  route.pathname = new URL(path, "https://platform.agpt.co").pathname;
+  setBrowserURL(path);
+  route.url = path;
   Object.defineProperty(document, "referrer", {
     configurable: true,
     value: referrer && `https://platform.agpt.co${referrer}`,
@@ -90,13 +91,16 @@ function setPage(path: string, referrer: string) {
 
 function navigate(path: string) {
   act(() => {
-    const { happyDOM } = window as unknown as {
-      happyDOM?: { setURL: (url: string) => void };
-    };
-    happyDOM?.setURL(`https://platform.agpt.co${path}`);
-    route.pathname = path;
+    route.url = path;
     route.listeners.forEach((listener) => listener());
   });
+}
+
+function setBrowserURL(path: string) {
+  const { happyDOM } = window as unknown as {
+    happyDOM?: { setURL: (url: string) => void };
+  };
+  happyDOM?.setURL(`https://platform.agpt.co${path}`);
 }
 
 describe("without NEXT_PUBLIC_COOKIEBOT_CBID", () => {
