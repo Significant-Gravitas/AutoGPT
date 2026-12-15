@@ -276,6 +276,7 @@ class ZendeskCreateTicketBlock(Block):
             },
             test_output=[("ticket_id", _TEST_TICKET.id), ("ticket", _TEST_TICKET)],
             test_mock={"create": lambda credentials, ticket: _TEST_TICKET},
+            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

@@ -269,6 +269,15 @@ async def test_a_validation_error_keeps_zendesks_reasons(body: dict, says: str):
         await client.create_ticket({})
 
 
+@pytest.mark.parametrize(
+    "block",
+    [ZendeskCreateTicketBlock, ZendeskReplyToTicketBlock],
+    ids=["create-ticket", "reply"],
+)
+def test_a_block_that_writes_to_the_requester_waits_for_approval(block):
+    assert block().is_irreversible_action
+
+
 async def test_a_zendesk_outage_is_a_server_error():
     client, _ = _client(_response(503, {"error": "unavailable"}))
 
