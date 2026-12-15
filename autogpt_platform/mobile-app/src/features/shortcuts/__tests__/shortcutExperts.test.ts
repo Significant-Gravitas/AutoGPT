@@ -6,6 +6,11 @@ import { clearShortcutExperts, syncShortcutExperts } from "../shortcutExperts";
 
 const mockFiles = new Map<string, string>();
 const mockWrite = jest.fn();
+// A write in flight waits on this; tests open it when they choose.
+let mockWriteGate: Promise<void> = Promise.resolve();
+let mockSession: string | null = "session-a";
+
+jest.mock("@/lib/auth/token", () => ({ sessionMark: () => mockSession }));
 
 jest.mock("expo-file-system", () => ({
   Paths: { document: "file:///documents" },
@@ -17,6 +22,7 @@ jest.mock("expo-file-system", () => ({
       },
       write: async (text: string) => {
         mockWrite(text);
+        await mockWriteGate;
         mockFiles.set(uri, text);
       },
       delete: () => mockFiles.delete(uri),
@@ -47,8 +53,11 @@ async function settle() {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-afterEach(() => {
+afterEach(async () => {
+  mockWriteGate = Promise.resolve();
+  mockSession = "session-a";
   clearShortcutExperts();
+  await settle();
   mockFiles.clear();
   mockWrite.mockClear();
 });
@@ -92,5 +101,43 @@ test("sign-out deletes the copy", async () => {
 
   clearShortcutExperts();
 
+  expect(mockFiles.has(URI)).toBe(false);
+});
+
+test("a write still under way at sign-out never leaves the old team behind", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+  syncShortcutExperts(client);
+  let openGate = () => {};
+  mockWriteGate = new Promise<void>((resolve) => {
+    openGate = resolve;
+  });
+  client.setQueryData(expertKeys.list, [expert("e1", "Mina")]);
+  await settle();
+  expect(mockWrite).toHaveBeenCalledTimes(1);
+
+  mockSession = null;
+  clearShortcutExperts();
+  openGate();
+  await settle();
+
+  expect(mockFiles.has(URI)).toBe(false);
+});
+
+test("a team that loads with no one signed in, or after a sign-out, is never written", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+  syncShortcutExperts(client);
+
+  mockSession = null;
+  client.setQueryData(expertKeys.list, [expert("e1", "Mina")]);
+  await settle();
+  expect(mockWrite).not.toHaveBeenCalled();
+
+  // Queued under one session, which ends before its turn comes.
+  mockSession = "session-a";
+  client.setQueryData(expertKeys.list, [expert("e2", "Leo")]);
+  mockSession = "session-b";
+  await settle();
+
+  expect(mockWrite).not.toHaveBeenCalled();
   expect(mockFiles.has(URI)).toBe(false);
 });

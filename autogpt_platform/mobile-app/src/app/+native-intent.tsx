@@ -1,3 +1,4 @@
+import { takeDictationMarker } from "@/features/promptLink/dictationMarker";
 import { holdPrompt } from "@/features/promptLink/heldPrompt";
 import { parsePromptLink } from "@/features/promptLink/helpers";
 import { expertKeys } from "@/lib/api/experts";
@@ -12,7 +13,10 @@ export function redirectSystemPath({ path }: { path: string; initial: boolean })
   try {
     const link = parsePromptLink(path);
     if (!link) return path;
-    holdPrompt(link);
+    // Any app can ask for dictation; only our own action may start the
+    // microphone. Without its marker the text still lands, unheard.
+    const fromShortcut = takeDictationMarker();
+    holdPrompt({ ...link, dictate: link.dictate && fromShortcut });
     // Home checks the expert against a list fetched after the link came in.
     void queryClient.invalidateQueries({ queryKey: expertKeys.list });
     return "/";

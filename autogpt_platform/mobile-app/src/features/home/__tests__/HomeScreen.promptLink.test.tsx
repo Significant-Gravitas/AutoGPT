@@ -85,6 +85,26 @@ jest.mock("@/lib/api/experts", () => ({
   listExperts: jest.fn(),
 }));
 jest.mock("../startChat", () => ({ startChat: jest.fn(async () => {}) }));
+// Stands in for the app's Documents folder, where the Start Dictation action
+// leaves its marker.
+const mockFiles = new Map<string, string>();
+jest.mock("expo-file-system", () => ({
+  Paths: { document: "file:///documents" },
+  File: function File(dir: string, name: string) {
+    const uri = `${dir}/${name}`;
+    return {
+      get exists() {
+        return mockFiles.has(uri);
+      },
+      textSync: () => mockFiles.get(uri) ?? "",
+      delete: () => mockFiles.delete(uri),
+    };
+  },
+}));
+
+function leaveDictationMarker() {
+  mockFiles.set("file:///documents/shortcut-dictation.marker", String(Date.now()));
+}
 
 const mina: Expert = {
   id: "expert-1",
@@ -122,6 +142,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   releaseHeldPrompt();
+  mockFiles.clear();
   jest.clearAllMocks();
   await cleanup();
 });
@@ -144,7 +165,7 @@ test("a link that arrives while Home is open replaces the recipient and the text
     openLink("autogpt-app://prompt?expert=expert-1&text=First");
   });
   expect(await screen.findByDisplayValue("First")).toBeOnTheScreen();
-  expect(screen.getByText("Talking to Mina")).toBeOnTheScreen();
+  expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
 
   await act(async () => {
     openLink("autogpt-app://prompt?text=Second");
@@ -167,7 +188,8 @@ test("an expert who is not on the team leaves the text with Otto and says so", a
   expect(screen.getByDisplayValue("Are you there?")).toBeOnTheScreen();
 });
 
-test("a link with no text opens an empty composer, and a dictation link starts listening", async () => {
+test("the Start Dictation action opens an empty composer that is listening", async () => {
+  leaveDictationMarker();
   openLink("autogpt-app://prompt?expert=expert-1&dictate=1");
 
   await renderHome();
@@ -175,6 +197,16 @@ test("a link with no text opens an empty composer, and a dictation link starts l
   expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
   expect(screen.getByLabelText("Message")).toHaveDisplayValue("");
   expect(screen.getByText("Listening")).toBeOnTheScreen();
+});
+
+test("dictate=1 from any other app keeps the text but never starts the microphone", async () => {
+  openLink("autogpt-app://prompt?expert=expert-1&text=Hello&dictate=1");
+
+  await renderHome();
+
+  expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
+  expect(screen.getByDisplayValue("Hello")).toBeOnTheScreen();
+  expect(screen.queryByText("Listening")).toBeNull();
 });
 
 test("a long message is cut to 1,000 characters", async () => {

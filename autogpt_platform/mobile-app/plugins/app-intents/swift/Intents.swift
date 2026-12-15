@@ -7,6 +7,8 @@ struct SendMessageIntent: AppIntent {
     "Opens a chat with Otto or one of your experts with your message in it, ready to send."
   )
   static let openAppWhenRun = true
+  // Its parameters list your team, so never on a locked phone.
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
   @Parameter(title: "To", requestValueDialog: "Who is it for?")
   var expert: ExpertEntity
@@ -31,6 +33,8 @@ struct StartDictationIntent: AppIntent {
     "Opens a chat and starts listening. With no one picked, the chat is with Otto."
   )
   static let openAppWhenRun = true
+  // Its parameters list your team, so never on a locked phone.
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
   @Parameter(title: "To")
   var expert: ExpertEntity?
@@ -51,6 +55,8 @@ struct ListExpertsIntent: AppIntent {
   static let description: IntentDescription? = IntentDescription(
     "Lists the experts on your team, to pick one for Send Message."
   )
+  // Names and roles are not for a locked phone.
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
   func perform() async throws -> some IntentResult & ReturnsValue<[ExpertEntity]> & ProvidesDialog {
     let experts = ExpertStore.load()

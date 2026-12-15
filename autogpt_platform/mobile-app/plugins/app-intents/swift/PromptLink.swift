@@ -28,6 +28,25 @@ enum PromptLink {
     components.percentEncodedQuery = components.percentEncodedQuery?
       .replacingOccurrences(of: "+", with: "%2B")
     guard let url = components.url else { return }
+    if dictate {
+      leaveDictationMarker()
+    }
     _ = await UIApplication.shared.open(url)
+  }
+
+  /// Any app can open the link with `dictate=1`; the app starts the
+  /// microphone only when this marker, which only the app itself can write,
+  /// is a few seconds old (src/features/promptLink/dictationMarker.ts).
+  private static func leaveDictationMarker() {
+    guard let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    else {
+      return
+    }
+    let now = String(Int64(Date().timeIntervalSince1970 * 1000))
+    try? now.write(
+      to: folder.appendingPathComponent("shortcut-dictation.marker"),
+      atomically: true,
+      encoding: .utf8
+    )
   }
 }

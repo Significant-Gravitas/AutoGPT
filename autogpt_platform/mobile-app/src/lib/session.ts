@@ -98,6 +98,7 @@ async function clearSession() {
     // A query in flight during the request can have refilled the cache.
     clearAccessToken();
     queryClient.clear();
+    clearShortcutExperts();
     await queryPersister.removeClient();
   }
 }
