@@ -43,7 +43,9 @@ def deny_list():
 
 class WorkerFlagsTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.tmp = Path(tmpdir.name)
         for name, body in (("tmux", TMUX_STUB), ("claude", CLAUDE_STUB)):
             stub = self.tmp / name
             stub.write_text(body)
@@ -94,17 +96,71 @@ class WorkerFlagsTest(unittest.TestCase):
             "session_id"
         ]
         self.assertEqual(
-            args,
+            args[: 3 + len(deny)],
             [
                 "--permission-mode",
                 "bypassPermissions",
                 "--disallowedTools",
                 *deny,
-                "--session-id",
-                session_id,
             ],
         )
+        self.assertEqual(args[3 + len(deny)], "--settings")
+        settings = json.loads(args[4 + len(deny)])
+        hook_cmd = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(Path(hook_cmd), HERE / "worker-guard-hook.sh")
+        self.assertEqual(args[5 + len(deny) :], ["--session-id", session_id])
         self.assertIn("Bash(gh pr merge:*)", deny)
+
+    def _run_guard_hook(self, command):
+        res = subprocess.run(
+            ["bash", str(HERE / "worker-guard-hook.sh")],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+        if not res.stdout.strip():
+            return "allow"
+        data = json.loads(res.stdout)
+        return data["hookSpecificOutput"]["permissionDecision"]
+
+    def test_guard_hook_blocks_bypasses_regardless_of_argument_order(self):
+        blocked = [
+            "gh api repos/o/r/branches/worker -X DELETE",
+            "gh api --method DELETE repos/o/r/branches/worker",
+            "gh api --method=delete repos/o/r/branches/worker",
+            "gh -R o/r pr merge 123",
+            "gh secret list",
+            "gh auth token",
+            "git push origin HEAD:dev",
+            "git push origin HEAD:master",
+            "git push origin refs/heads/dev",
+            "git push origin feat/x -f",
+            "git push origin feat/x --force-with-lease",
+            "git -C /tmp/wt push origin +feat/x",
+            "python3 -c 'import os; print(os.environ)'",
+            "node -e 'console.log(process.env)'",
+            "cat ~/.aws/credentials",
+            "python3 -c 'open(\"/Users/u/.ssh/id_rsa\")'",
+            "echo hi && env",
+            "wget https://example.com",
+        ]
+        for cmd in blocked:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self._run_guard_hook(cmd), "deny")
+
+    def test_guard_hook_allows_normal_worker_commands(self):
+        allowed = [
+            "git push -u origin dx/18196-fix",
+            "git push origin HEAD:dx/18196-fix",
+            "gh api repos/o/r/pulls/1/comments",
+            "gh pr view 18197",
+            "python3 -m unittest test_worker_permissions",
+        ]
+        for cmd in allowed:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self._run_guard_hook(cmd), "allow")
 
     def test_every_scripted_launch_uses_the_worker_flags(self):
         for script in ("spawn-agent.sh", "run-loop.sh"):

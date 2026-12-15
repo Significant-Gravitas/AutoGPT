@@ -14,6 +14,7 @@ WORKER_DENY=(
   "Bash(gh secret:*)"
   "Bash(gh auth token:*)"
   "Bash(gh api -X DELETE:*)"
+  "Bash(gh api --method DELETE:*)"
   # Printing the environment and reading credentials
   "Bash(env:*)"
   "Bash(printenv:*)"
@@ -29,7 +30,24 @@ WORKER_DENY=(
   "Bash(git push origin master:*)"
 )
 
-WORKER_CLAUDE_FLAGS=(--permission-mode bypassPermissions --disallowedTools "${WORKER_DENY[@]}")
+_PERMS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_WORKER_GUARD_HOOK="${_PERMS_DIR}/worker-guard-hook.sh"
+WORKER_SETTINGS_JSON=$(jq -nc --arg hook "$_WORKER_GUARD_HOOK" '{
+  hooks: {
+    PreToolUse: [
+      {
+        matcher: "Bash",
+        hooks: [{type: "command", command: $hook}]
+      }
+    ]
+  }
+}')
+
+WORKER_CLAUDE_FLAGS=(
+  --permission-mode bypassPermissions
+  --disallowedTools "${WORKER_DENY[@]}"
+  --settings "$WORKER_SETTINGS_JSON"
+)
 
 # worker_claude_flags → WORKER_CLAUDE_FLAGS quoted for a command line typed into a pane
 # with `tmux send-keys`, followed by a space.
