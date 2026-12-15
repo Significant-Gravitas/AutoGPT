@@ -382,8 +382,9 @@ export function resolveWorkspaceUrls(
   // draws a link as a button that keeps no destination, so a click on it can't
   // say which file it meant; an image token lets the renderer draw the link.
   resolved = resolved.replace(
-    /(?<!!)\[([^\]]*)\]\(workspace:\/\/([^)#\s]+)(?:#[^)#\s]*)?\)/g,
-    (_match, linkText: string, fileId: string) => {
+    /(!?)\[([^\]]*)\]\(workspace:\/\/([^)#\s]+)(?:#[^)#\s]*)?\)/g,
+    (match, bang: string, linkText: string, fileId: string) => {
+      if (bang) return match;
       // The label is markdown already, valid inside `![…]` as it was in `[…]`.
       return `![${linkText || "Download file"}](${WORKSPACE_LINK_IMAGE_PREFIX}${encodeURIComponent(fileId)})`;
     },

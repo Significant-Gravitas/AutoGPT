@@ -113,7 +113,7 @@ function mentionsTerm(haystack: string, term: string) {
   const clean = term.trim().toLowerCase();
   if (!clean) return false;
   return new RegExp(
-    `(?<![a-z0-9])${escapeRegExp(clean)}(?![a-z0-9])`,
+    `(?:^|[^a-z0-9])${escapeRegExp(clean)}(?![a-z0-9])`,
     "i",
   ).test(haystack);
 }
