@@ -14,6 +14,7 @@ import datetime
 import decimal
 import io
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -22,6 +23,8 @@ from typing import Any
 
 if sys.platform != "win32":
     import resource
+
+logger = logging.getLogger(__name__)
 
 MAX_PARQUET_CELLS = 1_000_000
 PARQUET_READ_MEMORY_BYTES = 512 * 1024 * 1024
@@ -63,6 +66,16 @@ def read_parquet_rows(content: bytes) -> list[list[Any]]:
     ``MAX_PARQUET_READERS`` readers.
     """
     if not _reader_slots.acquire(timeout=PARQUET_READER_WAIT_SECONDS):
+        logger.error(
+            "Parquet reader limit hit",
+            extra={
+                "json_fields": {
+                    "limit": "parquet_readers",
+                    "cap": MAX_PARQUET_READERS,
+                    "waited_seconds": PARQUET_READER_WAIT_SECONDS,
+                }
+            },
+        )
         raise ValueError(
             f"Too many Parquet files are being read at once: waited "
             f"{PARQUET_READER_WAIT_SECONDS}s for a free reader. Try again."

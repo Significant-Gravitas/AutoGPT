@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import subprocess
 import sys
 import threading
@@ -147,7 +148,7 @@ def test_no_more_readers_run_at_once_than_the_cap(monkeypatch: pytest.MonkeyPatc
 
 
 def test_a_read_that_waits_too_long_for_a_reader_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
     monkeypatch.setattr(parquet_rows, "PARQUET_READER_WAIT_SECONDS", 0.01)
     # Readers of its own, drained: monkeypatch puts the shared ones back after.
@@ -158,6 +159,23 @@ def test_a_read_that_waits_too_long_for_a_reader_is_refused(
 
     with pytest.raises(ValueError, match="being read at once"):
         read_parquet_rows(b"")
+
+    # Logged at ERROR, so Sentry gets an event for every refusal.
+    assert [
+        (r.levelno, r.getMessage(), r.json_fields)
+        for r in caplog.records
+        if r.name == parquet_rows.__name__
+    ] == [
+        (
+            logging.ERROR,
+            "Parquet reader limit hit",
+            {
+                "limit": "parquet_readers",
+                "cap": MAX_PARQUET_READERS,
+                "waited_seconds": 0.01,
+            },
+        )
+    ]
 
 
 def test_a_read_that_fails_gives_its_reader_back(monkeypatch: pytest.MonkeyPatch):
