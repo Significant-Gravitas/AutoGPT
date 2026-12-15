@@ -795,7 +795,11 @@ async def list_expert_runs(
         ),
         _classify_run_outputs(execution_ids),
     )
-    reviewing = {review["graphExecId"] for review in waiting_reviews}
+    reviewing = {
+        graph_exec_id
+        for review in waiting_reviews
+        if (graph_exec_id := review.get("graphExecId"))
+    }
 
     return [
         _to_expert_run(
