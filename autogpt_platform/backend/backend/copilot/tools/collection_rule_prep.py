@@ -62,7 +62,7 @@ async def rule_workflow(
     )
     if missing:
         raise AccountsMissing(
-            f"{name} needs {', '.join(missing)} connected before a rule can " "run it",
+            f"{name} needs {', '.join(missing)} connected before a rule can run it",
             name,
             graph,
             credentials,

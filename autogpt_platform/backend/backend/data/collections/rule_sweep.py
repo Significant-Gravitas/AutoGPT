@@ -72,7 +72,7 @@ async def restart_lost_rule_starts(now: datetime | None = None) -> list[RuleStar
     return await rule_dispatch.with_inputs(taken)
 
 
-async def _retake(fire_id: str, now: datetime, owner_on: bool) -> _Taken | None:
+async def _retake(fire_id: str, now: datetime, owner_on: bool | None) -> _Taken | None:
     async with transaction() as tx:
         fire = await CollectionRuleFire.prisma(tx).find_first(
             where={"id": fire_id, "status": "claimed"}
@@ -101,7 +101,7 @@ async def _started_run(tx: Any, fire: CollectionRuleFire) -> str | None:
 
 
 async def _claim_again(
-    tx: Any, fire: CollectionRuleFire, now: datetime, owner_on: bool
+    tx: Any, fire: CollectionRuleFire, now: datetime, owner_on: bool | None
 ) -> _Taken | None:
     rule = await CollectionRule.prisma(tx).find_unique(
         where={"id": fire.ruleId}, include={"Collection": True}
@@ -109,6 +109,8 @@ async def _claim_again(
     if rule is None or not rule.enabled or rule.pausedReason:
         await _settle(tx, fire, "failed", error="The rule was off when it was retried")
         return None
+    if owner_on is None:
+        return None  # No answer from the flag: left claimed for the next sweep.
     if not owner_on:
         await _settle(tx, fire, "failed", error=OWNER_OFF)
         return None

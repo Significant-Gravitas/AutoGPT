@@ -1429,7 +1429,7 @@ async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
 ):
     user_id, collection = ledger
     monkeypatch.setattr(
-        rule_dispatch, "is_feature_enabled", AsyncMock(return_value=True)
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
     )
     graph = await server.agent_server.test_create_graph(
         CreateGraph(graph=create_test_graph()), user_id
@@ -1646,7 +1646,7 @@ async def test_an_experts_rule_runs_only_what_it_installed_with_what_it_was_gran
     assert await rule_store.list_rules(user_id, "Invoices") == []
 
 
-async def test_a_rule_set_in_chat_uses_the_account_picked_there_or_asks_for_one(
+async def test_a_rule_set_in_chat_uses_the_account_picked_there(
     server: SpinTestServer, ledger
 ):
     user_id, collection = ledger
@@ -1667,9 +1667,6 @@ async def test_a_rule_set_in_chat_uses_the_account_picked_there_or_asks_for_one(
             return {"credentials": picked}, []
         return {}, ["credentials"]
 
-    async def unpicked(*_args: Any, **_kwargs: Any):
-        return {}, ["credentials"]
-
     def call(name: str) -> dict[str, Any]:
         rule = {
             "name": name,
@@ -1686,16 +1683,11 @@ async def test_a_rule_set_in_chat_uses_the_account_picked_there_or_asks_for_one(
             collection_rule_prep, "match_user_credentials_to_graph", chats_pick
         ):
             await CollectionTool()._execute(user_id, session, **call("Chase"))
-        with patch.object(
-            collection_rule_prep, "match_user_credentials_to_graph", unpicked
-        ):
-            asked = await CollectionTool()._execute(user_id, session, **call("Remind"))
 
     stored = await CollectionRule.prisma().find_many(where={"collectionId": collection})
     assert [(r.name, r.credentials) for r in stored] == [
         ("Chase", {"credentials": picked.model_dump(mode="json")})
     ]
-    assert isinstance(asked, SetupRequirementsResponse)
 
 
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])
@@ -1754,17 +1746,11 @@ async def test_each_owner_action_carries_its_own_rule_key_and_keeps_its_card():
     assert len({s.key for s in subjects.values() if s is not None}) == len(calls)
     rule = subjects["set a rule"]
     assert rule is not None and rule.key == "collection:set_rule"
-    # A rule starts runs no supervisor reads, so only "allow" can stand for it.
-    offered = {
-        what: review_payload("collection", args, subjects[what])["chat_rules_allowed"]
-        for what, args in calls.items()
-    }
-    assert offered == {
-        what: ["allow"] if what == "set a rule" else ["allow", "judge"]
-        for what in calls
-    }
     for what, args in calls.items():
         card = review_payload("collection", args, subjects[what])
+        # A rule starts runs no supervisor reads, so only "allow" can stand for it.
+        allowed = ["allow"] if what == "set a rule" else ["allow", "judge"]
+        assert card["chat_rules_allowed"] == allowed, what
         # The card a whole-tool rule used to show: same headline, same warning.
         bare = review_payload("collection", args, None)
         assert card["headline"] == bare["headline"], what

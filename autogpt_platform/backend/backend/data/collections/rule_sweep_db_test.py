@@ -39,7 +39,7 @@ DRAINED = CLAIMED - timedelta(days=30)
 def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The owners here have Collections; a rule starts nothing for one who doesn't."""
     monkeypatch.setattr(
-        rule_dispatch, "is_feature_enabled", AsyncMock(return_value=True)
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
     )
 
 
@@ -80,14 +80,34 @@ async def test_a_claim_younger_than_a_start_can_take_is_left_alone(user_id: str)
 
 
 async def test_a_run_that_started_but_lost_its_record_is_recorded_not_restarted(
-    user_id: str,
+    user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
     lost = await _lost_claim(user_id)
     run = await _its_run(user_id, lost)
+    real = history.rule_ran
+    tries: list[str] = []
 
+    async def fails_once(*args: Any, **kwargs: Any) -> None:
+        tries.append(run)
+        if len(tries) == 1:
+            raise ConnectionError("lost")
+        await real(*args, **kwargs)
+
+    # The record and its history commit together: a failed history write leaves it.
+    monkeypatch.setattr(history, "rule_ran", fails_once)
     assert await _swept(user_id, LATER) == []
     fire = await CollectionRuleFire.prisma().find_unique(where={"id": lost.fire_id})
+    assert fire is not None and fire.status == "claimed"
+    assert await _swept(user_id, LATER + timedelta(minutes=5)) == []
+
+    fire = await CollectionRuleFire.prisma().find_unique(where={"id": lost.fire_id})
     assert fire is not None and (fire.status, fire.runId) == ("started", run)
+    assert (
+        await CollectionRowChange.prisma().count(
+            where={"userId": user_id, "kind": "rule_ran"}
+        )
+        == 1
+    )
 
 
 async def test_two_sweeps_at_once_start_a_lost_run_once(
@@ -119,36 +139,6 @@ async def test_two_sweeps_at_once_start_a_lost_run_once(
         await asyncio.gather(*sweeps, return_exceptions=True)
 
     assert len([s for found in done for s in found if s.user_id == user_id]) == 1
-
-
-async def test_a_recovered_start_and_its_history_commit_together(
-    user_id: str, monkeypatch: pytest.MonkeyPatch
-):
-    lost = await _lost_claim(user_id)
-    run = await _its_run(user_id, lost)
-    real = history.rule_ran
-    tries: list[str] = []
-
-    async def fails_once(*args: Any, **kwargs: Any) -> None:
-        tries.append(run)
-        if len(tries) == 1:
-            raise ConnectionError("lost")
-        await real(*args, **kwargs)
-
-    monkeypatch.setattr(history, "rule_ran", fails_once)
-    await _swept(user_id, LATER)
-    fire = await CollectionRuleFire.prisma().find_unique(where={"id": lost.fire_id})
-    assert fire is not None and fire.status == "claimed"
-    await _swept(user_id, LATER + timedelta(minutes=5))
-
-    fire = await CollectionRuleFire.prisma().find_unique(where={"id": lost.fire_id})
-    assert fire is not None and (fire.status, fire.runId) == ("started", run)
-    assert (
-        await CollectionRowChange.prisma().count(
-            where={"userId": user_id, "kind": "rule_ran"}
-        )
-        == 1
-    )
 
 
 async def test_one_unreadable_row_does_not_lose_the_other_restarts(
@@ -192,24 +182,33 @@ async def test_one_failed_retake_keeps_the_others(
     assert [s.inputs for s in await _swept(user_id, LATER)] == [{"deal": "Renewal"}]
 
 
+@pytest.mark.parametrize(
+    "read, left",
+    [
+        ((False, True), ("failed", rule_sweep.OWNER_OFF)),
+        # No answer is no "off": the fire stays claimed for the next sweep.
+        ((False, False), ("claimed", None)),
+    ],
+    ids=["off", "unanswered"],
+)
 async def test_a_lost_run_is_not_started_again_once_its_owner_has_collections_off(
-    user_id: str, monkeypatch: pytest.MonkeyPatch
+    user_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    read: tuple[bool, bool],
+    left: tuple[str, str | None],
 ):
     lost = await _lost_claim(user_id)
 
-    async def collections_for(flag: Flag, owner: str, default: bool = False) -> bool:
-        return owner != user_id
+    async def collections_for(flag: Flag, owner: str) -> tuple[bool, bool]:
+        return read if owner == user_id else (True, True)
 
     monkeypatch.setattr(
-        rule_dispatch, "is_feature_enabled", AsyncMock(side_effect=collections_for)
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(side_effect=collections_for)
     )
 
     assert await _swept(user_id, LATER) == []
     fire = await CollectionRuleFire.prisma().find_unique(where={"id": lost.fire_id})
-    assert fire is not None and (fire.status, fire.error) == (
-        "failed",
-        rule_sweep.OWNER_OFF,
-    )
+    assert fire is not None and (fire.status, fire.error) == left
 
 
 async def _lost_claim(user_id: str) -> RuleStart:

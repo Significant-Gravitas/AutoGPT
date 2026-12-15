@@ -9,6 +9,7 @@ from backend.copilot.context import is_unattended_turn
 from backend.copilot.gate.policy import Effect, is_irreversible
 from backend.copilot.gate.subject import Subject
 from backend.copilot.model import ChatSession
+from backend.data.collections.fields import FieldSet
 from backend.data.collections.model import (
     KEY_TYPES,
     MAX_COLLECTIONS_PER_USER,
@@ -19,7 +20,6 @@ from backend.data.collections.model import (
     OTTO,
     OWNER,
     CollectionError,
-    CollectionField,
     CollectionInfo,
     CollectionRowRecord,
     Condition,
@@ -804,28 +804,24 @@ def _named_by_owner(
 ) -> bool:
     """A field the owner named, or a link of theirs to a field they named; a
     field's whole name wins over a link path, as the rule reads it."""
-    whole = _field_named(own, source)
+    whole = _fields(own).find(source)
     if whole is not None or "." not in source:
         return whole is not None and not whole.named_from_outside
     link_name, _, hop = source.partition(".")
-    link = _field_named(own, link_name)
+    link = _fields(own).find(link_name)
     if link is None or link.named_from_outside or link.target is None:
         return False
-    read = _field_named(by_id.get(link.target), hop)
+    read = _fields(by_id.get(link.target)).find(hop)
     return read is not None and not read.named_from_outside
 
 
 def _value_outside(rule: CollectionRuleInfo, own: CollectionInfo | None) -> bool:
-    field = _field_named(own, rule.field or "")
+    field = _fields(own).find(rule.field or "")
     return field is None or field.named_from_outside or rule.value in field.options
 
 
-def _field_named(
-    collection: CollectionInfo | None, name: str
-) -> CollectionField | None:
-    if collection is None:
-        return None
-    return next((f for f in collection.fields if name in (f.name, *f.aliases)), None)
+def _fields(collection: CollectionInfo | None) -> FieldSet:
+    return FieldSet(collection.fields if collection else [])
 
 
 def _owner_rule(action: str, args: dict[str, Any]) -> str:

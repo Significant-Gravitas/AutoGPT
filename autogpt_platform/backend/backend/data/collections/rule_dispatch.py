@@ -9,6 +9,7 @@ whose owner no longer has Collections starts nothing, and its changes are not
 replayed either.
 """
 
+import asyncio
 import logging
 import uuid
 from collections import defaultdict
@@ -25,7 +26,7 @@ from prisma.models import (
 )
 
 from backend.data.db import query_raw_with_schema, transaction
-from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.util.feature_flag import Flag, evaluate_feature_flag
 
 from . import history, links, rules
 from .fields import FieldSet, stored_fields
@@ -41,6 +42,8 @@ from .rule_store import GONE_WORKFLOW
 logger = logging.getLogger(__name__)
 
 CLAIM_BATCH = 200
+# All owners' flags are read at once, inside the claim's transaction.
+FLAG_READ_TIMEOUT_SECONDS = 5.0
 _COUNTED = ["claimed", "started"]
 UNREADABLE_ROW = "Couldn't read the row's values for the workflow"
 
@@ -93,7 +96,10 @@ async def claim_rule_starts(
             by_collection[rule.collectionId].append(rule)
         paused: set[str] = set()
         claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
+        unanswered: list[str] = []
         for change in changes:
+            if allowed[change.userId] is None:
+                unanswered.append(change.id)
             if not allowed[change.userId]:
                 continue
             for rule in by_collection[change.collectionId]:
@@ -102,17 +108,30 @@ async def claim_rule_starts(
                 found = await _claim(tx, rule, change, now, paused)
                 if found is not None:
                     claimed.append((*found, rule))
+        if unanswered:
+            # A flag read with no answer is no "off": those changes wait for a later pass.
+            await CollectionRowChange.prisma(tx).update_many(
+                where={"id": {"in": unanswered}}, data={"ruleCheck": True}
+            )
     # Read once committed: a link's other row is read outside the transaction.
     return await with_inputs(claimed)
 
 
-async def collections_on(owners: Iterable[str]) -> dict[str, bool]:
-    """Whether each owner has Collections; a rule starts nothing while its
-    owner doesn't. One lookup an owner a pass."""
-    return {
-        owner: await is_feature_enabled(Flag.COLLECTIONS, owner, default=False)
-        for owner in sorted(set(owners))
-    }
+async def collections_on(owners: Iterable[str]) -> dict[str, bool | None]:
+    """Whether each owner has Collections, None where the flag gave no answer; a
+    rule starts nothing while its owner doesn't. One lookup an owner a pass."""
+    named = sorted(set(owners))
+    return dict(zip(named, await asyncio.gather(*map(_collections_flag, named))))
+
+
+async def _collections_flag(owner: str) -> bool | None:
+    try:
+        async with asyncio.timeout(FLAG_READ_TIMEOUT_SECONDS):
+            on, answered = await evaluate_feature_flag(Flag.COLLECTIONS, owner)
+    except TimeoutError:
+        logger.warning(f"Collections flag read for {owner} timed out")
+        return None
+    return on if answered else None
 
 
 async def with_inputs(

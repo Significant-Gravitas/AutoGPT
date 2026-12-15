@@ -55,7 +55,7 @@ TEXT, NUMBER, SELECT = FieldType.TEXT, FieldType.NUMBER, FieldType.SELECT
 def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The owners here have Collections; a rule starts nothing for one who doesn't."""
     monkeypatch.setattr(
-        rule_dispatch, "is_feature_enabled", AsyncMock(return_value=True)
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
     )
 
 
@@ -567,6 +567,8 @@ async def test_a_started_run_shows_on_the_rows_history(
     await _add(user_id, "Annual plan")
     (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
     run = await _start(start)
+    # The client retries a call whose answer was lost after it committed.
+    await rule_dispatch.rule_started(start.fire_id, run)
 
     row = await db.get_row(user_id, deals, key="Annual plan")
     assert row is not None
@@ -599,6 +601,8 @@ async def test_a_rule_is_checked_against_the_collection_and_the_workflow(
         )
         with pytest.raises(CollectionError, match=match):
             await rule_store.set_rule(user_id, deals, spec, _requiring(workflow))
+    with pytest.raises(ValidationError, match="A rule needs a name"):
+        RuleSpec(name="   ", event="row_added", workflow=workflow.library_agent_id)
     for n in range(5):
         await _rule(user_id, workflow, f"Rule {n}", "row_added", inputs={})
     with pytest.raises(CollectionError, match="5 rules"):
@@ -660,45 +664,43 @@ async def test_another_users_collection_takes_no_rule_from_them(
     assert [r.name for r in await rule_store.list_rules(user_id, deals)] == ["Welcome"]
 
 
+@pytest.mark.parametrize(
+    "read, started_later",
+    [
+        # A real "off" checks off what it skips, so nothing replays.
+        ((False, True), ["Renewal"]),
+        # A read PostHog didn't answer is no "off": the change waits for its answer.
+        ((False, False), ["Annual plan", "Renewal"]),
+    ],
+    ids=["off", "unanswered"],
+)
 async def test_a_rule_starts_nothing_while_its_owner_has_collections_off(
-    user_id: str, deals: str, workflow: RuleWorkflow, monkeypatch: pytest.MonkeyPatch
+    user_id: str,
+    deals: str,
+    workflow: RuleWorkflow,
+    monkeypatch: pytest.MonkeyPatch,
+    read: tuple[bool, bool],
+    started_later: list[str],
 ):
-    """What it skips is checked off, so nothing replays when it is back on."""
     await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
     await _add(user_id, "Annual plan")
 
-    async def collections_for(flag: Flag, owner: str, default: bool = False) -> bool:
-        return owner != user_id
+    async def collections_for(flag: Flag, owner: str) -> tuple[bool, bool]:
+        return read if owner == user_id else (True, True)
 
     off = AsyncMock(side_effect=collections_for)
-    monkeypatch.setattr(rule_dispatch, "is_feature_enabled", off)
+    monkeypatch.setattr(rule_dispatch, "evaluate_feature_flag", off)
     skipped = await rule_dispatch.claim_rule_starts(now=NOW)
     monkeypatch.setattr(
-        rule_dispatch, "is_feature_enabled", AsyncMock(return_value=True)
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
     )
     await _add(user_id, "Renewal")
     later = await rule_dispatch.claim_rule_starts(now=NOW)
 
     assert [s for s in skipped if s.user_id == user_id] == []
-    off.assert_any_await(Flag.COLLECTIONS, user_id, default=False)
-    assert [s.inputs for s in later if s.user_id == user_id] == [{"deal": "Renewal"}]
-    assert await CollectionRuleFire.prisma().count(where={"userId": user_id}) == 1
-
-
-async def test_a_start_recorded_twice_writes_its_history_once(
-    user_id: str, deals: str, workflow: RuleWorkflow
-):
-    await _rule(user_id, workflow, "Welcome", "row_added", inputs={})
-    await _add(user_id, "Annual plan")
-    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
-    run = await _start(start)
-    # The client retries a call whose answer was lost after it committed.
-    await rule_dispatch.rule_started(start.fire_id, run)
-
-    row = await db.get_row(user_id, deals, key="Annual plan")
-    assert row is not None
-    history = await db.row_history(user_id, deals, row.id)
-    assert [c.kind for c in history] == ["rule_ran", "created"]
+    off.assert_any_await(Flag.COLLECTIONS, user_id)
+    mine = [s.inputs["deal"] for s in later if s.user_id == user_id]
+    assert mine == started_later
 
 
 async def test_a_row_whose_values_cant_be_read_fails_only_its_own_start(
@@ -785,7 +787,7 @@ async def test_a_workflow_otto_starts_in_a_rules_run_keeps_the_rules_depth(
     await _update(user_id, "Annual plan", stage="Closed won")
     (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
     step = await _chat(user_id, run=await _start(start))
-    from_step = await _started_by_otto(user_id, workflow, step)
+    from_step, _ = await _run(user_id, workflow, otto_chat=step)
     await _update(user_id, "Annual plan", run=from_step, stage="Lead")
 
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
@@ -795,8 +797,8 @@ async def test_a_workflow_otto_starts_in_a_rules_run_keeps_the_rules_depth(
     assert (traced.depth, traced.runId) == (1, from_step)
 
     # A workflow Otto starts from a chat nobody's rule runs fires A as before.
-    from_chat = await _started_by_otto(
-        user_id, workflow, await _chat(user_id, run=None)
+    from_chat, _ = await _run(
+        user_id, workflow, otto_chat=await _chat(user_id, run=None)
     )
     await _update(user_id, "Annual plan", run=from_chat, stage="Closed won")
     assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 1
@@ -823,11 +825,6 @@ async def test_a_collection_named_like_another_ones_id_does_not_answer_for_it(
     await Collection.prisma().update(where={"id": deals}, data={"revision": 1})
 
     assert [r.name for r in await rule_store.list_rules(user_id, deals)] == ["Welcome"]
-
-
-async def test_a_rule_name_of_spaces_alone_is_refused():
-    with pytest.raises(ValidationError, match="A rule needs a name"):
-        RuleSpec(name="   ", event="row_added", workflow="workflow-1")
 
 
 async def test_an_experts_rule_starts_its_runs_as_the_expert(
@@ -878,17 +875,22 @@ async def _rule(
     return await rule_store.set_rule(user_id, "Deals", spec, workflow)
 
 
-async def _run(user_id: str, workflow: RuleWorkflow) -> tuple[str, str]:
-    """A run of *workflow* nobody's rule started, and the workflow's graph."""
+async def _run(
+    user_id: str, workflow: RuleWorkflow, otto_chat: str | None = None
+) -> tuple[str, str]:
+    """A run of *workflow* nobody's rule started, or that Otto started from
+    *otto_chat* as run_agent stores one, and the workflow's graph."""
     agent = await LibraryAgent.prisma().find_unique(
         where={"id": workflow.library_agent_id}
     )
     assert agent is not None
+    started = {"triggerSource": COPILOT_TRIGGER, "triggerRef": otto_chat}
     run = await AgentGraphExecution.prisma().create(
         data={
             "agentGraphId": agent.agentGraphId,
             "agentGraphVersion": 1,
             "userId": user_id,
+            **(started if otto_chat else {}),
         }
     )
     return run.id, agent.agentGraphId
@@ -917,24 +919,6 @@ async def _start(start: RuleStart) -> str:
         }
     )
     await rule_dispatch.rule_started(start.fire_id, run.id)
-    return run.id
-
-
-async def _started_by_otto(user_id: str, workflow: RuleWorkflow, chat: str) -> str:
-    """A run of *workflow* Otto started from *chat*, as run_agent stores one."""
-    agent = await LibraryAgent.prisma().find_unique(
-        where={"id": workflow.library_agent_id}
-    )
-    assert agent is not None
-    run = await AgentGraphExecution.prisma().create(
-        data={
-            "agentGraphId": agent.agentGraphId,
-            "agentGraphVersion": 1,
-            "userId": user_id,
-            "triggerSource": COPILOT_TRIGGER,
-            "triggerRef": chat,
-        }
-    )
     return run.id
 
 

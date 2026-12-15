@@ -74,7 +74,8 @@ async def pause_on_removed_fields(
         where={"collectionId": collection.id, "enabled": True, "pausedReason": None}
     )
     for rule in listening:
-        named = [rule.field or "", *(str(v) for v in _as_dict(rule.inputs).values())]
+        inputs = rule.inputs if isinstance(rule.inputs, dict) else {}
+        named = [rule.field or "", *(str(v) for v in inputs.values())]
         # A source is a field's whole name, or a link field and a field it reads.
         read = [fields.find(n) or fields.find(n.partition(".")[0]) for n in named]
         hit = next((f.name for f in read if f is not None and f.name in gone), None)
@@ -166,7 +167,3 @@ async def refresh_active(tx: Any, collection_id: str) -> None:
         collection_id,
         client=tx,
     )
-
-
-def _as_dict(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, dict) else {}
