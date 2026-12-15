@@ -252,11 +252,10 @@ async def test_batch_read_converts_and_walks_a_sub_agent_its_agents_share_once(
         await library_db.get_library_agent(agent_id, user_id) for agent_id in agent_ids
     ]
     # Read one by one, each card walks the shared sub-agent for itself; the
-    # batch walks it once for all three. A bound rather than an equality,
-    # because a read starts background walks of its own and how many land
-    # inside each window is not fixed. The failing-walk test below can compare
-    # exactly, because it counts a walk that raises before anything is
-    # scheduled.
+    # batch walks it once for all of them. The conversion count above pins that
+    # exactly; this is the lookup consequence, compared by direction because a
+    # batch read and a single read do not look a block up the same number of
+    # times per conversion.
     assert 0 < batch_lookups < lookups.pop(ExecuteCodeBlock().id, 0)
     assert [a.model_dump() for a in batch] == [a.model_dump() for a in singles]
     for agent in batch:
@@ -342,13 +341,21 @@ async def test_batch_read_clears_picked_files_in_a_sub_agent_the_reader_does_not
     [agent] = await library_db.create_library_agent(
         caller, reader.id, create_library_agents_for_sub_graphs=False
     )
+    [owner_agent] = await library_db.create_library_agent(
+        caller, owner.id, create_library_agents_for_sub_graphs=False
+    )
     built = mocker.spy(graph_db, "graph_model_reusing_sub_graph_models")
 
     await _get_many.get_library_agents_by_ids([agent.id], reader.id)
+    await _get_many.get_library_agents_by_ids([owner_agent.id], owner.id)
 
-    [graph] = built.spy_return_list
-    [sub_graph] = graph.sub_graphs
-    assert sub_graph.nodes[0].input_default["spreadsheet"] is None
+    # Both directions: clearing every reader's picked files would pass the
+    # first assertion alone.
+    reader_graph, owner_graph = built.spy_return_list
+    [reader_sub_graph] = reader_graph.sub_graphs
+    [owner_sub_graph] = owner_graph.sub_graphs
+    assert reader_sub_graph.nodes[0].input_default["spreadsheet"] is None
+    assert owner_sub_graph.nodes[0].input_default["spreadsheet"] == picked_file
 
 
 def _count_block_lookups(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:

@@ -1,5 +1,6 @@
 import json
 import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -1464,9 +1465,17 @@ async def test_every_version_sharing_a_failing_sub_graph_names_the_same_cause(
     )
 
     assert len(versions) == 3
+    depths = []
     for version in versions:
-        with pytest.raises(ValueError, match="no-such-model"):
+        with pytest.raises(ValueError, match="no-such-model") as raised:
             version.credentials_input_schema
+        depths.append(len(traceback.extract_tb(raised.value.__traceback__)))
+
+    # The first version walks the sub-graph; the rest are told what it raised.
+    # Those retellings cost the same each time: raising one remembered instance
+    # again appends a frame to its traceback, so sharing it across a long
+    # version list would grow the traceback with the list.
+    assert depths[2] == depths[1]
 
 
 @pytest.mark.asyncio(loop_scope="session")

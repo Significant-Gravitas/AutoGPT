@@ -915,10 +915,10 @@ class GraphModel(Graph, GraphMeta):
             if memo is not None and memo.credentials_inputs is not None:
                 credential_data, required_map = memo.credentials_inputs
             else:
-                # What the walk raised names the cause, so a graph sharing this
-                # sub-graph gets that rather than a generic refusal.
+                # A graph sharing this sub-graph is told what the walk raised;
+                # the traceback is cleared because each raise appends a frame.
                 if memo is not None and memo.credentials_inputs_error is not None:
-                    raise memo.credentials_inputs_error
+                    raise memo.credentials_inputs_error.with_traceback(None)
                 try:
                     credential_data, required_map = graph._own_credentials_inputs()
                 except Exception as error:
@@ -2249,6 +2249,8 @@ def graph_model_reusing_sub_graph_models(
     converted once for all of them: pass every call the same, initially empty,
     mapping. A model it hands back to more than one caller must not be edited.
     """
+    # Built before its sub-graphs are attached, because clearing picked files
+    # walks into them and these models are shared with every card reading them.
     model = _graph_model_seen_by(graph, user_id)
     for sub_graph in sub_graphs:
         key = (sub_graph.id, sub_graph.version, sub_graph.userId)
