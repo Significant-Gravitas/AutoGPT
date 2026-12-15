@@ -1496,7 +1496,11 @@ async def test_create_graph_in_library_tags_the_graph_and_entry_with_the_tenant(
     )
 
     create_graph.assert_awaited_once_with(
-        graph_model, "test-user", organization_id="org-1", team_id="team-1"
+        graph_model,
+        "test-user",
+        organization_id="org-1",
+        team_id="team-1",
+        save_key=None,
     )
     assert create_entry.await_args.kwargs["organization_id"] == "org-1"
     assert create_entry.await_args.kwargs["team_id"] == "team-1"
