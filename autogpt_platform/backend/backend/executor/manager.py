@@ -1707,12 +1707,14 @@ class ExecutionProcessor:
             nonlocal outputs
             outputs += 1
             # Checked in its call: refused once the run's user has no access
-            # where it runs.
+            # where it runs. Keyed by an id minted once per output, so a
+            # resend after a lost answer stores it once.
             with _acting_for_the_run(node_exec.user_id, node_exec.execution_context):
                 await db_client.upsert_execution_output(
                     node_exec_id=node_exec.node_exec_id,
                     output_name=output_name,
                     output_data=output_data,
+                    output_id=str(uuid.uuid4()),
                 )
             if exec_update := await db_client.get_node_execution(
                 node_exec.node_exec_id
@@ -2291,6 +2293,7 @@ class ExecutionProcessor:
                             node_exec_id=queued_node_exec.node_exec_id,
                             output_name="error",
                             output_data=LOCKS_HELD_AT_BILLING,
+                            output_id=str(uuid.uuid4()),
                         )
                     except Exception:
                         log_metadata.exception(
@@ -2315,6 +2318,7 @@ class ExecutionProcessor:
                         node_exec_id=node_exec_id,
                         output_name="error",
                         output_data=str(error),
+                        output_id=str(uuid.uuid4()),
                     )
                     update_node_execution_status(
                         db_client=db_client,

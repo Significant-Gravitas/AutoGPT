@@ -376,8 +376,7 @@ async def live_request_transaction(
                         "A lock this call needs stayed held for "
                         f"{OUTSIDE_REQUEST_LOCK_TIMEOUT.total_seconds():g}s"
                     )
-                    busy.lock = _waiting_for_lock.get() or "work"
-                    _waiting_for_lock.set(None)
+                    busy.lock = getattr(error, _WAITED_FOR_LOCK, None) or "work"
                     raise busy from error
                 finally:
                     _active_live_request_transaction.reset(token)
@@ -787,18 +786,28 @@ async def _lock_live_scope(
     if len(keys) > len(_SHARED_LOCKS):
         raise RuntimeError(f"No lock column for {keys[len(_SHARED_LOCKS)]}")
     locks = ", ".join(_SHARED_LOCKS[: len(keys)])
-    waiting = _waiting_for_lock.set("scope")
-    await client.execute_raw("SELECT " + locks, *keys)
-    _waiting_for_lock.reset(waiting)
+    with _waiting_for("scope"):
+        await client.execute_raw("SELECT " + locks, *keys)
 
 
-# The kind of advisory lock a statement is waiting for: set before it waits
-# and cleared once it has the lock, so a wait past `lock_timeout` names it
-# (`ScopeLocksBusyError.lock`), and one on a lock the write's own statements
-# took finds it unset ("work").
-_waiting_for_lock: ContextVar[str | None] = ContextVar(
-    "waiting_for_advisory_lock", default=None
-)
+# Set on the error of a statement that waited for an advisory lock, to the
+# lock's kind (`_waiting_for`), so a wait past `lock_timeout` is answered
+# busy naming it (`ScopeLocksBusyError.lock`). A wait on a lock the write's
+# own statements took carries none ("work").
+_WAITED_FOR_LOCK = "waited_for_lock"
+
+
+@contextmanager
+def _waiting_for(kind: str) -> Iterator[None]:
+    """Name *kind* on the database error the statement inside raises. The
+    name travels with that error alone, so nothing is left to name another
+    wait once this one ends, however it ends, nor is it lost on its way from
+    a task of its own."""
+    try:
+        yield
+    except DataError as error:
+        setattr(error, _WAITED_FOR_LOCK, kind)
+        raise
 
 
 def _lock_kind(key: str) -> str:
@@ -821,17 +830,16 @@ async def _lock_advisory_scope(
     """*scope*'s advisory lock, then each of *more*'s in the order given, all
     in one statement: exclusive, or *shared*."""
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
-    waiting = _waiting_for_lock.set(_lock_kind(scope))
-    if not more:
-        await client.execute_raw(f"SELECT {lock}(hashtextextended($1, 0))", scope)
-    else:
-        await client.execute_raw(
-            f"SELECT {lock}(hashtextextended(k.key, 0)) "
-            "FROM unnest($1::text[]) WITH ORDINALITY AS k(key, position) "
-            "ORDER BY k.position",
-            [scope, *more],
-        )
-    _waiting_for_lock.reset(waiting)
+    with _waiting_for(_lock_kind(scope)):
+        if not more:
+            await client.execute_raw(f"SELECT {lock}(hashtextextended($1, 0))", scope)
+        else:
+            await client.execute_raw(
+                f"SELECT {lock}(hashtextextended(k.key, 0)) "
+                "FROM unnest($1::text[]) WITH ORDINALITY AS k(key, position) "
+                "ORDER BY k.position",
+                [scope, *more],
+            )
 
 
 async def lock_live_org_scope(client: Prisma, organization_id: str) -> None:

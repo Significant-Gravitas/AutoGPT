@@ -24,6 +24,7 @@ from backend.data.lease_mode import is_unheld, leases_off, new_unheld_lease_id
 from backend.data.tenancy import ResourceAccess, context_without_live_tenancy_scopes
 from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import NotFoundError
+from backend.util.rpc_metrics import answering_attempt
 
 logger = logging.getLogger(__name__)
 
@@ -408,10 +409,13 @@ def context_without_live_leases() -> Context:
     leases, the barriers and the request's record held around it
     (`context_without_live_tenancy_scopes`), and without the scope its
     writes were made for (`backend.data.acting_for`), so the work names its
-    own."""
+    own. Nor is it the resend of the call it was started in
+    (`backend.data.keyed_writes.answering_a_resend`): its writes are first
+    sends of their own."""
     context = context_without_live_tenancy_scopes()
     context.run(_active_live_resource_leases.set, ())
     context.run(forget_acting_for)
+    context.run(answering_attempt.set, 1)
     return context
 
 

@@ -16,7 +16,6 @@ from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 import pytest_asyncio
 from prisma.enums import CreditTransactionType
@@ -26,12 +25,14 @@ from prisma.models import CreditTransaction, OrgBalance, OrgCreditTransaction
 from backend.api.request_path.conftest import Accounts
 from backend.data import credit
 from backend.data.acting_for import acting_for
-from backend.data.checked_writes_test_support import database_manager
+from backend.data.checked_writes_test_support import (
+    LosesTheFirstAnswer,
+    database_manager,
+)
 from backend.data.credit import UsageTransactionMetadata, UserCredit
 from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.data.org_credit import get_org_credits, spend_org_credits
-from backend.data.scoped_writes_test import AnotherProcess
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -41,26 +42,6 @@ SPEND = UsageTransactionMetadata(
 COST = 600
 # Far above anything here takes, so a wrong answer fails rather than hangs.
 WAIT = timedelta(seconds=30)
-
-
-class _LosesTheFirstAnswer(AnotherProcess):
-    """Serves the app as another process would, but loses the answer to the
-    first call of *method* on its way back: the call is made and committed,
-    and the client sees the connection drop, as a lost answer looks, so it
-    sends the call again."""
-
-    def __init__(self, app, method: str) -> None:
-        super().__init__(app)
-        self.method = method
-        self.lost: list[str] = []
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        response = await super().handle_async_request(request)
-        if request.url.path.endswith(f"/{self.method}") and not self.lost:
-            self.lost.append(self.method)
-            await response.aclose()
-            raise httpx.ReadError("the answer was lost", request=request)
-        return response
 
 
 class _Ledger:
@@ -234,7 +215,7 @@ async def test_a_spend_whose_answer_is_lost_is_sent_again_and_debited_once(
     second debit is rolled back on the key, or only once, when the balance
     refuses it."""
     await ledger.opened(balance)
-    transport = _LosesTheFirstAnswer(
+    transport = LosesTheFirstAnswer(
         DatabaseManager().build_fastapi_app(), ledger.method
     )
 

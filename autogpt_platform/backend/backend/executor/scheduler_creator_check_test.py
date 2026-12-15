@@ -5,8 +5,9 @@ validation, holding nothing across either. A change that lands between that
 check and the write leaves a job that can't run, since every fire checks its
 run again."""
 
-import asyncio
+from collections.abc import Coroutine
 from datetime import datetime, timezone
+from typing import Any, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -28,6 +29,22 @@ _CREATE = {
     "organization_id": "org-1",
     "team_id": "team-1",
 }
+
+T = TypeVar("T")
+
+
+def _run_to_its_end(
+    coroutine: Coroutine[Any, Any, T], *_args: Any, **_kwargs: Any
+) -> T:
+    """`run_async` for this test: run *coroutine* to its end, stepped by hand.
+    It awaits only stand-ins, which never suspend, so it needs no event loop;
+    `asyncio.run` would make one and then unset the thread's."""
+    try:
+        coroutine.send(None)
+    except StopIteration as finished:
+        return finished.value
+    coroutine.close()
+    raise AssertionError("The coroutine suspended: it awaits more than stand-ins")
 
 
 def _job() -> MagicMock:
@@ -65,11 +82,7 @@ def test_a_job_is_written_only_while_its_creator_may_run_workflows_there(
             "get_database_manager_async_client",
             return_value=MagicMock(has_live_resource_access=access),
         ),
-        patch.object(
-            scheduler_module,
-            "run_async",
-            side_effect=lambda coroutine, *_args, **_kwargs: asyncio.run(coroutine),
-        ),
+        patch.object(scheduler_module, "run_async", side_effect=_run_to_its_end),
         patch.object(
             execution_utils, "validate_and_construct_node_execution_input", validate
         ),

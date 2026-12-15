@@ -17,6 +17,7 @@ exit so an in-flight write is not cut off by shutdown.
 """
 
 import logging
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -88,6 +89,9 @@ def _write_activity_event(record: ScheduleCreatedRecord) -> None:
                     "is_recurring": record.cron is not None,
                 },
             ),
+            # Minted once, so the client's resend after a lost answer
+            # records the event once.
+            event_id=str(uuid.uuid4()),
         )
     except Exception:
         logger.warning(

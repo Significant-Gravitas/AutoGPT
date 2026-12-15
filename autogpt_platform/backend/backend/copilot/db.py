@@ -24,6 +24,8 @@ from pydantic import BaseModel
 
 from backend.data import db
 from backend.data.expert_attribution import resolve_attributable_expert
+from backend.data.keyed_writes import answering_a_resend, created_once
+from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import live_resource_access_barrier
 from backend.util.exceptions import (
     ExpertNotFoundError,
@@ -349,21 +351,55 @@ async def create_chat_session(
     expert_id: str | None = None,
     title: str | None = None,
 ) -> ChatSessionInfo:
-    """Create a chat session, atomically validating expert attribution."""
-    async with live_resource_access_barrier(
-        user_id, organization_id, team_id, "execute"
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Chat execution access was revoked")
-        return await _create_chat_session_locked(
-            session_id,
-            user_id,
-            organization_id=organization_id,
-            team_id=team_id,
-            metadata=metadata,
-            expert_id=expert_id,
-            title=title,
+    """Create a chat session, atomically validating expert attribution.
+
+    *session_id*, minted by the caller once per chat, is the row's id: a
+    resend of this call, made when its answer was lost, finds the chat its
+    first send made and answers with it (`created_once`), where it would
+    otherwise be refused on the id. Only the chat this call makes is its own:
+    in the scope it names, as the database stores it (a personal organization
+    named without a team is its default team), for its expert, and with the
+    metadata and title it writes. A chat under the id that differs in any of
+    them was made by another create, which this one is refused against on the
+    id (`UniqueViolationError`), as before."""
+
+    async def made() -> ChatSessionInfo | None:
+        stored_org, stored_team = await canonical_personal_scope(
+            organization_id or None, team_id or None
         )
+        chat = await PrismaChatSession.prisma().find_first(
+            where={
+                "id": session_id,
+                "userId": user_id,
+                "organizationId": stored_org,
+                "teamId": stored_team,
+                "expertId": expert_id or None,
+                **({"title": title} if title else {}),
+            }
+        )
+        if chat is None:
+            return None
+        found = ChatSessionInfo.from_db(chat)
+        asked = ChatSessionMetadata.model_validate(_stored_metadata(metadata).data)
+        return found if found.metadata == asked else None
+
+    async def make() -> ChatSessionInfo:
+        async with live_resource_access_barrier(
+            user_id, organization_id, team_id, "execute"
+        ) as allowed:
+            if not allowed:
+                raise NotAuthorizedError("Chat execution access was revoked")
+            return await _create_chat_session_locked(
+                session_id,
+                user_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                metadata=metadata,
+                expert_id=expert_id,
+                title=title,
+            )
+
+    return await created_once(session_id, made, make)
 
 
 async def _create_chat_session_locked(
@@ -440,9 +476,14 @@ def _chat_session_create_input(
         **({"teamId": team_id} if team_id else {}),
         **({"expertId": expert_id} if expert_id else {}),
         **({"title": title} if title else {}),
-        metadata=SafeJson(_persisted_metadata(metadata).model_dump()),
+        metadata=_stored_metadata(metadata),
     )
     return data
+
+
+def _stored_metadata(metadata: ChatSessionMetadata | None) -> SafeJson:
+    """The metadata column as a create writes it."""
+    return SafeJson(_persisted_metadata(metadata).model_dump())
 
 
 def _persisted_metadata(metadata: ChatSessionMetadata | None) -> ChatSessionMetadata:
@@ -546,7 +587,12 @@ async def update_chat_session_title(
             guard so auto-generated titles never overwrite a user-set title.
 
     Returns True if a row was updated, False otherwise (session not found,
-    wrong user, or — when only_if_empty — title was already set).
+    wrong user, or — when only_if_empty — title was already set). With
+    only_if_empty, a title already set to this one is True too: a resend of
+    this call, made by its client when the answer was lost, finds the title
+    its first send set. That holds for any send, not only a resend
+    (`answering_a_resend`): the chat has the title this call asked for, so
+    its caller caching it caches what is stored.
     """
     where: ChatSessionWhereInput = {"id": session_id, "userId": user_id}
     if only_if_empty:
@@ -555,7 +601,12 @@ async def update_chat_session_title(
         where=where,
         data={"title": title, "updatedAt": datetime.now(UTC)},
     )
-    return result > 0
+    if result > 0 or not only_if_empty:
+        return result > 0
+    titled = await PrismaChatSession.prisma().find_first(
+        where={"id": session_id, "userId": user_id}
+    )
+    return titled is not None and titled.title == title
 
 
 async def update_chat_session_pinned(
@@ -723,6 +774,21 @@ async def add_chat_message(
     Prisma generates one.  ``metadata`` is a generic per-row JSONB bag
     used by the queue path to stash dispatcher payload on the user
     row that triggered a queued turn.
+
+    A ``message_id`` already saved raises ``UniqueViolationError``, which the
+    queue reads as a second submit of the same message, except on a resend of
+    this call (`answering_a_resend`): its client sent it again when the
+    answer was lost, and the row there at that id, session and sequence is
+    the one the first send saved, which is the answer.
+
+    A second submit whose first attempt could not connect arrives as a
+    resend too. At the place in the chat where the first submit saved the
+    message, it is answered with that row instead of being refused, and its
+    caller goes on as if it had saved it; the message is still saved once.
+    The queue saves two submits of one chat at different places while it
+    holds the chat's lock (``turn_queue.enqueue_turn``), so it drops the
+    second then. A browser's two clicks never meet this: the chat route
+    saves with its own database client, where every call is a first send.
     """
     # Build ChatMessageCreateInput with only non-None values
     # (Prisma TypedDict rejects optional fields set to None)
@@ -757,13 +823,28 @@ async def add_chat_message(
         data["Author"] = {"connect": {"id": author_user_id}}
 
     # Run message create and session timestamp update in parallel for lower latency
-    _, message = await asyncio.gather(
-        PrismaChatSession.prisma().update(
-            where={"id": session_id},
-            data={"updatedAt": datetime.now(UTC)},
-        ),
-        PrismaChatMessage.prisma().create(data=data),
-    )
+    try:
+        _, message = await asyncio.gather(
+            PrismaChatSession.prisma().update(
+                where={"id": session_id},
+                data={"updatedAt": datetime.now(UTC)},
+            ),
+            PrismaChatMessage.prisma().create(data=data),
+        )
+    except UniqueViolationError:
+        if message_id is None or not answering_a_resend():
+            raise
+        saved = await PrismaChatMessage.prisma().find_first(
+            where={
+                "id": message_id,
+                "sessionId": session_id,
+                "sequence": sequence,
+                "role": role,
+            }
+        )
+        if saved is None:
+            raise
+        return ChatMessage.from_db(saved)
     return ChatMessage.from_db(message)
 
 
@@ -784,6 +865,13 @@ async def add_chat_messages_batch(
     ``session_fields`` are written by the session update inside the rows'
     transaction, so they land with the rows or not at all (and not without
     rows: the call returns early when there are none).
+
+    A resend of this call (`answering_a_resend`), made by its client when the
+    answer was lost, finds the rows its first send saved: every message
+    carries an id (`_save_session_to_db` mints one for each), so a collision
+    with all of them saved in this session, in this order, is that first
+    send's, and answers with the sequence they start at. On a first send, a
+    message id already saved raises, as a second submit of the same message.
 
     Returns:
         The actual ``start_sequence`` used for the (successful) insert.
@@ -871,21 +959,28 @@ async def add_chat_messages_batch(
                         _save_fields_input(**session_fields.model_dump())
                     )
 
-                # Run create_many and session update in parallel within transaction
-                # Both use the same timestamp for consistency
-                await asyncio.gather(
-                    PrismaChatMessage.prisma(tx).create_many(data=messages_data),
-                    PrismaChatSession.prisma(tx).update(
-                        where={"id": session_id},
-                        data=session_data,
-                    ),
+                # The session's row first, then the rows, with the same
+                # timestamp. In this order two saves of one chat at once
+                # queue at the session's row; run together, one could hold
+                # the row the other waits for while waiting for that one's
+                # rows, and the database would end one as a deadlock.
+                await PrismaChatSession.prisma(tx).update(
+                    where={"id": session_id},
+                    data=session_data,
                 )
+                await PrismaChatMessage.prisma(tx).create_many(data=messages_data)
 
             # Return the offset actually used so callers can back-fill
             # in-memory sequences (matters after a retry).
             return start_sequence
 
         except UniqueViolationError as e:
+            # A resend finds the rows its first send saved, whichever of the
+            # two constraints below its insert hit first.
+            if answering_a_resend():
+                saved_at = await _start_of_saved_batch(session_id, messages)
+                if saved_at is not None:
+                    return saved_at
             # Two distinct unique constraints on ``ChatMessage`` can fire here:
             #   - the row ``id``: caller supplied a duplicate PK — this is
             #     the idempotency signal, propagate so the route layer can
@@ -911,6 +1006,36 @@ async def add_chat_messages_batch(
 
     # Should never reach here due to raise in exception handler
     raise RuntimeError(f"Failed to insert messages after {max_retries} attempts")
+
+
+async def _start_of_saved_batch(
+    session_id: str, messages: list[dict[str, Any]]
+) -> int | None:
+    """The sequence *messages* start at, when each carries an id and all are
+    saved in the session under those ids, one after another in this order,
+    as one send of this batch saves them; otherwise None.
+
+    The ids alone tell the batch, not its sequence, roles or content: its
+    first send may have saved it at a later start than the call's
+    ``start_sequence``, after a sequence collision. That holds because the ids are minted for
+    each save (`backend.copilot.model._save_session_to_db`), so rows under
+    them were saved by a send of this save. A caller that reused ids across
+    saves would have a later save answered as this one's resend."""
+    ids = [msg.get("id") for msg in messages]
+    if not ids or not all(isinstance(message_id, str) for message_id in ids):
+        return None
+    saved = {
+        row.id: row.sequence
+        for row in await PrismaChatMessage.prisma().find_many(
+            where={"sessionId": session_id, "id": {"in": ids}}
+        )
+    }
+    if len(saved) != len(ids):
+        return None
+    start = saved[ids[0]]
+    if any(saved[message_id] != start + i for i, message_id in enumerate(ids)):
+        return None
+    return start
 
 
 # WHERE fragment shared by the user-facing session list and its count so
