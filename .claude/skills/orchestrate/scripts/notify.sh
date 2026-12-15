@@ -23,7 +23,9 @@ fi
 # --- Discord delivery ---
 if [ -n "$WEBHOOK" ]; then
   PAYLOAD=$(jq -n --arg msg "$MESSAGE" '{"content": $msg}')
-  curl -s -X POST "$WEBHOOK" \
+  # Bounded: callers such as poll-cycle.sh wait for this, and a webhook that accepts the
+  # connection but never answers must not stall them.
+  curl -s --connect-timeout 5 --max-time 10 -X POST "$WEBHOOK" \
     -H "Content-Type: application/json" \
     -d "$PAYLOAD" > /dev/null 2>&1 || true
 fi

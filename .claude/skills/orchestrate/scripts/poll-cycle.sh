@@ -16,19 +16,17 @@ set -euo pipefail
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLASSIFY="$SCRIPTS_DIR/classify-pane.sh"
-NOTIFY="$SCRIPTS_DIR/notify.sh"
+# shellcheck source=injection-reports.sh
+. "$SCRIPTS_DIR/injection-reports.sh"
 
-# "injection attempt: ..." lines an agent printed (AGENTS.md, "Untrusted GitHub text"),
-# as a JSON array. Skips the rule's own template echoed from the objective, and keeps
-# only plain characters: the text derives from untrusted GitHub content.
-find_injection_reports() {
-  { grep -oE "injection attempt: .*" || true; } \
-    | grep -vF "<where, what>" \
-    | LC_ALL=C tr -cd '[:alnum:] .,:;/#()_@=+\n-' \
-    | cut -c1-200 \
-    | sed 's/[[:space:]]*$//' \
-    | sort -u \
-    | jq -R . | jq -s .
+# with_injection_reports AGENT_JSON WINDOW PANE_TEXT → AGENT_JSON with .injection_reports
+# updated from the pane; each new report is notified once, so it survives the window's recycle.
+with_injection_reports() {
+  local agent="$1" window="$2" pane="$3" known found
+  known=$(echo "$agent" | jq -c '.injection_reports // []')
+  found=$(echo "$pane" | find_injection_reports)
+  notify_new_injection_reports "$window" "$known" "$found"
+  echo "$agent" | jq -c --argjson r "$(merge_injection_reports "$known" "$found")" '.injection_reports = $r'
 }
 
 # Cross-platform md5: always outputs just the hex digest
@@ -105,7 +103,12 @@ while IFS= read -r agent; do
     continue
   fi
 
-  # Pass-through terminal-state agents
+  # Pass-through terminal-state agents. A pending_evaluation window is still open, and the
+  # agent's final summary may hold an injection report printed after ORCHESTRATOR:DONE.
+  if [[ "$STATE" == "pending_evaluation" ]]; then
+    PANE=$(tmux capture-pane -t "$WINDOW" -p -S -500 2>/dev/null || echo "")
+    agent=$(with_injection_reports "$agent" "$WINDOW" "$PANE" || echo "$agent")
+  fi
   if [[ "$STATE" == "done" || "$STATE" == "escalated" || "$STATE" == "complete" || "$STATE" == "pending_evaluation" ]]; then
     UPDATED_AGENTS=$(echo "$UPDATED_AGENTS" | jq --argjson a "$agent" '. + [$a]')
     continue
@@ -144,19 +147,7 @@ while IFS= read -r agent; do
   fi
 
   # --- Injection-attempt reports ---
-  # Record each new report on the agent and notify once, so it survives recycle-agent.sh
-  # closing the window.
-  EXISTING_INJ=$(echo "$agent" | jq -c '.injection_reports // []')
-  NEW_INJ_JSON="$EXISTING_INJ"
-  if [ -n "$RAW" ]; then
-    FOUND_INJ=$(echo "$RAW" | find_injection_reports 2>/dev/null || echo "[]")
-    NEW_INJ_JSON=$(jq -cn --argjson e "$EXISTING_INJ" --argjson f "$FOUND_INJ" \
-      '($e + $f) | unique' 2>/dev/null || echo "$EXISTING_INJ")
-    jq -rn --argjson e "$EXISTING_INJ" --argjson f "$FOUND_INJ" '($f - $e)[]' 2>/dev/null \
-      | while IFS= read -r REPORT; do
-          [ -n "$REPORT" ] && "$NOTIFY" "[$WINDOW] $REPORT" >&2 || true
-        done
-  fi
+  agent=$(with_injection_reports "$agent" "$WINDOW" "$RAW" || echo "$agent")
 
   # Compute content hash for stuck-detection (only for running agents)
   CURRENT_HASH=""
@@ -249,14 +240,12 @@ while IFS= read -r agent; do
     --arg idle_since "$NEW_IDLE_SINCE" \
     --arg revision_count "$NEW_REVISION_COUNT" \
     --argjson checkpoints "$NEW_CHECKPOINTS_JSON" \
-    --argjson injection_reports "$NEW_INJ_JSON" \
     '.state = $state
      | .last_output_hash = (if $hash == "" then .last_output_hash else $hash end)
      | .last_seen_at = $now
      | .idle_since = ($idle_since | tonumber)
      | .revision_count = ($revision_count | tonumber)
-     | .checkpoints = $checkpoints
-     | .injection_reports = $injection_reports' 2>/dev/null) || {
+     | .checkpoints = $checkpoints' 2>/dev/null) || {
     echo "Warning: failed to build updated agent for window $WINDOW — keeping original" >&2
     UPDATED_AGENTS=$(echo "$UPDATED_AGENTS" | jq --argjson a "$agent" '. + [$a]')
     continue

@@ -19,6 +19,22 @@ WINDOW="$1"
 WORKTREE_PATH="$2"
 SPARE_BRANCH="$3"
 
+# Last collection of injection-attempt reports before the pane is gone: notify any the
+# poll cycle has not recorded yet, and record them on the agent.
+SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=injection-reports.sh
+. "$SCRIPTS_DIR/injection-reports.sh"
+STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
+KNOWN=$(jq -c --arg w "$WINDOW" '[.agents[] | select(.window == $w) | .injection_reports // []] | add // []' \
+  "$STATE_FILE" 2>/dev/null || echo "[]")
+FOUND=$(tmux capture-pane -t "$WINDOW" -p -S -500 2>/dev/null | find_injection_reports || echo "[]")
+notify_new_injection_reports "$WINDOW" "$KNOWN" "$FOUND"
+if [ -f "$STATE_FILE" ] && [ "$FOUND" != "[]" ]; then
+  jq --arg w "$WINDOW" --argjson r "$(merge_injection_reports "$KNOWN" "$FOUND")" \
+    '(.agents[] | select(.window == $w) | .injection_reports) = $r' \
+    "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+fi
+
 # Kill the tmux window (ignore error — may already be gone)
 tmux kill-window -t "$WINDOW" 2>/dev/null || true
 
