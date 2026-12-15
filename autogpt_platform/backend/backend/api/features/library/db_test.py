@@ -2727,6 +2727,106 @@ async def test_a_version_move_rekeys_only_the_trigger_config_row(
 
 
 @pytest.mark.asyncio
+async def test_a_move_past_an_intermediate_one_leaves_the_key_on_its_own_version(
+    server: SpinTestServer,
+):
+    """On Postgres: when another activation moves a preset to a version in
+    between mid-move, the preset's stored key still names the trigger node of
+    the version it ends up pinned to, so webhook delivery unwraps its config."""
+    user_id = str(uuid.uuid4())
+    await get_or_create_user({"sub": user_id, "email": f"midmove-{user_id}@x.com"})
+    graph_id = str(uuid.uuid4())
+    for version in (1, 2, 3):
+        await prisma.models.AgentGraph.prisma().create(
+            data={"id": graph_id, "version": version, "userId": user_id}
+        )
+    webhook = await prisma.models.IntegrationWebhook.prisma().create(
+        data={
+            "userId": user_id,
+            "provider": "generic_webhook",
+            "credentialsId": "",
+            "webhookType": "plain",
+            "resource": "",
+            "events": [],
+            "config": "{}",
+            "secret": "",
+            "providerWebhookId": "",
+        }
+    )
+    preset = await prisma.models.AgentPreset.prisma().create(
+        data={
+            "name": "p",
+            "description": "",
+            "userId": user_id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "webhookId": webhook.id,
+        }
+    )
+    # reassign_ids() gives each version its own trigger node, so each version
+    # keys the config differently.
+    node_by_version = {1: "oldnode1-x", 2: "midnode2-x", 3: "newnode3-x"}
+    await prisma.models.AgentNodeExecutionInputOutput.prisma().create(
+        data={
+            "name": library_model.node_input_mask_key(node_by_version[1]),
+            "data": SafeJson({"repo": "a/b"}),
+            "agentPresetId": preset.id,
+            "time": datetime(2026, 1, 1, tzinfo=timezone.utc),
+        }
+    )
+
+    def version_of(version: int):
+        return MagicMock(
+            id=graph_id,
+            version=version,
+            webhook_input_node=MagicMock(
+                id=node_by_version[version], block_id="block-github"
+            ),
+        )
+
+    moved_midway = False
+
+    async def resolve_after_an_intermediate_move(*args, **kwargs):
+        # The v2 move commits between the v3 move's candidate read and its
+        # transaction, which is what leaves the captured v1 key stale.
+        nonlocal moved_midway
+        if not moved_midway:
+            moved_midway = True
+            await db.migrate_webhook_presets_to_new_version(user_id, version_of(2))
+        return version_of(1)
+
+    try:
+        with patch.object(
+            db.graph_db,
+            "get_graph",
+            AsyncMock(side_effect=resolve_after_an_intermediate_move),
+        ):
+            await db.migrate_webhook_presets_to_new_version(user_id, version_of(3))
+        moved = await prisma.models.AgentPreset.prisma().find_unique(
+            where={"id": preset.id}
+        )
+        rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
+            where={"agentPresetId": preset.id}
+        )
+    finally:
+        await prisma.models.AgentNodeExecutionInputOutput.prisma().delete_many(
+            where={"agentPresetId": preset.id}
+        )
+        await prisma.models.AgentPreset.prisma().delete(where={"id": preset.id})
+        await prisma.models.IntegrationWebhook.prisma().delete(where={"id": webhook.id})
+        await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
+
+    assert moved_midway and moved
+    # What delivery does: read the config under the key of the trigger node of
+    # the version the preset is pinned to (integrations/router.py).
+    _, trigger_config = library_model.split_trigger_inputs(
+        {row.name: row.data for row in rows},
+        node_by_version[moved.agentGraphVersion],
+    )
+    assert trigger_config == {"repo": "a/b"}
+
+
+@pytest.mark.asyncio
 async def test_re_adding_a_listing_leaves_another_organizations_entry_alone(mocker):
     """The entry is unique per user, so a re-add from another org would restore
     and hand back a row that org can't see."""
