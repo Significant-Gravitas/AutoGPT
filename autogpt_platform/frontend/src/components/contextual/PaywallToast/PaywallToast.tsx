@@ -28,7 +28,20 @@ export function PlanRequiredDescription() {
     : "Ask whoever runs this server to set one up.";
 }
 
-export function PaywallToastAction() {
+// ChatGPT is the one connection gated on a plan tier rather than on having a
+// plan, so a user who already pays still needs to hear which plan unlocks it.
+export function MaxRequiredDescription() {
+  const isBillingEnabled = useIsBillingEnabled();
+  return isBillingEnabled
+    ? "Use your ChatGPT subscription on Max or higher."
+    : "Ask whoever runs this server to set one up.";
+}
+
+interface ActionProps {
+  label?: string;
+}
+
+export function PaywallToastAction({ label = "See plans" }: ActionProps) {
   const isBillingEnabled = useIsBillingEnabled();
   if (!isBillingEnabled) return null;
   return (
@@ -39,7 +52,7 @@ export function PaywallToastAction() {
       variant="secondary"
       onClick={() => sonnerToast.dismiss(PAYWALL_TOAST_KEY)}
     >
-      See plans
+      {label}
     </Button>
   );
 }
