@@ -85,6 +85,35 @@ async def test_a_change_fires_a_rule_once_however_often_it_is_read(
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
 
 
+async def test_owners_changes_are_claimed_in_turn(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
+    for n in range(4):
+        await _add(user_id, f"Plan {n}")
+    other = await _user()
+    await db.create_collection(
+        other, "Deals", [FieldSpec(name="deal", type=TEXT)], key_field="deal"
+    )
+    await _rule(
+        other,
+        await _workflow(other, "Send welcome pack"),
+        "Welcome",
+        "row_added",
+        inputs={"deal": "deal"},
+    )
+    await _add(other, "Renewal")
+
+    first = await rule_dispatch.claim_rule_starts(limit=2, now=NOW)
+    rest = await rule_dispatch.claim_rule_starts(now=NOW)
+
+    assert sorted((s.user_id == other, s.inputs["deal"]) for s in first) == [
+        (False, "Plan 0"),
+        (True, "Renewal"),
+    ]
+    assert [s.inputs["deal"] for s in rest] == ["Plan 1", "Plan 2", "Plan 3"]
+
+
 async def test_a_field_whose_name_has_a_dot_reaches_the_workflow_as_that_field(
     user_id: str, deals: str, workflow: RuleWorkflow
 ):

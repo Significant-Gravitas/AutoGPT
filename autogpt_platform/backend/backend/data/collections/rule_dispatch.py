@@ -1,7 +1,8 @@
 """The store side of the rule dispatcher.
 
-Changes flagged for rules are claimed oldest first, and each is matched to its
-collection's rules once: a ``CollectionRuleFire`` per (change, rule) is the
+Changes flagged for rules are claimed oldest first, owner by owner in turn, and
+each is matched to its collection's rules once: a ``CollectionRuleFire`` per
+(change, rule) is the
 record that it fired, so a restart or a second pass starts nothing twice. A rule
 over its caps pauses itself, and the changes it skips are not replayed.
 """
@@ -39,12 +40,17 @@ _COUNTED = ["claimed", "started"]
 async def claim_rule_starts(
     limit: int = CLAIM_BATCH, now: datetime | None = None
 ) -> list[RuleStart]:
-    """The runs the oldest flagged changes start, each claimed once."""
+    """The runs the oldest flagged changes of each owner start, each claimed once."""
     now = now or datetime.now(UTC)
     async with transaction() as tx:
+        # Each owner's oldest first, then each owner's next: one owner's backlog
+        # never holds another's changes back.
         found = await query_raw_with_schema(
-            'SELECT "id" FROM {schema_prefix}"CollectionRowChange" WHERE "ruleCheck" '
-            'ORDER BY "at", "id" LIMIT $1 FOR UPDATE SKIP LOCKED',
+            'SELECT "id" FROM {schema_prefix}"CollectionRowChange" WHERE "id" IN ('
+            'SELECT "id" FROM (SELECT "id", "at", row_number() OVER ('
+            'PARTITION BY "userId" ORDER BY "at", "id") AS turn '
+            'FROM {schema_prefix}"CollectionRowChange" WHERE "ruleCheck") flagged '
+            'ORDER BY turn, "at", "id" LIMIT $1) FOR UPDATE SKIP LOCKED',
             limit,
             client=tx,
         )
