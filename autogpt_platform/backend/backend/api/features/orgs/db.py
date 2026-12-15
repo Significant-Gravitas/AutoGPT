@@ -43,7 +43,7 @@ from backend.data.tenancy import (
 )
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
-from . import general_team
+from . import general_team, team_use
 from .general_team import GENERAL_TEAM_NAME, name_default_team_general
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
@@ -338,7 +338,8 @@ _DEFAULT_TEAM: TeamWhereInput = {"isDefault": True, "archivedAt": None}
 _DEFAULT_TEAM_ORDER: list[TeamOrderByInput] = [{"createdAt": "asc"}, {"id": "asc"}]
 
 # A personal org with its default team and that team's active members, which
-# give the team's member count and whether the caller is one of them.
+# give the team's member count and the caller's own membership, with when they
+# last used the team.
 _WITH_DEFAULT_TEAM: OrgMemberInclude = {
     "Org": {
         "include": {
@@ -346,7 +347,12 @@ _WITH_DEFAULT_TEAM: OrgMemberInclude = {
                 "where": _DEFAULT_TEAM,
                 "order_by": _DEFAULT_TEAM_ORDER,
                 "take": 1,
-                "include": {"Members": {"where": {"status": OrgMemberStatus.ACTIVE}}},
+                "include": {
+                    "Members": {
+                        "where": {"status": OrgMemberStatus.ACTIVE},
+                        "include": {"Use": True},
+                    }
+                },
             }
         }
     }
@@ -380,10 +386,13 @@ async def get_personal_org_context(
     if team is None:
         return OrgResponse.from_db(org), None
     members = team.Members or []
+    mine = next((row for row in members if row.userId == user_id), None)
     return OrgResponse.from_db(org), TeamResponse.from_db(
         team,
         member_count=len(members),
-        is_member=any(row.userId == user_id for row in members),
+        is_member=mine is not None,
+        is_team_admin=mine is not None and mine.isAdmin,
+        last_used_at=team_use.last_used_at(mine),
     )
 
 

@@ -54,7 +54,7 @@ export function useShareAgentDialog(agent: LibraryAgent, isOpen: boolean) {
   // Seeing the shares, the server also says whether they may share it, and
   // the team to join first when that would let them.
   const listing = grantsQuery.data;
-  const teamsQuery = useGetV2ListWorkspaces(orgId ?? "", {
+  const teamsQuery = useGetV2ListWorkspaces(orgId ?? "", undefined, {
     query: {
       enabled: isEnabled && Boolean(orgId) && isOpen,
       select: (response) => response.data as TeamResponse[],

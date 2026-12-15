@@ -325,7 +325,7 @@ async def test_someone_who_joins_general_holds_their_organization_role(
     api: httpx.AsyncClient, accounts: Accounts, organizations_on: None
 ) -> None:
     """An organization admin who is also a billing manager joins General as
-    both."""
+    both, and the join answers with General as their list shows it."""
     _, _, org_id, general, _ = await _company(accounts)
     admin = await _in_org(accounts, org_id, is_admin=True, is_billing_manager=True)
 
@@ -335,6 +335,7 @@ async def test_someone_who_joins_general_holds_their_organization_role(
 
     assert joined.status_code == 200, joined.text
     assert await _roles(general, admin.user_id) == ("ACTIVE", True, True)
+    assert (joined.json()["is_member"], joined.json()["is_team_admin"]) == (True, True)
 
 
 async def test_a_transfer_gives_both_owners_their_roles_in_general(
