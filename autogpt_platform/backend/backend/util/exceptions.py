@@ -176,6 +176,13 @@ class GraphNotAccessibleError(NotAuthorizedError):
     """Raised when attempting to execute a graph that is not accessible to the user."""
 
 
+class ScheduleCreatorAccessRevoked(NotAuthorizedError):
+    """The scheduler refused a new schedule because its creator may no longer
+    run workflows where it is made (`scheduler._require_creator_may_run_it`).
+    Its message is written for the person who asked for the schedule; other
+    refusals while scheduling are not, so callers tell this one apart."""
+
+
 class GraphNotInLibraryError(GraphNotAccessibleError):
     """Raised when attempting to execute a graph that is not / no longer in the user's library."""
 

@@ -26,6 +26,7 @@ from backend.util.exceptions import (
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
     NotAuthorizedError,
+    ScheduleCreatorAccessRevoked,
 )
 
 from ._test_data import (
@@ -966,7 +967,9 @@ async def test_a_schedule_the_scheduler_refuses_its_creator_says_why(
         "schedule wasn't created."
     )
     fake_scheduler = AsyncMock()
-    fake_scheduler.add_execution_schedule.side_effect = NotAuthorizedError(refusal)
+    fake_scheduler.add_execution_schedule.side_effect = ScheduleCreatorAccessRevoked(
+        refusal
+    )
 
     with (
         patch(
@@ -990,6 +993,40 @@ async def test_a_schedule_the_scheduler_refuses_its_creator_says_why(
     result = orjson.loads(response.output)
     assert (result["message"], result.get("error")) == (refusal, "not_authorized")
     assert [r for r in caplog.records if r.levelname == "ERROR"] == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_another_refusal_from_the_scheduler_is_answered_as_a_failure(
+    setup_test_data,
+):
+    """A refusal from the scheduler other than its check of the creator's
+    access, such as a job made out for another user, is answered as any
+    other failure is, not passed on word for word as that check's is."""
+    user = setup_test_data["user"]
+    store_submission = setup_test_data["store_submission"]
+    other = "User ID does not match the job's user ID"
+    fake_scheduler = AsyncMock()
+    fake_scheduler.add_execution_schedule.side_effect = NotAuthorizedError(other)
+
+    with patch(
+        "backend.copilot.tools.run_agent.get_scheduler_client",
+        return_value=fake_scheduler,
+    ):
+        response = await RunAgentTool().execute(
+            user_id=user.id,
+            session_id=str(uuid.uuid4()),
+            tool_call_id=str(uuid.uuid4()),
+            username_agent_slug=f"{user.email.split('@')[0]}/{store_submission.slug}",
+            inputs={"test_input": "value"},
+            schedule_name="My Schedule",
+            cron="0 9 * * *",
+            dry_run=False,
+            session=make_session(user_id=user.id),
+        )
+
+    result = orjson.loads(response.output)
+    assert result["message"].startswith("Failed to process request")
+    assert (result["message"], result.get("error")) != (other, "not_authorized")
 
 
 @pytest.mark.asyncio(loop_scope="session")
