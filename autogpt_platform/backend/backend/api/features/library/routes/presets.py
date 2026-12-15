@@ -232,10 +232,9 @@ async def setup_trigger(
             detail=f"Trigger setup is temporarily unavailable: {e}",
         )
     except WebhookRegistrationError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Could not set up the trigger: {e}",
-        )
+        # Its message says what failed already (`triggers._set_up`), as Otto
+        # reads it too.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.patch(
@@ -275,7 +274,8 @@ async def update_preset(
     # update_triggered_preset (see triggers.py) so the copilot update_preset tool
     # reuses the exact same logic. NotFoundError/InvalidInputError are mapped to
     # 404/400 by the global exception handlers; a webhook the provider
-    # wouldn't register (or confirm in time) is a 400, as at setup.
+    # wouldn't register (or confirm in time) is a 400, and setup that is out
+    # of reach a 503, as at setup.
     try:
         return await update_triggered_preset(
             user_id=user_id,
@@ -289,11 +289,13 @@ async def update_preset(
             team_id=ctx.team_id,
             enforce_team_scope=True,
         )
-    except WebhookRegistrationError as e:
+    except WebhookSetupUnavailableError as e:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Could not update the trigger: {e}",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Trigger update is temporarily unavailable: {e}",
         )
+    except WebhookRegistrationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.delete(

@@ -19,6 +19,7 @@ from backend.util.exceptions import (
     MissingConfigError,
     NotAuthorizedError,
     WebhookRegistrationError,
+    WebhookSetupUnavailableError,
 )
 from backend.util.models import MAX_PAGE, Pagination
 
@@ -212,7 +213,74 @@ def test_a_trigger_update_the_provider_refuses_returns_400(
     response = client.patch("/presets/p-1", json={})
 
     assert response.status_code == 400
-    assert "took too long" in response.json()["detail"]
+    assert response.json()["detail"] == (
+        "Could not update trigger configuration: the provider took too long "
+        "to confirm the change. Try again."
+    )
+
+
+def test_a_trigger_update_whose_setup_is_out_of_reach_returns_503(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """Setup that is out of reach for now, such as its lock in Redis, is a
+    503 the person can try again on, on update as it is at setup."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    mocker.patch(
+        "backend.api.features.library.routes.presets.update_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookSetupUnavailableError(
+            "Could not safely lock Telegram webhook setup"
+        ),
+    )
+
+    response = client.patch("/presets/p-1", json={})
+
+    assert (response.status_code, response.json()["detail"]) == (
+        503,
+        "Trigger update is temporarily unavailable: "
+        "Could not safely lock Telegram webhook setup",
+    )
+
+
+def test_a_trigger_setup_the_provider_refuses_says_what_failed_once(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """The refusal's own message says what failed, so the answer is that
+    message, not another "Could not ..." before it."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    presets = "backend.api.features.library.routes.presets"
+    mocker.patch(
+        f"{presets}.graph_db.get_graph", new_callable=AsyncMock, return_value=object()
+    )
+    mocker.patch(
+        f"{presets}.experts_db.resolve_expert_for_graph",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    mocker.patch(
+        f"{presets}.setup_triggered_preset",
+        new_callable=AsyncMock,
+        side_effect=WebhookRegistrationError(
+            "Could not set up webhook: the provider took too long to confirm "
+            "the change. Try again."
+        ),
+    )
+
+    response = client.post(
+        "/presets/setup-trigger",
+        json={
+            "name": "On push",
+            "graph_id": "graph-1",
+            "graph_version": 1,
+            "trigger_config": {},
+        },
+    )
+
+    assert (response.status_code, response.json()["detail"]) == (
+        400,
+        "Could not set up webhook: the provider took too long to confirm the "
+        "change. Try again.",
+    )
 
 
 @pytest.mark.parametrize(
