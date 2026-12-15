@@ -11,11 +11,13 @@ from fastapi import APIRouter, HTTPException, Security
 from prisma.errors import UniqueViolationError
 from prisma.models import OrgInvitation
 
+from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.db import prisma
 from backend.util.exceptions import NotFoundError
 
 from . import db as org_db
 from .model import CreateInvitationRequest, InvitationCreateResponse, InvitationResponse
+from .rollout import require_org_collaboration
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +29,7 @@ INVITATION_TTL_DAYS = 7
 # never run anything there.
 PERSONAL_ORG_INVITE_REFUSED = (
     "A personal organization has a single member. Create a team "
-    "organization, or convert this one, to invite people."
+    "organization to invite people."
 )
 PERSONAL_ORG_JOIN_REFUSED = (
     "This invitation is to a personal organization, which has a single "
@@ -141,6 +143,7 @@ async def list_invitations(
     tags=["orgs", "invitations"],
     status_code=204,
 )
+@org_rollout_cleanup
 async def revoke_invitation(
     org_id: str,
     invitation_id: str,
@@ -204,6 +207,10 @@ async def accept_invitation(
         raise HTTPException(409, detail=PERSONAL_ORG_JOIN_REFUSED)
     if invitation.isBillingManager and not await _inviter_may_grant_billing(invitation):
         raise HTTPException(409, detail=BILLING_INVITE_LAPSED)
+
+    # Joining needs organizations on for the account. A cached no may be older
+    # than the invitation, which can itself turn them on, so it is asked again.
+    await require_org_collaboration(user_id, recheck_refusal=True)
 
     # Add user to org (idempotent — handles race condition from concurrent accepts)
     try:
@@ -284,6 +291,7 @@ async def _inviter_may_grant_billing(invitation: OrgInvitation) -> bool:
     dependencies=[Security(requires_user)],
     status_code=204,
 )
+@org_rollout_cleanup
 async def decline_invitation(
     token: str,
     user_id: Annotated[str, Security(get_user_id)],

@@ -27,6 +27,7 @@ def _deals(*formulas: tuple[str, str]) -> FieldSet:
                 name="Stage", type=FieldType.SELECT, options=["Lead", "Won"]
             ),
             CollectionField(name="won", type=C),
+            CollectionField(name="phone", type=FieldType.PHONE),
             CollectionField(name="opened", type=D),
             CollectionField(name="closed", type=D),
             CollectionField(name="tags", type=FieldType.MULTI_SELECT),
@@ -94,6 +95,7 @@ def _check(expression: str) -> Checked:
         ("{amount} - 1", N),
         ('{Stage} = "won"', C),
         ('Deal & " (" & amount & ")"', T),
+        ('"Call " & phone', T),
         ("if(won, amount, 0)", N),
         ("days_between(opened, closed)", N),
         ("round(amount / 3, 2)", N),

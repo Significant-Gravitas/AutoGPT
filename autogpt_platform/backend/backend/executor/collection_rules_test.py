@@ -20,7 +20,12 @@ OPENAI = {"id": "cred-1", "provider": "openai", "type": "api_key", "title": "Min
 async def test_each_claimed_run_starts_as_the_owner_under_the_rules_trigger(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    db = _db([_start("fire-1", credentials={"credentials": OPENAI}), _start("fire-2")])
+    db = _db(
+        [
+            _start("fire-1", credentials={"credentials": OPENAI}),
+            _start("fire-2", expert_id="expert-scout"),
+        ]
+    )
     monkeypatch.setattr(
         collection_rules, "get_database_manager_async_client", lambda: db
     )
@@ -43,6 +48,11 @@ async def test_each_claimed_run_starts_as_the_owner_under_the_rules_trigger(
         "credentials": CredentialsMetaInput.model_validate(OPENAI)
     }
     assert second.kwargs["trigger_ref"] == "fire-2"
+    # An expert's rule runs as the expert, under its budget and grants.
+    assert (first.kwargs["expert_id"], second.kwargs["expert_id"]) == (
+        None,
+        "expert-scout",
+    )
     db.rule_start_failed.assert_awaited_once_with(
         "fire-1", "Not enough credits to run it"
     )

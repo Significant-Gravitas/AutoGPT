@@ -139,6 +139,31 @@ def test_a_section_that_does_not_fit_its_source_is_reported(
 
 
 @pytest.mark.parametrize(
+    "declared, expected",
+    [
+        ({"type": "array"}, "declared as array"),
+        ({"anyOf": [{"type": "boolean"}, {"type": "null"}]}, "declared as boolean"),
+        ({"type": "number"}, None),
+        ({"type": "string"}, None),
+        ({}, None),
+    ],
+)
+def test_a_trend_on_an_output_declared_as_a_list_is_refused(
+    declared: dict[str, Any], expected: str | None
+) -> None:
+    sources = PageSources(workflows={"stats": agent("stats", outputs={"n": declared})})
+    trend = {"kind": "run_trend", "workflow": "stats", "value": "output", "output": "n"}
+
+    found = problems(page(trend), sources)
+
+    assert found == (
+        [(0, f"a trend plots numbers; the output 'n' is {expected}")]
+        if expected
+        else []
+    )
+
+
+@pytest.mark.parametrize(
     "row_action, sections, expected",
     [
         (
@@ -235,6 +260,10 @@ def test_the_page_limits_hold(sections: list[dict[str, Any]], message: str) -> N
         ("AgentNumberInputBlock", 3, True),
         ("AgentNumberInputBlock", "three", False),
         ("AgentInputBlock", "anything", True),
+        ("AgentDateInputBlock", "2025-03-19", True),
+        ("AgentDateInputBlock", "not-a-date", False),
+        ("AgentTimeInputBlock", "09:30:00", True),
+        ("AgentTimeInputBlock", "25:99", False),
     ],
 )
 def test_a_default_is_checked_against_the_input_a_real_block_declares(

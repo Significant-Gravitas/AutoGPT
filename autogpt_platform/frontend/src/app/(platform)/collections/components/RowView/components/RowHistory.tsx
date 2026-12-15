@@ -4,6 +4,7 @@ import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import { Text } from "@/components/atoms/Text/Text";
 import type { TableColumn } from "../../CollectionTable/helpers";
 import { changeLines, changeSource } from "../helpers";
+import { LookedUpNote } from "./LookedUpNote";
 
 interface Props {
   changes: RowChange[];
@@ -25,6 +26,7 @@ export function RowHistory({ changes, columns }: Props) {
                   {line}
                 </Text>
               ))}
+              {change.looked_up ? <LookedUpNote /> : null}
               <Text variant="small" tone="secondary">
                 <RelativeTime date={change.at} />
               </Text>

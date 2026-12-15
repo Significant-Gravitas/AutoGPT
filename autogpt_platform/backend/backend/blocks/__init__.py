@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Sequence, Type, TypeVar
 
 from backend.blocks._base import AnyBlockSchema, BlockType
+from backend.util import feature_flag
 from backend.util.cache import cached
 
 logger = logging.getLogger(__name__)
@@ -164,8 +165,6 @@ _block_definitions: dict[str, "AnyBlockSchema"] = {}
 
 async def blocks_hidden_for(user_id: str) -> frozenset[str]:
     """Ids of the blocks whose ``feature_flag`` is off for *user_id*."""
-    from backend.util.feature_flag import is_feature_enabled
-
     flagged = {
         block_id: flag
         for block_id, block_cls in get_blocks().items()
@@ -174,7 +173,7 @@ async def blocks_hidden_for(user_id: str) -> frozenset[str]:
     off = {
         flag
         for flag in set(flagged.values())
-        if not await is_feature_enabled(flag, user_id, default=False)
+        if not await feature_flag.is_feature_enabled(flag, user_id, default=False)
     }
     return frozenset(block_id for block_id, flag in flagged.items() if flag in off)
 

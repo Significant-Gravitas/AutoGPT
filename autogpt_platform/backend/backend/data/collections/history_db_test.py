@@ -12,6 +12,7 @@ from backend.util.test import SpinTestServer
 
 from . import db, history, notes
 from .model import (
+    OWNER,
     CollectionError,
     CollectionNotFoundError,
     FieldSpec,
@@ -44,6 +45,7 @@ async def ledger(user_id: str) -> str:
             FieldSpec(name="memo", type=TEXT),
         ],
         key_field="invoice",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id, "Invoices", [{"invoice": "INV-7", "amount": 3400}], writer=SYNC
@@ -233,8 +235,11 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
         "Companies",
         [FieldSpec(name="domain", type=TEXT), FieldSpec(name="name", type=TEXT)],
         key_field="domain",
+        writer=OWNER,
     )
-    await db.change_schema(user_id, companies.id, SchemaChange(title_field="name"))
+    await db.change_schema(
+        user_id, companies.id, SchemaChange(title_field="name"), writer=OWNER
+    )
     await db.write_rows(
         user_id,
         "Companies",
@@ -249,6 +254,7 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
             FieldSpec(name="company", type=LINK, target=companies.id),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -259,10 +265,13 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
     deal = await db.get_row(user_id, deals.id, key="Annual plan")
     assert deal is not None
 
-    await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+    await db.delete_rows(
+        user_id, "Companies", keys=["tidewell.com"], writer=SYNC, session="chat-9"
+    )
 
     cleared, created = await db.row_history(user_id, deals.id, deal.id)
     assert (cleared.kind, cleared.writer) == ("link_cleared", SYNC)
+    assert cleared.session_id == "chat-9"
     assert _values(cleared) == {"company": ("Tidewell", None)}
     assert _values(created)["company"] == (None, "Tidewell")
     company_id = deal.values["company"]
@@ -270,9 +279,18 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
     assert created.changes["company"].stored == StoredChange(old=None, new=company_id)
 
 
-async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str):
+async def test_a_row_a_missing_link_adds_records_its_creation_once_with_its_formulas(
+    user_id: str,
+):
     companies = await db.create_collection(
-        user_id, "Companies", [FieldSpec(name="domain", type=TEXT)], key_field="domain"
+        user_id,
+        "Companies",
+        [
+            FieldSpec(name="domain", type=TEXT),
+            FieldSpec(name="label", type=TEXT, formula='domain & "!"'),
+        ],
+        key_field="domain",
+        writer=OWNER,
     )
     await db.create_collection(
         user_id,
@@ -282,6 +300,7 @@ async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str)
             FieldSpec(name="company", type=LINK, target=companies.id),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     for deal in ("Annual plan", "Pilot"):
         await db.write_rows(
@@ -298,12 +317,17 @@ async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str)
     assert [(c.kind, c.writer, c.row_title) for c in changes] == [
         ("created", SYNC, "acme.com")
     ]
+    assert _values(changes[0])["label"] == (None, "acme.com!")
 
 
 async def test_a_row_a_missing_link_adds_carries_the_cause_of_the_write(user_id: str):
     # A rule's loop guard rides on the cause; a row the write created must keep it.
     companies = await db.create_collection(
-        user_id, "Companies", [FieldSpec(name="domain", type=TEXT)], key_field="domain"
+        user_id,
+        "Companies",
+        [FieldSpec(name="domain", type=TEXT)],
+        key_field="domain",
+        writer=OWNER,
     )
     await db.create_collection(
         user_id,
@@ -313,6 +337,7 @@ async def test_a_row_a_missing_link_adds_carries_the_cause_of_the_write(user_id:
             FieldSpec(name="company", type=LINK, target=companies.id),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -333,7 +358,11 @@ async def test_a_row_a_missing_link_adds_carries_the_cause_of_the_write(user_id:
 
 async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str):
     invoices = await db.create_collection(
-        user_id, "Invoices", [FieldSpec(name="invoice", type=TEXT)], key_field="invoice"
+        user_id,
+        "Invoices",
+        [FieldSpec(name="invoice", type=TEXT)],
+        key_field="invoice",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id, "Invoices", [{"invoice": "INV-7"}, {"invoice": "INV-8"}], writer=SYNC
@@ -345,6 +374,7 @@ async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str)
             FieldSpec(name="line", type=TEXT),
             FieldSpec(name="invoice", type=LINK, target=invoices.id, owns=True),
         ],
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -375,6 +405,19 @@ async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str)
         user_id, invoices.id, detail.row.id, linking=lines.id, field="invoice"
     )
     assert sorted(r.values["line"] for r in page.rows) == ["Customs fee", "Freight"]
+
+
+async def test_a_row_named_by_id_is_read_even_with_a_key_its_collection_lacks(
+    user_id: str,
+):
+    notes = await db.create_collection(
+        user_id, "Notes", [FieldSpec(name="note", type=TEXT)], writer=OWNER
+    )
+    row = await db.add_row(user_id, notes.id, {"note": "Call the bank"})
+
+    detail = await db.row_detail(user_id, notes.id, key="N-1", row_id=row.id)
+
+    assert detail is not None and detail.row.id == row.id
 
 
 async def test_notes_are_kept_newest_first_capped_and_only_the_owners(

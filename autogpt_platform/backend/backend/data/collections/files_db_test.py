@@ -31,6 +31,7 @@ from backend.util.test import SpinTestServer
 
 from . import db, files, rule_dispatch
 from .model import (
+    OWNER,
     CollectionError,
     Condition,
     FieldSpec,
@@ -88,6 +89,7 @@ async def expenses(server: SpinTestServer) -> dict[str, Any]:
             FieldSpec(name="receipt", type=FieldType.FILE),
         ],
         key_field="item",
+        writer=OWNER,
     )
     mine = await _files(user_id, [f"receipt-{n}.pdf" for n in range(6)] + ["lunch.png"])
     theirs = await _files(await _user(), ["payslip.pdf"])
@@ -260,7 +262,7 @@ async def test_a_file_field_filters_by_empty_and_is_never_a_key_title_or_retyped
         ),
     ]:
         with pytest.raises(CollectionError, match=refusal):
-            await db.change_schema(user, expenses["id"], change)
+            await db.change_schema(user, expenses["id"], change, writer=OWNER)
 
 
 async def test_a_rule_hands_the_workflow_the_first_file_as_a_reference(expenses):
@@ -279,6 +281,7 @@ async def test_a_rule_hands_the_workflow_the_first_file_as_a_reference(expenses)
             FieldSpec(name="expense", type=FieldType.LINK, target="Expenses"),
         ],
         key_field="trip",
+        writer=OWNER,
     )
     await db.write_rows(
         user, "Trips", [{"trip": "Lisbon", "expense": "Flight"}], writer=INTAKE
@@ -429,9 +432,11 @@ async def test_a_renamed_collection_keeps_its_folder_and_its_old_name_gets_anoth
     http, _ = client
     user = expenses["user"]
     before = await _upload(http, expenses["id"])
-    await db.change_schema(user, expenses["id"], SchemaChange(rename="Receipts"))
+    await db.change_schema(
+        user, expenses["id"], SchemaChange(rename="Receipts"), writer=OWNER
+    )
     newcomer = await db.create_collection(
-        user, "Expenses", [FieldSpec(name="item", type=FieldType.TEXT)]
+        user, "Expenses", [FieldSpec(name="item", type=FieldType.TEXT)], writer=OWNER
     )
 
     after = await _upload(http, expenses["id"])
