@@ -12,6 +12,8 @@ import { Renderer } from "react-native-marked";
 
 import { palettes, type, type Colors, type Scheme } from "@/lib/theme";
 
+import { ChatImage } from "./ChatImage/ChatImage";
+import { chatImageSource } from "./ChatImage/helpers";
 import { MarkdownTable } from "./MarkdownTable/MarkdownTable";
 
 const WEB_URL_RE = /^https?:\/\//i;
@@ -19,8 +21,9 @@ const WEB_URL_RE = /^https?:\/\//i;
 type SafeStyles = ReturnType<typeof buildSafeStyles>;
 
 /**
- * Replies may carry text planted by a web page, so images are never fetched
- * (their URL could carry data out) and only web links open on a tap.
+ * Replies may carry text planted by a web page, so an image from another site
+ * waits for a tap before it loads (its URL could carry data out), and only web
+ * links open on a tap. Workspace images load from the backend straight away.
  */
 class SafeRenderer extends Renderer {
   private readonly safeStyles: SafeStyles;
@@ -40,12 +43,16 @@ class SafeRenderer extends Renderer {
   }
 
   override image(
-    _uri: string,
+    uri: string,
     alt?: string,
     _style?: ImageStyle,
     title?: string,
   ): ReactNode {
     const label = alt || title;
+    const source = chatImageSource(uri);
+    if (source) {
+      return <ChatImage key={this.getKey()} source={source} label={label ?? ""} />;
+    }
     if (!label) return null;
     return (
       <Text key={this.getKey()} style={this.safeStyles.alt}>
