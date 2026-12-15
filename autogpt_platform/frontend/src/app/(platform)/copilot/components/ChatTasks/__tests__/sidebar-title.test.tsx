@@ -7,6 +7,7 @@ import {
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { server } from "@/mocks/mock-server";
 import { Key, storage } from "@/services/storage/local-storage";
+import { QueryClient } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -94,8 +95,8 @@ function titleLands() {
   backend.tasks = chatTasks([taskView({ title: TITLE, start_sequence: 0 })]);
 }
 
-function renderSidebarAndChat(status: "streaming" | "ready") {
-  return render(
+function tree(status: "streaming" | "ready") {
+  return (
     <>
       <nav aria-label="Chats">
         <SidebarProvider>
@@ -108,8 +109,23 @@ function renderSidebarAndChat(status: "streaming" | "ready") {
       >
         <ChatMessagesContainer {...chatProps(ROWS, { status })} />
       </CopilotChatActionsProvider>
-    </>,
+    </>
   );
+}
+
+// One client for the whole test: without it, each rerender hands the hooks
+// a new, empty client while the queries stay on the first.
+function renderSidebarAndChat(status: "streaming" | "ready") {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(tree(status), { queryClient });
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
 }
 
 function sidebar() {
@@ -171,12 +187,44 @@ describe("the sidebar during a task's first reply", () => {
     await nextTaskRead();
     expect(await screen.findByRole("article", { name: TITLE })).toBeDefined();
     await vi.waitFor(() => expect(sidebarReads()).toBe(readsBefore + 1));
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    await settle();
 
     expect(sidebarReads()).toBe(readsBefore + 1);
     expect(sidebar().getByText("Untitled chat")).toBeDefined();
+  });
+
+  test("reads the chats once per title, even when the chat stops and runs again", async () => {
+    const view = renderSidebarAndChat("streaming");
+    expect(await sidebar().findByText("Untitled chat")).toBeDefined();
+    const readsBefore = sidebarReads();
+
+    backend.tasks = chatTasks([taskView({ title: TITLE, start_sequence: 0 })]);
+    await nextTaskRead();
+    expect(await screen.findByRole("article", { name: TITLE })).toBeDefined();
+    await vi.waitFor(() => expect(sidebarReads()).toBe(readsBefore + 1));
+
+    view.rerender(tree("ready"));
+    await settle();
+    view.rerender(tree("streaming"));
+    await settle();
+
+    expect(sidebarReads()).toBe(readsBefore + 1);
+  });
+
+  test("leaves a chat the sidebar already names to its own reads", async () => {
+    backend.chats = [
+      { id: SESSION, title: "Quotes follow-up", expert_id: "expert-max" },
+    ];
+    renderSidebarAndChat("streaming");
+    expect(await sidebar().findByText("Quotes follow-up")).toBeDefined();
+    const readsBefore = sidebarReads();
+
+    backend.tasks = chatTasks([taskView({ title: TITLE, start_sequence: 0 })]);
+    await nextTaskRead();
+    expect(await screen.findByRole("article", { name: TITLE })).toBeDefined();
+    await settle();
+
+    expect(sidebarReads()).toBe(readsBefore);
   });
 
   test("leaves the sidebar to its own reads once the reply has ended", async () => {
@@ -184,9 +232,7 @@ describe("the sidebar during a task's first reply", () => {
     renderSidebarAndChat("ready");
     expect(await sidebar().findByText("Untitled chat")).toBeDefined();
     expect(await screen.findByRole("article", { name: TITLE })).toBeDefined();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    await settle();
 
     expect(sidebarReads()).toBe(1);
   });
@@ -200,9 +246,7 @@ describe("the sidebar during a task's first reply", () => {
     await act(async () => {
       vi.advanceTimersByTime(3_000);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    await settle();
 
     expect(tasksRequests).toHaveLength(0);
     expect(sidebarReads()).toBe(1);
