@@ -1,0 +1,377 @@
+"""What the RPC layer counts (`backend.util.rpc_metrics`), measured before any
+of it changes how a call behaves: a client's attempts and the number each
+carries, and a server's calls sent again, in flight, answered busy, and how
+late its event loop runs."""
+
+import asyncio
+import signal
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from prometheus_client import REGISTRY
+
+from backend.data import db_errors
+from backend.util import retry as retry_module
+from backend.util import service as service_module
+from backend.util.exceptions import ScopeLocksBusyError
+from backend.util.rpc_metrics import (
+    CALL_ATTEMPT_HEADER,
+    report_calls_in_flight_at_shutdown,
+    watch_loop_lag,
+)
+from backend.util.service import (
+    AppService,
+    AppServiceClient,
+    endpoint_to_async,
+    expose,
+    get_service_client,
+)
+from backend.util.service_auth import internal_auth_headers
+
+
+class _MeteredService(AppService):
+    """Never started: its app is called in-process, and its client is
+    answered by a stand-in transport."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.holding = asyncio.Event()
+        self.let_go = asyncio.Event()
+
+    @classmethod
+    def get_port(cls) -> int:
+        return 18995
+
+    @expose
+    def ping(self) -> int:
+        return 1
+
+    @expose
+    async def hold(self) -> int:
+        self.holding.set()
+        await self.let_go.wait()
+        return 2
+
+    @expose
+    def busy(self) -> int:
+        error = ScopeLocksBusyError("A lock this call needs stayed held for 10s")
+        error.lock = "org"
+        raise error
+
+
+class _MeteredServiceClient(AppServiceClient):
+    @classmethod
+    def get_service_type(cls):
+        return _MeteredService
+
+    ping = endpoint_to_async(_MeteredService.ping)
+
+
+def _sample(name: str, **labels: str) -> float:
+    return REGISTRY.get_sample_value(name, labels) or 0.0
+
+
+def _attempts(attempt: str, outcome: str) -> float:
+    return _sample(
+        "autogpt_rpc_client_attempts_total",
+        service="_MeteredService",
+        method="ping",
+        attempt=attempt,
+        outcome=outcome,
+    )
+
+
+@pytest.fixture
+def no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retry's wait made at once, so a test retries without waiting."""
+
+    async def at_once(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(retry_module, "_interruptible_async_sleep", at_once)
+
+
+def _client_answered_by(answer) -> Any:
+    client = get_service_client(_MeteredServiceClient, request_retry=True)
+    inner = cast(Any, client)
+    inner._async_clients[asyncio.get_running_loop()] = httpx.AsyncClient(
+        transport=httpx.MockTransport(answer), base_url=inner.base_url
+    )
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_backoff")
+async def test_one_injected_failure_counts_one_retry():
+    """The first attempt's connection is refused, and the retry is answered:
+    one first attempt counted as lost, one retry as answered, each sending
+    its number."""
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers[CALL_ATTEMPT_HEADER])
+        if len(sent) == 1:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, json=1)
+
+    client = _client_answered_by(answer)
+    lost, answered = _attempts("first", "lost"), _attempts("retry", "answered")
+    retries_before = sum(
+        _attempts("retry", outcome)
+        for outcome in ("answered", "lost", "unavailable", "server_error")
+    )
+
+    assert await client.ping() == 1
+
+    retries = sum(
+        _attempts("retry", outcome)
+        for outcome in ("answered", "lost", "unavailable", "server_error")
+    )
+    assert {
+        "numbers sent": sent,
+        "first, lost": _attempts("first", "lost") - lost,
+        "retry, answered": _attempts("retry", "answered") - answered,
+        "retries": retries - retries_before,
+    } == {
+        "numbers sent": ["1", "2"],
+        "first, lost": 1,
+        "retry, answered": 1,
+        "retries": 1,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [(503, "unavailable"), (500, "server_error"), (400, "client_error")],
+)
+async def test_an_error_answer_is_counted_by_its_status(status: int, outcome: str):
+    """A call that isn't retried, answered with an error: counted once, by
+    the kind of answer it got."""
+    client = get_service_client(_MeteredServiceClient, request_retry=False)
+    inner = cast(Any, client)
+    inner._async_clients[asyncio.get_running_loop()] = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(status)),
+        base_url=inner.base_url,
+    )
+    before = _attempts("first", outcome)
+
+    with pytest.raises(Exception):
+        await client.ping()
+
+    assert _attempts("first", outcome) - before == 1
+
+
+@asynccontextmanager
+async def _served(service: _MeteredService) -> AsyncIterator[httpx.AsyncClient]:
+    """The service's own app, called in-process with the internal key."""
+    app = service.build_fastapi_app()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://metered",
+        headers=internal_auth_headers(),
+    ) as client:
+        yield client
+
+
+@pytest.mark.asyncio
+async def test_a_server_counts_a_call_sent_again():
+    service = _MeteredService()
+    before = _sample(
+        "autogpt_rpc_replayed_calls_total", service=service.service_name, method="ping"
+    )
+
+    async with _served(service) as client:
+        first = await client.post("/ping", json={}, headers={CALL_ATTEMPT_HEADER: "1"})
+        again = await client.post("/ping", json={}, headers={CALL_ATTEMPT_HEADER: "2"})
+
+    assert (first.status_code, again.status_code) == (200, 200)
+    assert (
+        _sample(
+            "autogpt_rpc_replayed_calls_total",
+            service=service.service_name,
+            method="ping",
+        )
+        - before
+        == 1
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_calls_in_flight_are_counted_when_the_server_is_told_to_stop():
+    """A call is being handled when the server is told to stop: it is in
+    flight, and counted as such; once it ends, nothing is."""
+    service = _MeteredService()
+    name = service.service_name
+    before = _sample("autogpt_rpc_calls_in_flight_at_shutdown_total", service=name)
+
+    async with _served(service) as client:
+        call = asyncio.create_task(client.post("/hold", json={}))
+        try:
+            async with asyncio.timeout(10):
+                await service.holding.wait()
+            in_flight = list(service._calls_in_flight)
+            gauge = _sample("autogpt_rpc_calls_in_flight", service=name)
+            report_calls_in_flight_at_shutdown(name, service._calls_in_flight)
+            service.let_go.set()
+            async with asyncio.timeout(10):
+                answered = await call
+        finally:
+            service.let_go.set()
+            call.cancel()
+            await asyncio.gather(call, return_exceptions=True)
+
+    assert {
+        "in flight": in_flight,
+        "gauge": gauge,
+        "counted at the stop": _sample(
+            "autogpt_rpc_calls_in_flight_at_shutdown_total", service=name
+        )
+        - before,
+        "answered": answered.status_code,
+        "left in flight": service._calls_in_flight,
+        "gauge after": _sample("autogpt_rpc_calls_in_flight", service=name),
+    } == {
+        "in flight": ["hold"],
+        "gauge": 1,
+        "counted at the stop": 1,
+        "answered": 200,
+        "left in flight": [],
+        "gauge after": 0,
+    }
+
+
+def test_sigterm_reports_the_calls_still_in_flight(monkeypatch: pytest.MonkeyPatch):
+    """Told to stop, the server counts the calls it is still handling as it
+    stops taking new ones."""
+    reported = MagicMock()
+    monkeypatch.setattr(service_module, "report_calls_in_flight_at_shutdown", reported)
+    monkeypatch.setattr(service_module, "stop_retry_loops", lambda: None)
+    service = _MeteredService()
+    service._calls_in_flight = ["hold"]
+    service.http_server = MagicMock()
+
+    service._self_terminate(signal.SIGTERM, None)
+
+    reported.assert_called_once_with(service.service_name, ["hold"])
+    service.http_server.handle_exit.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_busy_answer_is_counted_by_the_lock_that_was_busy():
+    service = _MeteredService()
+    before = _sample(
+        "autogpt_rpc_busy_answers_total",
+        service=service.service_name,
+        method="busy",
+        lock="org",
+    )
+
+    async with _served(service) as client:
+        answer = await client.post("/busy", json={})
+
+    assert answer.status_code == 503
+    assert (
+        _sample(
+            "autogpt_rpc_busy_answers_total",
+            service=service.service_name,
+            method="busy",
+            lock="org",
+        )
+        - before
+        == 1
+    )
+
+
+def test_a_pool_timeout_is_counted_where_the_engine_answers():
+    """The query engine answers that the query waited out the connection
+    pool: counted, and raised as before."""
+    engine = object.__new__(db_errors._QueryEngine)
+    pool_timeout = {
+        "errors": [
+            {
+                "user_facing_error": {
+                    "error_code": "P2024",
+                    "message": "Timed out fetching a new connection from the "
+                    "connection pool.",
+                    "meta": {},
+                }
+            }
+        ]
+    }
+    before = _sample("autogpt_db_pool_timeouts_total")
+
+    with pytest.raises(Exception):
+        engine._process_response_data(data=pool_timeout, response=MagicMock())
+
+    assert _sample("autogpt_db_pool_timeouts_total") - before == 1
+
+
+class _Stop(Exception):
+    """Ends the loop-lag watch after the timers a test wants."""
+
+
+@pytest.mark.asyncio
+async def test_the_loop_lag_is_how_late_a_due_timer_ran():
+    """Each one-second timer runs a quarter of a second late: two readings
+    of 0.25 s are observed."""
+    now = {"t": 100.0}
+    timers = 0
+
+    async def late(seconds: float) -> None:
+        nonlocal timers
+        timers += 1
+        if timers > 2:
+            raise _Stop
+        now["t"] += seconds + 0.25
+
+    count = _sample("autogpt_event_loop_lag_seconds_count", service="lagging")
+    total = _sample("autogpt_event_loop_lag_seconds_sum", service="lagging")
+
+    with pytest.raises(_Stop):
+        await watch_loop_lag("lagging", 1.0, clock=lambda: now["t"], sleep=late)
+
+    assert {
+        "readings": _sample("autogpt_event_loop_lag_seconds_count", service="lagging")
+        - count,
+        "late by": round(
+            _sample("autogpt_event_loop_lag_seconds_sum", service="lagging") - total,
+            6,
+        ),
+    } == {"readings": 2, "late by": 0.5}
+
+
+@pytest.mark.asyncio
+async def test_the_loop_lag_is_watched_while_the_server_serves(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The watch starts once the service has started, and is stopped, and
+    waited for, as it stops."""
+    watching, stopped = asyncio.Event(), asyncio.Event()
+
+    async def watch(_service: str) -> None:
+        watching.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    @asynccontextmanager
+    async def no_startup(_self: Any, _app: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(service_module, "watch_loop_lag", watch)
+    monkeypatch.setattr(AppService, "lifespan", no_startup)
+    monkeypatch.setattr(service_module, "freeze_startup_heap", lambda: None)
+    service = _MeteredService()
+
+    async with service._serving_lifespan(AsyncMock()):
+        async with asyncio.timeout(10):
+            await watching.wait()
+        was_stopped = stopped.is_set()
+
+    assert (was_stopped, stopped.is_set()) == (False, True)

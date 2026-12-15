@@ -92,6 +92,15 @@ class _LiveGuard(ABC):
             lambda heartbeat: None if heartbeat.cancelled() else callback()
         )
 
+    def raise_if_lost(self) -> None:
+        """Raise what the heartbeat (`start_heartbeat`) found, if it has found
+        the work may not go on: for work taken up between a step's end and
+        the moment an `on_loss` callback could stop it."""
+        heartbeat = self._heartbeat
+        if heartbeat is not None and heartbeat.done() and not heartbeat.cancelled():
+            if (lost := heartbeat.exception()) is not None:
+                raise lost
+
     async def stop_heartbeat(self) -> None:
         heartbeat, self._heartbeat = self._heartbeat, None
         if heartbeat is None:

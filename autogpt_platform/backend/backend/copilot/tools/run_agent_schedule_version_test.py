@@ -5,18 +5,10 @@ import pytest
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.models import ExecutionStartedResponse
 from backend.copilot.tools.run_agent import RunAgentTool
+from backend.data.scoped_writes import ScopedWriteRefused
 from backend.executor.scheduler import GraphExecutionJobInfo
 
 _PATH = "backend.copilot.tools.run_agent"
-
-
-def _attachment_leases() -> MagicMock:
-    """The database manager's leases on the workflow being attached, granted."""
-    store = MagicMock()
-    store.acquire_agent_graph_attachment_lease = AsyncMock(return_value="lease-1")
-    store.is_agent_graph_attachment_lease_active = AsyncMock(return_value=True)
-    store.release_agent_graph_attachment_lease = AsyncMock(return_value=True)
-    return store
 
 
 @pytest.mark.asyncio
@@ -38,7 +30,6 @@ async def test_a_schedule_runs_the_workflow_version_it_was_asked_for():
         ),
         patch(f"{_PATH}.emit_tool_display_name"),
         patch(f"{_PATH}.get_scheduler_client", return_value=scheduler),
-        patch("backend.data.db_accessors.credit_db", return_value=_attachment_leases()),
     ):
         with pytest.raises(RuntimeError, match="captured"):
             await RunAgentTool()._schedule_agent(
@@ -102,4 +93,39 @@ async def test_scheduling_a_workflow_already_scheduled_adds_no_second_one():
     assert isinstance(result, ExecutionStartedResponse)
     assert result.execution_id == "noon-check"
     assert "no second schedule was added" in result.message
+    scheduler.add_execution_schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_library_attach_schedules_nothing():
+    """The library attach is a write checked where it writes
+    (`create_library_agent`). Refused, the scheduler is never asked, so no
+    job is made."""
+    session = ChatSession.new("owner", dry_run=False)
+    session.organization_id = "org"
+    session.team_id = "team"
+    scheduler = MagicMock(
+        get_execution_schedules=AsyncMock(return_value=[]),
+        add_execution_schedule=AsyncMock(),
+    )
+    with (
+        patch(
+            f"{_PATH}.get_or_create_library_agent",
+            AsyncMock(side_effect=ScopedWriteRefused("no longer a member")),
+        ),
+        patch(f"{_PATH}.emit_tool_display_name"),
+        patch(f"{_PATH}.get_scheduler_client", return_value=scheduler),
+    ):
+        with pytest.raises(ScopedWriteRefused):
+            await RunAgentTool()._schedule_agent(
+                "owner",
+                session,
+                MagicMock(id="graph", version=5),
+                {},
+                {},
+                "QA",
+                "0 9 * * *",
+                "UTC",
+            )
+
     scheduler.add_execution_schedule.assert_not_awaited()

@@ -391,6 +391,13 @@ class LinkFlowMismatchError(ValueError):
     """A platform_linking token was used for the wrong flow (server vs user)."""
 
 
+class PlatformLinkUnconfirmedError(NotFoundError):
+    """A check that a chat platform link is still its owner's got no answer,
+    so the work for the link didn't go ahead. No sign the link is gone:
+    trying again may work. A `NotFoundError`, so a caller that turns that
+    into a failed start does so for this too."""
+
+
 class DuplicateChatMessageError(ValueError):
     """The same user message is already in flight for this chat session."""
 
@@ -439,7 +446,14 @@ class ScopeLocksBusyError(DatabaseError):
     (`backend.data.tenancy.OUTSIDE_REQUEST_LOCK_TIMEOUT`): a membership,
     role, team or workflow change was holding it. The call stops at that lock,
     before the work it guards, and its transaction is rolled back, so asking
-    again shortly is safe (HTTP 503; the RPC clients retry it)."""
+    again shortly is safe (HTTP 503; the RPC clients retry it).
+
+    *lock* names the kind of lock it waited for, as the busy answer is
+    counted (`backend.util.rpc_metrics.BUSY_ANSWERS`): a scope's, a
+    workflow's, or "work" for one the write's own statements took. It is set
+    where the error is raised, and doesn't cross the RPC."""
+
+    lock: str = "unknown"
 
 
 class ExpertRunPausedError(ValueError):

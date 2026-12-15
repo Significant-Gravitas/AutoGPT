@@ -64,29 +64,6 @@ async def create_workflow_schedule(
     name: str,
     user_timezone: str,
 ) -> bool:
-    async with agent_graph_attachment_barrier(graph_id):
-        return await _create_workflow_schedule_locked(
-            workflow_row_id,
-            expert_id,
-            user_id,
-            cron,
-            graph_id,
-            graph_version,
-            name,
-            user_timezone,
-        )
-
-
-async def _create_workflow_schedule_locked(
-    workflow_row_id: str,
-    expert_id: str,
-    user_id: str,
-    cron: str,
-    graph_id: str,
-    graph_version: int,
-    name: str,
-    user_timezone: str,
-) -> bool:
     """Create the attributed schedule for an expert workflow and record its
     id on the ExpertWorkflow row.
 
@@ -99,20 +76,30 @@ async def _create_workflow_schedule_locked(
     A graph that still needs user-supplied input gets no schedule at all,
     for the same reason: a surprise run whose input node yields nothing is
     worse than no run, and the missing fields are named on the setup card.
+
+    The workflow's attachment lock is held while its graph and credentials
+    are read, and while the schedule is recorded: never across the call to
+    the scheduler, which checks the owner's access itself just before it
+    writes the job (`add_graph_execution_schedule`). So a grant, a transfer
+    or a membership change never waits for the scheduler.
     """
     try:
-        graph = await _load_workflow_graph(user_id, expert_id, graph_id, graph_version)
-        input_credentials: dict[str, CredentialsMetaInput] = {}
-        if graph is not None:
-            if missing := unsatisfied_required_inputs(graph):
-                logger.info(
-                    f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
-                    f"not created (needs input): {', '.join(missing)}"
-                )
-                return False
-            input_credentials = await _resolve_workflow_credentials(
-                user_id, expert_id, graph
+        async with agent_graph_attachment_barrier(graph_id):
+            graph = await _load_workflow_graph(
+                user_id, expert_id, graph_id, graph_version
             )
+            input_credentials: dict[str, CredentialsMetaInput] = {}
+            if graph is not None:
+                if missing := unsatisfied_required_inputs(graph):
+                    logger.info(
+                        f"Schedule for expert #{expert_id} workflow "
+                        f"#{workflow_row_id} not created (needs input): "
+                        f"{', '.join(missing)}"
+                    )
+                    return False
+                input_credentials = await _resolve_workflow_credentials(
+                    user_id, expert_id, graph
+                )
         schedule = await get_scheduler_client().add_execution_schedule(
             user_id=user_id,
             graph_id=graph_id,
@@ -134,10 +121,11 @@ async def _create_workflow_schedule_locked(
         # Guarded write makes registration idempotent: only the first
         # concurrent registration claims the row; any loser's job is a
         # duplicate that must be deleted, never left firing twice.
-        updated = await prisma.models.ExpertWorkflow.prisma().update_many(
-            where={"id": workflow_row_id, "scheduleId": None},
-            data={"scheduleId": schedule.id},
-        )
+        async with agent_graph_attachment_barrier(graph_id):
+            updated = await prisma.models.ExpertWorkflow.prisma().update_many(
+                where={"id": workflow_row_id, "scheduleId": None},
+                data={"scheduleId": schedule.id},
+            )
     except Exception as e:
         logger.warning(
             f"Failed to record schedule #{schedule.id} on workflow "

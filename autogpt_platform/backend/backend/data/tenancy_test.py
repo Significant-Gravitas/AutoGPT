@@ -249,6 +249,35 @@ async def test_a_checked_writes_lock_wait_past_the_bound_is_a_retryable_busy_err
     assert type(caught.value) is expected
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("waits_for", "lock"),
+    [("scope", "scope"), ("workflow", "agent-graph"), ("work", "work")],
+)
+async def test_a_busy_error_names_the_lock_its_wait_was_for(mocker, waits_for, lock):
+    """The busy answer is counted by the lock the write waited out: the
+    check's scope locks, an advisory lock a barrier took, such as a
+    workflow's, or a lock the write's own statements took ("work")."""
+    _fake_transactions(mocker)
+    locks = MagicMock(execute_raw=AsyncMock(side_effect=_lock_timeout()))
+
+    with pytest.raises(ScopeLocksBusyError) as caught:
+        with _where(inside_a_request=False, checked=True):
+            async with tenancy.live_request_transaction():
+                if waits_for == "scope":
+                    await tenancy.lock_live_scope_shared(
+                        locks, "user-1", "org-1", "team-1"
+                    )
+                elif waits_for == "workflow":
+                    await tenancy._lock_advisory_scope(
+                        locks, "agent-graph:graph-1", shared=True
+                    )
+                else:
+                    raise _lock_timeout()
+
+    assert caught.value.lock == lock
+
+
 def _fake_transactions(mocker, ended: list[str] | None = None) -> MagicMock:
     """A client whose every ``tx()`` is a new transaction; each one's end is
     appended to *ended*."""

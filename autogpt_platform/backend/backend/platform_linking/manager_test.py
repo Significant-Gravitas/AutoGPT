@@ -145,7 +145,34 @@ class TestManagerWiring:
             assert not await manager.is_platform_link_owner(
                 Platform.DISCORD, "server-1", "a-teammate", "another-account"
             )
-        db_mock.find_server_link_owner.assert_awaited_with("DISCORD", "server-1")
+        db_mock.find_server_link_owner.assert_awaited_with(
+            "DISCORD", "server-1", open_only=True
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("server", ["server-1", None], ids=["server", "dm"])
+    async def test_a_closed_accounts_link_is_no_longer_its_owners(
+        self, server: str | None
+    ):
+        """The bot's guard asks this, and it reads the owner as
+        `resolve_owner` does: an account that was closed no longer owns its
+        link, so the bot stops what it does for that account."""
+        manager = PlatformLinkingManager()
+
+        async def owner(*_args, open_only: bool = False) -> str | None:
+            return None if open_only else "closed-account"
+
+        db_mock = MagicMock(
+            find_server_link_owner=AsyncMock(side_effect=owner),
+            find_user_link_owner=AsyncMock(side_effect=owner),
+        )
+        with patch(
+            "backend.platform_linking.manager.platform_linking_db",
+            return_value=db_mock,
+        ):
+            assert not await manager.is_platform_link_owner(
+                Platform.DISCORD, server, "pu-1", "closed-account"
+            )
 
     @pytest.mark.asyncio
     async def test_create_server_link_token_delegates(self):

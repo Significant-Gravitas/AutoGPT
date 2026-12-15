@@ -29,7 +29,6 @@ from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tracking import track_chat_outcome
 from backend.copilot.tree import charge_credits
 from backend.data.db_accessors import (
-    agent_graph_attachment_lease,
     execution_db,
     graph_db,
     library_db,
@@ -1541,13 +1540,12 @@ class RunAgentTool(BaseTool):
                 emit_tool_display_name(library_agent.name)
                 return library_agent, result, False
 
-            async with agent_graph_attachment_lease(
-                [graph.id],
-                organization_ids=[graph.organization_id, session.organization_id],
-            ) as attachment_guard:
-                library_agent, result, duplicate = await attachment_guard.run(
-                    attach_and_schedule()
-                )
+            # Nothing is held across the scheduler call. The library attach is
+            # checked in its own call, under the workflow's attachment lock
+            # (`create_library_agent`, on `SCOPED_WRITES`), and the scheduler
+            # checks the access once more just before it writes the job
+            # (`add_graph_execution_schedule`).
+            library_agent, result, duplicate = await attach_and_schedule()
             if duplicate:
                 return ExecutionStartedResponse(
                     message=(
