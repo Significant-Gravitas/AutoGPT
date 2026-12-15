@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from prisma.models import AgentGraph
+from pydantic import ValidationError
 
 import backend.data.graph as graph_db
 from backend.api.features.library import _get_many
@@ -154,6 +155,30 @@ async def test_a_library_batch_leaves_out_only_the_card_past_the_bound(
         )
 
     assert [agent.id for agent in batch] == [ok]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("version", ["1", 1.0, 1, True, 1.5, "abc", {"x": 1}, None])
+async def test_the_walk_reads_a_version_as_the_executor_does(
+    server: SpinTestServer, version: object
+):
+    # The bound has to count a sub-workflow exactly when the executor would run
+    # it: counting fewer lets a draft escape the bound, counting more refuses a
+    # save the executor accepts. The block's own schema decides which this is.
+    async with _saved(_values(1)) as (sub,):
+        parent = _runs(sub)
+        parent.nodes[0].input_default["graph_version"] = version
+        try:
+            AgentExecutorBlock.Input.model_validate(dict(parent.nodes[0].input_default))
+        except ValidationError:
+            runnable = False
+        else:
+            runnable = True
+
+        async with _saved(parent) as (saved,):
+            read = await _read(saved)
+            assert read is not None
+            assert [g.id for g in read.sub_graphs] == ([sub.id] if runnable else [])
 
 
 @pytest.mark.asyncio(loop_scope="session")

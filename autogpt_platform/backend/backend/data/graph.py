@@ -38,7 +38,7 @@ from prisma.types import (
     AgentNodeLinkCreateInput,
     LibraryAgentWhereInput,
 )
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError
 from pydantic.fields import computed_field
 
 from backend.blocks import get_block, get_blocks
@@ -2288,19 +2288,30 @@ def _sub_graph_refs(graph: AgentGraph, agent_block_id: str) -> list[tuple[str, i
     """The graph versions *graph*'s Agent Executor nodes name.
 
     A draft is saved without checking those nodes' fields, so a reference can
-    hold anything JSON can; one that is not a graph id and version is left out,
-    because a caller reads it as a key.
+    hold anything JSON can. Each is read as the block itself reads it, because a
+    version the block accepts is one the executor will run: keeping fewer lets a
+    draft escape the bound, keeping more refuses a save the executor accepts.
     """
     return [
-        (graph_id, graph_version)
+        ref
         for node in graph.Nodes or []
         if node.agentBlockId == agent_block_id
-        and isinstance(graph_id := dict(node.constantInput).get("graph_id"), str)
-        and isinstance(
-            graph_version := dict(node.constantInput).get("graph_version"), int
-        )
-        and graph_id
+        and (ref := _sub_graph_ref(dict(node.constantInput)))
     ]
+
+
+def _sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
+    try:
+        graph_id, graph_version = _SUB_GRAPH_REF.validate_python(
+            (node_input.get("graph_id"), node_input.get("graph_version"))
+        )
+    except ValidationError:
+        return None
+    return (graph_id, graph_version) if graph_id else None
+
+
+# The Agent Executor block's own `graph_id: str` and `graph_version: int`.
+_SUB_GRAPH_REF = TypeAdapter(tuple[str, int])
 
 
 async def get_connected_output_nodes(node_id: str) -> list[tuple[Link, Node]]:
