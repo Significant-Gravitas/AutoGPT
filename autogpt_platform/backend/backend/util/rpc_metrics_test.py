@@ -5,7 +5,7 @@ late its event loop runs."""
 
 import asyncio
 import signal
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -76,6 +76,15 @@ class _MeteredServiceClient(AppServiceClient):
     ping = endpoint_to_async(_MeteredService.ping)
 
 
+class _RoutedMeteredServiceClient(_MeteredServiceClient):
+    """Sends every call to one replica, as the database manager's client
+    sends a call about a lease to the replica its id names."""
+
+    @classmethod
+    def route(cls, method_name: str, params: dict[str, Any]) -> str | None:
+        return "replica-1:18995"
+
+
 def _sample(name: str, **labels: str) -> float:
     return REGISTRY.get_sample_value(name, labels) or 0.0
 
@@ -100,13 +109,31 @@ def no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(retry_module, "_interruptible_async_sleep", at_once)
 
 
-def _client_answered_by(answer) -> Any:
-    client = get_service_client(_MeteredServiceClient, request_retry=True)
-    inner = cast(Any, client)
-    inner._async_clients[asyncio.get_running_loop()] = httpx.AsyncClient(
-        transport=httpx.MockTransport(answer), base_url=inner.base_url
+@asynccontextmanager
+async def _client_answered_by(
+    answer: Callable[[httpx.Request], httpx.Response],
+    *,
+    request_retry: bool = True,
+    routed: bool = False,
+) -> AsyncIterator[Any]:
+    """The metered service's client, its calls answered by *answer* in
+    process; with *routed*, a client that routes every call to a replica.
+    Closed as the test ends, with the client it was given."""
+    client = get_service_client(
+        _RoutedMeteredServiceClient if routed else _MeteredServiceClient,
+        request_retry=request_retry,
     )
-    return client
+    inner = cast(Any, client)
+    loop = asyncio.get_running_loop()
+    inner._async_clients[(loop, service_module._ROUTED) if routed else loop] = (
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(answer), base_url=inner.base_url
+        )
+    )
+    try:
+        yield client
+    finally:
+        await inner.aclose()
 
 
 @pytest.mark.asyncio
@@ -123,14 +150,14 @@ async def test_one_injected_failure_counts_one_retry():
             raise httpx.ConnectError("refused", request=request)
         return httpx.Response(200, json=1)
 
-    client = _client_answered_by(answer)
     lost, answered = _attempts("first", "lost"), _attempts("retry", "answered")
     retries_before = sum(
         _attempts("retry", outcome)
         for outcome in ("answered", "lost", "unavailable", "server_error")
     )
 
-    assert await client.ping() == 1
+    async with _client_answered_by(answer) as client:
+        assert await client.ping() == 1
 
     retries = sum(
         _attempts("retry", outcome)
@@ -150,6 +177,38 @@ async def test_one_injected_failure_counts_one_retry():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_backoff")
+async def test_a_routed_calls_attempts_are_counted_and_numbered_per_call():
+    """A routed call, such as one about a lease, is counted and numbered as
+    any call is: its first attempt finds the replica refusing connections and
+    its retry is answered, each sending its number, and the next call starts
+    again from one."""
+    sent: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.host, request.headers[CALL_ATTEMPT_HEADER]))
+        if len(sent) == 1:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, json=1)
+
+    lost, answered = _attempts("first", "lost"), _attempts("retry", "answered")
+
+    async with _client_answered_by(answer, routed=True) as client:
+        assert await client.ping() == 1
+        assert await client.ping() == 1
+
+    assert {
+        "sent": sent,
+        "first, lost": _attempts("first", "lost") - lost,
+        "retry, answered": _attempts("retry", "answered") - answered,
+    } == {
+        "sent": [("replica-1", "1"), ("replica-1", "2"), ("replica-1", "1")],
+        "first, lost": 1,
+        "retry, answered": 1,
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "outcome"),
     [(503, "unavailable"), (500, "server_error"), (400, "client_error")],
@@ -157,16 +216,13 @@ async def test_one_injected_failure_counts_one_retry():
 async def test_an_error_answer_is_counted_by_its_status(status: int, outcome: str):
     """A call that isn't retried, answered with an error: counted once, by
     the kind of answer it got."""
-    client = get_service_client(_MeteredServiceClient, request_retry=False)
-    inner = cast(Any, client)
-    inner._async_clients[asyncio.get_running_loop()] = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda _request: httpx.Response(status)),
-        base_url=inner.base_url,
-    )
     before = _attempts("first", outcome)
 
-    with pytest.raises(Exception):
-        await client.ping()
+    async with _client_answered_by(
+        lambda _request: httpx.Response(status), request_retry=False
+    ) as client:
+        with pytest.raises(Exception):
+            await client.ping()
 
     assert _attempts("first", outcome) - before == 1
 
