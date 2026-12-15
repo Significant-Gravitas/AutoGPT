@@ -2412,7 +2412,7 @@ async def update_soul_fields_if_current(
         data=data,
     )
     if updated != 1:
-        # The first send emitted the event, so a resend emits none.
+        # Only the send whose compare-and-set changed the field emits the event.
         return await _holds_soul(user_id, expert_id, data)
     if voice_preferences is not None:
         _emit_writing_style_added(
@@ -2438,6 +2438,9 @@ async def _holds_soul(
             "ownerUserId": user_id,
             "isTemplate": False,
             "isArchived": False,
+            # The update's fields as a filter: each is a plain string set
+            # (`_soul_field_update_data`), which as a filter means "equals".
+            # An update with an operator, such as {"increment": 1}, would not.
             **cast(prisma.types.ExpertWhereInput, fields),
         }
     )
