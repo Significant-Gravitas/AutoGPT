@@ -157,6 +157,7 @@ class WorkerFlagsTest(unittest.TestCase):
             "git -c remote.origin.push=HEAD:refs/heads/dev push origin",
             "cd ~ && cat .ssh/id_rsa",
             "cd ~ && cat .aws/credentials",
+            'echo $(echo "$(echo \'a"b\')"; env) # \'',
         ]
         for cmd in blocked:
             with self.subTest(cmd=cmd):

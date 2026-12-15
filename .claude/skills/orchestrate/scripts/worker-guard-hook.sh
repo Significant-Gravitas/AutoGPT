@@ -58,6 +58,48 @@ MESSAGE_VAL_FLAGS = {"-m", "--message", "--body", "--title", "--notes"}
 CRED_PATH_RE = re.compile(r"(^|[/~\\])\.?(ssh|aws)(/|$)")
 
 
+def _scan_cmd_subst(command: str, start: int):
+    """Scan a $(...) substitution starting after '$(' with independent quote state.
+
+    Returns (end_index_after_paren, nested_substitutions) or (None, []) if unclosed.
+    """
+    i = start
+    n = len(command)
+    in_single = False
+    in_double = False
+    nested = []
+    while i < n:
+        c = command[i]
+        if c == "\\" and not in_single and i + 1 < n:
+            i += 2
+            continue
+        if c == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if c == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if not in_single:
+            if c == "$" and i + 1 < n and command[i + 1] == "(":
+                end, inner = _scan_cmd_subst(command, i + 2)
+                if end is None:
+                    return None, []
+                nested.append(command[i + 2 : end - 1])
+                nested.extend(inner)
+                i = end
+                continue
+            if not in_double and c == ")":
+                return i + 1, nested
+            if in_double and c == ")":
+                # A ')' inside double quotes is literal, not the substitution terminator.
+                i += 1
+                continue
+        i += 1
+    return None, []
+
+
 def extract_substitutions(command: str):
     """Extract $(...) and unquoted `...` command substitutions outside single quotes."""
     subs = []
@@ -80,33 +122,13 @@ def extract_substitutions(command: str):
             continue
         if not in_single:
             if ch == "$" and i + 1 < n and command[i + 1] == "(":
-                depth = 1
-                j = i + 2
-                sub_single = False
-                sub_double = False
-                while j < n and depth > 0:
-                    c = command[j]
-                    if c == "\\" and not sub_single and j + 1 < n:
-                        j += 2
-                        continue
-                    if c == "'" and not sub_double:
-                        sub_single = not sub_single
-                        j += 1
-                        continue
-                    if c == '"' and not sub_single:
-                        sub_double = not sub_double
-                        j += 1
-                        continue
-                    if not sub_single and not sub_double:
-                        if c == "(":
-                            depth += 1
-                        elif c == ")":
-                            depth -= 1
-                    j += 1
-                if depth == 0:
-                    subs.append(command[i + 2 : j - 1])
-                    i = j
-                    continue
+                end, nested = _scan_cmd_subst(command, i + 2)
+                if end is None:
+                    deny("Unclosed command substitution is not allowed for orchestrate workers.")
+                subs.append(command[i + 2 : end - 1])
+                subs.extend(nested)
+                i = end
+                continue
             if ch == "`":
                 j = i + 1
                 while j < n and command[j] != "`":
