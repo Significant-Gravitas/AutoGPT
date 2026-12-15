@@ -48,6 +48,17 @@ class WSRequestFailed(WSMessage):
     retryable: bool
 
 
+class WSAuthenticateData(pydantic.BaseModel):
+    token: str = pydantic.Field(min_length=1)
+
+
+class WSAuthenticateRequest(pydantic.BaseModel):
+    """A socket's first message: the session token it signs in with."""
+
+    method: Literal["authenticate"]
+    data: WSAuthenticateData
+
+
 # Ids are UUIDs; the bound keeps Redis channel names short.
 WS_ID_MAX_LENGTH = 128
 
@@ -146,3 +157,8 @@ class OnboardingNotificationPayload(NotificationPayload):
 class CopilotCompletionPayload(NotificationPayload):
     session_id: str
     status: Literal["completed", "failed"]
+    # The person pressed Stop; the turn still reads as failed.
+    cancelled: bool = False
+    # What started the turn (`turn_tracing.turn_origin`): "chat" when someone
+    # sent a message. None when the path that ended the turn did not know.
+    turn_origin: str | None = None

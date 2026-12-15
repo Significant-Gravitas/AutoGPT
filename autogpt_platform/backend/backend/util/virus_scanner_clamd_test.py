@@ -2,7 +2,7 @@
 containers holding only synthetic signatures: one with a 2 MiB StreamMaxLength
 and a body and a whole-file hash signature, one with docker-compose.yml's
 settings and a signature with a regular expression. Gated on
-`E2E_CLAMD_CONTAINER=1` + `docker` on PATH, which CI's util-executor shard
+`E2E_CLAMD_CONTAINER=1` + `docker` on PATH, which CI's util shard
 sets, and marked `pytest.mark.slow`."""
 
 from __future__ import annotations

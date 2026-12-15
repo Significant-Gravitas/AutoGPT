@@ -1,0 +1,323 @@
+name: Local Executor - Standalone build
+
+# Builds the Local PC companion (local_executor/) as a download that runs on
+# a computer with no Python: one folder per OS and processor that holds the
+# shim, the packages it needs, a Python to run them and computer use's
+# driver (local_executor/scripts/build_standalone.py). Each build is then run, on
+# the machine that made it and, for Linux, in container images that hold no
+# Python (local_executor/scripts/check_standalone.py).
+#
+# The Windows build is also made into the app a person installs: a Setup
+# file, the package an installed app updates itself from and the feed that
+# names the package (local_executor/scripts/pack_windows_setup.py). Setup is
+# then opened on the machine that made it, and the app is updated and
+# removed there (local_executor/scripts/check_windows_setup.py). Linux
+# keeps the command, and macOS has no app yet.
+#
+# This file only builds. The CI workflow calls it for every change to the
+# companion, so a change that breaks the download fails there; the release
+# workflow calls it for each platform release and attaches what it made.
+#
+# Everything that goes into a build is pinned by hash
+# (local_executor/packaging/standalone/), and the build takes nothing else
+# from the machine it runs on.
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: "The tag of the release the builds are for, which each then names after its version. Empty for builds that are for none."
+        type: string
+        default: ""
+    outputs:
+      # Each archive's line of `sha256sum`, from the job that built it. The
+      # release workflow checks the files it fetched against these: an
+      # artifact is fetched by its name, which says nothing of what is in it.
+      linux-x86_64:
+        description: "sha256sum's line for the linux-x86_64 archive"
+        value: ${{ jobs.build.outputs.linux-x86_64 }}
+      linux-aarch64:
+        description: "sha256sum's line for the linux-aarch64 archive"
+        value: ${{ jobs.build.outputs.linux-aarch64 }}
+      macos-arm64:
+        description: "sha256sum's line for the macos-arm64 archive"
+        value: ${{ jobs.build.outputs.macos-arm64 }}
+      macos-x86_64:
+        description: "sha256sum's line for the macos-x86_64 archive"
+        value: ${{ jobs.build.outputs.macos-x86_64 }}
+      windows-x86_64:
+        description: "sha256sum's line for the windows-x86_64 archive"
+        value: ${{ jobs.build.outputs.windows-x86_64 }}
+      # And the Windows app's three files, the same way.
+      windows-x86_64-setup:
+        description: "sha256sum's line for the Windows Setup"
+        value: ${{ jobs.build.outputs.windows-x86_64-setup }}
+      windows-x86_64-package:
+        description: "sha256sum's line for the package an installed Windows app updates from"
+        value: ${{ jobs.build.outputs.windows-x86_64-package }}
+      windows-x86_64-feed:
+        description: "sha256sum's line for the feed that names that package"
+        value: ${{ jobs.build.outputs.windows-x86_64-feed }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The targets build_standalone.py knows, each on a machine of its
+        # own kind: PyInstaller builds for the machine it runs on.
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            runner: macos-15
+          - target: macos-x86_64
+            runner: macos-15-intel
+          - target: windows-x86_64
+            runner: windows-2025
+    outputs:
+      linux-x86_64: ${{ steps.sum.outputs.linux-x86_64 }}
+      linux-aarch64: ${{ steps.sum.outputs.linux-aarch64 }}
+      macos-arm64: ${{ steps.sum.outputs.macos-arm64 }}
+      macos-x86_64: ${{ steps.sum.outputs.macos-x86_64 }}
+      windows-x86_64: ${{ steps.sum.outputs.windows-x86_64 }}
+      windows-x86_64-setup: ${{ steps.setup-sum.outputs.setup }}
+      windows-x86_64-package: ${{ steps.setup-sum.outputs.package }}
+      windows-x86_64-feed: ${{ steps.setup-sum.outputs.feed }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: local_executor
+    env:
+      TARGET: ${{ matrix.target }}
+      # Where a Linux build is also run: the oldest C library it supports
+      # (glibc 2.28) and a current one, in images with no Python. Pinned by
+      # digest; each digest names the image for both processors.
+      OLDEST_LINUX: almalinux:8-minimal@sha256:771e3223b49005328247f22e21f41164dab2f5c3f80ba06f6f970cfd0fb3691a
+      CURRENT_LINUX: debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+      # Whether this build is handed the settings that say how to sign as
+      # this project: one for a release, in a run that a published release
+      # started, or that was started by hand on the default branch. The
+      # event is the calling workflow's. Not by the `release` input alone,
+      # which is whatever the caller passes: a pull request can change its
+      # caller to pass one, and its build runs the pull request's code.
+      SIGNS: ${{ inputs.release != '' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # This Python runs the two scripts and pip, and is not the one in the
+      # build: uv downloads that one, and checks it against a hash.
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv, pinned by hash
+        run: python -m pip install --require-hashes -r packaging/standalone/tools.txt
+
+      # For a release, the build records the release's tag, and the check
+      # below holds it to that. Any other build records none.
+      - name: Build
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          if [ -n "$RELEASE" ]; then
+            python scripts/build_standalone.py --out dist --release "$RELEASE"
+          else
+            python scripts/build_standalone.py --out dist
+          fi
+
+      # The archive's name has no version in it: a release's download has
+      # the same address every week.
+      - name: Find the archive
+        id: archive
+        run: |
+          case "$TARGET" in
+            windows-*) path="dist/autogpt-shim-$TARGET.zip" ;;
+            *) path="dist/autogpt-shim-$TARGET.tar.gz" ;;
+          esac
+          if [ ! -f "$path" ]; then
+            echo "::error::The build left no $path."
+            exit 1
+          fi
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      # cua-driver, which the build brings for computer use, links to three
+      # of a desktop's libraries. The check starts the driver, so the build
+      # machine needs them as a person's desktop has them.
+      - name: Install the libraries the driver links to (Linux)
+        if: runner.os == 'Linux'
+        # A mirror in the middle of a sync gives a list that isn't the size
+        # its index says, and the refresh fails for it: the lists that were
+        # there are kept, and they name these three libraries too. So a
+        # refresh that failed is said and not fatal. The install decides.
+        run: |
+          sudo apt-get update || echo "::warning::The package lists could not all be refreshed. Installing with the lists there are."
+          sudo apt-get install --yes --no-install-recommends libx11-6 libxi6 libxkbcommon0
+
+      - name: Run the build (Linux, and in images with no Python)
+        if: runner.os == 'Linux'
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          made_for=()
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_standalone.py "$ARCHIVE" "${made_for[@]}" --container "$OLDEST_LINUX" --container "$CURRENT_LINUX"
+
+      - name: Run the build
+        if: runner.os != 'Linux'
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          made_for=()
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_standalone.py "$ARCHIVE" "${made_for[@]}"
+
+      # Windows: the build that was just run, as the app a person installs.
+      # A release's build takes the release's version. Any other is
+      # 0.0.1-dev.<this run's number>, which is below every release's: an
+      # app a release installed is never offered a pull request's build.
+      #
+      # The files are signed only where the repository's variables say how,
+      # and only in a build that may sign (SIGNS, above): any other runs a
+      # pull request's code, which must not get to sign as this project.
+      # No certificate is kept in the repository.
+      #
+      # Every build is told whether the repository is set up to sign at
+      # all: true or false, and nothing of what a variable holds. A build
+      # for a release that is told true and handed no settings (a run
+      # started by hand on a branch that is not the default one) stops
+      # here and says where to start it instead. Its unsigned Setup,
+      # package and feed would otherwise be attached to the release, and
+      # kept there by every later run.
+      - name: Make the Windows Setup
+        if: runner.os == 'Windows'
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+          RELEASE: ${{ inputs.release }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS: ${{ env.SIGNS == 'true' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS || '' }}
+          AUTOGPT_SHIM_WINDOWS_SIGN_TEMPLATE: ${{ env.SIGNS == 'true' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE || '' }}
+          AUTOGPT_SHIM_WINDOWS_TRUSTED_SIGNING_FILE: ${{ env.SIGNS == 'true' && vars.LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE || '' }}
+          AUTOGPT_SHIM_WINDOWS_SIGNING_SET_UP: ${{ vars.LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS != '' || vars.LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE != '' || vars.LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE != '' }}
+          AUTOGPT_SHIM_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          made_for=(--build-number "$BUILD_NUMBER")
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/pack_windows_setup.py "$ARCHIVE" --out dist/setup "${made_for[@]}"
+
+      # Setup is opened as a person's download is, in this machine's own
+      # account: it installs the app, the app says it is here, updates
+      # itself from folders laid out as releases are, and is removed
+      # through Windows' own list of apps. The account is left as it was.
+      #
+      # It is given none of the signing settings. Whether the step above
+      # was told to sign it reads from the folder that step worked in, and
+      # then holds the files the packer signed to a valid signature by the
+      # signer of Setup, where otherwise it holds them to the build's
+      # bytes. Where the repository names the signer to expect, by the
+      # thumbprint of its certificate (a plain value, which anyone can read
+      # off a signed file), Setup and those files are held to that one.
+      - name: Install, update and remove the app with Setup (Windows)
+        if: runner.os == 'Windows'
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+          RELEASE: ${{ inputs.release }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          AUTOGPT_SHIM_WINDOWS_SIGNER_THUMBPRINT: ${{ vars.LOCAL_EXECUTOR_WINDOWS_SIGNER_THUMBPRINT }}
+        run: |
+          made_for=(--build-number "$BUILD_NUMBER" --keep-next dist/try-an-update)
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_windows_setup.py "$ARCHIVE" --setup dist/setup "${made_for[@]}"
+
+      - name: Give the archive's hash to the workflow that called
+        id: sum
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+        # Read on a line of its own: read inside the echo, a hash that could
+        # not be read left the echo to succeed, and nothing was given out as
+        # the hash.
+        run: |
+          sum="$(cat "$ARCHIVE.sha256")"
+          if [ -z "$sum" ]; then
+            echo "::error::$ARCHIVE.sha256 holds no hash."
+            exit 1
+          fi
+          echo "$TARGET=$sum" >> "$GITHUB_OUTPUT"
+
+      # The package's name has the version in it, so it is found by its
+      # pattern: one file, or the step stops.
+      - name: Give the hashes of Setup, the package and the feed to the workflow that called
+        id: setup-sum
+        if: runner.os == 'Windows'
+        run: |
+          cd dist/setup
+          packages=(AutoGPTLocalPC-*-win-x64-full.nupkg.sha256)
+          if [ "${#packages[@]}" != 1 ] || [ ! -f "${packages[0]}" ]; then
+            echo "::error::dist/setup does not hold exactly one package."
+            exit 1
+          fi
+          # Each read on a line of its own, as the archive's is above.
+          setup="$(cat AutoGPTLocalPC-win-x64-Setup.exe.sha256)"
+          package="$(cat "${packages[0]}")"
+          feed="$(cat releases.win-x64.json.sha256)"
+          if [ -z "$setup" ] || [ -z "$package" ] || [ -z "$feed" ]; then
+            echo "::error::A file of dist/setup has no hash beside it."
+            exit 1
+          fi
+          {
+            echo "setup=$setup"
+            echo "package=$package"
+            echo "feed=$feed"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-standalone-${{ matrix.target }}
+          path: local_executor/dist/autogpt-shim-*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep Setup, the package and the feed (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-standalone-${{ matrix.target }}-setup
+          path: local_executor/dist/setup/*
+          if-no-files-found: error
+          retention-days: 7
+
+      # For trying an update by hand, from a build that is for no release:
+      # a later version of the same build, which the check above made and
+      # the installed app can be pointed at (the update_source setting). It
+      # is never attached to a release.
+      - name: Keep a later version to try an update with (Windows)
+        if: runner.os == 'Windows' && inputs.release == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-try-an-update-${{ matrix.target }}
+          path: local_executor/dist/try-an-update/*
+          if-no-files-found: error
+          retention-days: 7

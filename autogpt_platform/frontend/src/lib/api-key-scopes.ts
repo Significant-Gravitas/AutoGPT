@@ -1,4 +1,4 @@
-import type { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
+import { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
 
 // "oauth" scopes are granted only through OAuth: no API route checks them, and
 // the API key form leaves them out (SCOPE_GROUPS has no group for them).
@@ -23,13 +23,12 @@ export const SCOPE_DESCRIPTIONS: Record<APIKeyPermission, string> = {
   READ_RUN_REVIEW: "View pending human-in-the-loop reviews",
   WRITE_RUN_REVIEW: "Submit human-in-the-loop review responses",
   READ_SCHEDULE: "View your schedules",
-  WRITE_SCHEDULE: "Create and delete schedules",
+  WRITE_SCHEDULE: "Create, pause, resume and delete schedules",
   READ_CREDITS:
     "View your credit balance, transactions, invoices and subscription",
   READ_FILES: "List and download workspace files",
   WRITE_FILES: "Upload and delete workspace files",
-  USE_TOOLS:
-    "Search and fetch web pages for you; web searches count against your usage allowance",
+  USE_TOOLS: "Find, run and schedule marketplace workflows",
   MANAGE_INTEGRATIONS: "Set up new integrations",
   READ_INTEGRATIONS: "View your connected integrations",
   DELETE_INTEGRATIONS: "Remove connected integrations",
@@ -46,7 +45,7 @@ export const SCOPE_API_VERSION: Record<APIKeyPermission, ScopeAPIVersion> = {
   EXECUTE_BLOCK: "v1",
   READ_BLOCK: "both",
   WRITE_LIBRARY: "both",
-  USE_TOOLS: "both",
+  USE_TOOLS: "v1",
   MANAGE_INTEGRATIONS: "both",
   READ_INTEGRATIONS: "both",
   DELETE_INTEGRATIONS: "both",
@@ -72,3 +71,38 @@ export const SCOPE_GROUPS: { version: ScopeAPIVersion; label: string }[] = [
   { version: "both", label: "API v1 and v2" },
   { version: "v1", label: "API v1 only (stops working 2027-02-01)" },
 ];
+
+export interface PermissionOption {
+  value: APIKeyPermission;
+  label: string;
+  description: string;
+}
+
+export interface PermissionGroup {
+  version: ScopeAPIVersion;
+  label: string;
+  options: PermissionOption[];
+}
+
+export function humanizePermission(permission: APIKeyPermission): string {
+  return permission
+    .toLowerCase()
+    .split("_")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+export function buildPermissionGroups(
+  groups: { version: ScopeAPIVersion; label: string }[],
+): PermissionGroup[] {
+  return groups.map((group) => ({
+    ...group,
+    options: Object.values(APIKeyPermission)
+      .filter((permission) => SCOPE_API_VERSION[permission] === group.version)
+      .map((permission) => ({
+        value: permission,
+        label: humanizePermission(permission),
+        description: SCOPE_DESCRIPTIONS[permission],
+      })),
+  }));
+}

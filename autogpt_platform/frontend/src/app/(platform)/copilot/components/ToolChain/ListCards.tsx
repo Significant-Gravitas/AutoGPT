@@ -25,8 +25,12 @@ interface SchedulesProps {
   schedules: Record<string, unknown>[];
 }
 
-interface OutputProps {
-  output: Record<string, unknown>;
+interface ScheduleCreatedProps {
+  title: string;
+  detail?: string | null;
+  nextRunTime?: string | null;
+  recurring?: boolean;
+  href?: string | null;
 }
 
 interface FoldersProps {
@@ -51,20 +55,27 @@ export function FeatureRequestList({ results }: ResultsProps) {
         >
           <div className="min-w-0 flex-1">
             <Text
-              variant="body-sm-medium-inherit"
+              variant="body-sm"
+              weight="medium"
+              leading="inherit"
               tone="emphasis"
               className="truncate"
             >
               {str(request, "title") ?? inline(request)}
             </Text>
             {str(request, "description") && (
-              <Text variant="small-tight" tone="muted" className="truncate">
+              <Text
+                variant="small"
+                leading="4"
+                tone="muted"
+                className="truncate"
+              >
                 {str(request, "description")}
               </Text>
             )}
           </div>
           {str(request, "identifier") && (
-            <span className="shrink-0 rounded-full bg-surface-hover px-2 py-0.5 text-caption-sm leading-inherit text-foreground-tertiary">
+            <span className="shrink-0 rounded-pill bg-surface-hover px-2 py-0.5 text-caption-sm leading-inherit text-foreground-tertiary">
               {str(request, "identifier")}
             </span>
           )}
@@ -90,7 +101,9 @@ export function ScheduleList({ schedules }: SchedulesProps) {
             </div>
             <div className="min-w-0 flex-1">
               <Text
-                variant="body-sm-medium-inherit"
+                variant="body-sm"
+                weight="medium"
+                leading="inherit"
                 tone="emphasis"
                 className="truncate"
               >
@@ -104,7 +117,7 @@ export function ScheduleList({ schedules }: SchedulesProps) {
               )}
             </div>
             {str(schedule, "kind") && (
-              <span className="shrink-0 rounded-full bg-surface-hover px-2 py-0.5 text-caption-sm leading-inherit text-foreground-tertiary">
+              <span className="shrink-0 rounded-pill bg-surface-hover px-2 py-0.5 text-caption-sm leading-inherit text-foreground-tertiary">
                 {str(schedule, "kind") === "copilot_turn" ? "chat" : "workflow"}
               </span>
             )}
@@ -115,30 +128,54 @@ export function ScheduleList({ schedules }: SchedulesProps) {
   );
 }
 
-export function ScheduleCreatedCard({ output }: OutputProps) {
-  const next = str(output, "next_run_time");
+export function ScheduleCreatedCard({
+  title,
+  detail,
+  nextRunTime,
+  recurring,
+  href,
+}: ScheduleCreatedProps) {
+  const when = nextRunTime ? formatWhen(nextRunTime) : null;
   return (
-    <div className={`${CARD} ${HALF} flex items-center gap-2.5 p-2.5`}>
+    <div
+      data-testid="schedule-card"
+      className={`${CARD} ${HALF} flex items-center gap-2.5 p-2.5`}
+    >
       <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-surface-hover">
         <Icon icon={ClockIcon} size={15} tone="secondary" />
       </div>
       <div className="min-w-0 flex-1">
         <Text
-          variant="body-sm-medium-inherit"
+          variant="body-sm"
+          weight="medium"
+          leading="inherit"
           tone="emphasis"
           className="truncate"
         >
-          Follow-up scheduled
+          {title}
         </Text>
-        {next && (
-          <p className="flex items-center gap-1 text-caption text-foreground-tertiary">
-            {output.is_recurring === true && (
-              <Icon icon={RepeatIcon} size={11} />
-            )}
-            {formatWhen(next)}
-          </p>
+        {(detail || when) && (
+          <Text
+            variant="small"
+            tone="muted"
+            className="flex items-center gap-1"
+          >
+            {recurring && <Icon icon={RepeatIcon} size={11} />}
+            {detail && <span className="min-w-0 truncate">{detail}</span>}
+            {detail && when && <span aria-hidden="true">·</span>}
+            {when && <span className="shrink-0">{when}</span>}
+          </Text>
         )}
       </div>
+      {href && (
+        <Link
+          href={href}
+          aria-label="Open schedule"
+          className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
+        >
+          <Icon icon={LinkSquare01Icon} size={14} />
+        </Link>
+      )}
     </div>
   );
 }
@@ -158,7 +195,9 @@ export function FolderList({ folders }: FoldersProps) {
               <Icon icon={FolderIcon} size={15} tone="secondary" />
             </div>
             <Text
-              variant="body-sm-medium-inherit"
+              variant="body-sm"
+              weight="medium"
+              leading="inherit"
               tone="emphasis"
               className="min-w-0 flex-1 truncate"
             >
@@ -166,7 +205,8 @@ export function FolderList({ folders }: FoldersProps) {
             </Text>
             {count !== null && (
               <Text
-                variant="small-tight"
+                variant="small"
+                leading="4"
                 as="span"
                 tone="subtle"
                 className="shrink-0"
@@ -201,7 +241,9 @@ export function FileList({ files }: FilesProps) {
               className="shrink-0"
             />
             <Text
-              variant="small-mono-tight"
+              variant="small"
+              mono
+              leading="4"
               as="p"
               tone="body"
               className="min-w-0 flex-1 truncate"
@@ -210,7 +252,8 @@ export function FileList({ files }: FilesProps) {
             </Text>
             {size !== null && (
               <Text
-                variant="small-tight"
+                variant="small"
+                leading="4"
                 as="span"
                 tone="subtle"
                 className="shrink-0"
@@ -242,7 +285,9 @@ export function DocsList({ results }: ResultsProps) {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <Text
-                  variant="body-sm-medium-inherit"
+                  variant="body-sm"
+                  weight="medium"
+                  leading="inherit"
                   tone="emphasis"
                   className="min-w-0 truncate"
                 >
@@ -255,7 +300,12 @@ export function DocsList({ results }: ResultsProps) {
                 )}
               </div>
               {str(doc, "snippet") && (
-                <Text variant="small-tight" tone="muted" className="truncate">
+                <Text
+                  variant="small"
+                  leading="4"
+                  tone="muted"
+                  className="truncate"
+                >
                   {str(doc, "snippet")}
                 </Text>
               )}
@@ -266,7 +316,7 @@ export function DocsList({ results }: ResultsProps) {
                 target="_blank"
                 rel="noreferrer"
                 aria-label="Open doc"
-                className="shrink-0 rounded-full p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
+                className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
               >
                 <Icon icon={LinkSquare01Icon} size={14} />
               </Link>

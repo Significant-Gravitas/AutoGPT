@@ -502,7 +502,7 @@ async def test_a_missing_required_group_is_dead_lettered_at_once(
     ml = _FakeMailerLite()
     ml.post = AsyncMock(side_effect=ml.post)
     sleep = AsyncMock()
-    monkeypatch.setattr(delivery.asyncio, "sleep", sleep)
+    monkeypatch.setattr(delivery, "sleep", sleep)
     with (
         patch.object(mailerlite, "_client", return_value=ml),
         caplog.at_level("WARNING"),

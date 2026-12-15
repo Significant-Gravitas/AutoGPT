@@ -1902,6 +1902,37 @@ async def test_new_inputs_need_credentials_alongside_which_may_be_empty(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "description, written",
+    [("", {"description": ""}), (None, {})],
+    ids=["emptied", "not-sent"],
+)
+async def test_update_preset_saves_an_emptied_description(mocker, description, written):
+    """The Library's template view sends "" when its Description field is
+    emptied; only None leaves the description as it was."""
+    mocker.patch.object(
+        db, "get_preset", new=AsyncMock(return_value=MagicMock(expert_id=None))
+    )
+
+    @asynccontextmanager
+    async def fake_tx():
+        yield None
+
+    preset_client = AsyncMock()
+    mocker.patch.object(prisma.models.AgentPreset, "prisma", return_value=preset_client)
+    mocker.patch.object(db, "transaction", fake_tx)
+    mocker.patch.object(
+        library_model.LibraryAgentPreset, "from_db", return_value=MagicMock()
+    )
+
+    await db.update_preset(
+        user_id="owner", preset_id="preset-1", description=description
+    )
+
+    assert preset_client.update.await_args.kwargs["data"] == written
+
+
+@pytest.mark.asyncio
 async def test_update_expert_preset_rehomes_on_metadata_only_update(mocker):
     current = MagicMock(
         id="preset-1",
@@ -2147,7 +2178,8 @@ async def test_set_expert_preset_webhook_rehomes_legacy_preset(mocker):
     update_data = mock_preset_client.update.await_args.kwargs["data"]
     assert update_data["Webhook"] == {"connect": {"id": "personal-webhook"}}
     assert update_data["organizationId"] == "personal-org"
-    assert update_data["teamId"] == "personal-team"
+    assert update_data["Team"] == {"connect": {"id": "personal-team"}}
+    assert "teamId" not in update_data
 
 
 @pytest.mark.asyncio
@@ -3046,3 +3078,97 @@ async def test_list_library_agents_filters_on_folder_ids(mocker):
     await db.list_library_agents("test-user", folder_ids=["f1", "f2"])
 
     assert find_many.call_args.kwargs["where"]["folderId"] == {"in": ["f1", "f2"]}
+
+
+@pytest.mark.asyncio
+async def test_list_library_agents_search_escapes_like_wildcards(mocker):
+    """`_` in the search term reaches Prisma's `contains` escaped exactly once,
+    so it matches a literal underscore (#15660)."""
+    mocker.patch("prisma.models.AgentGraph.prisma").return_value.find_many = (
+        mocker.AsyncMock(return_value=[])
+    )
+    mock_find_many = mocker.AsyncMock(return_value=[])
+    mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
+    mock_library_agent.return_value.find_many = mock_find_many
+    mock_library_agent.return_value.count = mocker.AsyncMock(return_value=0)
+    mocker.patch(
+        "backend.api.features.library.db._fetch_execution_counts",
+        new=mocker.AsyncMock(return_value={}),
+    )
+
+    await db.list_library_agents("test-user", search_term="send_email")
+
+    where = mock_find_many.call_args.kwargs["where"]
+    pattern = {"contains": r"send\_email", "mode": "insensitive"}
+    assert where["OR"] == [
+        {"name": pattern},
+        {"description": pattern},
+        {"AgentGraph": {"is": {"name": pattern}}},
+        {"AgentGraph": {"is": {"description": pattern}}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_library_agents_search_rejects_nul(mocker):
+    mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
+    mock_library_agent.return_value.find_many = mocker.AsyncMock(return_value=[])
+
+    with pytest.raises(ValueError, match="NUL"):
+        await db.list_library_agents("test-user", search_term="a\x00b")
+    mock_library_agent.return_value.find_many.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_agent_organizations_are_read_by_either_id(server: SpinTestServer):
+    """An id names the user's live entries as their own id and as their graph's;
+    deleted entries and another user's are left out."""
+    user_id, stranger_id = str(uuid.uuid4()), str(uuid.uuid4())
+    graph_id = str(uuid.uuid4())
+    try:
+        for owner in (user_id, stranger_id):
+            # Not get_or_create_user: that provisions a personal organization
+            # and team per user, which no delete here reaches.
+            await prisma.models.User.prisma().create(
+                data={"id": owner, "email": f"orgs-{owner}@example.com"}
+            )
+        for version in (1, 2, 3):
+            await prisma.models.AgentGraph.prisma().create(
+                data={"id": graph_id, "version": version, "userId": user_id}
+            )
+        older, archived, deleted, theirs = [
+            (
+                await prisma.models.LibraryAgent.prisma().create(
+                    data={
+                        "userId": owner,
+                        "agentGraphId": graph_id,
+                        "agentGraphVersion": version,
+                        "organizationId": organization_id,
+                        **state,
+                    }
+                )
+            ).id
+            for version, owner, organization_id, state in (
+                (1, user_id, "org-a", {}),
+                (2, user_id, "org-b", {"isArchived": True}),
+                (3, user_id, "org-c", {"isDeleted": True}),
+                (1, stranger_id, "org-d", {}),
+            )
+        ]
+
+        organizations = await db.get_library_agent_organizations_by_any_id(
+            user_id, [older, archived, graph_id, deleted, theirs, "no-such-id"]
+        )
+
+        assert {agent_id: sorted(orgs) for agent_id, orgs in organizations.items()} == {
+            older: ["org-a"],
+            archived: ["org-b"],
+            graph_id: ["org-a", "org-b"],
+        }
+    finally:
+        # Both users are this test's own, so their rows go with the graph.
+        owners = {"userId": {"in": [user_id, stranger_id]}}
+        await prisma.models.LibraryAgent.prisma().delete_many(where=owners)
+        await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
+        await prisma.models.User.prisma().delete_many(
+            where={"id": {"in": [user_id, stranger_id]}}
+        )

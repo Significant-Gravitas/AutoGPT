@@ -12,7 +12,7 @@ from urllib.parse import quote
 from backend.api.features.experts.models import Expert
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 
-from .models import BriefingRunItem
+from .models import BriefingRunItem, RunHealth
 
 # Shared fallback for a run whose agent couldn't be resolved in the library.
 DEFAULT_AGENT_NAME = "Workflow task"
@@ -20,6 +20,13 @@ _FAILED_DETAIL = "Open the run to inspect the failure and choose the next step."
 _COMPLETED_DETAIL = "Completed successfully."
 # Longest a summary's first sentence may run before it is clipped into a title.
 _TITLE_MAX = 120
+# Failures need a decision and a failed step needs a look, so both lead the
+# routine completions, in that order, as in the Library's overview.
+_ATTENTION_ORDER: dict[RunHealth, int] = {
+    "failed": 0,
+    "completed_with_errors": 1,
+    "completed": 2,
+}
 
 
 def compose_run_outcome(
@@ -32,14 +39,20 @@ def compose_run_outcome(
     """Describe one terminal execution as a briefing item.
 
     `execution` must have reached COMPLETED or FAILED: anything that is not
-    FAILED is described as a success, so a still-running execution would be
-    reported as finished. Both callers filter to terminal statuses first.
+    FAILED is described as a finished run, so a still-running execution would
+    be reported as done. Both callers filter to terminal statuses first.
     """
-    failed = execution.status == ExecutionStatus.FAILED
+    health = execution_health(execution)
     stats = execution.stats
+    # The executor only counts up, but a negative count would fail
+    # BriefingRunItem's ge=0 and with it Home and the nightly briefing.
+    failed_steps = max(0, stats.node_error_count) if stats else 0
     raw_summary = stats.activity_status if stats else None
     fallback_title, fallback_detail = outcome_fallbacks(
-        agent_name, failed=failed, error=stats.error if stats else None
+        agent_name,
+        health=health,
+        failed_step_count=failed_steps,
+        error=stats.error if stats else None,
     )
     # Only an AI summary may become the headline. A raw exception string is the
     # detail, never the card title.
@@ -55,7 +68,8 @@ def compose_run_outcome(
         graph_id=execution.graph_id,
         execution_id=execution.id,
         library_agent_id=library_agent_id,
-        status="FAILED" if failed else "COMPLETED",
+        status="FAILED" if health == "failed" else "COMPLETED",
+        failed_step_count=failed_steps,
         summary=raw_summary,
         title=title,
         detail=detail,
@@ -69,12 +83,39 @@ def compose_run_outcome(
     )
 
 
+def execution_health(execution: GraphExecutionMeta) -> RunHealth:
+    stats = execution.stats
+    return _health(execution.status, stats.node_error_count if stats else 0)
+
+
+def item_health(item: BriefingRunItem) -> RunHealth:
+    """The same rule read off a stored item, so the briefing a job wrote
+    classifies its runs the way a live recompute would."""
+    return _health(item.status, item.failed_step_count)
+
+
+def attention_order(health: RunHealth) -> int:
+    """Sort key that puts the runs needing a look ahead of routine ones."""
+    return _ATTENTION_ORDER[health]
+
+
+def _health(status: str, failed_step_count: int) -> RunHealth:
+    # ExecutionStatus is a StrEnum, so a stored "FAILED" compares equal too.
+    if status == ExecutionStatus.FAILED:
+        return "failed"
+    return "completed_with_errors" if failed_step_count > 0 else "completed"
+
+
 def outcome_fallbacks(
-    agent_name: str, *, failed: bool, error: str | None
+    agent_name: str, *, health: RunHealth, failed_step_count: int, error: str | None
 ) -> tuple[str, str]:
     """Headline and detail for a run that carries no AI summary."""
-    if failed:
+    if health == "failed":
         return f"{agent_name} needs a retry", error or _FAILED_DETAIL
+    if health == "completed_with_errors":
+        # The Library's wording (`frontend/src/lib/run-health.ts`).
+        steps = "1 step" if failed_step_count == 1 else f"{failed_step_count} steps"
+        return f"{agent_name} finished", f"Completed with errors: {steps} failed."
     return f"{agent_name} finished", _COMPLETED_DETAIL
 
 

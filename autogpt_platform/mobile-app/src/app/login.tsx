@@ -1,13 +1,16 @@
 import { Image } from "expo-image";
-import { router } from "expo-router";
-import { Text, View } from "react-native";
+import {
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 
 import { Button } from "@/components/Button";
-import { AuthField } from "@/features/auth/components/AuthField";
-import { AuthFooter } from "@/features/auth/components/AuthFooter";
+import { SocialSignIn } from "@/features/auth/components/SocialSignIn";
 import { useLoginScreen } from "@/features/auth/useLoginScreen";
-import { createStyles, spacing, type } from "@/lib/theme";
+import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 
 const appIcon = require("../../assets/images/icon.png");
 
@@ -18,15 +21,17 @@ export default function LoginScreen() {
     password,
     setPassword,
     error,
+    pending,
     isSubmitting,
     canSubmit,
     submit,
+    continueWith,
+    canSignInWithApple,
+    canSignInWithGoogle,
+    canSignInWithMicrosoft,
   } = useLoginScreen();
   const styles = useStyles();
-
-  function goToSignup() {
-    router.push("/signup");
-  }
+  const colors = useColors();
 
   return (
     <KeyboardAvoidingView
@@ -40,9 +45,11 @@ export default function LoginScreen() {
           accessibilityIgnoresInvertColors
         />
         <Text style={styles.title}>Sign in to AutoGPT</Text>
-        <AuthField
+        <TextInput
           accessibilityLabel="Email"
           placeholder="Email"
+          placeholderTextColor={colors.textTertiary}
+          selectionColor={colors.brand}
           value={email}
           onChangeText={setEmail}
           keyboardType="email-address"
@@ -51,16 +58,20 @@ export default function LoginScreen() {
           autoComplete="email"
           textContentType="username"
           editable={!isSubmitting}
+          style={styles.input}
         />
-        <AuthField
+        <TextInput
           accessibilityLabel="Password"
           placeholder="Password"
+          placeholderTextColor={colors.textTertiary}
+          selectionColor={colors.brand}
           value={password}
           onChangeText={setPassword}
           secureTextEntry
           autoComplete="current-password"
           textContentType="password"
           editable={!isSubmitting}
+          style={styles.input}
         />
         {error ? (
           <Text accessibilityLiveRegion="polite" style={styles.error}>
@@ -68,17 +79,22 @@ export default function LoginScreen() {
           </Text>
         ) : null}
         <Button
-          label={isSubmitting ? "Signing in…" : "Sign in"}
+          label={pending === "email" ? "Signing in…" : "Sign in"}
           onPress={submit}
-          isLoading={isSubmitting}
-          disabled={!canSubmit && !isSubmitting}
+          isLoading={pending === "email"}
+          disabled={!canSubmit && pending !== "email"}
           fullWidth
         />
-        <AuthFooter
-          prompt="New here? "
-          linkLabel="Create an account"
-          onPress={goToSignup}
+        <SocialSignIn
+          showApple={canSignInWithApple}
+          showGoogle={canSignInWithGoogle}
+          showMicrosoft={canSignInWithMicrosoft}
+          pending={pending}
+          onContinue={continueWith}
         />
+        <Text style={styles.footer}>
+          New here? Create your account at platform.agpt.co first.
+        </Text>
       </View>
     </KeyboardAvoidingView>
   );
@@ -107,9 +123,26 @@ const useStyles = createStyles((colors) => ({
     textAlign: "center",
     marginBottom: spacing.md,
   },
+  input: {
+    ...type.body,
+    alignSelf: "stretch",
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    color: colors.text,
+  },
   error: {
     ...type.small,
     alignSelf: "stretch",
     color: colors.error,
+  },
+  footer: {
+    ...type.small,
+    color: colors.textSecondary,
+    textAlign: "center",
+    marginTop: spacing.lg,
   },
 }));
