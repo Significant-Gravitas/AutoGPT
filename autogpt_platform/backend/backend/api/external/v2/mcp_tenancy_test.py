@@ -1,5 +1,6 @@
 """An MCP call can't name a row in another organization than its credential's."""
 
+import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -275,11 +276,32 @@ def test_the_tool_gets_each_checked_id_stripped(tool: str, sent: dict, received:
     the tool reads. A blank id stays as sent, so the tool answers it as not
     found rather than reading "" as no folder; an argument the check doesn't
     read is left alone."""
-    args = {k: list(v) if isinstance(v, list) else v for k, v in sent.items()}
+    args = copy.deepcopy(sent)
 
     strip_tenanted_ids(tool, args)
 
     assert args == received
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        ("delete_folder", {"folder_id": ["folder-1"]}),
+        ("move_agents_to_folder", {"agent_ids": "agent-1"}),
+        ("move_agents_to_folder", {"agent_ids": [" agent-1 ", 7]}),
+    ],
+)
+def test_an_argument_the_tool_cant_take_is_refused_before_stripping(
+    tool: str, args: dict
+):
+    """Each id is stripped by its argument's name, so one of another shape is
+    refused first, as the check refuses it, and left as sent."""
+    sent = copy.deepcopy(args)
+
+    with pytest.raises(ToolError, match="must be"):
+        strip_tenanted_ids(tool, args)
+
+    assert args == sent
 
 
 async def test_a_run_in_another_organization_is_not_found(runs: MagicMock):

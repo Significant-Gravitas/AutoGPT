@@ -109,14 +109,26 @@ def strip_tenanted_ids(tool_name: str, args: dict[str, Any]) -> None:
     """Strip, in place, each id `check_ids_in_tenant` reads, so the tool gets
     the id that was checked: a padded one would pass and then miss.
 
-    A blank id names nothing and stays as sent, for the tool to answer as not
-    found: stripped to "", a tool reads it as no folder at all."""
-    for arg in TENANTED_ARGS.get(tool_name, {}):
+    An argument of another shape than the tool takes is refused first, as the
+    check refuses it, so each one is stripped by its name alone: a list for an
+    `_ids` argument, one id otherwise. A blank id names nothing and stays as
+    sent, for the tool to answer as not found: stripped to "", a tool reads it
+    as no folder at all."""
+    tenanted = TENANTED_ARGS.get(tool_name, {})
+    for arg in tenanted:
+        _check_shape(arg, args.get(arg))
+    for arg in tenanted:
         value = args.get(arg)
-        if isinstance(value, str):
-            args[arg] = value.strip() or value
-        elif isinstance(value, list):
-            args[arg] = [(v.strip() or v) if isinstance(v, str) else v for v in value]
+        if value is None:
+            continue
+        if arg.endswith("_ids"):
+            args[arg] = [_stripped(v) for v in value]
+        else:
+            args[arg] = _stripped(value)
+
+
+def _stripped(value: str) -> str:
+    return value.strip() or value
 
 
 async def check_ids_in_tenant(
