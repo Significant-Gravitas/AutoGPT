@@ -319,11 +319,12 @@ def test_an_activity_declares_all_but_the_values_its_owner_typed() -> None:
     changes = [
         _change(OWNER, "created", "Ana's deal", deal="Ana's deal", note="Call Ana"),
         _change(workflow, "created", "Lumen lead", memo="From the form"),
+        # Its old value is in no other change: the write that set it left the window.
         _change(
             OWNER,
             "changed",
             "Lumen lead",
-            memo=FieldChange(old="From the form", new="Met them"),
+            memo=FieldChange(old="Synced from the CRM", new="Met them"),
         ),
         _change(OWNER, "accepted", "Lumen lead", note="Suggested follow-up"),
         _change(
@@ -351,7 +352,13 @@ def test_an_activity_declares_all_but_the_values_its_owner_typed() -> None:
     text = str(parts)
     # A workflow's title and values, the value an owner's edit replaced, a value
     # they accepted, a link's title, and a removed field's value.
-    shown = ["Lumen lead", "From the form", "Suggested follow-up", "Bolt Logistics"]
+    shown = [
+        "Lumen lead",
+        "From the form",
+        "Synced from the CRM",
+        "Suggested follow-up",
+        "Bolt Logistics",
+    ]
     assert [v for v in (*shown, "Old import") if v not in text] == []
     assert [v for v in ("Ana's deal", "Call Ana", "Met them") if v in text] == []
     assert ["dropped"] in parts
