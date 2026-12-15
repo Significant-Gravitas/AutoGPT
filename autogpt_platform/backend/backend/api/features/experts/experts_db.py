@@ -2426,7 +2426,12 @@ async def _holds_soul(
 ) -> bool:
     """Whether the expert, still *user_id*'s and live, already holds *fields*:
     what a compare-and-set of them that found it changed meets when the
-    change is its own first send's."""
+    change is its own first send's.
+
+    The check is by value, on any send, not only a resend
+    (`answering_a_resend`): a soul that already holds what is sent is the
+    edit applied, whoever applied it. Two sends of one edit at once both
+    answer success, and one sending another value is still refused."""
     held = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,

@@ -4,7 +4,7 @@ manager's own app and the retrying client Otto's executor uses
 
 The root's id, minted by the caller once per publication, keys it: a resend,
 made when the first send's answer was lost, finds the root that send
-published live at the path and answers "stored", where it used to read as a
+published live at the path and answers "stored", rather than reading it as a
 file already there. Two sends at once wait for the publication's lock, held
 here; the second finds the first's root and answers so too."""
 

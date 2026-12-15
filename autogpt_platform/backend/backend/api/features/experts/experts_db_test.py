@@ -6303,8 +6303,8 @@ async def test_update_soul_fields_if_current_sent_again_answers_applied(
 ):
     """A resend of the edit, made when its client lost the first send's
     answer, finds the field moved by that first send to what it sends: the
-    same success, not "someone else changed it". Sent at once, both answer
-    so too; one sending something else is still refused."""
+    same success, not "someone else changed it". One sending something else
+    is refused."""
     template = await _seed_template(name="Maria", preload_listings=[])
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
     before = hired.expert.voice_preferences
@@ -6319,10 +6319,43 @@ async def test_update_soul_fields_if_current_sent_again_answers_applied(
 
     first = await send("Warm and concise.")
     resent = await send("Warm and concise.")
-    at_once = await asyncio.gather(send("Warm and concise."), send("Warm and concise."))
     other = await send("Something else.")
 
-    assert (first, resent, at_once, other) == (True, True, [True, True], False)
+    assert (first, resent, other) == (True, True, False)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_sends_of_one_soul_field_edit_at_once_both_answer_applied(
+    server: SpinTestServer, test_user
+):
+    """Both sends find the original field and wait to change it, behind the
+    expert's row held here: the first changes it, and the second, its
+    compare-and-set now matching nothing, finds the field already what it
+    sends, and answers applied too."""
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    before = hired.expert.voice_preferences
+
+    def send():
+        return experts_db.update_soul_fields_if_current(
+            test_user.id,
+            hired.expert.id,
+            voice_preferences="Warm and concise.",
+            expected_voice_preferences=before,
+        )
+
+    async with row_held("Expert", hired.expert.id) as held:
+        sends = asyncio.gather(send(), send())
+        try:
+            await held.let_go(2)
+        finally:
+            answers = await sends
+
+    fetched = await experts_db.get_expert(test_user.id, hired.expert.id)
+    assert (answers, fetched and fetched.voice_preferences) == (
+        [True, True],
+        "Warm and concise.",
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -6330,20 +6363,40 @@ async def test_update_soul_if_current_sent_again_answers_with_the_soul(
     server: SpinTestServer, test_user
 ):
     """A resend of the whole-soul edit finds the soul its first send wrote,
-    and answers with the expert as that send did; sent at once, both do."""
+    and answers with the expert as that send did."""
     expert_id = await _expert_with_known_soul(test_user.id)
 
     first = await _apply_next_soul(test_user.id, expert_id)
     resent = await _apply_next_soul(test_user.id, expert_id)
-    at_once = await asyncio.gather(
-        _apply_next_soul(test_user.id, expert_id),
-        _apply_next_soul(test_user.id, expert_id),
-    )
 
     assert [
-        expert and (expert.name, expert.identity)
-        for expert in (first, resent, *at_once)
-    ] == [(_NEXT_SOUL.name, _NEXT_SOUL.identity)] * 4
+        expert and (expert.name, expert.identity) for expert in (first, resent)
+    ] == [(_NEXT_SOUL.name, _NEXT_SOUL.identity)] * 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_sends_of_one_soul_edit_at_once_both_answer_with_the_soul(
+    server: SpinTestServer, test_user
+):
+    """Both sends find the original soul and wait to change it, behind the
+    expert's row held here: the first writes the new soul, and the second,
+    its compare-and-set now matching nothing, finds the soul already what it
+    sends, and answers with the expert too."""
+    expert_id = await _expert_with_known_soul(test_user.id)
+
+    async with row_held("Expert", expert_id) as held:
+        sends = asyncio.gather(
+            _apply_next_soul(test_user.id, expert_id),
+            _apply_next_soul(test_user.id, expert_id),
+        )
+        try:
+            await held.let_go(2)
+        finally:
+            answers = await sends
+
+    assert [expert and (expert.name, expert.identity) for expert in answers] == [
+        (_NEXT_SOUL.name, _NEXT_SOUL.identity)
+    ] * 2
 
 
 @pytest.mark.asyncio(loop_scope="session")
