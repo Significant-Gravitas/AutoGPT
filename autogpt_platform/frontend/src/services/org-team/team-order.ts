@@ -35,15 +35,6 @@ export function listOpenedTeam(listed: string[], team: Team): string[] {
   return [team.id, ...listed].slice(0, LISTED_TEAM_COUNT);
 }
 
-/** Whether the store has `team` as the person's most recently used. */
-export function isNewestTeam(team: Team, teams: Team[]) {
-  if (team.lastUsedAt === null || team.lastUsedAt === undefined) return false;
-  const usedAt = team.lastUsedAt;
-  return teams.every(
-    (other) => other.id === team.id || usedTime(other) < usedAt,
-  );
-}
-
 // Newest first. A team with no time goes last, then by name.
 function byLastUsed(a: Team, b: Team) {
   return usedTime(b) - usedTime(a) || a.name.localeCompare(b.name);

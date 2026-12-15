@@ -30,6 +30,8 @@ async def record_team_use(
     is made in another organization than the path's."""
     await require_org_collaboration(ctx.user_id)
     if ctx.org_id != org_id:
-        raise HTTPException(403, detail="Not a member of this organization")
+        raise HTTPException(
+            403, detail="Switch to this organization to record team use"
+        )
     if not await team_use.record_team_use(ws_id, ctx.user_id, org_id):
         raise HTTPException(404, detail="You're not a member of this team")

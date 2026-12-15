@@ -3,8 +3,10 @@ import type { Team } from "@/services/org-team/store";
 export const ALL_TEAMS_HREF = "/teams";
 export const ALL_TEAMS_ROW = "all-teams";
 
-export function getTeamPlaceHref(teamID: string) {
-  return `${ALL_TEAMS_HREF}/${teamID}`;
+/** What a screen reader says for All teams: what its count counts. */
+export function getAllTeamsLabel(teamCount: number | null) {
+  if (teamCount === null) return undefined;
+  return `All teams, ${teamCount} ${teamCount === 1 ? "team" : "teams"}`;
 }
 
 /**
@@ -30,6 +32,17 @@ export function getTeamPlaces(teams: Team[], listedTeamIDs: string[] | null) {
 export function getActiveTeamRow(pathname: string | null, places: Team[]) {
   if (pathname === ALL_TEAMS_HREF) return ALL_TEAMS_ROW;
   if (!pathname?.startsWith(`${ALL_TEAMS_HREF}/`)) return null;
-  const teamID = pathname.slice(ALL_TEAMS_HREF.length + 1).split("/")[0];
+  const teamID = decodeSegment(
+    pathname.slice(ALL_TEAMS_HREF.length + 1).split("/")[0],
+  );
   return places.some((team) => team.id === teamID) ? teamID : ALL_TEAMS_ROW;
+}
+
+// `getTeamHref` encodes the team's id in its place's path.
+function decodeSegment(segment: string) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
 }

@@ -33,6 +33,10 @@ interface OrgTeamState {
   // worked out when the team list arrives, then held for the visit. Null
   // while it loads.
   listedTeamIDs: string[] | null;
+  // The team whose use this page load last sent the server, in the open
+  // organization (`team-use.ts`): a use of it again sends nothing. Null until
+  // one is sent, and again when another organization opens.
+  lastSentTeamUse: string | null;
   isLoaded: boolean;
   // Goes up each time an organization gives way to another (or is closed),
   // never as the first one opens: what rebuilds the parts of the app that
@@ -53,6 +57,12 @@ interface OrgTeamState {
   // The person used one of their teams just now (`team-use.ts`): it becomes
   // their newest, and the sidebar lists it if it didn't.
   recordTeamUse(teamID: string, at: number): void;
+  // `team-use.ts` is sending the server a use of this team: another use of
+  // it sends nothing, until another organization opens.
+  noteTeamUseSent(teamID: string): void;
+  // The server didn't record the use of this team just sent: its next use is
+  // sent again.
+  forgetTeamUseSent(teamID: string): void;
   setLoaded(loaded: boolean): void;
   // The caller's own personal organization and its default team, as the server
   // gave them, in one update. Saves nothing: without organizations there is no
@@ -96,6 +106,7 @@ function openScope(
     activeTeamID: team?.id ?? null,
     teams,
     listedTeamIDs: listTeams(null, teams),
+    lastSentTeamUse: null,
     isLoaded: false,
     switchCount: countSwitch(state, orgID),
     awaitingPersonalOrg: false,
@@ -111,6 +122,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   orgs: [],
   teams: [],
   listedTeamIDs: null,
+  lastSentTeamUse: null,
   isLoaded: false,
   switchCount: 0,
   personalOrgID: null,
@@ -154,6 +166,16 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
           state.listedTeamIDs && listOpenedTeam(state.listedTeamIDs, team),
       };
     });
+  },
+
+  noteTeamUseSent(teamID: string) {
+    set({ lastSentTeamUse: teamID });
+  },
+
+  forgetTeamUseSent(teamID: string) {
+    set((state) =>
+      state.lastSentTeamUse === teamID ? { lastSentTeamUse: null } : state,
+    );
   },
 
   setLoaded(loaded: boolean) {
@@ -212,6 +234,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       orgs: [],
       teams: [],
       listedTeamIDs: null,
+      lastSentTeamUse: null,
       isLoaded: false,
       personalOrgID: null,
       awaitingPersonalOrg: false,

@@ -19,7 +19,11 @@ export function useTeamPlaceView({ orgID, teamID }: Args) {
     parseAsStringLiteral(TEAM_TABS).withDefault("chats"),
   );
   const teamQuery = useGetV2GetWorkspaceDetails(orgID, teamID, {
-    query: { select: okData },
+    query: {
+      select: okData,
+      // A team the server hides answers the same every time: say so at once.
+      retry: (failures, error) => !isTeamUnavailable(error) && failures < 3,
+    },
   });
   const team = teamQuery.data ?? null;
   const isMember = team?.is_member === true;
