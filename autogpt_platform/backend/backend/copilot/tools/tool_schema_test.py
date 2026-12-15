@@ -353,18 +353,27 @@ from ._test_data import make_session
 # 35891b7b78c (95 tools):
 #     merged tree                                 86,893
 #     + headroom                       +300       87,193
+# Re-measured on that PR merged with dev 69e26b333f2 (95 tools):
+#     merged tree                                 86,928
+#     + headroom                       +300       87,228
 # Raised for collections (SECRT-3756), stacked on design_page; only sessions
 # with the collections flag on declare it. Measured on that branch merged with
 # SECRT-3755 at 9d342a64481 (96 tools):
 #     merged tree                                 88,528
 #     + headroom                       +300       88,828
+# Re-measured on that branch merged with dev 69e26b333f2 (96 tools):
+#     merged tree                                 88,563
+#     + headroom                       +300       88,863
 # Its collection views (SECRT-3756) name the board, cards and chart. Measured on that
 # branch merged with SECRT-3756 at 8aa0a816177 (96 tools):
 #     merged tree                                 88,548
 #     + headroom                       +300       88,848
+# Re-measured on that branch merged with dev f57cfe2989e (96 tools):
+#     merged tree                                 88,583
+#     + headroom                       +300       88,883
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 88_848
+_CHAR_BUDGET = 88_883
 
 
 @pytest.fixture(scope="module")
