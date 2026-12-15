@@ -591,6 +591,15 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   listings, which stay on that stack. The role is taken back at teardown, but
   tokens already issued keep it until they expire, within an hour
   (`admin-role.ts`). Without the variable, that journey skips.
+- The organizations journey makes its team organizations in the stack's
+  database too, because creating one through the app is refused while
+  organizations are off for the account (`organizations.ts`). It turns them
+  on with an admin's grant, as for a customer, so it also makes a temporary
+  admin. `hosted-flags.json` must never set `SHOW_ORG_SETTINGS`: a forced
+  value, false included, decides for every account before any grant is read.
+  Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` (or `DATABASE_URL`), its
+  switching, members, links and team-organization-while-off tests skip; the
+  test that checks creating one is refused still runs.
 
 ## In CI
 

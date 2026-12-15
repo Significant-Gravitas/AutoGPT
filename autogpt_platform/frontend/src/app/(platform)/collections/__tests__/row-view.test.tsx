@@ -380,6 +380,32 @@ test("a row opens with every field, its held value and who changed what", async 
   expect(panel.getByText("$3,500")).toBeDefined();
 });
 
+test("a time in the row view shows where the owner is", async () => {
+  serve([]);
+  const fields = [...INVOICES.fields, { name: "sent", type: "date" }];
+  const row = {
+    ...INV7,
+    values: { ...INV7.values, sent: "2026-11-18T02:00:00Z" },
+  };
+  server.use(
+    http.get(`${API}/invoices`, () =>
+      HttpResponse.json({
+        collection: { ...INVOICES, fields },
+        limits: LIMITS,
+      }),
+    ),
+    http.get(`${API}/invoices/rows/r1`, () =>
+      HttpResponse.json({ row, related: [], notes: [], history: [] }),
+    ),
+    http.get("/api/proxy/api/auth/user/timezone", () =>
+      HttpResponse.json({ timezone: "America/New_York" }),
+    ),
+  );
+  const panel = within(await openInvoice());
+
+  expect(await panel.findByText("2026-11-17 21:00 EST")).toBeDefined();
+});
+
 test("keeping my value from the row view declines the newer one", async () => {
   const writes: Write[] = [];
   serve(writes);
@@ -598,6 +624,41 @@ test("a failed lookup of the rows linking here says so and can be retried", asyn
   const retry = await panel.findByRole("button", { name: /try again/i });
   failing = false;
   await userEvent.click(retry);
+
+  expect(
+    await panel.findByRole("button", { name: "Customs fee" }),
+  ).toBeDefined();
+});
+
+test("the rows linking here show a placeholder while they load", async () => {
+  serve([]);
+  let release = () => {};
+  const asked = new Promise<void>((started) => {
+    server.use(
+      http.get(`${API}/invoices/rows/r1/related`, async () => {
+        started();
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json({
+          rows: [line("l1", "Customs fee")],
+          total: 1,
+        });
+      }),
+    );
+  });
+  const panel = within(await openInvoice());
+
+  try {
+    await asked;
+    const section = await panel.findByRole("region", {
+      name: "Invoice lines linking here",
+    });
+    expect(section.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+    expect(within(section).queryAllByRole("listitem")).toHaveLength(0);
+  } finally {
+    release();
+  }
 
   expect(
     await panel.findByRole("button", { name: "Customs fee" }),

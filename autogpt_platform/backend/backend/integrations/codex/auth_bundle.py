@@ -1,10 +1,7 @@
 import base64
 import binascii
-import hashlib
 import json
-import os
 from datetime import datetime
-from pathlib import Path
 from typing import Literal
 
 from pydantic import (
@@ -55,18 +52,6 @@ class CodexJwtClaims(BaseModel):
     expires_at: int | None = None
 
 
-class _CodexAuthFileV1(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
-
-    auth_mode: Literal["chatgpt"]
-    openai_api_key: None = Field(default=None, alias="OPENAI_API_KEY")
-    tokens: CodexAuthTokensV1
-    last_refresh: datetime | None = None
-    agent_identity: None = None
-    personal_access_token: None = None
-    bedrock_api_key: None = None
-
-
 class _JwtProfileClaims(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -97,22 +82,6 @@ class _JwtPayload(BaseModel):
     )
 
 
-def read_auth_bundle(auth_path: Path, runtime_version: str) -> CodexAuthBundleV1:
-    try:
-        payload = json.loads(auth_path.read_text(encoding="utf-8"))
-        auth_file = _CodexAuthFileV1.model_validate(payload)
-    except (OSError, ValueError, ValidationError):
-        raise CodexAuthBundleError(
-            f"Codex auth file {auth_path.name!r} failed strict ChatGPT validation"
-        ) from None
-
-    return CodexAuthBundleV1(
-        tokens=auth_file.tokens,
-        last_refresh=auth_file.last_refresh,
-        codex_runtime_version=runtime_version,
-    )
-
-
 def encode_provider_state(bundle: CodexAuthBundleV1) -> str:
     return json.dumps(_bundle_payload(bundle), separators=(",", ":"), sort_keys=True)
 
@@ -125,26 +94,6 @@ def decode_provider_state(provider_state: SecretStr) -> CodexAuthBundleV1:
         raise CodexAuthBundleError(
             "Encrypted Codex provider state is invalid"
         ) from None
-
-
-def materialize_auth_bundle(bundle: CodexAuthBundleV1, auth_path: Path) -> None:
-    auth_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    payload = {
-        "auth_mode": "chatgpt",
-        "OPENAI_API_KEY": None,
-        "tokens": _tokens_payload(bundle.tokens),
-        "last_refresh": _datetime_payload(bundle.last_refresh),
-    }
-    encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
-    descriptor = os.open(auth_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "wb") as auth_file:
-        auth_file.write(encoded)
-        auth_file.flush()
-        os.fsync(auth_file.fileno())
-
-
-def auth_bundle_fingerprint(bundle: CodexAuthBundleV1) -> str:
-    return hashlib.sha256(encode_provider_state(bundle).encode()).hexdigest()
 
 
 def decode_jwt_claims(token: SecretStr) -> CodexJwtClaims:

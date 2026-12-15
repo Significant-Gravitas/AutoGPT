@@ -16,6 +16,7 @@ from prisma.models import (
     Collection,
     CollectionRowChange,
     LibraryAgent,
+    User,
 )
 
 from backend.data.db import query_raw_with_schema
@@ -26,6 +27,7 @@ from backend.util.test import SpinTestServer
 from . import db, history, rule_dispatch, rule_store, rules
 from .model import (
     OTTO,
+    OWNER,
     CollectionError,
     CollectionNotFoundError,
     FieldSpec,
@@ -59,6 +61,7 @@ async def deals(user_id: str) -> str:
             FieldSpec(name="memo", type=TEXT),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     return created.id
 
@@ -93,7 +96,11 @@ async def test_owners_changes_are_claimed_in_turn(
         await _add(user_id, f"Plan {n}")
     other = await _user()
     await db.create_collection(
-        other, "Deals", [FieldSpec(name="deal", type=TEXT)], key_field="deal"
+        other,
+        "Deals",
+        [FieldSpec(name="deal", type=TEXT)],
+        key_field="deal",
+        writer=OWNER,
     )
     await _rule(
         other,
@@ -573,6 +580,41 @@ async def test_a_rule_is_checked_against_the_collection_and_the_workflow(
     with pytest.raises(CollectionError, match="5 rules"):
         await _rule(user_id, workflow, "Sixth", "row_added", inputs={})
     await _rule(user_id, workflow, "Rule 0", "row_added", inputs={"deal": "deal"})
+
+
+async def test_a_rule_reads_a_time_in_the_owners_zone_as_a_row_write_does(
+    server: SpinTestServer,
+):
+    user_id = await _user()
+    # Before any read: the user lookup is cached for five minutes.
+    await User.prisma().update(
+        where={"id": user_id}, data={"timezone": "Europe/Amsterdam"}
+    )
+    await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=TEXT),
+            FieldSpec(name="call", type=FieldType.DATE),
+        ],
+        key_field="deal",
+        writer=OWNER,
+    )
+    workflow = await _workflow(user_id, "Call back")
+    await _rule(
+        user_id,
+        workflow,
+        "Call booked",
+        "field_set_to",
+        field="call",
+        value="2026-12-14T09:00",
+        inputs={"deal": "deal"},
+    )
+    await _add(user_id, "Annual plan")
+    await _update(user_id, "Annual plan", call="2026-12-14T09:00")
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    assert await _rule_name(start) == "Call booked"
 
 
 async def test_another_users_collection_takes_no_rule_from_them(

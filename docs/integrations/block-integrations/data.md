@@ -95,8 +95,8 @@ Makes the collection with the fields and types you list and, optionally, a key f
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | name | The collection's name. | str | Yes |
-| fields | Each field's name and type: text, number, date, select, multi_select, checkbox, url or email. | List[FieldSpec] | Yes |
-| key_field | A field whose value identifies one row. | str | No |
+| fields | Each field's name and type: text, number, date, select, multi_select, checkbox, text.url, text.email or text.phone. | List[FieldSpec] | Yes |
+| key_field | A field whose value identifies one row: a text, number, text.url, text.email or text.phone field. | str | No |
 
 ### Outputs
 
@@ -194,7 +194,7 @@ Deletes one row of a collection by its key or id.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Finds the row by its key or its id and deletes it. Deleting a row that is not there is not an error: the output says nothing was deleted.
+Finds the row by its key or its id and deletes it. Deleting a row that is not there is not an error: the output says nothing was deleted. A row that other rows belong to, through a link field that owns them, is deleted only with **With Owned Rows** on, which deletes those rows too; with it off the block stops with an error that says how many rows belong to it.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -204,6 +204,7 @@ Finds the row by its key or its id and deletes it. Deleting a row that is not th
 | collection | The collection's name. | str | Yes |
 | key | The row's value in the key field. | str | No |
 | row_id | Or the row's id. | str | No |
+| with_owned_rows | Also delete the rows that belong to it. | bool | No |
 
 ### Outputs
 

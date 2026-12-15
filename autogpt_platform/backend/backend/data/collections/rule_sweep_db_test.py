@@ -19,7 +19,7 @@ from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
 from . import db, rule_dispatch, rule_store, rule_sweep
-from .model import FieldSpec, FieldType, workflow_writer
+from .model import OWNER, FieldSpec, FieldType, workflow_writer
 from .rule_model import RuleSpec, RuleStart, RuleWorkflow
 from .rules import RULE_TRIGGER
 
@@ -43,7 +43,7 @@ async def user_id(server: SpinTestServer) -> str:
         }
     )
     await db.create_collection(
-        user.id, "Deals", [FieldSpec(name="deal", type=FieldType.TEXT)]
+        user.id, "Deals", [FieldSpec(name="deal", type=FieldType.TEXT)], writer=OWNER
     )
     return user.id
 

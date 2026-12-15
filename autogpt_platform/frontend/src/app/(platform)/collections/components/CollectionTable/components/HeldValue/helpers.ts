@@ -97,11 +97,14 @@ export function sourceLink(source: Source) {
 
 /** After a choice the marker is gone: focus goes to the field's own control. */
 export function focusControl(container: Element | null) {
-  container
-    ?.querySelector<HTMLElement>(
+  // A cell that marks its control is focused there: a link cell's first button
+  // removes a link, and the next Enter would press it.
+  const control =
+    container?.querySelector<HTMLElement>("[data-cell-control]") ??
+    container?.querySelector<HTMLElement>(
       "button, input, textarea, [role=combobox], [role=checkbox]",
-    )
-    ?.focus();
+    );
+  control?.focus();
 }
 
 /** Fields with a newer value waiting that *shown* leaves out. */

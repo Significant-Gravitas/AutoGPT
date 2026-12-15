@@ -9,7 +9,13 @@ from prisma.models import CollectionRowChange
 from backend.copilot.tools import collections_tool
 from backend.copilot.tools._test_data import _ensure_db_connected, make_session
 from backend.data.collections import db
-from backend.data.collections.model import OTTO, FieldSpec, FieldType, expert_writer
+from backend.data.collections.model import (
+    OTTO,
+    OWNER,
+    FieldSpec,
+    FieldType,
+    expert_writer,
+)
 from backend.data.user import get_or_create_user
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -38,6 +44,7 @@ async def ledger(user_id: str) -> str:
             FieldSpec(name="amount", type=FieldType.NUMBER),
         ],
         key_field="invoice",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id, "Invoices", [{"invoice": "INV-7", "amount": 3400}], writer=OTTO

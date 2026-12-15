@@ -26,6 +26,7 @@ from .rule_model import (
     RuleValue,
     RuleWorkflow,
 )
+from .zones import owner_zone
 
 GONE_WORKFLOW = "A workflow no longer in your library"
 
@@ -43,11 +44,12 @@ async def set_rule(
     user_id: str, collection: str, spec: RuleSpec, workflow: RuleWorkflow
 ) -> CollectionRuleInfo:
     """Add the rule, or replace the one of the same name."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection)
         fields = FieldSet(stored_fields(locked.fields))
         field = _event_field(spec, fields)
-        value = _event_value(spec, field)
+        value = _event_value(spec, field, zone)
         inputs = await _inputs(tx, user_id, spec.inputs, fields, workflow)
         existing = await CollectionRule.prisma(tx).find_first(
             where={"collectionId": locked.id, "name": spec.name.strip()}
@@ -144,7 +146,9 @@ def _event_field(spec: RuleSpec, fields: FieldSet) -> CollectionField | None:
     return fields.require(spec.field)
 
 
-def _event_value(spec: RuleSpec, field: CollectionField | None) -> RuleValue | None:
+def _event_value(
+    spec: RuleSpec, field: CollectionField | None, zone: str
+) -> RuleValue | None:
     if spec.event != "field_set_to":
         if spec.value is not None:
             raise CollectionError("Only a rule on a field changed to a value has one")
@@ -157,7 +161,8 @@ def _event_value(spec: RuleSpec, field: CollectionField | None) -> RuleValue | N
     if spec.value is None:
         raise CollectionError(f"Say which value of '{field.name}' runs the rule")
     try:
-        value = coerce(field, spec.value)
+        # Read as a row's write reads the time, so the same text names the same moment.
+        value = coerce(field, spec.value, zone=zone)
     except (TypeError, ValueError) as e:
         raise CollectionError(f"Field '{field.name}': {e}") from e
     value = value[0] if isinstance(value, list) and value else value

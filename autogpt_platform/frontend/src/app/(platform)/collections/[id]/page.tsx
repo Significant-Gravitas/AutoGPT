@@ -10,7 +10,9 @@ import { withFeatureFlag } from "@/services/feature-flags/with-feature-flag";
 import NextLink from "next/link";
 import { useParams } from "next/navigation";
 import { getExportCollectionUrl } from "@/app/api/__generated__/endpoints/collections/collections";
+import { useUserTimezone } from "@/lib/hooks/useUserTimezone";
 import { CollectionTable } from "../components/CollectionTable/CollectionTable";
+import { ownerZone } from "../components/CollectionTable/times";
 import { FieldsPanel } from "./components/FieldsPanel/FieldsPanel";
 import { RulesPanel } from "./components/RulesPanel/RulesPanel";
 import { COLLECTIONS_LIST_HREF, useCollectionView } from "./useCollectionView";
@@ -19,6 +21,7 @@ function CollectionView() {
   const { id } = useParams<{ id: string }>();
   const view = useCollectionView(id);
   const collection = view.collection;
+  const zone = ownerZone(useUserTimezone());
 
   if (view.isMissing) {
     return (
@@ -31,6 +34,17 @@ function CollectionView() {
             Back to your collections
           </Text>
         </NextLink>
+      </main>
+    );
+  }
+  if (view.collectionError) {
+    return (
+      <main className="mx-auto w-full max-w-5xl p-4 sm:p-6">
+        <ErrorCard
+          responseError={view.collectionError}
+          context="this collection"
+          onRetry={view.retryCollection}
+        />
       </main>
     );
   }
@@ -102,6 +116,7 @@ function CollectionView() {
             unit: field.unit,
             target: field.target,
             many: field.many,
+            zone: field.type === "date" ? zone : null,
           }))}
           rows={view.rows}
           total={view.total}

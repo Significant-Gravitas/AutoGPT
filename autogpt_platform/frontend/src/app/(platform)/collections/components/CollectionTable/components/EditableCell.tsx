@@ -8,8 +8,10 @@ import { cn } from "@/lib/utils";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
+  cellLink,
   cellText,
   editText,
+  fieldValue,
   inputType,
   parseInput,
   type TableColumn,
@@ -49,7 +51,7 @@ export function EditableCell({
   onKeep,
 }: Props) {
   const cell = useRef<HTMLDivElement>(null);
-  const value = row.values[column.field];
+  const value = fieldValue(row, column.field);
   const label = `${column.field} of ${rowLabel}`;
   const held = hideHeld ? null : heldOf(column, row);
   const numeric = column.type === "number";
@@ -129,6 +131,7 @@ function CellValue({
   // turn their save into a 409, not quietly overwrite it.
   const [basedOn, setBasedOn] = useState<number | undefined>(revision);
   const editButton = useRef<HTMLButtonElement>(null);
+  const saving = useRef(false);
 
   if (column.type === "checkbox") {
     return (
@@ -161,11 +164,10 @@ function CellValue({
   }
   if (draft === null) {
     const text = cellText(column, value);
-    const link =
-      column.type === "url" && typeof value === "string" ? value : null;
+    const link = cellLink(column, value);
     if (readOnly) {
       return link ? (
-        <Link href={link} isExternal>
+        <Link href={link.href} isExternal={link.external}>
           {text}
         </Link>
       ) : (
@@ -184,14 +186,14 @@ function CellValue({
           )}
           onClick={() => {
             setBasedOn(revision);
-            setDraft(editText(value));
+            setDraft(editText(value, column));
           }}
         >
           <Display column={column} text={text} multiline={multiline} />
         </button>
         {link ? (
-          <Link href={link} isExternal>
-            Open
+          <Link href={link.href} isExternal={link.external}>
+            {link.action}
           </Link>
         ) : null}
       </div>
@@ -205,14 +207,21 @@ function CellValue({
   }
 
   async function commit(text: string, refocus = false) {
+    // Enter then Tab would send the edit twice, and the second reads as a conflict.
+    if (saving.current) return;
     // Saving marks the field as the owner's, so an untouched cell saves nothing.
-    if (text.trim() === editText(value).trim()) {
+    if (text.trim() === editText(value, column).trim()) {
       close(refocus);
       return;
     }
-    if (await onSave(parseInput(column.type, text), basedOn)) close(refocus);
-    // Refused: the text stays, and saving it again replaces the newer row.
-    else setBasedOn(undefined);
+    saving.current = true;
+    try {
+      if (await onSave(parseInput(column.type, text), basedOn)) close(refocus);
+      // Refused: the text stays, and saving it again replaces the newer row.
+      else setBasedOn(undefined);
+    } finally {
+      saving.current = false;
+    }
   }
 
   return (
@@ -223,7 +232,7 @@ function CellValue({
       size="small"
       wrapperClassName="!mb-0"
       autoFocus
-      type={multiline ? "textarea" : inputType(column.type)}
+      type={multiline ? "textarea" : inputType(column.type, value)}
       rows={multiline ? 4 : undefined}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}

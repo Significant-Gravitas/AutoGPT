@@ -10,13 +10,14 @@ import json
 import uuid
 from typing import Any
 
+from prisma.errors import ForeignKeyViolationError
 from prisma.models import Collection, CollectionRow, CollectionRowLink
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
 from . import history
-from .fields import FieldSet, coerce, key_text, stored_fields
+from .fields import FieldSet, coerce, key_text, name_key, stored_fields
 from .model import (
     MAX_ROWS,
     CollectionError,
@@ -29,10 +30,6 @@ from .model import (
 )
 from .rule_model import NO_CAUSE, RuleCause
 from .titles import collections_by_id, title_field, titles_by_id
-
-# Rows below a deleted one, and ancestors above a new owner, are walked at most
-# this deep; an ownership cycle is refused before it can form.
-MAX_DEPTH = 50
 
 
 async def link_field(
@@ -52,7 +49,7 @@ async def link_field(
             f"Link field '{spec.name}' names the collection it links to"
         )
     wanted = spec.target.strip()
-    if wanted == self_id or wanted.casefold() == self_name.strip().casefold():
+    if wanted == self_id or name_key(wanted) == name_key(self_name):
         target_id = self_id
     else:
         target = await _collection(tx, user_id, wanted)
@@ -113,10 +110,17 @@ async def sync(tx: Any, row: CollectionRow, fields: list[CollectionField]) -> No
         for field in links
         for to_id in _as_list(data.get(field.name))
     ]
-    if entries:
+    if not entries:
+        return
+    try:
         await CollectionRowLink.prisma(tx).create_many(
             data=entries, skip_duplicates=True
         )
+    except ForeignKeyViolationError:
+        # Its target was resolved, then a delete holding it went first.
+        raise CollectionError(
+            "A row this links to was deleted while it was being saved; try again"
+        ) from None
 
 
 async def delete_rows(
@@ -139,14 +143,28 @@ async def delete_rows(
     if not ids:
         return 0
     children = await _descendants(tx, user_id, ids) - ids
+    # The rows linking in before the rows going: an edit of a linking row holds it,
+    # then needs a share lock on its target, so the other order deadlocks.
+    pointing = await _links_into(tx, user_id, ids | children)
+    await _lock_rows(tx, {link.fromRowId for link in pointing})
+    await _lock_rows(tx, ids | children)
+    # Under the locks, a child that moved to another parent meanwhile is not ours.
+    current = await _descendants(tx, user_id, ids) - ids
+    await _lock_rows(tx, current - children)
+    children = current
     if children and not with_children:
         raise OwnedRowsError(
             f"Deleting {_rows(len(ids))} would also delete the "
-            f"{_count(len(children))} that belong to {'it' if len(ids) == 1 else 'them'}",
+            f"{_count(len(children))} that {'belongs' if len(children) == 1 else 'belong'} "
+            f"to {'it' if len(ids) == 1 else 'them'}",
             len(children),
         )
     doomed = ids | children
-    await _clear_links_to(tx, user_id, doomed, writer, cause)
+    # Read again under the locks: a link written since is here, and a field
+    # renamed since goes by its new name.
+    await _clear_links_to(
+        tx, user_id, await _links_into(tx, user_id, doomed), doomed, writer, cause
+    )
     going = found + (
         await CollectionRow.prisma(tx).find_many(
             where={"id": {"in": list(children)}, "userId": user_id}
@@ -255,7 +273,11 @@ async def hop_values(
             target = by_id.get(first[0]) if first else None
             if target is None:
                 continue
-            held = FieldSet(stored_fields(collections[target.collectionId].fields))
+            # A collection deleted between the two reads leaves its rows' fields unread.
+            schema = collections.get(target.collectionId)
+            if schema is None:
+                continue
+            held = FieldSet(stored_fields(schema.fields))
             found = held.find(name)
             if found is not None:
                 out.setdefault(row.id, {})[path] = _data(target).get(found.name)
@@ -316,7 +338,7 @@ async def _row_ids(
     for ref in refs:
         row_id = by_id.get(ref) or by_key.get(keys[ref] or "")
         if row_id is None and create_missing:
-            row_id = await _add_by_key(tx, target, keys[ref], writer, cause)
+            row_id = await _add_by_key(tx, target, ref, writer, cause)
         if row_id is None:
             raise CollectionError(
                 f"Field '{field.name}': '{target.name}' has no row with the key or id '{ref}'"
@@ -326,21 +348,26 @@ async def _row_ids(
 
 
 async def _add_by_key(
-    tx: Any, target: Collection, key: str | None, writer: Writer, cause: RuleCause
+    tx: Any, target: Collection, ref: str, writer: Writer, cause: RuleCause
 ) -> str:
-    """A row holding only *key* in *target*; one row however many writers add it."""
+    """A row holding only the key *ref* names in *target*, built by the target's
+    own field rules; one row however many writers add it."""
     fields = FieldSet(stored_fields(target.fields))
     key_field = fields.find(target.keyField) if target.keyField else None
-    if key_field is None or key is None:
+    if key_field is None:
         raise CollectionError(
             f"'{target.name}' has no key field, so a missing row can't be added to it"
         )
+    values = fields.coerce_row({key_field.name: ref}, grow=False)
+    key = key_text(values[key_field.name])
+    if key is None:
+        raise CollectionError(f"A link to '{target.name}' names no row")
     count = await CollectionRow.prisma(tx).count(where={"collectionId": target.id})
     if count >= MAX_ROWS:
         raise CollectionError(
             f"'{target.name}' holds the most rows a collection takes ({MAX_ROWS:,})"
         )
-    data = json.dumps({key_field.name: coerce(key_field, key)})
+    data = json.dumps(values)
     # ON CONFLICT, not a create: a unique violation would abort the transaction.
     inserted = await execute_raw_with_schema(
         'INSERT INTO {schema_prefix}"CollectionRow" '
@@ -403,25 +430,18 @@ async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
 
 
 async def _clear_links_to(
-    tx: Any, user_id: str, doomed: set[str], writer: Writer, cause: RuleCause
+    tx: Any,
+    user_id: str,
+    pointing: list[CollectionRowLink],
+    doomed: set[str],
+    writer: Writer,
+    cause: RuleCause,
 ) -> None:
     """Each row that stays drops the deleted rows from its link cells."""
-    pointing = await CollectionRowLink.prisma(tx).find_many(
-        where={"userId": user_id, "toRowId": {"in": list(doomed)}}
-    )
     gone: dict[str, set[str]] = {}
     for link in pointing:
-        if link.fromRowId not in doomed:
-            gone.setdefault(link.fromRowId, set()).add(link.field)
-    if gone:
-        # Locked before they are read: this delete holds only its own collection,
-        # so an edit to a row in another could otherwise commit between the two.
-        await query_raw_with_schema(
-            'SELECT "id" FROM {schema_prefix}"CollectionRow" '
-            'WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE',
-            sorted(gone),
-            client=tx,
-        )
+        gone.setdefault(link.fromRowId, set()).add(link.field)
+    await _lock_rows(tx, set(gone))
     owners = await collections_by_id(
         user_id, {link.fromCollectionId for link in pointing}, tx
     )
@@ -449,12 +469,32 @@ async def _clear_links_to(
         )
 
 
+async def _links_into(
+    tx: Any, user_id: str, doomed: set[str]
+) -> list[CollectionRowLink]:
+    """The links from rows that stay to the rows *doomed*."""
+    links = await CollectionRowLink.prisma(tx).find_many(
+        where={"userId": user_id, "toRowId": {"in": list(doomed)}}
+    )
+    return [link for link in links if link.fromRowId not in doomed]
+
+
+async def _lock_rows(tx: Any, ids: set[str]) -> None:
+    if ids:
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"CollectionRow" '
+            'WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE',
+            sorted(ids),
+            client=tx,
+        )
+
+
 async def _collection(tx: Any, user_id: str, ref: str) -> Collection | None:
     by_id = await Collection.prisma(tx).find_first(where={"id": ref, "userId": user_id})
     if by_id is not None:
         return by_id
     return await Collection.prisma(tx).find_first(
-        where={"userId": user_id, "nameKey": ref.strip().casefold()}
+        where={"userId": user_id, "nameKey": name_key(ref)}
     )
 
 
@@ -464,6 +504,7 @@ def _as_key(target: Collection, ref: str) -> str | None:
     if key_field is None:
         return None
     try:
+        # Read as db._lookup_key reads a key, so an email key matches in any case.
         return key_text(coerce(key_field, ref))
     except (TypeError, ValueError):
         return ref
