@@ -140,6 +140,7 @@ from backend.executor.collection_rules import RULE_DISPATCH_SECONDS, start_rule_
 from backend.executor.jobstore import (
     WRITE_TIMEOUT,
     ResilientSQLAlchemyJobStore,
+    UnreadableJobError,
     limited_reads,
     stored_job,
     write_job_if_unchanged,
@@ -570,13 +571,19 @@ async def _skip_inactive_expert_scope(
         await _reschedule_one_shot_after_expert_unavailable(args)
 
 
+class _RoutineDeleted(Exception):
+    """The job names a routine whose row is gone."""
+
+
 async def _routine_for_turn(args: "CopilotTurnJobArgs") -> ExpertRoutine | None:
     """Load the routine behind this job, if it is one.
 
     A failed lookup returns ``None``, which is the cautious side of both
     decisions it feeds: the turn lands in a fresh chat rather than one it
     cannot confirm belongs to this routine, and it runs muted rather than
-    assuming an owner granted it anything.
+    assuming an owner granted it anything. A lookup that answers with no row
+    raises ``_RoutineDeleted``: the routine was removed, so its job must not
+    run at all.
     """
     if args.routine_id is None:
         return None
@@ -591,6 +598,8 @@ async def _routine_for_turn(args: "CopilotTurnJobArgs") -> ExpertRoutine | None:
             exc_info=True,
         )
         return None
+    if routine is None:
+        raise _RoutineDeleted(args.routine_id)
     return routine
 
 
@@ -636,7 +645,21 @@ async def _execute_copilot_turn(**kwargs):
     if args.purpose != "followup":
         await _execute_at_reset_turn(args, args.purpose)
         return
-    routine = await _routine_for_turn(args)
+    try:
+        routine = await _routine_for_turn(args)
+    except _RoutineDeleted:
+        # Deleting a routine removes its jobs first, but a job an earlier
+        # switch-off could not delete is no longer on the row, so it outlives
+        # the delete. With no row there is nothing left that should run.
+        logger.info(
+            "Copilot turn schedule %s skipped — its routine was deleted; "
+            "removing the schedule that outlived it",
+            args.schedule_id,
+        )
+        await _best_effort_unschedule(
+            args.schedule_id, args.user_id, reason="routine deleted"
+        )
+        return
     if routine is not None and not routine.enabled:
         # Deleting a routine's jobs is best effort — the scheduler can refuse,
         # and a spent one-shot's row outlives its job either way. So "off" has
@@ -5023,22 +5046,7 @@ class Scheduler(AppService):
                 continue
             if kind is not None and info.kind != kind:
                 continue
-            if info.expert_id is not None:
-                if (
-                    user_id is not None or organization_id is not None
-                ) and info.user_id != user_id:
-                    continue
-            elif organization_id is not None:
-                # GraphExecutionJobArgs defaults organization_id to "" —
-                # normalise so untagged rows never match an org clause.
-                info_org = info.organization_id or None
-                owned = user_id is not None and info.user_id == user_id
-                in_org = info_org == organization_id and (
-                    info.team_id is None or info.team_id in (team_ids or [])
-                )
-                if not (owned or in_org):
-                    continue
-            elif user_id is not None and info.user_id != user_id:
+            if not _visible_to(info, user_id, organization_id, team_ids):
                 continue
             if graph_id is not None and (
                 not isinstance(info, GraphExecutionJobInfo) or info.graph_id != graph_id
@@ -5051,6 +5059,68 @@ class Scheduler(AppService):
                 continue
             results.append(info)
         return results
+
+    @expose
+    def get_graph_schedule_next_runs(
+        self, user_id: str, graph_id: str | None = None
+    ) -> dict[str, str] | None:
+        """Each of *user_id*'s graphs' earliest next run, in UTC ISO format, read
+        from the schedule index without loading any schedule. None while the
+        index cannot answer, so the caller lists the schedules instead."""
+        index = self._schedule_index
+        store = self._persistent_jobstores.get(Jobstores.EXECUTION.value)
+        with self._jobs_cache_lock:
+            ready = self._schedule_index_ready
+            failure_version = self._schedule_index_failure_version
+        if index is None or store is None or not ready:
+            return None
+        try:
+            runs = index.earliest_next_runs(
+                store.jobs_t, user_id=user_id, graph_id=graph_id
+            )
+        except Exception:
+            logger.warning("Schedule index next-run query failed", exc_info=True)
+            return None
+        with self._jobs_cache_lock:
+            still_ready = (
+                self._schedule_index_ready
+                and self._schedule_index_failure_version == failure_version
+            )
+        # A write that failed under the query leaves the index short of a
+        # schedule, which the caller would render as "not scheduled".
+        if not still_ready:
+            return None
+        return {
+            run_graph_id: datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+            for run_graph_id, timestamp in runs.items()
+        }
+
+    @expose
+    def get_graph_execution_schedule(
+        self,
+        schedule_id: str,
+        user_id: str,
+        organization_id: str | None = None,
+        team_ids: list[str] | None = None,
+    ) -> GraphExecutionJobInfo | None:
+        """One graph schedule, paused ones included, if *user_id* may see it
+        under the rules :meth:`get_execution_schedules` applies."""
+        try:
+            job = self.scheduler.get_job(
+                schedule_id, jobstore=Jobstores.EXECUTION.value
+            )
+        except UnreadableJobError:
+            # Answer for this one schedule as the listing did; the row is kept,
+            # and a listing parks it and reports the restore failure.
+            logger.error(
+                f"Schedule {schedule_id} is unreadable; answering as absent",
+                exc_info=True,
+            )
+            return None
+        info = _job_to_info(job) if job else None
+        if not isinstance(info, GraphExecutionJobInfo):
+            return None
+        return info if _visible_to(info, user_id, organization_id, team_ids) else None
 
     @expose
     def execute_flush_matured_alerts(self):
@@ -5883,6 +5953,29 @@ def _log_refresh_failure(refresh: "Future[list[JobObj]]") -> None:
         )
 
 
+def _visible_to(
+    info: GraphExecutionJobInfo | CopilotTurnJobInfo,
+    user_id: str | None,
+    organization_id: str | None,
+    team_ids: list[str] | None,
+) -> bool:
+    """With *organization_id* (from a membership-verified context): own schedules,
+    org-home ones and those of teams in *team_ids*; expert schedules stay
+    owner-only. Without either id, a trusted global caller sees every schedule."""
+    if info.expert_id is not None:
+        return (user_id is None and organization_id is None) or info.user_id == user_id
+    if organization_id is not None:
+        # GraphExecutionJobArgs defaults organization_id to "" — normalise so
+        # untagged rows never match an org clause.
+        info_org = info.organization_id or None
+        owned = user_id is not None and info.user_id == user_id
+        in_org = info_org == organization_id and (
+            info.team_id is None or info.team_id in (team_ids or [])
+        )
+        return owned or in_org
+    return user_id is None or info.user_id == user_id
+
+
 class SchedulerClient(AppServiceClient):
     @classmethod
     def get_service_type(cls):
@@ -5910,6 +6003,12 @@ class SchedulerClient(AppServiceClient):
     )
     # Polymorphic list — preferred for new callers; returns both kinds.
     get_execution_schedules = endpoint_to_async(Scheduler.get_execution_schedules)
+    get_graph_execution_schedule = endpoint_to_async(
+        Scheduler.get_graph_execution_schedule
+    )
+    get_graph_schedule_next_runs = endpoint_to_async(
+        Scheduler.get_graph_schedule_next_runs
+    )
 
     get_parked_jobs = endpoint_to_async(Scheduler.get_parked_jobs)
     reconcile_parked_jobs = endpoint_to_async(Scheduler.reconcile_parked_jobs)

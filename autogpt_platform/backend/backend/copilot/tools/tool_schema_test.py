@@ -353,30 +353,48 @@ from ._test_data import make_session
 # 35891b7b78c (95 tools):
 #     merged tree                                 86,893
 #     + headroom                       +300       87,193
+# Re-measured on that PR merged with dev 69e26b333f2 (95 tools):
+#     merged tree                                 86,928
+#     + headroom                       +300       87,228
 # Raised for collections (SECRT-3756), stacked on design_page; only sessions
 # with the collections flag on declare it. Measured on that branch merged with
 # SECRT-3755 at 9d342a64481 (96 tools):
 #     merged tree                                 88,528
 #     + headroom                       +300       88,828
+# Re-measured on that branch merged with dev 69e26b333f2 (96 tools):
+#     merged tree                                 88,563
+#     + headroom                       +300       88,863
 # Its collection views (SECRT-3756) name the board, cards and chart. Measured on that
 # branch merged with SECRT-3756 at 8aa0a816177 (96 tools):
 #     merged tree                                 88,548
 #     + headroom                       +300       88,848
+# Re-measured on that branch merged with dev f57cfe2989e (96 tools):
+#     merged tree                                 88,583
+#     + headroom                       +300       88,883
 # Its links between rows (SECRT-3808) add link fields and owned-row deletes. Measured
 # on that branch merged with SECRT-3756 at b3996f1605c (96 tools):
 #     merged tree                                 88,757
 #     + headroom                       +300       89,057
+# Re-measured on that branch merged with dev f57cfe2989e (96 tools):
+#     merged tree                                 88,792
+#     + headroom                       +300       89,092
 # Its row view (SECRT-3808) adds notes, history and a row's details. Measured on that
 # branch merged with SECRT-3808 at 0b132651fec (96 tools):
 #     merged tree                                 88,875
 #     + headroom                       +300       89,175
+# Re-measured on that branch merged with dev f57cfe2989e (96 tools):
+#     merged tree                                 88,910
+#     + headroom                       +300       89,210
 # Its rules (SECRT-3808) run a workflow when a row changes. Measured on that branch
 # merged with SECRT-3808 at 101cd3b1f6d (96 tools):
 #     merged tree                                 88,995
 #     + headroom                       +300       89,295
+# Re-measured on that branch merged with dev f57cfe2989e (96 tools):
+#     merged tree                                 89,030
+#     + headroom                       +300       89,330
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 89_295
+_CHAR_BUDGET = 89_330
 
 
 @pytest.fixture(scope="module")
