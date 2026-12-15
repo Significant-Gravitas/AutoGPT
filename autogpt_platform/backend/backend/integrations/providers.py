@@ -127,3 +127,20 @@ def provider_key(provider: "ProviderName | str") -> str:
     ``hasattr``/``getattr`` at every call site.
     """
     return getattr(provider, "value", None) or str(provider)
+
+
+def canonical_provider(stored: str) -> str:
+    """The canonical provider value for a possibly-legacy stored string.
+
+    On Python 3.13, ``str(ProviderName.MCP)`` returns ``"ProviderName.MCP"``
+    instead of ``"mcp"``, and credentials persisted then still carry it.
+    Anything already canonical comes back unchanged.
+    """
+    if not stored.startswith("ProviderName."):
+        return stored
+    name = stored.removeprefix("ProviderName.")
+    try:
+        return ProviderName[name].value
+    except KeyError:
+        # An SDK provider's pseudo-member is named after its value, upper-cased.
+        return name.lower()

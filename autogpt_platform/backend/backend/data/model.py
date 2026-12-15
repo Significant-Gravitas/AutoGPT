@@ -45,7 +45,7 @@ from pydantic_core import (
 from backend.data.credential_scope import ServerTarget, scope_rule
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.onboarding_wizard import OnboardingWizardProgress
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import ProviderName, canonical_provider
 from backend.util.exceptions import CredentialsExpiredError, ExecutionFailureReason
 from backend.util.json import loads as json_loads
 from backend.util.request import parse_url
@@ -666,11 +666,7 @@ class CredentialsMetaInput(BaseModel, Generic[CP, CT]):
         if isinstance(data, dict):
             prov = data.get("provider", "")
             if isinstance(prov, str) and prov.startswith("ProviderName."):
-                member = prov.removeprefix("ProviderName.")
-                try:
-                    data = {**data, "provider": ProviderName[member].value}
-                except KeyError:
-                    pass
+                data = {**data, "provider": canonical_provider(prov)}
         return data
 
     @classmethod
