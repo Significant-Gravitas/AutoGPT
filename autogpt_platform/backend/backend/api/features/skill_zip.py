@@ -24,6 +24,7 @@ from backend.copilot.tools.skills import (
 from backend.util.zip_member import (
     ZipMemberError,
     ZipMemberTooLarge,
+    check_members_disjoint,
     open_zip,
     read_member,
 )
@@ -46,6 +47,10 @@ def package_from_zip(data: bytes) -> SkillPackage:
     except ZipMemberError as exc:
         raise SkillPackageError(str(exc)) from exc
     with archive:
+        try:
+            check_members_disjoint(archive)
+        except ZipMemberError as exc:
+            raise SkillPackageError(str(exc)) from exc
         members = _unwrapped(_checked_members(archive.infolist()))
         root = members.pop(ROOT_SKILL_MD)
         # A member's CRC is verified as it decompresses, so a corrupt archive

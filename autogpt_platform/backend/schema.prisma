@@ -277,6 +277,8 @@ model User {
 
   ExperimentAssignments ExperimentAssignment[]
   Attribution           UserAttribution?
+
+  OrgAccessGrant OrgAccessGrant?
 }
 
 // One row per (user, experiment): the arm a user was bucketed into the first
@@ -3525,14 +3527,14 @@ enum APIKeyPermission {
   EXECUTE_BLOCK // Can execute individual blocks (v1 only)
   READ_BLOCK // Can get block information
   WRITE_LIBRARY // Can add agents to library
-  USE_TOOLS // Can use v1 chat tools, and v2 MCP tools that spend platform resources
+  USE_TOOLS // Can use the v1 chat tools; no v2 MCP tool needs it
   MANAGE_INTEGRATIONS // Can initiate OAuth flows and create credentials
   READ_INTEGRATIONS // Can list credentials and providers
   DELETE_INTEGRATIONS // Can delete credentials
 
   // V2 permissions
   READ_SCHEDULE // Can list schedules
-  WRITE_SCHEDULE // Can create and delete schedules
+  WRITE_SCHEDULE // Can create, pause, resume and delete schedules
   READ_STORE // Can read marketplace submissions (listings are public and accessible without this permission)
   WRITE_STORE // Can create, update, delete marketplace submissions
   READ_LIBRARY // Can list library agents and runs
@@ -3774,6 +3776,7 @@ model Organization {
   Credentials        IntegrationCredential[]
   Profile            OrganizationProfile?
   Subscription       OrganizationSubscription?
+  Access             OrganizationAccess?
   SeatAssignments    OrganizationSeatAssignment[]
   TransfersFrom      TransferRequest[]            @relation("TransferSource")
   TransfersTo        TransferRequest[]            @relation("TransferTarget")
@@ -3858,6 +3861,10 @@ model OrgInvitation {
   @@index([email])
   @@index([token])
   @@index([orgId])
+  // The organization access check (backend/data/org_access.py) finds an
+  // account's invitations by this id, or by lower("email"), whose index the
+  // migration creates (an expression, which this file can't declare).
+  @@index([targetUserId])
 }
 
 model Team {
@@ -4238,4 +4245,32 @@ model LlmModelMigration {
   // migrations per source: UNIQUE (sourceModelSlug) WHERE isReverted = false
   @@index([targetModelSlug])
   @@index([sourceModelSlug, isReverted])
+}
+
+// An admin's grant of organizations to one account: the account may use them
+// and create team organizations. Each team organization it creates is switched
+// on (OrganizationAccess) and stays on whoever owns it later; see
+// backend/data/org_access.py.
+model OrgAccessGrant {
+  userId          String   @id
+  User            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // The admin who granted it; kept when that account goes away.
+  grantedByUserId String
+  note            String?
+  createdAt       DateTime @default(now())
+}
+
+// A team organization an admin has switched on: its active members and
+// invitees may use organizations. Written when a granted account creates the
+// organization, and by the admin switches; see
+// backend/data/organization_access.py.
+model OrganizationAccess {
+  organizationId  String       @id
+  Organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // The admin whose grant switched it on; kept when that account goes away.
+  grantedByUserId String
+  // The account whose grant it came through, if any. A record only.
+  viaUserId       String?
+  note            String?
+  createdAt       DateTime     @default(now())
 }

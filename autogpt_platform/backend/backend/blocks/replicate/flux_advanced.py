@@ -16,24 +16,47 @@ from backend.blocks.replicate._auth import (
     TEST_CREDENTIALS_INPUT,
     ReplicateCredentialsInput,
 )
-from backend.blocks.replicate._helper import extract_result, run_prediction
+from backend.blocks.replicate._helper import (
+    extract_result,
+    run_prediction,
+    save_output_files,
+)
+from backend.data.block import BlockInput
+from backend.data.execution import ExecutionContext
 from backend.data.model import APIKeyCredentials, CredentialsField, SchemaField
+from backend.util.type import MediaFileType
 
 
 # Model name enum
 class ReplicateFluxModelName(str, Enum):
+    @classmethod
+    def _missing_(cls, value: object) -> "ReplicateFluxModelName | None":
+        """A node saved on a model this list no longer offers runs on its
+        replacement (``RETIRED_FLUX_MODELS``)."""
+        return _replacement_for(value)
+
     FLUX_SCHNELL = ("Flux Schnell",)
-    FLUX_PRO = ("Flux Pro",)
     FLUX_PRO1_1 = ("Flux Pro 1.1",)
 
     @property
     def api_name(self):
         api_names = {
             ReplicateFluxModelName.FLUX_SCHNELL: "black-forest-labs/flux-schnell",
-            ReplicateFluxModelName.FLUX_PRO: "black-forest-labs/flux-pro",
             ReplicateFluxModelName.FLUX_PRO1_1: "black-forest-labs/flux-1.1-pro",
         }
         return api_names[self]
+
+
+# Models this block offered that Replicate has deprecated, and what a node
+# saved on one runs on: the replacement Replicate names.
+RETIRED_FLUX_MODELS: dict[str, ReplicateFluxModelName] = {
+    "Flux Pro": ReplicateFluxModelName.FLUX_PRO1_1,
+}
+
+
+def _replacement_for(value: object) -> ReplicateFluxModelName | None:
+    """The current model a saved retired value runs as; None for any other."""
+    return RETIRED_FLUX_MODELS.get(value) if isinstance(value, str) else None
 
 
 # Image type Enum
@@ -111,13 +134,43 @@ class ReplicateFluxAdvancedModelBlock(Block):
             title="Safety Tolerance",
         )
 
+        @classmethod
+        def validate_data(
+            cls,
+            data: BlockInput,
+            exclude_fields: set[str] | None = None,
+        ) -> str | None:
+            """Check a node saved on a retired model as its replacement: the
+            JSON schema lists only the current models, so it would refuse the
+            saved value before the ``replicate_model_name`` field resolves it.
+            Works on a copy, so the caller's data keeps the saved value."""
+            replacement = _replacement_for(data.get("replicate_model_name"))
+            if replacement is not None:
+                data = {**data, "replicate_model_name": replacement.value}
+            return super().validate_data(data, exclude_fields=exclude_fields)
+
     class Output(BlockSchemaOutput):
-        result: str = SchemaField(description="Generated output")
+        result: str = SchemaField(
+            description=(
+                "Link to the image on Replicate. It stops working after an "
+                "hour; use `files` for the copy that lasts"
+            )
+        )
+        files: list[MediaFileType] = SchemaField(
+            description=(
+                "The image, saved to your Files so it lasts. Not given if it "
+                "couldn't be saved; `result` still has the link"
+            )
+        )
 
     def __init__(self):
         super().__init__(
             id="90f8c45e-e983-4644-aa0b-b4ebe2f531bc",
-            description="This block runs Flux models on Replicate with advanced settings.",
+            description=(
+                "This block runs Flux models on Replicate with advanced settings. "
+                "`files` is the copy saved to your Files, which lasts; the "
+                "`result` link stops working after an hour."
+            ),
             categories={BlockCategory.AI, BlockCategory.MULTIMEDIA},
             input_schema=ReplicateFluxAdvancedModelBlock.Input,
             output_schema=ReplicateFluxAdvancedModelBlock.Output,
@@ -146,11 +199,16 @@ class ReplicateFluxAdvancedModelBlock(Block):
                 ),
             },
             test_credentials=TEST_CREDENTIALS,
-            effect=BlockEffect.READ,
+            effect=BlockEffect.WORKSPACE,
         )
 
     async def run(
-        self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
+        self,
+        input_data: Input,
+        *,
+        credentials: APIKeyCredentials,
+        execution_context: ExecutionContext,
+        **kwargs,
     ) -> BlockOutput:
         # If the seed is not provided, generate a random seed
         seed = input_data.seed
@@ -171,7 +229,10 @@ class ReplicateFluxAdvancedModelBlock(Block):
             output_quality=input_data.output_quality,
             safety_tolerance=input_data.safety_tolerance,
         )
+        files = await save_output_files(result, execution_context)
         yield "result", result
+        if files:
+            yield "files", files
 
     async def run_model(
         self,

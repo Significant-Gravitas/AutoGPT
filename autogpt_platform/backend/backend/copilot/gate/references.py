@@ -16,7 +16,7 @@ from backend.copilot.model import ChatSession, get_chat_session_metadata
 from backend.copilot.tasks.cadence import cron_words
 from backend.data.db_accessors import experts_db, library_db, store_db
 from backend.data.redis_client import get_redis_async
-from backend.executor.scheduler import GraphExecutionJobInfo
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.clients import get_scheduler_client
 

@@ -13,6 +13,7 @@ import pytest
 from prisma.enums import ExpertTaskStatus
 
 from backend.notifications import review_alerts
+from backend.notifications.push.triggers_test import _first_by, _snapshot
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 
@@ -34,15 +35,31 @@ def push(mocker) -> AsyncMock:
 
 
 def _queue(mocker, *, tasks_on: bool, asked_for: Iterable[str] = ()) -> AsyncMock:
-    """Cards A then B wait; a task that needs the person holds *asked_for*."""
+    """Cards A then B wait; a task that needs the person holds *asked_for*.
+    The queue is counted and its ends read; only a chat with tasks on loads
+    the rows themselves."""
     cards = [
         MagicMock(createdAt=T0 + timedelta(minutes=n), nodeExecId=card)
         for n, card in enumerate("AB")
     ]
+    mocker.patch.object(review_alerts, "transaction", _snapshot)
     mocker.patch.object(
         review_alerts.PendingHumanReview,
         "prisma",
-        return_value=MagicMock(find_many=AsyncMock(return_value=cards)),
+        return_value=MagicMock(
+            spec_set=["count", "find_many"],
+            count=AsyncMock(return_value=len(cards)),
+            find_many=AsyncMock(return_value=cards),
+        ),
+    )
+
+    async def find_first(*, where, order):
+        return _first_by(cards, order)
+
+    mocker.patch.object(
+        review_alerts._QueueEnd,
+        "prisma",
+        return_value=MagicMock(spec_set=["find_first"], find_first=find_first),
     )
     mocker.patch.object(
         review_alerts, "tasks_enabled", AsyncMock(return_value=tasks_on)
@@ -118,3 +135,14 @@ async def test_a_workflows_alert_rings_as_before_with_tasks_on(mocker, alerts, p
 
     assert await _rung(push) == (2, 0, "B")
     find.assert_not_awaited()
+
+
+async def test_with_tasks_off_a_chat_queue_is_counted_not_loaded(mocker, alerts, push):
+    """As on dev: the rows, payloads and all, are read only to find the
+    approvals a task holds, which only tasks on needs."""
+    _queue(mocker, tasks_on=False)
+
+    await review_alerts.sync_awaiting_review("u1", chat_session_id="s1")
+
+    assert await _rung(push) == (2, 0, "B")
+    review_alerts.PendingHumanReview.prisma().find_many.assert_not_awaited()

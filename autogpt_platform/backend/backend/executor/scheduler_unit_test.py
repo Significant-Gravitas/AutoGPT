@@ -2945,6 +2945,57 @@ async def test_a_switched_off_routine_does_not_fire_and_its_job_is_removed():
 
 
 @pytest.mark.asyncio
+async def test_a_job_whose_routine_was_deleted_does_not_fire_and_removes_itself():
+    """A switch-off that could not delete a job leaves it off the row, so the
+    routine's later delete misses it. Firing with no row would run the work
+    the owner removed, so the job goes instead."""
+    args = _args(routine_id="routine-1")
+    schedule_turn = AsyncMock()
+    unschedule = AsyncMock()
+    db = MagicMock()
+    db.get_routine = AsyncMock(return_value=None)
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}._best_effort_unschedule", unschedule),
+    ):
+        await _execute_copilot_turn(**args.model_dump())
+
+    schedule_turn.assert_not_awaited()
+    unschedule.assert_awaited_once()
+    assert unschedule.call_args.args == (args.schedule_id, args.user_id)
+
+
+@pytest.mark.asyncio
+async def test_a_routine_that_cannot_be_looked_up_still_fires():
+    """Only a lookup that answers "no such routine" stops the job; one that
+    fails falls back to a muted turn, as before."""
+    args = _args(routine_id="routine-1")
+    schedule_turn = AsyncMock()
+    unschedule = AsyncMock()
+    db = MagicMock()
+    db.get_routine = AsyncMock(side_effect=RuntimeError("db down"))
+    session = MagicMock(
+        archived_at=None,
+        session_id="session-1",
+        expert_id=None,
+        metadata=MagicMock(llm_auth_provider=None, llm_credential_id=None),
+    )
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}._best_effort_unschedule", unschedule),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+    ):
+        await _execute_copilot_turn(**args.model_dump())
+
+    schedule_turn.assert_awaited_once()
+    unschedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_switched_on_routine_still_fires():
     """The guard above must not be the thing that stops every routine."""
     args = _args(routine_id="routine-1")
@@ -3193,7 +3244,10 @@ async def test_a_one_shot_still_over_its_limit_after_waiting_is_dropped(
         owner_gate, datetime.now(tz=timezone.utc) + timedelta(hours=3)
     )
     scheduler_client = AsyncMock()
-    store = MagicMock(get_routine=AsyncMock(return_value=None))
+    routine = ExpertRoutine(
+        id="routine-1", title="check CI", prompt="Check CI.", enabled=True
+    )
+    store = MagicMock(get_routine=AsyncMock(return_value=routine))
     store.mark_routine_unscheduled = AsyncMock()
     with (
         patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=scheduler_client),
