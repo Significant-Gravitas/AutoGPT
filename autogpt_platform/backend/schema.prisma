@@ -3399,7 +3399,7 @@ enum APIKeyPermission {
 
   // V2 permissions
   READ_SCHEDULE // Can list schedules
-  WRITE_SCHEDULE // Can create and delete schedules
+  WRITE_SCHEDULE // Can create, pause, resume and delete schedules
   READ_STORE // Can read marketplace submissions (listings are public and accessible without this permission)
   WRITE_STORE // Can create, update, delete marketplace submissions
   READ_LIBRARY // Can list library agents and runs

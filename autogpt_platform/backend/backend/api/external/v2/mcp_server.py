@@ -152,9 +152,6 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "bash_exec": "sandboxed shell on platform infrastructure",
     "start_desktop": "sandboxed desktop on platform infrastructure",
     "desktop_browser": "drives the sandboxed desktop's browser",
-    # Not yet classified for external use
-    "pause_schedule": "not yet reviewed for external use",
-    "resume_schedule": "not yet reviewed for external use",
 }
 
 # Tools exposed without any permission, with the reason. A tool that spends
