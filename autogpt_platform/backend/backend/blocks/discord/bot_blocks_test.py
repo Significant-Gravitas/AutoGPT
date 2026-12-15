@@ -20,6 +20,7 @@ from backend.blocks.discord.bot_blocks import (
 )
 from backend.util.filename import MAX_FILENAME_LENGTH
 from backend.util.request import Requests
+from backend.util.type import MediaFileType
 
 
 class _FakeClient:
@@ -297,7 +298,7 @@ async def _send_file(mocker, filename: str) -> tuple[dict, str, discord.File]:
         token="t",
         channel_identifier="987654321098765432",
         server_name=None,
-        file="data:text/plain;base64,dGVzdA==",  # type: ignore[arg-type]
+        file=MediaFileType("data:text/plain;base64,dGVzdA=="),
         filename=filename,
         message_content="",
         execution_context=MagicMock(),
