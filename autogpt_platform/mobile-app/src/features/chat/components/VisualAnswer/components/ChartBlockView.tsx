@@ -3,7 +3,7 @@ import { Text, View, type LayoutChangeEvent } from "react-native";
 
 import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 
-import { getChartSummary, type ChartBlock } from "../helpers";
+import { chartUnit, getChartSummary, type ChartBlock } from "../helpers";
 import { chartSeriesColors } from "../tones";
 import { BlockCard } from "./BlockCard";
 import { ChartCanvas } from "./ChartCanvas";
@@ -17,6 +17,7 @@ export function ChartBlockView({ block }: Props) {
   const colors = useColors();
   const seriesColors = chartSeriesColors(colors);
   const [width, setWidth] = useState(0);
+  const { caption } = chartUnit(block.unit);
 
   function handleLayout(event: LayoutChangeEvent) {
     setWidth(Math.floor(event.nativeEvent.layout.width));
@@ -34,6 +35,7 @@ export function ChartBlockView({ block }: Props) {
           ))}
         </View>
       ) : null}
+      {caption ? <Text style={styles.legendLabel}>{caption}</Text> : null}
       <View
         accessible
         accessibilityRole="image"

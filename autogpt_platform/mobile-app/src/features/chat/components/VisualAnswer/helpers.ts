@@ -148,6 +148,8 @@ export function getNumericColumns(block: TableBlock) {
   );
 }
 
+const MAX_TICKS = 12;
+
 /** Round steps for a chart's value axis that cover every value and zero. */
 export function chartTicks(values: number[], count = 4) {
   const low = Math.min(0, ...values);
@@ -160,25 +162,46 @@ export function chartTicks(values: number[], count = 4) {
     10 * magnitude;
   const start = Math.floor(low / step) * step;
   const end = Math.ceil(high / step) * step;
-  const ticks: number[] = [];
-  for (let value = start; value <= end + step / 2; value += step) {
-    // Floating point drifts on steps like 0.1; keep the labels clean.
-    ticks.push(Number(value.toPrecision(12)));
+  const steps = Math.round((end - start) / step);
+  // Values near the edge of what a number can hold overflow the rounded
+  // bounds; an axis from the lowest to the highest value still draws them.
+  if (![step, start, end].every(Number.isFinite) || steps < 1 || steps > MAX_TICKS) {
+    return [low, high];
   }
-  return ticks;
+  // Floating point drifts on steps like 0.1; keep the labels clean.
+  return Array.from({ length: steps + 1 }, (_tick, index) =>
+    Number((start + index * step).toPrecision(12)),
+  );
 }
 
-/** A short axis label: 1200 as "1.2k", 3000000 as "3M". */
-export function formatTick(value: number) {
+/**
+ * A short axis label: 1200 as "1.2k", 3000000 as "3M". With the axis's step,
+ * small values keep enough decimals to tell neighbouring ticks apart.
+ */
+export function formatTick(value: number, step?: number) {
   const size = Math.abs(value);
-  if (size >= 1e9) return `${trim(value / 1e9)}B`;
-  if (size >= 1e6) return `${trim(value / 1e6)}M`;
-  if (size >= 1e3) return `${trim(value / 1e3)}k`;
-  return trim(value);
+  if (size >= 1e9) return `${trim(value / 1e9, step && step / 1e9)}B`;
+  if (size >= 1e6) return `${trim(value / 1e6, step && step / 1e6)}M`;
+  if (size >= 1e3) return `${trim(value / 1e3, step && step / 1e3)}k`;
+  return trim(value, step);
 }
 
-function trim(value: number) {
-  return String(Number(value.toFixed(2)));
+function trim(value: number, step?: number) {
+  return String(Number(value.toFixed(decimalsFor(step))));
+}
+
+function decimalsFor(step?: number) {
+  if (!step || !Number.isFinite(step) || Math.abs(step) >= 1) return 2;
+  const [, fraction = ""] = String(Number(step.toPrecision(6))).split(".");
+  const exponent = /e-(\d+)$/.exec(String(step));
+  const needed = exponent ? Number(exponent[1]) + 1 : fraction.length;
+  return Math.min(20, Math.max(2, needed));
+}
+
+/** A unit of up to three characters follows each tick; a longer one sits above the chart. */
+export function chartUnit(unit: string | null | undefined) {
+  if (!unit) return { tickSuffix: "", caption: null };
+  return unit.length <= 3 ? { tickSuffix: unit, caption: null } : { tickSuffix: "", caption: unit };
 }
 
 /** Which x labels fit under a chart this wide, evenly spread. */

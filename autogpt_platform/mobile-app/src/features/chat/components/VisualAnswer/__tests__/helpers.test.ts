@@ -1,5 +1,6 @@
 import {
   chartTicks,
+  chartUnit,
   formatTick,
   getNumericColumns,
   parseUIBlocks,
@@ -52,6 +53,26 @@ describe("chartTicks", () => {
   it("still has an axis when every value is zero", () => {
     expect(chartTicks([0, 0])).toEqual([0, 1]);
   });
+
+  it("ends for values too large to round", () => {
+    expect(chartTicks([1.7e308])).toEqual([0, 1.7e308]);
+    expect(chartTicks([-1.7e308])).toEqual([-1.7e308, 0]);
+  });
+});
+
+it("keeps small ticks apart", () => {
+  const ticks = chartTicks([0.001, 0.002]);
+  const labels = ticks.map((tick) => formatTick(tick, ticks[1] - ticks[0]));
+  expect(new Set(labels).size).toBe(ticks.length);
+  expect(labels).toEqual(["0", "0.0005", "0.001", "0.0015", "0.002"]);
+});
+
+it.each([
+  ["%", { tickSuffix: "%", caption: null }],
+  ["USD/month", { tickSuffix: "", caption: "USD/month" }],
+  [null, { tickSuffix: "", caption: null }],
+])("chartUnit(%p) places the unit", (unit, placed) => {
+  expect(chartUnit(unit)).toEqual(placed);
 });
 
 it.each([

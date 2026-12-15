@@ -4,6 +4,7 @@ import { useColors } from "@/lib/theme";
 
 import {
   chartTicks,
+  chartUnit,
   chartX,
   chartY,
   formatTick,
@@ -31,8 +32,9 @@ export function ChartCanvas({ block, width, height }: Props) {
   const isBar = block.kind === "bar";
   const count = block.x_labels.length;
   const ticks = chartTicks(block.series.flatMap((series) => series.values));
-  const unit = block.unit && block.unit.length <= 3 ? block.unit : "";
-  const tickLabels = ticks.map((tick) => `${formatTick(tick)}${unit}`);
+  const { tickSuffix } = chartUnit(block.unit);
+  const step = ticks[1] - ticks[0];
+  const tickLabels = ticks.map((tick) => `${formatTick(tick, step)}${tickSuffix}`);
   const left = Math.max(...tickLabels.map((label) => label.length)) * 6.5 + 8;
   const plotWidth = Math.max(1, width - left - RIGHT);
   const plotHeight = height - TOP - BOTTOM;
