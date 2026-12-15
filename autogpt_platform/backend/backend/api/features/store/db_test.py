@@ -1739,25 +1739,9 @@ async def test_get_available_graph_never_carries_picked_files(mocker):
 
 @pytest.mark.asyncio
 async def test_get_available_graph_lets_the_sub_workflow_bound_through(mocker):
-    """The global handlers answer this one with the documented 400, so wrapping
-    it as a DatabaseError would answer 500 and log a second event. Only a
-    caller asking for sub-workflows walks them: the copilot's listing read
-    does, the marketplace outline route does not."""
-    graph_row = prisma.models.AgentGraph(
-        id="g-1",
-        version=1,
-        name="Runs others",
-        description="",
-        userId="publisher",
-        isActive=True,
-        createdAt=datetime.now(),
-        visibility=prisma.enums.ResourceVisibility.PRIVATE,
-        Nodes=[],
-    )
-    listing_client = AsyncMock()
-    listing_client.find_first.return_value = mocker.MagicMock(AgentGraph=graph_row)
+    """Its global handler answers 400; a DatabaseError would answer 500."""
     mocker.patch.object(
-        prisma.models.StoreListingVersion, "prisma", return_value=listing_client
+        prisma.models.StoreListingVersion, "prisma", return_value=AsyncMock()
     )
     mocker.patch.object(
         db,
@@ -2172,14 +2156,7 @@ def _sub_agent_listed_by(mocker, review_mocks, owning_user_id: str) -> None:
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_review_lets_the_sub_workflow_bound_through(mocker, review_mocks):
-    """The global handlers answer this one with the documented 400; wrapping it
-    in a DatabaseError would answer 500 and log a second event. Reviewing a
-    submission reads its sub-workflows to list them alongside it."""
-    mocker.patch(
-        "backend.api.features.store.db.foreign_sub_graph_refs",
-        new_callable=AsyncMock,
-        return_value=[],
-    )
+    """Its global handler answers 400; a DatabaseError would answer 500."""
     mocker.patch(
         "backend.api.features.store.db.get_sub_graphs",
         new_callable=AsyncMock,

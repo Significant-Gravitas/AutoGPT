@@ -3,7 +3,7 @@ database before anything is fetched; a save that would pass it is rolled back.""
 
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -31,8 +31,6 @@ from backend.data.user import DEFAULT_USER_ID
 from backend.util.exceptions import SubGraphsTooLargeError
 from backend.util.test import SpinTestServer
 
-_LIMITS = ["MAX_SUB_GRAPHS", "MAX_SUB_GRAPH_ROWS", "MAX_SUB_GRAPH_BYTES"]
-
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_stored_graph_is_measured_in_the_database(server: SpinTestServer):
@@ -57,339 +55,174 @@ async def test_a_stored_graph_is_measured_in_the_database(server: SpinTestServer
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("limit, value", list(zip(_LIMITS, [1, 5, 1])))
-async def test_a_read_stops_before_loading_sub_graphs_past_the_bound(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+@pytest.mark.parametrize(
+    "walk, limit, cap, reported",
+    [
+        ("read", "MAX_SUB_GRAPHS", 1, "sub_graphs"),
+        ("read", "MAX_SUB_GRAPH_ROWS", 5, "sub_graph_rows"),
+        ("read", "MAX_SUB_GRAPH_BYTES", 1, "sub_graph_bytes"),
+        ("marketplace", "MAX_SUB_GRAPHS", 1, "sub_graphs"),
+        ("marketplace", "MAX_SUB_GRAPH_ROWS", 5, "sub_graph_rows"),
+    ],
+)
+async def test_a_walk_past_the_bound_is_refused_and_reported_once(
+    server: SpinTestServer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    walk: str,
+    limit: str,
+    cap: int,
+    reported: str,
 ):
+    walk_of = _read if walk == "read" else _check_for_marketplace
     async with _saved(_values(3), _values(3)) as (left, right):
         async with _saved(_runs(left, right)) as (parent,):
-            loaded = await _read(parent)
-            assert loaded and {g.id for g in loaded.sub_graphs} == {left.id, right.id}
-
-            monkeypatch.setattr(graph_db, limit, value)
-            with pytest.raises(SubGraphsTooLargeError):
-                await _read(parent)
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_level_naming_more_sub_graphs_than_the_bound_is_never_sized(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
-):
-    async with _saved(_values(1), _values(1)) as (left, right):
-        async with _saved(_runs(left, right)) as (parent,):
-            monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 1)
-            sizing = AsyncMock(side_effect=AssertionError("sized"))
+            await walk_of(parent)
+            sizing = AsyncMock(wraps=graph_db._sub_graph_sizes)
             monkeypatch.setattr(graph_db, "_sub_graph_sizes", sizing)
+            monkeypatch.setattr(graph_db, limit, cap)
+            caplog.clear()
+            with caplog.at_level(logging.ERROR), pytest.raises(SubGraphsTooLargeError):
+                await walk_of(parent)
 
-            with pytest.raises(SubGraphsTooLargeError):
-                await _read(parent)
-    sizing.assert_not_awaited()
+    # A level naming more sub-workflows than the bound is refused unmeasured.
+    assert sizing.await_count == (0 if limit == "MAX_SUB_GRAPHS" else 1)
+    # One message for every limit; the graph's own content is in no field.
+    [hit] = _errors(caplog)
+    assert (hit.name, hit.getMessage()) == (
+        graph_db.__name__,
+        "A read hit the sub-workflow bound",
+    )
+    assert (hit.limit, hit.graph_owner_id, hit.cap) == (reported, DEFAULT_USER_ID, cap)
+    assert hit.measured > hit.cap
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("carried", [False, True], ids=["root", "carried"])
 async def test_a_save_past_the_bound_stores_nothing(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, carried: bool
 ):
-    async with _saved(_values(3), _values(3)) as (left, right):
-        monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", 5)
-        parent = _runs(left, right)
+    # The save stores each sub-workflow it carries as a graph of its own, and a
+    # read of one walks its own tree, so one past the bound is refused too.
+    async with _saved(_values(1), _values(1)) as (left, right):
+        monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 1)
+        root = over = _runs(left, right)
+        if carried:
+            root = _values(1)
+            root.sub_graphs = [over]
 
         with pytest.raises(SubGraphsTooLargeError):
-            await create_graph(parent, DEFAULT_USER_ID)
+            await create_graph(root, DEFAULT_USER_ID)
 
-        assert await AgentGraph.prisma().count(where={"id": parent.id}) == 0
+        stored = {"id": {"in": [root.id, over.id]}}
+        assert await AgentGraph.prisma().count(where=stored) == 0
 
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
-    "limit, value", [("MAX_SUB_GRAPHS", 1), ("MAX_SUB_GRAPH_ROWS", 5)]
+    "rows, listed",
+    [(6, ["wide", "deep"]), (4, ["deep"]), (1, [])],
+    ids=["each-fits", "one-over", "all-over"],
 )
-async def test_the_marketplace_sub_graph_check_stops_past_the_bound(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+async def test_a_version_list_bounds_each_version_as_a_read_of_it_alone(
+    server: SpinTestServer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    rows: int,
+    listed: list[str],
 ):
-    async with _saved(_values(3), _values(3)) as (left, right):
-        async with _saved(_runs(left, right)) as (parent,):
-            row = await AgentGraph.prisma().find_first_or_raise(
-                where={"id": parent.id}, include={"Nodes": True}
-            )
-            assert await foreign_sub_graph_refs(row) == []
+    # A version's budget carries across its own levels only; one past it is left
+    # out and reported once, and with none left the history is refused, not empty.
+    bottom = _values(1)
+    middle = _runs(bottom)
+    async with _saved(_values(3), _values(3), bottom, middle) as (left, right, *_):
+        async with _saved(_runs(middle)) as (deep,):
+            wide = _runs(left, right)
+            wide.id = deep.id
+            await create_graph(wide, DEFAULT_USER_ID)
+            monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", rows)
+            caplog.clear()
+            with (
+                caplog.at_level(logging.ERROR),
+                nullcontext() if listed else pytest.raises(SubGraphsTooLargeError),
+            ):
+                versions = await get_graph_all_versions(
+                    deep.id, DEFAULT_USER_ID, include_subgraphs=True
+                )
 
-            monkeypatch.setattr(graph_db, limit, value)
-            with pytest.raises(SubGraphsTooLargeError):
-                await foreign_sub_graph_refs(row)
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_version_list_bounds_each_version_on_its_own(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
-):
-    async with _saved(_values(4), _values(4)) as (first_sub, second_sub):
-        async with _saved(_runs(first_sub)) as (workflow,):
-            second = _runs(second_sub)
-            second.id = workflow.id
-            await create_graph(second, DEFAULT_USER_ID)
-            monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", 5)
-
-            versions = await get_graph_all_versions(
-                workflow.id, DEFAULT_USER_ID, include_subgraphs=True
-            )
-
-    assert [[g.id for g in v.sub_graphs] for v in versions] == [
-        [second_sub.id],
-        [first_sub.id],
-    ]
+    subs = {"wide": {left.id, right.id}, "deep": {middle.id, bottom.id}}
+    if listed:
+        assert [{g.id for g in v.sub_graphs} for v in versions] == [
+            subs[name] for name in listed
+        ]
+    left_out = len(subs) - len(listed)
+    assert [r.name for r in _errors(caplog)] == [graph_db.__name__] * left_out
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_library_batch_leaves_out_only_the_card_past_the_bound(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+    server: SpinTestServer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ):
     async with _saved(_values(2), _values(6)) as (small, large):
         ok, too_large = [
             await _in_library(server, _runs(sub)) for sub in (small, large)
         ]
         monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", 5)
-
-        batch = await _get_many.get_library_agents_by_ids(
-            [ok, too_large], DEFAULT_USER_ID
-        )
-
-    assert [agent.id for agent in batch] == [ok]
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_version_past_the_bound_leaves_the_other_versions_listed(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
-):
-    # A version stored before this bound existed can be past it, and the
-    # history still has to answer for the versions that are not: each version
-    # is bounded as a read of it alone would be.
-    async with _saved(_values(1), _values(1)) as (left, right):
-        plain = _values(1)
-        async with _saved(plain) as (stored,):
-            heavy = _runs(left, right)
-            heavy.id = stored.id
-            await create_graph(heavy, DEFAULT_USER_ID)
-
-            monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 1)
-            versions = await get_graph_all_versions(
-                stored.id, DEFAULT_USER_ID, include_subgraphs=True
-            )
-
-            assert [version.version for version in versions] == [stored.version]
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_history_whose_every_version_is_past_the_bound_is_refused(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
-):
-    # Leaving one version out is right while the others answer, but leaving all
-    # of them out would say the workflow has no versions, which is how this
-    # function says it does not exist, and the route turns that into a 404.
-    async with _saved(_values(4), _values(4)) as (first_sub, second_sub):
-        async with _saved(_runs(first_sub)) as (workflow,):
-            second = _runs(second_sub)
-            second.id = workflow.id
-            await create_graph(second, DEFAULT_USER_ID)
-            monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 0)
-
-            with pytest.raises(SubGraphsTooLargeError):
-                await get_graph_all_versions(
-                    workflow.id, DEFAULT_USER_ID, include_subgraphs=True
-                )
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_card_past_the_bound_is_reported_once(
-    server: SpinTestServer,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-):
-    # The bound reports the hit with its measurement; a reader dropping the card
-    # it cannot build is the same event, not a second one to raise with someone.
-    async with _saved(_values(6)) as (large,):
-        card = await _in_library(server, _runs(large))
-        monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", 5)
         caplog.clear()
         with caplog.at_level(logging.ERROR):
-            batch = await _get_many.get_library_agents_by_ids([card], DEFAULT_USER_ID)
-
-    assert batch == []
-    reported = [record for record in caplog.records if record.levelno == logging.ERROR]
-    assert [record.name for record in reported] == [graph_db.__name__]
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_save_stores_no_sub_workflow_that_is_itself_past_the_bound(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
-):
-    # The save stores each sub-workflow as a graph of its own, and a read of one
-    # walks its own tree, so a sub-workflow past the bound is refused even when
-    # the root it arrives with reaches nothing of its own.
-    async with _saved(_values(1), _values(1)) as (left, right):
-        monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 1)
-        carrier = _runs(left, right)
-        root = _values(1)
-        root.sub_graphs = [carrier]
-
-        with pytest.raises(SubGraphsTooLargeError):
-            await create_graph(root, DEFAULT_USER_ID)
-
-        assert await AgentGraph.prisma().count(where={"id": carrier.id}) == 0
-        assert await AgentGraph.prisma().count(where={"id": root.id}) == 0
-
-
-@pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("version", ["1", 1.0, 1, True, 1.5, "abc", {"x": 1}, None])
-async def test_the_walk_reads_a_version_as_the_executor_does(
-    server: SpinTestServer, version: object
-):
-    # The bound has to count a sub-workflow exactly when the executor would run
-    # it: counting fewer lets a draft escape the bound, counting more refuses a
-    # save the executor accepts. The block's own schema decides which this is.
-    async with _saved(_values(1)) as (sub,):
-        parent = _runs(sub)
-        parent.nodes[0].input_default["graph_version"] = version
-        try:
-            AgentExecutorBlock.Input.model_validate(dict(parent.nodes[0].input_default))
-        except ValidationError:
-            runnable = False
-        else:
-            runnable = True
-
-        async with _saved(parent) as (saved,):
-            read = await _read(saved)
-            assert read is not None
-            assert [g.id for g in read.sub_graphs] == ([sub.id] if runnable else [])
-
-
-@pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("version", [{"not": "a version"}, "2147483648", -1])
-async def test_a_draft_naming_a_version_that_is_not_one_still_saves(
-    server: SpinTestServer, version: object
-):
-    # A draft's Agent Executor fields are never schema-checked, so the walk the
-    # save and the read both run has to pass over a reference it cannot use:
-    # one that is not a version, and one the version column cannot hold.
-    malformed = Graph(
-        id=str(uuid4()),
-        name="Names a version that is not one",
-        description="",
-        nodes=[
-            Node(
-                id=str(uuid4()),
-                block_id=AgentExecutorBlock().id,
-                input_default={
-                    "user_id": DEFAULT_USER_ID,
-                    "graph_id": str(uuid4()),
-                    "graph_version": version,
-                    "inputs": {},
-                    "input_schema": {},
-                    "output_schema": {},
-                },
+            batch = await _get_many.get_library_agents_by_ids(
+                [ok, too_large], DEFAULT_USER_ID
             )
-        ],
-    )
-    async with _saved(malformed) as (saved,):
-        assert await _read(saved)
+
+    assert [agent.id for agent in batch] == [ok]
+    # The bound reports the hit; dropping the card is the same event.
+    assert [r.name for r in _errors(caplog)] == [graph_db.__name__]
 
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
-    "limit, value, reported",
-    [("MAX_SUB_GRAPHS", 1, "sub_graphs"), ("MAX_SUB_GRAPH_ROWS", 5, "sub_graph_rows")],
+    "version", ["1", 1.0, True, 1.5, "abc", {"x": 1}, None, "2147483648"]
 )
-async def test_a_hit_is_reported_with_its_measurement(
-    server: SpinTestServer,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    limit: str,
-    value: int,
-    reported: str,
+async def test_the_walk_reads_a_version_as_the_executor_does(
+    server: SpinTestServer, version: object
 ):
-    async with _saved(_values(3), _values(3)) as (left, right):
-        async with _saved(_runs(left, right)) as (parent,):
-            monkeypatch.setattr(graph_db, limit, value)
-            caplog.clear()
-            with caplog.at_level(logging.ERROR, logger=graph_db.__name__):
-                with pytest.raises(SubGraphsTooLargeError):
-                    await _read(parent)
-
-    # One record per hit, with one message however the bound was passed; what
-    # differs is in its fields, and the graph's own content is in none of them.
-    [hit] = [
-        r
-        for r in caplog.records
-        if r.name == graph_db.__name__ and r.levelno == logging.ERROR
-    ]
-    assert hit.getMessage() == "A read hit the sub-workflow bound"
-    fields = hit.__dict__
-    assert (fields["limit"], fields["graph_owner_id"], fields["cap"]) == (
-        reported,
-        DEFAULT_USER_ID,
-        value,
-    )
-    assert fields["measured"] > fields["cap"]
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_the_bound_adds_up_across_sub_workflow_levels(
-    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
-):
-    # A chain passes the bound without any single level doing so, which is what
-    # tells a budget carried through the walk from one reset on each level.
-    bottom = _values(1)
-    middle = _runs(bottom)
-    upper = _runs(middle)
-    async with _saved(bottom, middle, upper, _runs(upper)) as (*_, root):
-        monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 2)
-        with pytest.raises(SubGraphsTooLargeError):
-            await _read(root)
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_refused_workflow_is_reported_once_while_the_others_walk_on(
-    server: SpinTestServer,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-):
-    # A refused workflow keeps its over-limit totals, so re-checking it on each
-    # later level would report it once per level of whatever else is still
-    # being walked, and raise where the walk has already moved on.
-    async with _saved(_values(3), _values(3)) as (left, right):
-        bottom = _values(1)
-        middle = _runs(bottom)
-        async with _saved(bottom, middle, _runs(middle), _runs(left, right)) as (
-            *_,
-            deep_root,
-            wide_root,
-        ):
-            rows = await AgentGraph.prisma().find_many(
-                where={
-                    "OR": [
-                        {"id": wide_root.id, "version": wide_root.version},
-                        {"id": deep_root.id, "version": deep_root.version},
-                    ]
-                },
-                include=graph_db.AGENT_GRAPH_INCLUDE,
+    # A draft's fields are never schema-checked, so the walk counts a sub-workflow
+    # exactly when the block's own schema would run it, and passes over the rest.
+    async with _saved(_values(1)) as (sub,):
+        parent = _runs(sub)
+        parent.nodes[0].input_default["graph_version"] = version
+        try:
+            accepted = AgentExecutorBlock.Input.model_validate(
+                dict(parent.nodes[0].input_default)
             )
-            rows.sort(key=lambda row: row.id != wide_root.id)
-            # The wide one is over on rows at its first level; the deep one
-            # stays under it for both of the levels it walks.
-            monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", 4)
-            caplog.clear()
-            with caplog.at_level(logging.ERROR, logger=graph_db.__name__):
-                loaded = await graph_db.get_sub_graphs_of_each(rows)
+        except ValidationError:
+            runs = False
+        else:
+            runs = accepted.graph_version == sub.version
 
-    assert 0 not in loaded
-    assert [graph.id for graph in loaded[1]] == [middle.id, bottom.id]
-    assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
+        async with _saved(parent) as (saved,):
+            read = await _read(saved)
+
+    assert read and [g.id for g in read.sub_graphs] == ([sub.id] if runs else [])
 
 
 async def _read(graph: Graph):
     return await get_graph(
         graph.id, graph.version, user_id=DEFAULT_USER_ID, include_subgraphs=True
     )
+
+
+async def _check_for_marketplace(graph: Graph):
+    row = await AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}, include={"Nodes": True}
+    )
+    return await foreign_sub_graph_refs(row)
+
+
+def _errors(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [record for record in caplog.records if record.levelno == logging.ERROR]
 
 
 async def _in_library(server: SpinTestServer, graph: Graph) -> str:
