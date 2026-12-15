@@ -1,0 +1,8 @@
+# Preview-branch only: Vercel refuses a deploy of more than 15,000 files,
+# and the frontend build reads none of these.
+/docs/
+/classic/
+/.github/
+/local_executor/
+/.claude/
+/autogpt_platform/mobile-app/
