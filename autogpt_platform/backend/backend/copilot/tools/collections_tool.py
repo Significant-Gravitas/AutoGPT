@@ -608,24 +608,27 @@ def _detail_outside(
     what only the owner wrote, and the names the owner didn't give."""
     parts: list[Any] = [*_outside([detail.row], [])]
     parts += [note.body for note in detail.notes if note.author != OWNER]
-    return parts + _history_outside(detail) + _detail_names(detail, collection, linking)
+    history = _history_outside(detail, collection)
+    return parts + history + _detail_names(detail, collection, linking)
 
 
-def _history_outside(detail: RowDetail) -> list[Any]:
-    """A row's history but for fields only the owner ever wrote, and the titles
-    those gave it. Typed alone can't tell: a field removed and added again keeps
-    the old one's records, and a link's are other rows' titles."""
+def _history_outside(detail: RowDetail, collection: CollectionInfo) -> list[Any]:
+    """A row's history but for fields only the owner ever wrote, under any name
+    they had, and the titles those gave it. Typed alone can't tell: a field removed
+    and added again keeps the old one's records, and a link's are other rows' titles."""
     typed = set(detail.row.typed_fields)
+    names_of = {f.name: {f.name, *f.aliases} for f in collection.fields}
     mine = {
         name
-        for name in typed
+        for names in (names_of.get(field, {field}) for field in typed)
         if all(
             change.writer == OWNER
             and change.kind in ("created", "changed")
-            and change.changes[name].stored is None
+            and change.changes[old].stored is None
             for change in detail.history
-            if name in change.changes
+            for old in names & change.changes.keys()
         )
+        for name in names
     }
     owner_text = {UNTITLED} | _texts(
         v for f, v in detail.row.values.items() if f in typed
