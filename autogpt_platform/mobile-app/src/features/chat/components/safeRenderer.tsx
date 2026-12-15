@@ -27,10 +27,21 @@ type SafeStyles = ReturnType<typeof buildSafeStyles>;
  */
 class SafeRenderer extends Renderer {
   private readonly safeStyles: SafeStyles;
+  private readonly imagesSeen = new Map<string, number>();
 
   constructor(safeStyles: SafeStyles) {
     super();
     this.safeStyles = safeStyles;
+  }
+
+  /**
+   * Call before each parse. The library keys every node at random, so a
+   * streaming paragraph would remount its image (closing its viewer, undoing
+   * a tap to show) each time text after it arrives; an image is keyed by its
+   * address and how many times that address came before it in the block.
+   */
+  startParse() {
+    this.imagesSeen.clear();
   }
 
   override link(
@@ -51,7 +62,9 @@ class SafeRenderer extends Renderer {
     const label = alt || title;
     const source = chatImageSource(uri);
     if (source) {
-      return <ChatImage key={this.getKey()} source={source} label={label ?? ""} />;
+      const seen = this.imagesSeen.get(uri) ?? 0;
+      this.imagesSeen.set(uri, seen + 1);
+      return <ChatImage key={`image:${seen}:${uri}`} source={source} label={label ?? ""} />;
     }
     if (!label) return null;
     return (
