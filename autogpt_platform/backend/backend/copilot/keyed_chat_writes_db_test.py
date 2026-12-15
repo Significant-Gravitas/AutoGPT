@@ -33,6 +33,8 @@ from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_QUEUED,
     ChatMessage,
+    ChatSessionMetadata,
+    LocalExecutionTargetMetadata,
     SessionIdConflictError,
     create_chat_session,
     get_chat_session,
@@ -342,6 +344,34 @@ async def test_a_second_submit_of_a_saved_batch_is_still_refused(
     assert len(await _rows(session_id)) == 2
 
 
+@pytest.mark.parametrize("saved", ["part of it", "in another order"])
+async def test_a_resent_batch_its_ids_hold_otherwise_is_refused(
+    accounts: Accounts, saved: str
+):
+    """A resend finds its messages' ids saved, but not as a send of its batch
+    saves them: only some of them, or in another order. Those rows are not
+    its first send's, so it is refused on the id, as a second submit is, and
+    nothing more is saved."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    earlier = _batch(me, ids)[:1] if saved == "part of it" else _batch(me, ids[::-1])
+    await chat_rows.add_chat_messages_batch(
+        session_id=session_id, messages=earlier, start_sequence=0
+    )
+    rows = await _rows(session_id)
+
+    with pytest.raises(UniqueViolationError):
+        await as_attempt(
+            2,
+            chat_rows.add_chat_messages_batch(
+                session_id=session_id, messages=_batch(me, ids), start_sequence=0
+            ),
+        )
+
+    assert await _rows(session_id) == rows
+
+
 # ---------- a new chat ----------
 
 
@@ -469,6 +499,199 @@ async def test_two_creates_of_one_chat_in_two_teams_at_once_refuse_one(
     } == {"refused": 1, "made in": [stored.teamId], "read in": stored.teamId}
 
 
+_LOCAL_PC = LocalExecutionTargetMetadata(
+    machine_id="machine-1",
+    directory_ref="directory-1",
+    allowed_root="/workspace",
+    root_fingerprint="a" * 64,
+    root_grant="grant-1",
+)
+
+
+async def _at_once(account: Account, *creates: Coroutine[Any, Any, Any]) -> list[Any]:
+    """*creates*, run at once, each held at its insert behind *account*'s
+    row, held here until all of them wait there: what each answered, or
+    raised."""
+    async with row_held("User", account.user_id) as held:
+        sends = asyncio.gather(*creates, return_exceptions=True)
+        try:
+            await held.let_go(len(creates))
+        finally:
+            outcomes = await sends
+    return outcomes
+
+
+async def _cached_and_stored(session_id: str) -> tuple[Any, dict[str, Any]]:
+    """The chat as the cache holds it, and as its row is stored, read the
+    same way."""
+    cached = await chat_model._get_session_from_cache(session_id)
+    row = await ChatSessionRow.prisma().find_unique_or_raise(where={"id": session_id})
+    return (
+        (
+            chat_model.ChatSessionInfo.model_validate(cached.model_dump()).model_dump()
+            if cached is not None
+            else None
+        ),
+        chat_model.ChatSessionInfo.from_db(row).model_dump(),
+    )
+
+
+async def test_two_creates_of_one_chat_on_two_computers_at_once_refuse_one(
+    accounts: Accounts,
+):
+    """A Cloud create and a Local PC create of one client-named chat at once:
+    one makes it, and the other is refused on the id
+    (`SessionIdConflictError`, the route's 409), not answered with a chat
+    that runs somewhere else. The cache holds the chat as it is stored."""
+    me = await accounts.personal()
+    key = str(uuid.uuid4())
+
+    outcomes = await _at_once(
+        me,
+        get_or_create_client_chat_session(
+            me.user_id,
+            key,
+            dry_run=False,
+            organization_id=me.org_id,
+            team_id=me.team_id,
+        ),
+        create_chat_session(
+            me.user_id,
+            dry_run=False,
+            session_id=key,
+            organization_id=me.org_id,
+            team_id=me.team_id,
+            execution_target=_LOCAL_PC,
+        ),
+    )
+
+    cached, stored = await _cached_and_stored(key)
+    assert {
+        "outcomes": sorted(type(o).__name__ for o in outcomes),
+        "made on": [
+            o.metadata.execution_target.kind
+            for o in outcomes
+            if isinstance(o, chat_model.ChatSession)
+        ],
+        "cached": cached,
+    } == {
+        "outcomes": ["ChatSession", "SessionIdConflictError"],
+        "made on": [stored["metadata"]["execution_target"]["kind"]],
+        "cached": stored,
+    }
+
+
+async def test_two_creates_of_one_chat_with_and_without_dry_run_at_once_refuse_one(
+    accounts: Accounts,
+):
+    """Two creates of one client-named chat at once, one of them a dry run:
+    one makes it, and the other is refused on the id, not answered with a
+    chat that simulates its runs, or makes them, when it asked for the
+    other. The cache holds the chat as it is stored."""
+    me = await accounts.personal()
+    key = str(uuid.uuid4())
+
+    def create(dry_run: bool):
+        return get_or_create_client_chat_session(
+            me.user_id,
+            key,
+            dry_run=dry_run,
+            organization_id=me.org_id,
+            team_id=me.team_id,
+        )
+
+    outcomes = await _at_once(me, create(True), create(False))
+
+    cached, stored = await _cached_and_stored(key)
+    assert {
+        "outcomes": sorted(type(o).__name__ for o in outcomes),
+        "made a dry run": [
+            o.dry_run for o in outcomes if isinstance(o, chat_model.ChatSession)
+        ],
+        "cached": cached,
+    } == {
+        "outcomes": ["ChatSession", "SessionIdConflictError"],
+        "made a dry run": [stored["metadata"]["dry_run"]],
+        "cached": stored,
+    }
+
+
+async def test_a_new_chat_whose_answer_is_lost_is_cached_as_stored(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The create's resend is answered with the chat its first send stored,
+    and that chat is the one cached, not the one the call asked for: asked
+    for in a personal organization with no team named, the chat is stored,
+    and cached, in the organization's default team."""
+    me = await accounts.personal()
+    key = str(uuid.uuid4())
+    transport = LosesTheFirstAnswer(_app(), "create_chat_session")
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        monkeypatch.setattr(chat_model, "chat_db", lambda: client)
+        made = await create_chat_session(
+            me.user_id,
+            dry_run=False,
+            session_id=key,
+            organization_id=me.org_id,
+            team_id=None,
+        )
+
+    cached, stored = await _cached_and_stored(key)
+    assert {
+        "lost": transport.lost,
+        "answered in": made.team_id,
+        "cached": cached,
+    } == {
+        "lost": ["create_chat_session"],
+        "answered in": me.team_id,
+        "cached": stored,
+    }
+
+
+@pytest.mark.parametrize(
+    "unlike",
+    [
+        pytest.param(
+            {"metadata": ChatSessionMetadata(origin="interactive", dry_run=True)},
+            id="a dry run",
+        ),
+        pytest.param(
+            {
+                "metadata": ChatSessionMetadata(
+                    origin="interactive", execution_target=_LOCAL_PC
+                )
+            },
+            id="on a Local PC",
+        ),
+        pytest.param({"title": "Other plans"}, id="another title"),
+    ],
+)
+async def test_a_create_unlike_the_chat_its_id_names_is_refused_on_the_id(
+    accounts: Accounts, unlike: dict[str, Any]
+):
+    """A create of a chat already made answers with it only if it would have
+    made that chat: unlike it in anything it writes, it is refused on the
+    id, as a create of a taken id is. Like it, it answers with it."""
+    me = await accounts.personal()
+    key = str(uuid.uuid4())
+    asked: dict[str, Any] = {
+        "session_id": key,
+        "user_id": me.user_id,
+        "organization_id": me.org_id,
+        "team_id": me.team_id,
+        "metadata": ChatSessionMetadata(origin="interactive"),
+        "title": "Trip plans",
+    }
+    made = await chat_rows.create_chat_session(**asked)
+
+    with pytest.raises(UniqueViolationError):
+        await chat_rows.create_chat_session(**{**asked, **unlike})
+    again = await chat_rows.create_chat_session(**asked)
+
+    assert again == made
+
+
 # ---------- the follow-up that wakes a chat ----------
 
 
@@ -587,6 +810,36 @@ async def test_a_follow_up_whose_task_was_closed_answers_closed(
         "answer": answer,
         "rows": await _rows(parent),
     } == {"lost": ["enqueue_background_followup"], "answer": "closed", "rows": []}
+
+
+@pytest.mark.parametrize("moved_on", ["its turn finished", "its task was closed"])
+async def test_a_follow_up_sent_once_its_wake_moved_on_answers_closed(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, moved_on: str
+):
+    """The follow-up is queued into its chat, and its wake then moves on: its
+    turn runs and finishes, or its task is closed while the wake waits. A
+    send of the follow-up after that finds the wake past "queued" and
+    answers "closed": nothing is left to wake, and the chat gets no second
+    row."""
+    me = await accounts.personal()
+    task_id, parent = await _waiting_follow_up(me)
+
+    async with database_manager(monkeypatch) as (client, _):
+        first = await _follow_up(client, me, task_id)
+        if moved_on == "its turn finished":
+            task = await background_tasks.get_background_task(task_id, me.user_id)
+            assert task is not None
+            await background_tasks.finish_background_turn(
+                me.user_id, parent, task.wake_id, None
+            )
+        else:
+            await background_tasks.suppress_background_followup(task_id, me.user_id)
+        again = await _follow_up(client, me, task_id)
+
+    assert {
+        "answers": [first, again],
+        "wakes": [content for _, _, _, content in await _rows(parent)],
+    } == {"answers": ["queued", "closed"], "wakes": ["carry on"]}
 
 
 async def test_two_sends_of_one_follow_up_at_once_queue_it_once(

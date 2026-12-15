@@ -1,12 +1,16 @@
-"""A keyed create looks its key up before it writes, and answers a send that
-lost the race to insert it with what the winner wrote
-(`backend.data.keyed_writes`)."""
+"""A keyed create looks its key up before it writes (`created_once`), or,
+with nothing to check before its insert, inserts first and looks the key up
+only when refused on it (`inserted_once`); either answers a send that lost
+the race to insert it with what the winner wrote. A resend is an attempt
+after the first (`answering_a_resend`) (`backend.data.keyed_writes`)."""
 
+from contextvars import copy_context
 from unittest.mock import AsyncMock
 
 import pytest
 from prisma.errors import UniqueViolationError
 
+from backend.data.db_accessors import context_without_live_leases
 from backend.data.keyed_writes import (
     answering_a_resend,
     created_once,
@@ -111,3 +115,17 @@ def test_a_resend_is_an_attempt_after_the_first(attempt: int, resend: bool):
 
 def test_a_function_called_in_process_is_a_first_send():
     assert answering_a_resend() is False
+
+
+def test_work_a_resend_leaves_running_is_a_first_send():
+    """A task a resend awaits is part of its answer, but work it leaves
+    running once answered, started where such work starts, is not: its
+    writes are first sends of their own."""
+    token = answering_attempt.set(2)
+    try:
+        awaited = copy_context().run(answering_a_resend)
+        left_running = context_without_live_leases().run(answering_a_resend)
+    finally:
+        answering_attempt.reset(token)
+
+    assert (awaited, left_running) == (True, False)

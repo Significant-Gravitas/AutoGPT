@@ -84,7 +84,20 @@ def answering_a_resend() -> bool:
     sent before: an attempt after its first (`answering_attempt`). The
     attempt holds for everything the call does while it is answered, the
     writes it makes in process and the tasks it starts included: on a
-    resend, what those find of theirs is the first send's too. Only a call to
+    resend, what those find of theirs is the first send's too. Work it
+    leaves running once answered is not the call's, and starts as a first
+    send (`backend.data.db_accessors.context_without_live_leases`); a task
+    started any other way keeps the call's attempt for as long as it runs,
+    so one that outlives the call must not start inside one. Only a call to
     the database manager says; a function a process calls on its own,
-    outside any call, is a first send."""
+    outside any call, is a first send.
+
+    An attempt after the first is not always a resend of a call that
+    arrived: the client also sends a call again when its attempt could not
+    connect, so a call whose first attempt never reached the database
+    manager arrives as attempt 2, a first send answered as a resend. A write
+    that finds a row under its key then takes it for its own first send's,
+    though another call may have made it (`backend.copilot.db
+    .add_chat_message` says what that means for a second submit of a
+    message)."""
     return answering_attempt.get() > 1

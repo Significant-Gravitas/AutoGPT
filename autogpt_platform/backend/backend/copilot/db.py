@@ -356,11 +356,12 @@ async def create_chat_session(
     *session_id*, minted by the caller once per chat, is the row's id: a
     resend of this call, made when its answer was lost, finds the chat its
     first send made and answers with it (`created_once`), where it would
-    otherwise be refused on the id. Only a chat in the scope this call names
-    is its own, the scope as the database stores it (a personal organization
-    named without a team is its default team): a chat under the id in another
-    organization, team or expert was made by another create, which this one
-    is refused against on the id, as before."""
+    otherwise be refused on the id. Only the chat this call makes is its own:
+    in the scope it names, as the database stores it (a personal organization
+    named without a team is its default team), for its expert, and with the
+    metadata and title it writes. A chat under the id that differs in any of
+    them was made by another create, which this one is refused against on the
+    id (`UniqueViolationError`), as before."""
 
     async def made() -> ChatSessionInfo | None:
         stored_org, stored_team = await canonical_personal_scope(
@@ -373,9 +374,14 @@ async def create_chat_session(
                 "organizationId": stored_org,
                 "teamId": stored_team,
                 "expertId": expert_id or None,
+                **({"title": title} if title else {}),
             }
         )
-        return ChatSessionInfo.from_db(chat) if chat else None
+        if chat is None:
+            return None
+        found = ChatSessionInfo.from_db(chat)
+        asked = ChatSessionMetadata.model_validate(_stored_metadata(metadata).data)
+        return found if found.metadata == asked else None
 
     async def make() -> ChatSessionInfo:
         async with live_resource_access_barrier(
@@ -470,9 +476,14 @@ def _chat_session_create_input(
         **({"teamId": team_id} if team_id else {}),
         **({"expertId": expert_id} if expert_id else {}),
         **({"title": title} if title else {}),
-        metadata=SafeJson(_persisted_metadata(metadata).model_dump()),
+        metadata=_stored_metadata(metadata),
     )
     return data
+
+
+def _stored_metadata(metadata: ChatSessionMetadata | None) -> SafeJson:
+    """The metadata column as a create writes it."""
+    return SafeJson(_persisted_metadata(metadata).model_dump())
 
 
 def _persisted_metadata(metadata: ChatSessionMetadata | None) -> ChatSessionMetadata:
@@ -769,6 +780,15 @@ async def add_chat_message(
     this call (`answering_a_resend`): its client sent it again when the
     answer was lost, and the row there at that id, session and sequence is
     the one the first send saved, which is the answer.
+
+    A second submit whose first attempt could not connect arrives as a
+    resend too. At the place in the chat where the first submit saved the
+    message, it is answered with that row instead of being refused, and its
+    caller goes on as if it had saved it; the message is still saved once.
+    The queue saves two submits of one chat at different places while it
+    holds the chat's lock (``turn_queue.enqueue_turn``), so it drops the
+    second then. A browser's two clicks never meet this: the chat route
+    saves with its own database client, where every call is a first send.
     """
     # Build ChatMessageCreateInput with only non-None values
     # (Prisma TypedDict rejects optional fields set to None)

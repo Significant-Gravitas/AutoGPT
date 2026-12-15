@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import cast
 from unittest.mock import MagicMock
 
@@ -30,6 +31,7 @@ from .model import (
     ONBOARDING_INTERVIEW_KIND,
     ChatMessage,
     ChatSession,
+    ChatSessionInfo,
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
     PublicChatSessionMetadata,
@@ -1712,6 +1714,25 @@ async def test_save_session_to_db_persists_rehomed_tenancy_and_credentials(
     assert update["update_tenancy"] is True
 
 
+def _stored_as_asked(**create: object) -> ChatSessionInfo:
+    """What the database's create answers: the chat, stored as it was asked
+    for (`backend.copilot.db.create_chat_session`)."""
+    now = datetime.now(UTC)
+    return ChatSessionInfo.model_validate(
+        {
+            "session_id": create["session_id"],
+            "user_id": create["user_id"],
+            "usage": [],
+            "started_at": now,
+            "updated_at": now,
+            "metadata": create.get("metadata") or ChatSessionMetadata(),
+            "organization_id": create.get("organization_id"),
+            "team_id": create.get("team_id"),
+            "expert_id": create.get("expert_id"),
+        }
+    )
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_create_expert_session_forces_personal_tenancy(
     mocker: MockerFixture,
@@ -1722,9 +1743,7 @@ async def test_create_expert_session_forces_personal_tenancy(
     )
     mock_experts_db.get_autopilot_mode = mocker.AsyncMock(return_value=None)
     mock_chat_db = mocker.MagicMock()
-    mock_chat_db.create_chat_session = mocker.AsyncMock(
-        return_value=mocker.MagicMock(expert_id="expert-1")
-    )
+    mock_chat_db.create_chat_session = mocker.AsyncMock(side_effect=_stored_as_asked)
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
     mocker.patch(
@@ -1789,7 +1808,7 @@ async def test_create_autopilot_session_keeps_caller_tenancy(
     mock_experts_db = mocker.MagicMock()
     mock_experts_db.resolve_private_expert_tenancy = mocker.AsyncMock()
     mock_chat_db = mocker.MagicMock()
-    mock_chat_db.create_chat_session = mocker.AsyncMock()
+    mock_chat_db.create_chat_session = mocker.AsyncMock(side_effect=_stored_as_asked)
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
     mocker.patch(
@@ -2072,6 +2091,44 @@ async def test_get_or_create_expert_kickoff_session_recovers_create_race(
     assert result is existing
     assert get_session.await_count == 2
     assert create_session.await_args.kwargs["session_id"] == existing.session_id
+
+
+@pytest.mark.asyncio
+async def test_a_kickoff_that_raced_one_with_other_settings_adopts_it(
+    mocker: MockerFixture,
+) -> None:
+    """Two browsers start one expert's kickoff at once, with different
+    settings: the one that lands second is refused on the id, and adopts the
+    kickoff the first made, keeping that one's settings."""
+    from .model import (
+        SessionIdConflictError,
+        expert_kickoff_session_id,
+        get_or_create_expert_kickoff_session,
+    )
+
+    existing = ChatSession.new("user-a", dry_run=True, expert_id="expert-a")
+    existing.session_id = expert_kickoff_session_id("user-a", "expert-a")
+    mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        new_callable=mocker.AsyncMock,
+        side_effect=[None, existing],
+    )
+    mocker.patch(
+        "backend.copilot.model.get_user_sessions",
+        new_callable=mocker.AsyncMock,
+        return_value=([], 0),
+    )
+    mocker.patch(
+        "backend.copilot.model.create_chat_session",
+        new_callable=mocker.AsyncMock,
+        side_effect=SessionIdConflictError(existing.session_id),
+    )
+
+    result = await get_or_create_expert_kickoff_session(
+        "user-a", "expert-a", dry_run=False
+    )
+
+    assert result is existing
 
 
 @pytest.mark.asyncio
@@ -3238,9 +3295,7 @@ def _mock_session_creation(
     )
     mock_experts_db.get_autopilot_mode = mocker.AsyncMock(return_value=expert_default)
     mock_chat_db = mocker.MagicMock()
-    mock_chat_db.create_chat_session = mocker.AsyncMock(
-        side_effect=lambda **kwargs: mocker.MagicMock(expert_id=kwargs.get("expert_id"))
-    )
+    mock_chat_db.create_chat_session = mocker.AsyncMock(side_effect=_stored_as_asked)
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
     mocker.patch(

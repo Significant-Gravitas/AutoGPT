@@ -1149,6 +1149,10 @@ async def create_graph_execution(
     """
 
     async def started() -> GraphExecutionWithNodes | None:
+        # By id, user and graph only, with no scope and deleted runs
+        # included: the id is a UUID4 the server mints for each run, so a row
+        # under it is this run's. A run id a caller chose would need the
+        # scope and ``isDeleted`` filters here.
         run = await AgentGraphExecution.prisma().find_first(
             where={
                 "id": graph_exec_id,
