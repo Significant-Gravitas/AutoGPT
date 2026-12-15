@@ -6,14 +6,19 @@ pool (`backend.data.tenancy.live_request_transaction`). So a process allows
 one fewer than its pool's connections, and at most 2: the queries a request
 runs outside that transaction need a connection too.
 
-Only the check that admits a request asks for a bounded wait: the live auth
+Two waits are bounded. The check that admits a request: the live auth
 dependencies (`backend.api.live_auth`) and the External API's check of a key
 or token (`backend.api.external.middleware`), before the handler has done
-anything. If no slot comes free within ``LIVE_REQUEST_SLOT_WAIT_SECONDS``
-there, the request is refused with `RequestSlotUnavailableError`, which the
-APIs answer with 503 and ``Retry-After``. Every other wait has no bound: a
-check after a handler has acted, a webhook's trigger, or work outside a request
-would all be refused after doing something no one would retry.
+anything. And a checked write outside a request (`backend.data.checked_calls`),
+whose clients ask again: without a bound, a write's resend would queue behind
+its own first send. If no slot comes free within
+``LIVE_REQUEST_SLOT_WAIT_SECONDS`` there, the request is refused with
+`RequestSlotUnavailableError`, which the APIs answer with 503 and
+``Retry-After``, and the checked write is answered busy as a lock wait is
+(`backend.data.tenancy._slot_answered_busy`), which its clients ask again on.
+Every other wait has no bound: a check after a handler has acted, a webhook's
+trigger, or other work outside a request would be refused after doing
+something no one would retry.
 
 One request holds one slot at most: the tasks it starts share its transaction
 rather than ask for slots of their own (`backend.data.tenancy`). A task that

@@ -9,7 +9,11 @@ import pytest
 
 from backend.api.utils import exceptions
 from backend.api.utils.exceptions import add_exception_handlers
-from backend.util.exceptions import MissingConfigError
+from backend.util.exceptions import (
+    ORGANIZATION_BUSY_MESSAGE,
+    MissingConfigError,
+    OrganizationBusyError,
+)
 from backend.util.service import UnhealthyServiceError
 
 
@@ -27,6 +31,10 @@ def _client(**handler_options: bool) -> fastapi.testclient.TestClient:
     @app.get("/unconfigured")
     async def unconfigured() -> None:
         raise MissingConfigError("AYRSHARE_API_KEY is not configured")
+
+    @app.get("/busy")
+    async def busy() -> None:
+        raise OrganizationBusyError()
 
     add_exception_handlers(app, **handler_options)
     return fastapi.testclient.TestClient(app, raise_server_exceptions=False)
@@ -88,3 +96,18 @@ def test_a_missing_setting_is_named_unless_the_app_hides_it(
 
     assert response.status_code == 503
     assert response.json()["detail"] == detail
+
+
+@pytest.mark.parametrize("server_error_detail", [False, True])
+def test_a_change_the_organization_was_too_busy_for_says_to_try_again(
+    server_error_detail: bool,
+) -> None:
+    """A membership, role, team or organization change that waited out its
+    locks: a 503 whose detail is written for the person who made it, so every
+    API shows it, the External APIs too."""
+    response = _client(server_error_detail=server_error_detail).get("/busy")
+
+    assert (response.status_code, response.json()["detail"]) == (
+        503,
+        ORGANIZATION_BUSY_MESSAGE,
+    )

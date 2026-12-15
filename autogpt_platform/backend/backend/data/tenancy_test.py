@@ -278,6 +278,36 @@ async def test_a_busy_error_names_the_lock_its_wait_was_for(mocker, waits_for, l
     assert caught.value.lock == lock
 
 
+@pytest.mark.asyncio
+async def test_a_checked_write_waits_for_a_slot_only_so_long(mocker, monkeypatch):
+    """Outside a request, a checked write that finds every slot taken waits
+    the bound, then is answered busy as a lock wait is, named "slot", which its
+    clients ask again on, rather than queueing behind its own first send; once
+    a slot frees, the next attempt gets it."""
+    _fake_transactions(mocker)
+    monkeypatch.setattr(request_slots, "LIVE_REQUEST_SLOT_WAIT_SECONDS", 0.05)
+    slots = request_slots.loop_request_slots()
+    taken = 0
+    try:
+        while not slots.locked():
+            await slots.acquire()
+            taken += 1
+        with _where(inside_a_request=False, checked=True):
+            async with asyncio.timeout(10):
+                with pytest.raises(ScopeLocksBusyError) as busy:
+                    async with tenancy.live_request_transaction():
+                        pass
+                slots.release()
+                taken -= 1
+                async with tenancy.live_request_transaction():
+                    pass
+    finally:
+        for _ in range(taken):
+            slots.release()
+
+    assert busy.value.lock == "slot"
+
+
 def _fake_transactions(mocker, ended: list[str] | None = None) -> MagicMock:
     """A client whose every ``tx()`` is a new transaction; each one's end is
     appended to *ended*."""

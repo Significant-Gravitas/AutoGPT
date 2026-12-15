@@ -524,6 +524,7 @@ class DatabaseManager(AppService):
     async def lifespan(self, app: "FastAPI"):
         async with super().lifespan(app):
             logger.info(f"[{self.service_name}] ⏳ Connecting to Database...")
+            db.bound_pool_wait(db.DATABASE_MANAGER_POOL_WAIT_SECONDS)
             await db.connect()
             lease_database_owned = False
             try:

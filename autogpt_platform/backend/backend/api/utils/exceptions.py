@@ -34,6 +34,7 @@ from backend.util.exceptions import (
     MissingConfigError,
     NotAuthorizedError,
     NotFoundError,
+    OrganizationBusyError,
     PreconditionFailed,
     RequestSlotUnavailableError,
     SchedulerUnavailableError,
@@ -116,6 +117,10 @@ def add_exception_handlers(
         MissingConfigError: _handle_error(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             expose_detail=expose_missing_config_detail,
+        ),
+        # Written for the person who made the change, so shown on every API.
+        OrganizationBusyError: _handle_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
         ),
         SchedulerUnavailableError: _handle_scheduler_unavailable,
         RequestSlotUnavailableError: _handle_request_slot_unavailable,

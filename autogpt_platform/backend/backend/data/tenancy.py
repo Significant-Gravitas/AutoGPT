@@ -74,7 +74,12 @@ from backend.data.request_slots import (
     request_slot,
     request_transaction_ended,
 )
-from backend.util.exceptions import NotAuthorizedError, ScopeLocksBusyError
+from backend.util.exceptions import (
+    NotAuthorizedError,
+    OrganizationBusyError,
+    RequestSlotUnavailableError,
+    ScopeLocksBusyError,
+)
 from backend.util.retry import conn_retry
 
 logger = logging.getLogger(__name__)
@@ -84,6 +89,12 @@ LIVE_ACTION_TRANSACTION_TIMEOUT = timedelta(minutes=31)
 # for a lock only this long: a change stuck holding one fails the write
 # (`ScopeLocksBusyError`) and frees the slot.
 OUTSIDE_REQUEST_LOCK_TIMEOUT = timedelta(seconds=10)
+# How long a membership, role, team or organization change waits for the
+# exclusive side of its locks before it answers busy (`OrganizationBusyError`).
+# Writes in the organization take the shared side, and Postgres queues each new
+# one behind a change that waits: a change that waited longer would stop them
+# all for as long, each failing after its own lock timeout.
+CHANGE_LOCK_TIMEOUT = timedelta(seconds=5)
 LIVE_TRANSACTION_LEASE_CLASS_LIMIT = 3
 LIVE_TRANSACTION_LEASE_POOL_LIMIT = LIVE_TRANSACTION_LEASE_CLASS_LIMIT * 3 + 3
 LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS = 5.0
@@ -323,10 +334,12 @@ async def live_request_transaction(
     meanwhile (`_RequestTransaction.end_joined_tasks`).
 
     Outside a request the same holds for the call. In a checked write there
-    (`backend.data.checked_calls`) the transaction is also bounded: it lasts
-    at most ``TRANSACTION_TIMEOUT`` (30 s) rather than 31 minutes, and waits
-    for a lock at most ``OUTSIDE_REQUEST_LOCK_TIMEOUT``, past which it raises
-    `ScopeLocksBusyError`, which the database manager's clients retry. A
+    (`backend.data.checked_calls`) the transaction is also bounded: it waits
+    for a slot at most ``LIVE_REQUEST_SLOT_WAIT_SECONDS`` (`_slot_answered_busy`)
+    and for a lock at most ``OUTSIDE_REQUEST_LOCK_TIMEOUT``, past either of
+    which it raises `ScopeLocksBusyError`, which the database manager's
+    clients retry; and it lasts at most ``TRANSACTION_TIMEOUT`` (30 s) rather
+    than 31 minutes. A
     change stuck holding a lock then fails the write rather than keeping its
     slot. Any other call keeps the 31 minutes and waits for its locks.
 
@@ -353,7 +366,11 @@ async def live_request_transaction(
     opened: _RequestTransaction | None = None
     guarded_work_returned = False
     try:
-        async with request_slot(bounded_wait=bounded_wait):
+        async with (
+            _slot_answered_busy()
+            if bounded and not bounded_wait
+            else request_slot(bounded_wait=bounded_wait)
+        ):
             async with request_client.tx(
                 timeout=(
                     TRANSACTION_TIMEOUT if bounded else LIVE_ACTION_TRANSACTION_TIMEOUT
@@ -396,6 +413,26 @@ async def live_request_transaction(
         # ending it, waiting for the tasks that joined it, giving its slot
         # back. Failing the call would have the client send that work again.
         transaction_overran(error)
+
+
+@asynccontextmanager
+async def _slot_answered_busy() -> AsyncIterator[None]:
+    """A request slot for a checked write outside a request: it waits
+    ``LIVE_REQUEST_SLOT_WAIT_SECONDS`` at most, then is answered busy as a
+    lock wait is (`ScopeLocksBusyError`, named "slot"), which the database
+    manager's clients ask again on, rather than queue behind its own first
+    send. Nothing was read or changed by then."""
+    entered = False
+    try:
+        async with request_slot(bounded_wait=True):
+            entered = True
+            yield
+    except RequestSlotUnavailableError as error:
+        if entered:
+            raise
+        busy = ScopeLocksBusyError(str(error))
+        busy.lock = "slot"
+        raise busy from error
 
 
 async def _to_the_end(work: Coroutine[object, object, None]) -> None:
@@ -816,26 +853,56 @@ _SHARED_LOCKS: tuple[LiteralString, ...] = (
 
 
 async def _lock_advisory_scope(
-    client: Prisma, scope: str, *more: str, shared: bool = False
+    client: Prisma,
+    scope: str,
+    *more: str,
+    shared: bool = False,
+    change: bool = False,
 ) -> None:
     """*scope*'s advisory lock, then each of *more*'s in the order given, all
-    in one statement: exclusive, or *shared*."""
+    in one statement: exclusive, or *shared*. For a *change*, the wait is
+    bounded (`_waiting_at_most_for_a_change`)."""
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
     waiting = _waiting_for_lock.set(_lock_kind(scope))
-    if not more:
-        await client.execute_raw(f"SELECT {lock}(hashtextextended($1, 0))", scope)
-    else:
-        await client.execute_raw(
-            f"SELECT {lock}(hashtextextended(k.key, 0)) "
-            "FROM unnest($1::text[]) WITH ORDINALITY AS k(key, position) "
-            "ORDER BY k.position",
-            [scope, *more],
-        )
+    async with _waiting_at_most_for_a_change(client) if change else nullcontext():
+        if not more:
+            await client.execute_raw(f"SELECT {lock}(hashtextextended($1, 0))", scope)
+        else:
+            await client.execute_raw(
+                f"SELECT {lock}(hashtextextended(k.key, 0)) "
+                "FROM unnest($1::text[]) WITH ORDINALITY AS k(key, position) "
+                "ORDER BY k.position",
+                [scope, *more],
+            )
     _waiting_for_lock.reset(waiting)
 
 
+@asynccontextmanager
+async def _waiting_at_most_for_a_change(client: Prisma) -> AsyncIterator[None]:
+    """A change's lock statements inside wait at most ``CHANGE_LOCK_TIMEOUT``,
+    then raise `OrganizationBusyError`. The transaction's own lock timeout is
+    put back once they have their locks; past the bound the transaction is
+    over, and nothing was changed."""
+    rows = await client.query_raw("SELECT current_setting('lock_timeout') AS t")
+    await client.query_raw(
+        "SELECT set_config('lock_timeout', $1, true)",
+        f"{CHANGE_LOCK_TIMEOUT // timedelta(milliseconds=1)}ms",
+    )
+    try:
+        yield
+    except DataError as error:
+        if sqlstate(error) != LOCK_NOT_AVAILABLE:
+            raise
+        logger.warning(
+            "A change waited %gs for its locks and answered busy",
+            CHANGE_LOCK_TIMEOUT.total_seconds(),
+        )
+        raise OrganizationBusyError() from error
+    await client.query_raw("SELECT set_config('lock_timeout', $1, true)", rows[0]["t"])
+
+
 async def lock_live_org_scope(client: Prisma, organization_id: str) -> None:
-    await _lock_advisory_scope(client, f"tenancy:org:{organization_id}")
+    await _lock_advisory_scope(client, f"tenancy:org:{organization_id}", change=True)
 
 
 async def lock_live_org_membership_scope(
@@ -854,12 +921,12 @@ async def lock_live_org_membership_scopes(
         for user_id in sorted(set(user_ids))
     ]
     if keys:
-        await _lock_advisory_scope(client, *keys)
+        await _lock_advisory_scope(client, *keys, change=True)
     await lock_live_org_scope(client, organization_id)
 
 
 async def lock_live_team_scope(client: Prisma, team_id: str) -> None:
-    await _lock_advisory_scope(client, f"tenancy:team:{team_id}")
+    await _lock_advisory_scope(client, f"tenancy:team:{team_id}", change=True)
 
 
 async def lock_live_scope_shared(

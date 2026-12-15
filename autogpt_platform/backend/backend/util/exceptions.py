@@ -441,6 +441,22 @@ class RequestSlotUnavailableError(Exception):
     asking again shortly is safe (HTTP 503)."""
 
 
+ORGANIZATION_BUSY_MESSAGE = (
+    "This organization is busy right now. Try again in a moment."
+)
+
+
+class OrganizationBusyError(Exception):
+    """A membership, role, team or organization change waited out its bound
+    for the locks it takes (`backend.data.tenancy.CHANGE_LOCK_TIMEOUT`):
+    writes in the organization were holding them. Nothing was changed, its
+    transaction is rolled back, so asking again shortly is safe (HTTP 503).
+    Its message is written for the person who made the change."""
+
+    def __init__(self, message: str = ORGANIZATION_BUSY_MESSAGE):
+        super().__init__(message)
+
+
 class ScopeLocksBusyError(DatabaseError):
     """A call outside a request waited too long for a lock its check needs
     (`backend.data.tenancy.OUTSIDE_REQUEST_LOCK_TIMEOUT`): a membership,
