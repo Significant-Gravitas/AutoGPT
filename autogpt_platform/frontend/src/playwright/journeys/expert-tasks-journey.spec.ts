@@ -333,6 +333,12 @@ test.describe("tasks, flag on", () => {
 
     await test.step("J2.3 told to go on, the expert works, its reply held open", async () => {
       taskID = chat.taskID;
+      // Ticks wait for the last turn's keeper, so Home's count below needs it
+      // done before the next turn starts.
+      await waitForKeeper(
+        taskID,
+        "the keeper should keep the first turn before the next",
+      );
       await recordDoneSteps(page);
       heldReplies.hold(finish.nonce);
       await sendMessage(page, `Go on and finish it. ${finish.marker}`);

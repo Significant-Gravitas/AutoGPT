@@ -25,7 +25,10 @@ works on (the one it started, else the chat's newest open task, as the
 keeper ties it), so Home's count follows the chat card's during the reply.
 A tick is the keeper's own merge (``signals.merge_steps``: a step only moves
 forward) with the plain standing line it goes with, one version-checked
-write, and nothing once the keeper has read past the turn's start.
+write, and nothing once the keeper has read past the turn's start. A turn
+can start before the last turn's keeper has kept it (a queued message, an
+answered card's wake): ticks wait until that keeper has read the rows saved
+before the turn, so it never judges its turn against this turn's list.
 """
 
 import asyncio
@@ -107,10 +110,16 @@ class EarlyTaskStart:
     """One turn's watch for the signals that start a task."""
 
     def __init__(
-        self, *, turn_id: str, read: ChatRead, flag: "asyncio.Task[bool]"
+        self,
+        *,
+        turn_id: str,
+        read: ChatRead,
+        flag: "asyncio.Task[bool]",
+        kept_to: int = 0,
     ) -> None:
         self._turn_id = turn_id
         self._read = read
+        self._kept_to = kept_to
         self._flag = flag
         self._inputs: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
         self._lock = asyncio.Lock()
@@ -133,13 +142,14 @@ class EarlyTaskStart:
             return None
         try:
             read = _turn_start(entry, session)
+            kept_to = _before_turn(session)
         except Exception:
             logger.warning("Could not read the turn's start for tasks", exc_info=True)
             return None
         flag = spawn_background_task(
             tasks_enabled(entry.user_id), name=f"tasks-flag-{entry.turn_id[:8]}"
         )
-        return cls(turn_id=entry.turn_id, read=read, flag=flag)
+        return cls(turn_id=entry.turn_id, read=read, flag=flag, kept_to=kept_to)
 
     def observe(self, chunk: object) -> None:
         """Take one chunk of the turn. Never raises and never waits."""
@@ -236,9 +246,16 @@ class EarlyTaskStart:
 
     async def _tick(self, task: ExpertTask, steps: list[ExpertTaskStep]) -> ExpertTask:
         """*task* with a to-do list's ticks saved; a lost write is tried once
-        more on the task read again. Left as it is once the keeper has read
-        past the turn's start: the keeper kept the turn then."""
+        more on the task read again. Left as it is while the last turn's
+        keeper has not yet read the rows saved before this turn (read again
+        once per tick until it has), so that keeper never judges its turn
+        against this turn's ticks; and once the keeper has read past the
+        turn's start: the keeper kept the turn then."""
         db = expert_tasks_db()
+        if task.last_sequence < self._kept_to:
+            task = await db.get_expert_task(task.id, task.user_id) or task
+            if task.last_sequence < self._kept_to:
+                return task
         for _ in range(2):
             ticked = _ticked(task, steps)
             if ticked is None or task.last_sequence > self._read.last_sequence:
@@ -259,6 +276,17 @@ class EarlyTaskStart:
                 return written
             task = await db.get_expert_task(task.id, task.user_id) or task
         return task
+
+
+def _before_turn(session: ChatSession) -> int:
+    """The newest saved row before the turn's own (its trailing user rows):
+    a task whose keeper has not read this far is still the last turn's.
+    Answered approvals and Home's answers are saved as user rows, so a turn
+    they resume waits on no keeper for them."""
+    rows = list(session.messages)
+    while rows and rows[-1].role == "user":
+        rows.pop()
+    return max((row.sequence for row in rows if row.sequence is not None), default=0)
 
 
 def _ticked(

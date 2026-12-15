@@ -182,7 +182,14 @@ where tasks cannot be on), and hands it every chunk beside
   write with a `step_changed` event; a lost write is read again and tried
   once more. A list that streamed no input, a task already closed, or one
   whose `lastSequence` is past the turn's start (the keeper has kept the
-  turn) is left as it is. The keeper after the turn then finds the steps
+  turn) is left as it is, nor while the task's keeper has not yet read the
+  rows saved before the turn (the last turn's keeper still running, as when
+  a queued message or an answered card starts the turn at once), so that
+  keeper never judges its turn against this turn's ticks. The task is read
+  again once per tick while that keeper is behind, so ticks go on as soon as
+  it writes; until then Home shows the last saved steps, for that turn only.
+  The turn's own trailing user rows (its message, answered approvals, Home's
+  answers) are not waited on. The keeper after the turn then finds the steps
   already ticked and writes no second `step_changed`. With tasks off nothing
   is read or written.
 

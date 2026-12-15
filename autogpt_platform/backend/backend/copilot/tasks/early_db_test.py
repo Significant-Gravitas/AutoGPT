@@ -21,6 +21,7 @@ from backend.copilot.response_model import (
 from backend.copilot.tasks import early, keeper
 from backend.copilot.tasks.approval_links_db_test import _park
 from backend.copilot.tasks.chat_rows_fixtures import (
+    assistant_row,
     save_rows,
     todo_call,
     todos,
@@ -90,9 +91,11 @@ async def _loaded(chat_id: str, user_id: str) -> ChatSession:
     return ChatSession(**info.model_dump(), messages=page.messages)
 
 
-async def _watch(chat_id: str, user_id: str) -> EarlyTaskStart:
+async def _watch(
+    chat_id: str, user_id: str, turn_id: str = "turn-1", message: str = _ASK
+) -> EarlyTaskStart:
     entry = CoPilotExecutionEntry(
-        session_id=chat_id, turn_id="turn-1", user_id=user_id, message=_ASK
+        session_id=chat_id, turn_id=turn_id, user_id=user_id, message=message
     )
     watch = EarlyTaskStart.for_turn(entry, await _loaded(chat_id, user_id))
     assert watch is not None
@@ -284,6 +287,110 @@ async def test_a_tick_after_the_keeper_kept_the_turn_changes_nothing(user_id, sp
 
     [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
     assert (task.version, task.steps) == (kept.version, kept.steps)
+
+
+async def test_a_tick_waits_for_the_last_turns_keeper_so_the_work_stays_one_task(
+    user_id, spawned
+):
+    """A queued message starts the next turn before the last turn's keeper
+    has kept it. Ticks that landed first would have that keeper judge its
+    turn against this turn's list, close the task, and leave this turn's
+    keeper to start a second task for the same work."""
+    chat_id = await new_chat(user_id)
+    await save_rows(
+        chat_id,
+        [
+            user_row(0, _ASK),
+            *todo_call(
+                1, "todo-1", ("Find flights", "in_progress"), ("Hotel", "pending")
+            ),
+            assistant_row(3, "On it."),
+        ],
+    )
+    await keep_tasks_after_turn(
+        _turn(user_id, chat_id, turn_id="turn-0", ended_at=_ended(3))
+    )
+    # Turn 1's rows are saved; its keeper has not run when turn 2 starts.
+    await save_rows(
+        chat_id,
+        [
+            user_row(4, "Go on"),
+            *todo_call(
+                5, "todo-2", ("Find flights", "completed"), ("Hotel", "in_progress")
+            ),
+            assistant_row(7, "Flights found."),
+            user_row(8, "Finish it"),
+        ],
+    )
+    watch = await _watch(chat_id, user_id, "turn-2", "Finish it")
+    _todo_streamed(
+        watch, "todo-3", ("Find flights", "completed"), ("Hotel", "completed")
+    )
+    await asyncio.gather(*spawned)
+
+    await keep_tasks_after_turn(
+        _turn(user_id, chat_id, turn_id="turn-1", ended_at=_ended(7))
+    )
+    await save_rows(
+        chat_id,
+        [
+            *todo_call(
+                9, "todo-3", ("Find flights", "completed"), ("Hotel", "completed")
+            ),
+            assistant_row(11, "All booked."),
+        ],
+    )
+    await keep_tasks_after_turn(
+        _turn(user_id, chat_id, turn_id="turn-2", ended_at=_ended(11))
+    )
+
+    tasks = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert [(task.origin_ref, task.status) for task in tasks] == [
+        ("turn:turn-0", ExpertTaskStatus.DONE)
+    ]
+    assert tasks[0].last_sequence == 11
+
+
+async def test_ticks_go_on_once_the_last_turns_keeper_has_kept_it(user_id, spawned):
+    """The wait is only for the last turn's keeper: a list streamed before it
+    writes is left to it, and the next list's ticks are saved once it has."""
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    first = await _watch(chat_id, user_id, "turn-0")
+    _todo_streamed(
+        first, "todo-1", ("Find flights", "in_progress"), ("Hotel", "pending")
+    )
+    await asyncio.gather(*spawned)
+    await save_rows(
+        chat_id,
+        [
+            *todo_call(
+                1, "todo-1", ("Find flights", "in_progress"), ("Hotel", "pending")
+            ),
+            assistant_row(3, "On it."),
+            user_row(4, "Go on"),
+        ],
+    )
+    watch = await _watch(chat_id, user_id, "turn-1", "Go on")
+    moved = (("Find flights", "completed"), ("Hotel", "in_progress"))
+
+    _todo_streamed(watch, "todo-2", *moved)
+    await asyncio.gather(*spawned)
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert [step.state for step in task.steps] == ["doing", "todo"]
+
+    await keep_tasks_after_turn(
+        _turn(user_id, chat_id, turn_id="turn-0", ended_at=_ended(3))
+    )
+    _todo_streamed(watch, "todo-3", *moved)
+    await asyncio.gather(*spawned)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert [(step.name, step.state) for step in task.steps] == [
+        ("Find flights", "done"),
+        ("Hotel", "doing"),
+    ]
+    assert (task.standing, task.last_sequence) == ("Hotel", 3)
 
 
 async def test_a_chat_with_an_open_task_starts_nothing_new(user_id, spawned):
