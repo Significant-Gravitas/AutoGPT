@@ -1,5 +1,11 @@
 import { randomUUID } from "crypto";
-import { expect, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  type Response,
+} from "@playwright/test";
 import { withJourneyDatabase } from "./journey-database";
 
 // The onboarding wizard as the hosted configuration shows it to a new user
@@ -103,14 +109,86 @@ export async function walkOnboardingWizard(page: Page) {
   await page.waitForURL(/\/home/, { timeout: 60_000 });
 }
 
-/** Skips Home's first-visit tour, as a person does. */
+/**
+ * Skips Home's first-visit tour, as a person does, and waits for the app to
+ * record that the tour is done, so the journey can reload or leave Home next.
+ */
 export async function skipHomeTour(page: Page) {
   const skip = page.getByRole("button", { name: "Skip tour", exact: true });
   await expect(skip, "Home's first visit opens its tour").toBeVisible({
     timeout: 30_000,
   });
-  await skip.click();
-  await expect(skip).toBeHidden();
+  await recordingOnboardingStep(page, "FIRST_RUN_TOUR", async () => {
+    await skip.click();
+    await expect(skip).toBeHidden();
+  });
+}
+
+const ONBOARDING_STEP_PATH = "/api/proxy/api/onboarding/step";
+const ONBOARDING_STATE_PATH = "/api/proxy/api/onboarding";
+
+/**
+ * Runs `act`, which has the page complete onboarding `step` (the onboarding
+ * provider's completeStep: it posts the step, then reads the onboarding
+ * state back), and waits until both requests have finished. A reload or a
+ * page.goto while either is open cuts it off, and the app logs "Failed to
+ * complete onboarding step", which fails the journey's error guard.
+ */
+export async function recordingOnboardingStep(
+  page: Page,
+  step: string,
+  act: () => Promise<void>,
+) {
+  let stepStatus: number | null = null;
+  let reads = 0;
+  const openReads = new Set<Request>();
+  function onResponse(response: Response) {
+    const url = new URL(response.url());
+    if (
+      response.request().method() === "POST" &&
+      url.pathname === ONBOARDING_STEP_PATH &&
+      url.searchParams.get("step") === step
+    ) {
+      stepStatus = response.status();
+    }
+  }
+  // The read follows the step's answer, so a read that starts before it is
+  // not the one completeStep sends.
+  function onRequest(request: Request) {
+    if (stepStatus === null || request.method() !== "GET") return;
+    if (new URL(request.url()).pathname !== ONBOARDING_STATE_PATH) return;
+    reads += 1;
+    openReads.add(request);
+  }
+  function onEnded(request: Request) {
+    openReads.delete(request);
+  }
+  function progress() {
+    if (stepStatus === null) return `waiting for ${step} to be posted`;
+    if (stepStatus >= 400) return `${step} was answered ${stepStatus}`;
+    if (reads === 0) return "waiting for the onboarding state to be read";
+    if (openReads.size > 0) return "reading the onboarding state";
+    return "recorded";
+  }
+  page.on("response", onResponse);
+  page.on("request", onRequest);
+  page.on("requestfinished", onEnded);
+  page.on("requestfailed", onEnded);
+  try {
+    await act();
+    await expect
+      .poll(progress, {
+        message: `the page should record onboarding step ${step}`,
+        timeout: 30_000,
+        intervals: [100],
+      })
+      .toBe("recorded");
+  } finally {
+    page.off("response", onResponse);
+    page.off("request", onRequest);
+    page.off("requestfinished", onEnded);
+    page.off("requestfailed", onEnded);
+  }
 }
 
 export interface SuggestionSeed {
