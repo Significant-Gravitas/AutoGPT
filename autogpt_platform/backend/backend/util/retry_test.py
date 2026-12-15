@@ -8,7 +8,6 @@ import pytest
 from backend.util import retry as retry_module
 from backend.util.retry import (
     ALERT_RATE_LIMIT_SECONDS,
-    _alert_rate_limiter,
     _interruptible_async_sleep,
     _interruptible_sleep,
     _rate_limiter_lock,
@@ -205,7 +204,7 @@ class TestRetryRateLimiting:
     def setup_method(self):
         """Reset rate limiter state before each test."""
         with _rate_limiter_lock:
-            _alert_rate_limiter.clear()
+            retry_module._alert_rate_limiter.clear()
 
     def test_should_send_alert_allows_first_occurrence(self):
         """Test that the first occurrence of an error allows alert."""
@@ -425,16 +424,24 @@ def test_a_retry_a_stop_ended_is_reported_then_raises_its_error(monkeypatch):
     assert (attempts, reported) == (1, [(3, "refused 3")])
 
 
-def test_a_critical_alert_goes_out_from_a_thread_of_its_own(monkeypatch):
+@pytest.mark.parametrize("posts", [True, False], ids=["posted", "post-failed"])
+def test_a_critical_alert_goes_out_from_a_thread_of_its_own(monkeypatch, posts):
     """The alert is posted by a thread of its own, so the code that raised it
-    never waits on the notification service."""
+    never waits on the notification service; the thread's client is closed
+    as it ends, whether the post went out or not."""
     from backend.util.metrics import DiscordChannel
 
     posted: list[tuple[str, DiscordChannel, str]] = []
+    closed: list[str] = []
 
     class Notifications:
         def discord_system_alert(self, message: str, channel: DiscordChannel):
+            if not posts:
+                raise ConnectionError("notification service out of reach")
             posted.append((message, channel, threading.current_thread().name))
+
+        def close(self) -> None:
+            closed.append(threading.current_thread().name)
 
     monkeypatch.setattr(
         "backend.util.clients.get_notification_manager_client",
@@ -445,4 +452,9 @@ def test_a_critical_alert_goes_out_from_a_thread_of_its_own(monkeypatch):
         timeout=_HANG_SECONDS
     )
 
-    assert posted == [("calls kept failing", DiscordChannel.PLATFORM, "critical-alert")]
+    assert posted == (
+        [("calls kept failing", DiscordChannel.PLATFORM, "critical-alert")]
+        if posts
+        else []
+    )
+    assert closed == ["critical-alert"]

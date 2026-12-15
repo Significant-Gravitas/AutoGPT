@@ -43,6 +43,9 @@ async def test_enabling_a_transaction_is_tried_again_only_on_a_lost_connection(
     transactions = MagicMock()
     transactions.prisma.return_value.find_first = looks
     monkeypatch.setattr(credit, "CreditTransaction", transactions)
+    # The retry's own sleep, bound when it was made, not asyncio's: the try
+    # again starts at once.
+    monkeypatch.setattr(UserCredit._enable_transaction.retry, "sleep", AsyncMock())
 
     call = UserCredit()._enable_transaction(
         transaction_key="top-up-1", user_id="user-1", metadata=SafeJson({})

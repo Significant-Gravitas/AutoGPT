@@ -80,18 +80,24 @@ def alert_due(signature: str) -> bool:
 def send_critical_alert_in_background(message: str) -> threading.Thread:
     """Post *message* to the platform's Discord alert channel from a thread of
     its own, so a slow or unreachable notification service never holds the
-    code that raised the alert. Returns the thread."""
+    code that raised the alert. Returns the thread.
+
+    The thread's notification client, its own (`thread_cached`), is closed
+    as the thread ends, with its connections."""
 
     def send() -> None:
+        notifications = None
         try:
             from backend.util.clients import get_notification_manager_client
             from backend.util.metrics import DiscordChannel
 
-            get_notification_manager_client().discord_system_alert(
-                message, DiscordChannel.PLATFORM
-            )
+            notifications = get_notification_manager_client()
+            notifications.discord_system_alert(message, DiscordChannel.PLATFORM)
         except Exception as alert_error:
             logger.warning(f"Failed to send Discord alert: {alert_error}")
+        finally:
+            if notifications is not None:
+                notifications.close()
 
     thread = threading.Thread(target=send, name="critical-alert", daemon=True)
     thread.start()

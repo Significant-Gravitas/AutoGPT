@@ -1857,6 +1857,58 @@ def test_every_condition_answered_ask_again_is_shown_sent_again():
     )
 
 
+def _as_the_previous_release_answers(
+    answer: Callable[..., httpx.Response],
+) -> Callable[..., httpx.Response]:
+    """*answer* as a server on the release before this one gives it: the same
+    status and body, without "ask again" (`ASK_AGAIN_HEADER`)."""
+
+    def previous(*_request: httpx.Request) -> httpx.Response:
+        given = answer()
+        headers = {
+            name: value
+            for name, value in given.headers.items()
+            if name.lower() != service_module.ASK_AGAIN_HEADER.lower()
+        }
+        return httpx.Response(given.status_code, headers=headers, content=given.content)
+
+    return previous
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", _ASKED_AGAIN_EXAMPLES, ids=lambda error: type(error).__name__
+)
+async def test_a_condition_a_previous_release_answered_without_ask_again_is_sent_again(
+    fake_clock, error
+):
+    """Mid-rollout, a server on the release before this one answers a
+    condition that passes 503 without "ask again": the client sends the call
+    again all the same (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`), so services and
+    their callers deploy in any order."""
+    previous = _as_the_previous_release_answers(_answer_raised(error))
+    assert previous().status_code == 503
+    assert service_module.ASK_AGAIN_HEADER not in previous().headers
+
+    answers = [previous, previous, lambda _request: httpx.Response(200, json=7)]
+
+    assert await _attempts_until_answered(answers) == 3
+
+
+@pytest.mark.asyncio
+async def test_once_the_rollout_is_over_a_503_without_ask_again_is_an_answer(
+    fake_clock, monkeypatch
+):
+    """With the rollout's fallback taken out, a 503 without "ask again" is
+    the call's answer, whatever its error."""
+    monkeypatch.setattr(service_module, "RESEND_UNMARKED_ASK_AGAIN_ERRORS", False)
+    previous = _as_the_previous_release_answers(
+        _answer_raised(ScopeLocksBusyError("held"))
+    )
+
+    assert await _attempts_until_raised(previous, ScopeLocksBusyError) == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "lost",
@@ -1928,7 +1980,7 @@ async def test_a_call_that_gives_up_is_logged_and_alerted_once_per_method(
         "RolloutServiceNewRelease.lookup_calls",
     ]
     for report in filter(None, reports):
-        assert report["limit"] == "deadline"
+        assert (report["limit"], report["level"]) == ("deadline", "ERROR")
         assert int(report["attempts"]) > 5
         assert 240 <= int(report["seconds"]) < 300
         assert report["error"] == "RedisError: cache out of reach"
@@ -1939,19 +1991,20 @@ async def test_a_call_that_gives_up_is_logged_and_alerted_once_per_method(
 
 
 @pytest.mark.asyncio
-async def test_a_call_stopped_at_its_busy_limit_is_reported_and_an_answer_is_not(
+async def test_a_call_stopped_at_its_busy_limit_is_a_warning_and_an_answer_is_not(
     fake_clock, alerts, caplog
 ):
     """Busy answers that use up their three tries end the call while its
-    deadline still allowed more: reported as giving up. A method's own error
-    is its answer, not a call that gave up."""
+    deadline still allowed more: logged as giving up, as a warning, and not
+    alerted, since a few busy answers are one organization's contention. A
+    method's own error is its answer, not a call that gave up."""
     busy = _answer_raised(ScopeLocksBusyError("held"))
     a_bug = _answer_raised(RuntimeError("a bug"))
     client = await _rollout_client_answered_by(
         lambda request: busy() if request.url.path == "/lookup" else a_bug()
     )
     try:
-        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
             with pytest.raises(ScopeLocksBusyError):
                 await asyncio.wait_for(client.lookup(), timeout=30)
             with pytest.raises(RuntimeError, match="a bug"):
@@ -1960,12 +2013,63 @@ async def test_a_call_stopped_at_its_busy_limit_is_reported_and_an_answer_is_not
         await client.aclose()
 
     reports = [r for r in map(_gave_up_report, caplog.records) if r]
-    assert [(r["call"], r["limit"], r["attempts"]) for r in reports] == [
-        ("RolloutServiceNewRelease.lookup", "busy limit", "3")
+    assert [(r["call"], r["limit"], r["attempts"], r["level"]) for r in reports] == [
+        ("RolloutServiceNewRelease.lookup", "busy limit", "3", "WARNING")
     ]
-    assert [alert.splitlines()[0] for alert in alerts] == [
-        "🚨 CRITICAL: Service call gave up: RolloutServiceNewRelease.lookup"
+    assert alerts == []
+
+
+def test_tests_post_no_alert_for_a_call_that_gives_up():
+    """Every test runs with the given-up alert replaced and the alerts' rate
+    limit fresh (`backend.conftest.no_given_up_alerts`): a call that gives up
+    in one starts no thread, makes no notification call and leaves no limit
+    for the next."""
+    assert (
+        service_module._send_critical_alert
+        is not retry_module.send_critical_alert_in_background
+    )
+    assert retry_module._alert_rate_limiter == {}
+
+
+def _given_up(
+    error: Exception, *, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> None:
+    """Report a call that gave up at its deadline, made with *args* and
+    *kwargs*, its last error *error* (`service_module._report_given_up`)."""
+    state = Mock(args=args, kwargs=kwargs, attempt_number=9)
+    state.outcome.exception.return_value = error
+    service_module._report_given_up(
+        "RolloutService",
+        service_module._CallDeadline(),
+        service_module._ScopeLocksBusyAttempts(),
+        state,
+    )
+
+
+def test_a_call_that_gave_up_is_named_by_its_method_however_it_was_passed(
+    alerts, caplog
+):
+    """The method's name comes from the call's arguments, given in order or
+    by name."""
+    with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+        _given_up(RuntimeError("down"), args=(object(), "lookup"), kwargs={})
+        _given_up(
+            RuntimeError("down"), args=(object(),), kwargs={"method_name": "lookup"}
+        )
+
+    assert [r["call"] for r in map(_gave_up_report, caplog.records) if r] == [
+        "RolloutService.lookup",
+        "RolloutService.lookup",
     ]
+
+
+def test_a_given_up_alert_shows_only_the_start_of_its_error(alerts):
+    """The alert names the error's first 100 characters, so a long one can't
+    take it past what the alert channel accepts."""
+    _given_up(shared_errors.RedisError("x" * 500), args=(object(), "lookup"), kwargs={})
+
+    [alert] = alerts
+    assert f"Last error: RedisError: {'x' * 100}\n" in alert
 
 
 @pytest.mark.asyncio
@@ -2009,15 +2113,16 @@ def alerts(monkeypatch) -> list[str]:
 
 
 def _gave_up_report(record: logging.LogRecord) -> dict[str, str] | None:
-    """The parts of a "gave up" error log, or None for any other record."""
+    """The parts of a "gave up" log, its level among them, or None for any
+    other record."""
     found = re.fullmatch(
         r"(?P<call>\S+) gave up at its (?P<limit>deadline|busy limit) after "
         r"(?P<attempts>\d+) attempts in (?P<seconds>\d+) s: (?P<error>.*)",
         record.getMessage(),
     )
-    if found is None or record.levelno != logging.ERROR:
+    if found is None:
         return None
-    return found.groupdict()
+    return {**found.groupdict(), "level": record.levelname}
 
 
 @pytest.mark.asyncio

@@ -351,6 +351,19 @@ def every_lease_held(set_live_leases):
 
 
 @pytest.fixture(autouse=True)
+def no_given_up_alerts(monkeypatch: pytest.MonkeyPatch):
+    """A service call that gives up at its deadline posts a critical alert,
+    from a thread of its own through a real notification client, and counts
+    it in the process's alert limit (`backend.util.service._report_given_up`).
+    A test leaves neither behind: its alerts go nowhere, and the limit starts
+    fresh. Tests of the alerts collect them themselves."""
+    from backend.util import retry, service
+
+    monkeypatch.setattr(service, "_send_critical_alert", lambda _message: None)
+    monkeypatch.setattr(retry, "_alert_rate_limiter", {})
+
+
+@pytest.fixture(autouse=True)
 def nested_request_slot_waits_fail(monkeypatch: pytest.MonkeyPatch):
     """A task that asks for a request slot while its request holds one fails
     its test (`backend.data.request_slots.nested_slot_wait`), where

@@ -115,10 +115,18 @@ seconds; a replica gone silent fails here rather than at the usual timeout."""
 RPC_CALL_DEADLINE_SECONDS = 300
 # Set on an answer the client may send its call again for
 # (`AppService._handle_internal_http_error`, ``retried``): the server decides
-# which of its errors pass, and the client reads no error class.
+# which of its errors pass, and the client reads no error class, but for the
+# rollout's (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`).
 ASK_AGAIN_HEADER = "X-Ask-Again"
 # Set on the error a call ended in when its answer carried `ASK_AGAIN_HEADER`.
 _ASKED_AGAIN = "asked_again"
+# Temporary, while this release rolls out: a server on the release before it
+# answers the conditions in `ASKED_AGAIN_ERRORS` 503 without `ASK_AGAIN_HEADER`,
+# so a client sends a 503 of one of those again without the header too, and
+# services and their callers deploy in any order. Remove it, and its branch in
+# `_marked_if_asked_again`, in the release after this one, when every server
+# sends the header.
+RESEND_UNMARKED_ASK_AGAIN_ERRORS = True
 
 
 def _validate_no_prisma_objects(obj: Any, path: str = "result") -> None:
@@ -1406,7 +1414,8 @@ def _sent_again(error: BaseException) -> bool:
     answer was lost, or the request never reached the server or was cut off
     on the way (`httpx.TransportError`); the server lacks the call's route, as
     one on the previous release does mid-rollout (`MissingRouteError`); or the
-    server answered to ask again (`ASK_AGAIN_HEADER`). Anything else is the
+    server answered to ask again (`ASK_AGAIN_HEADER`, or, from a server on the
+    previous release, `RESEND_UNMARKED_ASK_AGAIN_ERRORS`). Anything else is the
     call's answer, a 500 or a 4xx among them, and is never sent again."""
     return isinstance(error, (httpx.TransportError, MissingRouteError)) or getattr(
         error, _ASKED_AGAIN, False
@@ -1416,11 +1425,19 @@ def _sent_again(error: BaseException) -> bool:
 @contextmanager
 def _marked_if_asked_again(response: httpx.Response) -> Iterator[None]:
     """Mark the error raised inside as one the server answered "ask again",
-    when *response* says so, for `_sent_again`."""
+    when *response* says so, for `_sent_again`: a 503 with `ASK_AGAIN_HEADER`,
+    or, until every server sends that header, a 503 of one of
+    `ASKED_AGAIN_ERRORS` without it (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`)."""
     try:
         yield
     except Exception as error:
-        if response.status_code == 503 and response.headers.get(ASK_AGAIN_HEADER):
+        if response.status_code == 503 and (
+            response.headers.get(ASK_AGAIN_HEADER)
+            or (
+                RESEND_UNMARKED_ASK_AGAIN_ERRORS
+                and isinstance(error, ASKED_AGAIN_ERRORS)
+            )
+        ):
             setattr(error, _ASKED_AGAIN, True)
         raise
 
@@ -1502,29 +1519,39 @@ def _report_given_up(
     retry_state: RetryCallState,
 ) -> None:
     """A retrying call stopped sending itself again while its last error was
-    one it sends again for: at its deadline, or at its busy limit. Logged as
-    an error with the service, method, attempts and time taken, and alerted at
-    most once every ``ALERT_RATE_LIMIT_SECONDS`` for each service and method,
-    as the alert at attempt 50 (``EXCESSIVE_RETRY_THRESHOLD``) was before the
-    deadline put it out of reach. Retries stopped for the process's shutdown
+    one it sends again for. At its deadline: logged as an error with the
+    service, method, attempts and time taken, and alerted at most once every
+    ``ALERT_RATE_LIMIT_SECONDS`` for each service and method. At its busy
+    limit: logged as a warning, and not alerted, since a few busy answers are
+    one organization's contention, each counted already
+    (`rpc_metrics.BUSY_ANSWERS`). Retries stopped for the process's shutdown
     are neither."""
     if is_shutting_down():
         return
-    method = retry_state.args[1] if len(retry_state.args) > 1 else "unknown"
+    method = (
+        retry_state.args[1]
+        if len(retry_state.args) > 1
+        else retry_state.kwargs.get("method_name", "unknown")
+    )
     outcome = retry_state.outcome
     error = outcome.exception() if outcome is not None else None
-    limit = "busy limit" if busy.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS else "deadline"
     attempts = retry_state.attempt_number
     took = monotonic() - deadline.started_at
+    if busy.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS:
+        logger.warning(
+            f"{service}.{method} gave up at its busy limit after {attempts} "
+            f"attempts in {took:.0f} s: {type(error).__name__}: {error}"
+        )
+        return
     logger.error(
-        f"{service}.{method} gave up at its {limit} after {attempts} attempts "
+        f"{service}.{method} gave up at its deadline after {attempts} attempts "
         f"in {took:.0f} s: {type(error).__name__}: {error}"
     )
     if alert_due(f"Service call gave up:{service}.{method}"):
         _send_critical_alert(
             f"🚨 CRITICAL: Service call gave up: {service}.{method}\n\n"
-            f"{attempts} attempts in {took:.0f} s, ended at its {limit}.\n"
-            f"Last error: {type(error).__name__}: {error}\n\n"
+            f"{attempts} attempts in {took:.0f} s, ended at its deadline.\n"
+            f"Last error: {type(error).__name__}: {str(error)[:100]}\n\n"
             f"Calls to {service} kept failing for that long. Investigate it."
         )
 
