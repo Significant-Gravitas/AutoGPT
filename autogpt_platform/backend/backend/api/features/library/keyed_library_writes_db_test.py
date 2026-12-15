@@ -29,9 +29,11 @@ from backend.api.features.library.model import LibraryAgentPresetCreatable
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data import graph as graph_db
 from backend.data import integrations
+from backend.data.acting_for import acting_for
 from backend.data.checked_writes_test_support import (
     LosesTheFirstAnswer,
     advisory_lock_held,
+    calls,
     database_manager,
     row_held,
 )
@@ -613,15 +615,19 @@ async def test_a_trigger_whose_answer_is_lost_is_set_up_once(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
     """The resend finds the preset its first send made, before a second
-    webhook is registered with the provider for it."""
+    webhook is registered with the provider for it. Sent for the user's
+    scope, both sends are checked where they write: the resend answers under
+    the call's check too."""
     me = await accounts.personal()
     workflow = await accounts.workflow(me)
     provider = _Provider(monkeypatch, me, workflow.graph_id)
     key = str(uuid.uuid4())
     transport = _losing("setup_triggered_preset")
+    unchecked = calls("setup_triggered_preset", "unchecked")
 
     async with database_manager(monkeypatch, transport) as (client, _):
-        made = await provider.set_up(client, workflow.graph_id, key)
+        with acting_for(me.user_id, me.org_id, me.team_id, "create"):
+            made = await provider.set_up(client, workflow.graph_id, key)
 
     assert {
         "lost": transport.lost,
@@ -629,12 +635,14 @@ async def test_a_trigger_whose_answer_is_lost_is_set_up_once(
         "presets": await _presets(me),
         "registered": provider.registered,
         "pruned": provider.pruned,
+        "answered unchecked": calls("setup_triggered_preset", "unchecked") - unchecked,
     } == {
         "lost": ["setup_triggered_preset"],
         "answered": (key, provider.registered[0]),
         "presets": [(key, False)],
         "registered": provider.registered[:1],
         "pruned": [],
+        "answered unchecked": 0,
     }
 
 

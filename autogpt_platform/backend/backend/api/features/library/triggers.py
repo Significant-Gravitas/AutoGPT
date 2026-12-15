@@ -152,7 +152,9 @@ async def setup_triggered_preset(
     preset its first send made and answers with it, before a webhook is
     registered for it a second time."""
     if made := await db.preset_made(user_id, preset_id, graph_id):
-        return made
+        # Answered under the call's check, as the first send's answer was.
+        async with checked_writes(user_id, organization_id, team_id, "create"):
+            return made
     await refuse_without_access(user_id, organization_id, team_id, "create")
     return await _setup_triggered_preset(
         user_id=user_id,
