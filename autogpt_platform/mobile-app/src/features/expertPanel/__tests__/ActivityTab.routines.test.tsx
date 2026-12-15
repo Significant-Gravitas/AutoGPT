@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 
 import {
   getExpertComputer,
@@ -90,9 +90,11 @@ const report: Routine = {
   customized: false,
 };
 
+let client: QueryClient;
+
 async function renderTab() {
   const onCompose = jest.fn();
-  const client = new QueryClient({
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { gcTime: Infinity } },
   });
   await render(
@@ -137,7 +139,9 @@ beforeEach(() => {
   jest.mocked(listRoutines).mockResolvedValue([digest, report]);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await cleanup();
+  client?.clear();
   jest.clearAllMocks();
 });
 
@@ -157,13 +161,13 @@ test("pausing and resuming a routine switches it off and on", async () => {
   jest.mocked(enableRoutine).mockResolvedValue(digest);
   await renderTab();
 
-  fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
+  await fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
   await waitFor(() => expect(disableRoutine).toHaveBeenCalledWith(EXPERT_ID, "digest"));
   await waitFor(() =>
     expect(screen.getByRole("switch", { name: "Morning digest" })).not.toBeChecked(),
   );
 
-  fireEvent.press(screen.getByRole("switch", { name: "Morning digest" }));
+  await fireEvent.press(screen.getByRole("switch", { name: "Morning digest" }));
   await waitFor(() => expect(enableRoutine).toHaveBeenCalledWith(EXPERT_ID, "digest"));
   await waitFor(() =>
     expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked(),
@@ -174,7 +178,7 @@ test("a switch that fails goes back and says so", async () => {
   jest.mocked(disableRoutine).mockRejectedValue(new Error("down"));
   await renderTab();
 
-  fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
+  await fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
 
   expect(await screen.findByText("Couldn't change the routine. Try again.")).toBeOnTheScreen();
   expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked();
@@ -183,7 +187,7 @@ test("a switch that fails goes back and says so", async () => {
 test("switching on a proposal with open questions takes it to the chat", async () => {
   const { onCompose } = await renderTab();
 
-  fireEvent.press(await screen.findByRole("switch", { name: "Weekly report" }));
+  await fireEvent.press(await screen.findByRole("switch", { name: "Weekly report" }));
 
   expect(onCompose).toHaveBeenCalledWith("Switch on my “Weekly report” routine. ");
   expect(enableRoutine).not.toHaveBeenCalled();
@@ -193,7 +197,7 @@ test("swiping a routine away deletes it", async () => {
   jest.mocked(deleteRoutine).mockResolvedValue(undefined);
   await renderTab();
 
-  fireEvent.press(await screen.findByRole("button", { name: "Delete Morning digest" }));
+  await fireEvent.press(await screen.findByRole("button", { name: "Delete Morning digest" }));
 
   await waitFor(() => expect(deleteRoutine).toHaveBeenCalledWith(EXPERT_ID, "digest"));
   await waitFor(() => expect(screen.queryByText("Morning digest")).toBeNull());
@@ -202,7 +206,7 @@ test("swiping a routine away deletes it", async () => {
 test("Add routine opens the chat with the start of the request", async () => {
   const { onCompose } = await renderTab();
 
-  fireEvent.press(await screen.findByRole("button", { name: "Add routine" }));
+  await fireEvent.press(await screen.findByRole("button", { name: "Add routine" }));
 
   expect(onCompose).toHaveBeenCalledWith("Set up a routine to ");
 });
@@ -236,7 +240,7 @@ test("a routine's details show its runs and why one failed, and Edit goes to cha
   ]);
   const { onCompose } = await renderTab();
 
-  fireEvent.press(await screen.findByText("Morning digest"));
+  await fireEvent.press(await screen.findByText("Morning digest"));
 
   expect(await screen.findByText("Running")).toBeOnTheScreen();
   expect(screen.getByText("Failed")).toBeOnTheScreen();
@@ -246,7 +250,7 @@ test("a routine's details show its runs and why one failed, and Edit goes to cha
   ).toBeOnTheScreen();
   expect(listRoutineRuns).toHaveBeenCalledWith(EXPERT_ID, "digest");
 
-  fireEvent.press(screen.getByRole("button", { name: "Edit routine" }));
+  await fireEvent.press(screen.getByRole("button", { name: "Edit routine" }));
 
   expect(onCompose).toHaveBeenCalledWith(
     expect.stringMatching(/^Change my “Morning digest” routine\. .*Summarise my inbox\.\n\nChange it to $/s),
