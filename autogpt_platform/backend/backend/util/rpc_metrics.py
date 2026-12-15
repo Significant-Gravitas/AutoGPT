@@ -141,7 +141,7 @@ class CallsInFlight:
         self.service = service
         self.in_flight = in_flight
         # The service's methods: a call to any other path is counted under
-        # "unknown", so a caller can't add a series per path it makes up.
+        # "unknown", so the method label holds the service's methods alone.
         self.methods = methods
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

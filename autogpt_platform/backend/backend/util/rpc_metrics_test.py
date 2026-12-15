@@ -309,7 +309,7 @@ async def test_a_server_counts_a_call_sent_again():
 @pytest.mark.asyncio
 async def test_a_call_to_a_path_the_service_lacks_is_counted_as_unknown():
     """A path that is none of the service's methods is counted under
-    "unknown", so a caller can't add a series per path it makes up."""
+    "unknown": the method label holds the service's methods alone."""
     service = _MeteredService()
 
     def replayed(method: str) -> float:
