@@ -231,12 +231,14 @@ async def test_batch_read_converts_and_walks_a_sub_agent_its_agents_share_once(
     # Each agent's own node and the sub-agent's node are converted once.
     assert node_from_db.call_count == 3 + 1
     batch_lookups = lookups.pop(ExecuteCodeBlock().id, 0)
-    single = await library_db.get_library_agent(agent_ids[0], user_id)
-    assert batch_lookups == lookups.pop(ExecuteCodeBlock().id, 0) > 0
-    singles = [single] + [
-        await library_db.get_library_agent(agent_id, user_id)
-        for agent_id in agent_ids[1:]
+    singles = [
+        await library_db.get_library_agent(agent_id, user_id) for agent_id in agent_ids
     ]
+    # Read one by one, each card walks the shared sub-agent for itself; the
+    # batch walks it once for all three. Counted as a bound rather than an
+    # equality, which would ride on how many of the background walks a read
+    # starts happen to land inside each window.
+    assert 0 < batch_lookups < lookups.pop(ExecuteCodeBlock().id, 0)
     assert [a.model_dump() for a in batch] == [a.model_dump() for a in singles]
     for agent in batch:
         assert agent.credentials_input_schema is not None
