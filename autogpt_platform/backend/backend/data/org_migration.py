@@ -25,8 +25,8 @@ from prisma import Prisma
 from prisma.errors import UniqueViolationError
 from prisma.models import Organization
 
-from backend.api.features.orgs.general_team import PERSONAL_DEFAULT_TEAM_NAME
 from backend.data.db import prisma, transaction
+from backend.data.team_names import PERSONAL_DEFAULT_TEAM_NAME
 from backend.util.json import SafeJson
 
 if TYPE_CHECKING:

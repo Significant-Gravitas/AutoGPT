@@ -4,7 +4,9 @@ organization call it, the migration that brings existing companies' teams in
 line, and the guards and writes that keep everyone in it with their
 organization role. A personal organization's default team keeps its name."""
 
+import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,7 +22,12 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.orgs import db as org_db
 from backend.api.features.orgs import general_team
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.conftest import (
+    Account,
+    Accounts,
+    held_shared,
+    waiting_on,
+)
 from backend.data.db import prisma
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -31,6 +38,18 @@ MIGRATION = (
     / "20261214130000_general_team_name"
     / "migration.sql"
 )
+
+# Names that are General's, compared as `general_team.is_reserved_name` does:
+# another case, spaces around it, full-width letters, an invisible formatting
+# character inside, and a no-break space and a paragraph separator around it.
+GENERAL_VARIANTS = [
+    "General",
+    "general",
+    " General ",
+    "".join(chr(ord(letter) + 0xFEE0) for letter in "GENERAL"),
+    f"Gen{chr(0x200B)}eral",
+    f"{chr(0xA0)}General{chr(0x2029)}",
+]
 
 Found = TypeVar("Found")
 
@@ -193,19 +212,27 @@ async def test_converting_keeps_a_default_team_someone_renamed(
     assert await _name(owner.team_id) == "Mine"
 
 
-@pytest.mark.parametrize("taken", ["General", "general", " General "])
+@pytest.mark.parametrize(
+    "other_team, default_team",
+    [
+        *((name, "Default") for name in GENERAL_VARIANTS),
+        ("Generals", "General"),
+        ("Gen eral", "General"),
+    ],
+)
 async def test_converting_keeps_default_beside_a_team_called_general(
-    accounts: Accounts, taken: str
+    accounts: Accounts, other_team: str, default_team: str
 ) -> None:
-    """Another team is called General, in any case or spacing: the conversion
-    goes through and the default team keeps its name, so no two teams' names
-    differ only so."""
+    """Another team is called General, compared as `is_reserved_name`
+    compares: the conversion goes through and the default team keeps its
+    name, so no two teams' names differ only so. Beside a team with another
+    name, it becomes General."""
     owner = await accounts.personal()
-    await prisma.team.create(data={"name": taken, "orgId": owner.org_id})
+    await prisma.team.create(data={"name": other_team, "orgId": owner.org_id})
 
     await accounts.convert(owner)
 
-    assert await _name(owner.team_id) == "Default"
+    assert await _name(owner.team_id) == default_team
 
 
 async def test_the_migration_renames_only_default_teams_still_called_default(
@@ -220,8 +247,8 @@ async def test_the_migration_renames_only_default_teams_still_called_default(
     await _rename(untouched, "Default")
     await _rename(renamed, "Everyone at Acme")
     clashes = []
-    for taken in ("General", "general", " General "):
-        clash_org, clash = await accounts.team_org(owner)
+    for taken in GENERAL_VARIANTS:
+        clash_org, clash = await accounts.team_org(await accounts.personal())
         await _rename(clash, "Default")
         await prisma.team.create(data={"name": taken, "orgId": clash_org})
         clashes.append(clash)
@@ -233,11 +260,79 @@ async def test_the_migration_renames_only_default_teams_still_called_default(
     assert await _after_the_migration(names) == [
         "General",
         "Everyone at Acme",
-        "Default",
-        "Default",
-        "Default",
+        *["Default"] * len(GENERAL_VARIANTS),
         "Default",
     ]
+
+
+async def test_the_migration_compares_names_with_general_teams_values() -> None:
+    """The migration spells out the pattern and the spaces `general_team`
+    compares names with, so the two compare alike."""
+    sql = MIGRATION.read_text(encoding="utf-8")
+    pattern = re.search(r"name_format_characters CONSTANT text :=(.*?);", sql, re.S)
+    spaces = re.search(r"name_spaces CONSTANT text :=(.*?);", sql, re.S)
+    assert pattern is not None and spaces is not None
+
+    pattern_value = "".join(re.findall(r"'([^']*)'", pattern.group(1)))
+    spaces_value = "".join(
+        chr(int(code, 16)) for code in re.findall(r"\\x([0-9A-F]{2})", spaces.group(1))
+    ) + "".join(chr(int(code)) for code in re.findall(r"chr\((\d+)\)", spaces.group(1)))
+
+    assert pattern_value == general_team.FORMAT_CHARACTERS
+    assert spaces_value == general_team.SPACES
+
+
+async def test_the_migration_takes_its_locks_in_the_order_the_app_does(
+    accounts: Accounts,
+) -> None:
+    """Waiting for a company's org lock, held as by a live check past its
+    org-user lock, the migration already holds the org-user lock of everyone
+    whose General membership it changes. It takes them all before any org's,
+    as the app's membership changes do, so such a check never waits on it in
+    turn."""
+    owner, member, org_id, general, _ = await _company(accounts)
+    await _set_roles(general, owner.user_id, is_admin=False)
+    await _set_roles(general, member.user_id, is_admin=True)
+    org_lock = f"tenancy:org:{org_id}"
+    people = {f"tenancy:org-user:{org_id}:{p.user_id}" for p in (owner, member)}
+
+    async def roles(tx: Prisma) -> list[tuple[str, bool, bool] | None]:
+        return [await _roles(general, p.user_id, tx) for p in (owner, member)]
+
+    async with held_shared(org_lock) as commit:
+        migration = asyncio.create_task(_after_the_migration(roles))
+        try:
+            waited_on = await waiting_on([org_lock])
+            held = await _held_exclusively(sorted(people))
+        finally:
+            await commit()
+            after = await migration
+
+    assert waited_on == org_lock
+    assert held == people
+    assert after == [("ACTIVE", True, False), ("ACTIVE", False, False)]
+
+
+async def _held_exclusively(keys: list[str]) -> set[str]:
+    """Which of *keys* some session holds the exclusive side of, from
+    `pg_locks`."""
+    values = ", ".join(f"(${n}::text)" for n in range(1, len(keys) + 1))
+    rows = await prisma.query_raw(
+        f"""
+        SELECT k.key
+        FROM (VALUES {values}) AS k(key)
+        JOIN pg_locks l
+          ON l.locktype = 'advisory'
+         AND l.granted
+         AND l.mode = 'ExclusiveLock'
+         AND l.objsubid = 1
+         AND l.classid::bigint
+             = (hashtextextended(k.key, 0) >> 32) & 4294967295
+         AND l.objid::bigint = hashtextextended(k.key, 0) & 4294967295
+        """,
+        *keys,
+    )
+    return {row["key"] for row in rows}
 
 
 @pytest.mark.parametrize("organizations", ["false", "true"])
@@ -281,15 +376,12 @@ async def test_general_keeps_its_name(
     assert await _name(general) == "General"
 
 
-@pytest.mark.parametrize(
-    "name", ["General", " general ", "ＧＥＮＥＲＡＬ", "Gen\u200beral"]
-)
+@pytest.mark.parametrize("name", GENERAL_VARIANTS)
 async def test_no_other_team_takes_the_name_general(
     api: httpx.AsyncClient, accounts: Accounts, organizations_on: None, name: str
 ) -> None:
     """Creating a team called General, or renaming another team so, is
-    refused: in any case or spacing, in full-width letters, or with an
-    invisible character inside."""
+    refused, compared as `is_reserved_name` compares."""
     owner, _, org_id, _, other = await _company(accounts)
     other_name = await _name(other)
     teams = f"/api/orgs/{org_id}/workspaces"

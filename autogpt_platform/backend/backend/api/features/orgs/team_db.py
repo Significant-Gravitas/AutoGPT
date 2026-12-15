@@ -18,6 +18,7 @@ from backend.data.db import (
     TRANSACTION_TIMEOUT,
     execute_raw_with_schema,
     prisma,
+    query_raw_with_schema,
     transaction,
 )
 from backend.data.tenancy import (
@@ -367,12 +368,15 @@ async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> None:
     if is_personal or new_name != general_team.GENERAL_TEAM_NAME:
         raise ValueError(general_team.rename_refusal(team.name, is_personal))
     # Archived teams count, as in `general_team.name_default_team_general`.
-    others = await tx.team.find_many(
-        where={"orgId": team.orgId, "id": {"not": team.id}}
+    others = await query_raw_with_schema(
+        'SELECT "name" FROM {schema_prefix}"Team" WHERE "orgId" = $1 AND "id" <> $2',
+        team.orgId,
+        team.id,
+        client=tx,
     )
     for other in others:
-        if general_team.is_reserved_name(other.name):
-            raise ValueError(general_team.general_taken_refusal(other.name))
+        if general_team.is_reserved_name(other["name"]):
+            raise ValueError(general_team.general_taken_refusal(other["name"]))
 
 
 async def delete_team(

@@ -16,17 +16,42 @@ gets the name once that team is renamed; a personal organization's can't be
 renamed."""
 
 import logging
+import re
 import unicodedata
 
 from prisma import Prisma
 from prisma.models import OrgMember
 
 from backend.data.db import execute_raw_with_schema
+from backend.data.team_names import GENERAL_TEAM_NAME, PERSONAL_DEFAULT_TEAM_NAME
 
 logger = logging.getLogger(__name__)
 
-GENERAL_TEAM_NAME = "General"
-PERSONAL_DEFAULT_TEAM_NAME = "Default"
+# How a team's name is compared with General: the same way here
+# (`is_reserved_name`) as in the SQL that renames a default team General
+# (`_NAME_GENERAL`, and the migration `20261214130000_general_team_name`, which
+# spells out the same two values below):
+# 1. in NFKC, which turns full-width letters and the like into plain ones;
+# 2. without invisible formatting characters, Unicode category Cf as of Unicode
+#    15.1. They are listed, not read from `unicodedata`, whose Unicode version
+#    follows Python's;
+# 3. without the spaces around it: every character `str.isspace` names that
+#    NFKC keeps, so stripping them after NFKC strips what `strip()` would;
+# 4. case-folded: `casefold` here, `lower` in SQL, which agree for any name that
+#    could equal General after NFKC.
+# NFKC follows each side's own Unicode tables, Python's and PostgreSQL's, which
+# differ only in characters added since the older of the two.
+FORMAT_CHARACTERS = (
+    r"[\U000000AD-\U000000AD\U00000600-\U00000605\U0000061C-\U0000061C"
+    r"\U000006DD-\U000006DD\U0000070F-\U0000070F\U00000890-\U00000891"
+    r"\U000008E2-\U000008E2\U0000180E-\U0000180E\U0000200B-\U0000200F"
+    r"\U0000202A-\U0000202E\U00002060-\U00002064\U00002066-\U0000206F"
+    r"\U0000FEFF-\U0000FEFF\U0000FFF9-\U0000FFFB\U000110BD-\U000110BD"
+    r"\U000110CD-\U000110CD\U00013430-\U0001343F\U0001BCA0-\U0001BCA3"
+    r"\U0001D173-\U0001D17A\U000E0001-\U000E0001\U000E0020-\U000E007F]"
+)
+SPACES = " \t\n\x0b\x0c\r\x1c\x1d\x1e\x1f\x85\u1680\u2028\u2029"
+_FORMAT = re.compile(FORMAT_CHARACTERS)
 
 
 def is_admin(member: OrgMember) -> bool:
@@ -61,21 +86,23 @@ async def name_default_team_general(client: Prisma, org_id: str) -> None:
         org_id,
         GENERAL_TEAM_NAME,
         PERSONAL_DEFAULT_TEAM_NAME,
+        FORMAT_CHARACTERS,
+        SPACES,
         client=client,
     )
 
 
 def is_reserved_name(name: str) -> bool:
     """Whether *name* is General's, which a team other than the default one may
-    not take: compared without case, surrounding spaces, invisible formatting
-    characters or compatibility forms such as full-width letters."""
+    not take: compared as `FORMAT_CHARACTERS` says, without case, surrounding
+    spaces, invisible formatting characters or compatibility forms such as
+    full-width letters."""
     return _comparable(name) == _comparable(GENERAL_TEAM_NAME)
 
 
 def _comparable(name: str) -> str:
     normal = unicodedata.normalize("NFKC", name)
-    shown = "".join(char for char in normal if unicodedata.category(char) != "Cf")
-    return shown.strip().casefold()
+    return _FORMAT.sub("", normal).strip(SPACES).casefold()
 
 
 def removal_refusal(team_name: str, is_personal: bool) -> str:
@@ -164,6 +191,7 @@ _NAME_GENERAL = """
       AND NOT EXISTS (
           SELECT 1 FROM {schema_prefix}"Team" g
           WHERE g."orgId" = t."orgId"
-            AND lower(btrim(g."name")) = lower($2)
+            AND lower(btrim(regexp_replace(normalize(g."name", NFKC), $4, '', 'g'), $5))
+                = lower($2)
       )
 """

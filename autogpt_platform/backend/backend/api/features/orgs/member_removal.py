@@ -86,7 +86,7 @@ async def _remove_team_membership(
     user_id: str,
     org_id: str | None,
     *,
-    default_refusal: Callable[[str], str],
+    default_refusal: Callable[[str, bool], str],
     requesting_user_id: str,
     require_manage_permission: bool,
     last_admin_message: str,

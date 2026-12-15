@@ -5,35 +5,146 @@
 -- 1. The name. New companies call it General, and so does converting a personal
 --    organization. Rename an existing company's live default team from
 --    "Default". A default team an admin already renamed keeps its name. So does
---    one whose company already has a team called General in any case or
---    spacing, so no company has two teams whose names differ only so; each of
---    those is listed in a notice. Every team counts, an archived one too:
---    archiving renames a team with a "[deleted ...]" suffix, so one never
---    matches, and an archived team keeps its name under the unique constraint.
+--    one whose company already has a team called General, compared as
+--    `general_team.is_reserved_name` compares (in NFKC, without invisible
+--    formatting characters or the spaces around it, lowercased, with the
+--    pattern and the spaces `general_team` holds), so no company has two teams
+--    whose names differ only so; each of those is listed in a notice. Every
+--    team counts, an archived one too: archiving renames a team with a
+--    "[deleted ...]" suffix, so one never matches, and an archived team keeps
+--    its name under the unique constraint.
 -- 2. The roles. Each member of a company's live default team holds their
 --    organization role there: the organization's owner and admins are its
 --    admins, and its billing managers its billing managers. The writes keep them
 --    so from now on.
 -- 3. The members. Everyone active in a company is in its live default team, with
 --    their organization role.
+--
+-- Locks. Every write to "TeamMember" fires a_lock_live_tenancy_change, which
+-- takes the exclusive side of the row's org-user, org and team locks. Row by
+-- row, a bulk write would take them out of the order the app takes them in
+-- (every org-user lock, then the org's, then the team's), and a live check
+-- holding one of those org-user locks while it waits for the org's could
+-- deadlock with it. So the rows each write touches are fixed first, and their
+-- locks taken up front in the app's order: every org-user lock, then every
+-- org's, then every team's, each in key order (`backend.data.tenancy`). The
+-- writes then find them held. The trigger stays on, unlike the bulk moves of
+-- 20261104140000_one_personal_team_slot: these writes change who is in a team
+-- and with which role, which is what its locks keep live checks in step with.
+-- A lock is waited for at most 10 s, as the app's checked calls outside a
+-- request wait; past that the migration fails rather than holding the app up,
+-- and the deploy can retry it.
 DO $$
 DECLARE
+    name_format_characters CONSTANT text :=
+        '[\U000000AD-\U000000AD\U00000600-\U00000605\U0000061C-\U0000061C'
+        '\U000006DD-\U000006DD\U0000070F-\U0000070F\U00000890-\U00000891'
+        '\U000008E2-\U000008E2\U0000180E-\U0000180E\U0000200B-\U0000200F'
+        '\U0000202A-\U0000202E\U00002060-\U00002064\U00002066-\U0000206F'
+        '\U0000FEFF-\U0000FEFF\U0000FFF9-\U0000FFFB\U000110BD-\U000110BD'
+        '\U000110CD-\U000110CD\U00013430-\U0001343F\U0001BCA0-\U0001BCA3'
+        '\U0001D173-\U0001D17A\U000E0001-\U000E0001\U000E0020-\U000E007F]';
+    name_spaces CONSTANT text :=
+        E'\x20\x09\x0A\x0B\x0C\x0D\x1C\x1D\x1E\x1F'
+        || chr(133) || chr(5760) || chr(8232) || chr(8233);
     kept RECORD;
+    lock_name text;
     renamed integer;
     changed integer;
     added integer;
 BEGIN
-    UPDATE "Team" t
-    SET "name" = 'General', "updatedAt" = now() AT TIME ZONE 'UTC'
-    FROM "Organization" o
-    WHERE o."id" = t."orgId"
-      AND o."isPersonal" = false
+    PERFORM set_config('lock_timeout', '10s', true);
+
+    -- What each write touches, fixed before any lock is taken.
+    CREATE TEMP TABLE general_team_renamed ON COMMIT DROP AS
+    SELECT t."id" AS team_id, t."orgId" AS org_id
+    FROM "Team" t
+    JOIN "Organization" o ON o."id" = t."orgId"
+    WHERE o."isPersonal" = false
       AND t."isDefault" = true
       AND t."archivedAt" IS NULL
       AND t."name" = 'Default'
       AND NOT EXISTS (
-          SELECT 1 FROM "Team" g
-          WHERE g."orgId" = t."orgId" AND lower(btrim(g."name")) = 'general'
+          SELECT 1 FROM "Team" named
+          WHERE named."orgId" = t."orgId"
+            AND lower(btrim(regexp_replace(normalize(named."name", NFKC), name_format_characters, '', 'g'), name_spaces)) = 'general'
+      );
+
+    CREATE TEMP TABLE general_team_roles ON COMMIT DROP AS
+    SELECT m."id" AS member_id, t."orgId" AS org_id, t."id" AS team_id, m."userId" AS user_id
+    FROM "TeamMember" m
+    JOIN "Team" t ON t."id" = m."teamId"
+    JOIN "Organization" o ON o."id" = t."orgId"
+    JOIN "OrgMember" om ON om."orgId" = t."orgId" AND om."userId" = m."userId"
+    WHERE t."isDefault" = true
+      AND t."archivedAt" IS NULL
+      AND o."isPersonal" = false
+      AND o."deletedAt" IS NULL
+      AND (
+          m."isAdmin" <> (om."isOwner" OR om."isAdmin")
+          OR m."isBillingManager" <> om."isBillingManager"
+      );
+
+    CREATE TEMP TABLE general_team_missing ON COMMIT DROP AS
+    SELECT t."orgId" AS org_id, t."id" AS team_id, om."userId" AS user_id
+    FROM "OrgMember" om
+    JOIN "Organization" o ON o."id" = om."orgId"
+    JOIN "Team" t ON t."orgId" = om."orgId"
+    WHERE om."status" = 'ACTIVE'
+      AND o."isPersonal" = false
+      AND o."deletedAt" IS NULL
+      AND t."isDefault" = true
+      AND t."archivedAt" IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM "TeamMember" m
+          WHERE m."teamId" = t."id" AND m."userId" = om."userId"
+      );
+
+    -- Their locks, in the app's order: every org-user lock, then every org's,
+    -- then every team's.
+    FOR lock_name IN
+        SELECT DISTINCT ('tenancy:org-user:' || people.org_id || ':' || people.user_id) COLLATE "C" AS k
+        FROM (
+            SELECT org_id, user_id FROM general_team_roles
+            UNION SELECT org_id, user_id FROM general_team_missing
+        ) people
+        ORDER BY k
+    LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(lock_name, 0));
+    END LOOP;
+    FOR lock_name IN
+        SELECT DISTINCT ('tenancy:org:' || orgs.org_id) COLLATE "C" AS k
+        FROM (
+            SELECT org_id FROM general_team_renamed
+            UNION SELECT org_id FROM general_team_roles
+            UNION SELECT org_id FROM general_team_missing
+        ) orgs
+        ORDER BY k
+    LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(lock_name, 0));
+    END LOOP;
+    FOR lock_name IN
+        SELECT DISTINCT ('tenancy:team:' || teams.team_id) COLLATE "C" AS k
+        FROM (
+            SELECT team_id FROM general_team_renamed
+            UNION SELECT team_id FROM general_team_roles
+            UNION SELECT team_id FROM general_team_missing
+        ) teams
+        ORDER BY k
+    LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(lock_name, 0));
+    END LOOP;
+
+    -- The writes, each checked again under the locks.
+    UPDATE "Team" t
+    SET "name" = 'General', "updatedAt" = now() AT TIME ZONE 'UTC'
+    FROM general_team_renamed r
+    WHERE t."id" = r.team_id
+      AND t."name" = 'Default'
+      AND NOT EXISTS (
+          SELECT 1 FROM "Team" taken
+          WHERE taken."orgId" = t."orgId"
+            AND lower(btrim(regexp_replace(normalize(taken."name", NFKC), name_format_characters, '', 'g'), name_spaces)) = 'general'
       );
     GET DIAGNOSTICS renamed = ROW_COUNT;
     RAISE NOTICE 'general_team_name: % default teams renamed General', renamed;
@@ -47,8 +158,9 @@ BEGIN
           AND t."archivedAt" IS NULL
           AND t."name" = 'Default'
           AND EXISTS (
-              SELECT 1 FROM "Team" g
-              WHERE g."orgId" = t."orgId" AND lower(btrim(g."name")) = 'general'
+              SELECT 1 FROM "Team" other
+              WHERE other."orgId" = t."orgId"
+                AND lower(btrim(regexp_replace(normalize(other."name", NFKC), name_format_characters, '', 'g'), name_spaces)) = 'general'
           )
     LOOP
         RAISE NOTICE 'organization % keeps its default team named Default: another of its teams is called General', kept."orgId";
@@ -58,15 +170,10 @@ BEGIN
     SET "isAdmin" = (om."isOwner" OR om."isAdmin"),
         "isBillingManager" = om."isBillingManager",
         "updatedAt" = now() AT TIME ZONE 'UTC'
-    FROM "Team" t, "Organization" o, "OrgMember" om
-    WHERE m."teamId" = t."id"
-      AND t."isDefault" = true
-      AND t."archivedAt" IS NULL
-      AND o."id" = t."orgId"
-      AND o."isPersonal" = false
-      AND o."deletedAt" IS NULL
-      AND om."orgId" = t."orgId"
-      AND om."userId" = m."userId"
+    FROM general_team_roles r, "OrgMember" om
+    WHERE m."id" = r.member_id
+      AND om."orgId" = r.org_id
+      AND om."userId" = r.user_id
       AND (
           m."isAdmin" <> (om."isOwner" OR om."isAdmin")
           OR m."isBillingManager" <> om."isBillingManager"
@@ -78,23 +185,18 @@ BEGIN
         ("id", "teamId", "userId", "isAdmin", "isBillingManager", "status", "updatedAt")
     SELECT
         gen_random_uuid()::text,
-        t."id",
-        om."userId",
+        x.team_id,
+        x.user_id,
         om."isOwner" OR om."isAdmin",
         om."isBillingManager",
         'ACTIVE'::"OrgMemberStatus",
         now() AT TIME ZONE 'UTC'
-    FROM "OrgMember" om
-    JOIN "Organization" o ON o."id" = om."orgId"
-    JOIN "Team" t ON t."orgId" = om."orgId"
+    FROM general_team_missing x
+    JOIN "OrgMember" om ON om."orgId" = x.org_id AND om."userId" = x.user_id
     WHERE om."status" = 'ACTIVE'
-      AND o."isPersonal" = false
-      AND o."deletedAt" IS NULL
-      AND t."isDefault" = true
-      AND t."archivedAt" IS NULL
       AND NOT EXISTS (
           SELECT 1 FROM "TeamMember" m
-          WHERE m."teamId" = t."id" AND m."userId" = om."userId"
+          WHERE m."teamId" = x.team_id AND m."userId" = x.user_id
       );
     GET DIAGNOSTICS added = ROW_COUNT;
     RAISE NOTICE 'general_team_name: % company members put back in their default team', added;
