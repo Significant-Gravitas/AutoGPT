@@ -90,6 +90,28 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
 
         return jobs
 
+    def lookup_job(self, job_id):
+        """Upstream's read of one job, answering "no such job" for a row it
+        cannot restore instead of raising out of ``get_job``. A listing or a
+        reconcile parks the row."""
+        selectable = select(self.jobs_t.c.job_state).where(self.jobs_t.c.id == job_id)
+        with self.engine.begin() as connection:
+            job_state = connection.execute(selectable).scalar()
+        if not job_state:
+            return None
+        try:
+            return self._reconstitute_job(job_state)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:
+            if job_id not in self._parked_ids:
+                self._logger.error(
+                    f'Unable to restore job "{job_id}" on lookup -- answering as '
+                    "absent. The row is kept; a listing parks it.",
+                    exc_info=True,
+                )
+            return None
+
     def add_job(self, job):
         """Upstream's insert, bounded by ``WRITE_TIMEOUT`` when set."""
         insert = self.jobs_t.insert().values(

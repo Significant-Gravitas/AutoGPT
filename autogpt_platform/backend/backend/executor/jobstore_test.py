@@ -14,6 +14,7 @@ from apscheduler.jobstores.memory import MemoryJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.util import datetime_to_utc_timestamp
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from backend.executor.jobstore import ResilientSQLAlchemyJobStore
 from backend.executor.jobstore_backfill import _strip_enums
@@ -66,6 +67,41 @@ def test_unrestorable_job_is_parked_not_deleted():
         assert _ids(store) == {"good", "poisoned"}
         assert _next_run_time(store, "poisoned") is None
         assert _next_run_time(store, "good") is not None
+
+
+def test_one_job_lookup_answers_absent_for_an_unrestorable_row():
+    """A caller asking after one schedule gets "no such schedule", never the
+    restore error: upstream lets that out of ``get_job``, so a route answers 500
+    for a row whose listing gave a 404. A paused job still restores."""
+    with _store() as (store, scheduler):
+        scheduler.add_job(noop, "interval", seconds=3600, id="paused")
+        scheduler.add_job(noop, "interval", seconds=3600, id="poisoned")
+        scheduler.pause_job("paused")
+        _poison(store, "poisoned")
+
+        assert store.lookup_job("poisoned") is None
+        assert scheduler.get_job("poisoned") is None
+        assert scheduler.get_job("paused") is not None
+        assert _ids(store) == {"paused", "poisoned"}
+
+
+def test_one_job_lookup_propagates_a_database_error():
+    """Only the restore is forgiven: a read that fails is not a missing job."""
+    with _store() as (store, _scheduler):
+        store.engine = _DeadEngine()
+
+        with pytest.raises(OperationalError):
+            store.lookup_job("poisoned")
+
+
+class _DeadEngine:
+    """An engine whose read fails, to tell a database error from a bad row."""
+
+    def begin(self):
+        raise OperationalError("SELECT job_state", {}, Exception("database is gone"))
+
+    def dispose(self):
+        pass
 
 
 def test_active_jobs_read_parks_the_row_then_stops_unpickling_it():

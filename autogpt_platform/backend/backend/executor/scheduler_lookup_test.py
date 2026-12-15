@@ -147,3 +147,28 @@ def test_no_next_runs_are_answered_while_the_index_is_not_ready(
     next_run_scheduler._schedule_index_ready = False
 
     assert next_run_scheduler.get_graph_schedule_next_runs("u1") is None
+
+
+@pytest.mark.parametrize("failure", ["index-not-ready", "newer-failure-version"])
+def test_no_next_runs_are_answered_when_an_index_write_fails_under_the_query(
+    next_run_scheduler: Scheduler, monkeypatch: pytest.MonkeyPatch, failure: str
+):
+    """A schedule persisted while the query runs, whose index write failed,
+    is missing from the answer, and the library renders that graph as not
+    scheduled. Both halves of the listing path's recheck have to catch it."""
+    index = next_run_scheduler._schedule_index
+    assert index is not None
+    answer = index.earliest_next_runs
+
+    def fail_an_index_write_under_the_query(*args, **kwargs):
+        if failure == "index-not-ready":
+            next_run_scheduler._schedule_index_ready = False
+        else:
+            next_run_scheduler._schedule_index_failure_version += 1
+        return answer(*args, **kwargs)
+
+    monkeypatch.setattr(
+        index, "earliest_next_runs", fail_an_index_write_under_the_query
+    )
+
+    assert next_run_scheduler.get_graph_schedule_next_runs("u1") is None

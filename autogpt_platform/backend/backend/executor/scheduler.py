@@ -4571,6 +4571,7 @@ class Scheduler(AppService):
         store = self._persistent_jobstores.get(Jobstores.EXECUTION.value)
         with self._jobs_cache_lock:
             ready = self._schedule_index_ready
+            failure_version = self._schedule_index_failure_version
         if index is None or store is None or not ready:
             return None
         try:
@@ -4579,6 +4580,15 @@ class Scheduler(AppService):
             )
         except Exception:
             logger.warning("Schedule index next-run query failed", exc_info=True)
+            return None
+        with self._jobs_cache_lock:
+            still_ready = (
+                self._schedule_index_ready
+                and self._schedule_index_failure_version == failure_version
+            )
+        # A write that failed under the query leaves the index short of a
+        # schedule, which the caller would render as "not scheduled".
+        if not still_ready:
             return None
         return {
             run_graph_id: datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
