@@ -313,7 +313,11 @@ def _xlsx_csv_lines(
                 # The header keeps every cell: its text is what names the columns.
                 if skip_columns and not (input_data.has_header and number == 1):
                     values = _without_skipped(values, skip_columns)
-                row_characters = sum(len(str(value)) for value in values)
+                row_characters = sum(
+                    len(str(value))
+                    for i, value in enumerate(values)
+                    if str(i) not in skip_columns
+                )
                 if row_characters > MAX_ROWS_SIZE:
                     raise RowsTooLarge(
                         "a row of the sheet is too large for this block to read",
@@ -370,7 +374,7 @@ def _row_values(
 
 def _without_skipped(values: list[Any], skip_columns: set[str]) -> list[Any]:
     """The row with the values skip_columns drops blanked, keeping their
-    positions, so the output limits measure the columns the read keeps."""
+    positions, so the CSV holds no more than the read returns."""
     return ["" if str(i) in skip_columns else value for i, value in enumerate(values)]
 
 

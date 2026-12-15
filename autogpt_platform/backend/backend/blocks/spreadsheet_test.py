@@ -435,12 +435,15 @@ async def test_skip_columns_is_read_once_not_per_cell():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("over_the_cap", ["a data row", "the header"])
 async def test_a_skipped_excel_column_is_not_counted_against_the_output_limits(
-    monkeypatch,
+    monkeypatch, over_the_cap
 ):
     # The cap stands in for a sheet whose skipped column alone is 100 MB.
+    big, small = "x" * 400, "note"
+    header, data = (big, "n") if over_the_cap == "the header" else (small, big)
     target = save_workbook(
-        "skipped.xlsx", {"A1": "id", "B1": "note", "A2": 1, "B2": "x" * 400}
+        "skipped.xlsx", {"A1": "id", "B1": header, "A2": 1, "B2": data}
     )
     monkeypatch.setattr(spreadsheet, "MAX_ROWS_SIZE", 300)
 
