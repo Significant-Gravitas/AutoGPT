@@ -15,9 +15,9 @@ models answer ``"version": null`` as Replicate does. The HTTP layer is faked
 
 import pytest
 
-from backend.blocks.replicate._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.replicate.replicate_block import ReplicateModelBlock
 from backend.data.execution import ExecutionContext
+from backend.integrations.credentials_store import replicate_credentials
 from backend.util.exceptions import BlockExecutionError, BlockInputError
 
 COMMUNITY_MODEL = "cuuupid/glm-4v-9b"
@@ -30,7 +30,12 @@ async def _run(model_name: str, version: str | None = None) -> dict:
     block = ReplicateModelBlock()
     input_data = ReplicateModelBlock.Input(
         **{
-            "credentials": TEST_CREDENTIALS_INPUT,
+            "credentials": {
+                "id": replicate_credentials.id,
+                "provider": replicate_credentials.provider,
+                "type": replicate_credentials.type,
+                "title": replicate_credentials.title,
+            },
             "model_name": model_name,
             "model_inputs": {"prompt": "describe"},
             "version": version,
@@ -39,7 +44,7 @@ async def _run(model_name: str, version: str | None = None) -> dict:
     outputs = {}
     async for name, value in block.run(
         input_data,
-        credentials=TEST_CREDENTIALS,
+        credentials=replicate_credentials,
         execution_context=ExecutionContext(user_id="user-1", graph_exec_id="exec-1"),
     ):
         outputs[name] = value

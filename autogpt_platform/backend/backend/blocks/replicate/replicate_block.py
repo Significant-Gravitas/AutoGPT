@@ -12,6 +12,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._platform_credentials import is_platform_credential
 from backend.blocks.replicate._auth import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -170,7 +171,7 @@ class ReplicateModelBlock(Block):
                 ("model_name", str),
             ],
             test_mock={
-                "run_model": lambda model_ref, model_inputs, api_key: (
+                "run_model": lambda model_ref, model_inputs, api_key, platform_key: (
                     "Mock response from Replicate model"
                 )
             },
@@ -204,7 +205,12 @@ class ReplicateModelBlock(Block):
                 model_ref = input_data.model_name
             logger.debug(f"Running Replicate model: {model_ref}")
             model_inputs = await self._build_model_inputs(input_data, execution_context)
-            output = await self.run_model(model_ref, model_inputs, credentials.api_key)
+            output = await self.run_model(
+                model_ref,
+                model_inputs,
+                credentials.api_key,
+                is_platform_credential(credentials.id),
+            )
             files = await save_output_files(output, execution_context)
             yield "result", extract_result(output)
             if files:
@@ -271,7 +277,13 @@ class ReplicateModelBlock(Block):
         )
         return model_inputs
 
-    async def run_model(self, model_ref: str, model_inputs: dict, api_key: SecretStr):
+    async def run_model(
+        self,
+        model_ref: str,
+        model_inputs: dict,
+        api_key: SecretStr,
+        platform_key: bool,
+    ):
         """
         Run the Replicate model. This method can be mocked for testing.
 
@@ -283,21 +295,27 @@ class ReplicateModelBlock(Block):
             model_ref: The model reference (e.g., "owner/model-name:version")
             model_inputs: The inputs to pass to the model
             api_key: The Replicate API key as SecretStr
+            platform_key: Whether the key is the platform's, which is charged for
 
         Returns:
             The model's output as Replicate sent it
         """
         model_name, _, version = model_ref.partition(":")
         price = OFFICIAL_MODEL_PRICES.get(model_name)
-        refusal = OFFICIAL_PRICES.unpriced.get(model_name) or (
-            run_refusal(price, model_inputs) if price else None
+        # Only a run on the platform's key is charged, so only it needs a price.
+        refusal = platform_key and (
+            OFFICIAL_PRICES.unpriced.get(model_name)
+            or (run_refusal(price, model_inputs) if price else None)
         )
         if refusal:
             raise ReplicateModelNotRunnableError(
                 f"The Replicate block can't run '{model_name}': {refusal}."
             )
         run_version = await runnable_version(
-            api_key, model_name, version or None, priced=price is not None
+            api_key,
+            model_name,
+            version or None,
+            allow_official=price is not None or not platform_key,
         )
         prediction = await run_prediction(
             api_key, model_name, model_inputs, version=run_version

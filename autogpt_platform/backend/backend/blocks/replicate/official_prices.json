@@ -1914,7 +1914,9 @@
       },
       {
        "key": "resolution_target",
-       "value": "480p"
+       "value": "480p",
+       "input": "resolution",
+       "input_value": "480p"
       }
      ],
      "usd_per_unit": {
@@ -1931,7 +1933,9 @@
       },
       {
        "key": "resolution_target",
-       "value": "480p"
+       "value": "480p",
+       "input": "resolution",
+       "input_value": "480p"
       }
      ],
      "usd_per_unit": {
@@ -1948,7 +1952,9 @@
       },
       {
        "key": "resolution_target",
-       "value": "720p"
+       "value": "720p",
+       "input": "resolution",
+       "input_value": "720p"
       }
      ],
      "usd_per_unit": {
@@ -1965,7 +1971,9 @@
       },
       {
        "key": "resolution_target",
-       "value": "720p"
+       "value": "720p",
+       "input": "resolution",
+       "input_value": "720p"
       }
      ],
      "usd_per_unit": {
@@ -1982,7 +1990,9 @@
       },
       {
        "key": "resolution_target",
-       "value": "1080p"
+       "value": "1080p",
+       "input": "resolution",
+       "input_value": "1080p"
       }
      ],
      "usd_per_unit": {
@@ -1999,7 +2009,9 @@
       },
       {
        "key": "resolution_target",
-       "value": "1080p"
+       "value": "1080p",
+       "input": "resolution",
+       "input_value": "1080p"
       }
      ],
      "usd_per_unit": {
@@ -2018,7 +2030,8 @@
    },
    "defaults": {
     "duration": 5,
-    "generate_audio": false
+    "generate_audio": false,
+    "resolution": "720p"
    }
   },
   "bytedance/seedance-2.0": {

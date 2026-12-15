@@ -9,7 +9,7 @@ own ``block_usage_cost``, as it is billed.
 import pytest
 
 from backend.blocks._base import BlockCostType
-from backend.blocks.replicate._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
+from backend.blocks.replicate._auth import TEST_CREDENTIALS
 from backend.blocks.replicate._pricing import (
     OFFICIAL_MODEL_PRICES,
     OFFICIAL_PRICES,
@@ -21,6 +21,7 @@ from backend.blocks.replicate.replicate_block import (
 )
 from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.execution import ExecutionContext
+from backend.data.model import APIKeyCredentials
 from backend.executor.utils import block_usage_cost
 from backend.integrations.credentials_store import replicate_credentials
 from backend.util.exceptions import BlockExecutionError, BlockInputError
@@ -201,6 +202,23 @@ async def test_community_model_is_charged_by_run_time(fake_replicate):
             100 * 1.5e-5,
             id="characters-from-text-starting-with-a-link",
         ),
+        # A limit set at 0 bounds nothing, so the model's default stands in.
+        pytest.param(
+            "deepseek-ai/deepseek-r1",
+            {"prompt": "x" * 50, "max_tokens": 0},
+            {},
+            "hello",
+            50 * 3.75e-6 + 2048 * 1e-5,
+            id="non-positive-cap-takes-the-default",
+        ),
+        pytest.param(
+            "bytedance/seedance-1.5-pro",
+            {"resolution": "480p", "generate_audio": False, "duration": 5},
+            {},
+            "https://x/v.mp4",
+            5 * 0.013,
+            id="resolution-tier-from-its-input",
+        ),
         pytest.param(
             "kwaivgi/kling-o1",
             {"mode": "std", "duration": 5},
@@ -265,15 +283,21 @@ async def test_official_run_price(
         ),
     ],
 )
-async def test_run_the_block_cant_price_is_refused_before_it_runs(
+async def test_run_the_block_cant_price_is_refused_on_the_platform_key_only(
     fake_replicate, model, model_inputs, match
 ):
     fake_replicate.add_model(model, official=True)
 
     with pytest.raises(BlockInputError, match=match):
         await _run(fake_replicate, model, model_inputs)
-
     assert fake_replicate.predictions_created() == []
+
+    # The platform charges nothing for a run on the user's own key.
+    block = await _run(
+        fake_replicate, model, model_inputs, credentials=TEST_CREDENTIALS
+    )
+    assert fake_replicate.predictions_created() == [f"/v1/models/{model}/predictions"]
+    assert _charged_credits(block, TEST_CREDENTIALS) == 0
 
 
 @pytest.mark.asyncio
@@ -363,11 +387,12 @@ async def _run(
     *,
     version: str | None = None,
     block: ReplicateModelBlock | None = None,
+    credentials: APIKeyCredentials = replicate_credentials,
 ) -> ReplicateModelBlock:
     block = block or ReplicateModelBlock()
     input_data = ReplicateModelBlock.Input(
         **{
-            "credentials": TEST_CREDENTIALS_INPUT,
+            "credentials": _key_input(credentials),
             "model_name": model_name,
             "model_inputs": model_inputs,
             "version": version,
@@ -375,20 +400,26 @@ async def _run(
     )
     async for _ in block.run(
         input_data,
-        credentials=TEST_CREDENTIALS,
+        credentials=credentials,
         execution_context=ExecutionContext(user_id="user-1", graph_exec_id="exec-1"),
     ):
         pass
     return block
 
 
-def _charged_credits(block: ReplicateModelBlock) -> int:
-    platform_key = {
-        "id": replicate_credentials.id,
-        "provider": replicate_credentials.provider,
-        "type": replicate_credentials.type,
-    }
+def _charged_credits(
+    block: ReplicateModelBlock, credentials: APIKeyCredentials = replicate_credentials
+) -> int:
     credits, _ = block_usage_cost(
-        block, {"credentials": platform_key}, stats=block.execution_stats
+        block, {"credentials": _key_input(credentials)}, stats=block.execution_stats
     )
     return credits
+
+
+def _key_input(credentials: APIKeyCredentials) -> dict:
+    return {
+        "id": credentials.id,
+        "provider": credentials.provider,
+        "type": credentials.type,
+        "title": credentials.title,
+    }

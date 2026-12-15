@@ -75,15 +75,15 @@ class FinishedPrediction(BaseModel):
 
 
 async def runnable_version(
-    api_key: SecretStr, model_name: str, version: str | None, *, priced: bool
+    api_key: SecretStr, model_name: str, version: str | None, *, allow_official: bool
 ) -> str | None:
     """Check the block may run this model, and return the version to run.
 
-    A model the block has no price for runs only if it is a community model,
+    Unless ``allow_official``, a model runs only if it is a community model,
     which Replicate bills by run time.
     """
     _require_model_name(model_name)
-    if priced and not version:
+    if allow_official and not version:
         return None
     headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
     async with _client(headers) as http:
@@ -91,7 +91,7 @@ async def runnable_version(
             model = await _require_community_model(http, model_name)
             return _latest_version_id(model, model_name)
         await _require_version_of(http, model_name, version)
-        if not priced:
+        if not allow_official:
             await _require_community_model(http, model_name)
         return version
 

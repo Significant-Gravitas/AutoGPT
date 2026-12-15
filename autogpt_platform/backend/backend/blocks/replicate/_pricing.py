@@ -176,7 +176,11 @@ def _units(
     from_inputs = sum(_input_units(quantity.kind, v, by_bytes) for v in values)
     if from_inputs > 0:
         return from_inputs
-    return quantity.max_units or 0.0
+    if quantity.max_units:
+        return quantity.max_units
+    # A limit set at 0 or below bounds nothing, so the model's default stands in.
+    defaults = [price.defaults.get(key) for key in quantity.inputs]
+    return sum(_input_units(quantity.kind, v, by_bytes) for v in defaults)
 
 
 # Older models report these names instead of the billing metric's own.
