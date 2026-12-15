@@ -20,6 +20,7 @@ from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from .blocks import get_blocks_as_dicts
 from .core import get_library_agents_by_ids, save_agent_to_library
 from .fixer import AgentFixer
+from .limits import log_limit_hit
 from .switched_off_models import SwitchedOffMove
 from .validator import AgentValidator
 
@@ -71,7 +72,7 @@ async def fetch_library_agents(
 
 
 def agent_json_too_large(
-    agent_json: dict[str, Any], session_id: str | None
+    agent_json: dict[str, Any], session_id: str | None, *, user_id: str | None = None
 ) -> ErrorResponse | None:
     """The error for a workflow over MAX_AGENT_JSON_SIZE, or None when it fits.
     The fixer runs on the event loop and costs more with every node, so both
@@ -79,6 +80,12 @@ def agent_json_too_large(
     json_size = len(json.dumps(agent_json))
     if json_size <= MAX_AGENT_JSON_SIZE:
         return None
+    log_limit_hit(
+        "agent_json_bytes",
+        user_id=user_id,
+        measured=json_size,
+        cap=MAX_AGENT_JSON_SIZE,
+    )
     return ErrorResponse(
         message=(
             f"This workflow is too large ({json_size:,} bytes, "
@@ -132,7 +139,9 @@ async def fix_validate_and_save(
     Returns:
         An appropriate ToolResponseBase subclass.
     """
-    if (too_large := agent_json_too_large(agent_json, session_id)) is not None:
+    if (
+        too_large := agent_json_too_large(agent_json, session_id, user_id=user_id)
+    ) is not None:
         return too_large
 
     blocks = get_blocks_as_dicts()
@@ -167,7 +176,9 @@ async def fix_validate_and_save(
     # Validate
     try:
         validator = AgentValidator()
-        is_valid, _ = validator.validate(agent_json, blocks, library_agents)
+        is_valid, _ = validator.validate(
+            agent_json, blocks, library_agents, user_id=user_id
+        )
         if not is_valid:
             errors = validator.errors
             # Past the cap the run stopped, so the count is a floor.

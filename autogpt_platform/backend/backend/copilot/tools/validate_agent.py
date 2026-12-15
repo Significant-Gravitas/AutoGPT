@@ -104,7 +104,9 @@ class ValidateAgentGraphTool(BaseTool):
         try:
             blocks = get_blocks_as_dicts()
             validator = AgentValidator()
-            is_valid, error_message = validator.validate(agent_json, blocks)
+            is_valid, error_message = validator.validate(
+                agent_json, blocks, user_id=user_id
+            )
         except Exception as e:
             logger.error(f"Validation error: {e}", exc_info=True)
             return ErrorResponse(

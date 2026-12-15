@@ -139,7 +139,7 @@ class FixAgentGraphTool(BaseTool):
         # Re-validate after fixing
         try:
             validator = AgentValidator()
-            is_valid, _ = validator.validate(fixed_agent, blocks)
+            is_valid, _ = validator.validate(fixed_agent, blocks, user_id=user_id)
             remaining_errors = validator.errors if not is_valid else []
             # Past the cap the run stopped, so the count is a floor.
             remaining_count = 0 if is_valid else validator.listed_error_count

@@ -27,6 +27,7 @@ from .helpers import (
     are_types_compatible,
     get_defined_property_type,
 )
+from .limits import log_limit_hit
 
 logger = logging.getLogger(__name__)
 
@@ -1114,6 +1115,7 @@ class AgentValidator:
         agent: AgentDict,
         blocks: list[dict[str, Any]],
         library_agents: list[dict[str, Any]] | None = None,
+        user_id: str | None = None,
     ) -> tuple[bool, str | None]:
         """
         Comprehensive validation of an agent against available blocks.
@@ -1133,6 +1135,12 @@ class AgentValidator:
         except _TooManyErrors:
             all_passed = False
             self.truncated = True
+            log_limit_hit(
+                "validation_errors",
+                user_id=user_id,
+                measured=len(self.errors),
+                cap=self.MAX_ERRORS,
+            )
             self.errors.append(
                 f"More than {self.MAX_ERRORS} errors found; the rest are not "
                 f"listed. Fix the errors above and validate again."
