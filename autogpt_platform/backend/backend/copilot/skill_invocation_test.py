@@ -154,6 +154,23 @@ def test_appended_arguments_count_towards_the_bound():
         render_skill_body(body + "x", "A" * 64_000, [])
 
 
+def test_the_bound_counts_the_rendered_text_not_the_tokens_it_replaces():
+    """A placeholder leaves the text when its value arrives, so charging for
+    both refused a command that fits."""
+    body = "$ARGUMENTS\n" * 4_000 + "end"
+
+    rendered = render_skill_body(body, "A" * 40, [])
+
+    assert len(rendered) == len(body) + 4_000 * (40 - len("$ARGUMENTS"))
+    assert len(rendered) < MAX_RENDERED_BODY_CHARS
+
+    # The cap still bites, at the rendered length, to the character.
+    at_the_cap = "$ARGUMENTS" * 5_000
+    assert len(render_skill_body(at_the_cap, "A" * 40, [])) == MAX_RENDERED_BODY_CHARS
+    with pytest.raises(SkillRenderTooLargeError):
+        render_skill_body(at_the_cap, "A" * 41, [])
+
+
 def test_a_long_backslash_run_is_rendered_as_is():
     started = time.thread_time()
     assert render_skill_body("\\" * 50_000, "", []) == "\\" * 50_000

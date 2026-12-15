@@ -131,9 +131,10 @@ def render_skill_body(body: str, arguments: str, names: list[str]) -> str:
     received = False
     room = MAX_RENDERED_BODY_CHARS - len(body)
 
-    def insert(value: str) -> str:
+    def insert(value: str, replaced: str = "") -> str:
         nonlocal room
-        room -= len(value)
+        # Net: what *replaced* takes out of the text pays for what goes in.
+        room -= len(value) - len(replaced)
         if room < 0:
             raise SkillRenderTooLargeError(MAX_RENDERED_BODY_CHARS - room)
         return value
@@ -146,28 +147,29 @@ def render_skill_body(body: str, arguments: str, names: list[str]) -> str:
             # Not one of ours: leave ``$word`` and any backslash alone.
             return match.group(0)
         if len(backslashes) == 1:
-            return token
+            return insert(token, match.group(0))
         if whole is not None:
             received = True
-            return backslashes + insert(arguments)
+            return backslashes + insert(arguments, token)
         index = bracket_index or digit_index
         if index is not None:
             position = int(index)
             if position >= len(positional):
                 return match.group(0)
             received = True
-            return backslashes + insert(positional[position])
+            return backslashes + insert(positional[position], token)
         # A declared name counts as receiving even when its position is empty.
         if name is None:
             return match.group(0)
         received = True
         position = named[name]
         value = positional[position] if position < len(positional) else ""
-        return backslashes + insert(value)
+        return backslashes + insert(value, token)
 
     rendered = _PLACEHOLDER.sub(substitute, body)
     if arguments and not received:
-        rendered = rendered.rstrip() + insert(f"\n\nARGUMENTS: {arguments}")
+        kept = rendered.rstrip()
+        rendered = kept + insert(f"\n\nARGUMENTS: {arguments}", rendered[len(kept) :])
     return rendered
 
 
