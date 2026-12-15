@@ -266,8 +266,9 @@ async def test_a_batch_resent_while_its_first_send_is_saving_is_saved_once(
 ):
     """A resend arrives while the first send is still saving: the first
     waits at its insert, behind the author's row held here, and the resend
-    waits behind it. The first saves; the resend, refused, finds every row it
-    sent saved in order and answers with the sequence they start at."""
+    waits for the chat's row, which the first holds. The first saves; the
+    resend, refused, finds every row it sent saved in order and answers with
+    the sequence they start at."""
     me = await accounts.personal()
     session_id = await _chat(me)
     ids = [str(uuid.uuid4()), str(uuid.uuid4())]
