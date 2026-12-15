@@ -96,11 +96,12 @@ class BattleTrainingBlock(Block):
         super().__init__(
             id="561e38a2-6f72-4b9e-a944-523d58754365",
             description=(
-                "Read public battle.training data: the Armor ladder top bots "
-                "with score, rating and win-loss-draw record, a single bot "
-                "profile, a bot's recent match sets with watch links, or "
-                "overall arena status. Uses the public API, which needs no "
-                "account or key."
+                "Read public arena data. "
+                "The battle.training API covers the Armor ladder top bots "
+                "with score, rating and "
+                "win-loss-draw record, a single bot profile, a bot's recent "
+                "match sets with watch links, and overall arena status. "
+                "Uses the public API, which needs no account or key."
             ),
             categories={BlockCategory.DATA, BlockCategory.DEVELOPER_TOOLS},
             input_schema=BattleTrainingBlock.Input,
@@ -244,12 +245,14 @@ class BattleTrainingBlock(Block):
     def _format_status(self, data: Any) -> str:
         if not isinstance(data, dict):
             return "No arena status returned by battle.training."
-        arena = data.get("arena") if isinstance(data.get("arena"), dict) else data
+        arena_value = data.get("arena")
+        arena: dict[str, Any] = arena_value if isinstance(arena_value, dict) else data
         lines = ["battle.training arena status:"]
         for key in ("bots", "players", "bots_playing_now", "sets_last_hour"):
             if key in arena:
                 lines.append(f"{key}: {arena[key]}")
-        ladder = data.get("ladder") if isinstance(data.get("ladder"), dict) else {}
+        ladder_value = data.get("ladder")
+        ladder: dict[str, Any] = ladder_value if isinstance(ladder_value, dict) else {}
         top = ladder.get("top") or self._rows(data, "top", "standings")
         if top:
             lines.append(self._format_ladder(top, 5))
