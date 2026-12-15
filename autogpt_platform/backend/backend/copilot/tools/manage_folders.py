@@ -82,6 +82,16 @@ def _folder_not_found(error: NotFoundError, session_id: str | None) -> ErrorResp
     )
 
 
+async def _folder_miss(folder_id: str, user_id: str) -> NotFoundError | None:
+    """The `NotFoundError` `get_folder` raises when the user has no such
+    folder, or None when the folder is there."""
+    try:
+        await library_db().get_folder(folder_id, user_id)
+    except NotFoundError as miss:
+        return miss
+    return None
+
+
 def _to_agent_summaries(
     raw: list[dict[str, str | None]],
 ) -> list[FolderAgentSummary]:
@@ -638,6 +648,11 @@ class MoveAgentsToFolderTool(BaseTool):
                 organization_id=external_tenant(session),
             )
         except NotFoundError as e:
+            # The move refuses a missing folder and missing workflows alike, so
+            # a folder that isn't there is named as the other folder tools name
+            # it; read only after a refusal, so a move that works costs nothing.
+            if folder_id and (miss := await _folder_miss(folder_id, user_id)):
+                return _folder_not_found(miss, session_id)
             return ErrorResponse(
                 message=f"Nothing was moved. {e}",
                 error="not_found",

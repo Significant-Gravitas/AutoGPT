@@ -685,7 +685,7 @@ class AgentOutputTool(BaseTool):
                 return ErrorResponse(
                     message=(
                         f"Execution found but workflow not in your library. "
-                        f"Graph ID: {execution.graph_id}. Add the workflow to "
+                        f"Workflow ID: {execution.graph_id}. Add the workflow to "
                         "your library to see more details."
                     ),
                     error="agent_not_found",

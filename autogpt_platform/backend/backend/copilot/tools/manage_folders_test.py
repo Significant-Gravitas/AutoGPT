@@ -521,6 +521,7 @@ async def test_move_agents_not_found_error(move_agents_tool, session):
         mock_lib.return_value.bulk_move_agents_to_folder = AsyncMock(
             side_effect=NotFoundError("Workflows not found in your library: missing-1")
         )
+        mock_lib.return_value.get_folder = AsyncMock(return_value=_make_folder())
         result = await move_agents_tool._execute(
             user_id=_TEST_USER_ID,
             session=session,
@@ -532,6 +533,29 @@ async def test_move_agents_not_found_error(move_agents_tool, session):
     assert result.error == "not_found"
     assert "missing-1" in result.message
     assert "Nothing was moved" in result.message
+
+
+@pytest.mark.parametrize("folder_id", ["folder-9", "   "], ids=["unknown", "blank"])
+@pytest.mark.asyncio
+async def test_move_agents_to_a_missing_folder_is_folder_not_found(
+    move_agents_tool, session, folder_id
+):
+    """A missing target folder is named as the other folder tools name it,
+    and as an MCP caller's folder in another organization is refused."""
+    miss = NotFoundError(f"Folder #{folder_id} not found")
+    with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
+        mock_lib.return_value.bulk_move_agents_to_folder = AsyncMock(side_effect=miss)
+        mock_lib.return_value.get_folder = AsyncMock(side_effect=miss)
+        result = await move_agents_tool._execute(
+            user_id=_TEST_USER_ID,
+            session=session,
+            agent_ids=["a1"],
+            folder_id=folder_id,
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "folder_not_found"
+    assert result.message == f"Folder #{folder_id} not found"
 
 
 @pytest.mark.asyncio
