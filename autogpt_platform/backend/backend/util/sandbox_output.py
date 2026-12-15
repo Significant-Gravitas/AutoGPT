@@ -1,7 +1,9 @@
 """Reading an E2B sandbox's output and files with a size limit applied while reading."""
 
+import logging
 from collections.abc import AsyncIterator
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
 import httpx
 from connectrpc.code import Code
@@ -27,6 +29,8 @@ _ENVELOPE_HEADER_SIZE = 5
 
 S = TypeVar("S", bound=AsyncSandbox)
 
+logger = logging.getLogger(__name__)
+
 
 class SandboxOutputLimitError(ValueError):
     """A sandbox sent back more than the limit on what was being read."""
@@ -38,7 +42,7 @@ async def run_sandbox_command(
     """``sandbox.commands.run`` in the foreground, given up on past the limit
     with ``SandboxOutputLimitError``: a callback that raises ends the SDK's
     reading of the stream. Other keywords go to ``commands.run``."""
-    limit = _OutputLimit()
+    limit = _OutputLimit(host=_host_of(sandbox.envd_api_url))
     return await sandbox.commands.run(
         command, on_stdout=limit, on_stderr=limit, **kwargs
     )
@@ -104,13 +108,20 @@ class OutputLimitedCodeSandbox(AsyncCodeSandbox):
 
 
 class _OutputLimit:
-    def __init__(self, limit: int = MAX_SANDBOX_OUTPUT_SIZE) -> None:
+    def __init__(
+        self, limit: int = MAX_SANDBOX_OUTPUT_SIZE, what: str = "output", host: str = ""
+    ) -> None:
         self._limit = limit
+        self._what = what
+        self._host = host
         self._size = 0
 
     def __call__(self, output: str | bytes) -> None:
         self._size += len(output)
         if self._size > self._limit:
+            _log_limit_hit(
+                self._what, limit=self._limit, measured=self._size, host=self._host
+            )
             raise SandboxOutputLimitError(
                 f"Sandbox output exceeds the limit of {self._limit // 2**20} MiB"
             )
@@ -133,13 +144,13 @@ class _LimitedTransport:
             status=response.status,
             http_version=response.http_version,
             headers=response.headers,
-            content=_limited_body(response),
+            content=_limited_body(response, _host_of(request.url)),
             trailers=response.trailers,
         )
 
 
 async def _limited_body(
-    response: Response,
+    response: Response, host: str
 ) -> AsyncIterator[bytes | bytearray | memoryview]:
     content_type = response.headers.get("content-type", "")
     streamed = response.status == 200 and content_type.startswith(_STREAM_CONTENT_TYPE)
@@ -152,7 +163,7 @@ async def _limited_body(
         async for chunk in response.content:
             size += len(chunk)
             if size > limit:
-                raise _over_the_limit("response", limit)
+                raise _over_the_limit("response", limit, size, host)
             offset = 0
             while streamed and offset < len(chunk):
                 if pending:
@@ -170,18 +181,46 @@ async def _limited_body(
                     pending = int.from_bytes(header[1:], "big")
                     header = b""
                     if pending > MAX_SANDBOX_MESSAGE_SIZE:
-                        raise _over_the_limit("message", MAX_SANDBOX_MESSAGE_SIZE)
+                        raise _over_the_limit(
+                            "message", MAX_SANDBOX_MESSAGE_SIZE, pending, host
+                        )
             yield chunk
     finally:
         # The SDK relies on a stream it stops reading early being reset.
         await response.aclose()
 
 
-def _over_the_limit(what: str, limit: int) -> ConnectError:
+def _over_the_limit(what: str, limit: int, measured: int, host: str) -> ConnectError:
+    _log_limit_hit(what, limit=limit, measured=measured, host=host)
     # INTERNAL is the code the SDK gives an answer it cannot decode.
     return ConnectError(
         Code.INTERNAL, f"Sandbox sent a {what} over the limit of {limit // 2**20} MiB"
     )
+
+
+def _log_limit_hit(what: str, *, limit: int, measured: int, host: str) -> None:
+    """ERROR because Sentry's logging integration raises an event at ERROR and
+    above; no user is in reach here, so the box answering is what names the hit."""
+    logger.error(
+        "A sandbox answer was refused for being over a read limit",
+        extra={
+            "json_fields": {
+                "limit": what,
+                "limit_bytes": limit,
+                "measured_bytes": measured,
+                "sandbox_host": host,
+            }
+        },
+    )
+
+
+def _host_of(url: object) -> str:
+    """A detail of the log line, so anything unusable is simply no host."""
+    return urlsplit(url).hostname or "" if isinstance(url, str) else ""
+
+
+def _limit_name(limit: int) -> str:
+    return "message" if limit == MAX_SANDBOX_MESSAGE_SIZE else "output"
 
 
 async def _count_api_body(response: httpx.Response) -> None:
@@ -209,16 +248,19 @@ async def _count_body(
             f"Sandbox sent a {encoding}-encoded body, which cannot be limited "
             "while reading"
         )
-    response.stream = _CountedBody(response.stream, limit)
+    response.stream = _CountedBody(
+        response.stream, limit, _host_of(str(response.request.url))
+    )
 
 
 class _CountedBody(httpx.AsyncByteStream):
-    def __init__(self, body: httpx.AsyncByteStream, limit: int) -> None:
+    def __init__(self, body: httpx.AsyncByteStream, limit: int, host: str) -> None:
         self._body = body
         self._limit = limit
+        self._host = host
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        limit = _OutputLimit(self._limit)
+        limit = _OutputLimit(self._limit, _limit_name(self._limit), self._host)
         try:
             async for chunk in self._body:
                 limit(chunk)

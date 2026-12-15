@@ -3,6 +3,7 @@
 These drive the E2B SDK's own readers, since the limits rely on how they read."""
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,6 +17,7 @@ from packaging.version import Version
 from protobuf import Oneof
 from pyqwest import Client, Headers, Request, Response
 
+from backend.util import sandbox_output
 from backend.util.sandbox_output import (
     MAX_SANDBOX_MESSAGE_SIZE,
     MAX_SANDBOX_OUTPUT_SIZE,
@@ -149,6 +151,8 @@ def _sandbox_running(events: AsyncIterator[process_pb.StartResponse]) -> MagicMo
 
     sandbox = MagicMock()
     sandbox.commands.run = run
+    # A refusal is logged with the box's host, which a bare mock has not got.
+    sandbox.envd_api_url = "https://49999-sb-1.e2b.app"
     return sandbox
 
 
@@ -302,6 +306,30 @@ async def test_a_limited_sandbox_stops_messages_that_carry_no_output(monkeypatch
     assert sent.size <= MAX_SANDBOX_RESPONSE_SIZE + _MIB
 
 
+@pytest.mark.asyncio
+async def test_a_refused_answer_is_logged_for_sentry(monkeypatch, caplog):
+    """Sentry's logging integration raises an event at ERROR and above, so a
+    refusal below that reaches nobody. No user is in reach in a transport."""
+    ignored = _message(x="A" * (_MIB // 2))
+
+    async def body() -> AsyncIterator[bytes]:
+        yield _STARTED
+        for _ in range(MAX_SANDBOX_RESPONSE_SIZE // len(ignored) + 8):
+            yield ignored
+
+    with caplog.at_level(logging.DEBUG, logger=sandbox_output.__name__):
+        with pytest.raises(SandboxException):
+            await run_sandbox_command(_limited_sandbox(monkeypatch, body()), "true")
+
+    records = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(records) == 1
+    fields = vars(records[0])["json_fields"]
+    assert fields["limit"] == "response"
+    assert fields["limit_bytes"] == MAX_SANDBOX_RESPONSE_SIZE
+    assert fields["measured_bytes"] > MAX_SANDBOX_RESPONSE_SIZE
+    assert fields["sandbox_host"] and "/" not in fields["sandbox_host"]
+
+
 @pytest.mark.parametrize(
     "content_type, status",
     [("application/json", 200), ("application/json", 500), ("text/html", 502)],
@@ -389,49 +417,36 @@ async def test_a_limited_sandbox_leaves_a_file_to_its_reader(monkeypatch):
     assert [r.headers.get("accept-encoding") for r in seen] == ["identity"]
 
 
-@pytest.mark.parametrize("status", [404, 500])
+@pytest.mark.parametrize(
+    "status, start, end, answer",
+    [
+        (404, b'{"message": "', b'"}', lambda s: read_sandbox_file(s, "/f", 16)),
+        (500, b'{"message": "', b'"}', lambda s: read_sandbox_file(s, "/f", 16)),
+        (200, b'[{"name": "f", "x": "', b'"}]', lambda s: s.files.write("/f", "c")),
+        # A health check is not a file, though it is also a GET answered with 200.
+        (200, b"", b"", lambda s: s.is_running()),
+    ],
+    ids=["error-404", "error-500", "write", "health-check"],
+)
 @pytest.mark.asyncio
-async def test_a_limited_sandbox_stops_a_long_error_from_the_file_api(
-    monkeypatch, status: int
+async def test_a_limited_sandbox_stops_a_long_file_api_answer(
+    monkeypatch, caplog, status: int, start: bytes, end: bytes, answer
 ):
-    """The SDK reads an error whole and decodes it before it raises."""
+    """Everything but a file the SDK reads whole and decodes before it looks at
+    it, so each of its answers is held to the message limit."""
     sent = _Sent()
-    body = _Body(_long_json(sent, b'{"message": "', b'"}'))
+    body = _Body(_long_json(sent, start, end))
     sandbox = _limited_sandbox_with_file_api(monkeypatch, status, body)
 
-    with pytest.raises(SandboxOutputLimitError):
-        await read_sandbox_file(sandbox, "/etc/profile", 16)
+    with caplog.at_level(logging.DEBUG, logger=sandbox_output.__name__):
+        with pytest.raises(SandboxOutputLimitError):
+            await answer(sandbox)
 
     assert sent.size <= MAX_SANDBOX_MESSAGE_SIZE + _MIB // 4
-    # The SDK leaves a response whose error it could not read to its reader.
+    # The SDK leaves a response whose body it could not read to its reader.
     assert body.closed
-
-
-@pytest.mark.asyncio
-async def test_a_limited_sandbox_stops_a_long_answer_to_a_write(monkeypatch):
-    """The SDK reads the answer whole and decodes it as the files written."""
-    sent = _Sent()
-    body = _Body(_long_json(sent, b'[{"name": "f", "type": "file", "x": "', b'"}]'))
-    sandbox = _limited_sandbox_with_file_api(monkeypatch, 200, body)
-
-    with pytest.raises(SandboxOutputLimitError):
-        await sandbox.files.write("/f", "content")
-
-    assert sent.size <= MAX_SANDBOX_MESSAGE_SIZE + _MIB // 4
-
-
-@pytest.mark.asyncio
-async def test_a_limited_sandbox_stops_a_long_answer_to_a_health_check(monkeypatch):
-    """Not a file, though it is also a GET answered with 200."""
-    sent = _Sent()
-    sandbox = _limited_sandbox_with_file_api(
-        monkeypatch, 200, _Body(_long_json(sent, b"", b""))
-    )
-
-    with pytest.raises(SandboxOutputLimitError):
-        await sandbox.is_running()
-
-    assert sent.size <= MAX_SANDBOX_MESSAGE_SIZE + _MIB // 4
+    refused = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert [vars(r)["json_fields"]["limit"] for r in refused] == ["message"]
 
 
 @pytest.mark.asyncio
