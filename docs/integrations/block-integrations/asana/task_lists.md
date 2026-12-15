@@ -1,3 +1,10 @@
+---
+description: Blocks for listing and searching Asana tasks and subtasks.
+layout:
+  description:
+    visible: false
+---
+
 # Asana Task Lists
 <!-- MANUAL: file_description -->
 Blocks for listing and searching Asana tasks and subtasks.

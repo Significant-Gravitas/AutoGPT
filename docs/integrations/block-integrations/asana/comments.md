@@ -1,3 +1,10 @@
+---
+description: Blocks for commenting on Asana tasks.
+layout:
+  description:
+    visible: false
+---
+
 # Asana Comments
 <!-- MANUAL: file_description -->
 Blocks for commenting on Asana tasks.

@@ -1,3 +1,10 @@
+---
+description: Blocks for finding an Asana workspace's projects and their sections, and for moving a task between sections.
+layout:
+  description:
+    visible: false
+---
+
 # Asana Projects
 <!-- MANUAL: file_description -->
 Blocks for finding an Asana workspace's projects and their sections, and for moving a task between sections.

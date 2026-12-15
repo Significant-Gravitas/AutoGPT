@@ -1,3 +1,10 @@
+---
+description: Blocks for creating, reading, updating and completing Asana tasks and subtasks.
+layout:
+  description:
+    visible: false
+---
+
 # Asana Tasks
 <!-- MANUAL: file_description -->
 Blocks for creating, reading, updating and completing Asana tasks and subtasks.

@@ -1,3 +1,10 @@
+---
+description: Blocks for finding the Asana workspaces a connection can reach and the people in them.
+layout:
+  description:
+    visible: false
+---
+
 # Asana Workspaces
 <!-- MANUAL: file_description -->
 Blocks for finding the Asana workspaces a connection can reach and the people in them.
