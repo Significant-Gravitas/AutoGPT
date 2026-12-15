@@ -236,6 +236,10 @@ async def create_workspace_file(
         path = f"/{path}"
 
     async def written() -> WorkspaceFile | None:
+        # By key, path and storage path only, with no scope and deleted rows
+        # included: the key is a UUID4 the server mints for each file, so a
+        # row under it is this write's. A file id a caller chose would need
+        # the scope and ``isDeleted`` filters here.
         row = await UserWorkspaceFile.prisma().find_first(
             where={
                 "id": file_id,
@@ -247,111 +251,71 @@ async def create_workspace_file(
         return WorkspaceFile.from_db(row) if row else None
 
     async def write() -> WorkspaceFile:
-        return await _create_workspace_file_row(
-            workspace_id=workspace_id,
-            file_id=file_id,
-            name=name,
-            path=path,
-            storage_path=storage_path,
-            mime_type=mime_type,
-            size_bytes=size_bytes,
-            checksum=checksum,
-            metadata=metadata,
-            organization_id=organization_id,
-            team_id=team_id,
-            session_id=session_id,
-            execution_id=execution_id,
-            user_global_config=user_global_config,
-            is_internal=is_internal,
-            storage_limit_bytes=storage_limit_bytes,
-            replacing_file_id=replacing_file_id,
+        # Only rows in the scope the file lands in hold its path, so only they
+        # are replaced; every other live file still counts toward the quota.
+        scope = _workspace_scope_where(
+            organization_id, team_id, user_global_config=user_global_config
         )
+        async with transaction() as tx:
+            await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            await require_storage_room(
+                tx,
+                workspace_id,
+                size_bytes,
+                storage_limit_bytes,
+                replacing=[path],
+                replacing_scope=scope,
+            )
+            if replacing_file_id is not None:
+                retired = await tx.userworkspacefile.update_many(
+                    where={
+                        "id": replacing_file_id,
+                        "workspaceId": workspace_id,
+                        "path": path,
+                        "isDeleted": False,
+                        **scope,
+                    },
+                    data={"isDeleted": True, "deletedAt": datetime.now(timezone.utc)},
+                )
+                if not retired:
+                    # It left the path after the count: count again as the
+                    # path is now.
+                    await require_storage_room(
+                        tx,
+                        workspace_id,
+                        size_bytes,
+                        storage_limit_bytes,
+                        replacing=[path],
+                        replacing_scope=scope,
+                    )
+            file = await tx.userworkspacefile.create(
+                data={
+                    "id": file_id,
+                    "workspaceId": workspace_id,
+                    "name": name,
+                    "path": path,
+                    "storagePath": storage_path,
+                    "mimeType": mime_type,
+                    "sizeBytes": size_bytes,
+                    "checksum": checksum,
+                    "metadata": SafeJson(metadata or {}),
+                    "organizationId": organization_id,
+                    "teamId": team_id,
+                    "sessionId": session_id,
+                    "executionId": execution_id,
+                    "scopeResolved": True,
+                    "isUserGlobalConfig": user_global_config,
+                    "isInternal": is_internal,
+                }
+            )
+
+        logger.info(
+            f"Created workspace file {file.id} at path {path} "
+            f"in workspace {workspace_id}"
+        )
+        return WorkspaceFile.from_db(file)
 
     return await created_once(file_id, written, write)
-
-
-async def _create_workspace_file_row(
-    *,
-    workspace_id: str,
-    file_id: str,
-    name: str,
-    path: str,
-    storage_path: str,
-    mime_type: str,
-    size_bytes: int,
-    checksum: Optional[str],
-    metadata: Optional[dict],
-    organization_id: str | None,
-    team_id: str | None,
-    session_id: str | None,
-    execution_id: str | None,
-    user_global_config: bool,
-    is_internal: bool,
-    storage_limit_bytes: int,
-    replacing_file_id: Optional[str],
-) -> WorkspaceFile:
-    # Only rows in the scope the file lands in hold its path, so only they
-    # are replaced; every other live file still counts toward the quota.
-    scope = _workspace_scope_where(
-        organization_id, team_id, user_global_config=user_global_config
-    )
-    async with transaction() as tx:
-        await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        await require_storage_room(
-            tx,
-            workspace_id,
-            size_bytes,
-            storage_limit_bytes,
-            replacing=[path],
-            replacing_scope=scope,
-        )
-        if replacing_file_id is not None:
-            retired = await tx.userworkspacefile.update_many(
-                where={
-                    "id": replacing_file_id,
-                    "workspaceId": workspace_id,
-                    "path": path,
-                    "isDeleted": False,
-                    **scope,
-                },
-                data={"isDeleted": True, "deletedAt": datetime.now(timezone.utc)},
-            )
-            if not retired:
-                # It left the path after the count: count again as the path is now.
-                await require_storage_room(
-                    tx,
-                    workspace_id,
-                    size_bytes,
-                    storage_limit_bytes,
-                    replacing=[path],
-                    replacing_scope=scope,
-                )
-        file = await tx.userworkspacefile.create(
-            data={
-                "id": file_id,
-                "workspaceId": workspace_id,
-                "name": name,
-                "path": path,
-                "storagePath": storage_path,
-                "mimeType": mime_type,
-                "sizeBytes": size_bytes,
-                "checksum": checksum,
-                "metadata": SafeJson(metadata or {}),
-                "organizationId": organization_id,
-                "teamId": team_id,
-                "sessionId": session_id,
-                "executionId": execution_id,
-                "scopeResolved": True,
-                "isUserGlobalConfig": user_global_config,
-                "isInternal": is_internal,
-            }
-        )
-
-    logger.info(
-        f"Created workspace file {file.id} at path {path} "
-        f"in workspace {workspace_id}"
-    )
-    return WorkspaceFile.from_db(file)
 
 
 async def require_storage_room(

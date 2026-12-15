@@ -4,9 +4,11 @@ database manager's own app and the retrying client its callers use
 start.
 
 The client sends a call again when its answer is lost. The caller mints one id
-for the row it means, and the resend carries it: the write looks the id up
-first and answers with what its first send made. Two sends of one key at once
-both miss the row, held at their inserts until both have reached them: the
+for the row it means, and the resend carries it. A run's start looks the id up
+first and answers with the run its first send started. A node's output and an
+activity event check nothing before their insert, so they insert first, and,
+refused on the id, read the row under it and answer with that. Two sends of
+one key at once are held at their inserts until both have reached them: the
 second is refused on the key, and answers with the first one's row."""
 
 import asyncio
@@ -158,9 +160,9 @@ async def test_an_output_whose_answer_is_lost_is_stored_once(
 async def test_two_sends_of_one_output_at_once_store_it_once(
     accounts: _Runs, monkeypatch: pytest.MonkeyPatch
 ):
-    """Both sends look the id up before either has stored it, and both wait
-    at their insert, behind the node's row held here: the second is refused
-    on the id once the first commits, and answers as the first did."""
+    """Both sends insert at once, and wait there behind the node's row held
+    here: the second is refused on the id once the first commits, reads the
+    row the first stored, and answers as the first did."""
     me = await accounts.personal()
     node_exec_id = await accounts.node_run(me)
     key = str(uuid.uuid4())

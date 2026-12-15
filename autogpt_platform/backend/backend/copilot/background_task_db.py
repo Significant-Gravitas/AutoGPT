@@ -337,11 +337,11 @@ async def enqueue_background_followup(
             model=BackgroundTask,
             client=tx,
         )
-        if rows and rows[0].followup_state != "waiting":
-            return await _answer_already_given(tx, rows[0])
         if not rows:
             return "closed"
         task = rows[0]
+        if task.followup_state != "waiting":
+            return await _answer_already_given(tx, task)
         if task.outcome is None or task.wake_suppressed:
             return "closed"
         if not _matches_scope(parent, task):
