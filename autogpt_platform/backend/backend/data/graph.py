@@ -31,21 +31,26 @@ from prisma.models import (
 )
 from prisma.types import (
     AgentGraphCreateInput,
+    AgentGraphInclude,
     AgentGraphOrderByInput,
     AgentGraphWhereInput,
     AgentNodeCreateInput,
     AgentNodeLinkCreateInput,
     LibraryAgentWhereInput,
 )
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, Field, TypeAdapter, ValidationError
 from pydantic.fields import computed_field
 
 from backend.blocks import get_block, get_block_definition, get_blocks
 from backend.blocks._base import Block, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
-from backend.data.llm_registry.llm_models import is_llm_model_field
+from backend.blocks.own_model_lists import own_model_replacements
+from backend.data.llm_registry.llm_models import (
+    LEGACY_MODEL_MAPPINGS,
+    LLMModel,
+    is_llm_model_field,
+)
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
@@ -58,12 +63,17 @@ from backend.util.exceptions import (
     GraphValidationError,
     NotAuthorizedError,
     NotFoundError,
+    SubGraphsTooLargeError,
 )
 from backend.util.json import SafeJson, dumps
 from backend.util.models import Pagination
 from backend.util.request import parse_url
 from backend.util.text import split_camelcase
-from backend.util.text_limits import MAX_GRAPH_NAME_LENGTH, MAX_INSTRUCTIONS_LENGTH
+from backend.util.text_limits import (
+    MAX_GRAPH_NAME_LENGTH,
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_LIST_ENTRIES,
+)
 
 from .block import BlockInput
 from .db import BaseDbModel, execute_raw_with_schema, query_raw_with_schema, transaction
@@ -233,10 +243,15 @@ class NodeModel(Node):
 
     @staticmethod
     def from_db(node: AgentNode, for_export: bool = False) -> "NodeModel":
+        input_default = type_utils.convert(node.constantInput, BlockInput)
+        # A node saved on a model its block's own list no longer offers reads
+        # as the model it runs, so the builder shows, and saves, that one.
+        if moved := own_model_replacements(node.agentBlockId, input_default):
+            input_default = {**input_default, **moved}
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
-            input_default=type_utils.convert(node.constantInput, BlockInput),
+            input_default=input_default,
             metadata=type_utils.convert(node.metadata, dict[str, Any]),
             graph_id=node.agentGraphId,
             graph_version=node.agentGraphVersion,
@@ -309,6 +324,9 @@ GRAPH_TEXT_MAX_LENGTHS = {
     "description": MAX_INSTRUCTIONS_LENGTH,
     "instructions": MAX_INSTRUCTIONS_LENGTH,
 }
+
+# Each sub-graph a save carries is written, and gets a library entry, on its own.
+MAX_SUB_GRAPHS_PER_SAVE = MAX_LIST_ENTRIES
 
 
 class GraphBaseMeta(BaseDbModel):
@@ -1392,6 +1410,7 @@ class GraphModel(Graph, GraphMeta):
 
                 sanitized_name = sanitize_pin_name(name)
                 vals = node.input_default
+                tool_arguments: dict[str, Any] = {}
                 if i == 0:
                     fields = (
                         block.output_schema.get_fields()
@@ -1411,8 +1430,16 @@ class GraphModel(Graph, GraphMeta):
                             raise ValueError(
                                 f"{prefix}, tool_input_schema is not an object"
                             )
-                        fields = {*fields, *properties}
-                if sanitized_name not in fields and not is_tool_pin(name):
+                        # Looked up, not merged into `fields`: a copy per link
+                        # would cost links x arguments.
+                        tool_arguments = properties
+                if (
+                    sanitized_name not in fields
+                    and sanitized_name not in tool_arguments
+                    and not is_tool_pin(name)
+                ):
+                    if tool_arguments:
+                        fields = {*fields, *tool_arguments}
                     fields_msg = f"Allowed fields: {fields}"
                     raise ValueError(f"{prefix}, `{name}` invalid, {fields_msg}")
 
@@ -1992,36 +2019,86 @@ def _active_else_newest_order(
 async def get_sub_graphs(
     graph: AgentGraph, client: Prisma | None = None
 ) -> list[AgentGraph]:
-    """All sub-graphs of a given graph, recursively, flattened into a list."""
-    [sub_graphs] = await get_sub_graphs_of_each([graph], client=client)
-    return sub_graphs
+    """All sub-graphs of a given graph, recursively, flattened into a list.
+
+    Raises `SubGraphsTooLargeError` when they are past what one read may load.
+    """
+    by_position = await get_sub_graphs_of_each([graph], client=client)
+    if 0 not in by_position:
+        raise SubGraphsTooLargeError(_too_large())
+    return by_position[0]
 
 
 async def get_sub_graphs_of_each(
-    graphs: Sequence[AgentGraph], client: Prisma | None = None
-) -> list[list[AgentGraph]]:
+    graphs: Sequence[AgentGraph],
+    client: Prisma | None = None,
+    include: AgentGraphInclude = AGENT_GRAPH_INCLUDE,
+) -> dict[int, list[AgentGraph]]:
     """
     Each graph's sub-graphs, recursively, flattened, in the order of `graphs`.
     Fetched breadth-first with one DB query per level of depth for all `graphs`
     together, so a sub-graph they share (e.g. across versions) is fetched once.
+
+    Keyed by each graph's position in `graphs`. A graph past what one read may
+    load is ABSENT, decided before the level that would pass the bound is
+    fetched and reported once; the rest are still there, because each graph is
+    bounded as a read of it alone would be. The absence is a missing key, not a
+    `None`, which `GraphModel.from_db` already reads as "not loaded". A caller
+    reading one graph uses `get_sub_graphs`, which raises
+    `SubGraphsTooLargeError` for it.
     """
     agent_block_id = AgentExecutorBlock().id
-    fetched: dict[tuple[str, int, str], AgentGraph | None] = {}
+    budgets = [SubGraphBudget(user_id=g.userId, graph_id=g.id) for g in graphs]
+    refused: set[int] = set()
+    counted: list[set[SubGraphRef]] = [set() for _ in graphs]
+    sizes: dict[SubGraphRef, SubGraphSize] = {}
+    fetched: dict[SubGraphRef, AgentGraph] = {}
     found = [{graph.id: graph} for graph in graphs]
     frontiers = [[graph] for graph in graphs]
 
     while any(frontiers):
-        refs = [
-            [
-                # A sub-graph counts only if the root graph's owner owns it
-                (graph_id, graph_version, root.userId)
-                for graph in frontier
-                for graph_id, graph_version in _sub_graph_refs(graph, agent_block_id)
-            ]
-            for root, frontier in zip(graphs, frontiers)
+        levels = [
+            list(
+                dict.fromkeys(
+                    ref
+                    # A sub-graph counts only if the root graph's owner owns it
+                    for ref in (
+                        (graph_id, graph_version, root.userId)
+                        for graph in frontier
+                        for graph_id, graph_version in _sub_graph_refs(
+                            graph, agent_block_id
+                        )
+                    )
+                    if ref[0] not in reached and ref not in done
+                )
+            )
+            for root, frontier, reached, done in zip(graphs, frontiers, found, counted)
         ]
-        if missing := {ref for level in refs for ref in level} - fetched.keys():
-            fetched.update(dict.fromkeys(missing))
+        # Counted by name first, so a level past the bound is never measured.
+        for i, (budget, level) in enumerate(zip(budgets, levels)):
+            if i in refused:
+                continue
+            try:
+                budget.count_names(len(level))
+            except SubGraphsTooLargeError:
+                refused.add(i)
+                levels[i], frontiers[i] = [], []
+        if unsized := {ref for level in levels for ref in level} - sizes.keys():
+            sizes.update(await _sub_graph_sizes(unsized, client))
+        for i, (budget, level, done) in enumerate(zip(budgets, levels, counted)):
+            if i in refused:
+                continue
+            stored = [ref for ref in level if ref in sizes]
+            try:
+                budget.take(sizes[ref] for ref in stored)
+            except SubGraphsTooLargeError:
+                refused.add(i)
+                levels[i], frontiers[i] = [], []
+                continue
+            done.update(stored)
+
+        named = {ref for level in levels for ref in level if ref in sizes}
+        if missing := named - fetched.keys():
             rows = await AgentGraph.prisma(client).find_many(
                 where={
                     "OR": [
@@ -2029,26 +2106,27 @@ async def get_sub_graphs_of_each(
                         for graph_id, graph_version, user_id in missing
                     ]
                 },
-                include=AGENT_GRAPH_INCLUDE,
+                include=include,
             )
             fetched.update({(row.id, row.version, row.userId): row for row in rows})
 
-        for i, level in enumerate(refs):
+        for i, level in enumerate(levels):
             # Walk every version a level references, as get_sub_graphs always
             # has; the result still keeps one graph per id.
             frontiers[i] = list(
                 {
                     ref: graph
                     for ref in level
-                    if (graph := fetched[ref]) and graph.id not in found[i]
+                    if (graph := fetched.get(ref)) and graph.id not in found[i]
                 }.values()
             )
             found[i].update({graph.id: graph for graph in frontiers[i]})
 
-    return [
-        [g for g in sub_graphs.values() if g.id != root.id]
-        for root, sub_graphs in zip(graphs, found)
-    ]
+    return {
+        i: [g for g in sub_graphs.values() if g.id != root.id]
+        for i, (root, sub_graphs) in enumerate(zip(graphs, found))
+        if i not in refused
+    }
 
 
 async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
@@ -2060,6 +2138,7 @@ async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
     graph, but a graph that is shared runs them as whoever runs it.
     """
     agent_block_id = AgentExecutorBlock().id
+    budget = SubGraphBudget(user_id=graph.userId, graph_id=graph.id)
     seen = {(graph.id, graph.version)}
     frontier = [graph]
     foreign: set[tuple[str, int]] = set()
@@ -2069,6 +2148,11 @@ async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
         if not refs:
             break
         seen |= refs
+        budget.count_names(len(refs))
+        sizes = await _sub_graph_sizes(
+            (graph_id, version, graph.userId) for graph_id, version in refs
+        )
+        budget.take(sizes.values())
         frontier = await AgentGraph.prisma().find_many(
             where={
                 "OR": [
@@ -2076,7 +2160,7 @@ async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
                     for graph_id, version in refs
                 ]
             },
-            include={"Nodes": True},
+            include={"Nodes": {"where": {"agentBlockId": agent_block_id}}},
         )
         foreign |= refs - {(g.id, g.version) for g in frontier}
     if not foreign:
@@ -2092,6 +2176,144 @@ async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
         }
     )
     return sorted(foreign - {(v.agentGraphId, v.agentGraphVersion) for v in published})
+
+
+# How much of a workflow's sub-workflows one read may load, so that reading a
+# workflow costs an amount known before anything is fetched. A single workflow
+# is bounded by `max_request_body_mb` when it is saved; this bounds the tree.
+MAX_SUB_GRAPHS = 200
+# Nodes and links together.
+MAX_SUB_GRAPH_ROWS = 10_000
+# Node inputs and metadata, and link pin names, as stored.
+MAX_SUB_GRAPH_BYTES = 10 * 1024 * 1024
+
+
+def _too_large() -> str:
+    """The refusal, built from the limits in force rather than at import."""
+    return (
+        "This workflow's sub-workflows are too large to load together: at most "
+        f"{MAX_SUB_GRAPHS} sub-workflows, {MAX_SUB_GRAPH_ROWS:,} blocks and "
+        f"connections, and {MAX_SUB_GRAPH_BYTES // 2**20} MB of block settings "
+        "and connection names."
+    )
+
+
+_LIMIT_HIT = "A read hit the sub-workflow bound"
+
+# A stored graph version, with the owner a read looks it up for.
+SubGraphRef = tuple[str, int, str]
+
+
+class SubGraphSize(BaseModel):
+    nodes: int
+    links: int
+    bytes: int
+
+
+class SubGraphBudget(BaseModel):
+    """What one read has taken of the sub-graphs it loads, for one graph."""
+
+    user_id: str
+    graph_id: str
+    graphs: int = 0
+    rows: int = 0
+    bytes: int = 0
+
+    def count_names(self, count: int) -> None:
+        """Refuse *count* more sub-graphs by name, before they are measured."""
+        if self.graphs + count > MAX_SUB_GRAPHS:
+            self._refuse("sub_graphs", self.graphs + count, MAX_SUB_GRAPHS)
+
+    def take(self, sizes: Iterable[SubGraphSize]) -> None:
+        """Count *sizes* in, and refuse them if they do not fit."""
+        for size in sizes:
+            self.graphs += 1
+            self.rows += size.nodes + size.links
+            self.bytes += size.bytes
+        if self.rows > MAX_SUB_GRAPH_ROWS:
+            self._refuse("sub_graph_rows", self.rows, MAX_SUB_GRAPH_ROWS)
+        if self.bytes > MAX_SUB_GRAPH_BYTES:
+            self._refuse("sub_graph_bytes", self.bytes, MAX_SUB_GRAPH_BYTES)
+
+    def _refuse(self, limit: str, measured: int, cap: int) -> None:
+        # ERROR is the only level Sentry's LoggingIntegration makes an event of,
+        # and a limit a user can hit must not pass unnoticed.
+        logger.error(
+            _LIMIT_HIT,
+            extra={
+                "graph_owner_id": self.user_id,
+                "graph_id": self.graph_id,
+                "limit": limit,
+                "measured": measured,
+                "cap": cap,
+            },
+        )
+        raise SubGraphsTooLargeError(_too_large())
+
+
+async def _sub_graph_sizes(
+    refs: Iterable[SubGraphRef], client: Prisma | None = None
+) -> dict[SubGraphRef, SubGraphSize]:
+    """The size of each stored graph in *refs*, measured in the database without
+    loading it. A ref to no stored graph is left out."""
+    refs = list(refs)
+    if not refs:
+        return {}
+    rows = await query_raw_with_schema(
+        _SIZES_QUERY,
+        [graph_id for graph_id, _, _ in refs],
+        [version for _, version, _ in refs],
+        [user_id for _, _, user_id in refs],
+        client=client,
+    )
+    return {
+        (row["id"], row["version"], row["userId"]): SubGraphSize(
+            nodes=int(row["nodes"]), links=int(row["links"]), bytes=int(row["bytes"])
+        )
+        for row in rows
+    }
+
+
+# A link counts toward the graph of its source node, which holds while no link
+# joins two graphs' nodes; a reference to a row this query does not return (not
+# stored, or another owner's) is counted by name and never sized or walked.
+_SIZES_QUERY = """
+WITH "graphs" AS (
+    SELECT g."id", g."version", g."userId"
+      FROM {schema_prefix}"AgentGraph" g
+      JOIN unnest($1::text[], $2::int[], $3::text[]) AS r("id", "version", "userId")
+        ON g."id" = r."id" AND g."version" = r."version" AND g."userId" = r."userId"
+), "nodes" AS (
+    SELECT n."id", n."agentGraphId", n."agentGraphVersion",
+           octet_length(n."constantInput"::text) + octet_length(n."metadata"::text)
+               AS "bytes"
+      FROM {schema_prefix}"AgentNode" n
+      JOIN "graphs" g
+        ON n."agentGraphId" = g."id" AND n."agentGraphVersion" = g."version"
+), "node_totals" AS (
+    SELECT "agentGraphId", "agentGraphVersion", COUNT(*) AS "nodes",
+           SUM("bytes") AS "bytes"
+      FROM "nodes"
+     GROUP BY "agentGraphId", "agentGraphVersion"
+), "link_totals" AS (
+    -- A read loads each link with both of the nodes it joins.
+    SELECT n."agentGraphId", n."agentGraphVersion", COUNT(*) AS "links",
+           SUM(2 * (octet_length(l."sourceName") + octet_length(l."sinkName")))
+               AS "bytes"
+      FROM {schema_prefix}"AgentNodeLink" l
+      JOIN "nodes" n ON l."agentNodeSourceId" = n."id"
+     GROUP BY n."agentGraphId", n."agentGraphVersion"
+)
+SELECT g."id", g."version", g."userId",
+       COALESCE(nt."nodes", 0) AS "nodes",
+       COALESCE(lt."links", 0) AS "links",
+       COALESCE(nt."bytes", 0) + COALESCE(lt."bytes", 0) AS "bytes"
+  FROM "graphs" g
+  LEFT JOIN "node_totals" nt
+    ON nt."agentGraphId" = g."id" AND nt."agentGraphVersion" = g."version"
+  LEFT JOIN "link_totals" lt
+    ON lt."agentGraphId" = g."id" AND lt."agentGraphVersion" = g."version"
+"""
 
 
 async def clear_sub_graph_refs_owned_by(
@@ -2151,19 +2373,38 @@ async def _sub_graph_ids_named_by(graph_id: str) -> set[str]:
 
 
 def _sub_graph_refs(graph: AgentGraph, agent_block_id: str) -> list[tuple[str, int]]:
+    """The graph versions *graph*'s Agent Executor nodes name.
+
+    A draft is saved without checking those nodes' fields, so a reference can
+    hold anything JSON can. Each is read as the block itself reads it, because a
+    version the block accepts is one the executor will run: keeping fewer lets a
+    draft escape the bound, keeping more refuses a save the executor accepts.
+    """
     return [
-        (graph_id, graph_version)
+        ref
         for node in graph.Nodes or []
-        if (
-            node.agentBlockId == agent_block_id
-            and (graph_id := cast(str, dict(node.constantInput).get("graph_id")))
-            and (
-                graph_version := cast(
-                    int, dict(node.constantInput).get("graph_version")
-                )
-            )
-        )
+        if node.agentBlockId == agent_block_id
+        and (ref := _sub_graph_ref(dict(node.constantInput)))
     ]
+
+
+def _sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
+    try:
+        graph_id, graph_version = _SUB_GRAPH_REF.validate_python(
+            (node_input.get("graph_id"), node_input.get("graph_version"))
+        )
+    except ValidationError:
+        return None
+    # A version the version column cannot hold names no row, and reaches the
+    # size query as an int4, so it is left out rather than failing the read.
+    if not graph_id or not 1 <= graph_version <= _INT4_MAX:
+        return None
+    return graph_id, graph_version
+
+
+# The Agent Executor block's own `graph_id: str` and `graph_version: int`.
+_SUB_GRAPH_REF = TypeAdapter(tuple[str, int])
+_INT4_MAX: Final = 2**31 - 1
 
 
 async def get_connected_output_nodes(node_id: str) -> list[tuple[Link, Node]]:
@@ -2233,6 +2474,24 @@ async def is_graph_version_owner(graph_id: str, version: int, user_id: str) -> b
     )
 
 
+async def get_owned_graph_organizations(
+    user_id: str, graph_ids: list[str]
+) -> dict[str, str | None]:
+    """The organization of the version of each of these graphs that
+    ``get_graph(version=None)`` gives its owner, in one read of the tags.
+
+    Graphs the user has no version of are left out.
+    """
+    if not graph_ids:
+        return {}
+    graphs = await AgentGraph.prisma().find_many(
+        where={"id": {"in": graph_ids}, "userId": user_id},
+        order=_active_else_newest_order(None),
+        distinct=["id"],
+    )
+    return {graph.id: graph.organizationId for graph in graphs}
+
+
 async def assert_graph_within(
     graph_id: str, user_id: str, organization_ids: Collection[str | None]
 ) -> None:
@@ -2277,15 +2536,19 @@ async def get_graph_all_versions(
     if not graph_versions:
         return []
 
-    sub_graphs = (
-        await get_sub_graphs_of_each(graph_versions)
-        if include_subgraphs
-        else [None] * len(graph_versions)
-    )
-    versions = [
-        GraphModel.from_db(graph, sub_graphs=subs)
-        for graph, subs in zip(graph_versions, sub_graphs)
-    ]
+    if include_subgraphs:
+        # A version past the bound is left out rather than refusing the history,
+        # but one with every version left out is a refusal: an empty list is how
+        # this function says the workflow does not exist, and it does exist.
+        loaded = await get_sub_graphs_of_each(graph_versions)
+        if not loaded:
+            raise SubGraphsTooLargeError(_too_large())
+        wanted = [
+            (graph, loaded[i]) for i, graph in enumerate(graph_versions) if i in loaded
+        ]
+    else:
+        wanted = [(graph, None) for graph in graph_versions]
+    versions = [GraphModel.from_db(graph, sub_graphs=subs) for graph, subs in wanted]
     for version in versions:
         if version.user_id != user_id:
             # A teammate reading the history: only the owner sees the files
@@ -2563,7 +2826,9 @@ async def validate_graph_execution_permissions(
        SECRT-1125 and the INVARIANT comment in the body below.
 
     A sub-agent named by a graph someone else owns must also be one that
-    owner could use: see `_validate_sub_graph_of_other_owner()`.
+    owner could use: see `_validate_sub_graph_of_other_owner()`. A sub-agent of
+    the user's own must be in the organization its parent run belongs to, unless
+    it is published in the marketplace, which no organization scopes.
 
     Args:
         graph_id: The ID of the graph to check
@@ -2583,7 +2848,7 @@ async def validate_graph_execution_permissions(
         NotAuthorizedError: If the user lacks execution permissions for other reasons
     """
     is_sub_graph = is_sub_graph or parent_graph_exec_id is not None
-    graph, library_agent, any_live_library_entry, parent_graph_owner_id = (
+    graph, library_agent, any_live_library_entry, parent_run_scope = (
         await asyncio.gather(
             AgentGraph.prisma().find_unique(
                 where={"graphVersionId": {"id": graph_id, "version": graph_version}}
@@ -2603,32 +2868,48 @@ async def validate_graph_execution_permissions(
                     "isDeleted": False,
                 }
             ),
-            _graph_owner_of_run(user_id, parent_graph_exec_id),
+            _parent_run_scope(user_id, parent_graph_exec_id),
         )
     )
+    parent_graph_owner_id, parent_run_org_id = parent_run_scope
 
     # Step 1: Check if user owns this graph
-    user_owns_graph = graph and graph.userId == user_id
+    owned_graph = graph if graph is not None and graph.userId == user_id else None
+    user_owns_graph = owned_graph is not None
+    # A sub-graph runs and bills in its parent run's organization, so ownership
+    # grants access only there.
+    owner_grants_access = owned_graph is not None and (
+        parent_run_org_id is None
+        or owned_graph.organizationId in (parent_run_org_id, None)
+    )
 
     # Step 2: Check if the exact graph version is readable from the library.
     version_readable_from_library = library_agent is not None
     # Owners may execute a new version while some live entry for the graph
     # remains; non-owners stay version-specific.
     owner_has_live_library_entry = version_readable_from_library or (
-        bool(user_owns_graph) and any_live_library_entry is not None
+        user_owns_graph and any_live_library_entry is not None
     )
 
     # Step 3: Apply permission logic
     # INVARIANT: execution must never be more permissive than read access
     # (`get_graph()` / `graph_in_library_filter()`). The one sanctioned
-    # exception is SECRT-1125: a non-owner may EXECUTE a marketplace-listed
-    # graph they are denied read of, because the graph -- and its run's
-    # intermediate outputs -- would let them reconstruct a non-public graph.
+    # exception is SECRT-1125: a marketplace-listed graph may be EXECUTED by
+    # someone denied read of it -- a non-owner, or its owner from another
+    # organization -- because the graph and its run's intermediate outputs
+    # would let them reconstruct a non-public graph.
     if not (
-        user_owns_graph
-        or version_readable_from_library
+        owner_grants_access
+        # The owner's own library entry is scoped the same way, because the read
+        # path scopes it too (`get_graph()`); a non-owner's stands on its own.
+        or (version_readable_from_library and not user_owns_graph)
         or await is_graph_published_in_marketplace(graph_id, graph_version)
     ):
+        if user_owns_graph:
+            raise GraphNotAccessibleError(
+                f"Workflow #{graph_id} is in another of your organizations, so a "
+                "workflow running in this one can't run it"
+            )
         raise GraphNotAccessibleError(
             f"You do not have access to workflow #{graph_id} v{graph_version}: "
             "it is not owned by you, not in your library as a submitted "
@@ -2656,18 +2937,20 @@ async def validate_graph_execution_permissions(
     # When adding new checks, raise NotAuthorizedError for non-library issues.
 
 
-async def _graph_owner_of_run(user_id: str, graph_exec_id: str | None) -> str | None:
-    """The owner of the graph that the user's run *graph_exec_id* runs, or None
-    when there is no run."""
+async def _parent_run_scope(
+    user_id: str, graph_exec_id: str | None
+) -> tuple[str | None, str | None]:
+    """The owner of the graph that the user's run *graph_exec_id* runs, and the
+    organization the run belongs to; (None, None) when there is no run."""
     if graph_exec_id is None:
-        return None
+        return None, None
     graph_exec = await AgentGraphExecution.prisma().find_first(
         where={"id": graph_exec_id, "userId": user_id},
         include={"AgentGraph": True},
     )
     if graph_exec is None or graph_exec.AgentGraph is None:
         raise GraphNotAccessibleError(f"Workflow run #{graph_exec_id} not found")
-    return graph_exec.AgentGraph.userId
+    return graph_exec.AgentGraph.userId, graph_exec.organizationId
 
 
 async def _validate_sub_graph_of_other_owner(
@@ -2842,13 +3125,18 @@ def record_copy_sources(graphs: Iterable[BaseGraph]) -> None:
 
 
 async def __create_graph(
-    tx,
+    tx: Prisma,
     graph: Graph,
     user_id: str,
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
 ):
+    if len(graph.sub_graphs) > MAX_SUB_GRAPHS_PER_SAVE:
+        raise ValueError(
+            "Workflow has too many sub-workflows: "
+            f"at most {MAX_SUB_GRAPHS_PER_SAVE} are allowed"
+        )
     graphs = [graph] + graph.sub_graphs
     for g in graphs:
         g.links = dedupe_links(g.links)
@@ -2878,7 +3166,7 @@ async def __create_graph(
             for pin_name in node.input_default:
                 assert_safe_pin_name(pin_name)
         for link in g.links:
-            assert_safe_pin_name(link.source_name)
+            assert_safe_pin_name(link.source_name, is_output=True)
             assert_safe_pin_name(link.sink_name)
 
     # A graph ID has one owner: refuse anyone else's, and number the version
@@ -2948,6 +3236,24 @@ async def __create_graph(
             for link in graph.links
         ]
     )
+
+    # Measured as a read of each saved graph will measure it, every sub-workflow
+    # included, because the save stores those as graphs of their own and a read
+    # of one walks its own tree; raising here rolls the save back. A reference
+    # to a version not stored yet is counted by name but never sized, so this
+    # bounds what the save itself adds rather than guaranteeing every later read.
+    refs_only: AgentGraphInclude = {
+        "Nodes": {"where": {"agentBlockId": AgentExecutorBlock().id}}
+    }
+    saved = await AgentGraph.prisma(tx).find_many(
+        where={"OR": [{"id": g.id, "version": g.version} for g in graphs]},
+        include=refs_only,
+    )
+    # Nothing names a sub-workflow, so there is no tree to walk in the write.
+    if with_refs := [graph for graph in saved if graph.Nodes]:
+        measured = await get_sub_graphs_of_each(with_refs, tx, refs_only)
+        if len(measured) != len(with_refs):
+            raise SubGraphsTooLargeError(_too_large())
 
 
 async def graph_owner_id(graph_id: str, tx: Prisma | None = None) -> str | None:

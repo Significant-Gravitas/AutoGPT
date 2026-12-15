@@ -2,7 +2,7 @@ import logging
 import urllib.parse
 from typing import Annotated, Any, Optional, Sequence
 
-from fastapi import APIRouter, Body, HTTPException, Query, Security, status
+from fastapi import APIRouter, Body, HTTPException, Query, Response, Security, status
 from prisma.enums import AgentExecutionStatus, APIKeyPermission
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
@@ -17,6 +17,8 @@ from backend.api.external.middleware import (
     require_resource_permission,
 )
 from backend.api.external.rate_limit import EXECUTION_LIMIT, READ_LIMIT
+from backend.api.features.search.hybrid_search import bound_search_query
+from backend.api.utils.json_body import json_body_response
 from backend.blocks._base import AnyBlockSchema
 from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError, enforce_payment_paywall
@@ -30,10 +32,11 @@ from backend.data.execution import ExecutionContext, ExecutionTrigger
 from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
-    DirectBlockExecutionSlot,
     DirectBlockExecutionTimeoutError,
+    DirectBlockNeedsCredentialsError,
+    check_direct_block_credentials,
     claim_direct_block_execution_slot,
-    run_block_off_loop,
+    run_block_in_child,
 )
 from backend.executor.utils import (
     add_graph_execution,
@@ -110,6 +113,7 @@ async def get_graph_blocks() -> Sequence[dict[Any, Any]]:
 @v1_router.post(
     path="/blocks/{block_id}/execute",
     tags=["blocks"],
+    response_model=CompletedBlockOutput,
     dependencies=[
         Security(require_permission(APIKeyPermission.EXECUTE_BLOCK)),
         EXECUTION_LIMIT,
@@ -118,10 +122,11 @@ async def get_graph_blocks() -> Sequence[dict[Any, Any]]:
 async def execute_graph_block(
     block_id: str,
     data: BlockInput,
+    response: Response,
     auth: APIAuthorizationInfo = Security(
-        require_permission(APIKeyPermission.EXECUTE_BLOCK)
+        require_resource_permission(APIKeyPermission.EXECUTE_BLOCK)
     ),
-) -> CompletedBlockOutput:
+) -> Response:
     # Sync block exec doesn't pass through ``add_graph_execution`` (no
     # central enqueue), and external API routes use API-key auth instead
     # of JWT so the JWT-based dep doesn't apply either. Inline strict
@@ -141,6 +146,12 @@ async def execute_graph_block(
             status_code=403,
             detail=f"Block #{block_id} can only run inside a workflow.",
         )
+    try:
+        check_direct_block_credentials(obj, data)
+    except DirectBlockNeedsCredentialsError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
 
     user = await user_db.get_user_by_id(auth.user_id)
     if not user:
@@ -158,7 +169,7 @@ async def execute_graph_block(
         ) from e
 
     with slot:
-        return await _run_direct_block(obj, data, auth, user.timezone, slot)
+        return await _run_direct_block(obj, data, auth, user.timezone, response)
 
 
 async def _run_direct_block(
@@ -166,8 +177,8 @@ async def _run_direct_block(
     data: BlockInput,
     auth: APIAuthorizationInfo,
     user_timezone: str,
-    slot: DirectBlockExecutionSlot,
-) -> CompletedBlockOutput:
+    response: Response,
+) -> Response:
     try:
         await charge_for_direct_block_execution(
             user_id=auth.user_id, block=obj, input_data=data, source="external"
@@ -178,8 +189,8 @@ async def _run_direct_block(
         ) from e
 
     # Direct block execution has no graph; build a minimal ExecutionContext
-    # carrying the caller's identity, the key's org/team scope and the
-    # timezone, so blocks that depend on those get correct data.
+    # carrying the caller's identity, the organization and team the credential
+    # acts in, and the timezone, so blocks reading those get correct data.
     execution_context = ExecutionContext(
         user_id=auth.user_id,
         user_timezone=get_user_timezone_or_utc(user_timezone),
@@ -188,12 +199,17 @@ async def _run_direct_block(
     )
 
     try:
-        return await run_block_off_loop(
-            obj.execute(data, execution_context=execution_context), slot
+        output = await run_block_in_child(
+            obj, data, execution_context=execution_context
         )
+        return json_body_response(output, response)
     except DirectBlockExecutionTimeoutError as e:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(e)
+        ) from e
+    except DirectBlockExecutionBusyError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
         ) from e
 
 
@@ -388,13 +404,13 @@ async def get_graph_execution_results(
 @v1_router.get(
     path="/store/agents",
     tags=["store"],
-    dependencies=[
-        Security(require_auth),  # data is public; auth required as anti-DDoS
-        READ_LIMIT,
-    ],
+    dependencies=[READ_LIMIT],
     response_model=store_model.StoreAgentsResponse,
 )
 async def get_store_agents(
+    # Data is public; auth is required as anti-DDoS, and names whoever asked
+    # when their query is too long for the search engine.
+    auth: APIAuthorizationInfo = Security(require_auth),
     featured: bool = False,
     creator: str | None = None,
     sorted_by: store_db.StoreAgentsSortOptions | None = None,
@@ -427,6 +443,11 @@ async def get_store_agents(
     # page_size stays uncapped in v1, but the query's offset and limit are 64-bit.
     if page * page_size >= 2**63:
         raise HTTPException(status_code=422, detail="Page size is too large")
+
+    # Bounded here rather than inside the cached call, whose key is its
+    # arguments: a user id there would fragment a cache of public listings.
+    if search_query:
+        search_query, _ = bound_search_query(search_query, user_id=auth.user_id)
 
     agents = await store_cache.get_cached_store_agents(
         featured=featured,

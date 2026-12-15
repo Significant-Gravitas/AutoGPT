@@ -480,7 +480,7 @@ class GithubGetCIResultsBlock(Block):
 def _compile_search_pattern(pattern: str) -> regex.Pattern[str]:
     try:
         return compile_user_regex(pattern, regex.IGNORECASE | regex.MULTILINE)
-    except regex.error as error:
+    except (regex.error, ValueError) as error:
         raise ValueError(f"Invalid search pattern: {error}") from error
 
 

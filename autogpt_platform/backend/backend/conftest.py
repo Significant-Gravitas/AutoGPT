@@ -97,6 +97,28 @@ async def server():
             yield server
 
 
+@pytest.fixture(autouse=True)
+def no_org_access_grants(request: pytest.FixtureRequest, monkeypatch):
+    """No account holds an admin's organization grant unless a test asks.
+
+    The grant is a database read on the organization gate's path; a unit
+    test without a database would wait on the DatabaseManager for it. A
+    test marked ``real_org_access`` reads the real grants.
+    """
+    if request.node.get_closest_marker("real_org_access"):
+        return
+    # Imported here, like SpinTestServer above: the gate's modules read
+    # DATABASE_URL on import, before load_dotenv has run at the top.
+    from backend.api.features.orgs import rollout
+
+    async def no_grant(_user_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(rollout, "org_access_granted", no_grant)
+    monkeypatch.setattr(rollout, "org_access_granted_now", no_grant)
+    monkeypatch.setattr(rollout, "own_org_access_granted", no_grant)
+
+
 async def _require_test_stack() -> None:
     """Fail every test that needs the server at once, naming the service that
     is down, instead of leaving the server's clients retrying it forever. A
@@ -525,3 +547,17 @@ async def _delete_test_graphs(
     remaining = await AgentGraph.prisma().find_many(where={"id": {"in": graph_ids}})
     leftover = sorted({graph.id for graph in remaining})
     assert not leftover, f"Test graphs were not deleted: {leftover}"
+
+
+@pytest.fixture(
+    params=[
+        "!!timestamp x",
+        "!!bool maybe",
+        "!!int ''",
+        "!!float ''",
+        "!!int '-'",
+        r'"\UFFFFFFFF"',
+    ]
+)
+def malformed_yaml_scalar(request: pytest.FixtureRequest) -> str:
+    return request.param

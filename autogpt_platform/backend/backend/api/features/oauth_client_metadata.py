@@ -65,7 +65,8 @@ UNREACHABLE_SECONDS = 60
 MAX_CACHE_SECONDS = 86_400
 
 # Per user, then across everyone: a client ID no row has yet costs a fetch from
-# its host and can leave a row behind, as a registration does.
+# its host and can leave a row behind, as a registration does. One on a
+# verified host counts only against its user (see _count_new_client).
 _per_user_limiter = RateLimiter("oauth:cimd:user", max_requests=10, window_seconds=3600)
 _overall_limiter = RateLimiter("oauth:cimd", max_requests=500, window_seconds=3600)
 
@@ -91,7 +92,12 @@ class ClientMetadataDocument(BaseModel):
     )
     grant_types: list[NameText] = Field(default=["authorization_code"], max_length=10)
     response_types: list[NameText] = Field(default=["code"], max_length=10)
+    # The method the client prefers, and every method it can use (MCP
+    # SEP-3149). It picks one this server advertises.
     token_endpoint_auth_method: NameText = "none"
+    token_endpoint_auth_methods_supported: list[NameText] = Field(
+        default=[], max_length=10
+    )
 
 
 def metadata_documents_enabled() -> bool:
@@ -182,7 +188,7 @@ async def find_metadata_document_client(
     if app and await still_fresh(client_id):
         return app
     if not app:
-        await _count_new_client(user_id)
+        await _count_new_client(user_id, client_id)
     try:
         document, max_age = await _fetch_usable(client_id)
     except DocumentUnreachable as e:
@@ -200,7 +206,8 @@ async def find_metadata_document_client(
         client_id=client_id,
         name=_name(document, client_id),
         redirect_uris=document.redirect_uris,
-        grant_types=document.grant_types,
+        # Only grant types the token endpoint supports are stored.
+        grant_types=[g for g in SUPPORTED_GRANT_TYPES if g in document.grant_types],
         scopes=[APIKeyPermission(s) for s in mcp_scopes()],
     )
     await mark_fresh(client_id, max_age)
@@ -224,12 +231,16 @@ async def _fetch_usable(client_id: str) -> tuple[ClientMetadataDocument, int]:
     return document, max_age
 
 
-async def _count_new_client(user_id: str) -> None:
-    """Count a client ID no row has yet. As with registration, one that can't
-    be counted is refused; past a limit, the limiter answers 429."""
-    if (
-        await _per_user_limiter.check(user_id) is None
-        or await _overall_limiter.check("all") is None
+async def _count_new_client(user_id: str, client_id: str) -> None:
+    """Count a client ID no row has yet, against the user and against everyone.
+    One on a verified host counts only against the user: only that host can
+    publish a document there, so the shared limit isn't needed to bound the rows
+    its clients leave, and accounts working together can't use it up to keep
+    Claude or ChatGPT out. As with registration, one that can't be counted is
+    refused; past a limit, the limiter answers 429."""
+    on_verified_host = is_verified_client_host(_host_of(client_id) or "")
+    if await _per_user_limiter.check(user_id) is None or (
+        not on_verified_host and await _overall_limiter.check("all") is None
     ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -304,14 +315,19 @@ def _document_problem(
     """Why the document can't be used, or None."""
     if document.client_id != client_id:
         return "its client_id isn't the URL it was fetched from"
-    if document.token_endpoint_auth_method != "none":
+    # A client here has no secret, so it can sign in only with none: as its
+    # preferred method, or as one it lists when it prefers a method this
+    # server doesn't advertise.
+    if "none" not in (
+        document.token_endpoint_auth_method,
+        *document.token_endpoint_auth_methods_supported,
+    ):
         return (
-            "only public clients can use one: token_endpoint_auth_method must be none"
+            "only public clients can use one: none must be its "
+            "token_endpoint_auth_method or in token_endpoint_auth_methods_supported"
         )
-    if "authorization_code" not in document.grant_types or not set(
-        document.grant_types
-    ) <= set(SUPPORTED_GRANT_TYPES):
-        return "grant_types must include authorization_code and may add refresh_token"
+    if "authorization_code" not in document.grant_types:
+        return "grant_types must include authorization_code"
     if document.response_types != ["code"]:
         return 'response_types must be ["code"]'
     for uri in document.redirect_uris:

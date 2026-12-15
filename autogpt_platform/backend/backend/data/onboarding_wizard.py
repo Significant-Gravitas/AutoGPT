@@ -19,9 +19,12 @@ WizardStep = Literal[
     "autopilot",
     "role",
     "painPoints",
+    # The onboarding interview, laid out in the brain dump's place.
+    "interview",
     "hire",
     "subscription",
     "connect",
+    "connectTools",
     "preparing",
 ]
 WizardText = Annotated[str, Field(pattern=r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$")]
@@ -34,7 +37,7 @@ class OnboardingWizardProgress(BaseModel):
 
     version: Literal[1]
     currentStep: WizardStep
-    completedSteps: list[WizardStep] = Field(max_length=8)
+    completedSteps: list[WizardStep] = Field(max_length=9)
     role: WizardText = Field(max_length=100)
     otherRole: WizardText = Field(max_length=100)
     painPoints: list[Annotated[WizardText, Field(min_length=1, max_length=200)]] = (
