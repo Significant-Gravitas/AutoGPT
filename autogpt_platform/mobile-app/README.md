@@ -11,6 +11,7 @@ An Expo Router app for iOS and Android that talks to the same web app and backen
 - **Chat feel:** a sent message moves to the top of the screen and the reply fills in below it at an even pace, without the view chasing it; an arrow brings you back to the end. The thread moves with the keyboard frame by frame, and dragging it down closes the keyboard. Long-press a message to copy or share it. The composer is the same card as on Home.
 - **Opening fast:** the app saves the chat list, your experts and your last few chats on the phone, so they open at once and then catch up with the server. A chat also starts loading as your finger lands on its row.
 - **Steps:** while the expert is thinking or working, a single pulsing line shows until the reply lands, then the steps fold to one expandable line.
+- **Share into the app:** AutoGPT shows in the phone's share sheet for links, text, photos and files (up to ten). Sharing opens AutoGPT on a small sheet: who it goes to (Otto, or one of your experts), an optional note, and Send, which starts a new chat with it. Files upload only when you tap Send. If they can't go, "Open in AutoGPT" puts the message and any files that did upload in Home's composer to finish there. A share made while signed out waits until you sign in.
 - **Attach and dictate:** in a chat, attach photos and files; anywhere the composer is, dictate into the field. While you talk the mic button is an orb that moves with your voice; tap it to use what you said.
 - **Connecting services:** when Otto or an expert needs a service, the chat shows a card with one row per service: sign in, add a key or login, reconnect, or allow an expert to use an account you already have. Once every row is connected, the chat carries on by itself after a sign-in from the card; a card whose accounts were already there, or one setting up a trigger, shows Continue instead. For Ayrshare, link your social accounts in the in-app browser, then tap Continue in chat. ChatGPT (Codex) shows a code to enter on ChatGPT's page and marks the row connected after sign-in.
 - **Approvals:** when Otto or an expert asks before acting, the chat shows the oldest waiting request just above the composer: what it wants to do and its first inputs, with Approve and Reject (Release and Keep it out for a read held back because it carries instructions). Tap it for the request in a sheet, every input with each list in full, though the server may shorten a very long input. When the server offers it, the sheet can also stop asking for that action, in this chat, in every chat with that expert, or across your team; a read held back or a request to spend never offers this. An answer leaves a short receipt and the chat carries on by itself once nothing else waits, unless the chat still has a question open for you, when it waits for that answer; with others still waiting, Continue now carries on with what you answered. A request answered on the web or on Home shows "Answered elsewhere".
@@ -146,6 +147,8 @@ pnpm update:production   # or pnpm update:dev
 
 The scripts set the channel's server addresses themselves, because `eas update` doesn't read a build profile's `env`, then upload the update's source maps to Sentry (needs `SENTRY_AUTH_TOKEN` in your shell). A phone downloads an update at launch and runs it from the next launch.
 
+Version 0.4.0 added the iOS share extension and Android's share targets, so it needs a store build; an update can't bring sharing to a 0.3.x build.
+
 ### Minimum version
 
 The backend's `MOBILE_MIN_APP_VERSION` setting (for example `0.2.0`) is the oldest app version it still lets in. The app reads it from the public `/api/platform-config` at launch and whenever it comes back to the front, before sign-in. An older app shows "Update AutoGPT" with a button to its store page and goes no further. An empty setting, the default, lets every version in. If the initial check fails or the server does not answer within four seconds, the app lets you in. A failed check on return to the foreground keeps the last answer, so an app already blocked stays blocked.
@@ -175,6 +178,10 @@ CI (`.github/workflows/platform-mobile-app-ci.yml`) runs lint, types and tests o
 - A connect card that also asks for details, and a connect that hits a paywall, send you to the web to finish.
 - A routine's run history starts with this version of the backend; runs from before it don't show.
 - An image from another site in a reply waits for a tap before it loads, since its address could carry data out. Videos in replies show as their names.
+- Sharing from another app opens AutoGPT to show its sheet; the sheet doesn't run inside the other app. The iOS share extension only copies what was shared into the app's App Group folder and opens the app, so it never reads the sign-in, which stays in the app's own key store.
+- The iOS share extension needs the `group.co.agpt.autogpt.app` App Group on both App IDs (EAS adds it when it manages the build's credentials). Sharing doesn't work in Expo Go.
+- On Android, a file shared straight from the phone's own storage (not through an app such as Photos, Files or Drive) may fail to upload, because the app has no storage permission to read it.
+- A shared file must fit the same 25 MB limit as an attached one.
 - Only `http` and `https` links open.
 - Plain HTTP only works in development; release builds need HTTPS.
 - If the server can't be reached for the plan check, the app lets you in; the server still refuses chats and runs for an account with no plan, and the app checks again when it does.

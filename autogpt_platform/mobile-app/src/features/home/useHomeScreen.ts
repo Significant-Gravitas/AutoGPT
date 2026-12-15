@@ -15,6 +15,7 @@ import { getHome, homeKeys } from "@/lib/api/home";
 import { isSessionGone, signOut } from "@/lib/session";
 
 import { areaPrompts } from "./areaPrompts";
+import { clearHomeDraft, homeDraftFor } from "./homeDraft";
 import { recipientFromParam } from "./openHome";
 import {
   hasExistingWork,
@@ -40,12 +41,21 @@ export function useHomeScreen() {
   const [selectedID, setSelectedID] = useState<string | null>(() =>
     recipientFromParam(params.recipient),
   );
+  // A share the share sheet couldn't send lands here to finish.
+  const [draft, setDraft] = useState(() => draftFor(params.at));
+  // No chat exists until the first send, so files upload to the workspace.
+  const files = useAttachments(null, draft?.files);
   // Home stays mounted, so a later "new chat with this expert" link arrives as
   // new params: pick its recipient once per request.
   const [handledAt, setHandledAt] = useState(params.at);
   if (params.at !== handledAt) {
     setHandledAt(params.at);
     setSelectedID(recipientFromParam(params.recipient));
+    const next = draftFor(params.at);
+    if (next) {
+      setDraft(next);
+      files.adopt(next.files);
+    }
   }
   // Asked once, the first time Home opens after sign-in; Settings changes it later.
   const [asksConsent, setAsksConsent] = useState(
@@ -59,9 +69,6 @@ export function useHomeScreen() {
   });
   const home = useQuery({ queryKey: homeKeys.dashboard, queryFn: getHome });
   const experts = useQuery({ queryKey: expertKeys.list, queryFn: listExperts });
-  // No chat exists until the first send, so files upload to the workspace.
-  const files = useAttachments(null);
-
   const suggested = (data ?? []).filter(Boolean).slice(0, 6).map(ottoWording);
   const team = experts.data ?? [];
   const selected = team.find((expert) => expert.id === selectedID) ?? null;
@@ -131,6 +138,7 @@ export function useHomeScreen() {
       if (expertID === undefined) return false;
       await startChat(text, expertID ?? undefined, files.readyFiles);
       files.clear();
+      clearHomeDraft();
       return true;
     } catch (caught) {
       if (isSessionGone(caught)) {
@@ -159,10 +167,16 @@ export function useHomeScreen() {
     asksConsent,
     answerConsent: () => setAsksConsent(false),
     files,
+    draft: draft && { text: draft.text, key: draft.at },
     isStarting,
     error,
     isRefreshing,
     refresh,
     submit,
   };
+}
+
+function draftFor(at: string | undefined) {
+  const draft = homeDraftFor(at);
+  return draft && at ? { ...draft, at } : null;
 }

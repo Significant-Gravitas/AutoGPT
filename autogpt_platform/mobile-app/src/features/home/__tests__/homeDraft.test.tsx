@@ -1,0 +1,118 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen } from "@testing-library/react-native";
+
+import HomeScreen from "@/app/(app)/index";
+import { chatKeys } from "@/lib/api/chat";
+import { expertKeys } from "@/lib/api/experts";
+import { homeKeys } from "@/lib/api/home";
+
+import { clearHomeDraft, setHomeDraft } from "../homeDraft";
+
+let mockParams: { recipient?: string; at?: string } = {};
+
+jest.mock("expo-router", () => ({
+  useLocalSearchParams: () => mockParams,
+  router: { navigate: jest.fn(), push: jest.fn() },
+}));
+jest.mock("react-native-safe-area-context", () =>
+  jest.requireActual("react-native-safe-area-context/jest/mock").default,
+);
+jest.mock("react-native-keyboard-controller", () =>
+  jest.requireActual("react-native-keyboard-controller/jest"),
+);
+jest.mock("@/components/ScreenHeader", () => ({ ScreenHeader: () => null }));
+jest.mock("@/features/home/components/HomeRows", () => ({ HomeRows: () => null }));
+jest.mock("@/features/home/components/HomeViewed", () => ({ HomeViewed: () => null }));
+jest.mock("@/features/settings/components/UsageDataSheet", () => ({
+  UsageDataSheet: () => null,
+}));
+jest.mock("@/lib/analytics/client", () => ({
+  hasAnalyticsKey: () => false,
+  track: jest.fn(),
+}));
+// Stands in for the composer: shows the text it starts with and its files.
+jest.mock("@/features/chat/components/Composer", () => {
+  const { Text, View } = jest.requireActual<typeof import("react-native")>("react-native");
+  return {
+    Composer: ({
+      initialText,
+      attachments = [],
+    }: {
+      initialText?: string;
+      attachments?: { name: string; status: string }[];
+    }) => (
+      <View>
+        <Text>{`Composer: ${initialText ?? ""}`}</Text>
+        {attachments.map((item) => (
+          <Text key={item.name}>{`${item.name} (${item.status})`}</Text>
+        ))}
+      </View>
+    ),
+  };
+});
+
+function newClient() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(chatKeys.suggestedPrompts, []);
+  client.setQueryData(homeKeys.dashboard, null);
+  client.setQueryData(expertKeys.list, []);
+  return client;
+}
+
+function homeTree(client: QueryClient) {
+  return (
+    <QueryClientProvider client={client}>
+      <HomeScreen />
+    </QueryClientProvider>
+  );
+}
+
+async function openHome() {
+  await render(homeTree(newClient()));
+}
+
+afterEach(async () => {
+  await cleanup();
+  clearHomeDraft();
+  mockParams = {};
+});
+
+it("puts a share's message and uploaded files in the composer", async () => {
+  setHomeDraft("42", {
+    text: "Check this\n\nhttps://example.com",
+    files: [{ id: "file-1", name: "report.pdf", isImage: false }],
+  });
+  mockParams = { recipient: "otto", at: "42" };
+
+  await openHome();
+
+  expect(screen.getByText("Composer: Check this\n\nhttps://example.com")).toBeTruthy();
+  expect(screen.getByText("report.pdf (ready)")).toBeTruthy();
+});
+
+it("opens empty when the request carries no draft", async () => {
+  setHomeDraft("41", { text: "Old", files: [] });
+  mockParams = { recipient: "otto", at: "42" };
+
+  await openHome();
+
+  expect(screen.getByText("Composer: ")).toBeTruthy();
+});
+
+it("takes a draft that arrives while Home is already open", async () => {
+  const client = newClient();
+  const view = await render(homeTree(client));
+  expect(screen.getByText("Composer: ")).toBeTruthy();
+
+  setHomeDraft("43", {
+    text: "Look at this",
+    files: [{ id: "file-2", name: "photo.jpg", isImage: true }],
+  });
+  mockParams = { recipient: "otto", at: "43" };
+  await view.rerender(homeTree(client));
+
+  expect(screen.getByText("Composer: Look at this")).toBeTruthy();
+  expect(screen.getByText("photo.jpg (ready)")).toBeTruthy();
+});

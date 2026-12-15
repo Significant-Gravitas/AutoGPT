@@ -9,6 +9,7 @@ import {
   ThemeProvider,
   type Theme,
 } from "expo-router";
+import { ShareIntentProvider } from "expo-share-intent";
 import { StatusBar } from "expo-status-bar";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -19,6 +20,7 @@ import { applyAppearance, readAppearance } from "@/lib/appearance";
 import { useSession } from "@/lib/auth/nativeSession";
 import { CachePersistence } from "@/components/CachePersistence";
 import { usePlanGate } from "@/features/plan/usePlanGate";
+import { shareIntentOptions } from "@/features/shareIn/shareIntent";
 import { useUpdateGate } from "@/features/update/useUpdateGate";
 import { queryClient, signOutIfSessionEnded } from "@/lib/session";
 import { createStyles, useColors, useScheme, type Colors, type Scheme } from "@/lib/theme";
@@ -61,7 +63,10 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider value={navigationTheme(scheme, colors)}>
             <StatusBar style="auto" />
-            <RootStack />
+            {/* Here, so a share that opens the app before sign-in waits for it. */}
+            <ShareIntentProvider options={shareIntentOptions()}>
+              <RootStack />
+            </ShareIntentProvider>
           </ThemeProvider>
         </QueryClientProvider>
       </KeyboardProvider>

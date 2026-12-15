@@ -28,9 +28,16 @@ import {
 // `session` is the sign-in the item was picked under.
 type Item = Attachment & PickedFile & { session: string | null };
 
+/** A file already in the workspace, handed over to send with the next message. */
+interface UploadedFile {
+  id: string;
+  name: string;
+  isImage: boolean;
+}
+
 /** Files picked for the next message; each uploads at once, into the chat's folder when there is a chat. */
-export function useAttachments(sessionID: string | null) {
-  const [items, setItems] = useState<Item[]>([]);
+export function useAttachments(sessionID: string | null, initial: UploadedFile[] = []) {
+  const [items, setItems] = useState<Item[]>(() => initial.map(uploadedItem));
   const [notice, setNotice] = useState<string | null>(null);
   // Ids still in the list; a removed or cleared item must not upload.
   const active = useRef(new Set<string>());
@@ -133,6 +140,12 @@ export function useAttachments(sessionID: string | null) {
     setItems((prev) => prev.filter((item) => item.id !== id));
   }
 
+  /** Adds files that are already uploaded, such as those from a share. */
+  function adopt(files: UploadedFile[]) {
+    setNotice(null);
+    setItems((prev) => [...prev, ...files.map(uploadedItem)].slice(0, MAX_ATTACHMENTS));
+  }
+
   function clear() {
     setNotice(null);
     active.current.clear();
@@ -146,8 +159,22 @@ export function useAttachments(sessionID: string | null) {
     readyFiles: readyFiles(items),
     message: notice ?? failure ?? null,
     attach,
+    adopt,
     retry,
     remove,
     clear,
+  };
+}
+
+function uploadedItem(file: UploadedFile): Item {
+  return {
+    id: Crypto.randomUUID(),
+    name: file.name,
+    isImage: file.isImage,
+    status: "ready",
+    fileID: file.id,
+    uri: "",
+    mimeType: "",
+    session: sessionMark(),
   };
 }

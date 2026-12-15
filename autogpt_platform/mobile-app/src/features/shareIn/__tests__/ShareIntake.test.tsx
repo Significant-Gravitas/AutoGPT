@@ -1,0 +1,197 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react-native";
+import type { ShareIntent } from "expo-share-intent";
+
+import { openHome } from "@/features/home/openHome";
+import { startChat } from "@/features/home/startChat";
+import { expertKeys, type Expert } from "@/lib/api/experts";
+
+import { shareIntentOptions } from "../shareIntent";
+import { ShareIntake } from "../ShareIntake";
+import { discardSharedCopies } from "../sharedCopies";
+import { uploadShared } from "../uploadShared";
+
+let mockModule: object | null = {};
+let mockShare: { hasShareIntent: boolean; shareIntent: ShareIntent };
+const mockReset = jest.fn();
+
+jest.mock("expo-share-intent", () => ({
+  get ShareIntentModule() {
+    return mockModule;
+  },
+  useShareIntentContext: () => ({ ...mockShare, resetShareIntent: mockReset }),
+}));
+jest.mock("react-native-safe-area-context", () =>
+  jest.requireActual("react-native-safe-area-context/jest/mock").default,
+);
+jest.mock("react-native-keyboard-controller", () =>
+  jest.requireActual("react-native-keyboard-controller/jest"),
+);
+jest.mock("@/components/ExpertAvatar", () => ({ ExpertAvatar: () => null }));
+jest.mock("@/features/home/startChat", () => ({ startChat: jest.fn(async () => undefined) }));
+jest.mock("@/features/home/openHome", () => ({ openHome: jest.fn() }));
+jest.mock("../uploadShared", () => ({ uploadShared: jest.fn() }));
+jest.mock("../sharedCopies", () => ({ discardSharedCopies: jest.fn() }));
+
+const expert: Expert = {
+  id: "expert-1",
+  name: "Mina",
+  role: "Finance",
+  job_title: null,
+  avatar_url: null,
+  tagline: null,
+  categories: ["finance"],
+  last_run_at: null,
+  last_run_status: null,
+  schedules_paused_at: null,
+  setup_status: "ready",
+  source_template_id: null,
+};
+
+const LINK: ShareIntent = {
+  type: "weburl",
+  text: "https://example.com/post",
+  webUrl: "https://example.com/post",
+  files: null,
+};
+
+const PDF: ShareIntent = {
+  type: "file",
+  text: null,
+  webUrl: null,
+  files: [
+    {
+      path: "file:///group/report.pdf",
+      fileName: "report.pdf",
+      mimeType: "application/pdf",
+      size: 1000,
+      width: null,
+      height: null,
+      duration: null,
+    },
+  ],
+};
+
+async function openShare(shareIntent: ShareIntent) {
+  mockShare = { hasShareIntent: true, shareIntent };
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } },
+  });
+  client.setQueryData(expertKeys.list, [expert]);
+  await render(
+    <QueryClientProvider client={client}>
+      <ShareIntake />
+    </QueryClientProvider>,
+  );
+}
+
+async function press(name: string) {
+  await fireEvent.press(screen.getByRole("button", { name }));
+}
+
+beforeEach(() => {
+  mockModule = {};
+  mockShare = { hasShareIntent: false, shareIntent: LINK };
+});
+
+afterEach(async () => {
+  await cleanup();
+  jest.clearAllMocks();
+});
+
+it("turns sharing off where the app has no share module, as in Expo Go", () => {
+  expect(shareIntentOptions().disabled).toBe(false);
+  mockModule = null;
+  expect(shareIntentOptions().disabled).toBe(true);
+});
+
+it("shows nothing until something is shared", async () => {
+  await render(<ShareIntake />);
+  expect(screen.queryByText("Send to")).toBeNull();
+});
+
+it("sends a link with a note to Otto", async () => {
+  await openShare(LINK);
+  expect(screen.getByText("https://example.com/post")).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "Otto" }).props.accessibilityState.selected).toBe(
+    true,
+  );
+
+  await fireEvent.changeText(screen.getByLabelText("Note"), "Sum this up");
+  await press("Send");
+
+  expect(startChat).toHaveBeenCalledWith(
+    "Sum this up\n\nhttps://example.com/post",
+    undefined,
+    [],
+  );
+  expect(mockReset).toHaveBeenCalled();
+});
+
+it("uploads a file and sends it to the expert picked", async () => {
+  jest.mocked(uploadShared).mockResolvedValue({
+    ok: true,
+    file: { id: "file-1", name: "report.pdf", isImage: false },
+  });
+  await openShare(PDF);
+  expect(screen.getByText("report.pdf")).toBeTruthy();
+
+  await fireEvent.press(screen.getByRole("radio", { name: "Mina" }));
+  await press("Send");
+
+  expect(uploadShared).toHaveBeenCalledWith(
+    expect.objectContaining({ uri: "file:///group/report.pdf", name: "report.pdf" }),
+  );
+  expect(startChat).toHaveBeenCalledWith("", "expert-1", [
+    { id: "file-1", name: "report.pdf" },
+  ]);
+  expect(discardSharedCopies).toHaveBeenCalled();
+  expect(mockReset).toHaveBeenCalled();
+});
+
+it("offers to finish in the app when a file can't be sent", async () => {
+  jest.mocked(uploadShared).mockResolvedValue({
+    ok: false,
+    error: "That file is too large to attach.",
+  });
+  await openShare(PDF);
+  expect(screen.queryByRole("button", { name: "Open in AutoGPT" })).toBeNull();
+
+  await fireEvent.changeText(screen.getByLabelText("Note"), "Check this");
+  await press("Send");
+
+  expect(screen.getByText("That file is too large to attach.")).toBeTruthy();
+  expect(startChat).not.toHaveBeenCalled();
+  expect(mockReset).not.toHaveBeenCalled();
+
+  await press("Open in AutoGPT");
+
+  expect(openHome).toHaveBeenCalledWith(null, { text: "Check this", files: [] });
+  expect(mockReset).toHaveBeenCalled();
+});
+
+it("keeps a file that uploaded when the chat couldn't start, and sends it on the retry", async () => {
+  jest.mocked(uploadShared).mockResolvedValue({
+    ok: true,
+    file: { id: "file-1", name: "report.pdf", isImage: false },
+  });
+  jest.mocked(startChat).mockRejectedValueOnce(new Error("offline"));
+  await openShare(PDF);
+
+  await press("Send");
+  expect(screen.getByText("Couldn't send it. Try again.")).toBeTruthy();
+
+  await press("Send");
+  expect(uploadShared).toHaveBeenCalledTimes(1);
+  expect(startChat).toHaveBeenLastCalledWith("", undefined, [
+    { id: "file-1", name: "report.pdf" },
+  ]);
+  expect(mockReset).toHaveBeenCalled();
+});
+
+it("can't send a share with nothing in it", async () => {
+  await openShare({ type: "file", text: null, webUrl: null, files: [] });
+  expect(screen.getByText("There's nothing here AutoGPT can send.")).toBeTruthy();
+  await press("Send");
+  expect(startChat).not.toHaveBeenCalled();
+});
