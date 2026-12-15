@@ -23,6 +23,7 @@ class _Input(BlockSchemaInput):
     tags: dict[str, Annotated[str, Field(max_length=3)]] = {}
     pages: Annotated[list[Annotated[int, Field(le=5)]], Field(max_length=2)] = []
     tagged: _Tagged = Field(default_factory=_Tagged)
+    strict: int = Field(default=1, json_schema_extra={"allOf": [False, {"minimum": 1}]})
 
 
 class _Output(BlockSchemaOutput):
@@ -59,6 +60,7 @@ def test_a_long_invalid_list_builds_at_most_one_error(
         {"counts": [5], "pages": [1], "tags": {}, "limit": None},
         {"tagged": {"name": "a long name", "x": "ok"}},
         {"tagged": {"name": "ok", "x": "long"}},
+        {"strict": 0},
     ],
 )
 def test_field_errors_match_a_full_validation(data: dict[str, Any]):

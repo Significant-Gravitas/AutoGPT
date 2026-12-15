@@ -533,7 +533,7 @@ def _bound_checks(schema: Any, keywords: frozenset[str]) -> Any:
     them, in its own key order, which sets the error reported first. `if` stays
     whole: its condition is judged in full."""
     if not isinstance(schema, dict):
-        return schema
+        return {}
     reduced: dict[str, Any] = {}
     for key, value in schema.items():
         if key in keywords or key == "if":
