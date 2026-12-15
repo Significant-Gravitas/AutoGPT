@@ -156,9 +156,20 @@ test("each routine has a switch, and a routine's jobs stay out of Upcoming", asy
   expect(screen.queryByText("Upcoming")).toBeNull();
 });
 
+// The routines as the server holds them, so a refetch after a switch reads what it changed.
+function serveRoutines() {
+  let stored = [digest, report];
+  jest.mocked(listRoutines).mockImplementation(async () => stored);
+  return function store(updated: Routine) {
+    stored = stored.map((routine) => (routine.id === updated.id ? updated : routine));
+    return updated;
+  };
+}
+
 test("pausing and resuming a routine switches it off and on", async () => {
-  jest.mocked(disableRoutine).mockResolvedValue({ ...digest, enabled: false });
-  jest.mocked(enableRoutine).mockResolvedValue(digest);
+  const store = serveRoutines();
+  jest.mocked(disableRoutine).mockImplementation(async () => store({ ...digest, enabled: false }));
+  jest.mocked(enableRoutine).mockImplementation(async () => store(digest));
   await renderTab();
 
   await fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
@@ -172,6 +183,36 @@ test("pausing and resuming a routine switches it off and on", async () => {
   await waitFor(() =>
     expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked(),
   );
+});
+
+test("quick off-then-on sends the requests in order and ends on", async () => {
+  const store = serveRoutines();
+  let finishDisable: () => void = () => {};
+  jest.mocked(disableRoutine).mockReturnValue(
+    new Promise((resolve) => {
+      finishDisable = () => resolve(store({ ...digest, enabled: false }));
+    }),
+  );
+  jest.mocked(enableRoutine).mockImplementation(async () => store(digest));
+  await renderTab();
+
+  await fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
+  await waitFor(() => expect(disableRoutine).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Morning digest" })).not.toBeChecked(),
+  );
+  await fireEvent.press(screen.getByRole("switch", { name: "Morning digest" }));
+
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked(),
+  );
+  expect(enableRoutine).not.toHaveBeenCalled();
+
+  finishDisable();
+
+  await waitFor(() => expect(enableRoutine).toHaveBeenCalledWith(EXPERT_ID, "digest"));
+  await waitFor(() => expect(listRoutines).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked();
 });
 
 test("a switch that fails goes back and says so", async () => {

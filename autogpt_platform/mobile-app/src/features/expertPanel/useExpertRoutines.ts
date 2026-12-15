@@ -53,10 +53,15 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
     );
   }
 
+  const toggleKey = [...listKey, "toggle"];
   const toggle = useMutation({
+    mutationKey: toggleKey,
+    // One request at a time, in tap order, so a slow "off" can't land after a later "on".
+    scope: { id: `routine-toggle-${expertID}` },
     mutationFn: ({ routine, on }: { routine: Routine; on: boolean }) =>
       on ? enableRoutine(expertID, routine.id) : disableRoutine(expertID, routine.id),
     onMutate({ routine, on }) {
+      void queryClient.cancelQueries({ queryKey: listKey, exact: true });
       patchRoutine(routine.id, { enabled: on });
     },
     onError(_error, { routine }) {
@@ -67,6 +72,10 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
     },
     onSettled() {
       void queryClient.invalidateQueries({ queryKey: ["schedules"] });
+      // The last toggle to finish reads the list back, so the switches show what the server kept.
+      if (queryClient.isMutating({ mutationKey: toggleKey }) <= 1) {
+        void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
+      }
     },
   });
   const remove = useMutation({
