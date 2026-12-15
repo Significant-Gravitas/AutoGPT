@@ -1,6 +1,7 @@
 """Database operations for workspace management."""
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import cast
 
@@ -17,6 +18,7 @@ from backend.data.db import (
     TRANSACTION_TIMEOUT,
     execute_raw_with_schema,
     prisma,
+    query_raw_with_schema,
     transaction,
 )
 from backend.data.tenancy import (
@@ -28,7 +30,7 @@ from backend.data.tenancy import (
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 from backend.util.text_limits import MAX_NAME_LENGTH
 
-from . import team_details, team_use
+from . import general_team, team_details, team_use
 from .db import assert_no_owned_resources, lock_org_membership
 from .team_model import TeamMemberResponse, TeamResponse
 
@@ -85,6 +87,8 @@ async def create_team(
             require_live_permission and not (member.isOwner or member.isAdmin)
         ):
             raise NotAuthorizedError("Team creation access was revoked")
+        if general_team.is_reserved_name(name):
+            raise ValueError(general_team.RESERVED_NAME_REFUSAL)
         ws = await tx.team.create(
             data={
                 "name": name,
@@ -306,7 +310,9 @@ async def update_team(
     org_id: str | None = None,
     actor_user_id: str | None = None,
 ) -> TeamResponse:
-    """Update workspace fields. Guards the default workspace join policy."""
+    """Update workspace fields. Guards the default workspace's name and join
+    policy, keeps the name General for it (`general_team`), and refuses a name
+    another team has."""
     update_data = cast(
         TeamUpdateInput, {k: v for k, v in data.items() if v is not None}
     )
@@ -332,12 +338,51 @@ async def update_team(
             raise NotFoundError(f"Workspace {ws_id} not found")
         if not update_data:
             return await _team_response_after_write(tx, current, actor_user_id)
+        new_name = update_data.get("name")
+        if new_name is not None and new_name != current.name:
+            await _check_new_name(tx, current, new_name)
         if "joinPolicy" in update_data and current.isDefault:
             raise ValueError("Cannot change the default workspace's join policy")
-        updated = await tx.team.update(where={"id": ws_id}, data=update_data)
+        try:
+            updated = await tx.team.update(where={"id": ws_id}, data=update_data)
+        except UniqueViolationError as e:
+            if new_name is None:
+                raise
+            raise ValueError(
+                f"Another team in this organization is already called {new_name}."
+            ) from e
         if updated is None:
             raise NotFoundError(f"Workspace {ws_id} not found")
         return await _team_response_after_write(tx, updated, actor_user_id)
+
+
+async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> None:
+    """Refuse *new_name* for *team*: General's, for any other team; and for a
+    company's default team any name but General, or General while another
+    team has it in any case or spacing (`general_team`). A personal
+    organization's default team keeps its name."""
+    if not team.isDefault:
+        if general_team.is_reserved_name(new_name):
+            raise ValueError(general_team.RESERVED_NAME_REFUSAL)
+        return
+    is_personal = await _is_personal_org(tx, team.orgId)
+    if is_personal or new_name != general_team.GENERAL_TEAM_NAME:
+        raise ValueError(general_team.rename_refusal(team.name, is_personal))
+    # Archived teams count, as in `general_team.name_default_team_general`.
+    others = await query_raw_with_schema(
+        'SELECT "name" FROM {schema_prefix}"Team" WHERE "orgId" = $1 AND "id" <> $2',
+        team.orgId,
+        team.id,
+        client=tx,
+    )
+    for other in others:
+        if general_team.is_reserved_name(other["name"]):
+            raise ValueError(general_team.general_taken_refusal(other["name"]))
+
+
+async def _is_personal_org(client: Prisma, org_id: str) -> bool:
+    org = await client.organization.find_unique(where={"id": org_id})
+    return org is not None and org.isPersonal
 
 
 async def delete_team(
@@ -435,14 +480,30 @@ async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:
         if existing is not None and existing.status != "ACTIVE":
             raise ValueError("Workspace membership is being removed")
         if existing is None:
-            await tx.teammember.create(
-                data={
-                    "teamId": ws_id,
-                    "userId": user_id,
-                    "status": OrgMemberStatus.ACTIVE,
-                }
-            )
+            await _add_joiner(tx, ws, user_id)
         return await _team_response_after_write(tx, ws, user_id)
+
+
+async def _add_joiner(tx: Prisma, ws: Team, user_id: str) -> None:
+    """Make *user_id* a member of *ws*: of the organization's default team with
+    their organization role (`general_team`), of any other team as a plain
+    member."""
+    is_admin = is_billing_manager = False
+    if ws.isDefault:
+        org_member = await tx.orgmember.find_unique_or_raise(
+            where={"orgId_userId": {"orgId": ws.orgId, "userId": user_id}}
+        )
+        is_admin = general_team.is_admin(org_member)
+        is_billing_manager = org_member.isBillingManager
+    await tx.teammember.create(
+        data={
+            "teamId": ws.id,
+            "userId": user_id,
+            "status": OrgMemberStatus.ACTIVE,
+            "isAdmin": is_admin,
+            "isBillingManager": is_billing_manager,
+        }
+    )
 
 
 async def _team_member_ids(client: Prisma, ws_id: str) -> list[str]:
@@ -465,14 +526,18 @@ async def start_team_member_removal(
     ws_id: str,
     user_id: str,
     org_id: str | None,
-    reject_default: bool,
+    default_refusal: Callable[[str, bool], str],
     requesting_user_id: str,
     require_manage_permission: bool,
     last_admin_message: str,
 ) -> str:
     """Check the member may leave the team, and suspend their membership of
     it, so nothing new of theirs is made there while their part of it is
-    cleared (`member_removal.py`). Returns the team's organization."""
+    cleared (`member_removal.py`). Returns the team's organization.
+
+    *default_refusal* gives the message refusing the organization's default
+    team, which nobody leaves on its own (given its name, and whether the
+    organization is personal)."""
     team = await prisma.team.find_unique(where={"id": ws_id})
     if team is None or team.archivedAt is not None:
         raise NotFoundError(f"Workspace {ws_id} not found")
@@ -504,8 +569,9 @@ async def start_team_member_removal(
         current_team = await tx.team.find_unique(where={"id": ws_id})
         if current_team is None or current_team.archivedAt is not None:
             raise NotFoundError(f"Workspace {ws_id} not found")
-        if reject_default and current_team.isDefault:
-            raise ValueError("Cannot leave the default workspace")
+        if current_team.isDefault:
+            is_personal = await _is_personal_org(tx, current_team.orgId)
+            raise ValueError(default_refusal(current_team.name, is_personal))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},
             include={"User": True},
@@ -646,6 +712,9 @@ async def add_team_member(
             ws = await tx.team.find_unique(where={"id": ws_id})
             if ws is None or ws.archivedAt is not None or ws.orgId != org_id:
                 raise ValueError(f"Workspace {ws_id} does not belong to org {org_id}")
+            if ws.isDefault:
+                is_personal = await _is_personal_org(tx, ws.orgId)
+                raise ValueError(general_team.add_refusal(ws.name, is_personal))
             org_member = await tx.orgmember.find_unique(
                 where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
             )
@@ -715,6 +784,9 @@ async def update_team_member(
             or current_team.orgId != effective_org_id
         ):
             raise NotFoundError(f"Workspace {ws_id} not found")
+        if current_team.isDefault:
+            is_personal = await _is_personal_org(tx, current_team.orgId)
+            raise ValueError(general_team.roles_refusal(current_team.name, is_personal))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},
             include={"User": True},
