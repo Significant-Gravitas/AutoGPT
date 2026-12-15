@@ -21,8 +21,10 @@ interface RoutineRowsArgs {
   routines: Routine[];
   followups: ScheduleInfo[];
   paused: PausedScheduledChat[];
-  /** The zone its times are set in, when it isn't the phone's; see `scheduleZone`. */
-  zone?: string | null;
+  /** The account's zone, which a routine's new jobs are set in; null until it loads. */
+  accountZone?: string | null;
+  /** The phone's zone; a cadence names its zone only when it differs. */
+  phoneZone?: string | null;
   now?: Date;
 }
 
@@ -30,7 +32,8 @@ export function routineRows({
   routines,
   followups,
   paused,
-  zone = null,
+  accountZone = null,
+  phoneZone = null,
   now = new Date(),
 }: RoutineRowsArgs) {
   return routines.map((routine): RoutineRow => {
@@ -42,9 +45,25 @@ export function routineRows({
       routine,
       pausedSummary,
       detail: pausedSummary ?? stateText(routine, nextRun(routine.id, followups), now),
-      cadence: cadenceText(routine, zone),
+      cadence: cadenceText(routine, routineZone(routine.id, followups, accountZone, phoneZone)),
     };
   });
+}
+
+/**
+ * An armed routine's jobs keep the zone they were set up in, even after the
+ * account's changes, so that zone wins; a routine with no jobs yet would get
+ * the account's.
+ */
+function routineZone(
+  routineID: string,
+  followups: ScheduleInfo[],
+  accountZone: string | null,
+  phoneZone: string | null,
+) {
+  const job = followups.find((item) => item.routine_id === routineID && item.timezone);
+  const zone = job?.timezone ?? accountZone;
+  return zone && phoneZone ? scheduleZone(zone, phoneZone) : null;
 }
 
 /** A proposal that can't be switched on until its questions are answered in chat. */
@@ -69,8 +88,8 @@ function nextRun(routineID: string, followups: ScheduleInfo[]) {
 
 /**
  * The zone a routine's repeating times are kept in, or null when the phone is
- * already in it. The server sets them in the account's zone, or UTC before one
- * was chosen.
+ * already in it. The server sets new jobs in the account's zone, or UTC before
+ * one was chosen.
  */
 export function scheduleZone(accountZone: string, phoneZone: string) {
   const zone = accountZone && accountZone !== "not-set" ? accountZone : "UTC";

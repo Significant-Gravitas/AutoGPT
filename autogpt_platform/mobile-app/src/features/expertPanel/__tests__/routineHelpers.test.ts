@@ -68,4 +68,23 @@ describe("routineRows", () => {
     });
     expect(row.detail).toMatch(/^Next: today 8:30/);
   });
+
+  it("names the zone its jobs were set up in, which the account's later change doesn't move", () => {
+    const [armed] = routineRows({
+      routines: [routine],
+      followups: [{ id: "a", name: "Digest", next_run_time: "", routine_id: "r", timezone: "America/New_York" }],
+      paused: [],
+      accountZone: "Europe/London",
+      phoneZone: "Asia/Tokyo",
+    });
+    const [unarmed] = routineRows({
+      routines: [{ ...routine, enabled: false }],
+      followups: [],
+      paused: [],
+      accountZone: "Europe/London",
+      phoneZone: "Asia/Tokyo",
+    });
+    expect(armed.cadence).toMatch(/\(America\/New_York\)$/);
+    expect(unarmed.cadence).toMatch(/\(Europe\/London\)$/);
+  });
 });

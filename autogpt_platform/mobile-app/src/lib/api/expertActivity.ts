@@ -52,6 +52,8 @@ export interface ScheduleInfo {
   expert_id?: string | null;
   /** Set on a follow-up that is one fire time of a routine. */
   routine_id?: string | null;
+  /** The zone the job's times are kept in, fixed when it was set up. */
+  timezone?: string;
 }
 
 /** The fields of the full `Expert` from `GET /experts/{id}` the app reads. */

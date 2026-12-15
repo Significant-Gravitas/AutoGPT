@@ -255,6 +255,83 @@ test("an earlier tap's reply doesn't flip the switch back while a later one wait
   expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked();
 });
 
+test("when both queued taps fail, the switch goes back to what the server holds", async () => {
+  let failDisable: () => void = () => {};
+  let failEnable: () => void = () => {};
+  jest.mocked(disableRoutine).mockReturnValue(
+    new Promise((_resolve, reject) => {
+      failDisable = () => reject(new Error("down"));
+    }),
+  );
+  jest.mocked(enableRoutine).mockReturnValue(
+    new Promise((_resolve, reject) => {
+      failEnable = () => reject(new Error("down"));
+    }),
+  );
+  await renderTab();
+  // The readback fails too, so only the switch's own rollback can set it right.
+  jest.mocked(listRoutines).mockRejectedValue(new Error("down"));
+
+  await fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Morning digest" })).not.toBeChecked(),
+  );
+  await fireEvent.press(screen.getByRole("switch", { name: "Morning digest" }));
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked(),
+  );
+
+  await act(async () => failDisable());
+  await waitFor(() => expect(enableRoutine).toHaveBeenCalledTimes(1));
+  await act(async () => failEnable());
+
+  expect(await screen.findByText("Couldn't change the routine. Try again.")).toBeOnTheScreen();
+  expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked();
+});
+
+test("a delete doesn't read the list back while a later tap still waits", async () => {
+  let stored = [digest, report];
+  jest.mocked(listRoutines).mockImplementation(async () => stored);
+  let finishDelete: () => void = () => {};
+  jest.mocked(deleteRoutine).mockReturnValue(
+    new Promise((resolve) => {
+      finishDelete = () => {
+        stored = stored.filter((routine) => routine.id !== "report");
+        resolve(undefined);
+      };
+    }),
+  );
+  let finishDisable: () => void = () => {};
+  jest.mocked(disableRoutine).mockReturnValue(
+    new Promise((resolve) => {
+      finishDisable = () => {
+        stored = stored.map((routine) =>
+          routine.id === "digest" ? { ...routine, enabled: false } : routine,
+        );
+        resolve({ ...digest, enabled: false });
+      };
+    }),
+  );
+  await renderTab();
+
+  await fireEvent.press(await screen.findByRole("button", { name: "Delete Weekly report" }));
+  await waitFor(() => expect(deleteRoutine).toHaveBeenCalledTimes(1));
+  await fireEvent.press(screen.getByRole("switch", { name: "Morning digest" }));
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Morning digest" })).not.toBeChecked(),
+  );
+
+  await act(async () => finishDelete());
+  await waitFor(() => expect(screen.queryByText("Weekly report")).toBeNull());
+  await waitFor(() => expect(disableRoutine).toHaveBeenCalledTimes(1));
+  expect(listRoutines).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("switch", { name: "Morning digest" })).not.toBeChecked();
+
+  await act(async () => finishDisable());
+  await waitFor(() => expect(listRoutines).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("switch", { name: "Morning digest" })).not.toBeChecked();
+});
+
 test("when the pause list won't load, the routines wait for it rather than read as on", async () => {
   jest.mocked(listPausedScheduledChats).mockRejectedValue(new Error("down"));
   await renderTab();
