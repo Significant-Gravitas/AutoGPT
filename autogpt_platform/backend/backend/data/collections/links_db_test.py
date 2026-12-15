@@ -197,7 +197,9 @@ async def test_two_writers_naming_one_missing_key_at_once_add_one_row(
     assert acme[0].values == {"domain": "acme.com"}
 
 
-async def test_a_link_finds_an_email_keyed_row_in_any_case(user_id: str):
+async def test_a_link_finds_or_adds_an_email_keyed_row_in_any_case(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
     await db.create_collection(
         user_id,
         "People",
@@ -212,6 +214,7 @@ async def test_a_link_finds_an_email_keyed_row_in_any_case(user_id: str):
         [
             FieldSpec(name="task", type=TEXT),
             FieldSpec(name="owner", type=LINK, target="People"),
+            FieldSpec(name="watchers", type=LINK, target="People", many=True),
         ],
         key_field="task",
         writer=OWNER,
@@ -224,6 +227,19 @@ async def test_a_link_finds_an_email_keyed_row_in_any_case(user_id: str):
 
     assert result.rows[0].values["owner"] == ana.id
     assert [row.key for row in await _rows(user_id, "People")] == ["ana@acme.com"]
+
+    # One row left: two spellings of a new address in one cell add one row.
+    monkeypatch.setattr(db, "MAX_ROWS", 2)
+    monkeypatch.setattr(links, "MAX_ROWS", 2)
+    result = await db.write_rows(
+        user_id,
+        "Tasks",
+        [{"task": "Send deck", "watchers": ["Bo@Acme.com", "BO@acme.COM"]}],
+        writer=SYNC,
+        create_missing_links=True,
+    )
+    bo = [row for row in await _rows(user_id, "People") if row.key == "bo@acme.com"]
+    assert len(bo) == 1 and result.rows[0].values["watchers"] == [bo[0].id]
 
 
 @pytest.mark.parametrize(
@@ -772,6 +788,57 @@ async def test_a_child_moved_to_another_parent_while_its_old_parent_is_deleted_i
     assert [c.row_title for c in activity if c.kind == "deleted"] == ["1b"]
 
 
+async def test_a_child_that_joins_then_leaves_while_its_parent_is_deleted_is_kept(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    invoices = await _invoices_with_lines(user_id)
+    real_read, real_store = links._links_into, db._store_fields
+    deleting = asyncio.current_task()
+    assert deleting is not None
+    moving: list[asyncio.Task[Any]] = []
+    holds_the_line = asyncio.Event()
+
+    async def join_after_the_first_look(tx: Any, *args: Any):
+        found = await real_read(tx, *args)
+        if not moving:
+            # 2a joins INV-1 after the delete's first look; a second edit takes it back.
+            await db.update_row(
+                user_id, "Lines", {"invoice": "INV-1"}, writer=SYNC, key="2a"
+            )
+            moving.append(
+                asyncio.create_task(
+                    db.update_row(
+                        user_id, "Lines", {"invoice": "INV-2"}, writer=SYNC, key="2a"
+                    )
+                )
+            )
+            await asyncio.wait_for(holds_the_line.wait(), timeout=10)
+        return found
+
+    async def hold_the_line_until_the_delete_waits(tx: Any, *args: Any):
+        if moving and asyncio.current_task() is moving[0]:
+            (me,) = await query_raw_with_schema(
+                "SELECT pg_backend_pid() AS pid", client=tx
+            )
+            holds_the_line.set()
+            await asyncio.wait_for(_blocked_by(me["pid"], deleting), timeout=10)
+        return await real_store(tx, *args)
+
+    monkeypatch.setattr(links, "_links_into", join_after_the_first_look)
+    monkeypatch.setattr(db, "_store_fields", hold_the_line_until_the_delete_waits)
+    try:
+        deleted = db.delete_rows(
+            user_id, "Invoices", keys=["INV-1"], with_children=True, writer=SYNC
+        )
+        assert await asyncio.wait_for(deleted, timeout=30) == 3
+        await asyncio.wait_for(moving[0], timeout=10)
+    finally:
+        await _settle(moving)
+
+    lines = {r.key: r.values["invoice"] for r in await _rows(user_id, "Lines")}
+    assert lines == {"2a": invoices["INV-2"]}
+
+
 async def test_a_link_written_while_its_row_is_deleted_is_refused(
     user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ):
@@ -873,12 +940,17 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
             user_id, "Companies", keys=["tidewell.com"], writer=SYNC
         )
         assert await asyncio.wait_for(deleted, timeout=30) == 1
-        await asyncio.wait_for(editing[0], timeout=10)
+        (edit_failed,) = await asyncio.wait_for(
+            asyncio.gather(*editing, return_exceptions=True), timeout=10
+        )
     finally:
         await _settle(editing)
 
-    (deadlocked,) = failed
-    assert isinstance(deadlocked, RawQueryError) and deadlocked.meta["code"] == "40P01"
+    # Postgres picks the victim: usually the delete, tried again, but on a slow
+    # runner the edit can be the one to find the cycle and be aborted instead.
+    victims = failed + ([edit_failed] if isinstance(edit_failed, Exception) else [])
+    (deadlocked,) = victims
+    assert isinstance(deadlocked, DataError) and sqlstate_of(deadlocked) == "40P01"
     assert await db.get_row(user_id, "Companies", key="tidewell.com") is None
     after = await db.get_row(user_id, "Deals", row_id=pilot.id)
     assert after is not None

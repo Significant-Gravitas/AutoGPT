@@ -157,6 +157,47 @@ test("a link cell shows the rows it names and writes the one picked by title", a
   );
 });
 
+test("a link cell's next write waits until the last one has saved", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  const twoPartners = {
+    ...ANNUAL,
+    values: { ...ANNUAL.values, partners: ["c3", "c2"] },
+    links: { ...ANNUAL.links, partners: [OKO, BRIGHTLINE] },
+  };
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get(`${BASE}/rows`, () =>
+      HttpResponse.json({ rows: [twoPartners], total: 1 }),
+    ),
+    http.patch(`${BASE}/rows/:rowID`, async ({ request }) => {
+      writes.push({ method: "PATCH", url: request.url, body: null });
+      await held;
+      return HttpResponse.json({ ...twoPartners, revision: 4 });
+    }),
+  );
+  render(<CollectionViewPage />);
+  const removeBrightline = () =>
+    screen.getByRole<HTMLButtonElement>("button", {
+      name: "Remove Brightline",
+    });
+
+  try {
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Remove Oko Studio" }),
+    );
+    await waitFor(() => expect(writes).toHaveLength(1));
+    // Built from the links still shown, a second removal would put Oko Studio back.
+    expect(removeBrightline().disabled).toBe(true);
+  } finally {
+    release();
+  }
+  await waitFor(() => expect(removeBrightline().disabled).toBe(false));
+});
+
 test("a failed title search says so and can be tried again", async () => {
   serve([]);
   let failing = true;
@@ -320,24 +361,29 @@ test("a delete that finishes keeps another row's open confirmation", async () =>
   );
   render(<CollectionViewPage />);
 
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Delete Annual plan" }),
-  );
-  const annual = await screen.findByRole("dialog", {
-    name: "Delete Annual plan?",
-  });
-  await userEvent.click(
-    within(annual).getByRole("button", { name: "Delete all" }),
-  );
-  await userEvent.click(within(annual).getByRole("button", { name: "Cancel" }));
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Delete Annual plan?" }),
-    ).toBeNull(),
-  );
-  await userEvent.click(screen.getByRole("button", { name: "Delete Pilot" }));
-  await screen.findByRole("dialog", { name: "Delete Pilot?" });
-  finishAnnual();
+  try {
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Delete Annual plan" }),
+    );
+    const annual = await screen.findByRole("dialog", {
+      name: "Delete Annual plan?",
+    });
+    await userEvent.click(
+      within(annual).getByRole("button", { name: "Delete all" }),
+    );
+    await userEvent.click(
+      within(annual).getByRole("button", { name: "Cancel" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Delete Annual plan?" }),
+      ).toBeNull(),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Delete Pilot" }));
+    await screen.findByRole("dialog", { name: "Delete Pilot?" });
+  } finally {
+    finishAnnual();
+  }
 
   // Annual plan's delete lands after Pilot's question opened; the question stays.
   await waitFor(() =>
