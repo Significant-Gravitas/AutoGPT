@@ -1667,22 +1667,24 @@ async def test_a_rule_set_in_chat_uses_the_account_picked_there(
             return {"credentials": picked}, []
         return {}, ["credentials"]
 
-    def call(name: str) -> dict[str, Any]:
-        rule = {
-            "name": name,
-            "event": "row_added",
-            "workflow": entry.id,
-            "inputs": {"input_1": "invoice_no", "input_2": "supplier"},
-        }
-        return {"action": "set_rule", "collection": "Invoices", "rule": rule}
-
     with patch(
         f"{CollectionTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
     ):
         with patch.object(
             collection_rule_prep, "match_user_credentials_to_graph", chats_pick
         ):
-            await CollectionTool()._execute(user_id, session, **call("Chase"))
+            await CollectionTool()._execute(
+                user_id,
+                session,
+                action="set_rule",
+                collection="Invoices",
+                rule={
+                    "name": "Chase",
+                    "event": "row_added",
+                    "workflow": entry.id,
+                    "inputs": {"input_1": "invoice_no", "input_2": "supplier"},
+                },
+            )
 
     stored = await CollectionRule.prisma().find_many(where={"collectionId": collection})
     assert [(r.name, r.credentials) for r in stored] == [

@@ -671,22 +671,27 @@ async def test_another_users_collection_takes_no_rule_from_them(
         ((False, True), ["Renewal"]),
         # A read PostHog didn't answer is no "off": the change waits for its answer.
         ((False, False), ["Annual plan", "Renewal"]),
+        (TimeoutError(), ["Annual plan", "Renewal"]),
     ],
-    ids=["off", "unanswered"],
+    ids=["off", "unanswered", "timed out"],
 )
 async def test_a_rule_starts_nothing_while_its_owner_has_collections_off(
     user_id: str,
     deals: str,
     workflow: RuleWorkflow,
     monkeypatch: pytest.MonkeyPatch,
-    read: tuple[bool, bool],
+    read: tuple[bool, bool] | TimeoutError,
     started_later: list[str],
 ):
     await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
     await _add(user_id, "Annual plan")
 
     async def collections_for(flag: Flag, owner: str) -> tuple[bool, bool]:
-        return read if owner == user_id else (True, True)
+        if owner != user_id:
+            return True, True
+        if isinstance(read, TimeoutError):
+            raise read
+        return read
 
     off = AsyncMock(side_effect=collections_for)
     monkeypatch.setattr(rule_dispatch, "evaluate_feature_flag", off)
