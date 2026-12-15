@@ -37,6 +37,7 @@ from backend.util.truncate import truncate
 from backend.util.workspace import WorkspaceManager
 
 from .capability_gates import gate_denied, gate_denied_error
+from .external_links import caller_strings
 from .models import (
     ApprovalRequiredResponse,
     ErrorResponse,
@@ -44,7 +45,6 @@ from .models import (
     ResponseType,
     ToolResponseBase,
     answering_external_caller,
-    caller_strings,
 )
 
 if TYPE_CHECKING:

@@ -8,9 +8,9 @@ import time
 import pytest
 import pytest_mock
 
-from backend.copilot.tools import TOOL_REGISTRY, models
+from backend.copilot.tools import TOOL_REGISTRY, external_links, models
+from backend.copilot.tools.external_links import FILES_PAGE, caller_strings
 from backend.copilot.tools.models import (
-    FILES_PAGE,
     AgentSavedResponse,
     ErrorResponse,
     ExecutionStartedResponse,
@@ -18,7 +18,6 @@ from backend.copilot.tools.models import (
     PlatformInfoResponse,
     ToolResponseBase,
     answering_external_caller,
-    caller_strings,
 )
 from backend.copilot.tools.workspace_files import (
     WorkspaceFileMetadataResponse,
@@ -302,7 +301,7 @@ def test_a_long_run_without_spaces_is_rewritten_in_one_pass():
 
 
 def test_text_past_the_cap_reaches_an_external_caller_as_written():
-    text = "Open /library. " + "x" * models._MAX_REWRITTEN_CHARS
+    text = "Open /library. " + "x" * external_links._MAX_REWRITTEN_CHARS
 
     assert _as_sent(ErrorResponse(message=text), external=True)["message"] == text
 
