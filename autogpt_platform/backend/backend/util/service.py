@@ -10,7 +10,7 @@ import time
 import typing
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from functools import update_wrapper
 from time import monotonic
 from typing import (
@@ -703,6 +703,7 @@ class AppService(BaseAppService, ABC):
             )
 
         # Register the exposed API routes.
+        exposed: set[str] = set()
         for attr_name, attr in vars(type(self)).items():
             if getattr(attr, EXPOSED_FLAG, False):
                 route_path = f"/{attr_name}"
@@ -711,6 +712,7 @@ class AppService(BaseAppService, ABC):
                     self._create_fastapi_endpoint(attr),
                     methods=["POST"],
                 )
+                exposed.add(attr_name)
         app.add_api_route("/health_check", self._readiness, methods=["POST", "GET"])
         app.add_api_route(
             "/health_check_async", self._readiness, methods=["POST", "GET"]
@@ -722,6 +724,7 @@ class AppService(BaseAppService, ABC):
             CallsInFlight,
             service=self.service_name,
             in_flight=self._calls_in_flight,
+            methods=frozenset(exposed),
         )
         remember_request_credentials(app)
         # Last, so it is the outermost middleware: every request but the health
@@ -905,43 +908,37 @@ def get_service_client(
         is a first attempt."""
         service = service_client_type.get_service_type().__name__
 
+        @contextmanager
+        def one_attempt(method_name: str) -> Iterator[None]:
+            """An attempt of *method_name*: its number in `call_attempt`, and
+            counted by how it ended, with the answer's status it read."""
+            attempt = next(attempts) if attempts is not None else 1
+            attempt_token = call_attempt.set(attempt)
+            status_token = answer_status.set(None)
+            try:
+                yield
+            except BaseException as error:
+                count_attempt(service, method_name, attempt, error)
+                raise
+            else:
+                count_attempt(service, method_name, attempt, None)
+            finally:
+                answer_status.reset(status_token)
+                call_attempt.reset(attempt_token)
+
         if inspect.iscoroutinefunction(fn):
 
             async def attempt_async(
                 self: Any, method_name: str, *args: Any, **kwargs: Any
             ) -> Any:
-                attempt = next(attempts) if attempts is not None else 1
-                attempt_token = call_attempt.set(attempt)
-                status_token = answer_status.set(None)
-                try:
-                    try:
-                        result = await fn(self, method_name, *args, **kwargs)
-                    except BaseException as error:
-                        count_attempt(service, method_name, attempt, error)
-                        raise
-                    count_attempt(service, method_name, attempt, None)
-                    return result
-                finally:
-                    answer_status.reset(status_token)
-                    call_attempt.reset(attempt_token)
+                with one_attempt(method_name):
+                    return await fn(self, method_name, *args, **kwargs)
 
             return attempt_async
 
         def attempt_sync(self: Any, method_name: str, *args: Any, **kwargs: Any) -> Any:
-            attempt = next(attempts) if attempts is not None else 1
-            attempt_token = call_attempt.set(attempt)
-            status_token = answer_status.set(None)
-            try:
-                try:
-                    result = fn(self, method_name, *args, **kwargs)
-                except BaseException as error:
-                    count_attempt(service, method_name, attempt, error)
-                    raise
-                count_attempt(service, method_name, attempt, None)
-                return result
-            finally:
-                answer_status.reset(status_token)
-                call_attempt.reset(attempt_token)
+            with one_attempt(method_name):
+                return fn(self, method_name, *args, **kwargs)
 
         return attempt_sync
 

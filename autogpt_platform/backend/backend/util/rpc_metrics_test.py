@@ -20,6 +20,7 @@ from backend.util import retry as retry_module
 from backend.util import service as service_module
 from backend.util.exceptions import ScopeLocksBusyError
 from backend.util.rpc_metrics import (
+    ATTEMPT_OUTCOMES,
     CALL_ATTEMPT_HEADER,
     answering_attempt,
     report_calls_in_flight_at_shutdown,
@@ -75,6 +76,16 @@ class _MeteredServiceClient(AppServiceClient):
         return _MeteredService
 
     ping = endpoint_to_async(_MeteredService.ping)
+
+
+class _SyncMeteredServiceClient(AppServiceClient):
+    """The metered service's client as a synchronous caller has it."""
+
+    @classmethod
+    def get_service_type(cls):
+        return _MeteredService
+
+    ping = _MeteredService.ping
 
 
 class _RoutedMeteredServiceClient(_MeteredServiceClient):
@@ -152,18 +163,12 @@ async def test_one_injected_failure_counts_one_retry():
         return httpx.Response(200, json=1)
 
     lost, answered = _attempts("first", "lost"), _attempts("retry", "answered")
-    retries_before = sum(
-        _attempts("retry", outcome)
-        for outcome in ("answered", "lost", "unavailable", "server_error")
-    )
+    retries_before = sum(_attempts("retry", outcome) for outcome in ATTEMPT_OUTCOMES)
 
     async with _client_answered_by(answer) as client:
         assert await client.ping() == 1
 
-    retries = sum(
-        _attempts("retry", outcome)
-        for outcome in ("answered", "lost", "unavailable", "server_error")
-    )
+    retries = sum(_attempts("retry", outcome) for outcome in ATTEMPT_OUTCOMES)
     assert {
         "numbers sent": sent,
         "first, lost": _attempts("first", "lost") - lost,
@@ -175,6 +180,39 @@ async def test_one_injected_failure_counts_one_retry():
         "retry, answered": 1,
         "retries": 1,
     }
+
+
+def test_a_sync_clients_attempts_are_counted_and_numbered(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A synchronous client's attempts are counted and numbered as an async
+    one's are: its first attempt's connection is refused and its retry is
+    answered, each sending its number."""
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", lambda _seconds: None)
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers[CALL_ATTEMPT_HEADER])
+        if len(sent) == 1:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, json=1)
+
+    lost, answered = _attempts("first", "lost"), _attempts("retry", "answered")
+    client = get_service_client(_SyncMeteredServiceClient, request_retry=True)
+    inner = cast(Any, client)
+    inner._sync_clients[_MeteredService.__name__] = httpx.Client(
+        transport=httpx.MockTransport(answer), base_url=inner.base_url
+    )
+    try:
+        assert client.ping() == 1
+    finally:
+        inner.close()
+
+    assert {
+        "numbers sent": sent,
+        "first, lost": _attempts("first", "lost") - lost,
+        "retry, answered": _attempts("retry", "answered") - answered,
+    } == {"numbers sent": ["1", "2"], "first, lost": 1, "retry, answered": 1}
 
 
 @pytest.mark.asyncio
@@ -212,11 +250,16 @@ async def test_a_routed_calls_attempts_are_counted_and_numbered_per_call():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "outcome"),
-    [(503, "unavailable"), (500, "server_error"), (400, "client_error")],
+    [
+        (503, "unavailable"),
+        (500, "server_error"),
+        (400, "client_error"),
+        (200, "bad_answer"),
+    ],
 )
 async def test_an_error_answer_is_counted_by_its_status(status: int, outcome: str):
-    """A call that isn't retried, answered with an error: counted once, by
-    the kind of answer it got."""
+    """A call that isn't retried, answered with an error, or with a 200 it
+    can't read (no body): counted once, by the kind of answer it got."""
     before = _attempts("first", outcome)
 
     async with _client_answered_by(
@@ -261,6 +304,30 @@ async def test_a_server_counts_a_call_sent_again():
         - before
         == 1
     )
+
+
+@pytest.mark.asyncio
+async def test_a_call_to_a_path_the_service_lacks_is_counted_as_unknown():
+    """A path that is none of the service's methods is counted under
+    "unknown", so a caller can't add a series per path it makes up."""
+    service = _MeteredService()
+
+    def replayed(method: str) -> float:
+        return _sample(
+            "autogpt_rpc_replayed_calls_total",
+            service=service.service_name,
+            method=method,
+        )
+
+    before = replayed("unknown")
+
+    async with _served(service) as client:
+        answer = await client.post(
+            "/made_up_path", json={}, headers={CALL_ATTEMPT_HEADER: "2"}
+        )
+
+    assert (answer.status_code, replayed("unknown") - before) == (404, 1)
+    assert replayed("made_up_path") == 0
 
 
 @pytest.mark.asyncio
