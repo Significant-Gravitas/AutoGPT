@@ -135,8 +135,8 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/transfers/{transfer_id}/execute",
     "POST /api/transfers/{transfer_id}/reject",
     # An organization's own administration, behind the org rollout gate: its
-    # avatar and spend, sharing workflows with other organizations, invitation
-    # resends and moderating its shared memory. None runs compute.
+    # avatar and spend, sharing workflows with other organizations and
+    # invitation resends. None runs compute.
     "GET /api/orgs/default",
     "GET /api/orgs/{org_id}/avatar/{filename}",
     "POST /api/orgs/{org_id}/avatar",
@@ -146,11 +146,6 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/orgs/{org_id}/graphs/{graph_id}/grants",
     "DELETE /api/orgs/{org_id}/graphs/{graph_id}/grants/{grant_id}",
     "POST /api/orgs/{org_id}/invitations/{invitation_id}/resend",
-    "GET /api/orgs/{org_id}/memory/active",
-    "DELETE /api/orgs/{org_id}/memory/active/{memory_id}",
-    "GET /api/orgs/{org_id}/memory/held",
-    "POST /api/orgs/{org_id}/memory/held/{memory_id}/approve",
-    "POST /api/orgs/{org_id}/memory/held/{memory_id}/reject",
     # Paying, and seeing what the account is billed.
     "POST /api/chat/usage/reset",
     "GET /api/credits",
@@ -246,9 +241,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/chat/sessions/{session_id}/at-reset",
     "GET /api/chat/sessions/{session_id}/computer",
     "GET /api/chat/sessions/{session_id}/messages/pending",
-    "GET /api/chat/sessions/{session_id}/participants",
     "GET /api/chat/sessions/{session_id}/share/state",
-    "GET /api/chat/sessions/{session_id}/shared-copies/preview",
     "GET /api/chat/sessions/{session_id}/stream",
     "GET /api/chat/suggested-prompts",
     "GET /api/chat/transports",
@@ -327,7 +320,6 @@ OPEN_WHILE_PAYWALLED = {
     "DELETE /api/chat/sessions/{session_id}",
     "DELETE /api/chat/sessions/{session_id}/at-reset/{kind}",
     "POST /api/chat/sessions/{session_id}/cancel",
-    "DELETE /api/chat/sessions/{session_id}/participants/{participant_user_id}",
     "DELETE /api/chat/sessions/{session_id}/share",
     "DELETE /api/chat/sessions/{session_id}/stream",
     "POST /api/copilot/sessions/{session_id}/executor/recording/stop",
@@ -358,9 +350,6 @@ OPEN_WHILE_PAYWALLED = {
     "PUT /api/chat/sessions/{session_id}/connection",
     "PUT /api/chat/sessions/{session_id}/credential-selection",
     "POST /api/chat/sessions/{session_id}/feedback",
-    # Adding people from the chat's organization runs nothing; each turn
-    # they send checks the paywall then.
-    "POST /api/chat/sessions/{session_id}/participants",
     "PATCH /api/chat/sessions/{session_id}/pinned",
     "POST /api/chat/sessions/{session_id}/share",
     "PATCH /api/chat/sessions/{session_id}/title",
@@ -456,7 +445,6 @@ CLOSED_SAMPLES = [
     "GET /api/builder/search",
     "POST /api/chat/sessions/s-1/at-reset",
     "POST /api/chat/sessions/s-1/desktop",
-    "POST /api/chat/sessions/s-1/shared-copies",
     "POST /api/copilot/executors/m-1/directories",
     "POST /api/experts/avatars/generations",
     "POST /api/experts/raise",
