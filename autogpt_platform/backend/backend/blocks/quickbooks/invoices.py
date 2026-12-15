@@ -108,7 +108,8 @@ class QuickBooksFindInvoicesBlock(Block):
             default_factory=list,
         )
         total_balance: float = SchemaField(
-            description="What the matching invoices still have owing, in all"
+            description="What the matching invoices still have owing, in all, "
+            "in the company's home currency"
         )
 
     def __init__(self):
@@ -151,7 +152,9 @@ class QuickBooksFindInvoicesBlock(Block):
             input_data.limit,
         )
         yield "invoices", invoices
-        yield "total_balance", round(sum(invoice.balance for invoice in invoices), 2)
+        yield "total_balance", round(
+            sum(i.balance * i.exchange_rate for i in invoices), 2
+        )
 
 
 def invoice_filters(data: QuickBooksFindInvoicesBlock.Input, today: date) -> list[str]:

@@ -165,8 +165,17 @@ class QuickBooksFindVendorsBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: QuickBooksCredentials, **kwargs
     ) -> BlockOutput:
-        where = contact_filters(input_data.name, input_data.email)
-        yield "vendors", await self.find_vendors(credentials, where, input_data.limit)
+        by_name = contains("DisplayName", input_data.name)
+        email = input_data.email.strip().lower()
+        if not email:
+            yield "vendors", await self.find_vendors(
+                credentials, by_name, input_data.limit
+            )
+            return
+        # QuickBooks may refuse a filter on a vendor's email, so it is matched here.
+        vendors = await self.find_vendors(credentials, by_name, MAX_CONTACTS)
+        matches = [vendor for vendor in vendors if vendor.email.lower() == email]
+        yield "vendors", matches[: input_data.limit]
 
 
 class QuickBooksFindItemsBlock(Block):
@@ -222,9 +231,14 @@ class QuickBooksFindItemsBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: QuickBooksCredentials, **kwargs
     ) -> BlockOutput:
-        where = contains("Name", input_data.name)
+        where = item_filters(input_data.name)
         yield "items", await self.find_items(credentials, where, input_data.limit)
 
 
 def contact_filters(name: str, email: str) -> list[str]:
     return [*contains("DisplayName", name), *equals("PrimaryEmailAddr", email)]
+
+
+def item_filters(name: str) -> list[str]:
+    # A category can't go on an invoice line, and a bundle isn't sent as one.
+    return [*contains("Name", name), "Type IN ('Inventory', 'NonInventory', 'Service')"]

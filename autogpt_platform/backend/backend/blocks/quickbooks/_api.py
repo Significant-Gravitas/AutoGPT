@@ -97,6 +97,11 @@ class _Transaction(_Entity):
     currency: str = Field(
         default="", validation_alias=AliasPath("CurrencyRef", "value")
     )
+    exchange_rate: float = Field(
+        default=1.0,
+        description="Home-currency units per unit of this currency",
+        validation_alias=AliasPath("ExchangeRate"),
+    )
 
 
 class _Billable(_Transaction):

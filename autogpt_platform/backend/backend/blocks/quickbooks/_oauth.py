@@ -72,13 +72,15 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
             }
         )
         environment = "sandbox" if Config().quickbooks_use_sandbox else "production"
+        realm_id = _realm_id(tokens.id_token)
         credentials = self._credentials(
             tokens,
             self.handle_default_scopes(scopes),
-            {"realm_id": _realm_id(tokens.id_token), "environment": environment},
+            {"realm_id": realm_id, "environment": environment},
         )
-        credentials.username = await self._company_name(credentials)
-        credentials.title = credentials.username
+        # Sign-ins with the same username merge, and two companies can share a name.
+        credentials.username = f"{environment}:{realm_id}"
+        credentials.title = await self._company_name(credentials)
         return credentials
 
     async def _refresh_tokens(
@@ -107,6 +109,7 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
                 REVOKE_URL,
                 headers={**self._basic_auth(), "Accept": "application/json"},
                 json={"token": token.get_secret_value()},
+                allow_redirects=False,
             )
         except Exception as e:
             logger.warning(f"QuickBooks token revocation failed: {e}")
@@ -124,6 +127,8 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
                 "Content-Type": "application/x-www-form-urlencoded",
             },
             data=form,
+            # The form carries a code or a refresh token; a redirect would resend it.
+            allow_redirects=False,
         )
         raise_for_quickbooks_error(response)
         return _TokenResponse.model_validate(response.json())

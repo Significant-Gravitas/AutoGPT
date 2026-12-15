@@ -102,7 +102,7 @@ async def test_code_exchange_stores_the_company_from_the_id_token(
 
     assert credentials.metadata == {"realm_id": REALM, "environment": environment}
     assert (credentials.username, credentials.title) == (
-        "Craig's Design",
+        f"{environment}:{REALM}",
         "Craig's Design",
     )
     assert credentials.access_token.get_secret_value() == "new-access-token"
@@ -111,6 +111,7 @@ async def test_code_exchange_stores_the_company_from_the_id_token(
     token_call = token_http.post.await_args
     assert token_call.args == (TOKEN_URL,)
     assert token_call.kwargs["headers"]["Authorization"] == BASIC
+    assert token_call.kwargs["allow_redirects"] is False
     assert token_call.kwargs["data"] == {
         "grant_type": "authorization_code",
         "code": "code-1",
@@ -143,7 +144,7 @@ async def test_a_company_name_that_cannot_be_read_never_fails_the_sign_in():
         credentials = await _handler().exchange_code_for_tokens("code-1", [], None)
 
     assert credentials.metadata["realm_id"] == REALM
-    assert credentials.username is None
+    assert credentials.title is None
 
 
 async def test_refresh_keeps_the_credential_identity_and_company():
@@ -187,6 +188,7 @@ async def test_revoking_sends_the_refresh_token_with_the_app_credentials():
     assert call.args == (REVOKE_URL,)
     assert call.kwargs["json"] == {"token": "mock-quickbooks-refresh-token"}
     assert call.kwargs["headers"]["Authorization"] == BASIC
+    assert call.kwargs["allow_redirects"] is False
 
 
 async def test_a_revocation_that_cannot_reach_intuit_does_not_fail_the_delete():

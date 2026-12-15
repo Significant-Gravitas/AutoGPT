@@ -42,6 +42,10 @@ def equals(field: str, value: str) -> list[str]:
 
 def contains(field: str, value: str) -> list[str]:
     """A LIKE filter matching `value` anywhere in `field`, or none when blank."""
+    if "%" in value:
+        raise ValueError(
+            "QuickBooks reads % in a name search as a wildcard; search without it."
+        )
     return (
         [f"{field} LIKE {literal('%' + value.strip() + '%')}"] if value.strip() else []
     )

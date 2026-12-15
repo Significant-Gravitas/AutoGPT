@@ -13,6 +13,7 @@ from backend.blocks.quickbooks._api import (
     QuickBooksError,
     QuickBooksInvoice,
     QuickBooksPayment,
+    QuickBooksVendor,
 )
 from backend.blocks.quickbooks._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.quickbooks._query import literal
@@ -23,7 +24,13 @@ from backend.blocks.quickbooks.invoices import (
     invoice_filters,
     invoice_payload,
 )
-from backend.blocks.quickbooks.lookups import contact_filters
+from backend.blocks.quickbooks.lookups import (
+    MAX_CONTACTS,
+    QuickBooksFindVendorsBlock,
+    contact_filters,
+    item_filters,
+)
+from backend.blocks.quickbooks.payments import QuickBooksFindPaymentsBlock
 from backend.copilot.tools.utils import credential_rejection_status
 from backend.util import json
 from backend.util.request import HTTPServerError
@@ -269,7 +276,7 @@ async def test_only_reads_and_queries_are_retried():
     with patch.object(
         QuickBooksClient,
         "raw_requests",
-        side_effect=lambda attempts=3: retried if attempts == 3 else once,
+        side_effect=lambda attempts=3: {3: retried, 1: once}[attempts],
     ):
         client = QuickBooksClient(TEST_CREDENTIALS)
         await client.read(QuickBooksInvoice, "Invoice", "130")
@@ -383,6 +390,89 @@ def test_contact_filters_match_part_of_a_name_and_a_whole_email():
         "PrimaryEmailAddr = 'amy@example.com'",
     ]
     assert contact_filters(" ", "") == []
+    with pytest.raises(ValueError, match="wildcard"):
+        contact_filters("100% Design", "")
+
+
+def test_an_item_search_keeps_to_what_an_invoice_line_can_sell():
+    assert item_filters("Rock") == [
+        "Name LIKE '%Rock%'",
+        "Type IN ('Inventory', 'NonInventory', 'Service')",
+    ]
+
+
+async def test_a_vendor_email_is_matched_among_the_vendors_found_by_name():
+    hicks = QuickBooksVendor(id="41", display_name="Hicks", email="AP@Hicks.example")
+    other = QuickBooksVendor(id="42", display_name="Hicks Paint", email="x@y.example")
+    find = AsyncMock(return_value=[other, hicks])
+    data = QuickBooksFindVendorsBlock.Input(
+        credentials=TEST_CREDENTIALS_INPUT, name="Hicks", email=" ap@hicks.example"
+    )
+    with patch.object(QuickBooksFindVendorsBlock, "find_vendors", find):
+        outputs = [
+            output
+            async for output in QuickBooksFindVendorsBlock().run(
+                data, credentials=TEST_CREDENTIALS
+            )
+        ]
+
+    assert outputs == [("vendors", [hicks])]
+    assert find.await_args.args[1:] == (["DisplayName LIKE '%Hicks%'"], MAX_CONTACTS)
+
+
+@pytest.mark.parametrize(
+    "block, fetch, model, amount, total",
+    [
+        (
+            QuickBooksFindInvoicesBlock,
+            "find_invoices",
+            QuickBooksInvoice,
+            "Balance",
+            "total_balance",
+        ),
+        (
+            QuickBooksFindBillsBlock,
+            "find_bills",
+            QuickBooksBill,
+            "Balance",
+            "total_balance",
+        ),
+        (
+            QuickBooksFindPaymentsBlock,
+            "find_payments",
+            QuickBooksPayment,
+            "TotalAmt",
+            "total_received",
+        ),
+    ],
+    ids=["invoices", "bills", "payments"],
+)
+async def test_a_total_across_currencies_is_in_the_home_currency(
+    block, fetch, model, amount, total
+):
+    rows = [
+        model.model_validate({"Id": "1", amount: 100, "CurrencyRef": {"value": "USD"}}),
+        model.model_validate(
+            {
+                "Id": "2",
+                amount: 100,
+                "CurrencyRef": {"value": "EUR"},
+                "ExchangeRate": 1.1,
+            }
+        ),
+    ]
+    with patch.object(block, fetch, AsyncMock(return_value=rows)):
+        outputs = dict(
+            [
+                output
+                async for output in block().run(
+                    block.Input(credentials=TEST_CREDENTIALS_INPUT),
+                    credentials=TEST_CREDENTIALS,
+                )
+            ]
+        )
+
+    assert outputs[total] == 210.0
 
 
 def _create(**overrides) -> QuickBooksCreateInvoiceBlock.Input:

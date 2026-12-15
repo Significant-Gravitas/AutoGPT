@@ -97,7 +97,8 @@ class QuickBooksFindBillsBlock(Block):
             description="Matching bills, soonest due first", default_factory=list
         )
         total_balance: float = SchemaField(
-            description="What the matching bills still have owing, in all"
+            description="What the matching bills still have owing, in all, in the "
+            "company's home currency"
         )
 
     def __init__(self):
@@ -138,7 +139,7 @@ class QuickBooksFindBillsBlock(Block):
             input_data.limit,
         )
         yield "bills", bills
-        yield "total_balance", round(sum(bill.balance for bill in bills), 2)
+        yield "total_balance", round(sum(b.balance * b.exchange_rate for b in bills), 2)
 
 
 def bill_filters(data: QuickBooksFindBillsBlock.Input, today: date) -> list[str]:

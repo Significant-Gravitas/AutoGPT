@@ -74,7 +74,8 @@ class QuickBooksFindPaymentsBlock(Block):
             default_factory=list,
         )
         total_received: float = SchemaField(
-            description="What the matching payments came to, in all"
+            description="What the matching payments came to, in all, in the "
+            "company's home currency"
         )
 
     def __init__(self):
@@ -120,4 +121,6 @@ class QuickBooksFindPaymentsBlock(Block):
         ]
         payments = await self.find_payments(credentials, where, input_data.limit)
         yield "payments", payments
-        yield "total_received", round(sum(payment.total for payment in payments), 2)
+        yield "total_received", round(
+            sum(p.total * p.exchange_rate for p in payments), 2
+        )

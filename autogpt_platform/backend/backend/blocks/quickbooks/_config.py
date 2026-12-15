@@ -51,7 +51,7 @@ TEST_CREDENTIALS = OAuth2Credentials(
     access_token_expires_at=None,
     title="Mock QuickBooks company",
     scopes=SCOPES,
-    username="Craig's Design and Landscaping Services",
+    username="sandbox:9341453050298464",
     metadata={"realm_id": "9341453050298464", "environment": "sandbox"},
 )
 TEST_CREDENTIALS_INPUT = CredentialsMetaInput(
