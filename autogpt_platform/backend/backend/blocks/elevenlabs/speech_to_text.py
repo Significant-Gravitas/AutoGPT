@@ -24,14 +24,19 @@ from backend.blocks.elevenlabs._auth import (
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import CredentialsField, NodeExecutionStats, SchemaField
+from backend.util.exceptions import BlockExecutionError
 from backend.util.file import MediaFileType, get_exec_file_path, store_media_file
-from backend.util.request import Requests
+from backend.util.request import HTTPClientError, Requests
 
 SCRIBE_URL = "https://api.elevenlabs.io/v1/speech-to-text"
 SCRIBE_MODEL = "scribe_v3"
 # Scribe's batch price, $0.20 per audio hour (elevenlabs.io/pricing/api, 18 Nov 2026).
 USD_PER_AUDIO_SECOND = 0.20 / 3600
 SCRIBE_TIMEOUT = ClientTimeout(total=15 * 60)
+USER_FIXABLE_STATUSES = {
+    401: "ElevenLabs rejected the API key",
+    429: "ElevenLabs is rate-limiting this API key; try again later",
+}
 
 
 class SpeechSegment(BaseModel):
@@ -162,13 +167,22 @@ class TranscribeSpeechBlock(Block):
         **kwargs,
     ) -> BlockOutput:
         file_name, content = await self.read_audio(input_data.audio, execution_context)
-        result = await self.transcribe(
-            credentials,
-            file_name,
-            content,
-            input_data.language,
-            input_data.max_speakers,
-        )
+        try:
+            result = await self.transcribe(
+                credentials,
+                file_name,
+                content,
+                input_data.language,
+                input_data.max_speakers,
+            )
+        except HTTPClientError as e:
+            if e.status_code not in USER_FIXABLE_STATUSES:
+                raise
+            raise BlockExecutionError(
+                message=f"{USER_FIXABLE_STATUSES[e.status_code]}: {e}",
+                block_name=self.name,
+                block_id=self.id,
+            ) from e
         self.merge_stats(
             NodeExecutionStats(
                 provider_cost=audio_seconds(result) * USD_PER_AUDIO_SECOND,

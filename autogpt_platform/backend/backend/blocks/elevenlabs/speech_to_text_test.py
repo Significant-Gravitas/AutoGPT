@@ -18,6 +18,8 @@ from backend.data.model import NodeExecutionStats
 from backend.executor.billing import charge_reconciled_usage
 from backend.executor.utils import block_usage_cost
 from backend.integrations.credentials_store import elevenlabs_credentials
+from backend.util.exceptions import BlockExecutionError
+from backend.util.request import HTTPClientError
 
 PLATFORM_KEY_INPUT = {
     "id": elevenlabs_credentials.id,
@@ -129,6 +131,20 @@ async def test_a_platform_key_run_is_charged_for_the_audio_scribe_reports(
     assert db_client.spend_credits.await_args.kwargs["cost"] == credits
 
 
+@pytest.mark.parametrize(
+    "status, raised",
+    [(401, BlockExecutionError), (429, BlockExecutionError), (400, HTTPClientError)],
+    ids=["rejected-key", "rate-limited", "other-client-error"],
+)
+async def test_only_a_rejected_key_or_a_rate_limit_is_the_users_to_fix(status, raised):
+    with pytest.raises(raised):
+        await _run(
+            A_THEN_B_THEN_A,
+            {"credentials": PLATFORM_KEY_INPUT},
+            error=HTTPClientError(f"HTTP {status} Error", status),
+        )
+
+
 def test_a_run_on_the_users_own_key_is_not_charged():
     cost, _ = block_usage_cost(
         block=TranscribeSpeechBlock(),
@@ -139,12 +155,15 @@ def test_a_run_on_the_users_own_key_is_not_charged():
 
 
 async def _run(
-    payload: dict, inputs: dict, block: TranscribeSpeechBlock | None = None
+    payload: dict,
+    inputs: dict,
+    block: TranscribeSpeechBlock | None = None,
+    error: Exception | None = None,
 ) -> tuple[dict, AsyncMock]:
     block = block or TranscribeSpeechBlock()
     response = MagicMock()
     response.json.return_value = payload
-    post = AsyncMock(return_value=response)
+    post = AsyncMock(return_value=response, side_effect=error)
     with (
         patch("backend.blocks.elevenlabs.speech_to_text.Requests.post", post),
         patch.object(
