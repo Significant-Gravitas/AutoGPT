@@ -55,7 +55,9 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> PlatformLedger:
 @pytest.fixture(autouse=True)
 def _memory_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Memory is not under test here, and its ingest needs a database."""
-    monkeypatch.setattr(sdk_service, "_graphiti_enabled", lambda _user_id: False)
+    monkeypatch.setattr(
+        sdk_service, "_graphiti_enabled", lambda _user_id, _session: False
+    )
     monkeypatch.setattr(
         sdk_service, "_fetch_graphiti_context", AsyncMock(return_value=(False, ""))
     )
@@ -149,6 +151,8 @@ async def test_an_orchestrator_runs_cli_holds_no_key_and_its_model_calls_the_use
             ]
 
     assert not [value for name, value in outputs if name == "error"]
+    # What the CLI wrote during the run went with the run's working directory.
+    assert not list((tmp_path / "home").rglob("*"))
     assert provider.seen, "the CLI made no model request"
     for env in provider.seen:
         assert not _holds(env, _SECRET)

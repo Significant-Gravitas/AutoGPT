@@ -560,7 +560,6 @@ class EmptyOutputSchema(BlockSchemaOutput):
 EmptySchema = EmptyOutputSchema
 
 
-# --8<-- [start:BlockWebhookConfig]
 class BlockManualWebhookConfig(BaseModel):
     """
     Configuration model for webhook-triggered blocks on which
@@ -607,7 +606,6 @@ class BlockWebhookConfig(BlockManualWebhookConfig):
 
     Only for use in the corresponding `WebhooksManager`.
     """
-    # --8<-- [end:BlockWebhookConfig]
 
 
 # Default wall-clock cap on a single block-run invocation. Leaf compute blocks
@@ -617,10 +615,15 @@ class BlockWebhookConfig(BlockManualWebhookConfig):
 # the value is not None.
 DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS: int = 30 * 60
 
+# How long a block run on its own, outside a workflow, may take; a block whose own
+# work takes longer sets a longer `direct_run_timeout_seconds` (see rate-limits.md).
+DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS: int = 300
+
 
 class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     _optimized_description: ClassVar[str | None] = None
     execution_timeout_seconds: int | None = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+    direct_run_timeout_seconds: ClassVar[int] = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     # The block keeps what it creates in the vendor account behind its key, so
     # it can't run on the platform's shared keys (a "Use Credits for X" system
     # credential or an SDK ``<provider>-default``). Graph validation refuses
@@ -628,6 +631,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     # block's own ``refuse_platform_credentials`` call in ``run`` is the
     # backstop. See ``backend.blocks._platform_credentials``.
     refuses_platform_credentials: ClassVar[bool] = False
+    # A switched-off block's next step for the person who still has it in a
+    # workflow, e.g. which block replaces it. Read by ``disabled_message``.
+    disabled_hint: ClassVar[str | None] = None
 
     def __init__(
         self,
@@ -812,6 +818,12 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         if self._display_name:
             return self._display_name
         return split_camelcase(self.name).removesuffix(" Block")
+
+    def disabled_message(self) -> str:
+        """Why a workflow, a run or Otto can't use this block while it is
+        switched off, with its ``disabled_hint`` when it has one."""
+        message = f'The "{self.display_name}" step is switched off and can\'t run.'
+        return f"{message} {self.disabled_hint}" if self.disabled_hint else message
 
     @property
     def capability_kind(self) -> CapabilityKind:

@@ -1,13 +1,15 @@
 """Lightweight helpers for tests that must inspect local infrastructure, break
-it on purpose, or prove that reads run side by side."""
+it on purpose, prove that reads run side by side, or run on a clock they
+control."""
 
 import asyncio
+import selectors
 import socket
 from asyncio import open_connection
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import cache
-from typing import Self, TypeVar
+from typing import Any, NoReturn, Self, TypeVar
 from unittest.mock import patch
 
 from backend.data import redis_client
@@ -95,6 +97,76 @@ class Rendezvous:
             return value
 
         return fake
+
+
+def run_on_a_controlled_clock(coro: Coroutine[Any, Any, T]) -> T:
+    """From a sync test, run *coro* to its end on a new event loop whose clock
+    moves only while the loop waits, and return what it returns.
+
+    Each time the loop would wait for its next timer, its clock jumps to that
+    timer instead, so ``loop.time()``, ``asyncio.sleep`` and every timeout
+    count fake seconds. A sleep of 0.95 s under a 1 s timeout then ends first
+    however long the runner holds the thread, where on the real clock both
+    can come due while it is held, and the timeout cuts a call that was in
+    time; and a hang reaches its test's cap at once.
+
+    Only for code that waits on its own timers and in-memory fakes, since the
+    clock jumps past work it cannot see. So the loop refuses
+    ``run_in_executor`` (``asyncio.to_thread`` and DNS lookups with it), and
+    raises rather than blocks when nothing is scheduled to wake it: give every
+    wait a cap. A socket waited on under a timeout is still cut at once.
+
+    What *coro* leaves running is cancelled and the loop closed, as
+    ``asyncio.run`` does, but the thread's event loop stays set, so the async
+    tests after this one keep theirs.
+    """
+    with asyncio.Runner(loop_factory=_ControlledClockLoop) as runner:
+        return runner.run(coro)
+
+
+class _ControlledClockLoop(asyncio.SelectorEventLoop):
+    """An event loop that tells the time by its ``_SkipAheadSelector``, and
+    runs nothing on a thread, whose work its clock would jump past."""
+
+    def __init__(self) -> None:
+        self._skipping = _SkipAheadSelector()
+        super().__init__(self._skipping)
+
+    def time(self) -> float:
+        return self._skipping.now
+
+    def run_in_executor(
+        self, executor: object, func: object, *args: object
+    ) -> NoReturn:
+        raise RuntimeError(
+            "No threads on a controlled clock: it jumps to its next timer while "
+            "they work, so a timeout around one fires at once"
+        )
+
+
+class _SkipAheadSelector(selectors.DefaultSelector):
+    """A selector that never waits out a timeout: it polls, and when nothing
+    is ready moves its clock on by the *timeout* the loop would have waited,
+    to the loop's next timer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now = 0.0
+
+    def select(
+        self, timeout: float | None = None
+    ) -> list[tuple[selectors.SelectorKey, int]]:
+        if timeout is None:
+            # No timer to move to, and no thread to wake the loop: it would
+            # block for good.
+            raise RuntimeError(
+                "Nothing is scheduled to wake the controlled clock's loop: the "
+                "coroutine waits for something no timer ends; give it a cap"
+            )
+        events = super().select(0)
+        if not events:
+            self.now += timeout
+        return events
 
 
 class TcpProxy:

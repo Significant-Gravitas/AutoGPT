@@ -754,7 +754,10 @@ async def _checked_url(url: str) -> str:
     url = url.strip().replace("\\", "/").lstrip("/")
     if "://" not in url:
         url = f"https://{url}"
-    checked, _, _ = await validate_url_host(url)
+    # Trusting no host, as the egress proxy that carries Chromium's traffic
+    # does: one TRUST_ENDPOINTS_FOR_REQUESTS lists would pass here, then fail
+    # to load.
+    checked, _, _ = await validate_url_host(url, trusted_hostnames=[])
     # The check quotes the path's sub-delimiters too, which changes what a
     # signed URL signs; keep RFC 3986's path characters as they were.
     return checked._replace(path=quote(parse_url(url).path, safe=_PATH_CHARS)).geturl()

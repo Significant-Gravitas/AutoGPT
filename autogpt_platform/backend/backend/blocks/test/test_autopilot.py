@@ -158,8 +158,11 @@ class TestRunValidation:
         input_data = block.Input(prompt="do something", max_recursion_depth=3)
         ctx = _make_context()
         outputs = {}
-        async for name, value in block.run(input_data, execution_context=ctx):
-            outputs[name] = value
+        # The recovery re-run reads the session through the database manager,
+        # which this test doesn't start.
+        with patch("backend.blocks.autopilot._enqueue_for_recovery"):
+            async for name, value in block.run(input_data, execution_context=ctx):
+                outputs[name] = value
 
         assert outputs["session_id"] == "sess-fail"
         assert "boom" in outputs.get("error", "")
@@ -228,10 +231,23 @@ class TestRunValidation:
             prompt="test", session_id="existing-sid", max_recursion_depth=3
         )
         ctx = _make_context()
-        async for _ in block.run(input_data, execution_context=ctx):
-            pass
+        existing = SimpleNamespace(
+            expert_id=None,
+            metadata=SimpleNamespace(
+                origin="automation",
+                llm_auth_provider="platform",
+                llm_credential_id=None,
+            ),
+        )
+        with patch(
+            "backend.copilot.model.get_chat_session_metadata",
+            new=AsyncMock(return_value=existing),
+        ):
+            async for _ in block.run(input_data, execution_context=ctx):
+                pass
 
         block.create_session.assert_not_called()
+        block.execute_copilot.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
