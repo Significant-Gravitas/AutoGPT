@@ -1,7 +1,16 @@
+---
+description: Blocks for creating, finding and linking HubSpot deals, and for listing the deal pipelines and their stages.
+layout:
+  description:
+    visible: false
+---
+
 # HubSpot Deal
 <!-- MANUAL: file_description -->
 Blocks for creating, finding and linking HubSpot deals, and for listing the deal pipelines and their stages.
 <!-- END MANUAL -->
+
+[HubSpot on AutoGPT](https://agpt.co/integrations/hubspot/)
 
 ## Hub Spot Associate Deal
 
