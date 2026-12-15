@@ -1742,6 +1742,40 @@ async def test_a_block_run_from_a_chat_writes_as_otto_or_its_expert(
     assert store.update_row.await_args.kwargs["writer"] == writer
 
 
+async def test_a_chat_run_of_the_note_and_delete_blocks_is_recorded_as_otto(ledger):
+    user_id, collection = ledger
+    chat = f"{COPILOT_SESSION_PREFIX}{uuid.uuid4().hex[:8]}"
+
+    async def run(block: Any, **inputs: Any) -> None:
+        async for _ in block.run(
+            block.input_schema(**inputs),
+            user_id=user_id,
+            graph_id=chat,
+            graph_version=None,
+            node_exec_id=str(uuid.uuid4()),
+            execution_context=ExecutionContext(user_id=user_id),
+        ):
+            pass
+
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        await run(
+            AddNoteToCollectionRowBlock(),
+            collection="Invoices",
+            key="INV-3",
+            note="Asked for the credit note.",
+        )
+        await run(DeleteCollectionRowBlock(), collection="Invoices", key="INV-2")
+
+    row = await collections_db.get_row(user_id, collection, key="INV-3")
+    assert row is not None
+    notes = await collections_db.row_notes(user_id, collection, row.id)
+    activity = await collections_db.collection_activity(user_id, collection)
+    assert [n.author for n in notes] == ["otto"]
+    assert [c.writer for c in activity if c.kind == "deleted"] == ["otto"]
+
+
 async def test_names_a_workflow_made_are_judged_and_the_owners_are_not(
     server: SpinTestServer,
 ):

@@ -146,6 +146,9 @@ async def delete_rows(
     # The rows linking in before the rows going: an edit of a linking row holds it,
     # then needs a share lock on its target, so the other order deadlocks.
     pointing = await _links_into(tx, user_id, ids | children)
+    # History's foreign key waits on a collection an edit holds; sharing them first
+    # makes the delete wait before it holds any row the edit needs.
+    await _share_collections(tx, {link.fromRowId for link in pointing} | ids | children)
     await _lock_rows(tx, {link.fromRowId for link in pointing})
     await _lock_rows(tx, ids | children)
     # Under the locks, a child that moved to another parent meanwhile is not ours.
@@ -477,6 +480,17 @@ async def _links_into(
         where={"userId": user_id, "toRowId": {"in": list(doomed)}}
     )
     return [link for link in links if link.fromRowId not in doomed]
+
+
+async def _share_collections(tx: Any, row_ids: set[str]) -> None:
+    if row_ids:
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"Collection" WHERE "id" IN ('
+            'SELECT "collectionId" FROM {schema_prefix}"CollectionRow" '
+            'WHERE "id" = ANY($1::text[])) ORDER BY "id" FOR KEY SHARE',
+            sorted(row_ids),
+            client=tx,
+        )
 
 
 async def _lock_rows(tx: Any, ids: set[str]) -> None:

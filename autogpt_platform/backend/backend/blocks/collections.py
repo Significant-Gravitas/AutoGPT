@@ -317,16 +317,18 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
             yield "note_id", ""
             yield "row_id", input_data.row_id or ""
             return
-        note = await self._add(user_id, input_data, graph_id=graph_id)
+        note = await self._add(
+            user_id, input_data, author=_writer(graph_id, execution_context)
+        )
         yield "note_id", note.id
         yield "row_id", note.row_id
 
-    async def _add(self, user_id: str, input_data: Input, *, graph_id: str) -> RowNote:
+    async def _add(self, user_id: str, input_data: Input, *, author: Writer) -> RowNote:
         return await collections_db().add_note(
             user_id,
             input_data.collection,
             input_data.note,
-            author=workflow_writer(graph_id),
+            author=author,
             key=input_data.key,
             row_id=input_data.row_id,
         )
@@ -534,8 +536,8 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         try:
             deleted = await self._delete(
                 user_id,
-                graph_id,
                 input_data,
+                writer=_writer(graph_id, execution_context),
                 run=execution_context.root_execution_id,
                 session=execution_context.session_id,
             )
@@ -549,9 +551,9 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
     async def _delete(
         self,
         user_id: str,
-        graph_id: str,
         input_data: Input,
         *,
+        writer: Writer,
         run: str | None,
         session: str | None,
     ) -> int:
@@ -565,7 +567,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             ),
             row_ids=[input_data.row_id] if input_data.row_id else None,
             with_children=input_data.with_owned_rows,
-            writer=workflow_writer(graph_id),
+            writer=writer,
             run=run,
             session=session,
         )

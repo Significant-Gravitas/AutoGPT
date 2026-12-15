@@ -338,15 +338,18 @@ async def _describe_row(
     if detail is None:
         raise NotFoundError("No such row")
     collection = await _collection(user_id, args)
-    linking = [
-        await collections_db().get_collection(user_id, cid)
-        for cid in dict.fromkeys(r.collection_id for r in detail.related)
-    ]
+    wanted = {r.collection_id for r in detail.related}
+    # One read: the list holds every collection the user has (the cap is 50).
+    linking = (
+        [c for c in await collections_db().list_collections(user_id) if c.id in wanted]
+        if wanted
+        else []
+    )
     return CollectionsResponse(
         message=f"The row, {len(detail.notes)} notes and its newest changes.",
         session_id=session_id,
         row=detail,
-    ).from_outside(*_detail_outside(detail, collection, [c for c in linking if c]))
+    ).from_outside(*_detail_outside(detail, collection, linking))
 
 
 async def _add_note(
