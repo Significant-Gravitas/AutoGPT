@@ -13,7 +13,7 @@ import pytest
 from prisma.enums import ExpertTaskStatus
 
 from backend.notifications import review_alerts
-from backend.notifications.push.triggers_test import _first_by, _snapshot
+from backend.notifications.review_push_fixtures import first_by, read_transaction
 
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 
@@ -42,7 +42,7 @@ def _queue(mocker, *, tasks_on: bool, asked_for: Iterable[str] = ()) -> AsyncMoc
         MagicMock(createdAt=T0 + timedelta(minutes=n), nodeExecId=card)
         for n, card in enumerate("AB")
     ]
-    mocker.patch.object(review_alerts, "transaction", _snapshot)
+    mocker.patch.object(review_alerts, "transaction", read_transaction)
     mocker.patch.object(
         review_alerts.PendingHumanReview,
         "prisma",
@@ -54,7 +54,7 @@ def _queue(mocker, *, tasks_on: bool, asked_for: Iterable[str] = ()) -> AsyncMoc
     )
 
     async def find_first(*, where, order):
-        return _first_by(cards, order)
+        return first_by(cards, order)
 
     mocker.patch.object(
         review_alerts._QueueEnd,

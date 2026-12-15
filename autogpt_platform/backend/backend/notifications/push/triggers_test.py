@@ -1,7 +1,5 @@
 import asyncio
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from operator import attrgetter
 from typing import Literal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -26,6 +24,7 @@ from backend.data.notification_bus import (
 from backend.notifications import review_alerts
 from backend.notifications.push import triggers
 from backend.notifications.review_alerts import sync_awaiting_review
+from backend.notifications.review_push_fixtures import first_by, read_transaction
 
 USER = "user-1"
 SESSION = "session-1"
@@ -82,7 +81,7 @@ def alerts(mocker):
         raise_alert_condition=AsyncMock(),
     )
     mocker.patch.object(review_alerts, "alerts_db", db)
-    mocker.patch.object(review_alerts, "transaction", _snapshot)
+    mocker.patch.object(review_alerts, "transaction", read_transaction)
     claimed: set[str] = set()
 
     async def _claim_once(key: str, _ttl_seconds: int) -> bool:
@@ -107,7 +106,7 @@ def _seed_reviews(mocker, numbers: list[int]) -> None:
         return len(rows)
 
     async def find_first(*, where, order):
-        return _first_by(rows, order)
+        return first_by(rows, order)
 
     mocker.patch.object(
         review_alerts.PendingHumanReview,
@@ -123,20 +122,6 @@ def _seed_reviews(mocker, numbers: list[int]) -> None:
 
 def _review(number: int):
     return review_alerts._QueueEnd(nodeExecId=f"review-{number}", createdAt=NOW)
-
-
-def _first_by(rows: list, order):
-    """The row Postgres returns first for a Prisma `order`."""
-    for key in reversed(order if isinstance(order, list) else [order]):
-        ((field, direction),) = key.items()
-        rows = sorted(rows, key=attrgetter(field), reverse=direction == "desc")
-    return rows[0] if rows else None
-
-
-@asynccontextmanager
-async def _snapshot():
-    """The sync's read transaction; each test's doubles answer its reads."""
-    yield MagicMock(spec_set=["execute_raw"], execute_raw=AsyncMock())
 
 
 @pytest.mark.asyncio

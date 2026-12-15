@@ -14,6 +14,19 @@ import {
   toApprovalItem,
 } from "../helpers";
 
+interface SupervisorLine {
+  reason: string;
+  doubt: string | null;
+  decided_by: string | null;
+  line: string;
+}
+
+// The web's copy, written by the server's own test (gate/supervisor_words_test.py),
+// read by relative path as expertPalette.test.ts reads the web's catalog.
+const supervisorLines = jest.requireActual<SupervisorLine[]>(
+  "../../../../../../../frontend/src/app/(platform)/copilot/components/ApprovalQueue/__tests__/supervisorLines.json",
+);
+
 function review(id: string, payload: unknown, extra: Partial<PendingReview> = {}): PendingReview {
   return {
     node_exec_id: `copilot-node-gate-${id}`,
@@ -191,23 +204,15 @@ test("a request stored before the server listed its inputs shows every input", (
   expect(fieldRows(item).map((row) => row.key)).toEqual(["subject", "body"]);
 });
 
-test("words the supervisor's reason as the web and the server do", () => {
-  const ask = (extra: Record<string, unknown>) =>
-    reasonLine(toApprovalItem(review("a", { ...email, reason_kind: "supervisor", ...extra })));
-  expect(ask({ reason: "I found 12 more studios. Include them?", doubt: "scope" })).toBe(
-    "I found 12 more studios. Include them?",
-  );
-  expect(ask({ reason: "this emails 40 people", doubt: "scope" })).toBe(
-    "This emails 40 people. Want me to go ahead?",
-  );
-  expect(ask({ reason: "it can't be undone", doubt: "risk" })).toBe(
-    "Not sure this is safe. It can't be undone.",
-  );
-  expect(ask({ reason: "Q2 rubric: outward", decided_by: "llm" })).toBe(
-    "I want to check this with you before I go ahead.",
-  );
-  expect(ask({ reason: "too long to judge" })).toBe("Not sure this is safe: too long to judge");
-});
+test.each(supervisorLines)(
+  "words the supervisor's reason as the web and the server do: $line",
+  ({ reason, doubt, decided_by, line }) => {
+    const item = toApprovalItem(
+      review("a", { ...email, reason_kind: "supervisor", reason, doubt, decided_by }),
+    );
+    expect(reasonLine(item)).toBe(line);
+  },
+);
 
 test("a schedule shows only in words, and is left out when it has none", () => {
   const item = toApprovalItem(
