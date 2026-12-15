@@ -11,7 +11,7 @@ from typing import Any
 
 from backend.api.features.experts.models import ExpertCredentialRef, ExpertWorkflowRef
 from backend.copilot.context import is_unattended_turn
-from backend.copilot.limit_report import cut_to_limit
+from backend.copilot.limit_report import cut_to_limit, report_limit_hit
 from backend.copilot.model import ChatSession, PendingQuestion
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import chat_db, experts_db
@@ -563,6 +563,12 @@ class CredentialGrantRequestedResponse(ToolResponseBase):
     provider: str | None = None
 
 
+# A credential id is a UUID, so a longer one is refused rather than cut: the
+# grant it asks for is looked up by exactly this id.
+MAX_CREDENTIAL_ID_LENGTH = 128
+MAX_PROVIDER_SLUG_LENGTH = 64
+
+
 class RequestCredentialGrantTool(BaseTool):
     """An expert asks the owner for one of the account's credentials.
 
@@ -591,12 +597,12 @@ class RequestCredentialGrantTool(BaseTool):
                 "credential_id": {
                     "type": "string",
                     "description": "Credential id.",
-                    "maxLength": 128,
+                    "maxLength": MAX_CREDENTIAL_ID_LENGTH,
                 },
                 "provider": {
                     "type": "string",
                     "description": "Provider slug, for the note.",
-                    "maxLength": 64,
+                    "maxLength": MAX_PROVIDER_SLUG_LENGTH,
                 },
                 "reason": {
                     "type": "string",
@@ -649,15 +655,31 @@ class RequestCredentialGrantTool(BaseTool):
                 error="not_an_expert_session",
                 session_id=session_id,
             )
-        credential_id = cut_to_limit(
-            credential_id.strip(), 128, "grant_credential_id_length", user_id
-        )
+        credential_id = credential_id.strip()
         if not credential_id:
             return ErrorResponse(
                 message="credential_id is required", session_id=session_id
             )
+        if len(credential_id) > MAX_CREDENTIAL_ID_LENGTH:
+            report_limit_hit(
+                "grant_credential_id_length",
+                len(credential_id),
+                MAX_CREDENTIAL_ID_LENGTH,
+                user_id,
+            )
+            return ErrorResponse(
+                message=(
+                    f"credential_id is at most {MAX_CREDENTIAL_ID_LENGTH} characters"
+                ),
+                session_id=session_id,
+            )
         provider_slug = (
-            cut_to_limit(provider.strip().lower(), 64, "grant_provider_length", user_id)
+            cut_to_limit(
+                provider.strip().lower(),
+                MAX_PROVIDER_SLUG_LENGTH,
+                "grant_provider_length",
+                user_id,
+            )
             or None
         )
         reason = reason.strip()[:300]

@@ -11,11 +11,11 @@ def cut_to_limit(text: str, cap: int, limit: str, user_id: str | None) -> str:
     """Cut *text* to *cap*, reporting the hit when there is one."""
     if len(text) <= cap:
         return text
-    _report_limit_hit(limit, len(text), cap, user_id)
+    report_limit_hit(limit, len(text), cap, user_id)
     return text[:cap]
 
 
-def _report_limit_hit(limit: str, size: int, cap: int, user_id: str | None) -> None:
+def report_limit_hit(limit: str, size: int, cap: int, user_id: str | None) -> None:
     """Log at ERROR so Sentry gets an event, grouped into one issue per limit.
 
     Carries the measured size and the cap, never the text itself.

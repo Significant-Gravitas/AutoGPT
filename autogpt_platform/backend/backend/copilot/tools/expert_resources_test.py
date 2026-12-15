@@ -7,6 +7,8 @@ from backend.api.features.experts.models import ExpertCredentialRef, ExpertWorkf
 from backend.copilot.context import set_turn_unattended
 from backend.copilot.model import PENDING_QUESTION_MAX_LENGTH, ChatSession
 from backend.copilot.tools.expert_resources import (
+    MAX_CREDENTIAL_ID_LENGTH,
+    MAX_PROVIDER_SLUG_LENGTH,
     CredentialGrantRequestedResponse,
     ExpertCredentialsResponse,
     ExpertWorkflowResponse,
@@ -236,29 +238,63 @@ async def test_grant_request_keeps_what_it_records_short(
         result = await tool._execute(
             "user-1",
             session,
-            credential_id="c" * (PENDING_QUESTION_MAX_LENGTH * 3),
+            credential_id="c" * MAX_CREDENTIAL_ID_LENGTH,
             provider="p" * PENDING_QUESTION_MAX_LENGTH,
         )
     assert session.metadata.pending_question is not None
     assert len(session.metadata.pending_question.text) <= PENDING_QUESTION_MAX_LENGTH
     assert isinstance(result, CredentialGrantRequestedResponse)
     assert result.provider is not None
-    assert (len(result.credential_id), len(result.provider)) == (128, 64)
+    assert (len(result.credential_id), len(result.provider)) == (
+        MAX_CREDENTIAL_ID_LENGTH,
+        MAX_PROVIDER_SLUG_LENGTH,
+    )
     event = tool.activity_event(session, result)
     assert event is not None and event.object_id is not None
     assert event.provider is not None
-    assert (len(event.object_id), len(event.provider)) == (128, 64)
-    # Both cuts reach Sentry as an ERROR, with the sizes and no credential id.
-    hits = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
-    assert sorted(hit["copilot_limit"] for hit in hits) == [
-        "grant_credential_id_length",
-        "grant_provider_length",
-    ]
-    assert {(hit["size"], hit["cap"]) for hit in hits} == {
-        (PENDING_QUESTION_MAX_LENGTH * 3, 128),
-        (PENDING_QUESTION_MAX_LENGTH, 64),
+    assert (len(event.object_id), len(event.provider)) == (
+        MAX_CREDENTIAL_ID_LENGTH,
+        MAX_PROVIDER_SLUG_LENGTH,
+    )
+    # The cut reaches Sentry as an ERROR, with the sizes and no provider slug.
+    [hit] = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
+    assert hit == {
+        "copilot_limit": "grant_provider_length",
+        "size": PENDING_QUESTION_MAX_LENGTH,
+        "cap": MAX_PROVIDER_SLUG_LENGTH,
+        "user_id": "user-1",
     }
-    assert {hit["user_id"] for hit in hits} == {"user-1"}
+
+
+async def test_a_grant_request_refuses_an_id_it_cannot_record_whole(
+    experts, caplog: pytest.LogCaptureFixture
+):
+    """The grant is looked up by exactly this id, so a longer one is refused
+    rather than cut down to an id no credential has."""
+    chat = MagicMock()
+    chat.set_session_pending_question = AsyncMock()
+    session = _session("expert-a")
+    with (
+        patch(f"{_PATH}.chat_db", return_value=chat),
+        caplog.at_level(logging.ERROR, logger="backend.copilot.limit_report"),
+    ):
+        result = await RequestCredentialGrantTool()._execute(
+            "user-1",
+            session,
+            credential_id="c" * (MAX_CREDENTIAL_ID_LENGTH + 1),
+            provider="github",
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert session.metadata.pending_question is None
+    chat.set_session_pending_question.assert_not_awaited()
+    [hit] = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
+    assert hit == {
+        "copilot_limit": "grant_credential_id_length",
+        "size": MAX_CREDENTIAL_ID_LENGTH + 1,
+        "cap": MAX_CREDENTIAL_ID_LENGTH,
+        "user_id": "user-1",
+    }
     assert not any("cccc" in record.getMessage() for record in caplog.records)
 
 
