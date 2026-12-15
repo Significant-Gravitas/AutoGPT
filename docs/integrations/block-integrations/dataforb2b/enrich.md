@@ -1,7 +1,16 @@
+---
+description: Enrich companies and LinkedIn profiles with DataForB2B, including firmographics, headcount, work and personal email, phone and GitHub discovery.
+layout:
+  description:
+    visible: false
+---
+
 # DataForB2B Enrich
 <!-- MANUAL: file_description -->
 Blocks for enriching companies and LinkedIn profiles using DataForB2B's B2B database — firmographics, headcount, work/personal email, phone, and GitHub discovery.
 <!-- END MANUAL -->
+
+[DataForB2B on AutoGPT](https://agpt.co/integrations/dataforb2b/)
 
 ## Company Enrichment
 

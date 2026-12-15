@@ -11,6 +11,7 @@ import { PromptInputTextarea } from "@/components/organisms/PromptInput/PromptIn
 import { parseCredentialMentions } from "./helpers";
 import { isKey } from "@/lib/keyboard";
 import { isTouchDevice } from "@/lib/platform";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
 import type { MentionInput } from "../ChatInput/useChatMentions";
 import { CredentialMentionBadge } from "./CredentialMentionBadge";
@@ -169,7 +170,13 @@ export function CredentialMentionEditor({
 
   return (
     <>
-      <input type="hidden" name="message" value={value} />
+      {/* Both hold the message, so both stay out of session replays. */}
+      <input
+        type="hidden"
+        name="message"
+        value={value}
+        className={HIDDEN_FROM_REPLAY}
+      />
       <div
         ref={attachEditor}
         id={inputId}
@@ -189,6 +196,7 @@ export function CredentialMentionEditor({
         onFocus={handleFocus}
         onBlur={handleBlur}
         className={cn(
+          HIDDEN_FROM_REPLAY,
           "max-h-48 min-h-10 w-full overflow-y-auto bg-transparent px-3 py-2 text-left text-body-lg leading-7 break-words whitespace-pre-wrap outline-none empty:before:pointer-events-none empty:before:text-foreground-subtle empty:before:content-[attr(data-placeholder)]",
           disabled && "cursor-not-allowed opacity-50",
           className,

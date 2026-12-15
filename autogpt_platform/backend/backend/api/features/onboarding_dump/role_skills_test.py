@@ -1,6 +1,6 @@
 """Work matched to the live roster by the words of its roles: the plan's task
 owners and the role fallback team, against the roles the skills catalog
-ships (Significant-Gravitas/skills-catalog, experts/*.yml)."""
+ships (autogpt_platform/catalog/experts/*.yml)."""
 
 import pytest
 

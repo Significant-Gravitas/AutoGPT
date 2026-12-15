@@ -40,6 +40,9 @@ type Props = {
   selectedCredentials?: CredentialsMetaInput;
   siblingInputs?: Record<string, any>;
   onSelectCredentials: (newValue?: CredentialsMetaInput) => void;
+  /** Called instead of onSelectCredentials for a change the input makes by
+   *  itself, as when it lets go of a key it can't offer or picks its only key. */
+  onAutoSelectCredentials?: (newValue?: CredentialsMetaInput) => void;
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
   isOptional?: boolean;
@@ -54,6 +57,7 @@ export function CredentialsInput({
   className,
   selectedCredentials: selectedCredential,
   onSelectCredentials: onSelectCredential,
+  onAutoSelectCredentials: onAutoSelectCredential,
   siblingInputs,
   onLoaded,
   readOnly = false,
@@ -66,6 +70,7 @@ export function CredentialsInput({
     schema,
     selectedCredential,
     onSelectCredential,
+    onAutoSelectCredential,
     siblingInputs,
     onLoaded,
     readOnly,
@@ -155,6 +160,7 @@ export function CredentialsInput({
         showTitle={showTitle}
         readOnly={readOnly}
         variant={variant}
+        listsSingleKey={!autoSelect}
       />
 
       {!readOnly && (

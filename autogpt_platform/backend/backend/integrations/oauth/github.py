@@ -1,4 +1,4 @@
-import time
+from time import time
 from typing import ClassVar, Optional
 from urllib.parse import urlencode
 
@@ -10,7 +10,6 @@ from .base import BaseOAuthHandler, parse_granted_scopes
 from .refresh_failure import OAuthTokenRequestError
 
 
-# --8<-- [start:GithubOAuthHandlerExample]
 class GitHubOAuthHandler(BaseOAuthHandler):
     """
     Based on the documentation at:
@@ -112,7 +111,7 @@ class GitHubOAuthHandler(BaseOAuthHandler):
 
         username = await self._request_username(token_data["access_token"])
 
-        now = int(time.time())
+        now = int(time())
         new_credentials = OAuth2Credentials(
             provider=self.PROVIDER_NAME,
             title=current_credentials.title if current_credentials else None,
@@ -158,6 +157,3 @@ class GitHubOAuthHandler(BaseOAuthHandler):
         # Get the login (username)
         resp = response.json()
         return resp.get("login")
-
-
-# --8<-- [end:GithubOAuthHandlerExample]

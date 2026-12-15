@@ -13,10 +13,12 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 export function AccountMenuOrgList() {
   const { orgs, teams, activeOrg, activeTeam, switchOrg, switchTeam } =
     useOrgTeamSwitcher();
+  const canCreateOrganization = useGetFlag(Flag.SHOW_ORG_SETTINGS);
 
   // UI-only for now. To wire this up: call the generated
   // `usePostV2CreateOrganization` hook (POST /api/orgs) with a
@@ -27,7 +29,7 @@ export function AccountMenuOrgList() {
     // TODO: connect to backend (usePostV2CreateOrganization) + revalidate orgs.
   }
 
-  const createOrgButton = (
+  const createOrgButton = canCreateOrganization ? (
     <button
       type="button"
       className="flex w-full items-center gap-2 rounded-lg bg-surface-hover px-2 py-1.5 text-body text-foreground-body hover:bg-surface-active"
@@ -39,7 +41,7 @@ export function AccountMenuOrgList() {
       </span>
       <span className="flex-1 truncate text-left">Create organization</span>
     </button>
-  );
+  ) : null;
 
   if (orgs.length === 0) {
     return (
@@ -62,6 +64,7 @@ export function AccountMenuOrgList() {
           <button
             key={org.id}
             type="button"
+            aria-current={org.id === activeOrg?.id ? "true" : undefined}
             className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-body text-foreground-body hover:bg-surface-hover"
             onClick={() => switchOrg(org.id)}
           >
@@ -96,6 +99,7 @@ export function AccountMenuOrgList() {
               <button
                 key={team.id}
                 type="button"
+                aria-current={team.id === activeTeam?.id ? "true" : undefined}
                 className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-body text-foreground-body hover:bg-surface-hover"
                 onClick={() => switchTeam(team.id)}
               >

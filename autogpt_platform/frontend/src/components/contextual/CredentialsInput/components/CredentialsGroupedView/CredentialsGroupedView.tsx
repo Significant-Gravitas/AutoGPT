@@ -18,6 +18,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 const SYSTEM_SECTION = "system-credentials";
 const NO_NODE_CREDENTIALS: CredentialsMetaInput[] = [];
 const NO_CLEARED_FIELDS: string[] = [];
+const NO_FIELDS_TO_PICK: Record<string, string> = {};
 
 type Props = {
   credentialFields: CredentialField[];
@@ -27,12 +28,19 @@ type Props = {
   onCredentialChange: (key: string, value?: CredentialsMetaInput) => void;
   /** Called instead of onCredentialChange for a key the view picks itself. */
   onAutoSelect?: (key: string, value: CredentialsMetaInput) => void;
+  /**
+   * Called instead of onCredentialChange for a change a field's picker makes
+   * by itself, as when it lets go of a key it can't offer.
+   */
+  onPickerChange?: (key: string, value?: CredentialsMetaInput) => void;
   /** The credentials picked on the workflow's steps; a field starts on the user's own key among them. */
   nodeCredentials?: CredentialsMetaInput[];
   /** The steps' keys couldn't be read: a field the user has a key of their own for is left for them to pick. */
   nodeCredentialsUnknown?: boolean;
   /** Fields the user set to none: nothing fills them again. */
   clearedFields?: string[];
+  /** Fields left for the user to pick a key for, e.g. one whose key was deleted, each with the provider of the key it had: shown, and never filled for them. One open to several providers offers that provider's keys. */
+  fieldsToPick?: Record<string, string>;
 };
 
 export function CredentialsGroupedView({
@@ -42,9 +50,11 @@ export function CredentialsGroupedView({
   inputValues,
   onCredentialChange,
   onAutoSelect,
+  onPickerChange,
   nodeCredentials = NO_NODE_CREDENTIALS,
   nodeCredentialsUnknown = false,
   clearedFields = NO_CLEARED_FIELDS,
+  fieldsToPick = NO_FIELDS_TO_PICK,
 }: Props) {
   const {
     visibleFields,
@@ -61,9 +71,10 @@ export function CredentialsGroupedView({
     nodeCredentials,
     nodeCredentialsUnknown,
     clearedFields,
+    fieldsToPick,
   });
 
-  function renderField({ key, schema, pickerSchema }: PickerField) {
+  function renderField({ key, schema, pickerSchema, autoSelect }: PickerField) {
     const isOptional = !requiredCredentials.has(key);
     if (!pickerSchema) {
       return (
@@ -82,9 +93,12 @@ export function CredentialsGroupedView({
         onSelectCredentials={(value) => {
           handleFieldChange(key, value);
         }}
+        onAutoSelectCredentials={
+          onPickerChange && ((value) => onPickerChange(key, value))
+        }
         siblingInputs={inputValues}
         isOptional={isOptional}
-        autoSelect={!clearedFields.includes(key)}
+        autoSelect={autoSelect}
       />
     );
   }

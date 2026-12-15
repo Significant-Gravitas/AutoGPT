@@ -208,8 +208,8 @@ test("the edit dialog says which timezone its time is in", async () => {
 
   render(<SelectedScheduleView agent={agent} scheduleId="schedule-id" />);
 
-  const [editButton] = await screen.findAllByRole("button", {
-    name: /edit schedule/i,
+  const editButton = await screen.findByRole("button", {
+    name: /^edit schedule$/i,
   });
   await userEvent.setup().click(editButton);
 
@@ -220,4 +220,49 @@ test("the edit dialog says which timezone its time is in", async () => {
       `Time in ${getTimezoneDisplayName("America/New_York")}`,
     ),
   ).toBeDefined();
+});
+
+test("the edit dialog announces a weekly schedule left with no day", async () => {
+  const agent = getGetV2GetLibraryAgentResponseMock({
+    id: "agent-id",
+    graph_id: "graph-id",
+    graph_version: 1,
+    name: "Scheduled Agent",
+    input_schema: { properties: {} },
+    credentials_input_schema: { properties: {} },
+  });
+  server.use(
+    getGetV1GetUserTimezoneMockHandler({ timezone: "UTC" }),
+    http.get("/api/proxy/api/graphs/:graphId/schedules", ({ params }) =>
+      HttpResponse.json([
+        {
+          id: "schedule-id",
+          name: "Monday run",
+          user_id: "user-id",
+          graph_id: params.graphId,
+          graph_version: 1,
+          cron: "0 8 * * 1",
+          timezone: "UTC",
+          next_run_time: "2030-01-14T08:00:00Z",
+          input_data: {},
+          input_credentials: {},
+        },
+      ]),
+    ),
+  );
+
+  render(<SelectedScheduleView agent={agent} scheduleId="schedule-id" />);
+
+  const user = userEvent.setup();
+  const editButton = await screen.findByRole("button", {
+    name: /^edit schedule$/i,
+  });
+  await user.click(editButton);
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("checkbox", { name: "Mo" }));
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+  expect((await within(dialog).findByRole("alert")).textContent).toBe(
+    "Pick at least one day",
+  );
 });
