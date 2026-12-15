@@ -382,6 +382,20 @@ async def test_unified_hybrid_search_ranks_by_a_bounded_number_of_terms(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_prefix_rank_reads_the_match_s_own_tokens():
+    """``to_tsvector`` of the raw text emits lexemes the tokens never produce
+    (``email-sender`` adds ``email-send``), and the rank would then require one
+    of every row the match accepted. Measured against Postgres in
+    ``embeddings_e2e_test``."""
+    with _patched_search([]) as mock_query:
+        await unified_hybrid_search(query="email-sender", prefix_match=True)
+
+    _, match_param, rank_param = mock_query.call_args[0][:3]
+    assert match_param == "email:* & sender:*"
+    assert rank_param == "email sender"
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "lexical_query", [None, "word " * 2_000], ids=["query", "lexical_query"]
 )

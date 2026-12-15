@@ -256,8 +256,9 @@ async def unified_hybrid_search(
     # compatibility; callers (e.g. library similarity search) override
     # when ``plainto_tsquery``'s AND semantics over a long natural goal
     # would zero out every match.
-    lexical_query, _ = bound_search_query(lexical_query or query, user_id=user_id)
-    lexical_query = lexical_query or query
+    # Silent: ``query`` above already reported, and the one caller that sets
+    # this cuts it itself, so a single search never reports two cuts.
+    lexical_query = truncate_search_text(lexical_query or query) or query
 
     # Lexical matching mode. ``plainto_tsquery`` matches whole words only,
     # which is wrong for search-as-you-type callers (e.g. /search/global):
@@ -268,11 +269,13 @@ async def unified_hybrid_search(
     # lexical hits and falls back to the semantic signal.
     lexical_fn = "plainto_tsquery"
     lexical_tsquery = lexical_query
+    lexical_rank_text = lexical_query
     if prefix_match:
         tokens = tokenize(lexical_query)
         if tokens:
             lexical_fn = "to_tsquery"
             lexical_tsquery = " & ".join(f"{t}:*" for t in tokens)
+            lexical_rank_text = " ".join(tokens)
 
     if page < 1:
         page = 1
@@ -335,12 +338,14 @@ async def unified_hybrid_search(
     query_param = f"${param_idx}"
     param_idx += 1
 
-    # The rank takes its lexemes from the words themselves, as the match does.
-    # Reading them off the built ``term:*`` string would stem them a second time
-    # (``agreed`` matches as ``agre`` and would rank as ``agr``, a wider prefix).
+    # In prefix mode the rank reads the match's own tokens, so both sides derive
+    # the same lexemes. The built ``term:*`` string stems each word twice
+    # (``agreed`` matches as ``agre``, ranks as ``agr``), and the raw text emits
+    # lexemes the tokens never produce (``email-sender`` adds ``email-send``,
+    # which the rank would then require of every row the match accepted).
     rank_param = query_param
     if lexical_fn == "to_tsquery":
-        params.append(lexical_query)
+        params.append(lexical_rank_text)
         rank_param = f"${param_idx}"
         param_idx += 1
     rank_tsquery = lexical_rank_tsquery_sql(
@@ -560,7 +565,7 @@ def bound_search_query(query: str, *, user_id: str | None = None) -> tuple[str, 
     backstop, where an already-bounded query reports nothing.
     """
     stripped = query.strip()
-    bounded = truncate_search_text(query)
+    bounded = truncate_search_text(stripped)
     if bounded == stripped:
         return bounded, False
     logger.error(

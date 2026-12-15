@@ -21,6 +21,7 @@ from backend.api.features.search.embeddings import EMBEDDING_DIM
 from backend.api.features.search.hybrid_search import (
     MAX_LEXICAL_RANK_TERMS,
     lexical_rank_tsquery_sql,
+    tokenize,
     unified_hybrid_search,
 )
 from backend.api.features.store import db as store_db
@@ -709,6 +710,10 @@ async def test_the_rank_tsquery_holds_a_bounded_number_of_terms(
         ("ai writ", "to_tsquery", "ai:* & writ:*"),
         # A word the match stems: the rank must stem it once, not twice.
         ("agreed", "to_tsquery", "agreed:*"),
+        # A hyphenated word, through the engine's own tokenizer: ``to_tsvector``
+        # of the raw text would add the joined ``email-send``, which the rank
+        # would then require of every row the match accepted.
+        (" ".join(tokenize("email-sender")), "to_tsquery", "email:* & sender:*"),
         ("o'neil http://example.com/it's", "plainto_tsquery", None),
     ],
 )
