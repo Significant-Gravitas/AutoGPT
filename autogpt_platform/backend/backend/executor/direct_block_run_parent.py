@@ -195,7 +195,9 @@ async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
         block_id, input_data, execute_kwargs, attribution = pickle.loads(request)
         posthog_client.restore_attribution(attribution)
         block = get_blocks()[block_id]()
-        outputs = await _collect(block.execute(input_data, **execute_kwargs))
+        outputs = await _collect(
+            block.execute(input_data, **execute_kwargs), execute_kwargs.get("user_id")
+        )
         body = encode_outputs(outputs)
     except Exception as error:
         try:
@@ -206,6 +208,7 @@ async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
             # The error's traceback still holds what the block allocated.
             return out_of_memory
     if len(body) > DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE:
+        _log_output_limit_hit(execute_kwargs.get("user_id"), len(body))
         return _failure(str(_OutputTooLargeError()), value_error=True)
     return FRAME_HEADER.pack(OUTPUTS, len(body)) + body
 
@@ -239,16 +242,33 @@ def encode_outputs(outputs: CompletedBlockOutput) -> bytes:
     return bytes(JSONResponse(content).body)
 
 
-async def _collect(outputs: BlockOutput) -> CompletedBlockOutput:
+async def _collect(outputs: BlockOutput, user_id: str | None) -> CompletedBlockOutput:
     collected: CompletedBlockOutput = defaultdict(list)
     size = 0
     async for name, data in outputs:
         # Counted as they arrive, so a block is stopped once it passes the limit.
         size += len(_OUTPUT.dump_json(data, by_alias=True))
         if size > DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE:
+            _log_output_limit_hit(user_id, size)
             raise _OutputTooLargeError()
         collected[name].append(data)
     return collected
+
+
+def _log_output_limit_hit(user_id: str | None, measured: int) -> None:
+    """At ERROR, the level the backend's Sentry integration turns into an event,
+    so a user meeting this limit is not left unseen. Never the block's output."""
+    logger.error(
+        "A direct block run passed its output limit",
+        extra={
+            "json_fields": {
+                "user_id": user_id,
+                "limit": "direct_block_execution_max_output_size",
+                "limit_bytes": DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE,
+                "measured_bytes": measured,
+            }
+        },
+    )
 
 
 class _OutputTooLargeError(ValueError):

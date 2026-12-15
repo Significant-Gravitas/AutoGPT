@@ -1,4 +1,7 @@
 import asyncio
+import logging
+from asyncio import CancelledError
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from unittest.mock import AsyncMock, call, patch
@@ -12,6 +15,7 @@ from backend.blocks.rss import (
     ReadRSSFeedBlock,
     RSSEntry,
 )
+from backend.data.execution import ExecutionContext
 from backend.util.request_test_helpers import serve, trust_endpoints
 
 RSS_WITH_MISSING_FIELDS = """<?xml version="1.0"?>
@@ -175,6 +179,52 @@ async def test_continuous_mode_outputs_each_entry_once(monkeypatch, polls, expec
                 polled.append([e.title for e in value])
 
     assert polled == expected
+
+
+@pytest.mark.parametrize(
+    "polling_rate, run_continuously, hits",
+    [(1, True, 1), (60, True, 0), (1, False, 0)],
+    ids=["raised", "at the floor", "run once"],
+)
+async def test_the_polling_floor_reports_its_hit_once_a_run(
+    monkeypatch, caplog, polling_rate, run_continuously, hits
+):
+    """The floor replaces a saved rate once a run, so one record names the read;
+    a rate at the floor and a run-once read leave none."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    block = ReadRSSFeedBlock()
+    monkeypatch.setattr(
+        block,
+        "parse_feed",
+        AsyncMock(return_value={"entries": [_feed_entry("a", now)]}),
+    )
+    monkeypatch.setattr(
+        "backend.blocks.rss.sleep", AsyncMock(side_effect=[None, CancelledError])
+    )
+    input_data = ReadRSSFeedBlock.Input(
+        rss_url="https://example.com/rss",
+        polling_rate=polling_rate,
+        run_continuously=run_continuously,
+    )
+
+    with caplog.at_level(logging.ERROR):
+        with suppress(CancelledError):
+            async for _ in block.run(
+                input_data, execution_context=ExecutionContext(user_id="user-a")
+            ):
+                pass
+
+    records = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(records) == hits
+    for record in records:
+        assert record.getMessage() == (
+            "A continuous RSS read waits the least allowed time, not its saved rate"
+        )
+        fields = record.json_fields  # type: ignore[attr-defined]
+        assert fields["user_id"] == "user-a"
+        assert fields["limit"] == "rss_min_polling_rate_seconds"
+        assert fields["limit_seconds"] == ReadRSSFeedBlock.MIN_POLLING_RATE_SECONDS
+        assert fields["saved_seconds"] == polling_rate
 
 
 async def test_a_poll_outputs_two_entries_that_share_a_key():

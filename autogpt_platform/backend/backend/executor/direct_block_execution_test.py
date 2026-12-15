@@ -6,6 +6,7 @@ import errno
 import gc
 import gzip
 import json
+import logging
 import os
 import signal
 import sys
@@ -513,6 +514,33 @@ async def test_a_run_is_stopped_once_its_output_passes_the_limit(
 
     # Each piece is 65,538 bytes of JSON, so the 16th passes 1 MB and is the last.
     assert written.read_text() == "." * 16 + "closed"
+
+
+@pytest.mark.asyncio
+async def test_the_output_limit_reports_every_hit(
+    monkeypatch: pytest.MonkeyPatch, caplog
+):
+    """A run the limit stops leaves a record an alert can select, naming who hit
+    which limit and by how much. In process: a forked run logs in its own."""
+    monkeypatch.setattr(
+        direct_block_run_parent, "DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE", 2**10
+    )
+
+    async def outputs():
+        yield "out", "x" * 2**11
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(ValueError, match="larger than 0 MB"):
+            await direct_block_run_parent._collect(outputs(), "user-a")
+
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert record.getMessage() == "A direct block run passed its output limit"
+    fields = record.json_fields  # type: ignore[attr-defined]
+    assert fields["user_id"] == "user-a"
+    assert fields["limit"] == "direct_block_execution_max_output_size"
+    assert fields["limit_bytes"] == 2**10
+    assert fields["measured_bytes"] > 2**10
+    assert "x" * 64 not in caplog.text
 
 
 def test_runs_are_refused_once_the_run_parent_has_exited(run_parent):

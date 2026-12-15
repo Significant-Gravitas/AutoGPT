@@ -20,6 +20,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
 from backend.util.request import Requests
 
@@ -147,8 +148,23 @@ class ReadRSSFeedBlock(Block):
             logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
             return {"entries": []}
 
-    async def run(self, input_data: Input, **kwargs) -> BlockOutput:
+    async def run(
+        self,
+        input_data: Input,
+        *,
+        execution_context: ExecutionContext | None = None,
+        **kwargs,
+    ) -> BlockOutput:
         keep_going = True
+        if (
+            input_data.run_continuously
+            and input_data.polling_rate < self.MIN_POLLING_RATE_SECONDS
+        ):
+            _log_polling_floor_hit(
+                input_data.polling_rate,
+                self.MIN_POLLING_RATE_SECONDS,
+                execution_context.user_id if execution_context else None,
+            )
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=input_data.time_period)
         # Entries earlier polls output, by a hash of their id, link, title and
         # summary; a poll's own join at its end, so it keeps its own duplicates.
@@ -203,6 +219,22 @@ class ReadRSSFeedBlock(Block):
             output = {key: date for key, date in output.items() if date >= cutoff}
             if input_data.run_continuously:
                 await sleep(max(input_data.polling_rate, self.MIN_POLLING_RATE_SECONDS))
+
+
+def _log_polling_floor_hit(saved_rate: int, floor: int, user_id: str | None) -> None:
+    """At ERROR, the level the backend's Sentry integration turns into an event, so
+    a read whose saved rate the floor replaces is not left unseen. Once per run."""
+    logging.error(
+        "A continuous RSS read waits the least allowed time, not its saved rate",
+        extra={
+            "json_fields": {
+                "user_id": user_id,
+                "limit": "rss_min_polling_rate_seconds",
+                "limit_seconds": floor,
+                "saved_seconds": saved_rate,
+            }
+        },
+    )
 
 
 def _preamble_is_short(utf8: bytes) -> bool:

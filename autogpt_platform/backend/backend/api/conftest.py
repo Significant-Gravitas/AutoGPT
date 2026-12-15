@@ -69,7 +69,8 @@ class _RunsInProcess:
         )
         async with asyncio.timeout(timeout):
             outputs = await direct_block_run_parent._collect(
-                block.execute(input_data, **execute_kwargs)
+                block.execute(input_data, **execute_kwargs),
+                execute_kwargs.get("user_id"),
             )
         return direct_block_run_parent.encode_outputs(outputs)
 
