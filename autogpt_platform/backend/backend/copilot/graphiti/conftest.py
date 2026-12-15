@@ -383,17 +383,24 @@ async def seeded_graph(
 
 @pytest.fixture(autouse=True)
 def memory_storage_boundary(request, monkeypatch):
-    if request.node.get_closest_marker("integration"):
-        return
-    from backend.copilot.graphiti import scope_resolution
+    """Stand-ins for what the memory code reads from Postgres through the
+    database manager, which no test here runs. Every test gets one for the
+    memory registry (`backend.data.memory_scope`). An integration test reads
+    and writes FalkorDB alone, so it also gets one for the check that the
+    owner may still write where the memory lives
+    (`has_live_resource_access`), which lets them. Both are tested against
+    Postgres: `org_scope_integration_test` overrides this fixture, and
+    `ingest_checked_db_test` keeps the real check."""
+    from backend.copilot.graphiti import ingest, scope_resolution
     from backend.data import db_accessors
 
     memory_store = MagicMock()
     memory_store.get_personal_memory_organization = AsyncMock(return_value="org-1")
     memory_store.register_memory_scope = AsyncMock()
     memory_store.list_memory_scopes = AsyncMock(return_value=[])
-    monkeypatch.setattr(scope_resolution, "memory_db", lambda: memory_store)
-    monkeypatch.setattr(db_accessors, "memory_db", lambda: memory_store)
-    from backend.copilot.graphiti import ingest
-
-    monkeypatch.setattr(ingest, "memory_db", lambda: memory_store)
+    for module in (scope_resolution, db_accessors, ingest):
+        monkeypatch.setattr(module, "memory_db", lambda: memory_store)
+    if request.node.get_closest_marker("integration"):
+        access = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+        for module in (scope_resolution, ingest):
+            monkeypatch.setattr(module, "credit_db", lambda: access)
