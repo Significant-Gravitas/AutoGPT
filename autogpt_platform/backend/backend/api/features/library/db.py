@@ -2,7 +2,7 @@ import asyncio
 import itertools
 import logging
 from collections.abc import Mapping
-from typing import Literal, LiteralString, Optional, cast
+from typing import Literal, LiteralString, NoReturn, Optional, cast
 
 import fastapi
 import prisma.enums
@@ -2441,7 +2441,9 @@ async def create_preset(
         isActive=preset.is_active,
         webhookId=webhook_id,
         InputPresets={
-            "create": preset_input_rows({**preset.inputs, **preset.credentials}),
+            "create": preset_input_rows(
+                {**preset.inputs, **preset.credentials}, user_id=user_id
+            ),
         },
     )
     if organization_id:
@@ -2624,7 +2626,8 @@ async def update_preset(
                             key: creds_meta.model_dump(exclude_none=True)
                             for key, creds_meta in credentials.items()
                         },
-                    }
+                    },
+                    user_id=user_id,
                 ),
             }
             # Existing InputPresets must be deleted, in a separate query
@@ -2660,10 +2663,10 @@ def check_preset_text(name: Optional[str], description: Optional[str]) -> None:
 
 
 def preset_input_rows(
-    entries: Mapping[str, object],
+    entries: Mapping[str, object], *, user_id: str
 ) -> list[prisma.types.AgentNodeExecutionInputOutputCreateWithoutRelationsInput]:
     """One row per name, bounded here rather than at each caller."""
-    check_preset_inputs(entries)
+    check_preset_inputs(entries, user_id=user_id)
     return [
         prisma.types.AgentNodeExecutionInputOutputCreateWithoutRelationsInput(
             name=name, data=SafeJson(data)
@@ -2672,22 +2675,26 @@ def preset_input_rows(
     ]
 
 
-def check_preset_inputs(entries: Mapping[str, object]) -> None:
+def check_preset_inputs(entries: Mapping[str, object], *, user_id: str) -> None:
     """The bounds on what one preset's inputs may be: how many, how big, and how
     many JSON values they hold."""
     check_preset_input_count(entries)
     payload = json_dumps(entries)
     payload_bytes = len(payload.encode())
     if payload_bytes > MAX_PRESET_INPUT_BYTES:
-        raise InvalidInputError(
-            f"A preset's inputs hold at most {MAX_PRESET_INPUT_BYTES} bytes, "
-            f"got {payload_bytes}"
+        _refuse_preset_inputs(
+            "bytes",
+            user_id=user_id,
+            measured=payload_bytes,
+            limit=MAX_PRESET_INPUT_BYTES,
         )
     values = _json_value_count(json_loads(payload))
     if values > MAX_PRESET_INPUT_VALUES:
-        raise InvalidInputError(
-            f"A preset's inputs hold at most {MAX_PRESET_INPUT_VALUES} values, "
-            f"got {values}"
+        _refuse_preset_inputs(
+            "values",
+            user_id=user_id,
+            measured=values,
+            limit=MAX_PRESET_INPUT_VALUES,
         )
 
 
@@ -2711,6 +2718,22 @@ def _json_value_count(data: object) -> int:
         elif isinstance(value, list):
             pending.extend(value)
     return count
+
+
+def _refuse_preset_inputs(
+    unit: Literal["bytes", "values"], *, user_id: str, measured: int, limit: int
+) -> NoReturn:
+    """Log the hit before refusing it: Sentry's logging integration raises an
+    event at ERROR and above. The inputs are the user's, so only sizes go."""
+    logger.error(
+        f"Refused a preset's inputs: over the {unit} bound",
+        extra={
+            "json_fields": {"user_id": user_id, "measured": measured, "limit": limit}
+        },
+    )
+    raise InvalidInputError(
+        f"A preset's inputs hold at most {limit} {unit}, got {measured}"
+    )
 
 
 async def check_preset_count(user_id: str, tx: prisma.Prisma | None = None) -> None:

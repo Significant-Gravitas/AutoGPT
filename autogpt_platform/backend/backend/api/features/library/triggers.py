@@ -116,7 +116,7 @@ async def setup_triggered_preset(
     # What create_preset stores, checked before any webhook is registered. `payload`
     # is not a row: delivery adds it to the trigger node's mask, counted below.
     db.check_preset_text(name, description)
-    db.check_preset_inputs({**preset_inputs, **agent_credentials})
+    db.check_preset_inputs({**preset_inputs, **agent_credentials}, user_id=user_id)
     await db.check_preset_count(user_id)
 
     # Validate the preset's inputs the same way the executor will — regular
@@ -265,7 +265,7 @@ async def update_triggered_preset(
             stored_inputs = {**graph_inputs, mask_key: trigger_config_with_credentials}
             # What update_preset stores; `payload` is the trigger node's, not a
             # stored row — see setup_triggered_preset.
-            db.check_preset_inputs({**stored_inputs, **credentials})
+            db.check_preset_inputs({**stored_inputs, **credentials}, user_id=user_id)
 
             # Validate as setup does, before the webhook is registered.
             try:
