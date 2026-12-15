@@ -193,6 +193,7 @@ class SQLQueryBlock(Block):
         max_rows: int,
         read_only: bool = True,
         database_type: DatabaseType = DatabaseType.POSTGRES,
+        user_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
         """Execute a SQL query and return (rows, columns, affected_rows, truncated).
 
@@ -207,6 +208,7 @@ class SQLQueryBlock(Block):
             max_rows=max_rows,
             read_only=read_only,
             database_type=database_type,
+            user_id=user_id,
         )
 
     async def run(
@@ -220,7 +222,7 @@ class SQLQueryBlock(Block):
         **_kwargs: Any,
     ) -> BlockOutput:
         # The query's statements are checked in its worker (see execute_query).
-        if error := _query_too_long(input_data.query):
+        if error := _query_too_long(input_data.query, user_id=user_id):
             yield "error", error
             return
 
@@ -270,6 +272,7 @@ class SQLQueryBlock(Block):
                 username=username,
                 port=port,
                 database=db_name,
+                user_id=user_id,
             )
 
         try:
@@ -280,6 +283,7 @@ class SQLQueryBlock(Block):
                 max_rows=input_data.max_rows,
                 read_only=input_data.read_only,
                 database_type=input_data.database_type,
+                user_id=user_id,
             )
             yield "results", results
             yield "columns", columns

@@ -4,6 +4,7 @@ error sanitization, SSRF protection, and read/write mode behavior."""
 import asyncio
 import io
 import json
+import logging
 import os
 import socket
 import sys
@@ -26,8 +27,12 @@ from backend.blocks.sql_query_helpers import (
     _CONNECT_TIMEOUT_SECONDS,
     _MAX_ERROR_LENGTH,
     _MAX_QUERY_LENGTH,
+    ERROR_TRUNCATED_ALERT,
+    QUERY_TOO_LONG_ALERT,
+    RESULT_REFUSED_ALERT,
     DatabaseType,
     QueryWorkerError,
+    ResultTooLarge,
     _configure_session,
     _execute_query,
     _execute_query_in_worker,
@@ -507,6 +512,50 @@ class TestSanitizeError:
 
         assert perf_counter() - started < 5.0
         assert result.endswith("... [truncated]")
+
+
+class TestLimitHitsAreReported:
+    """A limit a user hits is logged at ERROR, the only level Sentry receives."""
+
+    def test_a_refused_query_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+
+        error, _ = _validate_single_statement(
+            "SELECT " + "x" * _MAX_QUERY_LENGTH, user_id="user-1"
+        )
+
+        assert error is not None
+        record = next(r for r in caplog.records if r.message == QUERY_TOO_LONG_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-1"
+        assert fields["limit"] == "sql_query_query_length"
+        assert fields["limit_characters"] == _MAX_QUERY_LENGTH
+        assert fields["measured_characters"] == _MAX_QUERY_LENGTH + 7
+
+    def test_a_cut_error_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+
+        _truncate_error("x" * (_MAX_ERROR_LENGTH + 11), user_id="user-2")
+
+        record = next(r for r in caplog.records if r.message == ERROR_TRUNCATED_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-2"
+        assert fields["limit"] == "sql_query_error_length"
+        assert fields["limit_characters"] == _MAX_ERROR_LENGTH
+        assert fields["measured_characters"] == _MAX_ERROR_LENGTH + 11
+
+    def test_a_query_within_the_limit_is_not_reported(
+        self, caplog: pytest.LogCaptureFixture
+    ):
+        """Only a hit is an event, or every run would page someone."""
+        caplog.set_level(logging.ERROR)
+
+        _validate_single_statement("SELECT 1", user_id="user-3")
+        _truncate_error("short", user_id="user-3")
+
+        assert caplog.records == []
 
 
 # ---------------------------------------------------------------------------
@@ -1845,6 +1894,47 @@ class TestRunInTransactionSQLite:
         assert affected == -1
         assert truncated is False
 
+    def test_a_write_over_the_response_limit_is_rolled_back(self):
+        """A size refusal must mean nothing was written, so a retry is safe."""
+        engine = self._make_sqlite_engine()
+        with engine.connect() as conn:
+            conn = conn.execution_options(isolation_level="AUTOCOMMIT")
+            conn.execute(text("CREATE TABLE t (payload TEXT)"))
+
+            with pytest.raises(ResultTooLarge) as caught:
+                _run_in_transaction(
+                    conn,
+                    "sqlite",
+                    "INSERT INTO t VALUES ('" + "x" * 500 + "') RETURNING payload",
+                    10,
+                    False,
+                    100,
+                )
+
+            assert caught.value.limit_bytes == 100
+            assert caught.value.measured_bytes > 500
+            kept = conn.execute(text("SELECT count(*) FROM t")).fetchone()
+            assert kept is not None and kept[0] == 0
+
+    def test_a_write_within_the_response_limit_commits(self):
+        """The check must not refuse a write that fits."""
+        engine = self._make_sqlite_engine()
+        with engine.connect() as conn:
+            conn = conn.execution_options(isolation_level="AUTOCOMMIT")
+            conn.execute(text("CREATE TABLE t (payload TEXT)"))
+
+            _run_in_transaction(
+                conn,
+                "sqlite",
+                "INSERT INTO t VALUES ('small') RETURNING payload",
+                10,
+                False,
+                2**20,
+            )
+
+            kept = conn.execute(text("SELECT count(*) FROM t")).fetchone()
+            assert kept is not None and kept[0] == 1
+
     def test_fetchmany_truncation(self):
         engine = self._make_sqlite_engine()
         with engine.connect() as conn:
@@ -2029,6 +2119,65 @@ class TestExecuteQueryIntegration:
             assert kwargs["connect_args"]["connect_timeout"] == _CONNECT_TIMEOUT_SECONDS
 
 
+class TestWorkerLimitHitsAreReported:
+    """Sentry runs in the parent, so the parent logs what the worker refused."""
+
+    def test_a_refused_result_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+        answer = json.dumps(
+            {
+                "refused": "Query result is too large (max 16 MB); select fewer rows or columns.",
+                "limit": {
+                    "limit": "sql_query_result_bytes",
+                    "limit_bytes": 16 * 2**20,
+                    "measured_bytes": 20 * 2**20,
+                },
+            }
+        ).encode()
+
+        with pytest.raises(QueryWorkerError):
+            _read_worker_answer(answer, "user-9")
+
+        record = next(r for r in caplog.records if r.message == RESULT_REFUSED_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-9"
+        assert fields["limit"] == "sql_query_result_bytes"
+        assert fields["limit_bytes"] == 16 * 2**20
+        assert fields["measured_bytes"] == 20 * 2**20
+
+    def test_an_error_the_worker_cut_is_reported(
+        self, caplog: pytest.LogCaptureFixture
+    ):
+        caplog.set_level(logging.ERROR)
+        answer = json.dumps(
+            {
+                "error": ["OperationalError", "boom ... [truncated]"],
+                "dbapi": False,
+                "limit": {
+                    "limit": "sql_query_error_length",
+                    "limit_characters": _MAX_ERROR_LENGTH,
+                    "measured_characters": 9_000,
+                },
+            }
+        ).encode()
+
+        with pytest.raises(RuntimeError):
+            _read_worker_answer(answer, "user-9")
+
+        record = next(r for r in caplog.records if r.message == ERROR_TRUNCATED_ALERT)
+        assert record.json_fields["user_id"] == "user-9"
+        assert record.json_fields["measured_characters"] == 9_000
+
+    def test_a_result_that_fits_is_not_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+        answer = json.dumps({"result": [[], [], 0, False]}).encode()
+
+        _read_worker_answer(answer, "user-9")
+
+        assert caplog.records == []
+
+
 # ---------------------------------------------------------------------------
 # The query's worker process, against the test database
 # ---------------------------------------------------------------------------
@@ -2085,6 +2234,11 @@ class TestExecuteQueryInWorker:
         assert len(str(caught.value)) <= _MAX_ERROR_LENGTH + len(" ... [truncated]")
         assert str(caught.value).endswith("... [truncated]")
 
+    @pytest.mark.skipif(
+        sys.platform != "linux",
+        reason="_limit_memory sets RLIMIT_DATA on Linux only, so the 1 GiB "
+        "response cap would let this result through elsewhere",
+    )
     async def test_result_over_the_memory_limit_fails_in_the_worker(self, monkeypatch):
         monkeypatch.setattr(sql_query_helpers, "_WORKER_MEMORY_LIMIT", 32 * 2**20)
         monkeypatch.setattr(sql_query_helpers, "_MAX_RESULT_BYTES", 2**30)

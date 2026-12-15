@@ -79,8 +79,19 @@ _CONNECT_TIMEOUT_SECONDS = 10
 # Longest query accepted, in characters; checked before the query is parsed.
 _MAX_QUERY_LENGTH = 100_000
 
-# Longest database error kept, in characters; the rest is cut before scrubbing.
+# Longest database error kept, in characters; the rest is cut after scrubbing.
 _MAX_ERROR_LENGTH = 4_000
+
+# A limit a user hits must not pass unnoticed, and only ERROR reaches Sentry.
+# Plain stdlib logger: TruncatedLogger appends str(extra) to the message text,
+# which would re-fragment Sentry grouping by the sizes below.
+_limit_logger = logging.getLogger(__name__)
+QUERY_TOO_LONG_ALERT = "SQL Query block refused a query over the length limit"
+ERROR_TRUNCATED_ALERT = "SQL Query block cut a database error over the length limit"
+RESULT_REFUSED_ALERT = "SQL Query block refused a result over the worker's limit"
+
+# What a cut message ends with, and so how the worker tells its parent it cut one.
+_TRUNCATION_MARKER = " ... [truncated]"
 
 # Whole numbers outside the range the JSON serializer (orjson) takes as an int
 # are returned as strings.
@@ -120,6 +131,7 @@ def _sanitize_error(
     username: str = "",
     port: int = 0,
     database: str = "",
+    user_id: str | None = None,
 ) -> str:
     """Remove connection string, credentials, and infrastructure details
     from error messages so they are safe to expose to the LLM.
@@ -187,17 +199,28 @@ def _sanitize_error(
     if database:
         sanitized = re.sub(r"\b" + re.escape(database) + r"\b", "<database>", sanitized)
 
-    return _truncate_error(sanitized)
+    return _truncate_error(sanitized, user_id=user_id)
 
 
-def _truncate_error(error_msg: str) -> str:
+def _truncate_error(error_msg: str, *, user_id: str | None = None) -> str:
     if len(error_msg) <= _MAX_ERROR_LENGTH:
         return error_msg
+    _limit_logger.error(
+        ERROR_TRUNCATED_ALERT,
+        extra={
+            "json_fields": {
+                "user_id": user_id,
+                "limit": "sql_query_error_length",
+                "limit_characters": _MAX_ERROR_LENGTH,
+                "measured_characters": len(error_msg),
+            }
+        },
+    )
     # Cut between words, so the kept text does not end mid-word; with no
     # whitespace to cut on, keep the first characters rather than none.
     whole_words = re.match(r"(?s).*\s", error_msg[: _MAX_ERROR_LENGTH + 1])
     kept = whole_words.group().rstrip() if whole_words else ""
-    return f"{kept or error_msg[:_MAX_ERROR_LENGTH]} ... [truncated]".lstrip()
+    return f"{kept or error_msg[:_MAX_ERROR_LENGTH]}{_TRUNCATION_MARKER}".lstrip()
 
 
 def _extract_keyword_tokens(parsed: sqlparse.sql.Statement) -> list[str]:
@@ -310,13 +333,15 @@ def _validate_query_is_read_only(stmt: sqlparse.sql.Statement) -> str | None:
 
 def _validate_single_statement(
     query: str,
+    *,
+    user_id: str | None = None,
 ) -> tuple[str | None, sqlparse.sql.Statement | None]:
     """Validate that the query contains exactly one non-empty SQL statement.
 
     Returns (error_message, parsed_statement). If error_message is not None,
     the query is invalid and parsed_statement will be None.
     """
-    if too_long := _query_too_long(query):
+    if too_long := _query_too_long(query, user_id=user_id):
         return too_long, None
 
     stripped = query.strip().rstrip(";").strip()
@@ -343,8 +368,20 @@ def _validate_single_statement(
     return None, statements[0]
 
 
-def _query_too_long(query: str) -> str | None:
+def _query_too_long(query: str, *, user_id: str | None = None) -> str | None:
     if len(query) > _MAX_QUERY_LENGTH:
+        # Both callers come through here, so neither refuses a query silently.
+        _limit_logger.error(
+            QUERY_TOO_LONG_ALERT,
+            extra={
+                "json_fields": {
+                    "user_id": user_id,
+                    "limit": "sql_query_query_length",
+                    "limit_characters": _MAX_QUERY_LENGTH,
+                    "measured_characters": len(query),
+                }
+            },
+        )
         return f"Query is too long (max {_MAX_QUERY_LENGTH:,} characters)."
     return None
 
@@ -445,6 +482,7 @@ def _run_in_transaction(
     query: str,
     max_rows: int,
     read_only: bool,
+    max_result_bytes: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
     """Execute a query inside an explicit transaction, returning results.
 
@@ -472,6 +510,15 @@ def _run_in_transaction(
             pass
         raise
     else:
+        # A write is measured before it commits, so the size refusal always means
+        # nothing was written and the caller can retry it safely. Read-only work
+        # rolls back anyway, and _serve_query measures that against the same limit.
+        answer = (results, columns, affected, truncated)
+        if not read_only and max_result_bytes is not None:
+            measured = len(json.dumps({"result": answer}, default=_json_default))
+            if measured > max_result_bytes:
+                conn.execute(text("ROLLBACK"))
+                raise ResultTooLarge(measured, max_result_bytes)
         conn.execute(text("ROLLBACK" if read_only else "COMMIT"))
     return results, columns, affected, truncated
 
@@ -483,6 +530,7 @@ def _execute_query(
     max_rows: int,
     read_only: bool = True,
     database_type: DatabaseType = DatabaseType.POSTGRES,
+    max_result_bytes: int | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
     """Execute a SQL query and return (rows, columns, affected_rows, truncated).
 
@@ -514,7 +562,12 @@ def _execute_query(
 
             _configure_session(conn, engine.dialect.name, timeout_ms, read_only)
             return _run_in_transaction(
-                conn, engine.dialect.name, query, max_rows, read_only
+                conn,
+                engine.dialect.name,
+                query,
+                max_rows,
+                read_only,
+                max_result_bytes,
             )
     finally:
         engine.dispose()
@@ -522,6 +575,15 @@ def _execute_query(
 
 class QueryWorkerError(Exception):
     """A query's worker refused it, ran out of memory or stopped without an answer."""
+
+
+class ResultTooLarge(Exception):
+    """A write's result passed the response limit, so the write was rolled back."""
+
+    def __init__(self, measured_bytes: int, limit_bytes: int):
+        super().__init__(f"{measured_bytes} bytes over a {limit_bytes} byte limit")
+        self.measured_bytes = measured_bytes
+        self.limit_bytes = limit_bytes
 
 
 _worker_slots: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
@@ -536,6 +598,7 @@ async def _execute_query_in_worker(
     max_rows: int,
     read_only: bool = True,
     database_type: DatabaseType = DatabaseType.POSTGRES,
+    user_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
     """Check and run the query in a fresh interpreter under a memory limit.
 
@@ -595,7 +658,7 @@ async def _execute_query_in_worker(
         raise QueryWorkerError(
             "The query stopped without a result; it may have run out of memory."
         )
-    return _read_worker_answer(raw)
+    return _read_worker_answer(raw, user_id)
 
 
 def _loop_worker_slots() -> asyncio.Semaphore:
@@ -637,13 +700,26 @@ def _worker_bootstrap() -> str:
 
 def _read_worker_answer(
     raw: bytes,
+    user_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int, bool]:
     answer = json.loads(raw)
     if "result" in answer:
         rows, columns, affected, truncated = answer["result"]
         return rows, columns, affected, truncated
     if "refused" in answer:
+        # The worker names which limit it hit; the log belongs here, because
+        # Sentry is not initialised in the worker and its stderr is discarded.
+        if hit := answer.get("limit"):
+            _limit_logger.error(
+                RESULT_REFUSED_ALERT,
+                extra={"json_fields": {"user_id": user_id, **hit}},
+            )
         raise QueryWorkerError(answer["refused"])
+    if hit := answer.get("limit"):
+        _limit_logger.error(
+            ERROR_TRUNCATED_ALERT,
+            extra={"json_fields": {"user_id": user_id, **hit}},
+        )
     name, message = answer["error"]
     if answer.get("dbapi"):
         raise _rebuilt_error_class(name)(message)
@@ -691,10 +767,31 @@ def _serve_query() -> None:
                 max_rows=request["max_rows"],
                 read_only=request["read_only"],
                 database_type=DatabaseType(request["database_type"]),
+                max_result_bytes=limit,
             )
             answer = json.dumps({"result": result}, default=_json_default)
+    except ResultTooLarge as e:
+        answer = json.dumps(
+            {
+                "refused": _too_large(limit),
+                "limit": {
+                    "limit": "sql_query_result_bytes",
+                    "limit_bytes": e.limit_bytes,
+                    "measured_bytes": e.measured_bytes,
+                },
+            }
+        )
     except MemoryError:
-        answer = json.dumps({"refused": _too_large(limit)})
+        answer = json.dumps(
+            {
+                "refused": _too_large(limit),
+                "limit": {
+                    "limit": "sql_query_worker_memory",
+                    "limit_bytes": request["memory_limit"],
+                    "measured_bytes": None,
+                },
+            }
+        )
     except Exception as e:
         # Scrubbed before the cut, which would otherwise split a name past
         # scrubbing. The pre-resolution hostname never reaches this process.
@@ -707,9 +804,28 @@ def _serve_query() -> None:
             database=url.database or "",
         )
         error = [type(e).__name__, message]
-        answer = json.dumps({"error": error, "dbapi": isinstance(e, DBAPIError)})
+        payload: dict[str, Any] = {
+            "error": error,
+            "dbapi": isinstance(e, DBAPIError),
+        }
+        if message.endswith(_TRUNCATION_MARKER):
+            payload["limit"] = {
+                "limit": "sql_query_error_length",
+                "limit_characters": _MAX_ERROR_LENGTH,
+                "measured_characters": len(str(e)),
+            }
+        answer = json.dumps(payload)
     if len(answer) > limit:
-        answer = json.dumps({"refused": _too_large(limit)})
+        answer = json.dumps(
+            {
+                "refused": _too_large(limit),
+                "limit": {
+                    "limit": "sql_query_result_bytes",
+                    "limit_bytes": limit,
+                    "measured_bytes": len(answer),
+                },
+            }
+        )
     sys.stdout.write(answer)
     sys.stdout.flush()
 
