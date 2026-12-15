@@ -69,7 +69,11 @@ async def test_each_review_committed_during_a_sync_rings_with_the_queue_size(
         await _add_review(user_id, session_id, f"r{unsynced + 1}")
         await asyncio.wait_for(committed.wait(), _TIMEOUT_SECONDS)
 
-    await asyncio.gather(_sync(user_id, session_id), add_arrival())
+    # A TaskGroup cancels and awaits the other task if one fails, so neither is
+    # left holding the barrier or the sync's transaction into teardown.
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(_sync(user_id, session_id))
+        tasks.create_task(add_arrival())
     await _sync(user_id, session_id)
 
     assert [message.badge for message in sent] == list(range(1, unsynced + 3))
