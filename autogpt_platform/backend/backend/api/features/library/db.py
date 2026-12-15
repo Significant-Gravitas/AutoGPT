@@ -1653,48 +1653,67 @@ async def update_graph_in_library(
             new_graph_id=save_key,
         )
 
-    if saved := await _version_saved_under(graph.id, save_key, user_id):
+    saved = await _version_saved_under(
+        graph.id, save_key, user_id, organization_id, team_id
+    )
+    if saved is not None:
         graph_model = saved
     else:
         await refuse_without_access(user_id, organization_id, team_id, "create")
         graph_model = graph_db.make_graph_model(graph, user_id)
         graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
         graph_model = await _with_credentials_checked(graph_model, user_id)
+
+    async def save(
+        saved: graph_db.GraphModel | None,
+    ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+        return await _update_graph_in_library_locked(
+            graph_model,
+            user_id,
+            organization_id,
+            team_id,
+            move_webhook_presets=move_webhook_presets,
+            save_key=save_key,
+            saved=saved,
+        )
+
     async with checked_writes(user_id, organization_id, team_id, "create"):
         async with agent_graph_attachment_barrier(graph.id):
             try:
-                return await _update_graph_in_library_locked(
-                    graph_model,
-                    user_id,
-                    organization_id,
-                    team_id,
-                    move_webhook_presets=move_webhook_presets,
-                    save_key=save_key,
-                )
+                return await save(saved)
             except prisma.errors.UniqueViolationError:
                 # Another send of this save stored the version first: this
                 # one finds it, and finishes what that one may not have.
-                if await _version_saved_under(graph.id, save_key, user_id) is None:
-                    raise
-                return await _update_graph_in_library_locked(
-                    graph_model,
-                    user_id,
-                    organization_id,
-                    team_id,
-                    move_webhook_presets=move_webhook_presets,
-                    save_key=save_key,
+                saved = await _version_saved_under(
+                    graph.id, save_key, user_id, organization_id, team_id
                 )
+                if saved is None:
+                    raise
+                return await save(saved)
 
 
 async def _version_saved_under(
-    graph_id: str, save_key: str | None, user_id: str
+    graph_id: str,
+    save_key: str | None,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
 ) -> graph_db.GraphModel | None:
-    """The version of *graph_id* that *user_id* saved under *save_key*: what a
-    send of a save keyed by it made. None for no key."""
+    """The version of *graph_id* that *user_id* saved under *save_key* in the
+    organization and team, as the database stores them (a version is saved
+    only in its graph's scope): what a send of a save keyed by it made. None
+    for no key."""
     if save_key is None:
         return None
+    organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
     saved = await prisma.models.AgentGraph.prisma().find_first(
-        where={"id": graph_id, "saveKey": save_key, "createdByUserId": user_id}
+        where={
+            "id": graph_id,
+            "saveKey": save_key,
+            "createdByUserId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        }
     )
     if saved is None:
         return None
@@ -1710,11 +1729,14 @@ async def _update_graph_in_library_locked(
     team_id: str | None = None,
     move_webhook_presets: bool = True,
     save_key: str | None = None,
+    saved: graph_db.GraphModel | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
     """Save *graph_model* as the graph's next version, under *save_key*, and
-    point the library entry at it. A version already saved under the key is
-    the one a send of this save made: it is pointed at, and activated, as
-    it would have been, and nothing more is saved."""
+    point the library entry at it. *saved*, the version already saved under
+    the key, is the one a send of this save made: it is pointed at, and
+    activated, as it would have been, and nothing more is saved. Unless a
+    later save has added a newer version since: that save's entry and active
+    version stand, and the answer is this save's version alone."""
     organization_ids = (
         await writable_organization_ids(user_id, organization_id)
         if organization_id is not None
@@ -1746,8 +1768,7 @@ async def _update_graph_in_library_locked(
     if target_library_agent is None:
         raise NotFoundError(f"Library agent not found for graph {graph_model.id}")
 
-    created_graph = await _version_saved_under(graph_model.id, save_key, user_id)
-    if created_graph is None:
+    if saved is None:
         _numbered(
             graph_model,
             max(v.version for v in existing_versions) + 1 if existing_versions else 1,
@@ -1759,6 +1780,12 @@ async def _update_graph_in_library_locked(
             team_id=team_id,
             save_key=save_key,
         )
+    elif any(v.version > saved.version for v in existing_versions):
+        # A resend that arrives after a later save: pointing the entry back
+        # at this version, or activating it, would undo that save.
+        return saved, target_library_agent
+    else:
+        created_graph = saved
 
     library_agent = await update_agent_version_in_library(
         user_id,
@@ -2896,13 +2923,19 @@ async def create_folder(
     """
 
     async def made() -> library_model.LibraryFolder | None:
+        # The scope as the database stores it: a personal organization named
+        # without a team is its default team.
+        stored_org, stored_team = await canonical_personal_scope(
+            organization_id, team_id
+        )
         folder = await prisma.models.LibraryFolder.prisma().find_first(
             where={
                 "id": folder_id,
                 "userId": user_id,
                 "name": name,
-                "organizationId": organization_id,
-                "teamId": team_id,
+                "isDeleted": False,
+                "organizationId": stored_org,
+                "teamId": stored_team,
             }
         )
         return library_model.LibraryFolder.from_db(folder) if folder else None

@@ -90,12 +90,14 @@ def _losing(method: str) -> LosesTheFirstAnswer:
 # ---------- a folder ----------
 
 
-async def _folder(client: Any, me: Account, key: str) -> Any:
+async def _folder(
+    client: Any, me: Account, key: str, *, team_named: bool = True
+) -> Any:
     return await client.create_folder(
         user_id=me.user_id,
         name="Plans",
         organization_id=me.org_id,
-        team_id=me.team_id,
+        team_id=me.team_id if team_named else None,
         folder_id=key,
     )
 
@@ -105,17 +107,19 @@ async def _folders(me: Account) -> list[tuple[str, bool]]:
     return [(row.id, row.isDeleted) for row in rows]
 
 
+@pytest.mark.parametrize("team_named", [True, False], ids=["its-team", "no-team"])
 async def test_a_folder_whose_answer_is_lost_is_made_once(
-    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch, team_named: bool
 ):
-    """The resend finds the folder its first send made, where its name would
-    read as already taken."""
+    """The resend finds the folder its first send made, rather than reading
+    its name as already taken; also when the personal organization is named
+    without a team, which the database stores as its default team."""
     me = await accounts.personal()
     key = str(uuid.uuid4())
     transport = _losing("create_folder")
 
     async with database_manager(monkeypatch, transport) as (client, _):
-        made = await _folder(client, me, key)
+        made = await _folder(client, me, key, team_named=team_named)
 
     assert {
         "lost": transport.lost,
@@ -163,8 +167,8 @@ async def test_a_folder_delete_whose_answer_is_lost_answers_deleted(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
     """The resend finds the folder deleted by its first send and answers as
-    it did, where it was "not found" before; a first send that finds it gone
-    is still refused."""
+    it did, rather than "not found"; a first send that finds it gone is
+    refused."""
     me = await accounts.personal()
     folder = await library_db.create_folder(
         me.user_id, "Plans", organization_id=me.org_id, team_id=me.team_id
@@ -480,6 +484,47 @@ async def test_a_save_whose_answer_is_lost_adds_one_version(
         "versions": [(1, None), (2, first), (3, later)],
         "entries": [3],
         "replaced": [1, 2],
+    }
+
+
+async def _active(graph_id: str) -> list[int]:
+    rows = await prisma.agentgraph.find_many(where={"id": graph_id, "isActive": True})
+    return [row.version for row in rows]
+
+
+async def test_a_save_resent_after_a_later_save_leaves_the_later_one_standing(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Save A lands, then save B, then A's resend: it finds A's version and
+    answers with it, and leaves B's version where B put it, the entry on it
+    and active, rather than pointing them back at A's."""
+    me = await accounts.personal()
+    workflow, _ = await library_db.create_graph_in_library(
+        graph_db.Graph(name="Saved", description=""),
+        me.user_id,
+        organization_id=me.org_id,
+        team_id=me.team_id,
+    )
+    monkeypatch.setattr(library_db, "on_graph_deactivate", AsyncMock())
+    save_a, save_b = str(uuid.uuid4()), str(uuid.uuid4())
+
+    async with database_manager(monkeypatch) as (client, _):
+        first, _ = await _save(client, me, workflow.id, save_a)
+        later, _ = await _save(client, me, workflow.id, save_b)
+        resent, entry = await _save(client, me, workflow.id, save_a)
+
+    assert {
+        "answered": [first.version, later.version, resent.version],
+        "entry answered": entry.graph_version,
+        "versions": await _versions(workflow.id),
+        "entries": await _entries(me, workflow.id),
+        "active": await _active(workflow.id),
+    } == {
+        "answered": [2, 3, 2],
+        "entry answered": 3,
+        "versions": [(1, None), (2, save_a), (3, save_b)],
+        "entries": [3],
+        "active": [3],
     }
 
 
