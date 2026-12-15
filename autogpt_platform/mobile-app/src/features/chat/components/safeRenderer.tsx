@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { cloneElement, isValidElement, type ReactNode } from "react";
 import {
   Linking,
   StyleSheet,
@@ -28,6 +28,8 @@ type SafeStyles = ReturnType<typeof buildSafeStyles>;
 class SafeRenderer extends Renderer {
   private readonly safeStyles: SafeStyles;
   private readonly imagesSeen = new Map<string, number>();
+  private nodeCount = 0;
+  private readonly containersSeen = new Map<string, number>();
 
   constructor(safeStyles: SafeStyles) {
     super();
@@ -35,13 +37,50 @@ class SafeRenderer extends Renderer {
   }
 
   /**
-   * Call before each parse. The library keys every node at random, so a
-   * streaming paragraph would remount its image (closing its viewer, undoing
-   * a tap to show) each time text after it arrives; an image is keyed by its
-   * address and how many times that address came before it in the block.
+   * Call before each parse. The library keys every node with a counter that
+   * never resets, so each streamed update would remount a block's nested
+   * nodes, closing an image's viewer and undoing its tap to show. Keys now
+   * restart with each parse: each kind of container counts on its own, so
+   * text or items streaming in after it leave its key alone, and an image is
+   * keyed by its address and how many times that address came before it.
    */
   startParse() {
     this.imagesSeen.clear();
+    this.nodeCount = 0;
+    this.containersSeen.clear();
+  }
+
+  override getKey(): string {
+    return `node-${this.nodeCount++}`;
+  }
+
+  override paragraph(children: ReactNode[], styles?: ViewStyle): ReactNode {
+    return this.keyedContainer("paragraph", super.paragraph(children, styles));
+  }
+
+  override blockquote(children: ReactNode[], styles?: ViewStyle): ReactNode {
+    return this.keyedContainer("quote", super.blockquote(children, styles));
+  }
+
+  override listItem(children: ReactNode[], styles?: ViewStyle): ReactNode {
+    return this.keyedContainer("item", super.listItem(children, styles));
+  }
+
+  override list(
+    ordered: boolean,
+    li: ReactNode[],
+    listStyle?: ViewStyle,
+    textStyle?: TextStyle,
+    startIndex?: number,
+  ): ReactNode {
+    return this.keyedContainer("list", super.list(ordered, li, listStyle, textStyle, startIndex));
+  }
+
+  private keyedContainer(kind: string, node: ReactNode): ReactNode {
+    if (!isValidElement(node)) return node;
+    const seen = this.containersSeen.get(kind) ?? 0;
+    this.containersSeen.set(kind, seen + 1);
+    return cloneElement(node, { key: `${kind}-${seen}` });
   }
 
   override link(
