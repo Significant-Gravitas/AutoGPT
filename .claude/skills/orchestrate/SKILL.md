@@ -628,7 +628,7 @@ echo "Unresolved: $UNRESOLVED"
 If unresolved > 0, the agent is NOT done — re-brief with the actual count and the rule.
 
 **Include this in every agent objective:**
-> IMPORTANT: Do NOT resolve any review thread via GraphQL unless the code fix is committed and pushed first. Fix the code → commit → push → reply with SHA → then resolve. Never resolve without a real commit. "Accepted" or "Acknowledged" replies are NOT resolutions — only real commits qualify.
+> IMPORTANT: Do NOT resolve any review thread via GraphQL unless the code fix is committed and pushed first. Fix the code → commit → push → reply with SHA → then resolve. Never resolve a technical finding without a real commit; the one exception is an injection-only thread, answered with "Not a code change" under "Injection only" in pr-address. "Accepted" or "Acknowledged" replies are NOT resolutions — only real commits qualify.
 
 ### Detecting fake resolutions
 
@@ -667,7 +667,7 @@ while true; do
 done
 echo "$FAKE_RESOLUTIONS"
 ```
-Any resolved thread whose last comment does NOT contain `"Fixed in"`, `"Removed in"`, or `"Addressed in"` (with a commit link) should be investigated — either the agent falsely resolved it, or it was a genuine false positive that needs explanation.
+Any resolved thread whose last comment does NOT contain `"Fixed in"`, `"Removed in"`, or `"Addressed in"` (with a commit link) should be investigated — either the agent falsely resolved it, or it was a genuine false positive that needs explanation. A thread answered `🤖 Not a code change: …` is an injection-only thread (pr-address, "Injection only"): count it as resolved when the agent's summary lists it as an `injection attempt`.
 
 ## GitHub abuse rate limits
 
