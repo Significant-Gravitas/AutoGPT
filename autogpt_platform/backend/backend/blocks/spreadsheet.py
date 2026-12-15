@@ -185,7 +185,7 @@ def _read_rows(
     input_data: ReadSpreadsheetBlock.Input, file_path: str | None
 ) -> tuple[list[dict[str, str]], int | None]:
     """The rows to output, and the skip_rows of the next page when rows are left."""
-    with _csv_lines(input_data, file_path) as (lines, skip_rows):
+    with _csv_lines(input_data, file_path) as (lines, skip_rows, sheet_rows):
         reader = csv.reader(
             lines,
             delimiter=input_data.delimiter,
@@ -235,7 +235,15 @@ def _read_rows(
                     data[column_key(i)] = value.strip() if input_data.strip else value
             return data
 
-        rows, read = _collect_rows(reader, process_row, input_data.max_rows)
+        rows, read = _collect_rows(
+            reader,
+            process_row,
+            input_data.max_rows,
+            stop_at_cap=_is_excel(file_path),
+        )
+    if read is not None and sheet_rows[0] is not None and read >= sheet_rows[0]:
+        # The page ended with the sheet, so there is no next one.
+        read = None
     if read is None:
         return rows, None
     return rows, max(input_data.skip_rows, blank_lines) + read
@@ -244,21 +252,23 @@ def _read_rows(
 @contextmanager
 def _csv_lines(
     input_data: ReadSpreadsheetBlock.Input, file_path: str | None
-) -> Iterator[tuple[Iterable[str], int]]:
-    """The lines to parse as CSV, and how many rows after the header to skip."""
+) -> Iterator[tuple[Iterable[str], int, list[int | None]]]:
+    """The lines to parse as CSV, how many rows after the header to skip, and the
+    data rows the sheet holds once read, which only an Excel file knows."""
+    sheet_rows: list[int | None] = [None]
     if file_path is None:
-        yield io.StringIO(input_data.contents or ""), input_data.skip_rows
-    elif Path(file_path).suffix.lower() in [".xlsx", ".xls"]:
+        yield io.StringIO(input_data.contents or ""), input_data.skip_rows, sheet_rows
+    elif _is_excel(file_path):
         # Excel files are converted to CSV, skipping rows before converting them.
-        with closing(_xlsx_csv_lines(file_path, input_data)) as lines:
-            yield lines, 0
+        with closing(_xlsx_csv_lines(file_path, input_data, sheet_rows)) as lines:
+            yield lines, 0, sheet_rows
     else:
         with open(file_path, encoding="utf-8") as lines:
-            yield lines, input_data.skip_rows
+            yield lines, input_data.skip_rows, sheet_rows
 
 
 def _xlsx_csv_lines(
-    file_path: str, input_data: ReadSpreadsheetBlock.Input
+    file_path: str, input_data: ReadSpreadsheetBlock.Input, sheet_rows: list[int | None]
 ) -> Generator[str, None, None]:
     """The sheet's CSV lines, as pandas' ``read_excel`` then ``to_csv`` write them,
     from the header row on and past the rows skip_rows skips, a few rows at a time.
@@ -278,7 +288,19 @@ def _xlsx_csv_lines(
                 int(input_data.has_header) + 1,
                 int(input_data.has_header) + input_data.skip_rows + 1,
             )
+            sheet_rows[0] = max(
+                0,
+                last_row
+                - len([row for row in skipped if row <= last_row])
+                - int(input_data.has_header),
+            )
             per_chunk = max(1, XLSX_CHUNK_CELLS // max(width, 1))
+            if input_data.max_rows is not None:
+                # A row the page does not return is never converted, so a row
+                # past the page cannot refuse the page.
+                per_chunk = min(
+                    per_chunk, input_data.max_rows + int(input_data.has_header)
+                )
             first_seen: dict[tuple[int, bool], Any] = {}
             skip_columns = set(input_data.skip_columns)
             chunk: list[list[Any]] = []
@@ -312,6 +334,10 @@ def _xlsx_csv_lines(
         raise
     except Exception as e:
         raise ValueError(f"Unable to read Excel file: {e}") from e
+
+
+def _is_excel(file_path: str | None) -> bool:
+    return file_path is not None and Path(file_path).suffix.lower() in (".xlsx", ".xls")
 
 
 def _worksheet(workbook: Any, sheet_name: str | None) -> Any:
@@ -397,9 +423,14 @@ def _collect_rows(
     reader: Iterable[list[str]],
     process_row: Callable[[list[str]], dict[str, str]],
     max_rows: int | None,
+    *,
+    stop_at_cap: bool = False,
 ) -> tuple[list[dict[str, str]], int | None]:
     """Process up to ``max_rows`` rows within the rows limits, and how many rows
     the reader gave for them, blank ones included, when rows are left after them.
+
+    With ``stop_at_cap`` the reader is not asked for the row after the page, so
+    the caller says whether rows are left from what it knows of the source.
     """
     rows = []
     read = size = names_size = 0
@@ -443,6 +474,8 @@ def _collect_rows(
                 )
             return rows, read - 1
         rows.append(processed)
+        if stop_at_cap and len(rows) == max_rows:
+            return rows, read
     return rows, None
 
 

@@ -437,6 +437,33 @@ async def test_a_skipped_excel_column_still_names_the_columns_after_it():
     assert rows == [{"a": "1", "a_3": "3"}]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_header", [True, False])
+@pytest.mark.parametrize("max_rows", [1, 2])
+async def test_a_page_is_read_though_a_row_past_it_is_too_large(
+    monkeypatch, has_header, max_rows
+):
+    # The sheet is the page the caller asks for, then one row over the cap.
+    cells: dict[str, object] = {"A1": "id", "B1": "note"} if has_header else {}
+    first = 2 if has_header else 1
+    for n in range(max_rows):
+        cells[f"A{first + n}"], cells[f"B{first + n}"] = n + 1, "n"
+    cells[f"A{first + max_rows}"] = 9
+    cells[f"B{first + max_rows}"] = "x" * 2000
+    target = save_workbook("later.xlsx", cells)
+    monkeypatch.setattr(spreadsheet, "MAX_ROWS_SIZE", 1000)
+    inputs = {"file_input": MediaFileType(target.name), "has_header": has_header}
+
+    page = await read_outputs(**inputs, max_rows=max_rows)
+
+    note = "note" if has_header else "1"
+    assert [row[note] for row in page["rows"]] == ["n"] * max_rows
+    assert page["next_skip_rows"] == max_rows
+    # The row is still refused by the page that asks for it.
+    with pytest.raises(ValueError, match="too large for this block to read"):
+        await read_rows(**inputs, max_rows=max_rows, skip_rows=max_rows)
+
+
 # Blank lines before the header and between rows count toward skip_rows.
 PAGED_CSV = "\n\nid,name\n" + "".join(
     f"{n},n{n}\n" + ("\n" if n % 5 == 0 else "") for n in range(1, 24)
