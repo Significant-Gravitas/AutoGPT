@@ -4003,6 +4003,9 @@
           "422": {
             "description": "Invalid request, or detail `email_undeliverable`: the mail provider won't deliver to this address"
           },
+          "429": {
+            "description": "Too many emails to this address, or in total"
+          },
           "503": {
             "description": "Service-token verification is not configured"
           }
