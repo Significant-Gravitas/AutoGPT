@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -613,6 +614,58 @@ async def test_store_skill_checks_caps_before_stripping_server_tags(over_cap: di
     ):
         await store_user_skill("user-1", name="foo", **fields)
     strip.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "fields,limit,measured,cap",
+    [
+        (
+            {"description": "d" * (MAX_DESCRIPTION_CHARS + 1), "body": "ok"},
+            "description_chars",
+            MAX_DESCRIPTION_CHARS + 1,
+            MAX_DESCRIPTION_CHARS,
+        ),
+        (
+            {"description": "ok", "body": "b" * (MAX_BODY_CHARS + 1)},
+            "body_chars",
+            MAX_BODY_CHARS + 1,
+            MAX_BODY_CHARS,
+        ),
+        (
+            {"description": "ok", "body": "ok", "triggers": ["t"] * (MAX_TRIGGERS + 1)},
+            "triggers",
+            MAX_TRIGGERS + 1,
+            MAX_TRIGGERS,
+        ),
+        (
+            {
+                "description": "ok",
+                "body": "ok",
+                "triggers": ["t" * (MAX_TRIGGER_CHARS + 1)],
+            },
+            "trigger_chars",
+            MAX_TRIGGER_CHARS + 1,
+            MAX_TRIGGER_CHARS,
+        ),
+    ],
+    ids=["description", "body", "trigger-count", "trigger"],
+)
+@pytest.mark.asyncio
+async def test_a_cap_a_user_hits_is_reported(
+    caplog, fields: dict, limit: str, measured: int, cap: int
+):
+    """A user who hits one of these caps must not go unnoticed, and the report
+    carries the size but never what they wrote."""
+    with caplog.at_level(logging.ERROR, logger=skills.__name__):
+        with pytest.raises(ValueError):
+            await store_user_skill("user-1", name="foo", **fields)
+    hits = [
+        r for r in caplog.records if r.getMessage() == "Skill content limit reached"
+    ]
+    assert len(hits) == 1
+    assert (hits[0].user_id, hits[0].limit) == ("user-1", limit)
+    assert (hits[0].measured, hits[0].cap) == (measured, cap)
+    assert "ttttt" not in caplog.text and "bbbbb" not in caplog.text
 
 
 @pytest.mark.asyncio
