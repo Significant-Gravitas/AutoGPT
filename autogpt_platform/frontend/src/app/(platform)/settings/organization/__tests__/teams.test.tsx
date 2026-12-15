@@ -373,6 +373,31 @@ describe("TeamsSection", () => {
     expect(screen.queryByRole("menuitem", { name: "Join" })).toBeNull();
   });
 
+  it("opens a member team's place from its menu, and links to All teams", async () => {
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+
+    const section = await showTeamsTab();
+    expect(
+      within(section)
+        .getByRole("link", { name: "All teams" })
+        .getAttribute("href"),
+    ).toBe("/teams");
+    await openTeamMenu("Marketing");
+    expect(
+      screen.getByRole("menuitem", { name: "Open" }).getAttribute("href"),
+    ).toBe("/teams/team-open");
+  });
+
+  it("offers no Open on a team the caller isn't in", async () => {
+    mockOrg({ teams: [DEFAULT_TEAM, { ...OPEN_TEAM, is_member: false }] });
+    render(<OrganizationSettingsPage />);
+
+    await showTeamsTab();
+    await openTeamMenu("Marketing");
+    expect(screen.queryByRole("menuitem", { name: "Open" })).toBeNull();
+  });
+
   it("offers no way to delete a team while deleting stays hidden", async () => {
     mockOrg();
     render(<OrganizationSettingsPage />);
