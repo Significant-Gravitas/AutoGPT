@@ -1672,7 +1672,11 @@ async def _agent_graph(
     username, agent_name = params.username_agent_slug.split("/", 1)
     # Only an approved listing resolves by slug, and a listing is public: the
     # caller's own workflow runs from here too, whichever org it belongs to.
-    graph, _ = await fetch_graph_from_store_slug(username, agent_name)
+    try:
+        graph, _ = await fetch_graph_from_store_slug(username, agent_name)
+    except NotFoundError:
+        # The listing names a version that is no longer available.
+        return None, None
     return graph, None
 
 
