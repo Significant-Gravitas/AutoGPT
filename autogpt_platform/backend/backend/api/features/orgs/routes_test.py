@@ -1577,6 +1577,9 @@ class TestWorkspaceDbJoinLeave:
 
         default_ws = _make_workspace(isDefault=True)
         self.prisma.team.find_unique = AsyncMock(return_value=default_ws)
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=MagicMock(isPersonal=False)
+        )
 
         with pytest.raises(ValueError, match="Leave the organization instead"):
             await leave_team(WS_ID, USER_ID, ORG_ID)
@@ -1985,6 +1988,9 @@ class TestWorkspaceRouteValueErrorsBecome400:
 
         self.prisma.team.find_unique = AsyncMock(
             return_value=_make_workspace(isDefault=True, orgId=ORG_ID)
+        )
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=MagicMock(isPersonal=False)
         )
         ctx = _owner_ctx(org_id=ORG_ID)
 
@@ -3520,9 +3526,12 @@ class TestDefaultWorkspaceProtection:
     async def test_renaming_the_default_workspace_is_refused(self):
         from backend.api.features.orgs.team_db import update_team
 
-        default_ws = _make_workspace(isDefault=True)
+        default_ws = _make_workspace(isDefault=True, name="General")
         self.prisma.team.find_unique = AsyncMock(return_value=default_ws)
         self.prisma.team.update = AsyncMock(return_value=default_ws)
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=MagicMock(isPersonal=False)
+        )
         _answer_writes_as_the_list(self.prisma)
 
         with pytest.raises(ValueError, match="its name can't be changed"):

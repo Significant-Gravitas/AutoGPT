@@ -44,7 +44,6 @@ from backend.data.tenancy import (
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from . import general_team, team_use
-from .general_team import GENERAL_TEAM_NAME, name_default_team_general
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
 from .roles import require_owner_for_role_change
@@ -554,7 +553,7 @@ async def create_org(
 
         workspace = await tx.team.create(
             data={
-                "name": GENERAL_TEAM_NAME,
+                "name": general_team.GENERAL_TEAM_NAME,
                 "orgId": org.id,
                 "isDefault": True,
                 "joinPolicy": "OPEN",
@@ -793,7 +792,7 @@ async def _becomes_company(tx: Prisma, org_id: str, user_id: str) -> None:
     """What the conversion writes with the flip: a granted owner's access
     passes on, and the default team becomes General."""
     await enable_for_owner_grant(tx, org_id, user_id)
-    await name_default_team_general(tx, org_id)
+    await general_team.name_default_team_general(tx, org_id)
 
 
 # ---------------------------------------------------------------------------

@@ -308,7 +308,8 @@ async def update_team(
     actor_user_id: str | None = None,
 ) -> TeamResponse:
     """Update workspace fields. Guards the default workspace's name and join
-    policy, and keeps the name General for it (`general_team`)."""
+    policy, keeps the name General for it (`general_team`), and refuses a name
+    another team has."""
     update_data = cast(
         TeamUpdateInput, {k: v for k, v in data.items() if v is not None}
     )
@@ -336,16 +337,40 @@ async def update_team(
             return await _team_response_after_write(tx, current, actor_user_id)
         new_name = update_data.get("name")
         if new_name is not None and new_name != current.name:
-            if current.isDefault:
-                raise ValueError(general_team.rename_refusal(current.name))
-            if general_team.is_reserved_name(new_name):
-                raise ValueError(general_team.RESERVED_NAME_REFUSAL)
+            await _check_new_name(tx, current, new_name)
         if "joinPolicy" in update_data and current.isDefault:
             raise ValueError("Cannot change the default workspace's join policy")
-        updated = await tx.team.update(where={"id": ws_id}, data=update_data)
+        try:
+            updated = await tx.team.update(where={"id": ws_id}, data=update_data)
+        except UniqueViolationError as e:
+            raise ValueError(
+                f"Another team in this organization is already called {new_name}."
+            ) from e
         if updated is None:
             raise NotFoundError(f"Workspace {ws_id} not found")
         return await _team_response_after_write(tx, updated, actor_user_id)
+
+
+async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> None:
+    """Refuse *new_name* for *team*: General's, for any other team; and for a
+    company's default team any name but General, or General while another
+    team has it in any case or spacing (`general_team`). A personal
+    organization's default team keeps its name."""
+    if not team.isDefault:
+        if general_team.is_reserved_name(new_name):
+            raise ValueError(general_team.RESERVED_NAME_REFUSAL)
+        return
+    org = await tx.organization.find_unique(where={"id": team.orgId})
+    is_personal = org is not None and org.isPersonal
+    if is_personal or new_name != general_team.GENERAL_TEAM_NAME:
+        raise ValueError(general_team.rename_refusal(team.name, is_personal))
+    # Archived teams count, as in `general_team.name_default_team_general`.
+    others = await tx.team.find_many(
+        where={"orgId": team.orgId, "id": {"not": team.id}}
+    )
+    for other in others:
+        if general_team.is_reserved_name(other.name):
+            raise ValueError(general_team.general_taken_refusal(other.name))
 
 
 async def delete_team(
@@ -489,7 +514,7 @@ async def start_team_member_removal(
     ws_id: str,
     user_id: str,
     org_id: str | None,
-    default_refusal: Callable[[str], str],
+    default_refusal: Callable[[str, bool], str],
     requesting_user_id: str,
     require_manage_permission: bool,
     last_admin_message: str,
@@ -499,7 +524,8 @@ async def start_team_member_removal(
     cleared (`member_removal.py`). Returns the team's organization.
 
     *default_refusal* gives the message refusing the organization's default
-    team, which nobody leaves on its own (given its name)."""
+    team, which nobody leaves on its own (given its name, and whether the
+    organization is personal)."""
     team = await prisma.team.find_unique(where={"id": ws_id})
     if team is None or team.archivedAt is not None:
         raise NotFoundError(f"Workspace {ws_id} not found")
@@ -532,7 +558,9 @@ async def start_team_member_removal(
         if current_team is None or current_team.archivedAt is not None:
             raise NotFoundError(f"Workspace {ws_id} not found")
         if current_team.isDefault:
-            raise ValueError(default_refusal(current_team.name))
+            org = await tx.organization.find_unique(where={"id": current_team.orgId})
+            is_personal = org is not None and org.isPersonal
+            raise ValueError(default_refusal(current_team.name, is_personal))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},
             include={"User": True},

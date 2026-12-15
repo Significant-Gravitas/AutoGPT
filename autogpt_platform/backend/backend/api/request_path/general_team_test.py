@@ -4,8 +4,9 @@ organization call it, the migration that brings existing companies' teams in
 line, and the guards and writes that keep everyone in it with their
 organization role. A personal organization's default team keeps its name."""
 
+import logging
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TypeVar
 from unittest.mock import AsyncMock, MagicMock
@@ -116,6 +117,19 @@ def _in(account: Account, org_id: str) -> dict[str, str]:
     return {**account.signed_in(), "X-Org-Id": org_id}
 
 
+async def _archived_default_team(org_id: str) -> str:
+    """A default team of *org_id* that was archived, as an old one would be."""
+    team = await prisma.team.create(
+        data={
+            "name": "Everyone before",
+            "orgId": org_id,
+            "isDefault": True,
+            "archivedAt": datetime.now(timezone.utc),
+        }
+    )
+    return team.id
+
+
 async def _company(accounts: Accounts) -> tuple[Account, Account, str, str, str]:
     """An owner, a member, the company, its General, and another team the
     member is in."""
@@ -179,13 +193,15 @@ async def test_converting_keeps_a_default_team_someone_renamed(
     assert await _name(owner.team_id) == "Mine"
 
 
+@pytest.mark.parametrize("taken", ["General", "general", " General "])
 async def test_converting_keeps_default_beside_a_team_called_general(
-    accounts: Accounts,
+    accounts: Accounts, taken: str
 ) -> None:
-    """Team names are unique in an organization, so the conversion goes
-    through and the default team keeps its name."""
+    """Another team is called General, in any case or spacing: the conversion
+    goes through and the default team keeps its name, so no two teams' names
+    differ only so."""
     owner = await accounts.personal()
-    await prisma.team.create(data={"name": "General", "orgId": owner.org_id})
+    await prisma.team.create(data={"name": taken, "orgId": owner.org_id})
 
     await accounts.convert(owner)
 
@@ -196,24 +212,29 @@ async def test_the_migration_renames_only_default_teams_still_called_default(
     accounts: Accounts,
 ) -> None:
     """A company still on "Default" gets General. One an admin renamed keeps
-    its name, and so does one whose company has another team called General.
-    A personal organization keeps "Default"."""
+    its name, and so does one whose company has another team called General,
+    in any case or spacing. A personal organization keeps "Default"."""
     owner = await accounts.personal()
     _, untouched = await accounts.team_org(owner)
     _, renamed = await accounts.team_org(owner)
-    clash_org, clash = await accounts.team_org(owner)
     await _rename(untouched, "Default")
     await _rename(renamed, "Everyone at Acme")
-    await _rename(clash, "Default")
-    await prisma.team.create(data={"name": "General", "orgId": clash_org})
+    clashes = []
+    for taken in ("General", "general", " General "):
+        clash_org, clash = await accounts.team_org(owner)
+        await _rename(clash, "Default")
+        await prisma.team.create(data={"name": taken, "orgId": clash_org})
+        clashes.append(clash)
 
     async def names(tx: Prisma) -> list[str]:
-        teams = (untouched, renamed, clash, owner.team_id)
+        teams = (untouched, renamed, *clashes, owner.team_id)
         return [await _name(team, tx) for team in teams]
 
     assert await _after_the_migration(names) == [
         "General",
         "Everyone at Acme",
+        "Default",
+        "Default",
         "Default",
         "Default",
     ]
@@ -235,37 +256,145 @@ async def test_a_personal_orgs_default_team_keeps_its_name(
     assert response.json()["default_team"]["name"] == "Default"
 
 
-async def test_general_keeps_its_name_and_no_other_team_takes_it(
-    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None
+@pytest.mark.parametrize("new_name", ["Everyone", "general", " General "])
+async def test_general_keeps_its_name(
+    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None, new_name: str
 ) -> None:
-    owner, _, org_id, general, other = await _company(accounts)
-    other_name = await _name(other)
-    teams = f"/api/orgs/{org_id}/workspaces"
+    """General's name can't be changed, to another case or spacing of it
+    either. Saving its settings sends its name back unchanged, which is
+    fine."""
+    owner, _, org_id, general, _ = await _company(accounts)
+    team = f"/api/orgs/{org_id}/workspaces/{general}"
     headers = _in(owner, org_id)
 
-    renamed = await api.patch(
-        f"{teams}/{general}", json={"name": "Everyone"}, headers=headers
-    )
-    created = await api.post(teams, json={"name": "General"}, headers=headers)
-    taken = await api.patch(
-        f"{teams}/{other}", json={"name": " general "}, headers=headers
-    )
-    # Saving General's settings sends its name back unchanged, which is fine.
+    renamed = await api.patch(team, json={"name": new_name}, headers=headers)
     described = await api.patch(
-        f"{teams}/{general}",
+        team,
         json={"name": "General", "description": "Everyone at Northwind"},
         headers=headers,
     )
 
     assert renamed.status_code == 400
-    assert renamed.json()["detail"] == general_team.rename_refusal("General")
-    assert created.status_code == 400
-    assert created.json()["detail"] == general_team.RESERVED_NAME_REFUSAL
-    assert taken.status_code == 400
-    assert taken.json()["detail"] == general_team.RESERVED_NAME_REFUSAL
+    assert renamed.json()["detail"] == general_team.rename_refusal("General", False)
     assert described.status_code == 200, described.text
     assert described.json()["description"] == "Everyone at Northwind"
-    assert (await _name(general), await _name(other)) == ("General", other_name)
+    assert await _name(general) == "General"
+
+
+@pytest.mark.parametrize(
+    "name", ["General", " general ", "ＧＥＮＥＲＡＬ", "Gen\u200beral"]
+)
+async def test_no_other_team_takes_the_name_general(
+    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None, name: str
+) -> None:
+    """Creating a team called General, or renaming another team so, is
+    refused: in any case or spacing, in full-width letters, or with an
+    invisible character inside."""
+    owner, _, org_id, _, other = await _company(accounts)
+    other_name = await _name(other)
+    teams = f"/api/orgs/{org_id}/workspaces"
+    headers = _in(owner, org_id)
+
+    created = await api.post(teams, json={"name": name}, headers=headers)
+    renamed = await api.patch(f"{teams}/{other}", json={"name": name}, headers=headers)
+
+    for refused in (created, renamed):
+        assert refused.status_code == 400
+        assert refused.json()["detail"] == general_team.RESERVED_NAME_REFUSAL
+    assert await _name(other) == other_name
+
+
+async def test_a_default_team_left_on_default_takes_general_once_no_other_team_has_it(
+    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None
+) -> None:
+    """A company whose default team kept "Default" beside a team called
+    general: renaming it to anything but General is refused, and to General
+    too while that team has the name. Once that team is renamed, it takes
+    General."""
+    owner, _, org_id, default, _ = await _company(accounts)
+    await _rename(default, "Default")
+    clash = await prisma.team.create(data={"name": "general", "orgId": org_id})
+    teams = f"/api/orgs/{org_id}/workspaces"
+    headers = _in(owner, org_id)
+
+    elsewhere = await api.patch(
+        f"{teams}/{default}", json={"name": "Everyone"}, headers=headers
+    )
+    blocked = await api.patch(
+        f"{teams}/{default}", json={"name": "General"}, headers=headers
+    )
+    moved = await api.patch(
+        f"{teams}/{clash.id}", json={"name": "Ops crew"}, headers=headers
+    )
+    fixed = await api.patch(
+        f"{teams}/{default}", json={"name": "General"}, headers=headers
+    )
+
+    assert elsewhere.status_code == 400
+    assert elsewhere.json()["detail"] == general_team.rename_refusal("Default", False)
+    assert blocked.status_code == 400
+    assert blocked.json()["detail"] == general_team.general_taken_refusal("general")
+    assert moved.status_code == 200, moved.text
+    assert fixed.status_code == 200, fixed.text
+    assert await _name(default) == "General"
+
+
+async def test_a_team_renamed_to_another_teams_name_is_refused(
+    api: httpx.AsyncClient, accounts: Accounts, organizations_on: None
+) -> None:
+    """Team names are unique in an organization: taking another team's name
+    is a 400 that names it, not an error."""
+    owner, _, org_id, _, other = await _company(accounts)
+    await prisma.team.create(data={"name": "Ops", "orgId": org_id})
+
+    renamed = await api.patch(
+        f"/api/orgs/{org_id}/workspaces/{other}",
+        json={"name": "Ops"},
+        headers=_in(owner, org_id),
+    )
+
+    assert renamed.status_code == 400
+    assert renamed.json()["detail"] == (
+        "Another team in this organization is already called Ops."
+    )
+
+
+async def test_a_personal_orgs_one_team_says_neither_its_name_nor_to_leave(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    organizations_on: None,
+    no_schedules: None,
+) -> None:
+    """A personal organization's one team can't be renamed, left, or have
+    someone removed from it on its own, and the refusals name neither its
+    hidden name nor leaving the organization."""
+    me = await accounts.personal()
+    guest = await _in_org(accounts, me.org_id)
+    await prisma.teammember.create(
+        data={"teamId": me.team_id, "userId": guest.user_id, "status": "ACTIVE"}
+    )
+    team = f"/api/orgs/{me.org_id}/workspaces/{me.team_id}"
+    headers = _in(me, me.org_id)
+
+    renamed = await api.patch(team, json={"name": "General"}, headers=headers)
+    left = await api.post(f"{team}/leave", headers=headers)
+    removed = await api.delete(f"{team}/members/{guest.user_id}", headers=headers)
+
+    assert (renamed.status_code, renamed.json()["detail"]) == (
+        400,
+        "This team's name can't be changed.",
+    )
+    assert (left.status_code, left.json()["detail"]) == (
+        400,
+        "You can't leave this team.",
+    )
+    assert (removed.status_code, removed.json()["detail"]) == (
+        400,
+        "Everyone in the organization is in this team. To remove this person, "
+        "remove them from the organization.",
+    )
+    assert await _name(me.team_id) == "Default"
+    assert await _is_member(me.team_id, guest.user_id)
 
 
 # --- The roles --------------------------------------------------------------
@@ -276,7 +405,8 @@ async def test_the_migration_gives_everyone_in_general_their_organization_role(
 ) -> None:
     """Roles in General that differ from the organization's become the
     organization's: its owner and admins are General's admins, and its
-    billing managers its billing managers."""
+    billing managers its billing managers. An archived default team's roles,
+    and a personal organization's, are left alone."""
     owner, member, org_id, general, _ = await _company(accounts)
     admin = await _in_org(accounts, org_id, is_admin=True)
     billing = await _in_org(accounts, org_id, is_billing_manager=True)
@@ -286,16 +416,27 @@ async def test_the_migration_gives_everyone_in_general_their_organization_role(
         )
     await _set_roles(general, owner.user_id, is_admin=False)
     await _set_roles(general, member.user_id, is_admin=True, is_billing_manager=True)
+    archived = await _archived_default_team(org_id)
+    await prisma.teammember.create(
+        data={"teamId": archived, "userId": admin.user_id, "status": "ACTIVE"}
+    )
+    host = await accounts.personal()
+    await _set_roles(host.team_id, host.user_id, is_admin=False)
 
     async def roles(tx: Prisma) -> list[tuple[str, bool, bool] | None]:
         people = (owner, member, admin, billing)
-        return [await _roles(general, person.user_id, tx) for person in people]
+        return [await _roles(general, person.user_id, tx) for person in people] + [
+            await _roles(archived, admin.user_id, tx),
+            await _roles(host.team_id, host.user_id, tx),
+        ]
 
     assert await _after_the_migration(roles) == [
         ("ACTIVE", True, False),
         ("ACTIVE", False, False),
         ("ACTIVE", True, False),
         ("ACTIVE", False, True),
+        ("ACTIVE", False, False),
+        ("ACTIVE", False, False),
     ]
 
 
@@ -303,9 +444,11 @@ async def test_the_migration_puts_back_anyone_missing_from_general(
     accounts: Accounts,
 ) -> None:
     """Someone active in a company but missing from General is put back with
-    their role, a billing manager included. Someone whose removal from the
-    company has started isn't, nor is a personal organization's member."""
+    their role, a billing manager included, and in no archived default team.
+    Someone whose removal from the company has started isn't, nor is a
+    personal organization's member."""
     _, _, org_id, general, _ = await _company(accounts)
+    archived = await _archived_default_team(org_id)
     billing = await _in_org(accounts, org_id, is_billing_manager=True)
     leaving = await _in_org(accounts, org_id, status=OrgMemberStatus.SUSPENDED)
     host = await accounts.personal()
@@ -314,11 +457,17 @@ async def test_the_migration_puts_back_anyone_missing_from_general(
     async def roles(tx: Prisma) -> list[tuple[str, bool, bool] | None]:
         return [
             await _roles(general, billing.user_id, tx),
+            await _roles(archived, billing.user_id, tx),
             await _roles(general, leaving.user_id, tx),
             await _roles(host.team_id, guest.user_id, tx),
         ]
 
-    assert await _after_the_migration(roles) == [("ACTIVE", False, True), None, None]
+    assert await _after_the_migration(roles) == [
+        ("ACTIVE", False, True),
+        None,
+        None,
+        None,
+    ]
 
 
 async def test_someone_who_joins_general_holds_their_organization_role(
@@ -361,14 +510,16 @@ async def test_a_role_reaches_every_live_default_team(
     api: httpx.AsyncClient, accounts: Accounts, organizations_on: None
 ) -> None:
     """With two live default teams, changing someone's role, or adding
-    someone to the organization, reaches both."""
+    someone to the organization, reaches both, and no archived one."""
     owner, member, org_id, general, _ = await _company(accounts)
     second = await prisma.team.create(
         data={"name": "Everyone", "orgId": org_id, "isDefault": True}
     )
-    await prisma.teammember.create(
-        data={"teamId": second.id, "userId": member.user_id, "status": "ACTIVE"}
-    )
+    archived = await _archived_default_team(org_id)
+    for team in (second.id, archived):
+        await prisma.teammember.create(
+            data={"teamId": team, "userId": member.user_id, "status": "ACTIVE"}
+        )
     newcomer = await accounts.personal()
 
     promoted = await api.patch(
@@ -384,6 +535,31 @@ async def test_a_role_reaches_every_live_default_team(
     for team in (general, second.id):
         assert await _roles(team, member.user_id) == ("ACTIVE", True, False)
         assert await _roles(team, newcomer.user_id) == ("ACTIVE", False, True)
+    assert await _roles(archived, member.user_id) == ("ACTIVE", False, False)
+    assert await _roles(archived, newcomer.user_id) is None
+
+
+async def test_mirroring_a_role_counts_the_memberships_and_warns_of_none(
+    accounts: Accounts, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Everyone in a company is in General, so a role with no live default team
+    membership to land in is logged."""
+    _, member, org_id, _, _ = await _company(accounts)
+    outside = await _in_org(accounts, org_id)
+
+    with caplog.at_level(logging.WARNING, logger=general_team.logger.name):
+        found = await general_team.mirror_org_roles(prisma, org_id, member.user_id)
+        missing = await general_team.mirror_org_roles(prisma, org_id, outside.user_id)
+
+    assert (found, missing) == (1, 0)
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == general_team.logger.name
+    ] == [
+        f"Organization {org_id} has no live default team membership of user "
+        f"{outside.user_id} to give their organization role"
+    ]
 
 
 # --- The guards: refused on General, allowed on another team ----------------
