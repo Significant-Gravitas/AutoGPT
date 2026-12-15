@@ -77,24 +77,12 @@ MCP_TOOL_HINTS: dict[str, ToolAnnotations] = {
     "search_docs": _read("Search the AutoGPT docs"),
     "get_doc_page": _read("Read an AutoGPT docs page"),
     "get_agent_building_guide": _read("Get the workflow building guide"),
-    # AutoGPT's own feature request list, hosted on Linear
-    "search_feature_requests": _read("Search feature requests"),
     # Checks JSON it's given, or reads it from the caller's files
     "validate_agent_graph": _read("Check a workflow's JSON"),
-    # The public web
-    "web_search": _read("Search the web", open_world=True),
-    "web_fetch": _read("Fetch a web page", open_world=True),
-    # `write_graph_to` and `write_to` save the result over a workspace file,
-    # under a new file ID each time
+    # `write_graph_to` saves the result over a workspace file, under a new file
+    # ID each time
     "find_library_agent": _hints(
         "Find workflows in your library",
-        read_only=False,
-        destructive=True,
-        idempotent=False,
-        open_world=False,
-    ),
-    "fix_agent_graph": _hints(
-        "Fix a workflow's JSON",
         read_only=False,
         destructive=True,
         idempotent=False,

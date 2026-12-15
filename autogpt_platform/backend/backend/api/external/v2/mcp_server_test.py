@@ -154,10 +154,36 @@ async def test_the_advertised_schema_carries_none_of_the_approval_cards_hints():
             assert not CARD_HINTS & set(spec), f"{tool.name}.{name}"
 
 
-def test_create_feature_request_stays_off_the_external_surface():
-    """It writes to the platform's own Linear workspace on the platform's key."""
-    assert not TOOL_REGISTRY["create_feature_request"].allow_external_use[0]
-    assert "create_feature_request" in EXTERNAL_USE_EXCLUSIONS
+@pytest.mark.parametrize(
+    "tool_name, arguments",
+    [
+        ("create_feature_request", {"title": "Dark mode", "description": "Please"}),
+        ("search_feature_requests", {"query": "dark mode"}),
+        ("web_search", {"query": "weather"}),
+        ("web_fetch", {"url": "https://example.com/"}),
+        ("fix_agent_graph", {"agent_json": {"nodes": []}}),
+    ],
+)
+async def test_a_tool_left_off_the_external_surface_is_neither_listed_nor_run(
+    mocker: pytest_mock.MockerFixture, tool_name: str, arguments: dict[str, Any]
+):
+    """Otto keeps these; a client has its own, or another tool does the job."""
+    assert not TOOL_REGISTRY[tool_name].allow_external_use[0]
+    assert tool_name in EXTERNAL_USE_EXCLUSIONS
+    listed = {t.name for t in await FastMCP.list_tools(create_mcp_server())}
+    assert tool_name not in listed
+
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*APIKeyPermission),
+    )
+    run = mocker.patch.object(type(TOOL_REGISTRY[tool_name]), "_execute")
+
+    result = await _call(tool_name, arguments)
+
+    run.assert_not_called()
+    assert result.isError
+    assert tool_name in result.content[0].text
 
 
 def test_the_protected_resource_document_answers_where_clients_look():
@@ -316,6 +342,31 @@ async def test_tools_list_gives_each_tool_the_description_written_for_clients(
     assert listed == {name: TOOL_REGISTRY[name].external_description for name in listed}
     assert "card" in TOOL_REGISTRY["setup_agent_webhook_trigger"].description
     assert "card" not in listed["setup_agent_webhook_trigger"]
+
+
+async def test_no_listed_description_names_a_tool_the_client_lacks(
+    mocker: pytest_mock.MockerFixture,
+):
+    """A description that names a tool the server doesn't list sends the
+    client's model after a call that answers "Unknown tool"."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
+    )
+    server = create_mcp_server()
+
+    result = await server._mcp_server.request_handlers[ListToolsRequest](
+        ListToolsRequest(method="tools/list")
+    )
+
+    listed = {tool.name: tool.description or "" for tool in result.root.tools}
+    missing = sorted(
+        f"{name} names {named}"
+        for name, description in listed.items()
+        for named in re.findall(r"tool:([a-z_]+)", description)
+        if named not in listed
+    )
+    assert not missing, missing
 
 
 def test_exposed_tools_declare_permissions_as_a_sequence():
@@ -623,26 +674,30 @@ async def test_a_list_longer_than_the_tool_takes_stops_the_call_unread(
 
 
 @pytest.mark.parametrize(
-    "allowance_failure, refusal",
-    [
-        ({"paywalled": True}, "needs an active subscription"),
-        (
-            {"rate_limit": RateLimitUnavailable("redis down")},
-            "Usage limits are unavailable",
-        ),
-    ],
+    "spends", [True, False], ids=["a tool that spends", "a tool that doesn't"]
 )
-async def test_a_tool_that_spends_platform_money_checks_the_allowance_first(
-    mocker: pytest_mock.MockerFixture, allowance_failure: dict, refusal: str
+async def test_only_a_tool_that_spends_platform_money_checks_the_allowance(
+    mocker: pytest_mock.MockerFixture, spends: bool
 ):
+    """While usage limits can't be read, a tool that spends platform money is
+    refused and one that doesn't still runs, so an outage of the limits store
+    doesn't refuse every MCP call."""
+    # A stand-in tool: the allowance check is the server's, not any one tool's.
+    tool_type = type(TOOL_REGISTRY["get_platform_info"])
+    mocker.patch.object(
+        tool_type,
+        "spends_platform_money",
+        new_callable=mock.PropertyMock,
+        return_value=spends,
+    )
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
-        return_value=_token(APIKeyPermission.USE_TOOLS),
+        return_value=_token(*_tool_scopes("get_platform_info")),
     )
     mocker.patch(
         "backend.api.external.v2.mcp_calls.is_user_paywalled",
         new_callable=mock.AsyncMock,
-        return_value=allowance_failure.get("paywalled", False),
+        return_value=False,
     )
     mocker.patch(
         "backend.api.external.v2.mcp_calls.get_global_rate_limits",
@@ -652,15 +707,23 @@ async def test_a_tool_that_spends_platform_money_checks_the_allowance_first(
     mocker.patch(
         "backend.api.external.v2.mcp_calls.check_rate_limit",
         new_callable=mock.AsyncMock,
-        side_effect=allowance_failure.get("rate_limit"),
+        side_effect=RateLimitUnavailable("redis down"),
     )
-    run = mocker.patch.object(type(TOOL_REGISTRY["web_search"]), "_execute")
+    run = mocker.patch.object(
+        tool_type,
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
 
-    result = await _call("web_search", {"query": "weather"})
+    result = await _call("get_platform_info", {"topic": "subscription"})
 
-    run.assert_not_called()
-    assert result.isError
-    assert refusal in result.content[0].text
+    if spends:
+        run.assert_not_called()
+        assert result.isError
+        assert "Usage limits are unavailable" in result.content[0].text
+    else:
+        run.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -982,21 +1045,12 @@ async def test_a_tool_is_held_to_the_cap_of_the_rest_route_it_mirrors(
     assert "Rate limit exceeded" in result.content[0].text
 
 
-@pytest.mark.parametrize(
-    "tool_name, arguments",
-    [
-        ("fix_agent_graph", {"agent_json": {"nodes": []}, "write_to": "fixed.json"}),
-        ("find_library_agent", {"query": "mail", "write_graph_to": "graph.json"}),
-    ],
-)
 async def test_an_argument_that_writes_a_file_is_held_to_the_upload_cap(
-    mocker: pytest_mock.MockerFixture,
-    no_tenancy_lookups: mock.AsyncMock,
-    tool_name: str,
-    arguments: dict[str, Any],
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
 ):
     """REST caps uploads at 20 per 5 minutes; writing the file through a tool
     argument must not be a way round it."""
+    tool_name = "find_library_agent"
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
         return_value=_token(*_tool_scopes(tool_name), APIKeyPermission.WRITE_FILES),
@@ -1011,7 +1065,7 @@ async def test_an_argument_that_writes_a_file_is_held_to_the_upload_cap(
     )
     run = mocker.patch.object(type(TOOL_REGISTRY[tool_name]), "_execute")
 
-    result = await _call(tool_name, arguments)
+    result = await _call(tool_name, {"query": "mail", "write_graph_to": "graph.json"})
 
     run.assert_not_called()
     assert result.isError
@@ -1067,21 +1121,20 @@ async def test_a_run_on_a_zero_balance_is_refused_as_rest_refuses_it(
     assert "Insufficient balance" in result.content[0].text
 
 
-@pytest.mark.parametrize("tool_name", ["validate_agent_graph", "fix_agent_graph"])
 async def test_a_malformed_graph_is_refused_as_such_not_as_an_internal_error(
-    mocker: pytest_mock.MockerFixture,
-    no_tenancy_lookups: mock.AsyncMock,
-    tool_name: str,
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
 ):
     """The schema lets `agent_json` be a string, parsed only inside the tool;
     a node that isn't an object reached the validator, whose crash text came
     back to the client."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.get_access_token",
-        return_value=_token(*_tool_scopes(tool_name)),
+        return_value=_token(*_tool_scopes("validate_agent_graph")),
     )
 
-    result = await _call(tool_name, {"agent_json": '{"nodes": [1], "links": []}'})
+    result = await _call(
+        "validate_agent_graph", {"agent_json": '{"nodes": [1], "links": []}'}
+    )
 
     text = result.content[0].text
     assert "must be a list of objects" in text

@@ -118,11 +118,6 @@ def test_an_external_call_needs_no_earlier_call_in_its_session():
             [APIKeyPermission.READ_FILES],
         ),
         (
-            "fix_agent_graph",
-            {"agent_json": {"nodes": [{"id": "n1"}]}, "write_to": "fixed.json"},
-            [APIKeyPermission.WRITE_FILES],
-        ),
-        (
             "find_library_agent",
             {"agent_id": "a", "write_graph_to": "graph.json"},
             [APIKeyPermission.WRITE_FILES],

@@ -28,8 +28,7 @@ export const SCOPE_DESCRIPTIONS: Record<APIKeyPermission, string> = {
     "View your credit balance, transactions, invoices and subscription",
   READ_FILES: "List and download workspace files",
   WRITE_FILES: "Upload and delete workspace files",
-  USE_TOOLS:
-    "Search and fetch web pages for you; web searches count against your usage allowance",
+  USE_TOOLS: "Find, run and schedule marketplace workflows",
   MANAGE_INTEGRATIONS: "Set up new integrations",
   READ_INTEGRATIONS: "View your connected integrations",
   DELETE_INTEGRATIONS: "Remove connected integrations",
@@ -46,7 +45,7 @@ export const SCOPE_API_VERSION: Record<APIKeyPermission, ScopeAPIVersion> = {
   EXECUTE_BLOCK: "v1",
   READ_BLOCK: "both",
   WRITE_LIBRARY: "both",
-  USE_TOOLS: "both",
+  USE_TOOLS: "v1",
   MANAGE_INTEGRATIONS: "both",
   READ_INTEGRATIONS: "both",
   DELETE_INTEGRATIONS: "both",
