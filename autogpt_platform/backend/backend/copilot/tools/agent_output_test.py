@@ -471,6 +471,9 @@ async def test_resolve_name_search_failure_names_the_workflow():
     assert miss == Miss(
         message="Error searching for workflow: db down", error="agent_search_failed"
     )
+    # Analytics names the failure by its code, which only a Miss declares.
+    reply = ErrorResponse(message=miss.message, error=miss.error, session_id=None)
+    assert reply.failure_reason() == "agent_search_failed"
 
 
 async def test_resolve_with_no_identifier_asks_for_a_workflow_name():

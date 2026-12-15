@@ -267,6 +267,33 @@ async def test_list_schedules_by_a_graph_id_not_in_the_library_is_an_error(
         mock_client.get_execution_schedules.assert_not_awaited()
 
 
+@pytest.mark.parametrize("graph_id", ["", "   "], ids=["empty", "blank"])
+@pytest.mark.asyncio
+async def test_list_schedules_by_an_empty_graph_id_is_an_error(
+    list_tool, session, graph_id
+):
+    """An empty graph_id names no workflow, as a blank one doesn't: an error,
+    not the whole list. Only omitting it lists every schedule."""
+    mock_client = AsyncMock()
+    mock_client.get_execution_schedules = AsyncMock(return_value=[])
+    with (
+        patch(
+            "backend.copilot.tools.external_scope.library_db",
+            return_value=MagicMock(
+                get_library_agent_id_by_graph_id=AsyncMock(return_value=None)
+            ),
+        ),
+        patch(f"{_SCHEDULES_PATH}.get_scheduler_client", return_value=mock_client),
+    ):
+        result = await list_tool._execute(
+            user_id=_USER, session=session, graph_id=graph_id
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "graph_not_found"
+    mock_client.get_execution_schedules.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     ("session_expert_id", "expected_ids"),
     [

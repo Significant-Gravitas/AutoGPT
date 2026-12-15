@@ -100,10 +100,12 @@ async def test_list_populated_with_graph_filter(session):
     assert ldb.list_presets.await_args.kwargs["graph_id"] == "graph-1"
 
 
+@pytest.mark.parametrize("graph_id", ["graph-9", "", "   "])
 @pytest.mark.asyncio
-async def test_list_by_a_graph_id_not_in_the_library_is_an_error(session):
+async def test_list_by_a_graph_id_not_in_the_library_is_an_error(session, graph_id):
     """A graph_id filter naming no workflow in the library is graph_not_found,
-    not an empty list."""
+    not an empty list; an empty one names none either, and only omitting it
+    lists every preset."""
     ldb = MagicMock()
     ldb.get_library_agent_id_by_graph_id = AsyncMock(return_value=None)
     ldb.list_presets = AsyncMock()
@@ -112,7 +114,7 @@ async def test_list_by_a_graph_id_not_in_the_library_is_an_error(session):
         patch(f"{_SCOPE_PATH}.library_db", return_value=ldb),
     ):
         result = await ListPresetsTool()._execute(
-            user_id=_USER, session=session, graph_id="graph-9"
+            user_id=_USER, session=session, graph_id=graph_id
         )
     assert isinstance(result, ErrorResponse)
     assert result.error == "graph_not_found"

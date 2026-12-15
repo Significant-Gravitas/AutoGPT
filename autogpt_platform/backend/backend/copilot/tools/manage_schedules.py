@@ -214,7 +214,9 @@ class ListSchedulesTool(BaseTool):
                     session_id=session_id,
                 )
             graph_id = lib_agent.graph_id
-        elif graph_id and not await graph_in_reach(user_id, graph_id, session):
+        elif graph_id is not None and not await graph_in_reach(
+            user_id, graph_id, session
+        ):
             return graph_not_found(graph_id, "schedule", session)
 
         # include_paused: a paused schedule must stay listable so its id can
