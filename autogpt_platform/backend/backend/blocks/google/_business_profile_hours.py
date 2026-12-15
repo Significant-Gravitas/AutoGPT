@@ -65,7 +65,10 @@ def merge_regular_hours(
     """
     _check_days(changes)
     named = {change.day for change in changes}
-    kept = [] if replace_all else [p for p in current if p.get("openDay") not in named]
+    # A period running past the next midnight covers more than its opening
+    # day; split by day, each day keeps or loses only its own hours.
+    daily = [to_period(stretch) for stretch in hours_from_periods(current)]
+    kept = [] if replace_all else [p for p in daily if p["openDay"] not in named]
     added = [to_period(change) for change in changes if not change.closed]
     return sorted(kept + added, key=_period_order)
 

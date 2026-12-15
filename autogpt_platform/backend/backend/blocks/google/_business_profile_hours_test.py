@@ -98,6 +98,27 @@ def test_marking_a_day_closed_removes_its_hours():
     ]
 
 
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        (
+            OpeningHours(day="TUESDAY", closed=True),
+            [_period("MONDAY", 9, 24)],
+        ),
+        (
+            OpeningHours(day="MONDAY", opens="10:00", closes="16:00"),
+            [_period("MONDAY", 10, 16), _period("TUESDAY", 0, 17)],
+        ),
+    ],
+)
+def test_a_period_longer_than_a_day_is_changed_one_day_at_a_time(
+    change: OpeningHours, expected: list[dict]
+):
+    # Open from Monday 09:00 straight through to Tuesday 17:00.
+    current = [_period("MONDAY", 9, 17, close_day="TUESDAY")]
+    assert merge_regular_hours(current, [change], replace_all=False) == expected
+
+
 def test_replacing_the_whole_week_drops_days_not_named():
     current = [_period("MONDAY", 9, 17), _period("TUESDAY", 9, 17)]
     changes = [OpeningHours(day="WEDNESDAY", opens="10:00", closes="16:00")]

@@ -61,7 +61,7 @@ async def test_reads_on_until_it_has_enough_unanswered_reviews(
     assert outputs["average_rating"] == [3.9]
     assert outputs["total_reviews"] == [41]
     # The run stopped after the first review on page 2: read on from there.
-    assert outputs["next_page_token"] == ["p2~1"]
+    assert outputs["next_page_token"] == ["p2~1~c"]
     pages = fake_google.sent("GET", _REVIEWS)
     assert [p["params"] for p in pages] == [
         {"pageSize": 50, "orderBy": "rating"},
@@ -131,7 +131,38 @@ async def test_reading_on_with_the_token_misses_no_unanswered_review(
         token = outputs["next_page_token"][0]
         tokens.append(token)
     assert read == ["b", "c", "e", "g"]
-    assert tokens == ["~2", "~3", "p2~1"]
+    assert tokens == ["~2~b", "~3~c", "p2~1~e"]
+
+
+@pytest.mark.parametrize(
+    "page_now, expected",
+    [
+        # A new review arrived at the top: carry on after a, wherever it is now.
+        (["new", "a", "b", "c"], "b"),
+        # a is gone: carry on at the index the token gave.
+        (["b", "c", "d"], "c"),
+    ],
+)
+async def test_reading_on_after_the_page_changed(
+    fake_google: FakeGoogle, run, page_now: list[str], expected: str
+):
+    # The page Google serves; it changes between the two runs.
+    pages = [["a", "b", "c"]]
+    fake_google.routes[("GET", _REVIEWS)] = lambda params: {
+        "reviews": [_review(i, "FIVE") for i in pages[0]]
+    }
+    first = await run(
+        GoogleBusinessProfileListReviewsBlock(), location=_LOCATION, max_reviews=1
+    )
+    assert first["next_page_token"] == ["~1~a"]
+    pages[0] = page_now
+    second = await run(
+        GoogleBusinessProfileListReviewsBlock(),
+        location=_LOCATION,
+        max_reviews=1,
+        page_token="~1~a",
+    )
+    assert [r.review.rsplit("/", 1)[1] for r in second["reviews"][0]] == [expected]
 
 
 async def test_refuses_a_token_it_did_not_make(fake_google: FakeGoogle, run):
