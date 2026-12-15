@@ -106,17 +106,19 @@ async def test_an_sdk_step_whose_credentials_dont_fit_fails_when_it_runs(
 
 
 @pytest.mark.parametrize(
-    "block, runs",
+    "block, dry_run, runs",
     [
-        (GithubCommentBlock(), False),
+        (GithubCommentBlock(), False, False),
         # A field with a default runs without credentials it can't load.
-        (None, True),
+        (None, False, True),
+        # A simulated step never uses them.
+        (GithubCommentBlock(), True, True),
     ],
-    ids=["required-field", "field-with-default"],
+    ids=["required-field", "field-with-default", "required-field-in-a-dry-run"],
 )
 @pytest.mark.asyncio
 async def test_a_required_field_whose_credentials_are_gone_fails_as_not_found(
-    block: AnyBlockSchema | None, runs: bool
+    block: AnyBlockSchema | None, dry_run: bool, runs: bool
 ):
     block = block or _defaulted_key_block()
     inputs = {
@@ -124,7 +126,7 @@ async def test_a_required_field_whose_credentials_are_gone_fails_as_not_found(
         **GITHUB_INPUTS,
     }
 
-    run, stats, status = await _execute(block, inputs, None)
+    run, stats, status = await _execute(block, inputs, None, dry_run)
 
     if runs:
         run.assert_called_once()

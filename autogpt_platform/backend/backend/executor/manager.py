@@ -801,9 +801,9 @@ async def execute_node(
                 )
             except ValueError:
                 # Credential was deleted or doesn't exist.
-                # If the field has a default, run without credentials.
+                # If the field has a default, or the step is simulated, run without.
                 field = input_model.model_fields[field_name]
-                if not field.is_required() and field.default is not None:
+                if simulate or (not field.is_required() and field.default is not None):
                     log_metadata.warning(
                         f"Credentials #{credentials_meta.id} not found, "
                         "running without (field has default)"
