@@ -1,16 +1,21 @@
 """Tests for the credentials-changed bus — the cross-process half of invalidation."""
 
+import asyncio
 import contextlib
+import itertools
 import logging
 import socket
 import subprocess
 import sys
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import SecretStr
 
 from backend.data.model import OAuth2Credentials
+from backend.data.sharded_pubsub import ShardedSubscription
 from backend.integrations.creds_events import (
     CREDS_CHANGED_CHANNEL,
     CredentialsChangedEvent,
@@ -114,33 +119,159 @@ def _has_live_cluster() -> bool:
     not _has_live_cluster(),
     reason="local redis cluster not reachable; skip creds-changed round trip",
 )
-async def test_publish_reaches_a_subscriber_in_another_event_loop():
-    import asyncio
-
+async def test_publish_reaches_a_subscriber_in_another_event_loop(
+    monkeypatch: pytest.MonkeyPatch, backend_warnings: list[logging.LogRecord]
+):
     from backend.data import redis_client
 
     redis_client.get_redis.cache_clear()
     redis_client._async_clients.clear()
 
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    seen: list[str] = []
+    published = 0
+
+    def note(what: str) -> None:
+        seen.append(f"{loop.time() - started:.1f} s: {what}")
+
+    _note_the_listeners_stream(monkeypatch, note)
     received: list[CredentialsChangedEvent] = []
 
     async def consume() -> None:
         async for event in listen_creds_changed():
-            received.append(event)
-            return
+            if event is not None:
+                received.append(event)
+                return
 
-    task = asyncio.create_task(consume())
-    # Let SSUBSCRIBE settle; races drop the publish otherwise.
-    await asyncio.sleep(0.3)
+    async def publish() -> None:
+        # A publish before the subscription is confirmed is dropped, and a
+        # None can also follow a failed attempt: publish until it arrives.
+        nonlocal published
+        while True:
+            await publish_creds_changed(_USER, "github")
+            published += 1
+            await asyncio.sleep(0.1)
+
+    listener = asyncio.create_task(consume())
+    publisher = asyncio.create_task(publish())
     try:
-        await publish_creds_changed(_USER, "github")
-        await asyncio.wait_for(task, timeout=5.0)
+        # The event usually arrives within a second. The wait returns at its
+        # timeout whatever the two are doing, with no cancel to lose: a first
+        # publish can spend about 48 minutes reconnecting through conn_retry,
+        # and on Python 3.11 redis-py's wait_for can drop a cancel.
+        await asyncio.wait(
+            {listener, publisher}, timeout=30, return_when=asyncio.FIRST_COMPLETED
+        )
     finally:
-        if not task.done():
-            task.cancel()
-        await redis_client.disconnect_async()
+        problems = await _stop({listener: "the listener", publisher: "the publisher"})
+        # A publisher still stuck after both cancels can hold the lock this
+        # needs. Async tests share one session-scoped loop, so with a bound
+        # the test reports that first, and a hang moves to session teardown.
+        problems += await _within(redis_client.disconnect_async(), "the disconnect")
 
-    assert received and received[0].user_id == _USER
+    saw = _what_happened(seen, published, backend_warnings)
+    assert not problems, f"{'; '.join(problems)}. {saw}"
+    assert received, (
+        f"no creds-changed event for {_USER}/github reached the listener "
+        f"in 30 s. {saw}"
+    )
+    assert received[0].user_id == _USER
+
+
+async def _stop(tasks: dict[asyncio.Task, str]) -> list[str]:
+    """Cancel the tasks and wait for them, at most 5 s at a time, cancelling
+    once more any that ignored the first cancel, as one whose cancel Python
+    3.11's wait_for dropped does. Returns what went wrong: a task still
+    running after both, or one that ended with an error."""
+    running = set(tasks)
+    for _ in range(2):
+        for task in running:
+            task.cancel()
+        _, running = await asyncio.wait(running, timeout=5)
+        if not running:
+            break
+    problems = [f"{tasks[task]} still ran after two cancels" for task in running]
+    for task in tasks.keys() - running:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            problems.append(f"{tasks[task]} raised {error!r}")
+    return problems
+
+
+async def _within(work: Coroutine[Any, Any, None], what: str) -> list[str]:
+    """Run *work* as a task for at most 5 s, then stop it as ``_stop`` does
+    if it is still running. Returns what went wrong."""
+    task = asyncio.create_task(work)
+    done, _ = await asyncio.wait({task}, timeout=5)
+    if not done:
+        return [f"{what} took over 5 s", *await _stop({task: what})]
+    if not task.cancelled() and (error := task.exception()) is not None:
+        return [f"{what} raised {error!r}"]
+    return []
+
+
+@pytest.fixture
+def backend_warnings() -> Iterator[list[logging.LogRecord]]:
+    """The warnings and errors backend modules log during the test."""
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler(logging.WARNING)
+    handler.emit = records.append
+    backend_logger = logging.getLogger("backend")
+    backend_logger.addHandler(handler)
+    yield records
+    backend_logger.removeHandler(handler)
+
+
+def _note_the_listeners_stream(
+    monkeypatch: pytest.MonkeyPatch, note: Callable[[str], None]
+) -> None:
+    """Note each subscription the listener opens and each message its stream
+    reads, so a round trip that fails can say what the listener saw."""
+    real_open = ShardedSubscription.open
+    real_messages = ShardedSubscription.messages
+
+    async def open_noting(channel: str) -> ShardedSubscription:
+        subscription = await real_open(channel)
+        note(f"subscribed to {channel}")
+        return subscription
+
+    async def messages_noting(
+        self: ShardedSubscription,
+    ) -> AsyncIterator[dict[str, Any]]:
+        async with contextlib.aclosing(real_messages(self)) as messages:
+            async for message in messages:
+                note(f"{message['type']} on {message['channel']}")
+                yield message
+
+    monkeypatch.setattr(ShardedSubscription, "open", open_noting)
+    monkeypatch.setattr(ShardedSubscription, "messages", messages_noting)
+
+
+def _what_happened(
+    seen: list[str], published: int, warnings: list[logging.LogRecord]
+) -> str:
+    logged = [
+        f"{record.name}: {record.getMessage()}"
+        + (f" ({record.exc_info[1]!r:.200})" if record.exc_info else "")
+        for record in warnings
+    ]
+    return (
+        f"The listener saw: {_listed(seen) or 'nothing'}. "
+        f"Publishes that returned: {published}. "
+        f"The backend logged: {_listed(logged) or 'no warnings'}."
+    )
+
+
+def _listed(lines: list[str], shown: int = 20) -> str:
+    """The lines in order, with a run of the same line given once, counted."""
+    runs = [(line, len(list(group))) for line, group in itertools.groupby(lines)]
+    listed = "; ".join(
+        line if count == 1 else f"{line} ({count} times)"
+        for line, count in runs[:shown]
+    )
+    if len(runs) <= shown:
+        return listed
+    return f"{listed}; and {len(runs) - shown} more"
 
 
 def _oauth_creds(token: str = "tok") -> OAuth2Credentials:

@@ -168,6 +168,7 @@ def test_isolate_also_drops_outward_and_memory_write_tools() -> None:
     assert isolate.tools is not None
     assert isolate.tools.isdisjoint(ISOLATE_DENIED_TOOLS)
     assert isolate.tools.isdisjoint(DESCENT_DENIED_TOOLS)
+    assert "schedule_routine" not in isolate.tools
     assert "memory_search" in isolate.tools  # reading is fine; writing is not
 
 
@@ -461,6 +462,13 @@ def test_all_tool_names_cover_the_denied_set() -> None:
     # A denied name that is not a real tool would be a silent no-op.
     assert DESCENT_DENIED_TOOLS <= ALL_TOOL_NAMES
     assert SPAWN_TOOLS <= ALL_TOOL_NAMES
+
+
+def test_a_tool_reserved_for_a_person_is_never_handed_to_a_child() -> None:
+    # The descent list holds whatever origin a child is stamped with.
+    from backend.copilot.tools import INTERACTIVE_ORIGIN_TOOLS
+
+    assert INTERACTIVE_ORIGIN_TOOLS <= DESCENT_DENIED_TOOLS
 
 
 # ── ceiling formula (finding 3) ────────────────────────────────────────

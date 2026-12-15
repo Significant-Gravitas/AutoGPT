@@ -13,14 +13,16 @@ from starlette import status
 
 from backend.api.features.library import db as library_db
 from backend.api.features.search.hybrid_search import (
+    SEARCH_QUERY_CUT_NOTICE,
     HybridSearchRow,
+    bound_search_query,
     unified_hybrid_search,
 )
 
 from .models import MarketplaceSearchResult, SearchContentType
 from .pagination import Page, PageRequest, page_request
 from .rate_limit import enforce, search_limiter
-from .tenancy import TenantContext, require_paid_permission
+from .tenancy import TenantContext, assert_resource_role, require_paid_permission
 
 logger = logging.getLogger(__name__)
 
@@ -63,9 +65,16 @@ async def search(
                 detail=f"Searching {content_type.value} requires the "
                 f"{scope.value} permission",
             )
+    # As /library/agents: the library is the organization's, so the caller's
+    # role there must cover it.
+    if SearchContentType.LIBRARY_AGENT in requested:
+        await assert_resource_role(auth)
+
+    # Below the checks above, so a request they refuse logs no cut.
+    bounded_query, query_was_cut = bound_search_query(query, user_id=auth.user_id)
 
     results, total_count = await unified_hybrid_search(
-        query=query,
+        query=bounded_query,
         content_types=[ContentType(t.value) for t in requested],
         category=category,
         page=page.page,
@@ -74,7 +83,7 @@ async def search(
     )
     results = await _in_tenant_results(results, auth)
 
-    return page.paged(
+    results_page = page.paged(
         [
             MarketplaceSearchResult(
                 content_type=SearchContentType(r["content_type"]),
@@ -88,6 +97,9 @@ async def search(
         ],
         total_count=total_count,
     )
+    if query_was_cut:
+        results_page.notices = [SEARCH_QUERY_CUT_NOTICE]
+    return results_page
 
 
 async def _in_tenant_results(

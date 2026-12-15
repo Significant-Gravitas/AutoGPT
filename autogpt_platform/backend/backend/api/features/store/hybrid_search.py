@@ -24,8 +24,11 @@ from backend.api.features.search.hybrid_search import (
     HybridSearchRow,
     _log_vector_error_diagnostics,
     bm25_rerank,
+    bound_search_query,
+    lexical_rank_tsquery_sql,
 )
 from backend.data.db import query_raw_with_schema
+from backend.util.sql import escape_like
 
 from .categories import category_filter_values
 
@@ -89,7 +92,7 @@ async def hybrid_search(
     ``public_search`` ranks by text alone once store search's per-minute
     embedding budget is spent.
     """
-    query = query.strip()
+    query, _ = bound_search_query(query)
     if not query:
         return [], 0
 
@@ -146,8 +149,10 @@ async def hybrid_search(
     params.append(query)
     query_param = f"${param_idx}"
     param_idx += 1
+    rank_tsquery = lexical_rank_tsquery_sql(query_param)
 
-    params.append(query.lower())
+    # The category LIKE pattern, where `%` and `_` would be wildcards.
+    params.append(escape_like(query.lower()))
     query_lower_param = f"${param_idx}"
     param_idx += 1
 
@@ -257,7 +262,7 @@ async def hybrid_search(
                 -- Semantic score
                 COALESCE(1 - (uce.embedding <=> {embedding_param}::vector), 0) as semantic_score,
                 -- Lexical score (raw, will normalize)
-                COALESCE(ts_rank_cd(uce.search, plainto_tsquery('english', {query_param})), 0) as lexical_raw,
+                COALESCE(ts_rank_cd(uce.search, {rank_tsquery}), 0) as lexical_raw,
                 -- Category match
                 CASE
                     WHEN EXISTS (
@@ -365,15 +370,6 @@ async def hybrid_search(
     logger.info(f"Hybrid search (store agents): {len(results)} results, {total} total")
 
     return cast(list[dict[str, Any]], results), total
-
-
-async def hybrid_search_simple(
-    query: str,
-    page: int = 1,
-    page_size: int = 20,
-) -> tuple[list[dict[str, Any]], int]:
-    """Simplified hybrid search for store agents."""
-    return await hybrid_search(query=query, page=page, page_size=page_size)
 
 
 # Backward compatibility alias - HybridSearchWeights maps to StoreAgentSearchWeights

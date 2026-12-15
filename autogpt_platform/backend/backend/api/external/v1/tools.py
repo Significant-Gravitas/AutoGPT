@@ -14,12 +14,16 @@ from fastapi import APIRouter, Security
 from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field
 
-from backend.api.external.middleware import require_permission
+from backend.api.external.middleware import (
+    require_permission,
+    require_resource_permission,
+)
 from backend.api.external.rate_limit import EXECUTION_LIMIT
 from backend.copilot.model import ChatSession
 from backend.copilot.tools import find_agent_tool, run_agent_tool
 from backend.copilot.tools.models import ToolResponseBase
 from backend.data.auth.base import APIAuthorizationInfo
+from backend.util.timezone_utils import MAX_TIMEZONE_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +71,7 @@ class RunAgentRequest(BaseModel):
     )
     timezone: str = Field(
         default="UTC",
+        max_length=MAX_TIMEZONE_LENGTH,
         description="IANA timezone (e.g., 'America/New_York', 'UTC')",
     )
 
@@ -118,7 +123,7 @@ async def find_agent(
 async def run_agent(
     request: RunAgentRequest,
     auth: APIAuthorizationInfo = Security(
-        require_permission(APIKeyPermission.USE_TOOLS)
+        require_resource_permission(APIKeyPermission.USE_TOOLS)
     ),
 ) -> dict[str, Any]:
     """
@@ -140,7 +145,8 @@ async def run_agent(
 
     Returns:
         - setup_requirements: If inputs or credentials are missing
-        - execution_started: If agent was run or scheduled successfully
+        - execution_started: If agent was run successfully
+        - schedule_created: If agent was scheduled, or already was
         - error: If something went wrong
     """
     session = _create_ephemeral_session(auth.user_id, auth.organization_id)

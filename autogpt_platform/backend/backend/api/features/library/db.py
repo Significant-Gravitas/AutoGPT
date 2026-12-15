@@ -9,6 +9,7 @@ import prisma.enums
 import prisma.errors
 import prisma.models
 import prisma.types
+import pydantic
 from starlette.datastructures import Headers
 
 import backend.api.features.store.image_gen as store_image_gen
@@ -24,6 +25,7 @@ from backend.api.features.orgs.db import resolve_member_tenancy
 from backend.api.features.store.store_listing_versions import (
     installable_store_version_where,
 )
+from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.data.db import get_database_schema, transaction
 from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
@@ -54,7 +56,13 @@ from backend.util.json import dumps as json_dumps
 from backend.util.models import Pagination
 from backend.util.product_analytics import track_listing_added_to_library
 from backend.util.settings import Config
-from backend.util.text_limits import MAX_INSTRUCTIONS_LENGTH, MAX_LONG_NAME_LENGTH
+from backend.util.sql import escape_like
+from backend.util.text_limits import (
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_LONG_NAME_LENGTH,
+    MAX_NAME_LENGTH,
+)
+from backend.util.url_redaction import mask_credential
 
 from . import model as library_model
 from ._add_to_library import (
@@ -196,22 +204,21 @@ async def list_library_agents(
 
     # Build search filter if applicable
     if search_term:
+        pattern = escape_like(search_term)
         # Match both the snapshotted marketplace name/description (shown on the
         # card for downloaded agents) and the underlying graph's own values, so
         # searching the displayed title always finds the agent.
         where_clause["OR"] = [
-            {"name": {"contains": search_term, "mode": "insensitive"}},
-            {"description": {"contains": search_term, "mode": "insensitive"}},
+            {"name": {"contains": pattern, "mode": "insensitive"}},
+            {"description": {"contains": pattern, "mode": "insensitive"}},
             {
                 "AgentGraph": {
-                    "is": {"name": {"contains": search_term, "mode": "insensitive"}}
+                    "is": {"name": {"contains": pattern, "mode": "insensitive"}}
                 }
             },
             {
                 "AgentGraph": {
-                    "is": {
-                        "description": {"contains": search_term, "mode": "insensitive"}
-                    }
+                    "is": {"description": {"contains": pattern, "mode": "insensitive"}}
                 }
             },
         ]
@@ -467,12 +474,48 @@ async def get_library_agent_organizations(
     return {row.id: row.organizationId for row in rows}
 
 
-async def get_library_agent_id_by_graph_id(user_id: str, graph_id: str) -> str | None:
-    """Id-only lookup for building deep links (e.g. the expert run post) —
-    no relation includes, no schedule info, unlike the full getter below."""
-    agent = await prisma.models.LibraryAgent.prisma().find_first(
-        where={"agentGraphId": graph_id, "userId": user_id, "isDeleted": False},
+async def get_library_agent_organizations_by_any_id(
+    user_id: str, agent_ids: list[str]
+) -> dict[str, list[str | None]]:
+    """The organization of every live library entry of the user's that each id
+    names, as the entry's own id or as its graph's, in one read of the tags.
+
+    Ids that name none are left out.
+    """
+    if not agent_ids:
+        return {}
+    rows = await prisma.models.LibraryAgent.prisma().find_many(
+        where={
+            "userId": user_id,
+            "isDeleted": False,
+            "OR": [{"id": {"in": agent_ids}}, {"agentGraphId": {"in": agent_ids}}],
+        }
     )
+    wanted = set(agent_ids)
+    organizations: dict[str, list[str | None]] = {}
+    for row in rows:
+        for agent_id in wanted.intersection((row.id, row.agentGraphId)):
+            organizations.setdefault(agent_id, []).append(row.organizationId)
+    return organizations
+
+
+async def get_library_agent_id_by_graph_id(
+    user_id: str, graph_id: str, organization_id: str | None = None
+) -> str | None:
+    """Id-only lookup for building deep links (e.g. the expert run post) —
+    no relation includes, no schedule info, unlike the full getter below.
+
+    An archived entry counts. With ``organization_id`` only an entry in that
+    organization or an untagged one does, as an External API call sees them.
+    """
+    where: prisma.types.LibraryAgentWhereInput = {
+        "agentGraphId": graph_id,
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if organization_id is not None:
+        where["OR"] = [{"organizationId": organization_id}, {"organizationId": None}]
+    agent = await prisma.models.LibraryAgent.prisma().find_first(where=where)
     return agent.id if agent else None
 
 
@@ -869,7 +912,17 @@ async def create_graph_in_library(
 
     Without ``organization_id`` the graph is untagged and the library entry
     goes to the user's default team.
+
+    A graph ID belonging to somebody else makes the new graph a copy of
+    theirs, such as one Otto saves from the JSON of their workflow: the
+    sub-graph nodes it inherited that name one of the user's own graphs are
+    blanked, and ones the user added are kept (see
+    `graph_db.clear_sub_graph_refs_owned_by`).
     """
+    if await graph_db.graph_owner_id(graph.id) not in (None, user_id):
+        await graph_db.clear_sub_graph_refs_owned_by(
+            graph, user_id, edited_from=graph.id
+        )
     graph.version = 1
     graph_model = graph_db.make_graph_model(graph, user_id)
     graph_model.reassign_ids(user_id=user_id, reassign_graph_id=True)
@@ -1007,7 +1060,12 @@ async def fork_graph_in_library(
     team_id: str | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
     """Save *graph* as a new graph in the user's library, forked from version
-    *forked_from_version* of the graph ID it carries."""
+    *forked_from_version* of the graph ID it carries, which belongs to
+    somebody else.
+
+    Sub-graph nodes it inherited that name one of the user's own graphs are
+    blanked; ones the user added are kept (see `create_graph_in_library`).
+    """
     logger.info(
         f"Saving graph {graph.id} v{forked_from_version} as a fork for user {user_id}"
     )
@@ -1331,10 +1389,12 @@ async def _cleanup_webhooks_for_graph(graph_id: str, user_id: str) -> None:
             await integrations_db.unlink_webhook_from_graph(
                 webhook_id=webhook.id, graph_id=graph_id, user_id=user_id
             )
-            logger.info(f"Unlinked webhook {webhook.id} from graph {graph_id}")
+            logger.info(
+                f"Unlinked webhook {mask_credential(webhook.id)} from graph {graph_id}"
+            )
         except Exception:
             logger.exception(
-                f"Failed to unlink webhook {webhook.id} from graph {graph_id}"
+                f"Failed to unlink webhook {mask_credential(webhook.id)} from graph {graph_id}"
             )
 
 
@@ -1701,6 +1761,13 @@ async def create_folder(
         FolderAlreadyExistsError: If a folder with this name already exists.
         NotFoundError: If the parent folder doesn't exist.
     """
+    _check_folder_write(
+        library_model.FolderCreateRequest,
+        name=name,
+        icon=icon,
+        color=color,
+        parent_id=parent_id,
+    )
     logger.debug(f"Creating folder '{name}' for user #{user_id}")
 
     # Authorization: FK only checks existence, not ownership.
@@ -1742,7 +1809,8 @@ async def create_folder_with_unique_name(
     color: Optional[str] = None,
 ) -> library_model.LibraryFolder:
     """
-    Creates a folder, appending (2), (3), etc. if name exists.
+    Creates a folder, appending (2), (3), etc. if name exists, and shortening
+    the name so the suffix stays within the name limit.
 
     Args:
         user_id: The ID of the user.
@@ -1755,7 +1823,11 @@ async def create_folder_with_unique_name(
         The created LibraryFolder.
     """
     for i in itertools.count():
-        name = base_name if i == 0 else f"{base_name} ({i + 1})"
+        if i == 0:
+            name = base_name
+        else:
+            suffix = f" ({i + 1})"
+            name = base_name[: MAX_NAME_LENGTH - len(suffix)] + suffix
         try:
             return await create_folder(
                 user_id=user_id,
@@ -1794,6 +1866,9 @@ async def update_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
+    _check_folder_write(
+        library_model.FolderUpdateRequest, name=name, icon=icon, color=color
+    )
     logger.debug(f"Updating folder #{folder_id} for user #{user_id}")
 
     # Authorization: update uses where={"id": ...} without userId,
@@ -1853,6 +1928,9 @@ async def move_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
+    _check_folder_write(
+        library_model.FolderMoveRequest, target_parent_id=target_parent_id
+    )
     logger.debug(f"Moving folder #{folder_id} to parent #{target_parent_id}")
 
     # Authorization: update uses where={"id": ...} without userId,
@@ -1890,6 +1968,22 @@ async def move_folder(
         agent_count=len(folder.LibraryAgents) if folder.LibraryAgents else 0,
         subfolder_count=len(folder.Children) if folder.Children else 0,
     )
+
+
+def _check_folder_write(
+    model: type[pydantic.BaseModel], **supplied: Optional[str]
+) -> None:
+    """Hold a folder write to its own request model's rules, whichever caller
+    makes it, so a field added to that model is checked here too."""
+    try:
+        model(**supplied)
+    except pydantic.ValidationError as e:
+        raise FolderValidationError(
+            "; ".join(
+                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+                for error in bounded_validation_errors(e)
+            )
+        ) from None
 
 
 async def _is_descendant_of(
@@ -2029,63 +2123,29 @@ async def _get_descendant_folder_ids(
     return result
 
 
-async def move_agent_to_folder(
-    library_agent_id: str,
-    folder_id: Optional[str],
-    user_id: str,
-) -> library_model.LibraryAgent:
-    """
-    Moves a library agent to a folder.
-
-    Args:
-        library_agent_id: The ID of the library agent.
-        folder_id: The target folder ID (None for root).
-        user_id: The ID of the user.
-
-    Returns:
-        The updated LibraryAgent.
-
-    Raises:
-        NotFoundError: If the agent or folder doesn't exist.
-        DatabaseError: If there's a database error.
-    """
-    logger.debug(f"Moving agent #{library_agent_id} to folder #{folder_id}")
-
-    # Authorization: verify agent belongs to user before updating.
-    # update() uses where={"id": ...} without userId, so check ownership first.
-    await get_library_agent(library_agent_id, user_id)
-
-    # Authorization: folderId is set directly, FK only checks existence
-    # not ownership, so verify the folder belongs to the user.
-    if folder_id:
-        await get_folder(folder_id, user_id)
-
-    await prisma.models.LibraryAgent.prisma().update(
-        where={"id": library_agent_id},
-        data={"folderId": folder_id},
-    )
-
-    return await get_library_agent(library_agent_id, user_id)
-
-
 async def bulk_move_agents_to_folder(
     agent_ids: list[str],
     folder_id: Optional[str],
     user_id: str,
+    organization_id: Optional[str] = None,
 ) -> list[library_model.LibraryAgent]:
     """
     Moves multiple library agents to a folder.
 
     Args:
-        agent_ids: The IDs of the library agents.
+        agent_ids: The IDs of the library agents. Graph IDs are also accepted
+            and move every library entry of that graph.
         folder_id: The target folder ID (None for root).
         user_id: The ID of the user.
+        organization_id: If set, only entries of this organization, or
+            untagged ones, are found.
 
     Returns:
-        The updated LibraryAgents.
+        The moved LibraryAgents.
 
     Raises:
-        NotFoundError: If any agent or the folder doesn't exist.
+        NotFoundError: If any agent or the folder doesn't exist. Nothing is
+            moved in that case.
         DatabaseError: If there's a database error.
     """
     logger.debug(f"Bulk moving {len(agent_ids)} agents to folder #{folder_id}")
@@ -2095,26 +2155,66 @@ async def bulk_move_agents_to_folder(
     if folder_id:
         await get_folder(folder_id, user_id)
 
-    # Update all agents
-    await prisma.models.LibraryAgent.prisma().update_many(
-        where={
-            "id": {"in": agent_ids},
-            "userId": user_id,
-            "isDeleted": False,
-        },
-        data={"folderId": folder_id},
+    if not agent_ids:
+        return []
+
+    # A graph ID can name the graph's entries in several organizations.
+    in_organization = (
+        [
+            cast(
+                prisma.types.LibraryAgentWhereInput,
+                organization_filter({organization_id, None}),
+            )
+        ]
+        if organization_id is not None
+        else None
     )
 
-    # Fetch and return updated agents
-    agents = await prisma.models.LibraryAgent.prisma().find_many(
-        where={
-            "id": {"in": agent_ids},
-            "userId": user_id,
-        },
-        include=library_agent_include(
-            user_id, include_nodes=False, include_executions=False
-        ),
-    )
+    # Resolve every ID before writing, so an unknown one moves nothing.
+    # Archived agents can be moved; deleted ones can't.
+    where: prisma.types.LibraryAgentWhereInput = {
+        "userId": user_id,
+        "isDeleted": False,
+        "OR": [
+            {"id": {"in": agent_ids}},
+            {"agentGraphId": {"in": agent_ids}},
+        ],
+    }
+    if in_organization:
+        where["AND"] = in_organization
+    matches = await prisma.models.LibraryAgent.prisma().find_many(where=where)
+    found = {a.id for a in matches} | {a.agentGraphId for a in matches}
+    missing = [i for i in dict.fromkeys(agent_ids) if i not in found]
+    if missing:
+        raise NotFoundError(
+            f"Workflows not found in your library: {', '.join(missing)}"
+        )
+
+    to_move = [a for a in matches if a.folderId != folder_id]
+    if not to_move:
+        return []
+
+    # Move and read back in one transaction with the same filter, so the
+    # returned list is exactly what this call moved. The organization is
+    # checked again because an entry can be re-tagged after the lookup.
+    scope: prisma.types.LibraryAgentWhereInput = {
+        "id": {"in": [a.id for a in to_move]},
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if in_organization:
+        scope["AND"] = in_organization
+    async with transaction() as tx:
+        await prisma.models.LibraryAgent.prisma(tx).update_many(
+            where=scope,
+            data={"folderId": folder_id},
+        )
+        agents = await prisma.models.LibraryAgent.prisma(tx).find_many(
+            where=scope,
+            include=library_agent_include(
+                user_id, include_nodes=False, include_executions=False
+            ),
+        )
 
     schedule_info = await _fetch_schedule_info(user_id)
     return [
@@ -2393,7 +2493,7 @@ async def create_preset(
     if webhook_id:
         webhook = await integrations_db.get_webhook(webhook_id)
         if webhook.user_id != user_id:
-            raise NotFoundError(f"Webhook #{webhook_id} not found")
+            raise NotFoundError(f"Webhook #{mask_credential(webhook_id)} not found")
 
     if expert_id:
         organization_id, team_id = await _resolve_private_expert_tenancy_or_not_found(
@@ -2401,11 +2501,12 @@ async def create_preset(
             expert_id,
             f"Expert #{expert_id} not found",
         )
-        if webhook is not None and (
-            webhook.organization_id,
-            webhook.team_id,
-        ) != (organization_id, team_id):
-            raise NotFoundError(f"Webhook #{webhook_id} not found")
+        if (
+            webhook_id
+            and webhook is not None
+            and (webhook.organization_id, webhook.team_id) != (organization_id, team_id)
+        ):
+            raise NotFoundError(f"Webhook #{mask_credential(webhook_id)} not found")
     else:
         organization_id, team_id = await resolve_member_tenancy(
             user_id, graph.organization_id, graph.team_id
@@ -2566,7 +2667,8 @@ async def update_preset(
             update_data["teamId"] = team_id
         if name:
             update_data["name"] = name
-        if description:
+        # "" empties the description; only None leaves it as it was.
+        if description is not None:
             update_data["description"] = description
         if is_active is not None:
             update_data["isActive"] = is_active
@@ -2729,7 +2831,7 @@ async def set_preset_webhook(
     if webhook_id:
         webhook = await integrations_db.get_webhook(webhook_id)
         if webhook.user_id != user_id:
-            raise NotFoundError(f"Webhook #{webhook_id} not found")
+            raise NotFoundError(f"Webhook #{mask_credential(webhook_id)} not found")
         if current.expertId:
             organization_id, team_id = (
                 await _resolve_private_expert_tenancy_or_not_found(
@@ -2742,9 +2844,11 @@ async def set_preset_webhook(
                 organization_id,
                 team_id,
             ):
-                raise NotFoundError(f"Webhook #{webhook_id} not found")
+                raise NotFoundError(f"Webhook #{mask_credential(webhook_id)} not found")
             update_data["organizationId"] = organization_id
-            update_data["teamId"] = team_id
+            update_data["Team"] = (
+                {"connect": {"id": team_id}} if team_id else {"disconnect": True}
+            )
 
     updated = await prisma.models.AgentPreset.prisma().update(
         where={"id": preset_id},
@@ -2834,29 +2938,28 @@ async def migrate_webhook_presets_to_new_version(
     # Resolve the trigger block of each pinned version once. A preset is
     # compatible only if its pinned version uses the same trigger block as the
     # new version — that's what guarantees the registered webhook still matches.
-    old_trigger_block_by_version: dict[int, str | None] = {}
+    old_trigger_by_version: dict[int, graph_db.NodeModel] = {}
     for version in {preset.agentGraphVersion for preset in candidates}:
         old_graph = await graph_db.get_graph(new_graph.id, version, user_id=user_id)
-        old_trigger_node = old_graph.webhook_input_node if old_graph else None
-        old_trigger_block_by_version[version] = (
-            old_trigger_node.block_id if old_trigger_node else None
-        )
+        if old_graph and (old_trigger_node := old_graph.webhook_input_node):
+            old_trigger_by_version[version] = old_trigger_node
 
     compatible_ids = {
         preset.id
         for preset in candidates
-        if old_trigger_block_by_version.get(preset.agentGraphVersion)
-        == new_trigger_node.block_id
+        if (old_trigger := old_trigger_by_version.get(preset.agentGraphVersion))
+        and old_trigger.block_id == new_trigger_node.block_id
     }
 
     skipped_presets: list[library_model.SkippedWebhookPreset] = []
     for preset in candidates:
         if preset.id in compatible_ids:
             continue
+        old_trigger = old_trigger_by_version.get(preset.agentGraphVersion)
         logger.warning(
             f"Not migrating preset #{preset.id} for graph #{new_graph.id} to "
             f"v{new_graph.version}: its trigger block "
-            f"({old_trigger_block_by_version.get(preset.agentGraphVersion)}) "
+            f"({old_trigger.block_id if old_trigger else None}) "
             f"differs from the new trigger block ({new_trigger_node.block_id}). "
             f"Preset left pinned to v{preset.agentGraphVersion}; trigger needs "
             f"reconfiguration."
@@ -2874,19 +2977,15 @@ async def migrate_webhook_presets_to_new_version(
             skipped_presets=skipped_presets
         )
 
-    # Preserve candidate order for a deterministic query. Re-assert userId,
-    # the organizations and the version guard so a concurrent activation that
-    # already bumped a preset past new_graph.version can't be downgraded
-    # between the find_many above and this update.
-    ids_to_migrate = [preset.id for preset in candidates if preset.id in compatible_ids]
-    migrate_where: prisma.types.AgentPresetWhereInput = {
-        "id": {"in": ids_to_migrate},
-        "userId": user_id,
-        "agentGraphVersion": {"lt": new_graph.version},
-        "isDeleted": False,
-    }
-    if in_organizations:
-        migrate_where["AND"] = in_organizations
+    # Each preset stores its trigger config under the key of its own pinned
+    # version's trigger node, so the move is one bump and one re-key per old
+    # version, in candidate order for a deterministic query.
+    ids_by_old_version: dict[int, list[str]] = {}
+    for preset in candidates:
+        if preset.id in compatible_ids:
+            ids_by_old_version.setdefault(preset.agentGraphVersion, []).append(
+                preset.id
+            )
 
     # reassign_ids() gives every node a new UUID when an agent is edited, so a
     # preset's stored `_node_input_mask_{old_prefix}` key would no longer match
@@ -2895,26 +2994,41 @@ async def migrate_webhook_presets_to_new_version(
     # prefix, in the same transaction as the version bump: a preset pinned to the
     # new version with the old key is no longer a retry candidate, so a partial
     # write kills the trigger for good.
+    count = 0
     async with transaction() as tx:
-        count = await prisma.models.AgentPreset.prisma(tx).update_many(
-            where=migrate_where,
-            data={"agentGraphVersion": new_graph.version},
-        )
-        # Scoped to presets now pinned to this version so a preset that a
-        # concurrent activation already bumped past it isn't re-keyed to the
-        # wrong node.
-        prefixed = await prisma.models.AgentNodeExecutionInputOutput.prisma(
-            tx
-        ).find_many(
-            where={
-                "agentPresetId": {"in": ids_to_migrate},
-                "name": {"startswith": library_model.NODE_INPUT_MASK_PREFIX},
-                "AgentPreset": {"is": {"agentGraphVersion": new_graph.version}},
-            },
-        )
-        await prisma.models.AgentNodeExecutionInputOutput.prisma(tx).update_many(
-            where={"id": {"in": _trigger_mask_row_ids(prefixed)}},
-            data={"name": library_model.node_input_mask_key(new_trigger_node.id)},
+        for version, preset_ids in ids_by_old_version.items():
+            # The bump demands the exact version the key was read at, so a preset
+            # another activation moved meanwhile keeps the key that move gave it.
+            version_where: prisma.types.AgentPresetWhereInput = {
+                "id": {"in": preset_ids},
+                "userId": user_id,
+                "agentGraphVersion": version,
+                "isDeleted": False,
+            }
+            if in_organizations:
+                version_where["AND"] = in_organizations
+            count += await prisma.models.AgentPreset.prisma(tx).update_many(
+                where=version_where,
+                data={"agentGraphVersion": new_graph.version},
+            )
+            # The old trigger node names the row, so no stored config is read; the
+            # version scope keeps a preset bumped past it mid-move from being re-keyed.
+            await prisma.models.AgentNodeExecutionInputOutput.prisma(tx).update_many(
+                where={
+                    "agentPresetId": {"in": preset_ids},
+                    "name": library_model.node_input_mask_key(
+                        old_trigger_by_version[version].id
+                    ),
+                    "AgentPreset": {"is": {"agentGraphVersion": new_graph.version}},
+                },
+                data={"name": library_model.node_input_mask_key(new_trigger_node.id)},
+            )
+
+    if count < len(compatible_ids):
+        logger.warning(
+            f"{len(compatible_ids) - count} webhook preset(s) of graph "
+            f"#{new_graph.id} changed under this move and stay where they are "
+            f"(user #{user_id}); the next activation moves them on"
         )
 
     if count > 0:
@@ -2927,27 +3041,6 @@ async def migrate_webhook_presets_to_new_version(
         migrated_count=count,
         skipped_presets=skipped_presets,
     )
-
-
-def _trigger_mask_row_ids(
-    rows: list[prisma.models.AgentNodeExecutionInputOutput],
-) -> list[str]:
-    """Each preset's trigger-config row, picked as its readers pick it: a graph
-    input may use the mask prefix too."""
-    by_preset: dict[
-        str | None, dict[str, prisma.models.AgentNodeExecutionInputOutput]
-    ] = {}
-    for row in rows:
-        by_preset.setdefault(row.agentPresetId, {})[row.name] = row
-    return [
-        named[key].id
-        for named in by_preset.values()
-        if (
-            key := library_model.stored_trigger_mask_key(
-                {name: row.data for name, row in named.items()}
-            )
-        )
-    ]
 
 
 async def delete_preset(user_id: str, preset_id: str) -> None:

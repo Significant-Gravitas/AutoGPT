@@ -143,7 +143,7 @@ async def test_migrate_updates_compatible_presets(mock_prisma, mocker):
         where={
             "id": {"in": ["p1", "p2"]},
             "userId": "user-123",
-            "agentGraphVersion": {"lt": 5},
+            "agentGraphVersion": 1,
             "isDeleted": False,
         },
         data={"agentGraphVersion": 5},
@@ -208,7 +208,7 @@ async def test_migrate_only_updates_compatible_in_mixed_set(mock_prisma, mocker)
         where={
             "id": {"in": ["ok1", "ok2"]},
             "userId": "user-123",
-            "agentGraphVersion": {"lt": 7},
+            "agentGraphVersion": 1,
             "isDeleted": False,
         },
         data={"agentGraphVersion": 7},
@@ -476,6 +476,10 @@ async def test_v1_update_graph_migrates_when_webhook_node_present(mocker):
         graph_routes, "before_graph_activate", side_effect=lambda g, user_id: g
     )
     mocker.patch.object(graph_routes, "on_graph_deactivate", return_value=None)
+    # The role check reads the database; graphs/routes_test.py covers it.
+    mocker.patch.object(
+        graph_routes, "require_role_where_resource_lives", return_value=None
+    )
 
     response = await graph_routes.update_graph(
         graph_id=new_graph.id,
@@ -536,6 +540,10 @@ async def test_v1_update_graph_skips_when_no_webhook_node(mocker):
         graph_routes, "before_graph_activate", side_effect=lambda g, user_id: g
     )
     mocker.patch.object(graph_routes, "on_graph_deactivate", return_value=None)
+    # The role check reads the database; graphs/routes_test.py covers it.
+    mocker.patch.object(
+        graph_routes, "require_role_where_resource_lives", return_value=None
+    )
 
     response = await graph_routes.update_graph(
         graph_id=new_graph.id,
@@ -582,6 +590,10 @@ async def test_v1_set_graph_active_version_migrates_when_webhook_node_present(
         graph_routes, "before_graph_activate", side_effect=lambda g, user_id: g
     )
     mocker.patch.object(graph_routes, "on_graph_deactivate", return_value=None)
+    # The role check reads the database; graphs/routes_test.py covers it.
+    mocker.patch.object(
+        graph_routes, "require_role_where_resource_lives", return_value=None
+    )
 
     body = graph_routes.SetGraphActiveVersion(active_graph_version=target_graph.version)
 
@@ -626,6 +638,10 @@ async def test_v1_set_graph_active_version_skips_when_no_webhook_node(mocker):
         graph_routes, "before_graph_activate", side_effect=lambda g, user_id: g
     )
     mocker.patch.object(graph_routes, "on_graph_deactivate", return_value=None)
+    # The role check reads the database; graphs/routes_test.py covers it.
+    mocker.patch.object(
+        graph_routes, "require_role_where_resource_lives", return_value=None
+    )
 
     body = graph_routes.SetGraphActiveVersion(active_graph_version=target_graph.version)
 

@@ -217,6 +217,11 @@ def credit_stubs(mocker: pytest_mock.MockFixture) -> CreditStubs:
         "backend.api.features.billing.subscriptions.routes.get_credit_model",
         return_value=model,
     )
+    # Auto top-up asks the database whether the account is closed.
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.refuse_closed_account",
+        new_callable=AsyncMock,
+    )
     return CreditStubs(
         get_credit_model=mocker.patch(
             "backend.api.features.billing.credits.routes.get_credit_model",
@@ -748,9 +753,12 @@ def test_personal_org_owner_passes_real_context_resolution(
 
 
 def test_plain_member_of_shared_org_rejected_real_context_resolution(
-    mock_prisma: Mock, credit_stubs: CreditStubs
+    mock_prisma: Mock, credit_stubs: CreditStubs, monkeypatch: pytest.MonkeyPatch
 ):
     """The same real resolution path rejects a plain member of a pooled org."""
+    # Organizations are on for the account, so the rollout lets the request
+    # into the shared org and the org's own permission check answers it.
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     mock_prisma.orgmember.find_unique = AsyncMock(return_value=_org_member())
 
     resp = client.get("/api/credits", headers={"X-Org-Id": "shared-org"})

@@ -108,6 +108,37 @@ describe("handleStreamError", () => {
     );
   });
 
+  it("toasts an auth error when 401 is a whole word in the error's text", () => {
+    handleStreamError({
+      error: new Error("Request failed: HTTP 401"),
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Authentication error" }),
+    );
+  });
+
+  it("does not take 401 inside an id for an auth error", () => {
+    handleStreamError({
+      error: new Error(
+        JSON.stringify({
+          detail: {
+            code: "onboarding_interview_closed",
+            call_id: "a4019f3c5e6d7b8a9c0d1e2f3a4b5c6d",
+          },
+        }),
+      ),
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(mockToast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Authentication error" }),
+    );
+  });
+
   it("uses curated copy for known backend codes", () => {
     handleStreamError({
       error: new Error("[code:idle_timeout] tool sleeping"),
@@ -171,6 +202,29 @@ describe("handleStreamError", () => {
         title: "Couldn't start a sandbox",
         description:
           "Too many sandboxes are running on your account: 10 at once is the most. Wait for one of your tasks to finish, then try again.",
+      }),
+    );
+    expect(onRateLimit).not.toHaveBeenCalled();
+    expect(onReconnect).not.toHaveBeenCalled();
+  });
+
+  it("says a Local PC chat's folder has changed, not that Otto ran into a problem", () => {
+    const onRateLimit = vi.fn();
+    const onReconnect = vi.fn();
+    handleStreamError({
+      error: new Error(
+        "[code:local_pc_folder_changed] The folder this chat uses on your computer was moved or replaced, or can't be reached, so Otto can't work in it. Start a new chat and pick the folder again.",
+      ),
+      onRateLimit,
+      onReconnect,
+      isUserStoppingRef: makeRef(false),
+    });
+
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "This chat's folder has changed",
+        description:
+          "The folder this chat uses on your computer was moved or replaced, or can't be reached, so Otto can't work in it. Start a new chat and pick the folder again.",
       }),
     );
     expect(onRateLimit).not.toHaveBeenCalled();

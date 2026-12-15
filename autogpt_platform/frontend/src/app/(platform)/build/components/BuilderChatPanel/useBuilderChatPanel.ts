@@ -21,11 +21,15 @@ import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
-import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
 import { useGetV2GetSession } from "@/app/api/__generated__/endpoints/chat/chat";
 import { isKey } from "@/lib/keyboard";
 import { retryUnlessClientError } from "../../helpers/graphLoadError";
-import { getDeploymentModelStatus, isNoModelError } from "./helpers";
+import {
+  getDeploymentModelStatus,
+  isNoModelError,
+  runToFollow,
+} from "./helpers";
+import { useBuilderChatSend } from "./useBuilderChatSend";
 
 interface UseBuilderChatPanelArgs {
   panelRef?: React.RefObject<HTMLElement | null>;
@@ -178,11 +182,14 @@ export function useBuilderChatPanel({
     copilotModel: undefined,
   });
 
-  const { queuedMessages, queueMessage } = useCopilotPendingChips({
+  const { onSend, queuedMessages } = useBuilderChatSend({
     sessionId,
     status,
+    isReconnecting,
+    isFinishProbing,
     messages,
     setMessages,
+    sendMessage,
   });
 
   // Track the currently-selected graph so the async bind effect can
@@ -451,17 +458,8 @@ export function useBuilderChatPanel({
             });
           }
         } else if (part.type === "tool-run_agent") {
-          // run_agent's output can be either ExecutionStartedResponse
-          // (async enqueue → execution_id on output directly) or
-          // AgentOutputResponse for a sync wait_for_result path
-          // (execution_id nested under output.execution).
-          const direct = output.execution_id;
-          const nested = (output.execution as Record<string, unknown> | null)
-            ?.execution_id;
-          const execId = typeof direct === "string" ? direct : nested;
-          if (typeof execId === "string" && /^[\w-]+$/i.test(execId)) {
-            setQueryStates({ flowExecutionID: execId });
-          }
+          const execID = runToFollow(output);
+          if (execID) setQueryStates({ flowExecutionID: execID });
         }
       }
     }
@@ -530,28 +528,6 @@ export function useBuilderChatPanel({
         description: "Please try again.",
       });
     }
-  }
-
-  async function onSend(message: string, _files?: File[]) {
-    const trimmed = message.trim();
-    if (!trimmed) return;
-    if (!sessionId) return;
-    const isInFlight = status === "streaming" || status === "submitted";
-    if (isInFlight) {
-      queueMessage(trimmed);
-      try {
-        const { queueFollowUpMessage } = await import(
-          "@/app/(platform)/copilot/helpers/queueFollowUpMessage"
-        );
-        await queueFollowUpMessage(sessionId, trimmed);
-      } catch (err) {
-        Sentry.captureException(err);
-        // The composer restores the draft and shows the one toast for it.
-        throw err;
-      }
-      return;
-    }
-    sendMessage({ text: trimmed });
   }
 
   // While an error is active the panel surfaces a retry button instead of

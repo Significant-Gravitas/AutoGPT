@@ -1,16 +1,21 @@
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from backend.api.features.experts.models import ExpertCredentialRef, ExpertWorkflowRef
-from backend.copilot.model import ChatSession
+from backend.copilot.context import set_turn_unattended
+from backend.copilot.model import PENDING_QUESTION_MAX_LENGTH, ChatSession
 from backend.copilot.tools.expert_resources import (
+    MAX_CREDENTIAL_ID_LENGTH,
+    MAX_PROVIDER_SLUG_LENGTH,
     CredentialGrantRequestedResponse,
     ExpertCredentialsResponse,
     ExpertWorkflowResponse,
     GrantExpertCredentialTool,
     InstallExpertWorkflowTool,
     RemoveExpertWorkflowTool,
+    RequestCredentialGrantTool,
     RevokeExpertCredentialTool,
 )
 from backend.copilot.tools.models import ErrorResponse
@@ -60,6 +65,14 @@ def experts():
 
 def _session(expert_id: str | None) -> ChatSession:
     return ChatSession.new("user-1", dry_run=False, expert_id=expert_id)
+
+
+# Chats nobody is typing in: an automation's, a legacy one, and a scheduled
+# turn fired into the user's own chat.
+_NOBODY_TYPING = (
+    "origin, scheduled",
+    [("automation", False), (None, False), ("interactive", True)],
+)
 
 
 async def test_expert_installs_out_of_the_accounts_library_onto_itself(experts):
@@ -211,6 +224,80 @@ async def test_autopilot_lists_an_experts_credentials(experts):
     experts.list_expert_credentials.assert_awaited_once_with("user-1", "expert-b")
 
 
+async def test_grant_request_keeps_what_it_records_short(
+    experts, caplog: pytest.LogCaptureFixture
+):
+    chat = MagicMock()
+    chat.set_session_pending_question = AsyncMock()
+    session = _session("expert-a")
+    tool = RequestCredentialGrantTool()
+    with (
+        patch(f"{_PATH}.chat_db", return_value=chat),
+        caplog.at_level(logging.ERROR, logger="backend.copilot.limit_report"),
+    ):
+        result = await tool._execute(
+            "user-1",
+            session,
+            credential_id="c" * MAX_CREDENTIAL_ID_LENGTH,
+            provider="p" * PENDING_QUESTION_MAX_LENGTH,
+        )
+    assert session.metadata.pending_question is not None
+    assert len(session.metadata.pending_question.text) <= PENDING_QUESTION_MAX_LENGTH
+    assert isinstance(result, CredentialGrantRequestedResponse)
+    assert result.provider is not None
+    assert (len(result.credential_id), len(result.provider)) == (
+        MAX_CREDENTIAL_ID_LENGTH,
+        MAX_PROVIDER_SLUG_LENGTH,
+    )
+    event = tool.activity_event(session, result)
+    assert event is not None and event.object_id is not None
+    assert event.provider is not None
+    assert (len(event.object_id), len(event.provider)) == (
+        MAX_CREDENTIAL_ID_LENGTH,
+        MAX_PROVIDER_SLUG_LENGTH,
+    )
+    # The cut reaches Sentry as an ERROR, with the sizes and no provider slug.
+    [hit] = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
+    assert hit == {
+        "copilot_limit": "grant_provider_length",
+        "size": PENDING_QUESTION_MAX_LENGTH,
+        "cap": MAX_PROVIDER_SLUG_LENGTH,
+        "user_id": "user-1",
+    }
+
+
+async def test_a_grant_request_refuses_an_id_it_cannot_record_whole(
+    experts, caplog: pytest.LogCaptureFixture
+):
+    """The grant is looked up by exactly this id, so a longer one is refused
+    rather than cut down to an id no credential has."""
+    chat = MagicMock()
+    chat.set_session_pending_question = AsyncMock()
+    session = _session("expert-a")
+    with (
+        patch(f"{_PATH}.chat_db", return_value=chat),
+        caplog.at_level(logging.ERROR, logger="backend.copilot.limit_report"),
+    ):
+        result = await RequestCredentialGrantTool()._execute(
+            "user-1",
+            session,
+            credential_id="c" * (MAX_CREDENTIAL_ID_LENGTH + 1),
+            provider="github",
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert session.metadata.pending_question is None
+    chat.set_session_pending_question.assert_not_awaited()
+    [hit] = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
+    assert hit == {
+        "copilot_limit": "grant_credential_id_length",
+        "size": MAX_CREDENTIAL_ID_LENGTH + 1,
+        "cap": MAX_CREDENTIAL_ID_LENGTH,
+        "user_id": "user-1",
+    }
+    assert not any("cccc" in record.getMessage() for record in caplog.records)
+
+
 async def test_expert_requests_a_grant_and_leaves_a_pending_question(experts):
     from backend.copilot.tools.expert_resources import (
         CredentialGrantRequestedResponse,
@@ -274,6 +361,36 @@ async def test_expert_cannot_grant_itself(experts):
     experts.grant_expert_credentials.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "origin, scheduled, refusal",
+    [
+        ("automation", False, "started by an automation"),
+        (None, False, "started by an automation"),
+        ("interactive", True, "did not start this turn"),
+    ],
+)
+@pytest.mark.parametrize(
+    "tool",
+    [GrantExpertCredentialTool(), RevokeExpertCredentialTool()],
+    ids=["grant", "revoke"],
+)
+async def test_grants_change_only_in_a_chat_the_user_is_typing_in(
+    experts, tool, origin, scheduled, refusal
+):
+    """Each case meets its own refusal, the origin guard's or the scheduled
+    turn's. ``test_autopilot_grants_and_revokes`` is the arm the user types in."""
+    session = _session(None)
+    session.metadata.origin = origin
+    set_turn_unattended(session, scheduled=scheduled)
+    result = await tool._execute(
+        "user-1", session, expert_id="expert-a", credential_id="cred-1"
+    )
+    assert isinstance(result, ErrorResponse)
+    assert refusal in result.message
+    experts.grant_expert_credentials.assert_not_awaited()
+    experts.revoke_expert_credential.assert_not_awaited()
+
+
 async def test_expert_install_settles_its_grants_before_the_workflow_lands(experts):
     order: list[str] = []
     experts.settle_credential_seed.side_effect = lambda *_: order.append("settle")
@@ -296,6 +413,27 @@ async def test_autopilot_install_does_not_touch_the_experts_grants(experts):
     )
     assert isinstance(result, ExpertWorkflowResponse)
     experts.settle_credential_seed.assert_not_awaited()
+
+
+@pytest.mark.parametrize(*_NOBODY_TYPING)
+async def test_an_install_from_a_chat_nobody_types_in_settles_the_grants_first(
+    experts, origin, scheduled
+):
+    """The arm the user types in is the test above."""
+    order: list[str] = []
+    experts.settle_credential_seed.side_effect = lambda *_: order.append("settle")
+    experts.install_workflow.side_effect = lambda *_, **__: (
+        order.append("install") or _ref()
+    )
+    session = _session(None)
+    session.metadata.origin = origin
+    set_turn_unattended(session, scheduled=scheduled)
+    result = await InstallExpertWorkflowTool()._execute(
+        "user-1", session, expert_id="expert-a", library_agent_id="lib-1"
+    )
+    assert isinstance(result, ExpertWorkflowResponse)
+    assert order == ["settle", "install"]
+    experts.settle_credential_seed.assert_awaited_once_with("user-1", "expert-a")
 
 
 async def test_a_grant_request_is_a_different_response_type_from_a_grant_list():
