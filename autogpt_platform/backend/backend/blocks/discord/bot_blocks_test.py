@@ -370,9 +370,13 @@ async def test_a_refused_token_closes_the_client(mocker, login):
         ),
     )
 
-    with pytest.raises(discord.LoginFailure):
-        await login()
+    try:
+        with pytest.raises(discord.LoginFailure):
+            await login()
 
-    request.assert_awaited_once()
-    assert len(clients) == 1
-    assert clients[0].is_closed()
+        request.assert_awaited_once()
+        assert len(clients) == 1
+        assert clients[0].is_closed()
+    finally:
+        for client in clients:
+            await client.close()
