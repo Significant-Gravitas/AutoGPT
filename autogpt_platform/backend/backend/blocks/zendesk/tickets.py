@@ -192,7 +192,7 @@ class ZendeskGetTicketBlock(Block):
             id="9da9291d-ca72-4ea4-9e5d-048bb6f1aa44",
             description=(
                 "Get a Zendesk ticket with its replies and internal notes, "
-                "and who asked."
+                "and the requester's ID."
             ),
             categories={BlockCategory.COMMUNICATION, BlockCategory.ISSUE_TRACKING},
             input_schema=ZendeskGetTicketBlock.Input,
@@ -323,7 +323,7 @@ class ZendeskUpdateTicketBlock(Block):
             description="New priority; empty leaves it as it is", default=None
         )
         assignee_id: int | None = SchemaField(
-            description="User id of the agent to assign; empty leaves it as it is",
+            description="User id of the Zendesk agent to assign; empty leaves it as it is",
             default=None,
         )
 

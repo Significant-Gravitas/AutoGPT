@@ -84,7 +84,7 @@ class ZendeskAddInternalNoteBlock(Block):
             description=CREDENTIALS_DESCRIPTION
         )
         ticket_id: int = SchemaField(description="The ticket's number")
-        body: str = SchemaField(description="The note, for agents only")
+        body: str = SchemaField(description="The note, for Zendesk agents only")
 
     class Output(BlockSchemaOutput):
         ticket: ZendeskTicket = SchemaField(description="The ticket after the note")
@@ -93,7 +93,7 @@ class ZendeskAddInternalNoteBlock(Block):
         super().__init__(
             id="98a4bc18-feb3-43a9-bec2-8342a610afa5",
             description=(
-                "Add an internal note to a Zendesk ticket: agents see it, the "
+                "Add an internal note to a Zendesk ticket: Zendesk agents see it, the "
                 "requester does not."
             ),
             categories={BlockCategory.COMMUNICATION, BlockCategory.ISSUE_TRACKING},

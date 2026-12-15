@@ -13,7 +13,7 @@ Blocks for adding to a Zendesk ticket's conversation: a public reply the request
 ## Zendesk Add Internal Note
 
 ### What it is
-Add an internal note to a Zendesk ticket: agents see it, the requester does not.
+Add an internal note to a Zendesk ticket: Zendesk agents see it, the requester does not.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
@@ -25,7 +25,7 @@ Adds a comment marked not public through an update of the ticket, which is how Z
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | ticket_id | The ticket's number | int | Yes |
-| body | The note, for agents only | str | Yes |
+| body | The note, for Zendesk agents only | str | Yes |
 
 ### Outputs
 

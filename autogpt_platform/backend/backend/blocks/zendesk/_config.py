@@ -24,7 +24,7 @@ ZendeskCredentialsInput = CredentialsMetaInput
 
 CREDENTIALS_DESCRIPTION = (
     "Your Zendesk login: the server is yourcompany.zendesk.com, the username "
-    "your agent email, the password an API token from Admin Center"
+    "your Zendesk agent email, the password an API token from Admin Center"
 )
 
 TEST_CREDENTIALS = UserPasswordCredentials(

@@ -4,7 +4,7 @@ import base64
 import re
 from typing import Any, Literal
 
-from pydantic import ValidationError
+from pydantic import ValidationError, field_validator
 
 from backend.blocks.zendesk._config import ZendeskCredentials
 from backend.data.credential_scope import SCOPE_RULES
@@ -27,10 +27,10 @@ SortField = Literal["updated_at", "created_at", "priority", "status"]
 SortOrder = Literal["asc", "desc"]
 
 
-class ZendeskError(HTTPClientError):
+class ZendeskError(HTTPClientError, ValueError):
     """A 4xx from Zendesk, worded for the user. Keeps the shared HTTP error
     contract (and its status) so a rejected token still gets the reconnect
-    card."""
+    card; as a ValueError, a block reports it as the user's to fix."""
 
 
 class ZendeskTicket(BaseModel):
@@ -206,7 +206,8 @@ def _error_message(status: int, body: bytes) -> str:
         )
     if status == 403:
         return (
-            "This Zendesk user is not allowed to do that. Use an agent or admin login."
+            "This Zendesk user is not allowed to do that. Use a Zendesk agent or "
+            "admin login."
         )
     if status == 404:
         return "Zendesk has no such record, or this login cannot see it."
@@ -227,7 +228,8 @@ def _detail(body: bytes) -> str:
         for name, problems in error.details.items()
         for problem in problems
     )
-    return " ".join(part for part in (error.description, fields) if part)[:300]
+    reason = error.description or error.error
+    return " ".join(part for part in (reason, fields) if part)[:300]
 
 
 class _ErrorDetail(BaseModel):
@@ -235,8 +237,17 @@ class _ErrorDetail(BaseModel):
 
 
 class _ErrorBody(BaseModel):
+    error: str = ""
     description: str = ""
     details: dict[str, list[_ErrorDetail]] = Field(default_factory=dict)
+
+    @field_validator("error", mode="before")
+    @classmethod
+    def _error_text(cls, value: object) -> object:
+        # Newer endpoints send {"title", "message"} where older ones send a code.
+        if isinstance(value, dict):
+            return value.get("message") or value.get("title") or ""
+        return value
 
 
 # Envelopes Zendesk wraps records in; parsing them makes a malformed reply a

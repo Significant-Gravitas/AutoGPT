@@ -1,7 +1,7 @@
 """Zendesk client and blocks against a mocked HTTP layer (no real API calls)."""
 
 import base64
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -14,12 +14,15 @@ from backend.blocks.zendesk.comments import (
 )
 from backend.blocks.zendesk.tickets import (
     ZendeskCreateTicketBlock,
+    ZendeskGetTicketBlock,
     ZendeskUpdateTicketBlock,
     new_ticket_body,
 )
 from backend.copilot.tools.utils import credential_rejection_status
+from backend.data.execution import ExecutionContext
 from backend.sdk import SecretStr
 from backend.util import json
+from backend.util.exceptions import BlockExecutionError
 from backend.util.request import HTTPServerError
 
 _TICKET = {"id": 7, "subject": "Double charge", "status": "open"}
@@ -214,24 +217,55 @@ async def test_an_update_sends_only_the_fields_set_and_refuses_none():
             pass
 
 
-async def test_a_rejected_login_says_where_to_make_a_token_and_reaches_reconnect():
-    client, _ = _client(_response(401, {"error": "Couldn't authenticate you"}))
+@pytest.mark.parametrize(
+    "status, says, rejected",
+    [(401, "Admin Center", 401), (404, "no such record", None)],
+    ids=["rejected-login", "missing-ticket"],
+)
+async def test_a_refusal_is_the_users_to_fix_and_a_rejected_login_reaches_reconnect(
+    status: int, says: str, rejected: int | None
+):
+    client, _ = _client(_response(status, {"error": "Couldn't authenticate you"}))
 
-    with pytest.raises(ZendeskError, match="Admin Center") as caught:
-        await client.get_ticket(7)
+    with (
+        patch("backend.blocks.zendesk.tickets.ZendeskClient", return_value=client),
+        pytest.raises(BlockExecutionError, match=says) as caught,
+    ):
+        async for _ in ZendeskGetTicketBlock().execute(
+            {"credentials": TEST_CREDENTIALS_INPUT, "ticket_id": 7},
+            execution_context=ExecutionContext(),
+            credentials=TEST_CREDENTIALS,
+        ):
+            pass
 
-    assert credential_rejection_status(caught.value) == 401
+    assert credential_rejection_status(caught.value) == rejected
 
 
-async def test_a_validation_error_keeps_zendesks_reasons():
-    body = {
-        "error": "RecordInvalid",
-        "description": "Record validation errors",
-        "details": {"requester": [{"description": "Requester: Email is invalid"}]},
-    }
+@pytest.mark.parametrize(
+    "body, says",
+    [
+        (
+            {
+                "error": "RecordInvalid",
+                "description": "Record validation errors",
+                "details": {
+                    "requester": [{"description": "Requester: Email is invalid"}]
+                },
+            },
+            "Record validation errors requester",
+        ),
+        ({"error": "InvalidEndpoint"}, "Zendesk error 422: InvalidEndpoint"),
+        (
+            {"error": {"title": "Invalid", "message": "Subject is too long"}},
+            "422: Subject is too long",
+        ),
+    ],
+    ids=["description-and-details", "code-only", "title-and-message"],
+)
+async def test_a_validation_error_keeps_zendesks_reasons(body: dict, says: str):
     client, _ = _client(_response(422, body))
 
-    with pytest.raises(ZendeskError, match="Record validation errors requester"):
+    with pytest.raises(ZendeskError, match=says):
         await client.create_ticket({})
 
 

@@ -53,7 +53,7 @@ Sends one create request to Zendesk's Tickets API with the subject and the body 
 ## Zendesk Get Ticket
 
 ### What it is
-Get a Zendesk ticket with its replies and internal notes, and who asked.
+Get a Zendesk ticket with its replies and internal notes, and the requester's ID.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
@@ -175,7 +175,7 @@ Sets only the fields you give: status, priority or assignee. Setting the same va
 | ticket_id | The ticket's number | int | Yes |
 | status | New status; empty leaves it as it is | "open" \| "pending" \| "hold" \| "solved" | No |
 | priority | New priority; empty leaves it as it is | "low" \| "normal" \| "high" \| "urgent" | No |
-| assignee_id | User id of the agent to assign; empty leaves it as it is | int | No |
+| assignee_id | User id of the Zendesk agent to assign; empty leaves it as it is | int | No |
 
 ### Outputs
 
