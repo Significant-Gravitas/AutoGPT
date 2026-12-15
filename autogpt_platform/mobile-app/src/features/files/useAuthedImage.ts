@@ -17,6 +17,9 @@ export function useAuthedImage(uri: string | null) {
     enabled: wantsImage,
   });
   const isRefreshing = failures === 1 && headers.isFetching;
+  // No token at all (offline at sign-in time, say): nothing will load, so
+  // stop showing a spinner. Headers already in the cache still get used.
+  const hasNoHeaders = headers.isError && !headers.data;
 
   function handleError() {
     setFailures((count) => count + 1);
@@ -30,7 +33,7 @@ export function useAuthedImage(uri: string | null) {
         : null,
     // A new key loads the image again with the new headers.
     imageKey: `${failures}-${headers.dataUpdatedAt}`,
-    isFailed: uri !== null && failures >= 2,
+    isFailed: uri !== null && (failures >= 2 || hasNoHeaders),
     handleError,
   };
 }

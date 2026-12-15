@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { fileDownloadURL } from "@/lib/api/workspace";
+import { getAccessToken } from "@/lib/auth/token";
 
 import { ChatImage } from "../ChatImage";
 import { chatImageSource } from "../helpers";
@@ -68,6 +69,14 @@ it("falls back to the label when a workspace image won't load", async () => {
   await fireEvent(await screen.findByTestId("expo-image"), "error");
   // The first failure tries once more with fresh headers; the second gives up.
   await fireEvent(await screen.findByTestId("expo-image"), "error");
+
+  expect(await screen.findByText("Sales chart")).toBeTruthy();
+  expect(shownImages()).toHaveLength(0);
+});
+
+it("falls back to the label when there is no token to load a workspace image with", async () => {
+  jest.mocked(getAccessToken).mockRejectedValueOnce(new Error("offline"));
+  await renderMarkdownImage(`workspace://${FILE_ID}`, "Sales chart");
 
   expect(await screen.findByText("Sales chart")).toBeTruthy();
   expect(shownImages()).toHaveLength(0);
