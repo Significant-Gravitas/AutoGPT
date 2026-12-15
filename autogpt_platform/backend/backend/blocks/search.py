@@ -1,6 +1,7 @@
 from typing import Literal
 from urllib.parse import quote
 
+import aiohttp
 from pydantic import SecretStr
 
 from backend.blocks._base import (
@@ -151,6 +152,11 @@ class GetWeatherInformationBlock(Block, GetRequest):
         except (HTTPClientError, HTTPServerError) as error:
             # Drop aiohttp's cause: its text quotes the whole request URL.
             raise type(error)(str(error), error.status_code, error.body) from None
+        except (aiohttp.ClientError, TimeoutError) as error:
+            # A connect timeout's text quotes the whole request URL too.
+            raise ConnectionError(
+                f"Could not reach OpenWeatherMap: {type(error).__name__}"
+            ) from None
 
         if "main" in weather_data and "weather" in weather_data:
             yield "temperature", str(weather_data["main"]["temp"])

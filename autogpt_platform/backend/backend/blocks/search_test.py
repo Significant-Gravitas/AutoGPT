@@ -3,6 +3,7 @@ import traceback
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -64,6 +65,23 @@ async def test_a_failed_weather_request_does_not_quote_the_key(
     assert raised.value.status_code == status
     assert str(raised.value).endswith(f"Body: {json.dumps(body)}")
     # The executor logs a failed node's traceback, chained causes included.
+    assert KEY not in "".join(traceback.format_exception(raised.value))
+
+
+@pytest.mark.asyncio
+async def test_a_weather_connect_timeout_does_not_quote_the_key(monkeypatch):
+    # aiohttp names the request URL, appid included, when a connect times out.
+    async def time_out(*_args, **_kwargs):
+        raise TimeoutError
+
+    async def unreached(_incoming: web.Request):
+        return web.json_response({})
+
+    async with _openweathermap(monkeypatch, unreached):
+        monkeypatch.setattr(aiohttp.BaseConnector, "connect", time_out)
+        with pytest.raises(ConnectionError) as raised:
+            await _run("London")
+
     assert KEY not in "".join(traceback.format_exception(raised.value))
 
 
