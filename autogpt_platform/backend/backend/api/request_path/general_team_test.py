@@ -29,6 +29,7 @@ from backend.api.request_path.conftest import (
     waiting_on,
 )
 from backend.data.db import prisma
+from backend.util.exceptions import ConflictError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -42,8 +43,9 @@ MIGRATION = (
 # Names that are General's, compared as `general_team.is_reserved_name` does:
 # another case, spaces around it, full-width letters, an invisible formatting
 # character inside, a no-break space and a paragraph separator around it, a
-# default-ignorable combining grapheme joiner inside, and a Hangul filler in
-# front, which NFKC turns into another default-ignorable one.
+# default-ignorable combining grapheme joiner inside, a Hangul filler in
+# front, which NFKC turns into another default-ignorable one, a control
+# character inside, and the delete character and a C1 control around it.
 GENERAL_VARIANTS = [
     "General",
     "general",
@@ -53,6 +55,8 @@ GENERAL_VARIANTS = [
     f"{chr(0xA0)}General{chr(0x2029)}",
     f"Gen{chr(0x034F)}eral",
     f"{chr(0x3164)}General",
+    f"Gen{chr(0x01)}eral",
+    f"{chr(0x7F)}General{chr(0x9F)}",
 ]
 
 # A migration test's transaction, and the lock order test's wait for a lock:
@@ -498,20 +502,28 @@ async def test_a_personal_orgs_one_team_says_neither_its_name_nor_to_leave(
     organizations_on: None,
     no_schedules: None,
 ) -> None:
-    """A personal organization's one team can't be renamed, left, or have
-    someone removed from it on its own, and the refusals name neither its
-    hidden name nor leaving the organization."""
+    """A personal organization's one team can't be renamed or left, nor have
+    someone added to it, removed from it or given a role there on its own,
+    and the refusals name neither its hidden name nor leaving the
+    organization."""
     me = await accounts.personal()
     guest = await _in_org(accounts, me.org_id)
     await prisma.teammember.create(
         data={"teamId": me.team_id, "userId": guest.user_id, "status": "ACTIVE"}
     )
+    newcomer = await _in_org(accounts, me.org_id)
     team = f"/api/orgs/{me.org_id}/workspaces/{me.team_id}"
     headers = _in(me, me.org_id)
 
     renamed = await api.patch(team, json={"name": "General"}, headers=headers)
     left = await api.post(f"{team}/leave", headers=headers)
     removed = await api.delete(f"{team}/members/{guest.user_id}", headers=headers)
+    added = await api.post(
+        f"{team}/members", json={"user_id": newcomer.user_id}, headers=headers
+    )
+    promoted = await api.patch(
+        f"{team}/members/{guest.user_id}", json={"is_admin": True}, headers=headers
+    )
 
     assert (renamed.status_code, renamed.json()["detail"]) == (
         400,
@@ -526,8 +538,20 @@ async def test_a_personal_orgs_one_team_says_neither_its_name_nor_to_leave(
         "Everyone in the organization is in this team. To remove this person, "
         "remove them from the organization.",
     )
+    assert (added.status_code, added.json()["detail"]) == (
+        400,
+        "Everyone in the organization is in this team already, with their "
+        "organization role.",
+    )
+    assert (promoted.status_code, promoted.json()["detail"]) == (
+        400,
+        "This team's roles follow the organization's. Change the person's "
+        "organization role instead.",
+    )
     assert await _name(me.team_id) == "Default"
     assert await _is_member(me.team_id, guest.user_id)
+    assert await _roles(me.team_id, guest.user_id) == ("ACTIVE", False, False)
+    assert not await _is_member(me.team_id, newcomer.user_id)
 
 
 # --- The roles --------------------------------------------------------------
@@ -601,6 +625,115 @@ async def test_the_migration_puts_back_anyone_missing_from_general(
         None,
         None,
     ]
+
+
+async def test_converting_puts_everyone_in_general_with_their_organization_role(
+    accounts: Accounts,
+) -> None:
+    """A personal organization can hold members from before the rule, with
+    roles in its default team that differ from the organization's, or not in
+    it at all. Converting it to a company puts everyone active in it in
+    General with their organization role. Someone whose removal from it has
+    started isn't put in."""
+    owner = await accounts.personal()
+    admin = await _in_org(accounts, owner.org_id, is_admin=True)
+    billing = await _in_org(accounts, owner.org_id, is_billing_manager=True)
+    member = await _in_org(accounts, owner.org_id)
+    leaving = await _in_org(accounts, owner.org_id, status=OrgMemberStatus.SUSPENDED)
+    await prisma.teammember.create(
+        data={"teamId": owner.team_id, "userId": admin.user_id, "status": "ACTIVE"}
+    )
+    await prisma.teammember.create(
+        data={
+            "teamId": owner.team_id,
+            "userId": member.user_id,
+            "status": "ACTIVE",
+            "isAdmin": True,
+            "isBillingManager": True,
+        }
+    )
+    await _set_roles(owner.team_id, owner.user_id, is_admin=False)
+
+    await accounts.convert(owner)
+
+    people = (owner, admin, billing, member, leaving)
+    assert await _name(owner.team_id) == "General"
+    assert [await _roles(owner.team_id, person.user_id) for person in people] == [
+        ("ACTIVE", True, False),
+        ("ACTIVE", True, False),
+        ("ACTIVE", False, True),
+        ("ACTIVE", False, False),
+        None,
+    ]
+
+
+async def test_converting_takes_everyones_locks_before_it_writes_the_organization(
+    accounts: Accounts,
+) -> None:
+    """Waiting for a member's org-user lock, held as by a live check, the
+    conversion hasn't written the organization yet. It takes every member's
+    lock, then the org's and its default team's, before it writes anything,
+    in the order the app's membership changes take them, so a check or a
+    membership change never waits on it in turn."""
+    owner = await accounts.personal()
+    guest = await _in_org(accounts, owner.org_id)
+    guest_lock = f"tenancy:org-user:{owner.org_id}:{guest.user_id}"
+
+    async with held_shared(guest_lock) as commit:
+        converting = asyncio.create_task(accounts.convert(owner))
+        try:
+            waited_on = await waiting_on([guest_lock])
+            unwritten = await _organization_unlocked(owner.org_id)
+        finally:
+            await commit()
+            await converting
+
+    assert waited_on == guest_lock
+    assert unwritten
+    assert await _roles(owner.team_id, guest.user_id) == ("ACTIVE", False, False)
+
+
+async def _organization_unlocked(org_id: str) -> bool:
+    """Whether no transaction holds a lock on the organization's row that a
+    write to it would wait for: `SKIP LOCKED` passes over a locked row."""
+    async with prisma.tx() as tx:
+        rows = await tx.query_raw(
+            'SELECT 1 FROM "Organization" WHERE "id" = $1 FOR UPDATE SKIP LOCKED',
+            org_id,
+        )
+    return len(rows) == 1
+
+
+async def test_someone_joining_as_a_conversion_starts_makes_it_try_again(
+    accounts: Accounts, mocker: MockerFixture
+) -> None:
+    """Someone who joins between the conversion's read of the members and its
+    locks would have their lock taken after the org's, so the conversion stops
+    there, having written nothing, to be tried again."""
+    owner = await accounts.personal()
+    late = await accounts.personal()
+    read = org_db._active_member_ids
+    reads = 0
+
+    async def read_then_join(client: Prisma, org_id: str) -> list[str]:
+        nonlocal reads
+        found = await read(client, org_id)
+        reads += 1
+        if reads == 1:
+            await prisma.orgmember.create(
+                data={"orgId": org_id, "userId": late.user_id, "status": "ACTIVE"}
+            )
+        return found
+
+    mocker.patch.object(org_db, "_active_member_ids", read_then_join)
+
+    with pytest.raises(ConflictError):
+        await accounts.convert(owner)
+
+    org = await prisma.organization.find_unique_or_raise(where={"id": owner.org_id})
+    assert org.isPersonal
+    assert await _name(owner.team_id) == "Default"
+    assert await _roles(owner.team_id, late.user_id) is None
 
 
 async def test_someone_who_joins_general_holds_their_organization_role(

@@ -39,9 +39,10 @@ from backend.data.tenancy import (
     lock_live_org_membership_scopes,
     lock_live_org_permission_scope,
     lock_live_org_scope,
+    lock_live_team_scope,
     resource_role_refusal,
 )
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 
 from . import general_team, team_use
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
@@ -775,9 +776,7 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
             slug_base=slug_base,
             display_name=display_name,
             replaces_org_id=org_id,
-            # The new personal org is a membership like any other.
-            check_first=lambda tx: check_membership_count(tx, user_id),
-            # As a new team org would, it passes a granted owner's access on.
+            check_first=lambda tx: _check_conversion(tx, org_id, user_id),
             on_converted=lambda tx: _becomes_company(tx, org_id, user_id),
         )
     # New runs bill the team org's balance now, not after the cached minute,
@@ -788,11 +787,49 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
     return await get_org(org_id)
 
 
+async def _check_conversion(tx: Prisma, org_id: str, user_id: str) -> None:
+    """The conversion's first statements. The new personal org is a
+    membership like any other (`check_membership_count`). Then come the locks
+    that `_becomes_company`'s writes to the default team take, in the order a
+    live check takes them: every active member's org-user lock, the org's,
+    then each live default team's. Taken by those writes, one member at a
+    time, a member's lock would come after the org's, and a check holding it
+    while it waits for the org's would deadlock with the conversion. They come
+    before the flip writes the org's row, as a membership change locks that
+    row only after the org's lock. Someone who joins between the members' read
+    and the org's lock makes it a `ConflictError`: their lock would come too
+    late."""
+    await check_membership_count(tx, user_id)
+    member_ids = await _active_member_ids(tx, org_id)
+    await lock_live_org_membership_scopes(tx, org_id, [user_id, *member_ids])
+    if set(await _active_member_ids(tx, org_id)) - set(member_ids):
+        raise ConflictError(
+            f"Someone joined organization {org_id} while it was being "
+            "converted; try again"
+        )
+    default_teams = await tx.team.find_many(where={"orgId": org_id, **_DEFAULT_TEAM})
+    for team_id in sorted(team.id for team in default_teams):
+        await lock_live_team_scope(tx, team_id)
+
+
 async def _becomes_company(tx: Prisma, org_id: str, user_id: str) -> None:
-    """What the conversion writes with the flip: a granted owner's access
-    passes on, and the default team becomes General."""
+    """What the conversion writes with the flip. A granted owner's access
+    passes on, as a new team org's would. The default team becomes General,
+    and everyone active in the organization is in it with their organization
+    role (`general_team`), as a personal organization's members from before
+    that rule may not be. `_check_conversion` took their locks."""
     await enable_for_owner_grant(tx, org_id, user_id)
     await general_team.name_default_team_general(tx, org_id)
+    for member_id in await _active_member_ids(tx, org_id):
+        await general_team.add_to_default_teams(tx, org_id, member_id)
+        await general_team.mirror_org_roles(tx, org_id, member_id)
+
+
+async def _active_member_ids(client: Prisma, org_id: str) -> list[str]:
+    members = await client.orgmember.find_many(
+        where={"orgId": org_id, "status": OrgMemberStatus.ACTIVE}
+    )
+    return sorted(member.userId for member in members)
 
 
 # ---------------------------------------------------------------------------

@@ -28,7 +28,9 @@
 -- deadlock with it. So the rows each write touches are fixed first, and their
 -- locks taken up front in the app's order: every org-user lock, then every
 -- org's, then every team's, each in key order (`backend.data.tenancy`). The
--- writes then find them held. The trigger stays on, unlike the bulk moves of
+-- writes then find them held. How many of each it takes is noted before it
+-- takes any, so a deploy shows its size first: each is held until the
+-- migration commits. The trigger stays on, unlike the bulk moves of
 -- 20261104140000_one_personal_team_slot: these writes change who is in a team
 -- and with which role, which is what its locks keep live checks in step with.
 -- A lock is waited for at most 10 s, as the app's checked calls outside a
@@ -37,20 +39,23 @@
 DO $$
 DECLARE
     name_invisible_characters CONSTANT text :=
-        '[\U000000AD-\U000000AD\U0000034F-\U0000034F\U00000600-\U00000605'
-        '\U0000061C-\U0000061C\U000006DD-\U000006DD\U0000070F-\U0000070F'
-        '\U00000890-\U00000891\U000008E2-\U000008E2\U0000115F-\U00001160'
-        '\U000017B4-\U000017B5\U0000180B-\U0000180F\U0000200B-\U0000200F'
-        '\U0000202A-\U0000202E\U00002060-\U0000206F\U00002800-\U00002800'
-        '\U00003164-\U00003164\U0000FE00-\U0000FE0F\U0000FEFF-\U0000FEFF'
-        '\U0000FFA0-\U0000FFA0\U0000FFF0-\U0000FFFB\U000110BD-\U000110BD'
-        '\U000110CD-\U000110CD\U00013430-\U0001343F\U0001BCA0-\U0001BCA3'
-        '\U0001D173-\U0001D17A\U000E0000-\U000E0FFF]';
+        '[\U00000000-\U0000001F\U0000007F-\U0000009F\U000000AD-\U000000AD'
+        '\U0000034F-\U0000034F\U00000600-\U00000605\U0000061C-\U0000061C'
+        '\U000006DD-\U000006DD\U0000070F-\U0000070F\U00000890-\U00000891'
+        '\U000008E2-\U000008E2\U0000115F-\U00001160\U000017B4-\U000017B5'
+        '\U0000180B-\U0000180F\U0000200B-\U0000200F\U0000202A-\U0000202E'
+        '\U00002060-\U0000206F\U00002800-\U00002800\U00003164-\U00003164'
+        '\U0000FE00-\U0000FE0F\U0000FEFF-\U0000FEFF\U0000FFA0-\U0000FFA0'
+        '\U0000FFF0-\U0000FFFB\U000110BD-\U000110BD\U000110CD-\U000110CD'
+        '\U00013430-\U0001343F\U0001BCA0-\U0001BCA3\U0001D173-\U0001D17A'
+        '\U000E0000-\U000E0FFF]';
     name_spaces CONSTANT text :=
-        E'\x20\x09\x0A\x0B\x0C\x0D\x1C\x1D\x1E\x1F'
-        || chr(133) || chr(5760) || chr(8232) || chr(8233);
+        chr(32) || chr(5760) || chr(8232) || chr(8233);
     kept RECORD;
     lock_name text;
+    org_user_locks bigint;
+    org_locks bigint;
+    team_locks bigint;
     renamed integer;
     changed integer;
     added integer;
@@ -102,38 +107,37 @@ BEGIN
           WHERE m."teamId" = t."id" AND m."userId" = om."userId"
       );
 
-    -- Their locks, in the app's order: every org-user lock, then every org's,
-    -- then every team's.
-    FOR lock_name IN
-        SELECT DISTINCT ('tenancy:org-user:' || people.org_id || ':' || people.user_id) COLLATE "C" AS k
-        FROM (
-            SELECT org_id, user_id FROM general_team_roles
-            UNION SELECT org_id, user_id FROM general_team_missing
-        ) people
-        ORDER BY k
-    LOOP
-        PERFORM pg_advisory_xact_lock(hashtextextended(lock_name, 0));
-    END LOOP;
-    FOR lock_name IN
-        SELECT DISTINCT ('tenancy:org:' || orgs.org_id) COLLATE "C" AS k
-        FROM (
-            SELECT org_id FROM general_team_renamed
-            UNION SELECT org_id FROM general_team_roles
-            UNION SELECT org_id FROM general_team_missing
-        ) orgs
-        ORDER BY k
-    LOOP
-        PERFORM pg_advisory_xact_lock(hashtextextended(lock_name, 0));
-    END LOOP;
-    FOR lock_name IN
-        SELECT DISTINCT ('tenancy:team:' || teams.team_id) COLLATE "C" AS k
-        FROM (
-            SELECT team_id FROM general_team_renamed
-            UNION SELECT team_id FROM general_team_roles
-            UNION SELECT team_id FROM general_team_missing
-        ) teams
-        ORDER BY k
-    LOOP
+    -- Their locks, in the app's order: every org-user lock (step 1), then every
+    -- org's (step 2), then every team's (step 3), each step in key order.
+    CREATE TEMP TABLE general_team_locks ON COMMIT DROP AS
+    SELECT 1 AS step, ('tenancy:org-user:' || people.org_id || ':' || people.user_id) COLLATE "C" AS k
+    FROM (
+        SELECT org_id, user_id FROM general_team_roles
+        UNION SELECT org_id, user_id FROM general_team_missing
+    ) people
+    UNION
+    SELECT 2, ('tenancy:org:' || orgs.org_id) COLLATE "C"
+    FROM (
+        SELECT org_id FROM general_team_renamed
+        UNION SELECT org_id FROM general_team_roles
+        UNION SELECT org_id FROM general_team_missing
+    ) orgs
+    UNION
+    SELECT 3, ('tenancy:team:' || teams.team_id) COLLATE "C"
+    FROM (
+        SELECT team_id FROM general_team_renamed
+        UNION SELECT team_id FROM general_team_roles
+        UNION SELECT team_id FROM general_team_missing
+    ) teams;
+
+    SELECT count(*) FILTER (WHERE step = 1),
+           count(*) FILTER (WHERE step = 2),
+           count(*) FILTER (WHERE step = 3)
+    INTO org_user_locks, org_locks, team_locks
+    FROM general_team_locks;
+    RAISE NOTICE 'general_team_name: % org-user, % org and % team locks to take', org_user_locks, org_locks, team_locks;
+
+    FOR lock_name IN SELECT k FROM general_team_locks ORDER BY step, k LOOP
         PERFORM pg_advisory_xact_lock(hashtextextended(lock_name, 0));
     END LOOP;
 

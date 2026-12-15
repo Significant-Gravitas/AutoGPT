@@ -109,6 +109,9 @@ async def test_an_org_below_the_workspace_bound_creates_one(tx):
 def converting(tx, mocker):
     """`convert_personal_org` reaching the real `create_personal_org`."""
     tx.organization.update_many = AsyncMock(side_effect=_Written)
+    # Its members and default teams, whose locks come before the flip.
+    tx.orgmember.find_many = AsyncMock(return_value=[])
+    tx.team.find_many = AsyncMock(return_value=[])
 
     @asynccontextmanager
     async def transaction():

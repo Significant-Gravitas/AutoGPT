@@ -713,7 +713,8 @@ async def add_team_member(
             if ws is None or ws.archivedAt is not None or ws.orgId != org_id:
                 raise ValueError(f"Workspace {ws_id} does not belong to org {org_id}")
             if ws.isDefault:
-                raise ValueError(general_team.add_refusal(ws.name))
+                is_personal = await _is_personal_org(tx, ws.orgId)
+                raise ValueError(general_team.add_refusal(ws.name, is_personal))
             org_member = await tx.orgmember.find_unique(
                 where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
             )
@@ -784,7 +785,8 @@ async def update_team_member(
         ):
             raise NotFoundError(f"Workspace {ws_id} not found")
         if current_team.isDefault:
-            raise ValueError(general_team.roles_refusal(current_team.name))
+            is_personal = await _is_personal_org(tx, current_team.orgId)
+            raise ValueError(general_team.roles_refusal(current_team.name, is_personal))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},
             include={"User": True},

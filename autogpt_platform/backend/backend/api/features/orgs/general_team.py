@@ -7,7 +7,10 @@ keeps the name "Default", which nobody sees.
 The roles mirror the organization's at every write that sets them: the
 organization's owner and admins are the default team's admins, and its billing
 managers its billing managers (`is_admin`, `mirror_org_roles`, and the
-migration `20261214130000_general_team_name`).
+migration `20261214130000_general_team_name`). A personal organization that
+becomes a company may have members from before this rule: the conversion puts
+each of them in the default team and gives them their roles there
+(`add_to_default_teams`).
 
 The name General is the default team's alone: no other team takes it, in any
 case or spacing (`is_reserved_name`). A company's default team can be renamed
@@ -32,30 +35,33 @@ logger = logging.getLogger(__name__)
 # (`_NAME_GENERAL`, and the migration `20261214130000_general_team_name`, which
 # spells out the same two values below):
 # 1. in NFKC, which turns full-width letters and the like into plain ones;
-# 2. without invisible characters: Unicode's format characters (category Cf)
-#    and default-ignorable code points (Default_Ignorable_Code_Point: the
+# 2. without invisible characters: Unicode's control characters (category Cc,
+#    tabs and line breaks among them), format characters (Cf) and
+#    default-ignorable code points (Default_Ignorable_Code_Point: the
 #    combining grapheme joiner, variation selectors, the Hangul fillers and
 #    the like), as of Unicode 15.1, and the blank Braille pattern, which shows
 #    as nothing though Unicode doesn't call it ignorable. They are listed, not
 #    read from `unicodedata`, whose Unicode version follows Python's;
-# 3. without the spaces around it: every character `str.isspace` names that
-#    NFKC keeps, so stripping them after NFKC strips what `strip()` would;
+# 3. without the spaces around it: the other characters `str.isspace` names
+#    that NFKC keeps, so stripping them after the first two steps strips what
+#    `strip()` would;
 # 4. case-folded: `casefold` here, `lower` in SQL, which agree for any name that
 #    could equal General after NFKC.
 # NFKC follows each side's own Unicode tables, Python's and PostgreSQL's, which
 # differ only in characters added since the older of the two.
 INVISIBLE_CHARACTERS = (
-    r"[\U000000AD-\U000000AD\U0000034F-\U0000034F\U00000600-\U00000605"
-    r"\U0000061C-\U0000061C\U000006DD-\U000006DD\U0000070F-\U0000070F"
-    r"\U00000890-\U00000891\U000008E2-\U000008E2\U0000115F-\U00001160"
-    r"\U000017B4-\U000017B5\U0000180B-\U0000180F\U0000200B-\U0000200F"
-    r"\U0000202A-\U0000202E\U00002060-\U0000206F\U00002800-\U00002800"
-    r"\U00003164-\U00003164\U0000FE00-\U0000FE0F\U0000FEFF-\U0000FEFF"
-    r"\U0000FFA0-\U0000FFA0\U0000FFF0-\U0000FFFB\U000110BD-\U000110BD"
-    r"\U000110CD-\U000110CD\U00013430-\U0001343F\U0001BCA0-\U0001BCA3"
-    r"\U0001D173-\U0001D17A\U000E0000-\U000E0FFF]"
+    r"[\U00000000-\U0000001F\U0000007F-\U0000009F\U000000AD-\U000000AD"
+    r"\U0000034F-\U0000034F\U00000600-\U00000605\U0000061C-\U0000061C"
+    r"\U000006DD-\U000006DD\U0000070F-\U0000070F\U00000890-\U00000891"
+    r"\U000008E2-\U000008E2\U0000115F-\U00001160\U000017B4-\U000017B5"
+    r"\U0000180B-\U0000180F\U0000200B-\U0000200F\U0000202A-\U0000202E"
+    r"\U00002060-\U0000206F\U00002800-\U00002800\U00003164-\U00003164"
+    r"\U0000FE00-\U0000FE0F\U0000FEFF-\U0000FEFF\U0000FFA0-\U0000FFA0"
+    r"\U0000FFF0-\U0000FFFB\U000110BD-\U000110BD\U000110CD-\U000110CD"
+    r"\U00013430-\U0001343F\U0001BCA0-\U0001BCA3\U0001D173-\U0001D17A"
+    r"\U000E0000-\U000E0FFF]"
 )
-SPACES = " \t\n\x0b\x0c\r\x1c\x1d\x1e\x1f\x85\u1680\u2028\u2029"
+SPACES = " \u1680\u2028\u2029"
 _INVISIBLE = re.compile(INVISIBLE_CHARACTERS)
 
 
@@ -79,6 +85,15 @@ async def mirror_org_roles(client: Prisma, org_id: str, user_id: str) -> int:
             f"user {user_id} to give their organization role"
         )
     return mirrored
+
+
+async def add_to_default_teams(client: Prisma, org_id: str, user_id: str) -> int:
+    """Put *user_id*, if they are active in *org_id*, in each of its live
+    default teams they have no membership of, with their organization role
+    (`is_admin`); how many teams that was."""
+    return await execute_raw_with_schema(
+        _ADD_TO_DEFAULT_TEAMS, org_id, user_id, client=client
+    )
 
 
 async def name_default_team_general(client: Prisma, org_id: str) -> None:
@@ -127,16 +142,18 @@ def leave_refusal(team_name: str, is_personal: bool) -> str:
     )
 
 
-def roles_refusal(team_name: str) -> str:
+def roles_refusal(team_name: str, is_personal: bool) -> str:
+    team = "This team" if is_personal else team_name
     return (
-        f"{team_name}'s roles follow the organization's. Change the person's "
+        f"{team}'s roles follow the organization's. Change the person's "
         "organization role instead."
     )
 
 
-def add_refusal(team_name: str) -> str:
+def add_refusal(team_name: str, is_personal: bool) -> str:
+    team = "this team" if is_personal else team_name
     return (
-        f"Everyone in the organization is in {team_name} already, with their "
+        f"Everyone in the organization is in {team} already, with their "
         "organization role."
     )
 
@@ -181,6 +198,31 @@ _MIRROR_ROLES = """
       AND m."userId" = $2
       AND o."orgId" = t."orgId"
       AND o."userId" = m."userId"
+"""
+
+_ADD_TO_DEFAULT_TEAMS = """
+    INSERT INTO {schema_prefix}"TeamMember"
+        ("id", "teamId", "userId", "isAdmin", "isBillingManager", "status",
+         "updatedAt")
+    SELECT
+        gen_random_uuid()::text,
+        t."id",
+        o."userId",
+        o."isOwner" OR o."isAdmin",
+        o."isBillingManager",
+        'ACTIVE'::{schema_prefix}"OrgMemberStatus",
+        now() AT TIME ZONE 'UTC'
+    FROM {schema_prefix}"Team" t
+    JOIN {schema_prefix}"OrgMember" o ON o."orgId" = t."orgId"
+    WHERE t."orgId" = $1
+      AND t."isDefault"
+      AND t."archivedAt" IS NULL
+      AND o."userId" = $2
+      AND o."status" = 'ACTIVE'
+      AND NOT EXISTS (
+          SELECT 1 FROM {schema_prefix}"TeamMember" m
+          WHERE m."teamId" = t."id" AND m."userId" = o."userId"
+      )
 """
 
 # Any team of the organization counts, an archived one too: archiving renames
