@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates for 19 September 2026: Experts you hire or raise yourself, routines for their standing work and a Marketplace for skills."
+layout:
+  description:
+    visible: false
+---
+
 # Meet your Experts: hire a specialist and put it to work
 
 *September 19, 2026*

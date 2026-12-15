@@ -1,4 +1,5 @@
 {
+  "access_flag": null,
   "autopilot_mode": null,
   "avatar_url": null,
   "bio": null,
@@ -11,6 +12,7 @@
   "id": "expert-1",
   "identity": "You are Maria, a pragmatic marketing specialist.",
   "is_archived": false,
+  "is_draft": false,
   "is_template": false,
   "job_title": null,
   "last_run_at": null,

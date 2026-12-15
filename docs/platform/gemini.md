@@ -1,3 +1,10 @@
+---
+description: Google Gemini models run in a local AutoGPT through OpenRouter; pick a google/ model in the AI Text Generator block and add your OpenRouter API key.
+layout:
+  description:
+    visible: false
+---
+
 # Using Google Gemini with AutoGPT
 
 This guide covers integrating Google Gemini models with AutoGPT using OpenRouter.
