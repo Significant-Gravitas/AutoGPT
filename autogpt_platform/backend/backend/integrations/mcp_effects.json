@@ -1785,6 +1785,7 @@
       "get_credits",
       "get_crm_activity",
       "get_email_settings",
+      "get_guide",
       "get_onboarding_status",
       "get_pipeline_settings",
       "get_pipeline_stats",
@@ -1823,9 +1824,7 @@
       "submit_touches",
       "tag_leads",
       "test_agent",
-      "update_campaign_profile",
       "update_pipeline_settings",
-      "update_targeting",
       "update_whatsapp_settings"
     ],
     "irreversible": [
@@ -1854,9 +1853,11 @@
       "set_competitor_accounts",
       "snooze_lead",
       "toggle_pipeline",
+      "update_campaign_profile",
       "update_content_setup",
       "update_email_settings",
       "update_meeting_moments",
+      "update_targeting",
       "write_content_post"
     ]
   }
