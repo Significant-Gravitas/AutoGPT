@@ -103,9 +103,11 @@ function renderNode(
   providers: CredentialsProvidersContextType,
   schema: RJSFSchema = autopilotSchema,
   nodeId = "autopilot-node",
+  uiType = BlockUIType.STANDARD,
 ) {
+  const node = makeNode(schema);
   useNodeStore.setState({
-    nodes: [{ ...makeNode(schema), id: nodeId } as unknown as CustomNode],
+    nodes: [{ ...node, id: nodeId, data: { ...node.data, uiType } }],
     nodeAdvancedStates: {},
   });
   useEdgeStore.setState({ edges: [] });
@@ -116,7 +118,7 @@ function renderNode(
       <FormCreator
         jsonSchema={schema}
         nodeId={nodeId}
-        uiType={BlockUIType.STANDARD}
+        uiType={uiType}
         showHandles={false}
       />
     </CredentialsProvidersContext.Provider>,
@@ -553,5 +555,29 @@ describe("credential field required marker", () => {
     const title = await screen.findByText("Github credential");
 
     expect(title.parentElement?.textContent).not.toContain("*");
+  });
+});
+
+describe("the switch to skip a step that has no credential", () => {
+  const SKIP_SWITCH = "Optional - skip block if not configured";
+
+  it("is offered on a step a missing credential can skip", async () => {
+    renderNode(makeProviders("codex"));
+
+    expect(await screen.findByLabelText(SKIP_SWITCH)).toBeDefined();
+  });
+
+  // An MCP Tool step runs without one instead, so the switch would promise a
+  // skip that never happens.
+  it("is not offered on an MCP Tool step", async () => {
+    renderNode(
+      makeProviders("mcp"),
+      mcpToolSchema,
+      "mcp-node",
+      BlockUIType.MCP_TOOL,
+    );
+
+    await screen.findByText("Mcp credential");
+    expect(screen.queryByLabelText(SKIP_SWITCH)).toBeNull();
   });
 });

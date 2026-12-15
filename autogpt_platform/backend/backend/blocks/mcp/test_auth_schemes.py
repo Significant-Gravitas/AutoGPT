@@ -94,14 +94,19 @@ def test_mcp_client_omits_auth_when_not_provided() -> None:
     [{}, {"credentials": TEST_CREDENTIALS_INPUT}],
     ids=["anonymous", "bound-credential"],
 )
+# A saved MCP Tool step may still carry `credentials_optional`.
+@pytest.mark.parametrize(
+    "credentials_optional", [False, True], ids=["required", "marked-optional"]
+)
 async def test_schema_optional_mcp_credentials_do_not_skip_execution(
-    input_default: dict,
+    input_default: dict, credentials_optional: bool
 ) -> None:
-    """MCP's schema-level optional credential must not skip the whole node."""
+    """MCP's optional credential must not skip the whole node: a server that
+    needs none is the usual case, and the block says when one wants it."""
     node = MagicMock()
     node.id = "mcp-node"
     node.block = MCPToolBlock()
-    node.credentials_optional = False
+    node.credentials_optional = credentials_optional
     node.input_default = input_default
     graph = MagicMock(nodes=[node])
 

@@ -31,6 +31,8 @@ from backend.util.exceptions import ExpertNotFoundError
 if TYPE_CHECKING:
     from backend.data.graph import GraphModel
 
+from backend.util.exceptions import SubGraphsTooLargeError
+
 logger = logging.getLogger(__name__)
 
 _WORKFLOW_INCLUDE = {"Workflows": {"include": {"LibraryAgent": True}}}
@@ -47,7 +49,7 @@ async def _owned_expert(user_id: str, expert_id: str) -> prisma.models.Expert:
         include=_WORKFLOW_INCLUDE,  # type: ignore[arg-type]
     )
     if row is None:
-        raise ExpertNotFoundError(f"Expert #{expert_id} not found")
+        raise ExpertNotFoundError(expert_id)
     return row
 
 
@@ -93,6 +95,10 @@ async def _derive_from_workflows(
             pickers = _picker_credential_ids(graph)
             if pickers and owned_ids is None:
                 owned_ids = {c.id for c in await _user_credentials(user_id)}
+        except SubGraphsTooLargeError:
+            # Past what one read may load, which will not change by itself; a
+            # complete answer, like a workflow whose graph is gone.
+            continue
         except Exception:
             logger.warning(
                 f"Could not derive credentials for workflow #{workflow.id} on "

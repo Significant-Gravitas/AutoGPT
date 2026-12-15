@@ -3,7 +3,13 @@
     "name": "AutoGPT",
     "slug": "autogpt-mobile",
     "owner": "autogpt",
-    "version": "0.1.0",
+    "version": "0.3.1",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/3fdedc8c-8a9e-4002-a95a-ab366d15cd71"
+    },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "autogpt-app",
@@ -12,8 +18,12 @@
     "ios": {
       "bundleIdentifier": "co.agpt.autogpt.app",
       "supportsTablet": false,
+      "usesAppleSignIn": true,
       "config": {
         "usesNonExemptEncryption": false
+      },
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true
       }
     },
     "android": {
@@ -31,6 +41,8 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
+      "expo-sharing",
+      "expo-apple-authentication",
       [
         "expo-splash-screen",
         {
@@ -43,7 +55,7 @@
         "expo-image-picker",
         {
           "photosPermission": "Attach photos to your chats.",
-          "cameraPermission": false,
+          "cameraPermission": "Take photos to attach to your chats.",
           "microphonePermission": "Dictate your messages."
         }
       ],
@@ -54,7 +66,22 @@
           "enableBackgroundPlayback": false
         }
       ],
-      "expo-sqlite"
+      "expo-sqlite",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#0B0B0D"
+        }
+      ],
+      [
+        "@sentry/react-native",
+        {
+          "organization": "significant-gravitas",
+          "project": "autogpt-mobile",
+          "url": "https://sentry.io/"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

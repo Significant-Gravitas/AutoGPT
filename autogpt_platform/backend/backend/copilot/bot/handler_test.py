@@ -1013,7 +1013,7 @@ class TestBatching:
                 new=AsyncMock(return_value=redis),
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
@@ -1053,7 +1053,7 @@ class TestBatching:
                 new=AsyncMock(return_value=redis),
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
@@ -1093,7 +1093,7 @@ class TestBatching:
                 new=AsyncMock(return_value=redis),
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
