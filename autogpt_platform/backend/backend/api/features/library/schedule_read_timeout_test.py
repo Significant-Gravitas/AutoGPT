@@ -11,6 +11,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -109,6 +110,13 @@ async def _timed(coro):
 async def test_library_and_home_reads_do_not_wait_on_the_scheduler(
     server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, mode: SchedulerMode
 ):
+    # A new workflow's thumbnail is drawn in the background (locally, with no
+    # image provider's key) and lands on its library entry whenever it is
+    # done, which can be between two of the reads below. They are about the
+    # schedule, so no thumbnail is drawn.
+    monkeypatch.setattr(
+        library_db, "add_generated_agent_image", AsyncMock(return_value=None)
+    )
     user = await get_or_create_user(
         {
             "sub": str(uuid.uuid4()),
