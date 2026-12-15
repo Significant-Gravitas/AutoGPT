@@ -1,14 +1,18 @@
 """A tool call that hits an agent-graph limit sends Sentry one event: grouped by
 limit, naming the user, and carrying no part of the user's graph."""
 
+import json
 from collections.abc import Iterator
 
 import pytest
 import sentry_sdk
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sentry_sdk.integrations.asyncio import AsyncioIntegration
 
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.agent_generator import validator as validator_module
+from backend.copilot.tools.agent_generator.limits import log_limit_hit
 from backend.copilot.tools.agent_generator.pipeline import MAX_AGENT_JSON_SIZE
 from backend.copilot.tools.agent_generator.validator import AgentValidator
 from backend.copilot.tools.agent_json_input import MAX_GRAPH_ID_LENGTH
@@ -89,6 +93,30 @@ async def test_a_limit_hit_reaches_sentry_as_its_own_issue(
     else:
         assert fields["measured"] == measured
     assert _MARK not in sentry.payload
+
+
+def test_a_limit_hit_inside_a_request_sends_no_request_body(sentry):
+    """Under an MCP call the request-scoped integration has already attached the
+    request body, which is the graph, and a forked isolation scope inherits that
+    processor. ``send_default_pii=False`` does not gate it."""
+    app = FastAPI()
+
+    @app.post("/mcp")
+    async def _mcp(payload: dict) -> dict:
+        log_limit_hit("agent_json_bytes", user_id=_USER, measured=2, cap=1)
+        return {"ok": True}
+
+    with TestClient(app) as client:
+        client.post("/mcp", json={"nodes": [{"id": f"{_MARK}-0"}]})
+
+    [event] = [e for e in sentry.events if e.get("logentry")]
+    assert (
+        event["logentry"]["message"]
+        == "Copilot agent-graph limit hit: agent_json_bytes"
+    )
+    assert event["user"] == {"id": _USER}
+    assert "data" not in event.get("request", {})
+    assert _MARK not in json.dumps(event)
 
 
 @pytest.fixture
