@@ -2835,6 +2835,360 @@
         }
       }
     },
+    "/api/admin/org-access": {
+      "get": {
+        "tags": ["admin"],
+        "summary": "List organization access",
+        "description": "Accounts an admin has given organizations, newest first. Admin-only.",
+        "operationId": "getAdminList organization access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 320 },
+                { "type": "null" }
+              ],
+              "title": "Search"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgAccessGrantPage" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/org-access/by-email": {
+      "post": {
+        "tags": ["admin"],
+        "summary": "Enable organization access by email",
+        "description": "Same as enabling by id, for an account found by its sign-in email.",
+        "operationId": "postAdminEnable organization access by email",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableOrgAccessByEmailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgAccessStatus" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/admin/org-access/orgs/{org_id}": {
+      "delete": {
+        "tags": ["admin"],
+        "summary": "Disable a team organization's access",
+        "description": "Take organizations away from a team organization's members and invitees,\nwhoever owns it; accounts with access of their own keep it. Memberships and\ndata are kept. Admin-only.",
+        "operationId": "deleteAdminDisable a team organization's access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationAccessStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": ["admin"],
+        "summary": "Get a team organization's access",
+        "description": "Whether a team organization passes organizations on to its members and\ninvitees, and who switched it on. Admin-only.",
+        "operationId": "getAdminGet a team organization's access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationAccessStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["admin"],
+        "summary": "Enable a team organization's access",
+        "description": "Let a team organization's members and invitees use organizations,\nwhoever owns it. An organization already on keeps its note. Admin-only.",
+        "operationId": "putAdminEnable a team organization's access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableOrganizationAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationAccessStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/org-access/users/{user_id}": {
+      "delete": {
+        "tags": ["admin"],
+        "summary": "Disable organization access",
+        "description": "Take an account's organizations away, and switch off the team\norganizations it owns now. Those it only belongs to, or has handed to\nsomeone else, stay on. Memberships and data are kept. Admin-only.",
+        "operationId": "deleteAdminDisable organization access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "User Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgAccessStatus" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": ["admin"],
+        "summary": "Get organization access",
+        "description": "Whether an account has organizations, and through which grant, with the\nteam organizations it owns now. Admin-only.",
+        "operationId": "getAdminGet organization access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "User Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgAccessStatus" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["admin"],
+        "summary": "Enable organization access",
+        "description": "Give an account organizations, and switch on the team organizations it\nowns now: they pass organizations on to their members and invitees, whoever\nowns them later. Admin-only.",
+        "operationId": "putAdminEnable organization access",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "User Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableOrgAccessRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgAccessStatus" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/platform-costs/dashboard": {
       "get": {
         "tags": ["v2", "admin", "platform-cost", "admin"],
@@ -3648,6 +4002,9 @@
           },
           "422": {
             "description": "Invalid request, or detail `email_undeliverable`: the mail provider won't deliver to this address"
+          },
+          "429": {
+            "description": "Too many emails to this address, or in total"
           },
           "503": {
             "description": "Service-token verification is not configured"
@@ -4572,6 +4929,7 @@
                       "$ref": "#/components/schemas/SetupRequirementsResponse"
                     },
                     { "$ref": "#/components/schemas/ExecutionStartedResponse" },
+                    { "$ref": "#/components/schemas/ScheduleCreatedResponse" },
                     { "$ref": "#/components/schemas/NeedLoginResponse" },
                     { "$ref": "#/components/schemas/ErrorResponse" },
                     {
@@ -4857,7 +5215,7 @@
       "delete": {
         "tags": ["v2", "chat", "chat"],
         "summary": "Delete Session",
-        "description": "Delete a chat session.\n\nPermanently removes a chat session and all its messages.\nOnly the owner can delete their sessions.\n\nArgs:\n    session_id: The session ID to delete.\n    user_id: The authenticated user's ID.\n\nReturns:\n    204 No Content on success.\n\nRaises:\n    HTTPException: 404 if session not found or not owned by user.",
+        "description": "Delete a chat session.\n\nPermanently removes a chat session and all its messages, stopping its\nrunning or queued task first, as ``POST /sessions/{id}/cancel`` does.\nOnly the owner can delete their sessions.\n\nArgs:\n    session_id: The session ID to delete.\n    user_id: The authenticated user's ID.\n\nReturns:\n    204 No Content on success.\n\nRaises:\n    HTTPException: 404 if session not found or not owned by user.\n    HTTPException: 409 if the session's task could not be stopped.",
         "operationId": "deleteV2DeleteSession",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -4874,6 +5232,7 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "404": { "description": "Session not found or access denied" },
+          "409": { "description": "The session's task could not be stopped" },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -9143,6 +9502,47 @@
         }
       }
     },
+    "/api/desktop-preview/stream": {
+      "get": {
+        "tags": ["v1"],
+        "summary": "Get Desktop Preview Stream",
+        "description": "Hand the desktop's owner its live stream URL, for a client that opens it.\n\nThe mobile app shows the stream in a web view. Opening\n``/desktop-preview`` there would carry the app's bearer through the\nredirect to the stream's host, so the app reads the URL here instead\nand opens it without one.",
+        "operationId": "getV1GetDesktopPreviewStream",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 8192, "title": "Token" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopPreviewStream"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Preview unavailable" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/email/": {
       "post": {
         "tags": ["v1", "email"],
@@ -10612,6 +11012,232 @@
           },
           "503": {
             "description": "The reset did not finish; it is safe to retry"
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines": {
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "List Expert Routines",
+        "description": "Every routine the expert has, switched on or off.",
+        "operationId": "list_expert_routines",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/ExpertRoutine" },
+                  "title": "Response List Expert Routines"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}": {
+      "delete": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Delete Expert Routine",
+        "operationId": "delete_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": {
+            "description": "It was not removed; it is safe to try again"
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}/disable": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Disable Expert Routine",
+        "description": "Switch a routine off, keeping it to switch back on later.",
+        "operationId": "disable_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExpertRoutine" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}/enable": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Enable Expert Routine",
+        "description": "Switch a routine back on as it was last set up.",
+        "operationId": "enable_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExpertRoutine" }
+              }
+            }
+          },
+          "400": {
+            "description": "It can't run as it stands, e.g. a past time"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "409": { "description": "It has questions to answer first, in chat" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}/runs": {
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "List Expert Routine Runs",
+        "description": "The routine's latest runs, newest first, each running, succeeded or\nfailed, with why it failed.",
+        "operationId": "list_expert_routine_runs",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/RoutineRun" },
+                  "title": "Response List Expert Routine Runs"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
           }
         }
       }
@@ -16604,6 +17230,7 @@
       "post": {
         "tags": ["v2", "orgs", "orgs"],
         "summary": "Create organization",
+        "description": "Create a team organization owned by the caller. Needs organizations\nturned on for the caller's own account.",
         "operationId": "postV2Create organization",
         "requestBody": {
           "content": {
@@ -16812,43 +17439,6 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/OrgAliasResponse" }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/orgs/{org_id}/convert": {
-      "post": {
-        "tags": ["v2", "orgs", "orgs"],
-        "summary": "Convert personal org to team org",
-        "operationId": "postV2Convert personal org to team org",
-        "security": [{ "HTTPBearerJWT": [] }],
-        "parameters": [
-          {
-            "name": "org_id",
-            "in": "path",
-            "required": true,
-            "schema": { "type": "string", "title": "Org Id" }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/OrgResponse" }
               }
             }
           },
@@ -22280,177 +22870,6 @@
         }
       }
     },
-    "/api/transfers": {
-      "get": {
-        "tags": ["v2", "transfers", "transfers"],
-        "summary": "List transfers for active organization",
-        "operationId": "getV2List transfers for active organization",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": { "$ref": "#/components/schemas/TransferResponse" },
-                  "type": "array",
-                  "title": "Response Getv2List Transfers For Active Organization"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
-          }
-        },
-        "security": [{ "HTTPBearerJWT": [] }]
-      },
-      "post": {
-        "tags": ["v2", "transfers", "transfers"],
-        "summary": "Create transfer request",
-        "operationId": "postV2Create transfer request",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": { "$ref": "#/components/schemas/CreateTransferRequest" }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/TransferResponse" }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            }
-          }
-        },
-        "security": [{ "HTTPBearerJWT": [] }]
-      }
-    },
-    "/api/transfers/{transfer_id}/approve": {
-      "post": {
-        "tags": ["v2", "transfers", "transfers"],
-        "summary": "Approve transfer request",
-        "operationId": "postV2Approve transfer request",
-        "security": [{ "HTTPBearerJWT": [] }],
-        "parameters": [
-          {
-            "name": "transfer_id",
-            "in": "path",
-            "required": true,
-            "schema": { "type": "string", "title": "Transfer Id" }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/TransferResponse" }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/transfers/{transfer_id}/execute": {
-      "post": {
-        "tags": ["v2", "transfers", "transfers"],
-        "summary": "Execute approved transfer",
-        "operationId": "postV2Execute approved transfer",
-        "security": [{ "HTTPBearerJWT": [] }],
-        "parameters": [
-          {
-            "name": "transfer_id",
-            "in": "path",
-            "required": true,
-            "schema": { "type": "string", "title": "Transfer Id" }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/TransferResponse" }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/transfers/{transfer_id}/reject": {
-      "post": {
-        "tags": ["v2", "transfers", "transfers"],
-        "summary": "Reject transfer request",
-        "operationId": "postV2Reject transfer request",
-        "security": [{ "HTTPBearerJWT": [] }],
-        "parameters": [
-          {
-            "name": "transfer_id",
-            "in": "path",
-            "required": true,
-            "schema": { "type": "string", "title": "Transfer Id" }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/TransferResponse" }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/workspace/files": {
       "get": {
         "tags": ["workspace"],
@@ -24130,6 +24549,10 @@
             "type": "integer",
             "title": "Total Executions",
             "default": 0
+          },
+          "check_after_seconds": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Check After Seconds"
           }
         },
         "type": "object",
@@ -25309,6 +25732,7 @@
           },
           "part_index": {
             "type": "integer",
+            "exclusiveMaximum": 4800.0,
             "minimum": 0.0,
             "title": "Part Index"
           },
@@ -26448,6 +26872,11 @@
             "type": "array",
             "title": "Aliases"
           },
+          "named_from_outside": {
+            "type": "boolean",
+            "title": "Named From Outside",
+            "default": false
+          },
           "target": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Target"
@@ -26499,6 +26928,11 @@
           "recomputing": {
             "type": "boolean",
             "title": "Recomputing",
+            "default": false
+          },
+          "named_from_outside": {
+            "type": "boolean",
+            "title": "Named From Outside",
             "default": false
           }
         },
@@ -26714,7 +27148,7 @@
           "change_types": {
             "items": { "$ref": "#/components/schemas/TypeChange" },
             "type": "array",
-            "maxItems": 30,
+            "maxItems": 5,
             "title": "Change Types"
           },
           "change_formulas": {
@@ -26955,6 +27389,7 @@
           "value": {
             "anyOf": [
               { "type": "string", "maxLength": 500 },
+              { "type": "integer" },
               { "type": "number" },
               { "type": "boolean" },
               { "type": "null" }
@@ -28007,35 +28442,6 @@
         "required": ["name"],
         "title": "CreateTeamRequest"
       },
-      "CreateTransferRequest": {
-        "properties": {
-          "resource_type": {
-            "type": "string",
-            "maxLength": 100,
-            "title": "Resource Type"
-          },
-          "resource_id": {
-            "type": "string",
-            "maxLength": 100,
-            "title": "Resource Id"
-          },
-          "target_organization_id": {
-            "type": "string",
-            "maxLength": 100,
-            "title": "Target Organization Id"
-          },
-          "reason": {
-            "anyOf": [
-              { "type": "string", "maxLength": 2000 },
-              { "type": "null" }
-            ],
-            "title": "Reason"
-          }
-        },
-        "type": "object",
-        "required": ["resource_type", "resource_id", "target_organization_id"],
-        "title": "CreateTransferRequest"
-      },
       "CreatorDetails": {
         "properties": {
           "username": { "type": "string", "title": "Username" },
@@ -28712,6 +29118,12 @@
         "required": ["client_id", "redirect_uri", "state"],
         "title": "DenyAuthorizeRequest",
         "description": "OAuth 2.0 authorization denial request."
+      },
+      "DesktopPreviewStream": {
+        "properties": { "url": { "type": "string", "title": "Url" } },
+        "type": "object",
+        "required": ["url"],
+        "title": "DesktopPreviewStream"
       },
       "DesktopStream": {
         "properties": {
@@ -29761,6 +30173,55 @@
         ],
         "title": "EmailDomainInfo"
       },
+      "EnableOrgAccessByEmailRequest": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note",
+            "description": "Why the account gets organizations, e.g. the plan or trial."
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": ["email"],
+        "title": "EnableOrgAccessByEmailRequest"
+      },
+      "EnableOrgAccessRequest": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note",
+            "description": "Why the account gets organizations, e.g. the plan or trial."
+          }
+        },
+        "type": "object",
+        "title": "EnableOrgAccessRequest"
+      },
+      "EnableOrganizationAccessRequest": {
+        "properties": {
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note",
+            "description": "Why the organization is switched on, e.g. the plan or invoice."
+          }
+        },
+        "type": "object",
+        "title": "EnableOrganizationAccessRequest"
+      },
       "EnableShareRequest": {
         "properties": {
           "auto_share_executions": {
@@ -30310,7 +30771,7 @@
         "type": "object",
         "required": ["message", "execution_id", "graph_id", "graph_name"],
         "title": "ExecutionStartedResponse",
-        "description": "Response for run/schedule actions."
+        "description": "Response for a run that started.\n\nChats saved before schedules got their own reply also hold this shape with\n`status` \"SCHEDULED\" and the schedule's id in `execution_id`; readers of\nsaved messages still treat those as schedules."
       },
       "ExecutorMachine": {
         "properties": {
@@ -31038,6 +31499,81 @@
         ],
         "title": "ExpertResetResult",
         "description": "What one reset did."
+      },
+      "ExpertRoutine": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "expert_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Expert Id"
+          },
+          "key": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Key"
+          },
+          "title": { "type": "string", "title": "Title" },
+          "prompt": { "type": "string", "title": "Prompt" },
+          "crons": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Crons",
+            "default": []
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At"
+          },
+          "asks": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Asks",
+            "default": []
+          },
+          "session_mode": {
+            "type": "string",
+            "title": "Session Mode",
+            "default": "THREAD"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "TEMPLATE"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "customized": {
+            "type": "boolean",
+            "title": "Customized",
+            "default": false
+          },
+          "grants_credentials": {
+            "type": "boolean",
+            "title": "Grants Credentials",
+            "default": false
+          },
+          "credential_pins": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CredentialPin"
+            },
+            "type": "object",
+            "title": "Credential Pins",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "required": ["id", "title", "prompt"],
+        "title": "ExpertRoutine",
+        "description": "Standing work done unattended, as the API and the fire path see it.\n\nA template's row is a proposal; a hire's row is that proposal until\nsomebody switches it on. A row the owner dictated is neither — it is\nalready theirs."
       },
       "ExpertRun": {
         "properties": {
@@ -31850,8 +32386,9 @@
           "select",
           "multi_select",
           "checkbox",
-          "url",
-          "email",
+          "text.url",
+          "text.email",
+          "text.phone",
           "link"
         ],
         "title": "FieldType"
@@ -32100,6 +32637,7 @@
       "FrontendFlag": {
         "type": "string",
         "enum": [
+          "SHOW_ORG_SETTINGS",
           "marketplace-search-terms",
           "chat-mode-option",
           "local-pc-executor",
@@ -32126,6 +32664,7 @@
         "title": "FrontendFlag",
         "description": "Every flag the frontend reads; the frontend's `Flag` is generated from this.\n\nA key the backend reads too comes from the backend's `Flag`, so it is written once.",
         "x-enum-varnames": [
+          "SHOW_ORG_SETTINGS",
           "MARKETPLACE_SEARCH_TERMS",
           "CHAT_MODE_OPTION",
           "LOCAL_PC_EXECUTOR",
@@ -33961,6 +34500,21 @@
         "enum": ["not_applied", "unknown", "drained", "skipped", "timed_out"],
         "title": "IngestionDrainStatus",
         "description": "Fate of a dream pass's enqueued graph writes at the moment the pass\nwas reported complete.\n\nFive distinct states, so consumers (and a future Memory Visualizer)\ncan tell a healthy by-design skip from a real failure:\n\n  * ``drained`` — the worker finished every one of the pass's own\n    episodes before the pass returned (sync path): each was written,\n    dropped for resting on a forget (``dropped_forgotten``), or failed\n    with a logged error; or the pass enqueued nothing to drain. Healthy.\n  * ``skipped`` — the drain was intentionally not run to avoid stalling\n    a shared serial loop (batch path). The episodes process\n    fire-and-forget, counted pending; healthy by design, NOT a failure\n    signal.\n  * ``not_applied`` — this pass never began applying, so no drain ran.\n  * ``unknown`` — this pass began applying but recorded no outcome: it\n    may still be applying, or have applied before it ended (a cancel\n    after its last check does not stop an apply), or failed partway. Its\n    writes may have been enqueued, so whether they drained is not known.\n  * ``timed_out`` — the sync-path drain was attempted but did not finish\n    within its budget. The episodes not written yet are counted pending,\n    not written; they stay queued in-process, and are lost if the\n    worker's pod restarts. This is the only value that warrants an\n    operator warning."
+      },
+      "InheritedOrgAccess": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "via": {
+            "type": "string",
+            "enum": ["membership", "invitation"],
+            "title": "Via"
+          }
+        },
+        "type": "object",
+        "required": ["org_id", "org_name", "via"],
+        "title": "InheritedOrgAccess",
+        "description": "A team organization that gives an account access without a grant of its own."
       },
       "InputValidationErrorResponse": {
         "properties": {
@@ -37329,6 +37883,96 @@
         "title": "OptionsBlock",
         "description": "Next steps the user can pick with one click."
       },
+      "OrgAccessGrantInfo": {
+        "properties": {
+          "user_id": { "type": "string", "title": "User Id" },
+          "email": { "type": "string", "title": "Email" },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "granted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Granted At"
+          },
+          "granted_by_user_id": {
+            "type": "string",
+            "title": "Granted By User Id"
+          },
+          "granted_by_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Granted By Email"
+          },
+          "note": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "email",
+          "name",
+          "granted_at",
+          "granted_by_user_id",
+          "granted_by_email",
+          "note"
+        ],
+        "title": "OrgAccessGrantInfo"
+      },
+      "OrgAccessGrantPage": {
+        "properties": {
+          "grants": {
+            "items": { "$ref": "#/components/schemas/OrgAccessGrantInfo" },
+            "type": "array",
+            "title": "Grants"
+          },
+          "total": { "type": "integer", "title": "Total" },
+          "page": { "type": "integer", "title": "Page" },
+          "page_size": { "type": "integer", "title": "Page Size" }
+        },
+        "type": "object",
+        "required": ["grants", "total", "page", "page_size"],
+        "title": "OrgAccessGrantPage"
+      },
+      "OrgAccessStatus": {
+        "properties": {
+          "user_id": { "type": "string", "title": "User Id" },
+          "email": { "type": "string", "title": "Email" },
+          "grant": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/OrgAccessGrantInfo" },
+              { "type": "null" }
+            ]
+          },
+          "inherited_from": {
+            "items": { "$ref": "#/components/schemas/InheritedOrgAccess" },
+            "type": "array",
+            "title": "Inherited From"
+          },
+          "owned_organizations": {
+            "items": { "$ref": "#/components/schemas/OwnedOrganizationAccess" },
+            "type": "array",
+            "title": "Owned Organizations"
+          },
+          "has_access": {
+            "type": "boolean",
+            "title": "Has Access",
+            "readOnly": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "email",
+          "grant",
+          "inherited_from",
+          "owned_organizations",
+          "has_access"
+        ],
+        "title": "OrgAccessStatus"
+      },
       "OrgAliasResponse": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -37412,6 +38056,61 @@
         ],
         "title": "OrgResponse"
       },
+      "OrganizationAccessInfo": {
+        "properties": {
+          "granted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Granted At"
+          },
+          "granted_by_user_id": {
+            "type": "string",
+            "title": "Granted By User Id"
+          },
+          "granted_by_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Granted By Email"
+          },
+          "via_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Via User Id"
+          },
+          "note": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "granted_at",
+          "granted_by_user_id",
+          "granted_by_email",
+          "via_user_id",
+          "note"
+        ],
+        "title": "OrganizationAccessInfo"
+      },
+      "OrganizationAccessStatus": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "access": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/OrganizationAccessInfo" },
+              { "type": "null" }
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Its members and invitees may use organizations.",
+            "readOnly": true
+          }
+        },
+        "type": "object",
+        "required": ["org_id", "org_name", "access", "enabled"],
+        "title": "OrganizationAccessStatus"
+      },
       "OrphanedScheduleDetail": {
         "properties": {
           "schedule_id": { "type": "string", "title": "Schedule Id" },
@@ -37477,6 +38176,17 @@
         "type": "object",
         "required": ["version_id", "outcome"],
         "title": "OutcomeReportRequest"
+      },
+      "OwnedOrganizationAccess": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "org_name": { "type": "string", "title": "Org Name" },
+          "enabled": { "type": "boolean", "title": "Enabled" }
+        },
+        "type": "object",
+        "required": ["org_id", "org_name", "enabled"],
+        "title": "OwnedOrganizationAccess",
+        "description": "A team organization the account owns now, which its switch reaches."
       },
       "OwnedRows": {
         "properties": {
@@ -37561,6 +38271,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "collection_named_from_outside": {
+            "type": "boolean",
+            "title": "Collection Named From Outside",
+            "default": false
+          },
           "paused_rules": {
             "items": { "$ref": "#/components/schemas/PausedRule" },
             "type": "array",
@@ -37604,6 +38319,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "collection_named_from_outside": {
+            "type": "boolean",
+            "title": "Collection Named From Outside",
+            "default": false
+          },
           "paused_rules": {
             "items": { "$ref": "#/components/schemas/PausedRule" },
             "type": "array",
@@ -37624,6 +38344,11 @@
             "title": "Title"
           },
           "group_by": { "type": "string", "title": "Group By" },
+          "group_named_from_outside": {
+            "type": "boolean",
+            "title": "Group Named From Outside",
+            "default": false
+          },
           "card_title": { "$ref": "#/components/schemas/PageTableColumn" },
           "card_fields": {
             "items": { "$ref": "#/components/schemas/PageTableColumn" },
@@ -37661,6 +38386,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "collection_named_from_outside": {
+            "type": "boolean",
+            "title": "Collection Named From Outside",
+            "default": false
+          },
           "paused_rules": {
             "items": { "$ref": "#/components/schemas/PausedRule" },
             "type": "array",
@@ -37716,6 +38446,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "collection_named_from_outside": {
+            "type": "boolean",
+            "title": "Collection Named From Outside",
+            "default": false
+          },
           "paused_rules": {
             "items": { "$ref": "#/components/schemas/PausedRule" },
             "type": "array",
@@ -37752,6 +38487,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "collection_named_from_outside": {
+            "type": "boolean",
+            "title": "Collection Named From Outside",
+            "default": false
+          },
           "paused_rules": {
             "items": { "$ref": "#/components/schemas/PausedRule" },
             "type": "array",
@@ -37784,6 +38524,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "collection_named_from_outside": {
+            "type": "boolean",
+            "title": "Collection Named From Outside",
+            "default": false
+          },
           "paused_rules": {
             "items": { "$ref": "#/components/schemas/PausedRule" },
             "type": "array",
@@ -38389,6 +39134,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Unit"
           },
+          "named_from_outside": {
+            "type": "boolean",
+            "title": "Named From Outside",
+            "default": false
+          },
           "target": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Target"
@@ -38397,6 +39147,10 @@
           "formula": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Formula"
+          },
+          "zone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Zone"
           }
         },
         "type": "object",
@@ -41371,6 +42125,39 @@
         "required": ["store_listing_version_id", "is_approved", "comments"],
         "title": "ReviewSubmissionRequest"
       },
+      "RoutineRun": {
+        "properties": {
+          "turn_id": { "type": "string", "title": "Turn Id" },
+          "status": {
+            "type": "string",
+            "enum": ["running", "succeeded", "failed"],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Reason"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ended At"
+          }
+        },
+        "type": "object",
+        "required": ["turn_id", "status", "started_at"],
+        "title": "RoutineRun"
+      },
       "RowAddRequest": {
         "properties": {
           "values": {
@@ -41749,6 +42536,63 @@
         "required": ["success", "message"],
         "title": "ScheduleCleanupResponse",
         "description": "Response model for schedule cleanup operations"
+      },
+      "ScheduleCreatedResponse": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ResponseType",
+            "default": "schedule_created"
+          },
+          "message": { "type": "string", "title": "Message" },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "schedule_id": { "type": "string", "title": "Schedule Id" },
+          "next_run_time": { "type": "string", "title": "Next Run Time" },
+          "is_recurring": { "type": "boolean", "title": "Is Recurring" },
+          "already_scheduled": {
+            "type": "boolean",
+            "title": "Already Scheduled",
+            "default": false
+          },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "cron": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Cron"
+          },
+          "timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Timezone"
+          },
+          "graph_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Graph Id"
+          },
+          "graph_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Graph Name"
+          },
+          "library_agent_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Id"
+          },
+          "library_agent_link": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Link"
+          },
+          "saved_preset_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Saved Preset Id"
+          }
+        },
+        "type": "object",
+        "required": ["message", "schedule_id", "next_run_time", "is_recurring"],
+        "title": "ScheduleCreatedResponse",
+        "description": "A schedule set up, or found already set up: a chat follow-up, or a\nworkflow's runs."
       },
       "ScheduleCreationRequest": {
         "properties": {
@@ -45765,66 +46609,6 @@
         "type": "object",
         "required": ["new_owner_id"],
         "title": "TransferOwnershipRequest"
-      },
-      "TransferResponse": {
-        "properties": {
-          "id": { "type": "string", "title": "Id" },
-          "resource_type": { "type": "string", "title": "Resource Type" },
-          "resource_id": { "type": "string", "title": "Resource Id" },
-          "source_organization_id": {
-            "type": "string",
-            "title": "Source Organization Id"
-          },
-          "target_organization_id": {
-            "type": "string",
-            "title": "Target Organization Id"
-          },
-          "initiated_by_user_id": {
-            "type": "string",
-            "title": "Initiated By User Id"
-          },
-          "status": { "type": "string", "title": "Status" },
-          "source_approved_by_user_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Source Approved By User Id"
-          },
-          "target_approved_by_user_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Target Approved By User Id"
-          },
-          "completed_at": {
-            "anyOf": [
-              { "type": "string", "format": "date-time" },
-              { "type": "null" }
-            ],
-            "title": "Completed At"
-          },
-          "reason": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Reason"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "resource_type",
-          "resource_id",
-          "source_organization_id",
-          "target_organization_id",
-          "initiated_by_user_id",
-          "status",
-          "source_approved_by_user_id",
-          "target_approved_by_user_id",
-          "completed_at",
-          "reason",
-          "created_at"
-        ],
-        "title": "TransferResponse"
       },
       "TrialCheckoutRequest": {
         "properties": {

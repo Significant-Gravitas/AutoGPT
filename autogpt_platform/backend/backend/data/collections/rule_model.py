@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 MAX_RULES_PER_COLLECTION = 5
 # Runs one rule may start; the owner may lower them, never raise them.
@@ -38,6 +38,13 @@ class RuleSpec(BaseModel):
     daily_cap: int = Field(default=RULE_DAILY_CAP, ge=1, le=RULE_DAILY_CAP)
     enabled: bool = True
 
+    @field_validator("name")
+    @classmethod
+    def _named(cls, name: str) -> str:
+        if not name.strip():
+            raise ValueError("A rule needs a name")
+        return name.strip()
+
 
 class RuleWorkflow(BaseModel):
     """The library entry a rule runs, read where the user's credentials can be
@@ -49,6 +56,8 @@ class RuleWorkflow(BaseModel):
     required_inputs: list[str]
     # Input name -> credentials meta, as add_graph_execution takes them.
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # The expert whose rule this is: its runs are that expert's.
+    expert_id: str | None = None
 
 
 class RuleUpdate(BaseModel):
@@ -107,6 +116,7 @@ class RuleStart(BaseModel):
     graph_version: int
     inputs: dict[str, Any]
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    expert_id: str | None = None
 
 
 NO_CAUSE = RuleCause()

@@ -108,6 +108,14 @@ Sub-workflows, the workflows a run starts as one of its steps, count toward the 
 
 - **Self-hosting:** `MAX_GRAPH_WORKERS_PER_USER` (default `5`), `NUM_GRAPH_WORKERS` (default `10`) and `GRAPH_RUN_REQUEUE_DELAY_SECONDS` (default `30`). Keep `MAX_GRAPH_WORKERS_PER_USER` at most `NUM_GRAPH_WORKERS` minus 5, so that one account's runs never hold every worker.
 
+### Sub-workflows one workflow can load
+
+A workflow can run other workflows as its steps, and those can run others again, so reading one reads its whole tree. One workflow loads at most 200 sub-workflows, holding at most 10,000 blocks and connections together and 10 MB of block settings and connection names.
+
+- **Counted per:** workflow, over its sub-workflows at every nesting level, and over each version on its own. A sub-workflow the tree reaches twice is counted once.
+- **What you see:** saving a workflow whose tree would pass the limit is refused with `400` and "This workflow's sub-workflows are too large to load together: at most 200 sub-workflows, 10,000 blocks and connections, and 10 MB of block settings and connection names." Nothing is saved, so you keep the version you had. A workflow stored before this limit existed, or whose sub-workflows have grown past it since, fails to open with the same `400`, because opening one reads its sub-workflows, and starting a run, a schedule or a trigger on it fails the same way; it is left out of a card grid, and of its own version history, rather than emptying either.
+- Not configurable.
+
 ### Schedules
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
@@ -116,6 +124,14 @@ Each schedule stores at most 1 MiB of inputs, measured as JSON (for a follow-up 
 
 - **Counted per:** account for the number of schedules; schedule for its size; account and its organization together for what they store.
 - **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`), `MAX_SCHEDULE_PAYLOAD_BYTES` (default `1048576`), `MAX_SCHEDULE_PAYLOAD_VALUES` (default `10000`) and `MAX_SCHEDULE_STORAGE_BYTES` (default `67108864`).
+
+### Collections
+
+You can keep up to 50 collections. Each one holds up to 5,000 rows and 30 fields, and each row up to 8 KB. A write that would go past one of these is refused, whether a workflow step, Otto or you made it, and nothing from that write is kept; delete rows, fields or a collection to make room.
+
+- **Counted per:** account for collections; collection for rows and fields; row for its size.
+- **What you see:** the step fails, Otto tells you, or the page shows the message: "You have the most collections one account can keep (50)", "'Leads' holds the most rows a collection takes (5,000)", "A collection holds at most 30 fields; 'notes' would be one more" or "A row holds at most 8 KB; this one is 9 KB".
+- Not configurable.
 
 ### Collection rules
 
@@ -141,6 +157,16 @@ The **Send Email To Me** block emails your own account address from the Platform
 - **Counted per:** account, from every workflow and chat that runs for it. The day starts at 00:00 UTC. A send the mail service refused doesn't count; one whose outcome it didn't confirm does, since it may have arrived.
 - **What you see:** past the limit, the block sends nothing, and its `error` output says "Already sent 20 emails to this account today, the most allowed in a day. Try again after midnight UTC."
 - **Self-hosting:** `OWNER_EMAIL_DAILY_LIMIT` (default `20`; `0` allows none).
+
+## Pages
+
+### Pages per account
+
+Otto can keep up to 50 pages for you, pinned ones included. Changing a page you already have doesn't count; a new page past that is refused, and you can delete one to add another.
+
+- **Counted per:** account.
+- **What you see:** Otto doesn't save the new page and says why: "You have the most pages one account can keep (50)".
+- Not configurable.
 
 ## Sandboxes
 
@@ -277,6 +303,18 @@ When you continue with a sign-in provider such as Google or Microsoft, and an ac
 
 - A code expires after 10 minutes, works once, and only in the browser that started the sign-in. A code that couldn't be sent doesn't count toward the five an hour.
 - The hour and the minute start on the clock, and the 30-day windows are fixed too, not rolling. None of these are configurable.
+
+### Account emails in total
+
+Every email the Platform sends to sign you in or to confirm a change to your sign-in (verification, set-password, password reset, email change, sign-in codes, and the note that a sign-in method was added) also counts toward two limits, whichever page or action asked for it:
+
+| Limit               | Counted per       |
+| ------------------- | ----------------- |
+| 20 emails an hour   | email address     |
+| 300 emails a minute | everyone together |
+
+- The hour and the minute start on the clock. Normal use stays well under both.
+- **What you see:** past either limit, the email isn't sent. Neither limit is configurable.
 
 ### The authentication API
 

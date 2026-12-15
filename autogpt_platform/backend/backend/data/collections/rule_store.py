@@ -26,6 +26,7 @@ from .rule_model import (
     RuleValue,
     RuleWorkflow,
 )
+from .zones import owner_zone
 
 GONE_WORKFLOW = "A workflow no longer in your library"
 
@@ -43,11 +44,12 @@ async def set_rule(
     user_id: str, collection: str, spec: RuleSpec, workflow: RuleWorkflow
 ) -> CollectionRuleInfo:
     """Add the rule, or replace the one of the same name."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection)
         fields = FieldSet(stored_fields(locked.fields))
         field = _event_field(spec, fields)
-        value = _event_value(spec, field)
+        value = _event_value(spec, field, zone)
         inputs = await _inputs(tx, user_id, spec.inputs, fields, workflow)
         existing = await CollectionRule.prisma(tx).find_first(
             where={"collectionId": locked.id, "name": spec.name.strip()}
@@ -66,6 +68,7 @@ async def set_rule(
             "hourlyCap": spec.hourly_cap,
             "dailyCap": spec.daily_cap,
             "failedStarts": 0,
+            "expertId": workflow.expert_id,
         }
         rule = (
             await CollectionRule.prisma(tx).update(where={"id": existing.id}, data=data)
@@ -106,16 +109,24 @@ async def update_rule(
     return (await _infos(user_id, [saved]))[0]
 
 
-async def delete_rule(user_id: str, collection: str, rule: str) -> bool:
-    """Delete the rule named, or with this id."""
+async def delete_rule(
+    user_id: str,
+    collection: str,
+    *,
+    rule_id: str | None = None,
+    name: str | None = None,
+) -> bool:
+    """Delete the rule with this id, or this name: one of the two, so a rule
+    named like another's id is never taken along."""
+    if (rule_id is None) == (name is None):
+        raise CollectionError("Name the rule by its id or by its name")
+    selector = (
+        {"id": rule_id} if rule_id is not None else {"name": (name or "").strip()}
+    )
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection)
         deleted = await CollectionRule.prisma(tx).delete_many(
-            where={
-                "collectionId": locked.id,
-                "userId": user_id,
-                "OR": [{"id": rule}, {"name": rule.strip()}],
-            }
+            where={"collectionId": locked.id, "userId": user_id, **selector}
         )
         await rules.refresh_active(tx, locked.id)
     return deleted > 0
@@ -144,7 +155,9 @@ def _event_field(spec: RuleSpec, fields: FieldSet) -> CollectionField | None:
     return fields.require(spec.field)
 
 
-def _event_value(spec: RuleSpec, field: CollectionField | None) -> RuleValue | None:
+def _event_value(
+    spec: RuleSpec, field: CollectionField | None, zone: str
+) -> RuleValue | None:
     if spec.event != "field_set_to":
         if spec.value is not None:
             raise CollectionError("Only a rule on a field changed to a value has one")
@@ -157,7 +170,8 @@ def _event_value(spec: RuleSpec, field: CollectionField | None) -> RuleValue | N
     if spec.value is None:
         raise CollectionError(f"Say which value of '{field.name}' runs the rule")
     try:
-        value = coerce(field, spec.value)
+        # Read as a row's write reads the time, so the same text names the same moment.
+        value = coerce(field, spec.value, zone=zone)
     except (TypeError, ValueError) as e:
         raise CollectionError(f"Field '{field.name}': {e}") from e
     value = value[0] if isinstance(value, list) and value else value
@@ -280,11 +294,11 @@ async def _rule(
 
 
 async def _collection(user_id: str, ref: str) -> Collection:
+    # The id first, as _lock reads it: a collection may be named like another's id.
     found = await Collection.prisma().find_first(
-        where={
-            "userId": user_id,
-            "OR": [{"id": ref}, {"nameKey": ref.strip().casefold()}],
-        }
+        where={"id": ref, "userId": user_id}
+    ) or await Collection.prisma().find_first(
+        where={"userId": user_id, "nameKey": ref.strip().casefold()}
     )
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{ref}'")

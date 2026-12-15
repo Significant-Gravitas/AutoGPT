@@ -427,6 +427,32 @@ test("only a change to a value looked up from a linked row says no rule ran on i
   ).toBeDefined();
 });
 
+test("a time in the row view shows where the owner is", async () => {
+  serve([]);
+  const fields = [...INVOICES.fields, { name: "sent", type: "date" }];
+  const row = {
+    ...INV7,
+    values: { ...INV7.values, sent: "2026-11-18T02:00:00Z" },
+  };
+  server.use(
+    http.get(`${API}/invoices`, () =>
+      HttpResponse.json({
+        collection: { ...INVOICES, fields },
+        limits: LIMITS,
+      }),
+    ),
+    http.get(`${API}/invoices/rows/r1`, () =>
+      HttpResponse.json({ row, related: [], notes: [], history: [] }),
+    ),
+    http.get("/api/proxy/api/auth/user/timezone", () =>
+      HttpResponse.json({ timezone: "America/New_York" }),
+    ),
+  );
+  const panel = within(await openInvoice());
+
+  expect(await panel.findByText("2026-11-17 21:00 EST")).toBeDefined();
+});
+
 test("keeping my value from the row view declines the newer one", async () => {
   const writes: Write[] = [];
   serve(writes);
@@ -649,6 +675,47 @@ test("a failed lookup of the rows linking here says so and can be retried", asyn
   expect(
     await panel.findByRole("button", { name: "Customs fee" }),
   ).toBeDefined();
+});
+
+test("the rows linking here show a placeholder while they load", async () => {
+  serve([]);
+  const held: (() => void)[] = [];
+  let released = false;
+  function release() {
+    released = true;
+    held.splice(0).forEach((resolve) => resolve());
+  }
+  const asked = new Promise<void>((started) => {
+    server.use(
+      http.get(`${API}/invoices/rows/r1/related`, async () => {
+        started();
+        if (!released) {
+          await new Promise<void>((resolve) => held.push(resolve));
+        }
+        return HttpResponse.json({
+          rows: [line("l1", "Customs fee")],
+          total: 1,
+        });
+      }),
+    );
+  });
+
+  // Opening the row starts the held request, so it is released however this ends.
+  try {
+    const panel = within(await openInvoice());
+    await asked;
+    const section = await panel.findByRole("region", {
+      name: "Invoice lines linking here",
+    });
+    expect(section.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+    expect(within(section).queryAllByRole("listitem")).toHaveLength(0);
+    release();
+    expect(
+      await panel.findByRole("button", { name: "Customs fee" }),
+    ).toBeDefined();
+  } finally {
+    release();
+  }
 });
 
 test("a note that fails to delete says the delete failed", async () => {

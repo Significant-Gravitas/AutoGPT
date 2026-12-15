@@ -16,6 +16,7 @@ import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graph
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
+import { FlagResolutionContext } from "@/services/feature-flags/flag-resolution";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import {
   notifyManager,
@@ -224,16 +225,19 @@ function serveWorkflow(
   return release;
 }
 
-// Opened from the Library, so the URL names no tab or item yet.
-function renderWorkflowPage() {
+// Opened from the Library, so the URL names no tab or item yet. Without
+// `flagFallback` the flags' 5 s fallback never starts, so only an answer can open anything.
+function renderWorkflowPage({ flagFallback = true } = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const onUrlUpdate = vi.fn<(event: UrlUpdateEvent) => void>();
   render(
-    <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
-      <AgentLibraryPage />
-    </NuqsTestingAdapter>,
+    <FlagResolutionContext.Provider value={flagFallback}>
+      <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
+        <AgentLibraryPage />
+      </NuqsTestingAdapter>
+    </FlagResolutionContext.Provider>,
     { queryClient },
   );
 
@@ -358,15 +362,14 @@ test("a cold load whose flags answer without the Pages flag opens on the latest 
   flags.pages = undefined;
   const answerFlags = holdFlags();
   serveWorkflow([makeRun("run-new", 1)], undefined, { pinnedPage: true });
-  const page = renderWorkflowPage();
+  // The fallback never fires, however slow the runner: the answer alone opens the task.
+  const page = renderWorkflowPage({ flagFallback: false });
 
   await page.waitForAnswer("tasks");
   expect(page.openedInURL().item).toBeFalsy();
   answerFlags();
 
-  // Well inside the 5 s a flag that never answers would cost.
-  await waitFor(
-    () => expect(page.openedInURL()).toEqual({ tab: "runs", item: "run-new" }),
-    { timeout: 1_000 },
+  await waitFor(() =>
+    expect(page.openedInURL()).toEqual({ tab: "runs", item: "run-new" }),
   );
 });

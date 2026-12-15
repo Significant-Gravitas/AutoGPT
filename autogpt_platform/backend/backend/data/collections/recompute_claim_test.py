@@ -10,7 +10,7 @@ from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
 from . import computed, db
-from .model import CollectionError, FieldSpec, FieldType, workflow_writer
+from .model import OWNER, CollectionError, FieldSpec, FieldType, workflow_writer
 from .schema import FormulaChange, SchemaChange, TypeChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -37,6 +37,7 @@ async def deals(server: SpinTestServer) -> tuple[str, str]:
             FieldSpec(name="weighted", type=FieldType.NUMBER, formula="amount * 2"),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     await db.write_rows(
         user.id,
@@ -90,7 +91,7 @@ async def test_only_a_change_that_moves_a_formula_recomputes(
 ):
     user_id, collection_id = deals
 
-    await db.change_schema(user_id, collection_id, change)
+    await db.change_schema(user_id, collection_id, change, writer=OWNER)
 
     assert passes == ([collection_id] if recomputed else [])
 
@@ -108,14 +109,14 @@ async def test_a_formula_change_is_refused_while_the_collection_recomputes(
     await computed.claim_recompute(collection)
     try:
         with pytest.raises(CollectionError, match="still working out its formulas"):
-            await db.change_schema(user_id, collection_id, change)
+            await db.change_schema(user_id, collection_id, change, writer=OWNER)
         assert passes == []
         row = await db.get_row(user_id, collection_id, key="Annual")
         assert row is not None and row.values["weighted"] == 80
     finally:
         await computed.release_recompute(collection_id)
 
-    await db.change_schema(user_id, collection_id, change)
+    await db.change_schema(user_id, collection_id, change, writer=OWNER)
 
     row = await db.get_row(user_id, collection_id, key="Annual")
     assert row is not None and row.values["weighted"] == 120
@@ -132,6 +133,7 @@ async def test_a_refused_formula_leaves_the_collection_free_to_change(
             SchemaChange(
                 change_formulas=[FormulaChange(field="weighted", formula="nope * 2")]
             ),
+            writer=OWNER,
         )
 
     await db.change_schema(
@@ -140,6 +142,7 @@ async def test_a_refused_formula_leaves_the_collection_free_to_change(
         SchemaChange(
             change_formulas=[FormulaChange(field="weighted", formula="amount * 3")]
         ),
+        writer=OWNER,
     )
 
     row = await db.get_row(user_id, collection_id, key="Pilot")

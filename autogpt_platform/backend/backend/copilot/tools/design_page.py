@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from backend.api.features.pages.design import MAX_SECTIONS, PageDesign
 from backend.api.features.pages.resolve import resolve_page
 from backend.api.features.pages.resolved import (
+    PageCollectionActivity,
     PageCollectionBoard,
     PageCollectionCards,
     PageCollectionChart,
@@ -19,6 +20,7 @@ from backend.api.features.pages.resolved import (
     PageRecentRuns,
     PageRunForm,
     PageRunHistory,
+    PageTableColumn,
     PageWaiting,
     ResolvedPage,
 )
@@ -30,7 +32,13 @@ from backend.api.features.pages.service import (
 )
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
-from backend.data.collections.model import CollectionRowRecord
+from backend.data.collections.model import (
+    OWNER,
+    CollectionRowRecord,
+    FieldChange,
+    RowChange,
+)
+from backend.data.collections.titles import UNTITLED, title_text
 from backend.data.db_accessors import pages_db
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -299,24 +307,92 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
         elif isinstance(s, PageCollectionTable):
             parts += [p for row in s.rows for p in _outside_row(row, s.key_field)]
             parts += [c.options for c in s.columns if c.options]
+            parts += _outside_names(s, _outside_fields(*s.columns))
         elif isinstance(s, PageCollectionCards):
             parts += [p for row in s.rows for p in _outside_row(row, None)]
+            parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
+            parts += _outside_names(s, _outside_fields(s.card_title, *s.card_fields))
         elif isinstance(s, PageCollectionBoard):
             # A column is one of the grouping field's learned options.
             parts.append([c.option for c in s.columns if c.option])
             parts += [
                 p for c in s.columns for r in c.rows for p in _outside_row(r, None)
             ]
+            parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
+            group = [s.group_by] if s.group_named_from_outside else []
+            parts += _outside_names(
+                s, group + _outside_fields(s.card_title, *s.card_fields)
+            )
         elif isinstance(s, (PageCollectionNumbers, PageCollectionChart)):
             parts.append(s.block)
+            parts += _outside_names(s, [])
+        elif isinstance(s, PageCollectionActivity):
+            parts += _outside_changes(s.changes)
+            parts += [c.options for c in s.columns if c.options]
+            # A change keeps the name its field had then, or a removed field's.
+            named = {name for change in s.changes for name in change.changes}
+            gone = sorted(named - {c.field for c in s.columns})
+            parts += _outside_names(s, _outside_fields(*s.columns) + gone)
     return parts
 
 
+def _outside_changes(changes: list[RowChange]) -> list[Any]:
+    """An activity's titles and values but what the owner typed in the app: the
+    value an edit of theirs replaced may be a workflow's, as may one they accepted."""
+    typed = [
+        c.new
+        for change in changes
+        for c in change.changes.values()
+        if _typed(change, c) and c.new is not None
+    ]
+    mine = {UNTITLED} | {t for v in typed for t in (str(v), title_text(v)) if t}
+    parts: list[Any] = [ch.row_title for ch in changes if ch.row_title not in mine]
+    return parts + [
+        v
+        for change in changes
+        for c in change.changes.values()
+        for v in ((c.old,) if _typed(change, c) else (c.old, c.new))
+        if v is not None
+    ]
+
+
+def _typed(change: RowChange, value: FieldChange) -> bool:
+    """Whether the owner typed *value* in the app; a link's shows other rows' titles."""
+    return (
+        change.writer == OWNER
+        and change.kind in ("created", "changed")
+        and value.stored is None
+    )
+
+
+def _outside_names(
+    section: (
+        PageCollectionTable
+        | PageCollectionCards
+        | PageCollectionBoard
+        | PageCollectionNumbers
+        | PageCollectionChart
+        | PageCollectionActivity
+    ),
+    fields: list[str],
+) -> list[list[str]]:
+    """The collection's name and *fields*, where someone other than the owner
+    gave them."""
+    named = [section.collection_name] if section.collection_named_from_outside else []
+    return [named + fields] if named or fields else []
+
+
+def _outside_fields(*columns: PageTableColumn) -> list[str]:
+    return [c.field for c in columns if c.named_from_outside]
+
+
 def _outside_row(row: CollectionRowRecord, key_field: str | None) -> list[Any]:
-    """A shown row's key, which shows even when its field is not a column, and its
-    values, but for what only the owner typed in the app."""
+    """A shown row's key, which shows even when its field is not a column, its
+    values, but for what only the owner typed in the app, and what it shows of
+    the rows it links to."""
     key = None if key_field in row.typed_fields else row.key
-    return [p for p in (key, row.outside_values(), row.pending) if p]
+    parts = [p for p in (key, row.outside_values(), row.pending) if p]
+    return parts + row.linked_values()
 
 
 def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
@@ -360,24 +436,57 @@ def _clip_tables(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
 def _clip_table(
     table: PageCollectionTable, room: int
 ) -> tuple[PageCollectionTable, int]:
-    """*table*'s first rows that fit in *room* characters, and the room left."""
-    rows = []
-    for row in table.rows[:_PREVIEW_ROWS]:
-        row = row.model_copy(
+    """*table*'s first rows that fit in *room* characters, and the room left.
+    Its columns are charged first, keeping only the options shown rows use
+    when every option would not fit."""
+    candidates = [
+        row.model_copy(
             update={
                 "key": _clip_cell(row.key),
                 "values": {k: _clip_cell(v) for k, v in row.values.items()},
                 "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
             }
         )
-        room -= len(row.model_dump_json())
-        if room < 0:
+        for row in table.rows[:_PREVIEW_ROWS]
+    ]
+    columns = table.columns
+    if _size(columns) > room:
+        columns = _used_options(columns, candidates)
+    room = max(room - _size(columns), 0)
+    rows = []
+    for row in candidates:
+        size = len(row.model_dump_json())
+        if size > room:
             break
+        room -= size
         rows.append(row)
-    if rows == table.rows:
+    if rows == table.rows and columns is table.columns:
         return table, room
-    # Edited from the card, a cut cell would save the cut text as its value.
-    return table.model_copy(update={"rows": rows, "read_only": True}), room
+    # Edited from the card, a cut cell would save the cut text as its value, and
+    # a select cut to the options shown would offer only those.
+    return (
+        table.model_copy(update={"rows": rows, "columns": columns, "read_only": True}),
+        room,
+    )
+
+
+def _used_options(
+    columns: list[PageTableColumn], rows: list[CollectionRowRecord]
+) -> list[PageTableColumn]:
+    used = {
+        str(value)
+        for row in rows
+        for cell in (*row.values.values(), *row.pending.values())
+        for value in (cell if isinstance(cell, list) else [cell])
+    }
+    return [
+        c.model_copy(update={"options": [o for o in c.options if o in used]})
+        for c in columns
+    ]
+
+
+def _size(columns: list[PageTableColumn]) -> int:
+    return len(json.dumps([c.model_dump(mode="json") for c in columns]))
 
 
 def _clip_cell(value: Any) -> Any:

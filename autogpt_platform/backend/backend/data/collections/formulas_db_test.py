@@ -6,6 +6,7 @@ and the schema changes the formulas no longer fit refused."""
 import asyncio
 import uuid
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from prisma.models import (
@@ -25,6 +26,7 @@ from backend.util.test import SpinTestServer
 from . import computed, db, rule_dispatch, rule_store
 from .fields import stored_fields
 from .model import (
+    OWNER,
     Aggregate,
     CollectionError,
     Condition,
@@ -65,6 +67,7 @@ async def crm(user_id: str) -> dict[str, str]:
         "Companies",
         [FieldSpec(name="domain", type=TEXT), FieldSpec(name="employees", type=NUMBER)],
         key_field="domain",
+        writer=OWNER,
     )
     deals = await db.create_collection(
         user_id,
@@ -76,6 +79,7 @@ async def crm(user_id: str) -> dict[str, str]:
             FieldSpec(name="company", type=LINK, target="Companies"),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     lines = await db.create_collection(
         user_id,
@@ -87,6 +91,7 @@ async def crm(user_id: str) -> dict[str, str]:
             FieldSpec(name="deal", type=LINK, target="Deals"),
         ],
         key_field="line",
+        writer=OWNER,
     )
     await db.change_schema(
         user_id,
@@ -100,6 +105,7 @@ async def crm(user_id: str) -> dict[str, str]:
                 _formula("size", "company.employees"),
             ]
         ),
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -160,10 +166,12 @@ async def test_a_write_to_a_formula_field_is_refused_with_its_name(
         await db.write_rows(
             user_id, "Deals", [{"deal": "Annual", "weighted": 5}], writer=SYNC
         )
-    with pytest.raises(CollectionError, match="'weighted' is a formula"):
-        await db.change_schema(
-            user_id, crm["deals"], SchemaChange(key_field="weighted")
-        )
+    # A number formula and a text one: both types can key a row, a formula can't.
+    for formula in ("weighted", "label"):
+        with pytest.raises(CollectionError, match=f"'{formula}' is a formula"):
+            await db.change_schema(
+                user_id, crm["deals"], SchemaChange(key_field=formula), writer=OWNER
+            )
 
 
 async def test_a_childs_writes_update_its_parents_sum_once_and_flag_it_for_rules(
@@ -347,10 +355,19 @@ async def test_a_value_read_through_a_link_follows_the_linked_row(
     ],
 )
 async def test_a_deals_rule_starts_on_its_own_change_or_its_total_not_on_a_lookup(
-    user_id: str, crm: dict[str, str], field: str, change: str, looked_up: bool
+    user_id: str,
+    crm: dict[str, str],
+    field: str,
+    change: str,
+    looked_up: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     """A company every deal reads would otherwise start a run per deal. The
     history entry of a looked-up value says so."""
+    # The owner has Collections, without which no rule starts.
+    monkeypatch.setattr(
+        rule_dispatch, "evaluate_feature_flag", AsyncMock(return_value=(True, True))
+    )
     await db.write_rows(
         user_id,
         "Deals",
@@ -411,6 +428,7 @@ async def test_a_changed_formula_recomputes_in_batches_behind_a_marker(
         SchemaChange(
             change_formulas=[FormulaChange(field="weighted", formula="amount * 2")]
         ),
+        writer=OWNER,
     )
 
     assert batches == [True, True, True]
@@ -427,7 +445,10 @@ async def test_a_schema_change_the_formulas_no_longer_fit_is_refused(
         (
             "Formula 'weighted': There's no field named 'probability'",
             db.change_schema(
-                user_id, crm["deals"], SchemaChange(remove_fields=["probability"])
+                user_id,
+                crm["deals"],
+                SchemaChange(remove_fields=["probability"]),
+                writer=OWNER,
             ),
         ),
         (
@@ -436,6 +457,7 @@ async def test_a_schema_change_the_formulas_no_longer_fit_is_refused(
                 user_id,
                 crm["deals"],
                 SchemaChange(change_types=[TypeChange(field="weighted", type=TEXT)]),
+                writer=OWNER,
             ),
         ),
         (
@@ -446,6 +468,7 @@ async def test_a_schema_change_the_formulas_no_longer_fit_is_refused(
                 SchemaChange(
                     change_formulas=[FormulaChange(field="weighted", formula=" ")]
                 ),
+                writer=OWNER,
             ),
         ),
         (
@@ -454,17 +477,23 @@ async def test_a_schema_change_the_formulas_no_longer_fit_is_refused(
                 user_id,
                 crm["deals"],
                 SchemaChange(change_types=[TypeChange(field="probability", type=TEXT)]),
+                writer=OWNER,
             ),
         ),
         (
             "'Deals' reads this collection. Formula 'total': No collection named 'Lines'",
-            db.change_schema(user_id, crm["lines"], SchemaChange(rename="Items")),
+            db.change_schema(
+                user_id, crm["lines"], SchemaChange(rename="Items"), writer=OWNER
+            ),
         ),
         (
             "'Deals' reads this collection. Formula 'total': 'Lines' has no field "
             "named 'amount'",
             db.change_schema(
-                user_id, crm["lines"], SchemaChange(remove_fields=["amount"])
+                user_id,
+                crm["lines"],
+                SchemaChange(remove_fields=["amount"]),
+                writer=OWNER,
             ),
         ),
         (
@@ -487,6 +516,7 @@ async def test_a_retype_moves_the_saved_type_of_a_formula_that_reads_it(
         user_id,
         crm["companies"],
         SchemaChange(change_types=[TypeChange(field="employees", type=TEXT)]),
+        writer=OWNER,
     )
 
     after = await _collection(crm["deals"])
@@ -499,7 +529,9 @@ async def test_changes_to_two_collections_that_read_each_other_both_land(
 ):
     """Each change moves a formula's type in the other collection, so each saves
     the other's fields too."""
-    await db.create_collection(user_id, "Left", [FieldSpec(name="n", type=NUMBER)])
+    await db.create_collection(
+        user_id, "Left", [FieldSpec(name="n", type=NUMBER)], writer=OWNER
+    )
     await db.create_collection(
         user_id,
         "Right",
@@ -508,6 +540,7 @@ async def test_changes_to_two_collections_that_read_each_other_both_land(
             FieldSpec(name="peer", type=LINK, target="Left"),
             _formula("copy", "peer.n"),
         ],
+        writer=OWNER,
     )
     await db.change_schema(
         user_id,
@@ -518,6 +551,7 @@ async def test_changes_to_two_collections_that_read_each_other_both_land(
                 _formula("copy", "peer.n"),
             ]
         ),
+        writer=OWNER,
     )
     met = asyncio.Barrier(2)
     passed: list[str] = []
@@ -537,8 +571,8 @@ async def test_changes_to_two_collections_that_read_each_other_both_land(
     monkeypatch.setattr(computed, "check_change", meet_then_check)
     retype = SchemaChange(change_types=[TypeChange(field="n", type=TEXT)])
     await asyncio.gather(
-        db.change_schema(user_id, "Left", retype),
-        db.change_schema(user_id, "Right", retype),
+        db.change_schema(user_id, "Left", retype, writer=OWNER),
+        db.change_schema(user_id, "Right", retype, writer=OWNER),
     )
 
     for name in ("Left", "Right"):
@@ -555,6 +589,7 @@ async def test_a_renamed_field_still_feeds_the_formulas_that_named_it(
         user_id,
         crm["deals"],
         SchemaChange(rename_fields=[FieldRename(field="amount", to="value")]),
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -570,10 +605,13 @@ async def test_a_formula_declared_with_a_new_collection_takes_its_type(user_id: 
         user_id,
         "Tasks",
         [FieldSpec(name="hours", type=NUMBER), _formula("long", "hours > 8")],
+        writer=OWNER,
     )
     assert next(f for f in info.fields if f.name == "long").type is FieldType.CHECKBOX
     with pytest.raises(CollectionError, match="Formula 'bad': There's no field"):
-        await db.create_collection(user_id, "Broken", [_formula("bad", "nope + 1")])
+        await db.create_collection(
+            user_id, "Broken", [_formula("bad", "nope + 1")], writer=OWNER
+        )
 
 
 async def _run(user_id: str, *, fire: str | None = None) -> str:
