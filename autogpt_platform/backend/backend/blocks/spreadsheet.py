@@ -290,12 +290,10 @@ def _xlsx_csv_lines(
                 int(input_data.has_header) + 1,
                 int(input_data.has_header) + input_data.skip_rows + 1,
             )
-            sheet_rows[0] = max(
-                0,
-                last_row
-                - len([row for row in skipped if row <= last_row])
-                - int(input_data.has_header),
-            )
+            # How many skipped rows the sheet has, by arithmetic: a skip_rows
+            # the sheet never reaches is not walked.
+            skipped_here = max(0, min(skipped.stop, last_row + 1) - skipped.start)
+            sheet_rows[0] = max(0, last_row - skipped_here - int(input_data.has_header))
             per_chunk = max(1, XLSX_CHUNK_CELLS // max(width, 1))
             if input_data.max_rows is not None:
                 # A row the page does not return is never converted, so a row

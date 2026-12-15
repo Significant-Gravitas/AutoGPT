@@ -18,6 +18,7 @@ import datetime
 import io
 import logging
 import shutil
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -485,6 +486,20 @@ async def test_a_page_is_read_though_a_row_past_it_is_too_large(
     # The row is still refused by the page that asks for it.
     with pytest.raises(ValueError, match="too large for this block to read"):
         await read_rows(**inputs, max_rows=max_rows, skip_rows=max_rows)
+
+
+@pytest.mark.asyncio
+async def test_a_skip_past_the_end_of_the_sheet_is_not_walked_row_by_row():
+    target = save_workbook("short.xlsx", {"A1": "id", "A2": 1, "A3": 2})
+
+    start = time.monotonic()
+    out = await read_outputs(file_input=MediaFileType(target.name), skip_rows=10**9)
+    elapsed = time.monotonic() - start
+
+    assert out["rows"] == []
+    assert "next_skip_rows" not in out
+    # Counting those skipped rows one by one takes minutes; the read takes ~0.05s.
+    assert elapsed < 10
 
 
 # Blank lines before the header and between rows count toward skip_rows.
