@@ -845,6 +845,86 @@ async def test_a_link_field_renamed_during_a_delete_is_still_cleared(
     assert after.values["account"] is None and "company" not in after.values
 
 
+async def test_an_owned_rows_edit_and_its_parents_delete_do_not_deadlock(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    invoices = await _invoices_with_lines(user_id)
+    real = db._one
+    deleting: list[asyncio.Task[int]] = []
+
+    async def delete_while_the_edit_holds_lines(tx: Any, locked: Any, **kw: Any):
+        # The edit holds Lines' collection, not yet line 1b; INV-1's delete starts now.
+        if not deleting:
+            (me,) = await query_raw_with_schema(
+                "SELECT pg_backend_pid() AS pid", client=tx
+            )
+            deleting.append(
+                asyncio.create_task(
+                    db.delete_rows(
+                        user_id,
+                        "Invoices",
+                        keys=["INV-1"],
+                        with_children=True,
+                        writer=SYNC,
+                    )
+                )
+            )
+            await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
+        return await real(tx, locked, **kw)
+
+    monkeypatch.setattr(db, "_one", delete_while_the_edit_holds_lines)
+    try:
+        await db.update_row(
+            user_id, "Lines", {"invoice": "INV-2"}, writer=SYNC, key="1b"
+        )
+        assert await asyncio.wait_for(deleting[0], timeout=10) == 2
+    finally:
+        await _settle(deleting)
+
+    lines = {r.key: r.values["invoice"] for r in await _rows(user_id, "Lines")}
+    assert lines == {"1b": invoices["INV-2"], "2a": invoices["INV-2"]}
+    assert [r.key for r in await _rows(user_id, "Invoices")] == ["INV-2"]
+
+
+async def test_an_edit_of_a_linking_row_and_its_targets_delete_do_not_deadlock(
+    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    deal = await _deal(
+        user_id, {"deal": "Pilot", "company": "tidewell.com", "stage": "Lead"}
+    )
+    real = db._one
+    deleting: list[asyncio.Task[int]] = []
+
+    async def delete_while_the_edit_holds_deals(tx: Any, locked: Any, **kw: Any):
+        # The edit holds Deals' collection, not yet the deal; Tidewell's delete starts.
+        if not deleting:
+            (me,) = await query_raw_with_schema(
+                "SELECT pg_backend_pid() AS pid", client=tx
+            )
+            deleting.append(
+                asyncio.create_task(
+                    db.delete_rows(
+                        user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+                    )
+                )
+            )
+            await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
+        return await real(tx, locked, **kw)
+
+    monkeypatch.setattr(db, "_one", delete_while_the_edit_holds_deals)
+    try:
+        await db.update_row(
+            user_id, "Deals", {"stage": "Won"}, writer=SYNC, key="Pilot"
+        )
+        assert await asyncio.wait_for(deleting[0], timeout=10) == 1
+    finally:
+        await _settle(deleting)
+
+    after = await db.get_row(user_id, "Deals", row_id=deal.id)
+    assert after is not None
+    assert (after.values["company"], after.values["stage"]) == (None, "Won")
+
+
 async def test_a_hop_whose_collection_is_gone_is_left_out(
     user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ):
