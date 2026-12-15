@@ -1,5 +1,7 @@
 """Look up the customers, vendors and products or services other blocks need by id."""
 
+import logging
+
 from backend.blocks.quickbooks._api import (
     QuickBooksClient,
     QuickBooksCustomer,
@@ -26,6 +28,8 @@ from backend.sdk import (
 )
 
 MAX_CONTACTS = 1000
+
+logger = logging.getLogger(__name__)
 
 _TEST_CUSTOMER = QuickBooksCustomer(
     id="24",
@@ -175,6 +179,15 @@ class QuickBooksFindVendorsBlock(Block):
         # QuickBooks may refuse a filter on a vendor's email, so it is matched here.
         vendors = await self.find_vendors(credentials, by_name, MAX_CONTACTS)
         matches = [vendor for vendor in vendors if vendor.email.lower() == email]
+        if not matches and len(vendors) == MAX_CONTACTS:
+            logger.error(
+                "QuickBooks vendor email search reached its vendor cap",
+                extra={"user_id": kwargs.get("user_id"), "cap": MAX_CONTACTS},
+            )
+            raise ValueError(
+                f"No vendor has that email among the first {MAX_CONTACTS:,} found "
+                "by name. Add part of the vendor's name to narrow the search."
+            )
         yield "vendors", matches[: input_data.limit]
 
 

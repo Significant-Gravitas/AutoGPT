@@ -1,5 +1,6 @@
 """QuickBooks client, query filters and invoice body against a mocked HTTP layer."""
 
+import logging
 from datetime import date
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
@@ -418,6 +419,29 @@ async def test_a_vendor_email_is_matched_among_the_vendors_found_by_name():
 
     assert outputs == [("vendors", [hicks])]
     assert find.await_args.args[1:] == (["DisplayName LIKE '%Hicks%'"], MAX_CONTACTS)
+
+
+async def test_a_vendor_email_search_cut_off_at_the_cap_says_so_and_reports_it(
+    caplog: pytest.LogCaptureFixture,
+):
+    vendors = [QuickBooksVendor(id=str(n), display_name="Hicks") for n in range(1000)]
+    data = QuickBooksFindVendorsBlock.Input(
+        credentials=TEST_CREDENTIALS_INPUT, email="ap@hicks.example"
+    )
+    with (
+        patch.object(
+            QuickBooksFindVendorsBlock, "find_vendors", AsyncMock(return_value=vendors)
+        ),
+        caplog.at_level(logging.ERROR, logger="backend.blocks.quickbooks.lookups"),
+        pytest.raises(ValueError, match="narrow the search"),
+    ):
+        async for _ in QuickBooksFindVendorsBlock().run(
+            data, credentials=TEST_CREDENTIALS, user_id="user-1"
+        ):
+            pass
+
+    [record] = [r for r in caplog.records if "vendor cap" in r.getMessage()]
+    assert (record.levelname, record.user_id, record.cap) == ("ERROR", "user-1", 1000)
 
 
 @pytest.mark.parametrize(

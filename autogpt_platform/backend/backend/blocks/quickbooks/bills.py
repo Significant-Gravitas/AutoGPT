@@ -97,7 +97,7 @@ class QuickBooksFindBillsBlock(Block):
             description="Matching bills, soonest due first", default_factory=list
         )
         total_balance: float = SchemaField(
-            description="What the matching bills still have owing, in all, in the "
+            description="What the returned bills still have owing, in the "
             "company's home currency"
         )
 

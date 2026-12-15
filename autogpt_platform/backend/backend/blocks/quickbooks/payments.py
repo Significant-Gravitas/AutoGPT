@@ -74,8 +74,8 @@ class QuickBooksFindPaymentsBlock(Block):
             default_factory=list,
         )
         total_received: float = SchemaField(
-            description="What the matching payments came to, in all, in the "
-            "company's home currency"
+            description="What the returned payments came to, in the company's "
+            "home currency"
         )
 
     def __init__(self):

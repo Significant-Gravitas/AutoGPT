@@ -12,7 +12,7 @@ from typing import Any, ClassVar
 from urllib.parse import urlencode
 
 import jwt
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, Field
 
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName, SecretStr
 from backend.util.settings import Config
@@ -35,7 +35,8 @@ class _TokenResponse(BaseModel):
 
 
 class _IDTokenClaims(BaseModel):
-    realmid: str
+    # The discovery document lists realmid; realmId is accepted in case a token uses it.
+    realmid: str = Field(validation_alias=AliasChoices("realmid", "realmId"))
 
 
 class QuickBooksOAuthHandler(BaseOAuthHandler):

@@ -108,8 +108,8 @@ class QuickBooksFindInvoicesBlock(Block):
             default_factory=list,
         )
         total_balance: float = SchemaField(
-            description="What the matching invoices still have owing, in all, "
-            "in the company's home currency"
+            description="What the returned invoices still have owing, in the "
+            "company's home currency"
         )
 
     def __init__(self):

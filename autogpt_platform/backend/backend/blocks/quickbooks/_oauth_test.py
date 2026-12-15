@@ -83,13 +83,14 @@ def test_login_url_asks_for_accounting_and_the_id_token():
 
 
 @pytest.mark.parametrize(
-    "use_sandbox, environment", [("true", "sandbox"), ("false", "production")]
+    "use_sandbox, environment, claim",
+    [("true", "sandbox", "realmid"), ("false", "production", "realmId")],
 )
 async def test_code_exchange_stores_the_company_from_the_id_token(
-    monkeypatch: pytest.MonkeyPatch, use_sandbox: str, environment: str
+    monkeypatch: pytest.MonkeyPatch, use_sandbox: str, environment: str, claim: str
 ):
     monkeypatch.setenv("QUICKBOOKS_USE_SANDBOX", use_sandbox)
-    token_http = _http(_response(200, _tokens()))
+    token_http = _http(_response(200, _tokens(id_token=_id_token(**{claim: REALM}))))
     company_http = _http(
         _response(200, {"CompanyInfo": {"Id": "1", "CompanyName": "Craig's Design"}})
     )
