@@ -239,6 +239,16 @@ chat's reading point (`detect_signals`). Both paths act through
     The chat's title generator itself is unchanged, and with tasks off
     nothing here runs: a task is created only with tasks on, and
     `chat_title_landed` returns before any task read.
+  - The sidebar shows the title during the reply too. Its list is read
+    every 10 seconds and again when a turn ends, so a chat whose first task
+    the card already showed by its title stayed "Untitled chat" until then.
+    The chat's title is saved before its task takes it, so while a reply
+    runs, the chat's task read that shows a task with the sidebar still
+    holding no title for the chat reads the sidebar's chats again
+    (`ChatTasks/useSidebarTitle`): once per chat and task title, never on a
+    loop, and not after the turn, when the sidebar's own read after a turn
+    covers it. With tasks off the task list is never read, so the sidebar
+    reads its chats as before.
 - **An Expert's opening question.** A new hire's kickoff turn opens the
   onboarding card (`copilot/expert_kickoff.py`), which sets no open question
   on the chat but waits on the person all the same, so it starts a WAITING

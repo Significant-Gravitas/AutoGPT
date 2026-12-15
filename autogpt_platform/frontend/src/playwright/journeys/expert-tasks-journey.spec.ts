@@ -1422,6 +1422,25 @@ test.describe("tasks, flag on", () => {
       ).toHaveCount(0);
     });
 
+    await test.step("J17.2b while the reply is still held, the sidebar names the chat by its title, not Untitled chat", async () => {
+      await expect
+        .poll(() => chatTitle(page, sessionID), {
+          message: "the chat's title should land during the reply",
+          timeout: KEEPER_TIMEOUT,
+        })
+        .toBe(todoFirstReply.title);
+      await expect(
+        page
+          .locator('[data-sidebar="sidebar"]')
+          .locator(`a[href="/home?sessionId=${sessionID}"]`),
+        "the sidebar should name the chat during the reply",
+      ).toHaveText(todoFirstReply.title!, { timeout: KEEPER_TIMEOUT });
+      await expect(
+        page.getByText(todoFirstReply.turns[1].text!, { exact: true }),
+        "the reply is still held",
+      ).toHaveCount(0);
+    });
+
     await test.step("J17.3 Home lists the task in motion and shows the expert working while the reply is held, never Ready or clear", async () => {
       const feed = await homeFeed(page);
       const row = feed.team.find((member) => member.expert?.id === expert.id);

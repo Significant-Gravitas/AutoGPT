@@ -9,6 +9,7 @@ import { quoteUpdates } from "./quotes";
 import type { ChatRow } from "./rowFacts";
 import { useChatTasksQuery } from "./useChatTasksQuery";
 import { useLiveTodos } from "./useLiveTodos";
+import { useSidebarTitle } from "./useSidebarTitle";
 import { useTaskChipLink } from "./useTaskChipLink";
 import { useTaskHash } from "./useTaskHash";
 import { useTaskJump } from "./useTaskJump";
@@ -59,6 +60,7 @@ export function useChatTasksState(args: ChatTasksArgs) {
     chatRunning,
     lastMessage: args.lastMessage,
   });
+  useSidebarTitle({ enabled, sessionId, tasks, chatRunning });
   useTaskChipLink({
     enabled,
     compact: args.compact,
