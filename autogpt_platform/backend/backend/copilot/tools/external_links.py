@@ -7,6 +7,7 @@ decides when, and calls these helpers to do it.
 
 import re
 from collections.abc import Mapping
+from itertools import islice
 from typing import Any
 
 # Response fields that hold a path in the app.
@@ -35,6 +36,12 @@ _LINK_OR_PAGE = re.compile(
 # Longer text is sent as written: a tool's own text is far shorter, so text this
 # long is mostly what the caller sent, echoed back.
 _MAX_REWRITTEN_CHARS = 100_000
+# A call can send hundreds of thousands of strings, and they are looked for in
+# its reply on the event loop, so only so many are, and only so many of its
+# values are read to find them. A page inside one past these is rewritten like
+# the tool's own text, which changes the echo and never breaks a link.
+_MAX_CALLER_STRINGS = 64
+_MAX_CALLER_VALUES_READ = 4_096
 # The app's Files page (the frontend's `src/app/(platform)/artifacts` route),
 # where a signed-in user finds a workspace file. An external client gets it in
 # place of a `workspace://` reference only the chat resolves; a signed download
@@ -43,16 +50,26 @@ FILES_PAGE = "/artifacts"
 
 
 def caller_strings(args: Mapping[str, Any]) -> tuple[str, ...]:
-    """The strings a call sent, alone or in a list, which its reply may echo."""
-    strings = [value for value in args.values() if isinstance(value, str)]
-    strings += [
+    """The strings a call sent, alone or in a list, that name a page in the app,
+    which its reply may echo: at most _MAX_CALLER_STRINGS of them, from its
+    first _MAX_CALLER_VALUES_READ values, reading at most _MAX_REWRITTEN_CHARS
+    characters of them in all."""
+    values = (
         item
         for value in args.values()
-        if isinstance(value, list)
-        for item in value
-        if isinstance(item, str)
-    ]
-    return tuple(strings)
+        for item in (value if isinstance(value, list) else [value])
+    )
+    found: list[str] = []
+    budget = _MAX_REWRITTEN_CHARS
+    for item in islice(values, _MAX_CALLER_VALUES_READ):
+        if len(found) == _MAX_CALLER_STRINGS:
+            break
+        if not isinstance(item, str) or "/" not in item or len(item) > budget:
+            continue
+        budget -= len(item)  # read, whether it names a page or not
+        if _names_a_page(item):
+            found.append(item)
+    return tuple(found)
 
 
 def pages_in_full(text: str, app: str, echoed: tuple[str, ...] = ()) -> str:
@@ -62,10 +79,15 @@ def pages_in_full(text: str, app: str, echoed: tuple[str, ...] = ()) -> str:
     /library/agents/<id> after a search for /library, is the tool's."""
     if len(text) > _MAX_REWRITTEN_CHARS:
         return text
-    kept = _echoed_spans(text, echoed)
+    kept: bytearray | None = None
 
     def in_full(match: re.Match[str]) -> str:
-        if match.group("link") or 0 not in kept[match.start() : match.end()]:
+        nonlocal kept
+        if match.group("link"):
+            return match.group(0)
+        if kept is None:  # only once a page is found, which most text has none of
+            kept = _echoed_spans(text, echoed)
+        if 0 not in kept[match.start() : match.end()]:
             return match.group(0)
         return app + match.group("page")
 
@@ -78,7 +100,7 @@ def _echoed_spans(text: str, echoed: tuple[str, ...]) -> bytearray:
     marks = bytearray(len(text))
     candidates = {value for string in echoed for value in (string, string.strip())}
     for value in candidates:
-        if not value or len(value) > len(text) or not _names_a_page(value):
+        if not value or len(value) > len(text):
             continue
         start = text.find(value)
         while start != -1:

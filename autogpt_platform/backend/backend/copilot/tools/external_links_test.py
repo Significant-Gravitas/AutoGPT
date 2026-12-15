@@ -209,9 +209,43 @@ def test_a_page_inside_what_the_caller_sent_stays_as_written(
 
 
 def test_the_strings_a_call_sent_are_read_alone_and_in_lists():
-    args = {"query": "search /library", "agent_ids": ["la-1", 2], "page": 3}
+    """Only a string that names a page can hold one the reply should keep."""
+    args = {
+        "query": "search /library",
+        "agent_ids": ["/library/agents/la-1", "la-2", 2],
+        "page": 3,
+    }
 
-    assert caller_strings(args) == ("search /library", "la-1")
+    assert caller_strings(args) == ("search /library", "/library/agents/la-1")
+
+
+@pytest.mark.parametrize(
+    "agent_ids",
+    [
+        [f"/library/agents/la-{n}" for n in range(450_000)],
+        ["a/" * 10_000] * 4_096,
+    ],
+    ids=["many short strings that name a page", "many long ones that name none"],
+)
+def test_a_call_with_many_strings_is_searched_in_a_bounded_pass(
+    agent_ids: list[str],
+):
+    """A call can send hundreds of thousands of strings, and its reply is
+    rewritten on the event loop, so only a bounded few are read and looked for
+    in it: unbounded, this took seconds of CPU. Timed in the thread's CPU
+    time, which a stalled runner doesn't add to."""
+    query = "x" * 90_000 + " /library"
+    text = f"No workflows matching '{query}'. Open /library."
+
+    started = time.thread_time()
+    strings = caller_strings({"query": query, "agent_ids": agent_ids})
+    with answering_external_caller(True, caller_strings=strings):
+        sent = json.loads(ErrorResponse(message=text).model_dump_json())
+    spent = time.thread_time() - started
+
+    assert len(strings) <= external_links._MAX_CALLER_STRINGS
+    assert sent["message"] == f"No workflows matching '{query}'. Open {APP}/library."
+    assert spent < 1.0
 
 
 def test_an_external_caller_reads_a_suggestion_with_a_full_link():
