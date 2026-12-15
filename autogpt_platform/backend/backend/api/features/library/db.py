@@ -37,13 +37,13 @@ from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
 from backend.data.grants import grant_covers_version, resolve_graph_grants
 from backend.data.graph import GraphSettings
-from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.includes import (
     AGENT_PRESET_INCLUDE,
     LIBRARY_FOLDER_INCLUDE,
     MAX_NODE_INPUT_OUTPUT_FETCH,
     library_agent_include,
 )
+from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.personal_scope import canonical_personal_scope
 from backend.data.scoped_writes import checked_writes, refuse_without_access
@@ -1582,18 +1582,29 @@ async def _library_entry_of_new_graph(
     team_id: str | None,
 ) -> library_model.LibraryAgent:
     """The library entry of a graph just saved, made or found as it is
-    (`create_library_agent` is an upsert)."""
-    library_agents = await create_library_agent(
-        graph=graph,
-        user_id=user_id,
-        sensitive_action_safe_mode=True,
-        create_library_agents_for_sub_graphs=False,
-        folder_id=folder_id,
-        is_hidden=is_hidden,
-        organization_id=organization_id,
-        team_id=team_id,
-    )
-    return library_agents[0]
+    (`create_library_agent` is an upsert).
+
+    The upsert reads, then inserts: another send of the same save can insert
+    the entry between the two, which refuses this one's insert on the
+    entry's key. Asked again, the upsert finds that entry."""
+
+    async def entry() -> library_model.LibraryAgent:
+        library_agents = await create_library_agent(
+            graph=graph,
+            user_id=user_id,
+            sensitive_action_safe_mode=True,
+            create_library_agents_for_sub_graphs=False,
+            folder_id=folder_id,
+            is_hidden=is_hidden,
+            organization_id=organization_id,
+            team_id=team_id,
+        )
+        return library_agents[0]
+
+    try:
+        return await entry()
+    except prisma.errors.UniqueViolationError:
+        return await entry()
 
 
 async def update_graph_in_library(

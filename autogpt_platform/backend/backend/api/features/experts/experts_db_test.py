@@ -7850,6 +7850,12 @@ async def test_an_expert_can_record_a_routine_it_agreed_in_conversation(
     assert created.enabled is False
     assert created.customized is True
     assert created.session_mode == "FRESH"
+    # No third party in the prompt, so it is not muted like a template.
+    assert created.source == "OWNER"
+    assert created.grants_credentials is True
+    assert [
+        r.id for r in await experts_db.list_routines(test_user.id, hired.expert.id)
+    ] == [created.id]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -7904,12 +7910,6 @@ async def test_a_routine_create_sent_again_records_it_once(
         "answered": [first_key, first_key, raced_key, raced_key],
         "rows": sorted([first_key, raced_key]),
     }
-    # No third party in the prompt, so it is not muted like a template.
-    assert created.source == "OWNER"
-    assert created.grants_credentials is True
-    assert [
-        r.id for r in await experts_db.list_routines(test_user.id, hired.expert.id)
-    ] == [created.id]
 
 
 @pytest.mark.asyncio(loop_scope="session")

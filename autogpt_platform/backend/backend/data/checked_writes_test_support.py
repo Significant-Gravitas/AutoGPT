@@ -136,9 +136,7 @@ async def lock_held(statement: LiteralString, *args: Any) -> AsyncIterator[HeldL
                         break
                     async with asyncio.timeout(KEYED_WAIT.total_seconds()):
                         while True:
-                            (behind,) = await tx.query_raw(
-                                _WAITING_BEHIND_THIS_SESSION
-                            )
+                            (behind,) = await tx.query_raw(_WAITING_BEHIND_THIS_SESSION)
                             if lock.release.is_set() or (
                                 behind["n"] >= lock.wanted[-1]
                             ):

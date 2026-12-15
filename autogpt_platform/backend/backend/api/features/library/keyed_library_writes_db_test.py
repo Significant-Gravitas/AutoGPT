@@ -44,12 +44,23 @@ from backend.util.exceptions import NotFoundError
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
+class _Library(Accounts):
+    """Accounts, and their presets and webhooks, which go before the
+    workflows and people they refer to when the test ends."""
+
+    async def clean_up(self) -> None:
+        mine = {"userId": {"in": self._user_ids}}
+        await prisma.agentpreset.delete_many(where=mine)
+        await prisma.integrationwebhook.delete_many(where=mine)
+        await super().clean_up()
+
+
 @pytest_asyncio.fixture(loop_scope="session")
 async def accounts() -> AsyncIterator[Accounts]:
     connected_here = not prisma.is_connected()
     if connected_here:
         await prisma.connect()
-    made = Accounts()
+    made = _Library()
     try:
         yield made
     finally:
@@ -515,9 +526,7 @@ async def test_a_copy_whose_answer_is_lost_is_saved_once(
     async with database_manager(monkeypatch, transport) as (client, _):
         copy, _ = await _save(client, me, theirs.graph_id, key)
 
-    copies = await prisma.agentgraph.find_many(
-        where={"forkedFromId": theirs.graph_id}
-    )
+    copies = await prisma.agentgraph.find_many(where={"forkedFromId": theirs.graph_id})
     assert {
         "lost": transport.lost,
         "answered": copy.id,

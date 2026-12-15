@@ -97,7 +97,9 @@ async def test_the_owner_gets_their_workflow_as_saved():
     assert trigger["input_default"]["secret_token"] == "owner-token"
 
 
-@pytest.mark.parametrize("is_update", [False, True], ids=["new workflow", "new version"])
+@pytest.mark.parametrize(
+    "is_update", [False, True], ids=["new workflow", "new version"]
+)
 async def test_each_save_is_keyed_by_an_id_of_its_own(is_update: bool):
     """A new workflow is sent with its id, and a new version with its save's
     key, each minted for the save: a resend after a lost answer finds what
@@ -114,7 +116,9 @@ async def test_each_save_is_keyed_by_an_id_of_its_own(is_update: bool):
             await save_agent_to_library(agent_json, "user-1", is_update=is_update)
 
     sent = (
-        library.update_graph_in_library if is_update else library.create_graph_in_library
+        library.update_graph_in_library
+        if is_update
+        else library.create_graph_in_library
     )
     keys = [
         call.kwargs["save_key" if is_update else "new_graph_id"]
@@ -122,4 +126,3 @@ async def test_each_save_is_keyed_by_an_id_of_its_own(is_update: bool):
     ]
     assert len(set(keys)) == 2
     assert all(uuid.UUID(key).version == 4 for key in keys)
-
