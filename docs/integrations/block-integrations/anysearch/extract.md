@@ -1,7 +1,16 @@
+---
+description: Extract readable page content from a URL with AnySearch, anonymously or with an AnySearch API key.
+layout:
+  description:
+    visible: false
+---
+
 # AnySearch Extract
 <!-- MANUAL: file_description -->
 Extracts readable page content from a URL via AnySearch. Runs anonymously or with an `ANYSEARCH_API_KEY` credential - see the AnySearch Search page for setup.
 <!-- END MANUAL -->
+
+[AnySearch on AutoGPT](https://agpt.co/integrations/anysearch/)
 
 ## AnySearch Extract
 

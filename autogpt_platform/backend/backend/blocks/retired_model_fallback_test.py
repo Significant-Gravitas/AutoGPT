@@ -4,6 +4,7 @@ input wired into its ``model`` pin, a preset, a schedule or an API call. A
 model its provider still serves carries the provider's shutdown date, and runs
 as itself until that day."""
 
+import base64
 import logging
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pydantic import create_model
 
+from backend.api.features.workspace import preview_render
 from backend.blocks import get_blocks
 from backend.blocks._base import RECORDED_MODEL_INPUT, Block
 from backend.blocks.llm import AITextGeneratorBlock, LLMModel, LLMResponse
@@ -28,8 +30,12 @@ from backend.data.llm_registry.llm_models import (
 from backend.data.model import NodeExecutionStats
 from backend.executor.manager import _validate_queued_input
 from backend.executor.utils import block_usage_cost
-from backend.integrations.credentials_store import openai_credentials
+from backend.integrations.credentials_store import (
+    open_router_credentials,
+    openai_credentials,
+)
 from backend.util.exceptions import BlockInputError
+from backend.util.llm import attachments
 
 PLATFORM_OPENAI = {
     "id": openai_credentials.id,
@@ -60,7 +66,7 @@ def on_day(monkeypatch: pytest.MonkeyPatch):
         # Already shut down by OpenAI: no date, the fallback at once.
         ("o3-mini", LLMModel.GPT6_1_TERRA),
         # Switched off before this change, with a fallback already set.
-        ("mistralai/mistral-medium-3.1", LLMModel.MISTRAL_MEDIUM_3_5),
+        ("mistralai/mistral-medium-3.1", LLMModel.MISTRAL_LARGE_4),
         # A model the catalog serves runs as it is.
         ("gpt-6.1-sol", None),
         # An unknown value isn't redirected; the block refuses it.
@@ -433,3 +439,97 @@ async def test_a_value_too_deep_to_resolve_still_fails_the_input_check(on_day):
     assert retired_model_fallback(deep) is None
     with pytest.raises(BlockInputError):
         await _run_ai_text_generator(deep)
+
+
+# Mistral retires Medium 3.5 and Large 3 on this day
+# (https://docs.mistral.ai/getting-started/models/, read 2026-12-09).
+MISTRAL_SHUTDOWN = date(2027, 4, 30)
+PDF_URI = (
+    "data:application/pdf;base64,"
+    + base64.b64encode(b"%PDF-1.4\n3 0 obj<</Type/Page>>endobj\n%%EOF").decode()
+)
+PLATFORM_OPEN_ROUTER = {
+    "id": open_router_credentials.id,
+    "provider": "open_router",
+    "type": "api_key",
+    "title": open_router_credentials.title,
+}
+
+
+async def _run_on_open_router(model: str, files: list[str]) -> list[LLMModel]:
+    asked: list[LLMModel] = []
+
+    async def provider_call(*, llm_model: LLMModel, prompt: list, **kwargs):
+        asked.append(llm_model)
+        return LLMResponse(
+            raw_response=None,
+            prompt=prompt,
+            response="Hello.",
+            tool_calls=None,
+            prompt_tokens=1,
+            completion_tokens=1,
+        )
+
+    with (
+        patch("backend.blocks.llm.llm_call", provider_call),
+        patch.object(
+            attachments,
+            "store_media_file",
+            AsyncMock(side_effect=lambda file, *_, **__: file),
+        ),
+        patch.object(preview_render, "render_in_child", AsyncMock(return_value=b"1")),
+    ):
+        async for _ in AITextGeneratorBlock().execute(
+            {
+                "prompt": "What is it?",
+                "model": model,
+                "files": files,
+                "credentials": PLATFORM_OPEN_ROUTER,
+            },
+            credentials=open_router_credentials,
+            execution_context=ExecutionContext(user_id="user"),
+        ):
+            pass
+    return asked
+
+
+@pytest.mark.parametrize(
+    "slug", ["mistralai/mistral-medium-3-5", "mistralai/mistral-large-2512"]
+)
+def test_mistral_models_that_retire_run_as_themselves_until_mistrals_date(
+    slug: str, on_day
+):
+    on_day(MISTRAL_SHUTDOWN - timedelta(days=1))
+    assert retired_model_fallback(slug) is None
+    on_day(MISTRAL_SHUTDOWN)
+    assert retired_model_fallback(slug) == LLMModel.MISTRAL_LARGE_4
+
+
+def test_nova_pro_runs_large_4_since_its_first_fallback_retires_too(on_day):
+    """Nova Pro, switched off for its age with no date, ran Large 3. A
+    fallback runs as it is, never its own fallback, so Nova Pro goes straight
+    to Large 4 rather than landing on a model Mistral retires."""
+    for day in (date(2026, 12, 10), MISTRAL_SHUTDOWN):
+        on_day(day)
+        assert retired_model_fallback("amazon/nova-pro-v1") == LLMModel.MISTRAL_LARGE_4
+
+
+@pytest.mark.asyncio
+async def test_a_saved_medium_3_5_node_reads_its_pdf_until_mistral_retires_it(
+    on_day,
+):
+    """Medium 3.5 reads PDF files and runs as itself until 30 Apr 2027. From
+    then its node runs Mistral Large 4, which reads none, and no Mistral model
+    that does stays on: the run fails before any call, naming Large 4."""
+    on_day(MISTRAL_SHUTDOWN - timedelta(days=1))
+    assert await _run_on_open_router("mistralai/mistral-medium-3-5", [PDF_URI]) == [
+        LLMModel.MISTRAL_MEDIUM_3_5
+    ]
+
+    on_day(MISTRAL_SHUTDOWN)
+    with pytest.raises(ValueError, match="Mistral Large 4 can't read PDF files"):
+        await _run_on_open_router("mistralai/mistral-medium-3-5", [PDF_URI])
+    # Without the PDF, the same node runs on Large 4.
+    assert await _run_on_open_router("mistralai/mistral-medium-3-5", []) == [
+        LLMModel.MISTRAL_LARGE_4
+    ]

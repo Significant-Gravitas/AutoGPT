@@ -19,13 +19,14 @@ export function redactURL(url: string): string {
 
 /** Mask the credentials in every URL inside a span description or message. */
 export function redactURLsInText(text: string): string {
-  return redactCredentialPaths(text.replace(QUERY_IN_TEXT, redactQuery));
+  return redactCredentialPaths(text.replace(QUERY_IN_TEXT, redactQueryInText));
 }
 
 /**
  * An event carries its page as `request.url`, the page before it as Referer,
  * and earlier pages and calls in breadcrumbs and spans. A server error also
- * names the request's path and query in its `nextjs` context.
+ * names the request's path and query in its `nextjs` context, and any context
+ * can hold a URL or path in one of its values.
  */
 export function redactEventURLs<T extends Event>(event: T): T {
   redactRequestURLs(event.request);
@@ -38,8 +39,29 @@ export function redactEventURLs<T extends Event>(event: T): T {
   if (typeof nextjs?.request_path === "string") {
     nextjs.request_path = redactURL(nextjs.request_path);
   }
+  // Any other context can name a page or a call too: the request logger's
+  // `request_failure.path`, an error's own fields.
+  for (const context of Object.values(event.contexts ?? {})) {
+    if (context) redactURLsInValues(context);
+  }
   event.spans?.forEach(redactSpanURLs);
   return event;
+}
+
+const MAX_CONTEXT_DEPTH = 8;
+
+function redactURLsInValues(values: Record<string, unknown>, depth = 0) {
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value === "string") {
+      values[name] = redactURLsInText(value);
+    } else if (
+      typeof value === "object" &&
+      value !== null &&
+      depth < MAX_CONTEXT_DEPTH
+    ) {
+      redactURLsInValues(value as Record<string, unknown>, depth + 1);
+    }
+  }
 }
 
 export function redactSpanURLs<T extends SentrySpan>(span: T): T {
@@ -127,8 +149,21 @@ const QUERY_ATTRIBUTES = new Set([
 ]);
 const HEADER_ATTRIBUTE_PREFIX = "http.request.header.";
 const ROUTER_STATE_HEADER = /next[-_]router[-_]state[-_]tree$/i;
-const QUERY_IN_TEXT = /\?\S+/g;
+const QUERY_IN_TEXT = /[?#](?:[^\s"'<>]|["'](?=[\w&=]))+/g;
 const QUERY_VALUE = /=[^&]*/g;
+
+function redactQueryInText(query: string) {
+  const trailing = query.match(/\)+$/)?.[0].length ?? 0;
+  if (trailing === 0) return redactQuery(query);
+
+  let balance = 0;
+  for (const match of query.matchAll(/[()]/g)) {
+    balance += match[0] === "(" ? 1 : -1;
+  }
+  const closingProseParens = Math.min(trailing, Math.max(0, -balance));
+  const end = query.length - closingProseParens;
+  return redactQuery(query.slice(0, end)) + query.slice(end);
+}
 
 function redactQuery(query: string) {
   return query.replace(QUERY_VALUE, `=${REDACTED}`);

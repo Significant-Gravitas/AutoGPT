@@ -17,8 +17,8 @@ def sanitize_filename(filename: str) -> str:
     The result is at most ``MAX_FILENAME_LENGTH`` characters and
     ``MAX_FILENAME_BYTES`` UTF-8 bytes, keeping a short extension when present.
     """
-    # Remove or replace invalid characters
-    sanitized = re.sub(r'[<>:"/\\|?*\n\r\t]', "_", filename)
+    # Replace reserved characters, controls and surrogates before UTF-8 encoding.
+    sanitized = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f\ud800-\udfff]', "_", filename)
 
     # Truncate if too long
     if not _fits(sanitized):

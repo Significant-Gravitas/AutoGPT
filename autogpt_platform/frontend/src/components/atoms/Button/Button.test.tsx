@@ -214,6 +214,31 @@ describe("Button textSize", () => {
   });
 });
 
+describe("Button quiet link", () => {
+  it("underlines only on hover or keyboard focus, with no box", () => {
+    renderButton({
+      variant: "link-quiet",
+      tone: "quiet",
+      size: "inline-xs",
+      children: "Edit",
+    });
+    const classes = screen
+      .getByRole("button", { name: "Edit" })
+      .className.split(" ");
+    expect(classes).toEqual(
+      expect.arrayContaining([
+        "hover:underline",
+        "focus-visible:underline",
+        "text-foreground-tertiary",
+        "text-caption",
+        "p-0",
+      ]),
+    );
+    expect(classes).not.toContain("underline");
+    expect(classes).not.toContain("rounded-pill");
+  });
+});
+
 describe("Button quiet tones, row and inline sizes, and shape", () => {
   it.each([
     ["quiet", "text-foreground-tertiary", "hover:text-foreground-body"],

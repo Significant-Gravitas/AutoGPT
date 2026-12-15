@@ -12,9 +12,6 @@ def notice_registry(monkeypatch):
         name="private-checks", description="Checks", body="Run checks"
     )
     monkeypatch.setattr(skills, "list_user_skills", AsyncMock(return_value=[skill]))
-    monkeypatch.setattr(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
     consume = AsyncMock(return_value=[])
     mark = AsyncMock(wraps=skills.mark_index_revision_seen)
     monkeypatch.setattr(skills, "_consume_updated", consume)

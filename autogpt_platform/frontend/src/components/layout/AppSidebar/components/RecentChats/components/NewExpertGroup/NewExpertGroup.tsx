@@ -45,7 +45,7 @@ export function NewExpertGroup({ expert }: Props) {
           <SidebarMenuItem>
             <Link
               href={expertKickoffHref(expert.id)}
-              className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md p-2 text-foreground-base outline-none hover:bg-surface-hover hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-info max-md:h-11"
+              className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md p-2 text-foreground-base outline-none hover:bg-shell-hover hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-info max-md:h-11"
             >
               <Text
                 as="span"

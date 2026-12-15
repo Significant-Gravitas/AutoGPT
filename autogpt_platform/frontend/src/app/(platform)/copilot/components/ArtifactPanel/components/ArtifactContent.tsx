@@ -3,11 +3,13 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
+import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
 import { Suspense, useState } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import type { ArtifactRef } from "../../../store";
 import type { ArtifactClassification } from "../helpers";
 import { ArtifactErrorBoundary } from "./ArtifactErrorBoundary";
+import { ArtifactNoPreview } from "./ArtifactNoPreview";
 import { ArtifactReactPreview } from "./ArtifactReactPreview";
 import { ArtifactSkeleton } from "./ArtifactSkeleton";
 import { ExpertArtifactContent } from "./ExpertArtifactContent";
@@ -277,9 +279,8 @@ function ArtifactRenderer({
       tailwindScript + FRAGMENT_LINK_INTERCEPTOR_SCRIPT,
     );
     return (
-      <iframe
-        sandbox="allow-scripts"
-        srcDoc={wrapped}
+      <SandboxedHtmlFrame
+        html={wrapped}
         className="h-full w-full border-0"
         title={artifact.title}
       />
@@ -372,6 +373,10 @@ function ArtifactRenderer({
 export function ArtifactContent(props: Props) {
   if (props.artifact.expert) {
     return <ExpertArtifactContent expert={props.artifact.expert} />;
+  }
+  // Whatever opened it, a file with no preview never has its bytes shown as text.
+  if (!props.classification.openable) {
+    return <ArtifactNoPreview artifact={props.artifact} />;
   }
   return (
     <Suspense fallback={<ArtifactSkeleton />}>
