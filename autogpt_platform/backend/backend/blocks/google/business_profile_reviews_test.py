@@ -60,7 +60,8 @@ async def test_reads_on_until_it_has_enough_unanswered_reviews(
     ]
     assert outputs["average_rating"] == [3.9]
     assert outputs["total_reviews"] == [41]
-    assert outputs["next_page_token"] == ["p3"]
+    # The run stopped after the first review on page 2: read on from there.
+    assert outputs["next_page_token"] == ["p2~1"]
     pages = fake_google.sent("GET", _REVIEWS)
     assert [p["params"] for p in pages] == [
         {"pageSize": 50, "orderBy": "rating"},
@@ -68,7 +69,9 @@ async def test_reads_on_until_it_has_enough_unanswered_reviews(
     ]
 
 
-async def test_asks_for_no_more_reviews_than_wanted(fake_google: FakeGoogle, run):
+async def test_a_page_with_fewer_reviews_than_wanted_ends_the_list(
+    fake_google: FakeGoogle, run
+):
     fake_google.routes[("GET", _REVIEWS)] = {
         "reviews": [_review("a", "FIVE", replied=True)],
         "averageRating": 5,
@@ -85,7 +88,59 @@ async def test_asks_for_no_more_reviews_than_wanted(fake_google: FakeGoogle, run
     )
     assert "next_page_token" not in outputs
     [page] = fake_google.sent("GET", _REVIEWS)
-    assert page["params"] == {"pageSize": 3, "orderBy": "update_time desc"}
+    assert page["params"] == {"pageSize": 50, "orderBy": "update_time desc"}
+
+
+async def test_reading_on_with_the_token_misses_no_unanswered_review(
+    fake_google: FakeGoogle, run
+):
+    pages = {
+        "": {
+            "reviews": [
+                _review("a", "ONE", replied=True),
+                _review("b", "TWO"),
+                _review("c", "TWO"),
+                _review("d", "THREE", replied=True),
+            ],
+            "nextPageToken": "p2",
+        },
+        "p2": {
+            "reviews": [
+                _review("e", "ONE"),
+                _review("f", "FOUR", replied=True),
+                _review("g", "FIVE"),
+            ]
+        },
+    }
+    fake_google.routes[("GET", _REVIEWS)] = lambda params: pages[
+        params.get("pageToken", "")
+    ]
+    read, tokens, token = [], [], ""
+    for _ in range(6):
+        outputs = await run(
+            GoogleBusinessProfileListReviewsBlock(),
+            location=_LOCATION,
+            max_reviews=1,
+            unanswered_only=True,
+            page_token=token,
+        )
+        read += [r.review.rsplit("/", 1)[1] for r in outputs["reviews"][0]]
+        if not outputs.get("next_page_token"):
+            break
+        token = outputs["next_page_token"][0]
+        tokens.append(token)
+    assert read == ["b", "c", "e", "g"]
+    assert tokens == ["~2", "~3", "p2~1"]
+
+
+async def test_refuses_a_token_it_did_not_make(fake_google: FakeGoogle, run):
+    with pytest.raises(BlockInputError, match="isn't a page token"):
+        await run(
+            GoogleBusinessProfileListReviewsBlock(),
+            location=_LOCATION,
+            page_token="p2~two",
+        )
+    assert fake_google.calls == []
 
 
 async def test_replies_to_a_review_given_by_its_id(fake_google: FakeGoogle, run):

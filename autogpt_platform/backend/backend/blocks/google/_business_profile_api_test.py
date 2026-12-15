@@ -199,3 +199,24 @@ async def test_sends_the_users_token_to_google_only(monkeypatch: pytest.MonkeyPa
         "https://businessprofileperformance.googleapis.com/v1",
         "https://mybusiness.googleapis.com/v4",
     ]
+
+
+@pytest.mark.parametrize(
+    "method, attempts", [("GET", 2), ("PATCH", 2), ("PUT", 2), ("POST", 1)]
+)
+async def test_never_sends_a_create_twice(
+    monkeypatch: pytest.MonkeyPatch, method: str, attempts: int
+):
+    # A POST Google carried out before a 502 would post a second time.
+    sent: dict = {}
+
+    class _Client:
+        def __init__(self, **kwargs):
+            sent["attempts"] = kwargs["retry_max_attempts"]
+
+        async def request(self, method, url, **kwargs):
+            return _Reply()
+
+    monkeypatch.setattr("backend.blocks.google._business_profile_api.Requests", _Client)
+    await call_business_profile(method, _ACCOUNTS, TEST_CREDENTIALS)
+    assert sent["attempts"] == attempts

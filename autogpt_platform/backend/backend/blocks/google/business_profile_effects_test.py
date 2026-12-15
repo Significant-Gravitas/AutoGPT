@@ -35,9 +35,9 @@ from backend.blocks.google.business_profile_updates import (
         (GoogleBusinessProfileGetSearchKeywordsBlock, BlockEffect.READ, False),
         (GoogleBusinessProfileUpdateHoursBlock, BlockEffect.EXTERNAL, False),
         (GoogleBusinessProfileUpdateInfoBlock, BlockEffect.EXTERNAL, False),
-        (GoogleBusinessProfileAddPhotoBlock, BlockEffect.EXTERNAL, False),
-        # Both reach people as soon as they are made: the reviewer is told of a
-        # reply, and a post is public.
+        # Each reaches people as soon as it is made: the reviewer is told of a
+        # reply, and a post or photo is public.
+        (GoogleBusinessProfileAddPhotoBlock, BlockEffect.EXTERNAL, True),
         (GoogleBusinessProfileReplyToReviewBlock, BlockEffect.EXTERNAL, True),
         (GoogleBusinessProfileCreatePostBlock, BlockEffect.EXTERNAL, True),
     ],

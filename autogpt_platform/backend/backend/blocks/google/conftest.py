@@ -16,7 +16,8 @@ class FakeGoogle:
     """Stands in for Google's Business Profile APIs and records each request.
 
     ``routes`` maps (method, URL) to a reply: a JSON object, a ``RawReply`` for
-    an error, or a list of either, answered one per request in order.
+    an error, a list of either, answered one per request in order, or a
+    function of the request's parameters that returns one.
     """
 
     def __init__(self) -> None:
@@ -30,6 +31,8 @@ class FakeGoogle:
         reply = self.routes[(method, url)]
         if isinstance(reply, list):
             reply = reply.pop(0)
+        if callable(reply):
+            reply = reply(kwargs.get("params") or {})
         if isinstance(reply, RawReply):
             return reply
         return RawReply(status=200, content=json.dumps(reply).encode())

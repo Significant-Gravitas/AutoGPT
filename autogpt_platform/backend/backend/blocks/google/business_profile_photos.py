@@ -127,6 +127,7 @@ class GoogleBusinessProfileAddPhotoBlock(Block):
                 },
             },
             effect=BlockEffect.EXTERNAL,
+            is_irreversible_action=True,
         )
 
     async def run(

@@ -169,23 +169,18 @@ class GoogleBusinessProfileListReviewsBlock(Block):
 
     @staticmethod
     async def _fetch(credentials: GoogleCredentials, query: Input) -> dict[str, Any]:
-        """Read pages until there are enough reviews. Filtering can leave the last
-        page part-read: the token then reads on from the page after it."""
+        """Read pages until there are enough reviews.
+
+        A run can stop part-way through a page, so the token it returns names
+        the page and how far into it the run got: ``<Google's token>~<index>``.
+        """
         ref = await resolve_location(credentials, query.location, need_account=True)
         url = f"{V4_API}/{ref.full_name}/reviews"
-        reviews: list[dict[str, Any]] = []
+        token, skip = split_page_token(query.page_token)
+        found: list[dict[str, Any]] = []
         reply: dict[str, Any] = {}
-        token = query.page_token
         for _ in range(_MAX_PAGES):
-            wanted = (
-                _PAGE_SIZE
-                if query.unanswered_only
-                else query.max_reviews - len(reviews)
-            )
-            params = {
-                "pageSize": min(_PAGE_SIZE, wanted),
-                "orderBy": _ORDER[query.sort_by],
-            }
+            params = {"pageSize": _PAGE_SIZE, "orderBy": _ORDER[query.sort_by]}
             reply = await call_business_profile(
                 "GET",
                 url,
@@ -193,17 +188,34 @@ class GoogleBusinessProfileListReviewsBlock(Block):
                 params={**params, "pageToken": token} if token else params,
             )
             page = json_objects(reply.get("reviews"))
-            reviews += [
-                r for r in page if not (query.unanswered_only and r.get("reviewReply"))
-            ]
-            token = str(reply.get("nextPageToken") or "")
-            if len(reviews) >= query.max_reviews or not token:
+            next_page = str(reply.get("nextPageToken") or "")
+            for index in range(skip, len(page)):
+                if not (query.unanswered_only and page[index].get("reviewReply")):
+                    found.append(page[index])
+                if len(found) == query.max_reviews:
+                    rest = f"{token}~{index + 1}" if index + 1 < len(page) else ""
+                    return {
+                        **reply,
+                        "reviews": found,
+                        "nextPageToken": rest or next_page,
+                    }
+            token, skip = next_page, 0
+            if not token:
                 break
-        return {
-            **reply,
-            "reviews": reviews[: query.max_reviews],
-            "nextPageToken": token,
-        }
+        return {**reply, "reviews": found, "nextPageToken": token}
+
+
+def split_page_token(value: str) -> tuple[str, int]:
+    """A token from an earlier run: Google's page token, and how many of that
+    page's reviews the run already went through."""
+    token, separator, index = value.strip().rpartition("~")
+    if not separator:
+        return value.strip(), 0
+    if not index.isdigit():
+        raise BusinessProfileInputError(
+            f"{value!r} isn't a page token from List Google Business Profile Reviews."
+        )
+    return token, int(index)
 
 
 class GoogleBusinessProfileReplyToReviewBlock(Block):

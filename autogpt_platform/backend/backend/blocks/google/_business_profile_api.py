@@ -39,6 +39,8 @@ GOOGLE_BUSINESS_PROFILE_DISABLED = not (
 UNREADABLE_REPLY = "UNREADABLE_REPLY"
 PREREQUISITES_URL = "https://developers.google.com/my-business/content/prereqs"
 _TRUSTED = [ACCOUNTS_API, INFO_API, PERFORMANCE_API, V4_API]
+# Reads, and writes that leave the same result however often they are sent.
+_SAFE_TO_RESEND = {"GET", "PUT", "PATCH"}
 _MAX_PAGES = 20
 _FULL_NAME = re.compile(r"^accounts/(\d+)/locations/(\d+)$")
 _LOCATION_ID = re.compile(r"^(?:locations/)?(\d+)$")
@@ -133,7 +135,9 @@ async def _send(
     response = await Requests(
         trusted_origins=_TRUSTED,
         raise_for_status=False,
-        retry_max_attempts=2,
+        # A retry sends the request again: a POST that Google carried out before
+        # a 5xx would create a second post or photo, so only these are retried.
+        retry_max_attempts=2 if method in _SAFE_TO_RESEND else 1,
         retry_max_wait=10,
     ).request(method, url, headers=headers, params=params, json=body, data=data)
     return RawReply(
