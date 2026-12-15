@@ -1,3 +1,10 @@
+---
+description: Run commands in isolated, ephemeral Luxor cloud sandboxes from an AutoGPT workflow.
+layout:
+  description:
+    visible: false
+---
+
 # Tenki Code Execution
 <!-- MANUAL: file_description -->
 

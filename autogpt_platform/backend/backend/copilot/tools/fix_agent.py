@@ -5,16 +5,12 @@ import json
 import logging
 from typing import Any
 
-from prisma.enums import APIKeyPermission
-
 from backend.copilot.model import ChatSession
 
-from .agent_generator.pipeline import agent_json_too_large
 from .agent_generator.validation import AgentFixer, AgentValidator, get_blocks_as_dicts
 from .agent_json_input import (
     AGENT_JSON_REF_SCHEMA,
     AGENT_JSON_SCHEMA,
-    reads_workspace_file,
     resolve_agent_json_or_error,
     write_agent_json_to_workspace,
 )
@@ -32,18 +28,6 @@ class FixAgentGraphTool(BaseTool):
     @property
     def name(self) -> str:
         return "fix_agent_graph"
-
-    @property
-    def allow_external_use(self):
-        return True, []
-
-    def external_permissions(self, args: dict[str, Any]) -> list[APIKeyPermission]:
-        # Reading the graph from, or writing the fix to, a workspace file
-        # touches the caller's files.
-        needed = [APIKeyPermission.READ_FILES] if reads_workspace_file(args) else []
-        if isinstance(args.get("write_to"), str) and args["write_to"].strip():
-            needed.append(APIKeyPermission.WRITE_FILES)
-        return needed
 
     @property
     def description(self) -> str:
@@ -106,7 +90,6 @@ class FixAgentGraphTool(BaseTool):
                 "at the workspace workflow file."
             ),
             missing_error="Missing or invalid agent_json parameter",
-            invalid_error="Missing or invalid agent_json parameter",
         )
         if resolve_error is not None:
             return resolve_error
@@ -120,9 +103,6 @@ class FixAgentGraphTool(BaseTool):
                 error="empty_agent",
                 session_id=session_id,
             )
-
-        if (too_large := agent_json_too_large(agent_json, session_id)) is not None:
-            return too_large
 
         try:
             blocks = get_blocks_as_dicts()
@@ -144,21 +124,26 @@ class FixAgentGraphTool(BaseTool):
         # Re-validate after fixing
         try:
             validator = AgentValidator()
-            is_valid, _ = validator.validate(fixed_agent, blocks)
+            is_valid, _ = validator.validate(fixed_agent, blocks, user_id=user_id)
             remaining_errors = validator.errors if not is_valid else []
+            # Past the cap the run stopped, so the count is a floor.
+            remaining_count = 0 if is_valid else validator.listed_error_count
+            at_least = "at least " if validator.truncated else ""
         except Exception as e:
             logger.warning(f"Post-fix validation error: {e}", exc_info=True)
             remaining_errors = [
                 f"Post-fix validation failed: {error_detail(e, session)}"
             ]
+            remaining_count = len(remaining_errors)
+            at_least = ""
             is_valid = False
 
         if is_valid:
-            message = f"Applied {len(fixes_applied)} fix(es). Workflow is now valid!"
+            message = f"Applied {fixer.fixes_count} fix(es). Workflow is now valid!"
         else:
             message = (
-                f"Applied {len(fixes_applied)} fix(es), but "
-                f"{len(remaining_errors)} issue(s) remain. "
+                f"Applied {fixer.fixes_count} fix(es), but "
+                f"{at_least}{remaining_count} issue(s) remain. "
                 "Review the remaining errors and fix manually."
             )
 
@@ -184,7 +169,7 @@ class FixAgentGraphTool(BaseTool):
             fixed_agent_ref=fixed_ref,
             fix_diff=fix_diff,
             fixes_applied=fixes_applied,
-            fix_count=len(fixes_applied),
+            fix_count=fixer.fixes_count,
             valid_after_fix=is_valid,
             remaining_errors=remaining_errors if not is_valid else [],
             session_id=session_id,

@@ -149,7 +149,7 @@ Agent states: `running` | `idle` | `stuck` | `waiting_approval` | `complete` | `
 
 You (the orchestrating Claude) own the test queue:
 1. Agents do `pr-review` and `pr-address` in parallel — that's safe (they only push code and reply to GitHub).
-2. When a PR needs local testing, add it to your mental queue — don't give agents a `pr-test` step.
+2. When a PR needs local testing, add it to your TodoWrite queue (see "Run /pr-test" below) — don't give agents a `pr-test` step. The TodoWrite list survives context compaction; a queue you only remember does not.
 3. Run `/pr-test https://github.com/OWNER/REPO/pull/PR_NUMBER --fix` yourself, sequentially.
 4. Feed results back to the relevant agent via `tmux send-keys`:
    ```bash
@@ -158,6 +158,8 @@ You (the orchestrating Claude) own the test queue:
    tmux send-keys -t SESSION:WIN Enter
    ```
 5. Wait for CI to confirm green before marking the agent done.
+
+The queue only orders your own runs. The guard across sessions is the testing lock that `/pr-test` claims in its Step 3.0 (`$REPO_ROOT/.ign.testing.lock`, with a heartbeat). It lives on disk in the main checkout, so it holds across context compaction, session restarts and several orchestrators working in worktrees of the same clone (a separate clone has its own lock file). When `/pr-test` reports that another agent holds the lock, leave that PR at the top of your queue and retry on a later poll, once `$REPO_ROOT/.ign.testing.lock` is gone or its `heartbeat=` line is more than 5 minutes old (`/pr-test` then reclaims it). Never delete a lock whose heartbeat is fresh; `/pr-test` reclaims a stale one by itself.
 
 If multiple PRs need testing at the same time, pick the one furthest along (fewest pending CI checks) and test it first. Only start the next test after the previous one completes.
 
@@ -475,7 +477,7 @@ Context: This PR implements <objective from state file>. Key files: <list>.
 Please verify: <specific behaviors to check>.
 ```
 
-Only one `/pr-test` at a time — they share ports and DB.
+Only one `/pr-test` at a time — they share ports and DB. The Step 3.0 testing lock guards this within one clone; separate clones on the same host don't share it (see "Serial /pr-test rule" above).
 
 ### /pr-test result evaluation
 

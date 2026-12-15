@@ -235,9 +235,6 @@ class FakeRedis:
     async def xrevrange(self, key: str, *, count: int) -> list[Any]:
         return list(reversed(self.streams.get(key, [])))[:count]
 
-    async def xlen(self, key: str) -> int:
-        return len(self.streams.get(key, []))
-
     async def xdel(self, key: str, *message_ids: str) -> int:
         existing = self.streams.get(key, [])
         retained = [item for item in existing if item[0] not in message_ids]

@@ -474,12 +474,48 @@ async def get_library_agent_organizations(
     return {row.id: row.organizationId for row in rows}
 
 
-async def get_library_agent_id_by_graph_id(user_id: str, graph_id: str) -> str | None:
-    """Id-only lookup for building deep links (e.g. the expert run post) —
-    no relation includes, no schedule info, unlike the full getter below."""
-    agent = await prisma.models.LibraryAgent.prisma().find_first(
-        where={"agentGraphId": graph_id, "userId": user_id, "isDeleted": False},
+async def get_library_agent_organizations_by_any_id(
+    user_id: str, agent_ids: list[str]
+) -> dict[str, list[str | None]]:
+    """The organization of every live library entry of the user's that each id
+    names, as the entry's own id or as its graph's, in one read of the tags.
+
+    Ids that name none are left out.
+    """
+    if not agent_ids:
+        return {}
+    rows = await prisma.models.LibraryAgent.prisma().find_many(
+        where={
+            "userId": user_id,
+            "isDeleted": False,
+            "OR": [{"id": {"in": agent_ids}}, {"agentGraphId": {"in": agent_ids}}],
+        }
     )
+    wanted = set(agent_ids)
+    organizations: dict[str, list[str | None]] = {}
+    for row in rows:
+        for agent_id in wanted.intersection((row.id, row.agentGraphId)):
+            organizations.setdefault(agent_id, []).append(row.organizationId)
+    return organizations
+
+
+async def get_library_agent_id_by_graph_id(
+    user_id: str, graph_id: str, organization_id: str | None = None
+) -> str | None:
+    """Id-only lookup for building deep links (e.g. the expert run post) —
+    no relation includes, no schedule info, unlike the full getter below.
+
+    An archived entry counts. With ``organization_id`` only an entry in that
+    organization or an untagged one does, as an External API call sees them.
+    """
+    where: prisma.types.LibraryAgentWhereInput = {
+        "agentGraphId": graph_id,
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if organization_id is not None:
+        where["OR"] = [{"organizationId": organization_id}, {"organizationId": None}]
+    agent = await prisma.models.LibraryAgent.prisma().find_first(where=where)
     return agent.id if agent else None
 
 
@@ -2085,45 +2121,6 @@ async def _get_descendant_folder_ids(
         stack.extend(children_map.get(current, []))
 
     return result
-
-
-async def move_agent_to_folder(
-    library_agent_id: str,
-    folder_id: Optional[str],
-    user_id: str,
-) -> library_model.LibraryAgent:
-    """
-    Moves a library agent to a folder.
-
-    Args:
-        library_agent_id: The ID of the library agent.
-        folder_id: The target folder ID (None for root).
-        user_id: The ID of the user.
-
-    Returns:
-        The updated LibraryAgent.
-
-    Raises:
-        NotFoundError: If the agent or folder doesn't exist.
-        DatabaseError: If there's a database error.
-    """
-    logger.debug(f"Moving agent #{library_agent_id} to folder #{folder_id}")
-
-    # Authorization: verify agent belongs to user before updating.
-    # update() uses where={"id": ...} without userId, so check ownership first.
-    await get_library_agent(library_agent_id, user_id)
-
-    # Authorization: folderId is set directly, FK only checks existence
-    # not ownership, so verify the folder belongs to the user.
-    if folder_id:
-        await get_folder(folder_id, user_id)
-
-    await prisma.models.LibraryAgent.prisma().update(
-        where={"id": library_agent_id},
-        data={"folderId": folder_id},
-    )
-
-    return await get_library_agent(library_agent_id, user_id)
 
 
 async def bulk_move_agents_to_folder(
