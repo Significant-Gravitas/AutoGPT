@@ -1,3 +1,4 @@
+import ctypes
 import gc
 import logging
 import os
@@ -65,6 +66,10 @@ class AppProcess(ABC):
     def service_name(self) -> str:
         return self.__class__.__name__
 
+    def before_threads(self):
+        """Runs in the process before anything in it starts a thread or a connection."""
+        pass
+
     def cleanup(self):
         """
         Implement this method on a subclass to do post-execution cleanup,
@@ -87,6 +92,7 @@ class AppProcess(ABC):
 
             set_service_name(self.service_name)
             logger.info(f"[{self.service_name}] Starting...")
+            self.before_threads()
             if start_flags:
                 initialize_feature_flags()
             self.run()
@@ -208,6 +214,16 @@ class AppProcess(ABC):
         self.process = None
 
 
+def _trim_glibc_heap() -> None:
+    """Ask glibc to return freed startup heap pages to the OS on Linux."""
+    if sys.platform != "linux":
+        return
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
 def freeze_startup_heap() -> None:
     """Exempt every object alive now from later full garbage collections.
 
@@ -219,6 +235,7 @@ def freeze_startup_heap() -> None:
     # Collect first: garbage still in the heap would otherwise be frozen in place.
     gc.collect()
     gc.freeze()
+    _trim_glibc_heap()
     logger.info(
         f"[{get_service_name()}] Froze {gc.get_freeze_count()} startup objects "
         f"out of full garbage collections in {time.monotonic() - started:.1f}s"

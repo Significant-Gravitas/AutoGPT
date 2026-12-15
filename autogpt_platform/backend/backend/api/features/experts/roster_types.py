@@ -1,7 +1,7 @@
 """Shapes of a roster seed entry, shared by the seed and the roster modules."""
 
 # typing_extensions, not typing: pydantic models carry these on Python 3.11.
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 
 from backend.api.features.experts.models import ExpertDayOneItem, VoiceSample
 
@@ -60,3 +60,7 @@ class RosterEntry(TypedDict):
     preloads: list[PreloadSeed]
     # Standing work proposals ship disabled and without credential grants.
     routines: list[RoutineSeed]
+    # `status: draft` in the expert file: shown only to staff (Flag.EXPERT_DRAFTS).
+    is_draft: NotRequired[bool]
+    # A PostHog flag key; the template is shown only to users it is on for.
+    access_flag: NotRequired[str | None]

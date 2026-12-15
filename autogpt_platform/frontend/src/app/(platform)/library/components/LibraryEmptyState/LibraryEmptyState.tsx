@@ -90,7 +90,7 @@ function StackedCardsIllustration() {
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
-      className="select-none"
+      className="h-auto max-w-full select-none"
     >
       {CARDS.map((card, i) => (
         <motion.g

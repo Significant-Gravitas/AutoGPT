@@ -1,19 +1,19 @@
-import type { Browser, Page } from "@playwright/test";
-import { markChangelogSeen } from "../utils/changelog";
 import {
   adminGrantUnavailable,
   grantAdminRole,
   revokeAdminRole,
 } from "./admin-role";
-import { expect, serveHostedFlags, test as journeyTest } from "./fixtures";
-import { watchForUnexpectedErrors } from "./guard";
-import { type JourneyUser, provisionNewJourneyUser } from "./journey-user";
+import {
+  asAnotherPerson,
+  expect,
+  test as journeyTest,
+  type Person,
+} from "./fixtures";
 import {
   ADD_34,
   addToLibrary,
   approveDirectly,
   approveInReviewPage,
-  clickUntilOpen,
   createAgent,
   expectNotInMarketplace,
   expectRunOf,
@@ -32,17 +32,12 @@ import {
   TIMES_3,
   uniqueWord,
 } from "./marketplace";
-import { JOURNEY_USER_AGENT } from "./user-agent";
-
-interface Person {
-  page: Page;
-  user: JourneyUser;
-}
+import { clickUntilOpen } from "../utils/waits";
 
 const test = journeyTest.extend<{ admin: Person; shopper: Person }>({
   // A platform admin, who reviews submissions, in a browser of their own.
   admin: async ({ browser, baseURL, flagOverrides }, provide) => {
-    await asSomeoneElse(
+    await asAnotherPerson(
       browser,
       { baseURL, flagOverrides, who: "the admin" },
       async (person) => {
@@ -58,7 +53,7 @@ const test = journeyTest.extend<{ admin: Person; shopper: Person }>({
   // Someone who neither made nor reviewed the listing, in a browser of their
   // own.
   shopper: async ({ browser, baseURL, flagOverrides }, provide) => {
-    await asSomeoneElse(
+    await asAnotherPerson(
       browser,
       { baseURL, flagOverrides, who: "the shopper" },
       provide,
@@ -312,56 +307,3 @@ test.describe("marketplace journey", () => {
     await expectRunOf(shopper.page, libraryAgent, runID, TIMES_3);
   });
 });
-
-// A brand-new user, signed in, in a browser context of their own that gets
-// what the journey's context gets: its user agent and flags, the changelog
-// marked seen, and the guard, whose findings fail the journey.
-async function asSomeoneElse(
-  browser: Browser,
-  {
-    baseURL,
-    flagOverrides,
-    who,
-  }: {
-    baseURL: string | undefined;
-    flagOverrides: Record<string, unknown>;
-    who: string;
-  },
-  body: (person: Person) => Promise<void>,
-) {
-  const context = await browser.newContext({
-    baseURL,
-    bypassCSP: true,
-    userAgent: JOURNEY_USER_AGENT,
-  });
-  const guard = watchForUnexpectedErrors(context, []);
-  let failure: unknown;
-  try {
-    await markChangelogSeen(context);
-    await serveHostedFlags(context, flagOverrides);
-    const page = await context.newPage();
-    await body({ page, user: await provisionNewJourneyUser(page) });
-  } catch (error) {
-    failure = error;
-  }
-  let problems: string[];
-  try {
-    problems = await guard.collect();
-  } finally {
-    await context.close();
-  }
-  if (failure) {
-    // What the guard saw often explains why the setup failed.
-    if (failure instanceof Error && problems.length > 0) {
-      failure.message +=
-        `\n\n${who} also hit ${problems.length} unexpected error(s):\n\n` +
-        problems.join("\n\n");
-    }
-    throw failure;
-  }
-  expect(
-    problems,
-    `${who} hit ${problems.length} unexpected error(s):\n\n` +
-      problems.join("\n\n"),
-  ).toEqual([]);
-}

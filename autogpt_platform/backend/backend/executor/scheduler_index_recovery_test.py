@@ -30,7 +30,7 @@ def test_startup_backfill_waits_out_the_outgoing_pod_before_trusting_the_index()
             "backend.executor.scheduler.threading.Thread",
             side_effect=lambda target, **_: MagicMock(start=target),
         ),
-        patch("backend.executor.scheduler.time.sleep", side_effect=steps.append),
+        patch("backend.executor.scheduler.sleep", side_effect=steps.append),
         patch.object(
             scheduler,
             "_reconcile_schedule_index",

@@ -19,6 +19,55 @@ describe("localExecutorDeployment", () => {
     );
   });
 
+  it("installs with the scripts this frontend serves, whatever the backend", () => {
+    const deployment = localExecutorDeployment(
+      "https://api.example.com/api",
+      "https://app.example.com",
+    );
+    expect(deployment.installCommands).toEqual({
+      unix: "curl --proto '=https' --tlsv1.2 -fsSL 'https://app.example.com/local-pc/install.sh' | sh",
+      powerShell:
+        "irm -MaximumRedirection 0 'https://app.example.com/local-pc/install.ps1' | iex",
+    });
+  });
+
+  it("holds curl to HTTPS wherever the page is on HTTPS, this computer too", () => {
+    expect(
+      localExecutorDeployment("/api", "https://localhost:3000").installCommands
+        ?.unix,
+    ).toBe(
+      "curl --proto '=https' --tlsv1.2 -fsSL 'https://localhost:3000/local-pc/install.sh' | sh",
+    );
+  });
+
+  it.each([
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://[::1]:3000",
+  ])(
+    "installs over plain HTTP from this computer's own address %s, following no redirect",
+    (origin) => {
+      expect(localExecutorDeployment("/api", origin).installCommands).toEqual({
+        unix: `curl -fsSL --max-redirs 0 '${origin}/local-pc/install.sh' | sh`,
+        powerShell: `irm -MaximumRedirection 0 '${origin}/local-pc/install.ps1' | iex`,
+      });
+    },
+  );
+
+  it.each([
+    "http://autogpt.lan:3000",
+    "http://192.168.1.20:3000",
+    "http://localhost.example.com",
+    "http://127.0.0.1.example.com",
+  ])("pipes no script to a shell over plain HTTP from %s", (origin) => {
+    const deployment = localExecutorDeployment("/api", origin);
+
+    expect(deployment.installCommands).toBeNull();
+    expect(deployment.authCommand).toContain(
+      `--platform-oauth-url '${origin}/auth'`,
+    );
+  });
+
   it("preserves a self-hosted backend path prefix", () => {
     expect(
       localExecutorDeployment("/backend/api/", "https://my-autogpt.example")

@@ -20,8 +20,7 @@ import {
   resolveDataType,
   TableRow,
 } from "@/lib/autogpt-server-api/types";
-import { isUnsafeIntegerText } from "@/lib/integer-input";
-import { getSelectOptions, toCalendarDate } from "./helpers";
+import { getSelectOptions, numberPlaceholder, toCalendarDate } from "./helpers";
 import { useRunAgentInputs } from "./useRunAgentInputs";
 import { Cancel01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -36,6 +35,8 @@ interface Props {
   schema: BlockIOSubSchema;
   value?: any;
   placeholder?: string;
+  /** A NUMBER field sends its text as typed, "" once emptied: read a form's
+   *  values with `readFormValues` before sending them. */
   onChange: (value: any) => void;
   readOnly?: boolean;
 }
@@ -72,6 +73,10 @@ export function RunAgentInputs({
   let innerInputElement: React.ReactNode = null;
   switch (dataType) {
     case DataType.NUMBER:
+      // The text as typed, read as a number only when it is sent
+      // (`readFormValues`): an emptied field sends "", which a form keeps,
+      // where undefined would bring the field's default back. Emptied, it
+      // shows the default it will send.
       innerInputElement = (
         <DSInput
           id={`${baseId}-number`}
@@ -79,21 +84,8 @@ export function RunAgentInputs({
           hideLabel
           type="number"
           value={value ?? ""}
-          placeholder={placeholder || "Enter number"}
-          onChange={(e) => {
-            const v = (e.target as HTMLInputElement).value.trim();
-            if (!v) {
-              onChange(undefined);
-            } else if (
-              valueSchema.type === "integer" &&
-              isUnsafeIntegerText(v)
-            ) {
-              onChange(v);
-            } else {
-              const numValue = Number(v);
-              onChange(isNaN(numValue) ? undefined : numValue);
-            }
-          }}
+          placeholder={numberPlaceholder(schema, placeholder)}
+          onChange={(e) => onChange((e.target as HTMLInputElement).value)}
           {...props}
         />
       );

@@ -4,9 +4,9 @@ import contextvars
 import hashlib
 import hmac
 import logging
-import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from time import time
 from typing import TYPE_CHECKING, Literal, Optional, cast
 from urllib.parse import quote_plus
 
@@ -572,7 +572,7 @@ async def get_near_expiry_oauth_credentials(
     rows = await prisma.integrationcredential.find_many(
         where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
     )
-    now = int(time.time())
+    now = int(time())
     cryptor = JSONCryptor()
     candidates: list[tuple[str, OAuth2Credentials]] = []
 
@@ -758,14 +758,6 @@ async def get_active_user_ids_in_timerange(start_time: str, end_time: str) -> li
         raise DatabaseError(
             f"Failed to get active user ids in timerange {start_time} to {end_time}: {e}"
         ) from e
-
-
-async def get_active_users_ids() -> list[str]:
-    user_ids = await get_active_user_ids_in_timerange(
-        (datetime.now() - timedelta(days=30)).isoformat(),
-        datetime.now().isoformat(),
-    )
-    return user_ids
 
 
 async def get_user_notification_preference(user_id: str) -> NotificationPreference:
