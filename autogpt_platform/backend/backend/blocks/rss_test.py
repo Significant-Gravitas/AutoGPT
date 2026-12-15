@@ -220,11 +220,44 @@ async def test_the_polling_floor_reports_its_hit_once_a_run(
         assert record.getMessage() == (
             "A continuous RSS read waits the least allowed time, not its saved rate"
         )
-        fields = record.json_fields  # type: ignore[attr-defined]
+        fields = record.__dict__["json_fields"]
         assert fields["user_id"] == "user-a"
         assert fields["limit"] == "rss_min_polling_rate_seconds"
         assert fields["limit_seconds"] == ReadRSSFeedBlock.MIN_POLLING_RATE_SECONDS
         assert fields["saved_seconds"] == polling_rate
+
+
+async def test_a_shared_key_keeps_the_newest_date_it_was_output_with(monkeypatch):
+    """Two entries of one poll sharing a key are remembered by the newer date, so
+    the cutoff does not fall back and a future-dated one is not output twice."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    both = {"title": "Daily digest", "summary": "Same body"}
+    entries = [
+        {**both, "published_parsed": (now + timedelta(days=365)).timetuple()},
+        {**both, "published_parsed": (now - timedelta(minutes=4)).timetuple()},
+        _feed_entry("apart", now - timedelta(minutes=3)),
+    ]
+    block = ReadRSSFeedBlock()
+    monkeypatch.setattr(
+        block, "parse_feed", AsyncMock(return_value={"entries": entries})
+    )
+    monkeypatch.setattr(
+        "backend.blocks.rss.sleep", AsyncMock(side_effect=[None, CancelledError])
+    )
+    input_data = ReadRSSFeedBlock.Input(
+        rss_url="https://example.com/rss",
+        time_period=60,
+        polling_rate=60,
+        run_continuously=True,
+    )
+
+    polled = []
+    with suppress(CancelledError):
+        async for name, value in block.run(input_data):
+            if name == "entries":
+                polled.append([entry.title for entry in value])
+
+    assert polled == [["Daily digest", "Daily digest", "apart"], []]
 
 
 async def test_a_poll_outputs_two_entries_that_share_a_key():

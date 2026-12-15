@@ -516,12 +516,21 @@ async def test_a_run_is_stopped_once_its_output_passes_the_limit(
     assert written.read_text() == "." * 16 + "closed"
 
 
+@pytest.mark.parametrize(
+    "execute_kwargs",
+    [
+        {"user_id": "user-a", "execution_context": _context()},
+        {"execution_context": ExecutionContext(user_id="user-a")},
+    ],
+    ids=["both routes' keyword", "the external route's context alone"],
+)
 @pytest.mark.asyncio
 async def test_the_output_limit_reports_every_hit(
-    monkeypatch: pytest.MonkeyPatch, caplog
+    monkeypatch: pytest.MonkeyPatch, caplog, execute_kwargs: dict
 ):
     """A run the limit stops leaves a record an alert can select, naming who hit
-    which limit and by how much. In process: a forked run logs in its own."""
+    which limit and by how much, whichever route named the caller. In process: a
+    forked run logs in its own."""
     monkeypatch.setattr(
         direct_block_run_parent, "DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE", 2**10
     )
@@ -531,11 +540,13 @@ async def test_the_output_limit_reports_every_hit(
 
     with caplog.at_level(logging.ERROR):
         with pytest.raises(ValueError, match="larger than 0 MB"):
-            await direct_block_run_parent._collect(outputs(), "user-a")
+            await direct_block_run_parent._collect(
+                outputs(), direct_block_run_parent._user_of(execute_kwargs)
+            )
 
     (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert record.getMessage() == "A direct block run passed its output limit"
-    fields = record.json_fields  # type: ignore[attr-defined]
+    fields = record.__dict__["json_fields"]
     assert fields["user_id"] == "user-a"
     assert fields["limit"] == "direct_block_execution_max_output_size"
     assert fields["limit_bytes"] == 2**10

@@ -203,7 +203,9 @@ class ReadRSSFeedBlock(Block):
                     ],
                 )
                 all_entries.append(rss_entry)
-                this_poll[key] = pub_date
+                # The newest date this key was output with: the cutoff and
+                # the pruning below both read it.
+                this_poll[key] = max(pub_date, this_poll.get(key, pub_date))
                 yield "entry", rss_entry
 
             if undated_count:

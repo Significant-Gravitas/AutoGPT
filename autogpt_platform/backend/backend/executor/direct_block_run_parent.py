@@ -29,6 +29,7 @@ from starlette.responses import JSONResponse
 
 from backend.blocks import get_blocks
 from backend.data.block import BlockOutput, CompletedBlockOutput
+from backend.data.execution import ExecutionContext
 from backend.data.llm_registry import load_catalog
 from backend.integrations.managed_providers import register_all
 from backend.sdk.registry import AutoRegistry
@@ -195,9 +196,8 @@ async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
         block_id, input_data, execute_kwargs, attribution = pickle.loads(request)
         posthog_client.restore_attribution(attribution)
         block = get_blocks()[block_id]()
-        outputs = await _collect(
-            block.execute(input_data, **execute_kwargs), execute_kwargs.get("user_id")
-        )
+        user_id = _user_of(execute_kwargs)
+        outputs = await _collect(block.execute(input_data, **execute_kwargs), user_id)
         body = encode_outputs(outputs)
     except Exception as error:
         try:
@@ -208,7 +208,7 @@ async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
             # The error's traceback still holds what the block allocated.
             return out_of_memory
     if len(body) > DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE:
-        _log_output_limit_hit(execute_kwargs.get("user_id"), len(body))
+        _log_output_limit_hit(_user_of(execute_kwargs), len(body))
         return _failure(str(_OutputTooLargeError()), value_error=True)
     return FRAME_HEADER.pack(OUTPUTS, len(body)) + body
 
@@ -253,6 +253,13 @@ async def _collect(outputs: BlockOutput, user_id: str | None) -> CompletedBlockO
             raise _OutputTooLargeError()
         collected[name].append(data)
     return collected
+
+
+def _user_of(execute_kwargs: dict[str, Any]) -> str | None:
+    """The external block route names the caller in its execution context alone,
+    the internal one in both, so a limit's record names either caller."""
+    context: ExecutionContext | None = execute_kwargs.get("execution_context")
+    return execute_kwargs.get("user_id") or (context.user_id if context else None)
 
 
 def _log_output_limit_hit(user_id: str | None, measured: int) -> None:
