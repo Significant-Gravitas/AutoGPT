@@ -17,6 +17,7 @@ import fastapi
 import fastapi.testclient
 import pytest
 from autogpt_libs.auth.models import RequestContext
+from prisma import errors as prisma_errors
 from prisma.enums import APIKeyStatus
 from pydantic import ValidationError
 
@@ -1475,7 +1476,10 @@ class TestWorkspaceDbCreate:
         assert wsm_data["status"] == "ACTIVE"
 
     @pytest.mark.asyncio
-    async def test_a_billing_manager_may_not_create_a_team(self):
+    @pytest.mark.parametrize("name", ["Finance", "General"])
+    async def test_a_billing_manager_may_not_create_a_team(self, name: str):
+        """Refused for want of the permission, before any word on the name: a
+        team called General too."""
         from backend.api.features.orgs.team_db import create_team
 
         self.prisma.orgmember.find_first = AsyncMock(
@@ -1488,7 +1492,7 @@ class TestWorkspaceDbCreate:
         ):
             await create_team(
                 org_id=ORG_ID,
-                name="Finance",
+                name=name,
                 user_id=USER_ID,
                 require_live_permission=True,
             )
@@ -3552,6 +3556,38 @@ class TestDefaultWorkspaceProtection:
 
         await update_team("ws-other", {"joinPolicy": "PRIVATE"})
         self.prisma.team.update.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "change, answer",
+        [
+            (
+                {"name": "Ops"},
+                "Another team in this organization is already called Ops.",
+            ),
+            ({"description": "Ops work"}, None),
+        ],
+    )
+    async def test_a_unique_violation_names_the_clash_only_for_a_new_name(
+        self, change: dict[str, str | None], answer: str | None
+    ):
+        """A rename that collides with another team's name says so; a
+        violation of anything else is left as it was raised."""
+        from backend.api.features.orgs.team_db import update_team
+
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(isDefault=False, name="Design")
+        )
+        self.prisma.team.update = AsyncMock(
+            side_effect=prisma_errors.UniqueViolationError({})
+        )
+
+        with pytest.raises(
+            ValueError if answer else prisma_errors.UniqueViolationError
+        ) as raised:
+            await update_team("ws-other", change)
+        if answer:
+            assert str(raised.value) == answer
 
 
 class TestLastAdminGuard:

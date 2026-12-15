@@ -7,8 +7,8 @@
 --    "Default". A default team an admin already renamed keeps its name. So does
 --    one whose company already has a team called General, compared as
 --    `general_team.is_reserved_name` compares (in NFKC, without invisible
---    formatting characters or the spaces around it, lowercased, with the
---    pattern and the spaces `general_team` holds), so no company has two teams
+--    characters or the spaces around it, lowercased, with the pattern and
+--    the spaces `general_team` holds), so no company has two teams
 --    whose names differ only so; each of those is listed in a notice. Every
 --    team counts, an archived one too: archiving renames a team with a
 --    "[deleted ...]" suffix, so one never matches, and an archived team keeps
@@ -36,14 +36,16 @@
 -- and the deploy can retry it.
 DO $$
 DECLARE
-    name_format_characters CONSTANT text :=
-        '[\U000000AD-\U000000AD\U00000600-\U00000605\U0000061C-\U0000061C'
-        '\U000006DD-\U000006DD\U0000070F-\U0000070F\U00000890-\U00000891'
-        '\U000008E2-\U000008E2\U0000180E-\U0000180E\U0000200B-\U0000200F'
-        '\U0000202A-\U0000202E\U00002060-\U00002064\U00002066-\U0000206F'
-        '\U0000FEFF-\U0000FEFF\U0000FFF9-\U0000FFFB\U000110BD-\U000110BD'
+    name_invisible_characters CONSTANT text :=
+        '[\U000000AD-\U000000AD\U0000034F-\U0000034F\U00000600-\U00000605'
+        '\U0000061C-\U0000061C\U000006DD-\U000006DD\U0000070F-\U0000070F'
+        '\U00000890-\U00000891\U000008E2-\U000008E2\U0000115F-\U00001160'
+        '\U000017B4-\U000017B5\U0000180B-\U0000180F\U0000200B-\U0000200F'
+        '\U0000202A-\U0000202E\U00002060-\U0000206F\U00002800-\U00002800'
+        '\U00003164-\U00003164\U0000FE00-\U0000FE0F\U0000FEFF-\U0000FEFF'
+        '\U0000FFA0-\U0000FFA0\U0000FFF0-\U0000FFFB\U000110BD-\U000110BD'
         '\U000110CD-\U000110CD\U00013430-\U0001343F\U0001BCA0-\U0001BCA3'
-        '\U0001D173-\U0001D17A\U000E0001-\U000E0001\U000E0020-\U000E007F]';
+        '\U0001D173-\U0001D17A\U000E0000-\U000E0FFF]';
     name_spaces CONSTANT text :=
         E'\x20\x09\x0A\x0B\x0C\x0D\x1C\x1D\x1E\x1F'
         || chr(133) || chr(5760) || chr(8232) || chr(8233);
@@ -67,7 +69,7 @@ BEGIN
       AND NOT EXISTS (
           SELECT 1 FROM "Team" named
           WHERE named."orgId" = t."orgId"
-            AND lower(btrim(regexp_replace(normalize(named."name", NFKC), name_format_characters, '', 'g'), name_spaces)) = 'general'
+            AND lower(btrim(regexp_replace(normalize(named."name", NFKC), name_invisible_characters, '', 'g'), name_spaces)) = 'general'
       );
 
     CREATE TEMP TABLE general_team_roles ON COMMIT DROP AS
@@ -144,7 +146,7 @@ BEGIN
       AND NOT EXISTS (
           SELECT 1 FROM "Team" taken
           WHERE taken."orgId" = t."orgId"
-            AND lower(btrim(regexp_replace(normalize(taken."name", NFKC), name_format_characters, '', 'g'), name_spaces)) = 'general'
+            AND lower(btrim(regexp_replace(normalize(taken."name", NFKC), name_invisible_characters, '', 'g'), name_spaces)) = 'general'
       );
     GET DIAGNOSTICS renamed = ROW_COUNT;
     RAISE NOTICE 'general_team_name: % default teams renamed General', renamed;
@@ -160,7 +162,7 @@ BEGIN
           AND EXISTS (
               SELECT 1 FROM "Team" other
               WHERE other."orgId" = t."orgId"
-                AND lower(btrim(regexp_replace(normalize(other."name", NFKC), name_format_characters, '', 'g'), name_spaces)) = 'general'
+                AND lower(btrim(regexp_replace(normalize(other."name", NFKC), name_invisible_characters, '', 'g'), name_spaces)) = 'general'
           )
     LOOP
         RAISE NOTICE 'organization % keeps its default team named Default: another of its teams is called General', kept."orgId";

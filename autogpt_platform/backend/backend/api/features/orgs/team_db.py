@@ -72,8 +72,6 @@ async def create_team(
     require_live_permission: bool = False,
 ) -> TeamResponse:
     """Create a workspace and make the creator an admin."""
-    if general_team.is_reserved_name(name):
-        raise ValueError(general_team.RESERVED_NAME_REFUSAL)
     async with transaction() as tx:
         await _check_team_count(tx, org_id)
         await lock_org_membership(tx, org_id, user_id)
@@ -89,6 +87,8 @@ async def create_team(
             require_live_permission and not (member.isOwner or member.isAdmin)
         ):
             raise NotAuthorizedError("Team creation access was revoked")
+        if general_team.is_reserved_name(name):
+            raise ValueError(general_team.RESERVED_NAME_REFUSAL)
         ws = await tx.team.create(
             data={
                 "name": name,
@@ -346,6 +346,8 @@ async def update_team(
         try:
             updated = await tx.team.update(where={"id": ws_id}, data=update_data)
         except UniqueViolationError as e:
+            if new_name is None:
+                raise
             raise ValueError(
                 f"Another team in this organization is already called {new_name}."
             ) from e
@@ -363,8 +365,7 @@ async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> None:
         if general_team.is_reserved_name(new_name):
             raise ValueError(general_team.RESERVED_NAME_REFUSAL)
         return
-    org = await tx.organization.find_unique(where={"id": team.orgId})
-    is_personal = org is not None and org.isPersonal
+    is_personal = await _is_personal_org(tx, team.orgId)
     if is_personal or new_name != general_team.GENERAL_TEAM_NAME:
         raise ValueError(general_team.rename_refusal(team.name, is_personal))
     # Archived teams count, as in `general_team.name_default_team_general`.
@@ -377,6 +378,11 @@ async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> None:
     for other in others:
         if general_team.is_reserved_name(other["name"]):
             raise ValueError(general_team.general_taken_refusal(other["name"]))
+
+
+async def _is_personal_org(client: Prisma, org_id: str) -> bool:
+    org = await client.organization.find_unique(where={"id": org_id})
+    return org is not None and org.isPersonal
 
 
 async def delete_team(
@@ -564,8 +570,7 @@ async def start_team_member_removal(
         if current_team is None or current_team.archivedAt is not None:
             raise NotFoundError(f"Workspace {ws_id} not found")
         if current_team.isDefault:
-            org = await tx.organization.find_unique(where={"id": current_team.orgId})
-            is_personal = org is not None and org.isPersonal
+            is_personal = await _is_personal_org(tx, current_team.orgId)
             raise ValueError(default_refusal(current_team.name, is_personal))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},

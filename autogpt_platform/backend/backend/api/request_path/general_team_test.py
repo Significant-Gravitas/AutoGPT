@@ -41,7 +41,9 @@ MIGRATION = (
 
 # Names that are General's, compared as `general_team.is_reserved_name` does:
 # another case, spaces around it, full-width letters, an invisible formatting
-# character inside, and a no-break space and a paragraph separator around it.
+# character inside, a no-break space and a paragraph separator around it, a
+# default-ignorable combining grapheme joiner inside, and a Hangul filler in
+# front, which NFKC turns into another default-ignorable one.
 GENERAL_VARIANTS = [
     "General",
     "general",
@@ -49,7 +51,15 @@ GENERAL_VARIANTS = [
     "".join(chr(ord(letter) + 0xFEE0) for letter in "GENERAL"),
     f"Gen{chr(0x200B)}eral",
     f"{chr(0xA0)}General{chr(0x2029)}",
+    f"Gen{chr(0x034F)}eral",
+    f"{chr(0x3164)}General",
 ]
+
+# A migration test's transaction, and the lock order test's wait for a lock:
+# far past any stall of a slow runner.
+MIGRATION_TEST_TIMEOUT = timedelta(seconds=60)
+# How the migration bounds its own wait for a lock.
+MIGRATION_LOCK_WAIT = "set_config('lock_timeout', '10s', true)"
 
 Found = TypeVar("Found")
 
@@ -58,17 +68,36 @@ class _RolledBack(Exception):
     """Ends the transaction a migration test opens only to look inside it."""
 
 
-async def _after_the_migration(read: Callable[[Prisma], Awaitable[Found]]) -> Found:
+async def _after_the_migration(
+    read: Callable[[Prisma], Awaitable[Found]], *, wait_for_locks: bool = False
+) -> Found:
     """What *read* finds once the migration has run. It runs in a transaction
     that is then rolled back, since it reaches every organization in the
-    database, which the run's other tests share, one at a time."""
+    database, which the run's other tests share, one at a time. With
+    *wait_for_locks* it waits for a lock as long as the transaction lasts, not
+    its own 10 s, which a slow runner could use up in a test holding one."""
+    sql = MIGRATION.read_text(encoding="utf-8")
+    if wait_for_locks:
+        assert sql.count(MIGRATION_LOCK_WAIT) == 1
+        longer = MIGRATION_LOCK_WAIT.replace(
+            "'10s'", f"'{MIGRATION_TEST_TIMEOUT.total_seconds():g}s'"
+        )
+        sql = sql.replace(MIGRATION_LOCK_WAIT, longer)
     found: list[Found] = []
     with pytest.raises(_RolledBack):
-        async with prisma.tx(timeout=timedelta(seconds=60)) as tx:
-            await tx.execute_raw(MIGRATION.read_text(encoding="utf-8"))
+        async with prisma.tx(timeout=MIGRATION_TEST_TIMEOUT) as tx:
+            await tx.execute_raw(sql)
             found.append(await read(tx))
             raise _RolledBack
     return found[0]
+
+
+async def _lock_wait(tx: Prisma) -> str:
+    """The transaction's wait for a lock, in milliseconds."""
+    rows = await tx.query_raw(
+        "SELECT setting FROM pg_settings WHERE name = 'lock_timeout'"
+    )
+    return rows[0]["setting"]
 
 
 async def _name(team_id: str, client: Prisma = prisma) -> str:
@@ -269,7 +298,7 @@ async def test_the_migration_compares_names_with_general_teams_values() -> None:
     """The migration spells out the pattern and the spaces `general_team`
     compares names with, so the two compare alike."""
     sql = MIGRATION.read_text(encoding="utf-8")
-    pattern = re.search(r"name_format_characters CONSTANT text :=(.*?);", sql, re.S)
+    pattern = re.search(r"name_invisible_characters CONSTANT text :=(.*?);", sql, re.S)
     spaces = re.search(r"name_spaces CONSTANT text :=(.*?);", sql, re.S)
     assert pattern is not None and spaces is not None
 
@@ -278,8 +307,15 @@ async def test_the_migration_compares_names_with_general_teams_values() -> None:
         chr(int(code, 16)) for code in re.findall(r"\\x([0-9A-F]{2})", spaces.group(1))
     ) + "".join(chr(int(code)) for code in re.findall(r"chr\((\d+)\)", spaces.group(1)))
 
-    assert pattern_value == general_team.FORMAT_CHARACTERS
+    assert pattern_value == general_team.INVISIBLE_CHARACTERS
     assert spaces_value == general_team.SPACES
+
+
+async def test_the_migration_waits_at_most_10s_for_a_lock(accounts: Accounts) -> None:
+    """Past 10 s waiting for a lock the migration fails rather than hold the
+    app up. Only the lock order test runs it with a longer wait. (*accounts*
+    connects the database.)"""
+    assert await _after_the_migration(_lock_wait) == "10000"
 
 
 async def test_the_migration_takes_its_locks_in_the_order_the_app_does(
@@ -289,28 +325,33 @@ async def test_the_migration_takes_its_locks_in_the_order_the_app_does(
     org-user lock, the migration already holds the org-user lock of everyone
     whose General membership it changes. It takes them all before any org's,
     as the app's membership changes do, so such a check never waits on it in
-    turn."""
+    turn. The migration waits for the lock as long as its transaction lasts
+    here, so a slow runner can't time it out mid-test."""
     owner, member, org_id, general, _ = await _company(accounts)
     await _set_roles(general, owner.user_id, is_admin=False)
     await _set_roles(general, member.user_id, is_admin=True)
     org_lock = f"tenancy:org:{org_id}"
     people = {f"tenancy:org-user:{org_id}:{p.user_id}" for p in (owner, member)}
 
-    async def roles(tx: Prisma) -> list[tuple[str, bool, bool] | None]:
-        return [await _roles(general, p.user_id, tx) for p in (owner, member)]
+    async def roles(tx: Prisma) -> tuple[list[tuple[str, bool, bool] | None], str]:
+        found = [await _roles(general, p.user_id, tx) for p in (owner, member)]
+        return found, await _lock_wait(tx)
 
     async with held_shared(org_lock) as commit:
-        migration = asyncio.create_task(_after_the_migration(roles))
+        migration = asyncio.create_task(
+            _after_the_migration(roles, wait_for_locks=True)
+        )
         try:
             waited_on = await waiting_on([org_lock])
             held = await _held_exclusively(sorted(people))
         finally:
             await commit()
-            after = await migration
+            after, lock_wait = await migration
 
     assert waited_on == org_lock
     assert held == people
     assert after == [("ACTIVE", True, False), ("ACTIVE", False, False)]
+    assert lock_wait == str(MIGRATION_TEST_TIMEOUT // timedelta(milliseconds=1))
 
 
 async def _held_exclusively(keys: list[str]) -> set[str]:
