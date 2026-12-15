@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import smtplib
 import sys
 import time
 from collections.abc import Callable
+from unittest.mock import AsyncMock
 
 import pytest
 import sentry_sdk
+from pydantic import SecretStr
 from sentry_sdk.consts import DEFAULT_OPTIONS
 from sentry_sdk.profiler.transaction_profiler import has_profiling_enabled
 from sentry_sdk.serializer import serialize
@@ -26,15 +30,23 @@ from sentry_sdk.utils import event_from_exception, json_dumps
 # class body, so the guard has to hold at collection time, not just in a test.
 import backend.util.process
 from backend.api.utils.client_ip import CLIENT_IP_TOKEN_HEADER
+from backend.blocks import email_block
+from backend.blocks.email_block import SendEmailBlock, SMTPConfig
+from backend.blocks.helpers.smtp import SMTPDeadline
+from backend.data.model import UserPasswordCredentials
 from backend.util import metrics, tracing
 from backend.util.exceptions import InsufficientBalanceError
+from backend.util.logging_test_helpers import CapturingTransport
 from backend.util.metrics import (
     _FALKORDB_DRIVER_LOGGER,
     _FALKORDB_TEARDOWN_SIGNATURES,
     _PIKA_RECONNECT_LOGGERS,
     _PIKA_RECONNECT_SIGNATURES,
+    DiscordChannel,
     _before_send,
 )
+from backend.util.request import http_status_error
+from backend.util.service import HTTPClientError as ServiceHTTPClientError
 from backend.util.settings import AppEnvironment, BehaveAs, Config
 from backend.util.url_redaction import REDACTED
 
@@ -251,6 +263,27 @@ def test_before_send_output_survives_the_sdk_transport() -> None:
     assert body["exception"]["values"][0]["value"] == (
         "Response payload is not completed"
     )
+
+
+def test_before_send_filters_an_api_secret_frame_local() -> None:
+    def sign(api_key: str, api_secret: str):
+        raise RuntimeError("the token could not be signed")
+
+    try:
+        sign("FAKE-KEY-ID", "FAKE-API-SECRET-997")
+    except RuntimeError:
+        event, hint = event_from_exception(
+            sys.exc_info(), client_options=DEFAULT_OPTIONS
+        )
+
+    scrubbed = _before_send(serialize(event), hint)
+
+    assert scrubbed is not None
+    raising_frame = scrubbed["exception"]["values"][0]["stacktrace"]["frames"][-1]
+    assert raising_frame["vars"] == {
+        "api_key": "[Filtered]",
+        "api_secret": "[Filtered]",
+    }
 
 
 _JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLWJ5dGVz"
@@ -724,6 +757,44 @@ def test_before_send_keeps_wrapper_around_insufficient_balance_error() -> None:
     assert _before_send({"level": "error"}, hint={"exc_info": exc_info}) is not None
 
 
+# ---------- 401s: our own services kept, a user's credentials dropped ----------
+
+_INTERNAL_401 = (
+    "Client error '401 Unauthorized' for url 'http://autogpt-database-manager"
+    ".prod-agpt.svc.cluster.local:8005/get_or_create_workspace'"
+)
+
+
+def _exc_info_of(error: Exception):
+    try:
+        raise error
+    except Exception:
+        return sys.exc_info()
+
+
+def test_before_send_keeps_a_401_between_our_own_services() -> None:
+    """SECRT-3186: a service refusing our internal key is a misconfigured
+    deployment, though its message says "Unauthorized"."""
+    exc_info = _exc_info_of(ServiceHTTPClientError(401, _INTERNAL_401))
+    logged = _log_event(
+        "backend.copilot.tools.workspace_files",
+        f"Error listing workspace files: {exc_info[1]}",
+    )
+
+    assert _before_send({"level": "error"}, hint={"exc_info": exc_info}) is not None
+    assert _before_send(logged, hint={"exc_info": exc_info}) is not None
+
+
+def test_before_send_drops_a_providers_401_for_a_users_credentials() -> None:
+    exc_info = _exc_info_of(
+        http_status_error(401, "Unauthorized", b'{"error": "invalid api key"}')
+    )
+    logged = _log_event("backend.blocks.github", f"Block failed: {exc_info[1]}")
+
+    assert _before_send({"level": "error"}, hint={"exc_info": exc_info}) is None
+    assert _before_send(logged, hint={"exc_info": exc_info}) is None
+
+
 # ---------- FalkorDB connection-teardown noise → dropped ----------
 
 
@@ -998,6 +1069,55 @@ def test_both_event_bounds_hold_through_one_trip_to_before_send(monkeypatch) -> 
     assert len(scrubbed["extra"]["transcript"]) <= metrics._SENTRY_MAX_VALUE_LENGTH
     # And the budget the two bounds left over still caught the secret.
     assert scrubbed["logentry"]["formatted"] == "[Filtered]"
+
+
+def test_a_failed_email_send_reaches_sentry_without_the_smtp_login(
+    sentry: CapturingTransport, monkeypatch
+) -> None:
+    username, password = "smtp-user-SECRET-1", "smtp-pass-SECRET-2"
+    monkeypatch.setattr(email_block, "PinnedSMTP", _MailServerRefusingHello)
+
+    with pytest.raises(smtplib.SMTPHeloError) as raised:
+        SendEmailBlock.send_email(
+            SMTPConfig(smtp_server="smtp.example.com", smtp_port=587),
+            "recipient@example.com",
+            "Subject",
+            "Body",
+            UserPasswordCredentials(
+                provider="smtp",
+                username=SecretStr(username),
+                password=SecretStr(password),
+                title="SMTP login",
+            ),
+            addresses=["192.0.2.1"],
+            deadline=SMTPDeadline(5),
+        )
+    metrics.sentry_capture_error(raised.value)
+    sentry_sdk.get_client().flush()
+
+    [event] = sentry.events
+    frames = event["exception"]["values"][0]["stacktrace"]["frames"]
+    [send_email] = [
+        frame["vars"] for frame in frames if frame["function"] == "send_email"
+    ]
+    assert send_email["smtp_server"] == "'smtp.example.com'"
+    assert send_email["smtp_username"] == "[Filtered]"
+    assert username not in sentry.payload
+    assert password not in sentry.payload
+
+
+class _MailServerRefusingHello:
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        pass
+
+    def __enter__(self) -> "_MailServerRefusingHello":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        pass
+
+    def starttls(self, **kwargs: object) -> None:
+        raise smtplib.SMTPHeloError(451, b"4.3.0 Temporary local problem")
 
 
 def test_sentry_init_skipped_in_subprocess_spawned_by_pytest(monkeypatch) -> None:
@@ -1286,3 +1406,61 @@ def test_before_send_transaction_drops_the_visitors_ip_and_location_headers() ->
     event = metrics._before_send_transaction(_event_with_ip_headers(), hint={})
 
     assert event["request"]["headers"] == _KEPT_HEADERS
+
+
+@pytest.mark.parametrize(
+    "configured, sent_to",
+    [("security", "security"), ("", "platform-alerts")],
+    ids=["set", "empty"],
+)
+async def test_a_security_alert_goes_to_its_channel_or_else_the_platform_one(
+    mocker, monkeypatch, configured, sent_to
+):
+    from backend.blocks.discord.bot_blocks import SendDiscordMessageBlock
+
+    config = metrics.settings.config
+    monkeypatch.setattr(config, "platform_alert_discord_channel", "platform-alerts")
+    monkeypatch.setattr(config, "security_alert_discord_channel", configured)
+    send = mocker.patch.object(
+        SendDiscordMessageBlock, "run_once", new_callable=AsyncMock
+    )
+
+    await metrics.discord_send_alert("alert", DiscordChannel.SECURITY)
+
+    assert send.await_args.args[0].channel_name == sent_to
+
+
+@pytest.mark.parametrize(
+    "status, logged",
+    [
+        ("Message sent", None),
+        ("Channel not found: platform-alerts", "channel not found"),
+        (
+            "Error: bot lacks permission to send to platform-alerts: 403",
+            "the bot lacks permission",
+        ),
+    ],
+    ids=["sent", "not-found", "no-permission"],
+)
+async def test_an_alert_the_block_did_not_send_is_logged_as_an_error(
+    mocker, monkeypatch, caplog, status, logged
+):
+    from backend.blocks.discord.bot_blocks import SendDiscordMessageBlock
+
+    monkeypatch.setattr(
+        metrics.settings.config, "platform_alert_discord_channel", "platform-alerts"
+    )
+    mocker.patch.object(
+        SendDiscordMessageBlock, "run_once", new_callable=AsyncMock, return_value=status
+    )
+
+    with caplog.at_level(logging.WARNING, logger=metrics.logger.name):
+        assert await metrics.discord_send_alert("alert") == status
+
+    records = [
+        (r.levelname, r.getMessage())
+        for r in caplog.records
+        if r.name == metrics.logger.name
+    ]
+    expected = f"Discord alert to 'platform-alerts' was not sent: {logged}"
+    assert records == ([("ERROR", expected)] if logged else [])

@@ -1,7 +1,16 @@
+---
+description: Create, read and edit Google Sheets spreadsheets, including rows, columns, notes, dropdowns and batch operations.
+layout:
+  description:
+    visible: false
+---
+
 # Google Sheets
 <!-- MANUAL: file_description -->
 Blocks for creating, reading, and editing Google Sheets spreadsheets.
 <!-- END MANUAL -->
+
+[Google Sheets on AutoGPT](https://agpt.co/integrations/google-sheets/)
 
 ## Google Sheets Add Column
 

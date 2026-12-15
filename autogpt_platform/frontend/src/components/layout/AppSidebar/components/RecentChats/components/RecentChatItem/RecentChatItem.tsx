@@ -13,7 +13,16 @@ import {
   SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "@/components/molecules/Sidebar/Sidebar";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
+import { Text } from "@/components/atoms/Text/Text";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipPortal,
+  TooltipTrigger,
+} from "@/components/atoms/Tooltip/BaseTooltip";
 import Link, { useLinkStatus } from "next/link";
 import { memo, useRef } from "react";
 import {
@@ -36,7 +45,22 @@ interface Session {
   source_platform?: string | null;
   is_processing?: boolean | null;
   is_pinned?: boolean | null;
+  created_at?: string | null;
   updated_at: string;
+}
+
+// Hovering a chat this long shows its full title and date.
+const DETAILS_DELAY = 500;
+
+function formatChatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: sameYear ? undefined : "numeric",
+  });
 }
 
 interface Props {
@@ -69,7 +93,8 @@ function ChatLinkLoader() {
   return (
     <LoadingSpinner
       size="small"
-      className="ml-auto !size-4 shrink-0 text-foreground-tertiary"
+      tone="muted"
+      className="ml-auto !size-4 shrink-0"
     />
   );
 }
@@ -96,6 +121,7 @@ export const RecentChatItem = memo(function RecentChatItem({
   onDelete,
 }: Props) {
   const title = session.title || "Untitled chat";
+  const { isMobile } = useSidebar();
   const hasPlatformLogo = !!resolvePlatformLogo(session.source_platform);
 
   // Enter and Escape both blur the input, which would otherwise trigger a
@@ -137,28 +163,49 @@ export const RecentChatItem = memo(function RecentChatItem({
     );
   }
 
+  const chatLink = (
+    <SidebarMenuButton
+      asChild
+      isActive={isActive}
+      variant="chat"
+      className="max-md:h-11"
+    >
+      <Link href={`/home?sessionId=${session.id}`}>
+        {session.is_processing ? (
+          <LoadingSpinner
+            size="small"
+            tone="brand-strong"
+            className="size-4 shrink-0"
+          />
+        ) : hasPlatformLogo ? (
+          <ChatOriginIcon sourcePlatform={session.source_platform} />
+        ) : null}
+        <OverflowText value={title} overflow="fade" tooltip={false} inherit />
+        <ChatLinkLoader />
+      </Link>
+    </SidebarMenuButton>
+  );
+
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton
-        asChild
-        isActive={isActive}
-        tooltip={title}
-        // leading-5 keeps SidebarMenuButton's 20px line-height under max-md:text-body-md.
-        className="font-normal hover:!bg-surface-hover data-[active=true]:!bg-surface-hover data-[active=true]:font-normal max-md:h-11 max-md:!pr-11 max-md:text-body-md max-md:leading-5"
-      >
-        <Link href={`/home?sessionId=${session.id}`}>
-          {session.is_processing ? (
-            <LoadingSpinner
-              size="small"
-              className="size-4 shrink-0 text-brand-hover"
-            />
-          ) : hasPlatformLogo ? (
-            <ChatOriginIcon sourcePlatform={session.source_platform} />
-          ) : null}
-          <span className="truncate">{title}</span>
-          <ChatLinkLoader />
-        </Link>
-      </SidebarMenuButton>
+      {/* Tooltips never show on a phone, and one per chat slows the sheet. */}
+      {isMobile ? (
+        chatLink
+      ) : (
+        <Tooltip delayDuration={DETAILS_DELAY}>
+          <TooltipTrigger asChild>{chatLink}</TooltipTrigger>
+          <TooltipPortal>
+            <TooltipContent variant="card" side="right" sideOffset={12}>
+              <Text variant="body" as="p" tone="base" className="break-words">
+                {title}
+              </Text>
+              <Text variant="small" as="p" tone="muted">
+                {formatChatDate(session.created_at ?? session.updated_at)}
+              </Text>
+            </TooltipContent>
+          </TooltipPortal>
+        </Tooltip>
+      )}
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -214,7 +261,7 @@ export const RecentChatItem = memo(function RecentChatItem({
           <DropdownMenuItem
             onClick={() => onDelete(session.id, session.title)}
             disabled={isDeleting}
-            className="text-error-foreground focus:bg-error-surface focus:text-error-foreground"
+            tone="error-strong"
           >
             <Icon icon={Delete02Icon} className="mr-2 h-4 w-4" />
             Delete chat

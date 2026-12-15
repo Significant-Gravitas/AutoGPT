@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import orjson
 import pytest
+from prisma.models import AgentPreset
 from pydantic import SecretStr
 
 from backend.api.features.library import db as library_db_module
@@ -631,14 +632,11 @@ async def test_missing_credentials_reuses_one_credential_scope_snapshot(
     credentials_manager = MagicMock(store=store)
     experts = MagicMock()
     experts.expert_allowed_credential_ids = AsyncMock(return_value=[])
+    experts.seeded_expert_credential_ids = AsyncMock(return_value=[])
 
     with (
         patch(
             "backend.copilot.tools.utils.IntegrationCredentialsManager",
-            return_value=credentials_manager,
-        ),
-        patch(
-            "backend.copilot.tools.expert_scope.IntegrationCredentialsManager",
             return_value=credentials_manager,
         ),
         patch(
@@ -675,9 +673,10 @@ async def test_missing_credentials_reuses_one_credential_scope_snapshot(
     assert "wrong-type" not in response.message
     selections.assert_awaited_once_with("test-session")
     store.get_all_creds.assert_awaited_once_with("test-user")
-    experts.expert_allowed_credential_ids.assert_awaited_once_with(
+    experts.seeded_expert_credential_ids.assert_awaited_once_with(
         "test-user", "expert-a"
     )
+    experts.expert_allowed_credential_ids.assert_not_awaited()
 
 
 def test_is_credential_validation_error_message_recognises_credential_strings():
@@ -1177,6 +1176,36 @@ def _fake_user_db(stored_timezone: str):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_schedule_answers_with_its_schedule_and_still_saves_a_preset(
+    setup_test_data,
+):
+    """A scheduling call answered as a run, so a client polled the schedule's
+    id as one; it now answers with the schedule. Saving a preset, which only
+    a started run or schedule does, still happens."""
+    response, fake_scheduler, _ = await _schedule_with_timezone(
+        setup_test_data, stored_timezone="UTC", save_as_preset=True
+    )
+
+    assert isinstance(response.output, str)
+    result_data = orjson.loads(response.output)
+    try:
+        assert result_data["type"] == "schedule_created"
+        assert (
+            result_data["schedule_id"]
+            == fake_scheduler.add_execution_schedule.return_value.id
+        )
+        assert "execution_id" not in result_data
+        assert result_data["name"] == "My Schedule"
+        assert result_data["cron"] == "0 10 * * *"
+        assert result_data["timezone"] == "UTC"
+        assert result_data["saved_preset_id"]
+    finally:
+        # The preset is real: leave nothing for the session's later tests.
+        if preset_id := result_data.get("saved_preset_id"):
+            await AgentPreset.prisma().delete_many(where={"id": preset_id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_run_agent_execution_credential_race_returns_setup_card(
     setup_test_data,
 ):
@@ -1333,7 +1362,7 @@ async def test_run_agent_attributes_execution_to_session_org(mocker, expert_id):
     )
     default_team = AsyncMock(return_value=("personal-org", "personal-team"))
     mocker.patch(
-        "backend.copilot.tools.run_agent.orgs_db",
+        "backend.copilot.tools.utils.orgs_db",
         return_value=MagicMock(get_user_default_team=default_team),
     )
 
@@ -1570,7 +1599,7 @@ async def test_run_agent_falls_back_to_default_team_for_tenantless_session(mocke
     )
     default_team = AsyncMock(return_value=("personal-org", "personal-team"))
     mocker.patch(
-        "backend.copilot.tools.run_agent.orgs_db",
+        "backend.copilot.tools.utils.orgs_db",
         return_value=MagicMock(get_user_default_team=default_team),
     )
 
@@ -1728,6 +1757,7 @@ async def test_run_preset_executes_with_merged_inputs():
     preset.inputs = {"a": 1, "b": 2}
     preset.credentials = {}
     preset.expert_id = None
+    preset.organization_id = "personal-org"
 
     graph = MagicMock()
     graph.id = "g1"
@@ -1935,7 +1965,7 @@ def _completed_run_mocks(
         "backend.copilot.tools.run_agent._safe_link_to_chat_share", AsyncMock()
     )
     mocker.patch(
-        "backend.copilot.tools.run_agent.orgs_db",
+        "backend.copilot.tools.utils.orgs_db",
         return_value=MagicMock(
             get_user_default_team=AsyncMock(return_value=("org-1", "team-1"))
         ),

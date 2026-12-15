@@ -1,7 +1,7 @@
 """CoPilot service — shared helpers used by both SDK and baseline paths.
 
 This module contains:
-- System prompt building (Langfuse prompt management + static fallback,
+- System prompt building (PostHog-managed prompt + static fallback,
   cache-optimised)
 - User context injection (prepends <user_context> to first user message)
 - Session title generation
@@ -14,13 +14,15 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import Future
 from typing import Any
 
-from langfuse import Langfuse
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from openai.types.chat import ChatCompletion
+from pydantic import BaseModel
 
 from backend.copilot.chat_platform_header import strip_chat_platform_header
+from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
 from backend.data.db_accessors import chat_db, understanding_db
@@ -29,19 +31,23 @@ from backend.data.understanding import (
     format_understanding_for_prompt,
 )
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
-from backend.util.langfuse_prompts import (
-    get_langfuse_prompt_client,
-    langfuse_prompts_configured,
-)
 from backend.util.llm.providers import call_provider_openai_compat_sync
-from backend.util.settings import AppEnvironment, Settings
+from backend.util.per_loop_cache import per_loop_cached, same_loop_hooks
+from backend.util.posthog_prompts import (
+    PromptRef,
+    compile_prompt,
+    fetch_prompt,
+    posthog_prompts_configured,
+)
+from backend.util.settings import Settings
 
 from .anthropic_rate_card import compute_anthropic_cost_usd
 from .config import ChatConfig, CopilotLLMModel
+from .context_blocks import ContextBlock, render_context_blocks
 from .expert_context import OWNED_BLOCK_TAGS as _EXPERT_BLOCK_TAGS
 from .expert_context import build_expert_context, escape_prompt_xml_tags
 from .expert_kickoff import is_expert_kickoff_message
-from .llm_attribution import openrouter_attribution
+from .llm_attribution import openrouter_attribution, record_turn_prompt
 from .model import (
     ChatMessage,
     ChatSessionInfo,
@@ -80,19 +86,32 @@ def resolve_chat_model(tier: CopilotLLMModel | None) -> str:
     return config.thinking_standard_model
 
 
-_main_client: AsyncOpenAI | None = None
-_aux_client: AsyncOpenAI | None = None
+class _ManagedPrompt(BaseModel):
+    """The system prompt as compiled from PostHog, and its PostHog version."""
+
+    text: str
+    version: int
+
 
 # The system prompt this process last fetched, the monotonic timestamp of that
-# fetch, and the lock that hands the next window to one caller.
-# See _get_prompt_bounded_stale().
-_cached_prompt: str | None = None
+# fetch, the fetch in flight, and the lock that hands the next window to one
+# caller. See _get_prompt_bounded_stale(). The fetch in flight is a
+# concurrent.futures.Future because the executor runs turns on more than one
+# event loop.
+_cached_prompt: _ManagedPrompt | None = None
 _last_prompt_revalidation = 0.0
+_prompt_in_flight: Future[_ManagedPrompt] | None = None
 _prompt_revalidation_lock = threading.Lock()
 
 _PROMPT_REVALIDATION_TIMEOUT_SECONDS = 5
+# The placeholder as the compile leaves it: {users_information}, spaced or not.
+_USERS_INFORMATION_PLACEHOLDER = re.compile(r"\{\s*users_information\s*\}")
 
 
+# One client per event loop, not per process: each copilot executor worker
+# runs its own loop, and a connection pool shared across loops sends a call
+# to the provider twice (see backend/util/per_loop_cache.py).
+@per_loop_cached
 def _get_main_client() -> AsyncOpenAI:
     """Main OpenAI-compat client used by the baseline path.
 
@@ -102,21 +121,25 @@ def _get_main_client() -> AsyncOpenAI:
     callers (title generation, builder helpers) that still need
     OpenRouter for non-Anthropic models.
     """
-    global _main_client
-    if _main_client is None:
-        api_key, base_url = config.main_client_credentials
-        kwargs: dict = {"api_key": api_key, "base_url": base_url}
-        # Local-LLM backends (Ollama et al.) on CPU-only hosts can take
-        # many minutes for a single turn against Otto's heavy system
-        # prompt. The OpenAI client default (600 s) is too short for that
-        # case — extend it under the local transport. Cloud transports
-        # keep the SDK default so genuine hangs still surface promptly.
-        if config.transport.name == "local":
-            kwargs["timeout"] = config.local_request_timeout_s
-        _main_client = AsyncOpenAI(**kwargs)
-    return _main_client
+    api_key, base_url = config.main_client_credentials
+    kwargs: dict = {
+        "api_key": api_key,
+        "base_url": base_url,
+        "http_client": DefaultAsyncHttpxClient(
+            event_hooks=same_loop_hooks("_get_main_client()")
+        ),
+    }
+    # Local-LLM backends (Ollama et al.) on CPU-only hosts can take
+    # many minutes for a single turn against Otto's heavy system
+    # prompt. The OpenAI client default (600 s) is too short for that
+    # case — extend it under the local transport. Cloud transports
+    # keep the SDK default so genuine hangs still surface promptly.
+    if config.transport.name == "local":
+        kwargs["timeout"] = config.local_request_timeout_s
+    return AsyncOpenAI(**kwargs)
 
 
+@per_loop_cached
 def _get_aux_client() -> AsyncOpenAI:
     """Auxiliary OpenAI-compat client.
 
@@ -126,18 +149,21 @@ def _get_aux_client() -> AsyncOpenAI:
     to the main client's creds when ``CHAT_AUX_API_KEY`` /
     ``CHAT_AUX_BASE_URL`` are unset (preserves single-key deployments).
     """
-    global _aux_client
-    if _aux_client is None:
-        api_key, base_url = config.aux_client_credentials
-        kwargs: dict = {"api_key": api_key, "base_url": base_url}
-        # Local transport routes aux through the same self-hosted backend
-        # (Ollama et al.) when ``CHAT_AUX_*`` are unset — extend the
-        # client timeout to match ``_get_main_client`` so title generation
-        # on a CPU-only host doesn't surface as an opaque 600 s timeout.
-        if config.transport.name == "local":
-            kwargs["timeout"] = config.local_request_timeout_s
-        _aux_client = AsyncOpenAI(**kwargs)
-    return _aux_client
+    api_key, base_url = config.aux_client_credentials
+    kwargs: dict = {
+        "api_key": api_key,
+        "base_url": base_url,
+        "http_client": DefaultAsyncHttpxClient(
+            event_hooks=same_loop_hooks("_get_aux_client()")
+        ),
+    }
+    # Local transport routes aux through the same self-hosted backend
+    # (Ollama et al.) when ``CHAT_AUX_*`` are unset — extend the
+    # client timeout to match ``_get_main_client`` so title generation
+    # on a CPU-only host doesn't surface as an opaque 600 s timeout.
+    if config.transport.name == "local":
+        kwargs["timeout"] = config.local_request_timeout_s
+    return AsyncOpenAI(**kwargs)
 
 
 # Back-compat alias.  Existing callers and tests import this name; new
@@ -147,14 +173,8 @@ _get_openai_client = _get_main_client
 
 def reset_clients() -> None:
     """Test-only: drop the cached OpenAI clients so the next call re-reads config."""
-    global _main_client, _aux_client
-    _main_client = None
-    _aux_client = None
-
-
-def _get_langfuse() -> Langfuse:
-    """The Langfuse client the system prompt is fetched with (no tracing)."""
-    return get_langfuse_prompt_client()
+    _get_main_client.cache_clear()
+    _get_aux_client.cache_clear()
 
 
 # Shared constant for the XML tag name used to wrap per-user context when
@@ -297,10 +317,11 @@ CACHEABLE_SYSTEM_PROMPT = _CACHEABLE_SYSTEM_PROMPT
 # ---------------------------------------------------------------------------
 #
 # These two helpers are the *single source of truth* for the on-the-wire format
-# of the injected `<user_context>` block. `inject_user_context()` writes via
-# `format_user_context_prefix()`; the chat-history GET endpoint reads via
-# `strip_user_context_prefix()`. Keeping both behind a shared format prevents
-# silent drift between the writer and the reader.
+# of the injected `<user_context>` block. `inject_user_context()` writes it as
+# a `ContextBlock`, whose text `format_user_context_prefix()` renders; the
+# chat-history GET endpoint reads via `strip_user_context_prefix()`. Keeping
+# both behind a shared format prevents silent drift between the writer and the
+# reader.
 
 # Matches a `<user_context>...</user_context>` block at the very start of a
 # message followed by exactly the `\n\n` separator that the formatter writes.
@@ -329,6 +350,7 @@ SERVER_INJECTED_BLOCK_TAGS: tuple[str, ...] = (
     SEEN_CAPABILITIES_TAG,
     VOICE_TURN_TAG,
     SANDBOX_STATUS_TAG,
+    INTERVIEW_STATE_TAG,
     *_EXPERT_BLOCK_TAGS,
 )
 
@@ -344,9 +366,9 @@ _ANGLE_BRACKETS = re.compile(r"[<>]")
 
 # One leading ``<tag>...</tag>`` block plus the exact ``\n\n`` separator the
 # injectors write. Non-greedy with a backreference, so a block ends at its own
-# closing tag.
+# closing tag. Unanchored: callers ``match()`` it at a position.
 _LEADING_BLOCK_RE = re.compile(
-    r"^<(?P<tag>[A-Za-z_][A-Za-z0-9_]*)>.*?</(?P=tag)>\n\n", re.DOTALL
+    r"<(?P<tag>[A-Za-z_][A-Za-z0-9_]*)>.*?</(?P=tag)>\n\n", re.DOTALL
 )
 
 
@@ -374,7 +396,7 @@ def format_user_context_prefix(formatted_understanding: str) -> str:
     `inject_user_context()` prepends to the first user message and the same
     sequence `strip_user_context_prefix()` is built to remove.
     """
-    return f"<{USER_CONTEXT_TAG}>\n{formatted_understanding}\n</{USER_CONTEXT_TAG}>\n\n"
+    return ContextBlock(tag=USER_CONTEXT_TAG, head=formatted_understanding).text
 
 
 def strip_user_context_prefix(content: str) -> str:
@@ -487,12 +509,12 @@ def strip_injected_context_for_display(message: str) -> str:
     the business profile and plan tier — which is what #14688 did.
     """
     unknown: list[str] = []
-    rest = message
-    while match := _LEADING_BLOCK_RE.match(rest):
+    position = 0
+    while match := _LEADING_BLOCK_RE.match(message, position):
         if match["tag"].lower() not in SERVER_INJECTED_BLOCK_TAGS:
             unknown.append(match.group(0))
-        rest = rest[match.end() :]
-    return "".join(unknown) + rest
+        position = match.end()
+    return "".join(unknown) + message[position:]
 
 
 def split_leading_server_blocks(message: str) -> tuple[str, str]:
@@ -504,10 +526,10 @@ def split_leading_server_blocks(message: str) -> tuple[str, str]:
     the user's text, as :func:`strip_injected_context_for_display` shows it.
     """
     position = 0
-    while match := _LEADING_BLOCK_RE.match(message[position:]):
+    while match := _LEADING_BLOCK_RE.match(message, position):
         if match["tag"].lower() not in SERVER_INJECTED_BLOCK_TAGS:
             break
-        position += match.end()
+        position = match.end()
     return message[:position], message[position:]
 
 
@@ -521,113 +543,160 @@ strip_user_context_tags = sanitize_user_supplied_context
 # ---------------------------------------------------------------------------
 
 
-def _is_langfuse_configured() -> bool:
-    """Check if Langfuse credentials are configured."""
-    return langfuse_prompts_configured()
+def _is_prompt_management_configured() -> bool:
+    """Check if a key to read the prompt from PostHog is configured."""
+    return posthog_prompts_configured()
 
 
-async def _fetch_langfuse_prompt() -> str | None:
-    """Fetch the static system prompt from Langfuse.
+async def _fetch_managed_prompt() -> _ManagedPrompt | None:
+    """Fetch the static system prompt from PostHog.
 
-    Returns the compiled prompt string, or None if Langfuse is unconfigured
-    or the fetch fails. Passes an empty users_information placeholder so the
-    prompt text is identical across all users (enabling cross-session caching).
+    Returns the compiled prompt, or None if PostHog prompts are
+    unconfigured or the fetch fails. Passes an empty users_information
+    placeholder so the prompt text is identical across all users (enabling
+    cross-session caching).
     """
-    if not _is_langfuse_configured():
+    if not _is_prompt_management_configured():
         return None
     try:
         return await _get_prompt_bounded_stale()
     except Exception as e:
-        logger.warning(f"Failed to fetch prompt from Langfuse, using default: {e}")
+        logger.warning(f"Failed to fetch prompt from PostHog, using default: {e}")
         return None
 
 
-async def _get_prompt_bounded_stale() -> str:
+async def _get_prompt_bounded_stale() -> _ManagedPrompt:
     """Return the prompt, never a copy this process has held longer than the TTL.
 
-    The SDK's own cache cannot give that bound. It answers an expired entry with
-    the stale value and queues a refresh on a background thread
-    (``langfuse/_client/client.py:3650-3674``), and that refresh can stop for the
-    life of the process: a queued key is cleared only by its task running, so a
-    consumer that is not running wedges the key and nothing is ever queued again
-    (``langfuse/_utils/prompt_cache.py:92-115``), while a refresh that fails every
-    time leaves the entry expired forever. Both are silent to us, because the call
-    still returns a value, and both made Dev pods serve one prompt version for as
-    long as they lived (2026-09-11).
+    The copy and the clock are ours and the SDK cache is bypassed. Langfuse's
+    cache, which this replaced, answered an expired entry with the stale value
+    and refreshed it on a background thread that could stop for the life of the
+    process, and Dev pods served one prompt version for as long as they lived
+    (2026-09-11). Keeping our own window also lets one caller revalidate while
+    concurrent turns serve the copy we hold, where the PostHog SDK would make
+    them wait on its request.
 
-    So the copy and the clock are ours and the SDK cache is bypassed entirely.
-    A revalidation that fails keeps the window and serves the copy we hold: it is
-    the freshest thing available while Langfuse is unreachable, and retrying on
-    every turn would hammer an endpoint that is already failing.
+    While no copy is held, concurrent turns share the one fetch in flight
+    rather than each making their own. A revalidation that fails keeps the
+    window and serves the copy we hold: it is the freshest thing available
+    while PostHog is unreachable, and retrying on every turn would hammer an
+    endpoint that is already failing. A first fetch that fails keeps the
+    window too, so until it ends the turns get the copy in code.
     """
-    claimed = _claim_prompt_revalidation()
-    cached = _cached_prompt
-    if not claimed and cached is not None:
-        return cached
+    claim = _claim_prompt_revalidation()
+    if claim is None:
+        # Read together under the lock: a fetch on another thread keeps its
+        # copy before it retires, so no copy and no fetch means it failed.
+        with _prompt_revalidation_lock:
+            cached, in_flight = _cached_prompt, _prompt_in_flight
+        if cached is not None:
+            return cached
+        if in_flight is None:
+            raise RuntimeError("PostHog prompt fetch failed earlier in this window")
+        # Shielded: a waiter's timeout must not cancel the shared fetch.
+        return await asyncio.wait_for(
+            asyncio.shield(asyncio.wrap_future(in_flight)),
+            timeout=_PROMPT_REVALIDATION_TIMEOUT_SECONDS,
+        )
     try:
-        return await _revalidate_prompt()
-    except Exception as e:
+        prompt = await _revalidate_prompt()
+    except BaseException as e:
+        _settle_prompt_fetch(claim, error=e)
         cached = _cached_prompt
-        if cached is None:
+        if cached is None or not isinstance(e, Exception):
             raise
-        logger.warning(f"Langfuse prompt revalidation failed, serving cached: {e}")
+        logger.warning(f"PostHog prompt revalidation failed, serving cached: {e}")
         return cached
+    _settle_prompt_fetch(claim, prompt=prompt)
+    return prompt
 
 
-def _claim_prompt_revalidation() -> bool:
-    """Whether this caller should re-fetch rather than serve the cached copy.
+def _claim_prompt_revalidation() -> Future[_ManagedPrompt] | None:
+    """The fetch this caller should make, or None to serve the cached copy (or
+    wait on the fetch in flight).
 
     The window is marked used before the fetch, so concurrent turns serve the
-    cached copy instead of stampeding Langfuse. A TTL of 0 disables caching, so
+    cached copy instead of stampeding PostHog. A TTL of 0 disables caching, so
     every caller re-fetches.
     """
-    global _last_prompt_revalidation
-    ttl = config.langfuse_prompt_cache_ttl
+    global _last_prompt_revalidation, _prompt_in_flight
+    ttl = config.system_prompt_cache_ttl
     if ttl == 0:
-        return True
+        return Future()
     with _prompt_revalidation_lock:
         now = time.monotonic()
         if now - _last_prompt_revalidation < ttl:
-            return False
+            return None
         _last_prompt_revalidation = now
-        return True
+        _prompt_in_flight = Future()
+        return _prompt_in_flight
 
 
-async def _revalidate_prompt() -> str:
-    """Fetch the prompt from Langfuse past the SDK cache, and keep the result.
+def _settle_prompt_fetch(
+    fetch: Future[_ManagedPrompt],
+    *,
+    prompt: _ManagedPrompt | None = None,
+    error: BaseException | None = None,
+) -> None:
+    """Hand the fetch's outcome to the turns waiting on it, and retire it.
 
-    ``cache_ttl_seconds=0`` makes the SDK skip its cache and its background
-    refresh altogether (``langfuse/_client/client.py:3607``), so neither failure
-    above can reach us. One attempt, because the copy we hold covers a failure
-    and a chat turn should not wait out a retry chain.
+    A cancelled fetch says nothing about PostHog, so it gives its window back:
+    the next turn fetches instead of serving the copy in code until the TTL
+    ends.
+    """
+    global _prompt_in_flight, _last_prompt_revalidation
+    with _prompt_revalidation_lock:
+        if _prompt_in_flight is fetch:
+            _prompt_in_flight = None
+            if error is not None and not isinstance(error, Exception):
+                _last_prompt_revalidation = 0.0
+    if prompt is not None:
+        fetch.set_result(prompt)
+        return
+    # A cancelled fetch reaches the waiters as a failure, not as their own
+    # cancellation.
+    if not isinstance(error, Exception):
+        error = RuntimeError("PostHog prompt fetch was cancelled")
+    fetch.set_exception(error)
+
+
+async def _revalidate_prompt() -> _ManagedPrompt:
+    """Fetch the prompt from PostHog past the SDK cache, and keep the result.
+
+    ``cache_ttl_seconds=0`` makes the SDK request the prompt every time. When
+    that request fails the SDK still answers with the copy it holds, marked
+    ``stale_cache``; that counts as a failure here, so the window and the copy
+    stay ours. One attempt, because the copy we hold covers a failure and a
+    chat turn should not wait out a retry chain.
     """
     global _cached_prompt
-    label = None if settings.config.app_env == AppEnvironment.PRODUCTION else "latest"
-    prompt = await asyncio.to_thread(
-        _get_langfuse().get_prompt,
-        config.langfuse_prompt_name,
-        label=label,
+    result = await fetch_prompt(
+        config.system_prompt_name,
         cache_ttl_seconds=0,
-        max_retries=0,
-        fetch_timeout_seconds=_PROMPT_REVALIDATION_TIMEOUT_SECONDS,
+        timeout_seconds=_PROMPT_REVALIDATION_TIMEOUT_SECONDS,
     )
-    compiled = prompt.compile(users_information="")
-    # Guard the caching contract: if the Langfuse template is ever updated
-    # to re-embed the {users_information} placeholder, the compiled text
-    # will contain a literal "{users_information}" (because we passed an
-    # empty string). That would mean user-specific text is back in the
-    # system prompt, defeating cross-session caching. Log an error so the
-    # regression is immediately visible in production observability.
-    if "{users_information}" in compiled:
+    if result.source != "api" or result.version is None:
+        raise RuntimeError(f"PostHog prompt fetch failed (SDK served {result.source})")
+    compiled = compile_prompt(result.prompt, {"users_information": ""})
+    if not compiled.strip():
+        raise RuntimeError("PostHog prompt is empty")
+    # Guard the caching contract: if the PostHog template is ever updated
+    # to re-embed the {users_information} placeholder in a form the compile
+    # leaves in place (single braces, with or without spaces), the compiled
+    # text still carries it (because we passed an empty string). That would
+    # mean user-specific text is back in the system prompt, defeating
+    # cross-session caching. Log an error so the regression is immediately
+    # visible in production observability.
+    if _USERS_INFORMATION_PLACEHOLDER.search(compiled):
         logger.error(
-            "Langfuse prompt still contains {users_information} placeholder — "
+            "PostHog prompt still contains {users_information} placeholder — "
             "user context has been re-embedded in the system prompt, which "
             "breaks cross-session LLM prompt caching. Remove the placeholder "
-            "from the Langfuse template and inject user context via "
+            "from the PostHog template and inject user context via "
             "inject_user_context() instead."
         )
-    _cached_prompt = compiled
-    return compiled
+    _cached_prompt = _ManagedPrompt(text=compiled, version=result.version)
+    return _cached_prompt
 
 
 async def _build_system_prompt(
@@ -640,18 +709,35 @@ async def _build_system_prompt(
     so the system prompt stays identical across all users and sessions,
     enabling cross-session cache hits.
 
+    Records which prompt it returned, the PostHog version or the copy in
+    code, as the running turn's (``llm_attribution.record_turn_prompt``).
+
     Returns:
         Tuple of (static_prompt, understanding_object_or_None)
     """
-    understanding: BusinessUnderstanding | None = None
-    if user_id:
-        try:
-            understanding = await understanding_db().get_business_understanding(user_id)
-        except Exception as e:
-            logger.warning(f"Failed to fetch business understanding: {e}")
+    understanding = await fetch_business_understanding(user_id)
+    managed = await _fetch_managed_prompt()
+    if managed is None:
+        record_turn_prompt(PromptRef(name=config.system_prompt_name))
+        return _CACHEABLE_SYSTEM_PROMPT, understanding
+    record_turn_prompt(
+        PromptRef(name=config.system_prompt_name, version=managed.version)
+    )
+    return managed.text, understanding
 
-    prompt = await _fetch_langfuse_prompt() or _CACHEABLE_SYSTEM_PROMPT
-    return prompt, understanding
+
+async def fetch_business_understanding(
+    user_id: str | None,
+) -> BusinessUnderstanding | None:
+    """The user's business understanding; ``None`` without a user or when the
+    read fails, which leaves ``<user_context>`` out rather than the turn."""
+    if not user_id:
+        return None
+    try:
+        return await understanding_db().get_business_understanding(user_id)
+    except Exception as e:
+        logger.warning(f"Failed to fetch business understanding: {e}")
+        return None
 
 
 async def inject_user_context(
@@ -665,14 +751,12 @@ async def inject_user_context(
     skills_ctx: str = "",
     user_id: str | None = None,
     expert_id: str | None = None,
-    expert_ctx: str | None = None,
+    expert_blocks: list[ContextBlock] | None = None,
 ) -> str | None:
     """Prepend trusted context blocks to the first user message.
 
-    Builds the first-turn message in this order (all optional):
-    ``<available_skills>`` → expert blocks → ``<session_context>`` →
-    ``<budget_context>`` → ``<env_context>`` → ``<user_context>`` → sanitised
-    user text.
+    Builds the first-turn message from :func:`first_turn_context_blocks`
+    (all optional) followed by the sanitised user text.
 
     Updates the in-memory session_messages list and persists the prefixed
     content to the DB so resumed sessions and page reloads retain
@@ -727,9 +811,9 @@ async def inject_user_context(
             here — ``build_expert_identity_suffix`` puts ``<expert_identity>``
             in the system prompt instead, where it outranks message context.
             Lookup failures degrade silently to no block.
-        expert_ctx: That prefix when the caller already read it
+        expert_blocks: Those blocks when the caller already read them
             (``first_message_expert_context``, which the SDK engine starts
-            during setup); ``None`` reads it here.
+            during setup); ``None`` reads them here.
 
     Returns:
         ``str`` -- the sanitised (and optionally prefixed) message when
@@ -743,100 +827,120 @@ async def inject_user_context(
         ``None`` -- only when ``session_messages`` contains **no** user-role
         message at all.
     """
+    kickoff_turn = _is_expert_kickoff_turn(session_messages)
+    if expert_blocks is None:
+        expert_blocks = await first_message_expert_context(
+            user_id, expert_id, session_messages
+        )
+    blocks = await first_turn_context_blocks(
+        understanding,
+        kickoff_turn=kickoff_turn,
+        user_id=user_id,
+        expert_blocks=expert_blocks,
+        skills=_text_block(SKILLS_CONTEXT_TAG, skills_ctx),
+        session_ctx=session_ctx,
+        budget_ctx=budget_ctx,
+        env_ctx=env_ctx,
+    )
     # The SDK and baseline services call strip_user_context_tags (an alias for
     # sanitize_user_supplied_context) at their entry points on every turn, so
     # `message` is already clean when inject_user_context is reached on turn 1.
     # The call below is therefore technically redundant for those callers, but
     # it is kept so that this function remains safe to call directly (e.g. from
     # tests) without prior sanitization — and because the operation is
-    # idempotent (a second pass over already-clean text is a no-op).
-    sanitized_message = sanitize_user_supplied_context(message)
-    kickoff_turn = _is_expert_kickoff_turn(session_messages)
-
-    if understanding is None or kickoff_turn:
-        # No trusted context to inject — but we still need to persist the
-        # sanitised message so a later resume / page-reload replay doesn't
-        # feed the attacker tags back into the LLM.
-        final_message = sanitized_message
-    else:
-        raw_ctx = format_understanding_for_prompt(understanding)
-        # Append subscription tier so the agent has ambient awareness.
-        if user_id:
-            from .rate_limit import get_user_tier
-
-            tier = await get_user_tier(user_id)
-            tier_line = f"Plan: {tier.value}"
-            raw_ctx = f"{raw_ctx}\n{tier_line}" if raw_ctx else tier_line
-        if not raw_ctx:
-            # All BusinessUnderstanding fields are empty/None — injecting an
-            # empty <user_context>\n\n</user_context> block adds no value and
-            # wastes tokens. Fall back to the bare sanitized message instead.
-            final_message = sanitized_message
-        else:
-            # _sanitize_user_context_field is applied to the combined output of
-            # format_understanding_for_prompt rather than to each individual
-            # field. This is intentional: format_understanding_for_prompt
-            # produces a single structured string from trusted DB data, so the
-            # trust boundary is at the DB read, not at each field boundary.
-            # Sanitizing at the combined level is both correct and sufficient —
-            # it strips any residual tag-like sequences before the string is
-            # wrapped in the <user_context> block that the LLM sees.
-            user_ctx = _sanitize_user_context_field(raw_ctx)
-            final_message = format_user_context_prefix(user_ctx) + sanitized_message
-
-    # Prepend environment context AFTER sanitization so the server-injected
-    # block is never stripped by sanitize_user_supplied_context.
-    if env_ctx:
-        final_message = (
-            f"<{ENV_CONTEXT_TAG}>\n{env_ctx}\n</{ENV_CONTEXT_TAG}>\n\n" + final_message
-        )
-    # Prepend budget context as its own block so the per-turn USD hint does
-    # NOT nest inside ``<env_context>`` (whose system-prompt contract says
-    # it carries the working directory only).  Server-injected — sanitised
-    # against user spoofing in ``sanitize_user_supplied_context``.  The
-    # cacheable system prompt is intentionally NOT updated to describe this
-    # tag: doing so would invalidate the cross-user prompt cache for an
-    # informational hint with negligible spoof-impact.
-    if budget_ctx:
-        final_message = (
-            f"<{BUDGET_CONTEXT_TAG}>\n{budget_ctx}\n</{BUDGET_CONTEXT_TAG}>\n\n"
-            + final_message
-        )
-    # Prepend the per-session follow-up awareness block, above
-    # budget_context.  Like env/budget, this is server-injected so the
-    # sanitizer ran before this prepend; user-typed ``<session_context>``
-    # blocks were stripped above.
-    if session_ctx:
-        final_message = (
-            f"<{SESSION_CONTEXT_TAG}>\n{session_ctx}\n</{SESSION_CONTEXT_TAG}>\n\n"
-            + final_message
-        )
-    # Prepend the expert identity/workflows block (expert session) or team
-    # awareness block (plain session).  Server-injected after sanitisation
-    # like the other trusted blocks; degrades to "" on any lookup failure so
-    # the turn proceeds as plain Otto.  Per-session dynamic, so it sits
-    # below the cached <available_skills> prefix.
-    if expert_ctx is None:
-        expert_ctx = await first_message_expert_context(
-            user_id, expert_id, session_messages
-        )
-    if expert_ctx:
-        final_message = expert_ctx + final_message
-    # Prepend the per-user skill index as the OUTERMOST <available_skills>
-    # block.  The cache breakpoint regex matches at
-    # ``</available_skills>\n\n`` so ONLY the skill index sits on the
-    # cached side; session_context / budget_context / env_context /
-    # user_context / user text all land on the variable side (correct —
-    # they're per-turn dynamic).
-    if skills_ctx:
-        final_message = (
-            f"<{SKILLS_CONTEXT_TAG}>\n{skills_ctx}\n</{SKILLS_CONTEXT_TAG}>\n\n"
-            + final_message
-        )
-
+    # idempotent (a second pass over already-clean text is a no-op). The
+    # blocks go on AFTER it, so the trusted server-injected blocks are never
+    # stripped; with no blocks the message is still sanitised in place, so a
+    # later resume / page-reload replay doesn't feed attacker tags back into
+    # the LLM.
+    final_message = render_context_blocks(blocks) + sanitize_user_supplied_context(
+        message
+    )
     return await persist_current_user_message(
         session_id, session_messages, final_message, "inject_user_context"
     )
+
+
+async def first_turn_context_blocks(
+    understanding: BusinessUnderstanding | None,
+    *,
+    kickoff_turn: bool,
+    user_id: str | None,
+    expert_blocks: list[ContextBlock],
+    skills: ContextBlock | None = None,
+    session_ctx: str = "",
+    budget_ctx: str = "",
+    env_ctx: str = "",
+) -> list[ContextBlock]:
+    """The trusted server blocks that lead a session's first user message, in
+    message order: ``<available_skills>`` → expert blocks →
+    ``<session_context>`` → ``<budget_context>`` → ``<env_context>`` →
+    ``<user_context>``. An empty body leaves its block out.
+
+    The first turn writes them on its row (:func:`inject_user_context`). The
+    SDK engine hands them, rebuilt, to a conversation the CLI has compacted,
+    whose summary no longer carries that row (``sdk/after_compaction.py``).
+    A hire's kickoff turn gets no ``<user_context>``
+    (:func:`inject_user_context` says why).
+    """
+    user = None if kickoff_turn else await _user_context_block(understanding, user_id)
+    # Outermost first. The cache breakpoint regex matches at
+    # ``</available_skills>\n\n``, so ONLY the skill index sits on the cached
+    # side; everything after it is per-session or per-turn dynamic.
+    blocks = [
+        skills,
+        # The expert workflows (expert session) or team awareness (plain
+        # session) blocks: per-session dynamic, so below the cached index.
+        *expert_blocks,
+        # The per-session follow-up awareness block.
+        _text_block(SESSION_CONTEXT_TAG, session_ctx),
+        # Its own block so the per-turn USD hint does NOT nest inside
+        # ``<env_context>`` (whose system-prompt contract says it carries the
+        # working directory only). The cacheable system prompt is deliberately
+        # not updated to describe this tag: that would invalidate the
+        # cross-user prompt cache for an informational hint with negligible
+        # spoof impact.
+        _text_block(BUDGET_CONTEXT_TAG, budget_ctx),
+        _text_block(ENV_CONTEXT_TAG, env_ctx),
+        user,
+    ]
+    return [block for block in blocks if block is not None]
+
+
+async def _user_context_block(
+    understanding: BusinessUnderstanding | None, user_id: str | None
+) -> ContextBlock | None:
+    """``<user_context>``: the business understanding, with the user's plan."""
+    if understanding is None:
+        return None
+    raw_ctx = format_understanding_for_prompt(understanding)
+    # Append subscription tier so the agent has ambient awareness.
+    if user_id:
+        from .rate_limit import get_user_tier
+
+        tier = await get_user_tier(user_id)
+        tier_line = f"Plan: {tier.value}"
+        raw_ctx = f"{raw_ctx}\n{tier_line}" if raw_ctx else tier_line
+    if not raw_ctx:
+        # All BusinessUnderstanding fields are empty/None — an empty
+        # <user_context>\n\n</user_context> block adds no value and wastes
+        # tokens.
+        return None
+    # _sanitize_user_context_field is applied to the combined output of
+    # format_understanding_for_prompt rather than to each individual
+    # field. This is intentional: format_understanding_for_prompt
+    # produces a single structured string from trusted DB data, so the
+    # trust boundary is at the DB read, not at each field boundary.
+    # Sanitizing at the combined level is both correct and sufficient —
+    # it strips any residual tag-like sequences before the string is
+    # wrapped in the <user_context> block that the LLM sees.
+    return ContextBlock(
+        tag=USER_CONTEXT_TAG, head=_sanitize_user_context_field(raw_ctx)
+    )
+
+
+def _text_block(tag: str, body: str) -> ContextBlock | None:
+    return ContextBlock(tag=tag, head=body) if body else None
 
 
 async def persist_current_user_message(
@@ -883,8 +987,8 @@ async def first_message_expert_context(
     user_id: str | None,
     expert_id: str | None,
     session_messages: list[ChatMessage],
-) -> str:
-    """The ``<expert_workflows>`` / ``<team_context>`` prefix of a session's
+) -> list[ContextBlock]:
+    """The ``<expert_workflows>`` / ``<team_context>`` blocks of a session's
     first user message (``build_expert_context``); the hire's kickoff turn
     leaves the roster out."""
     return await build_expert_context(
@@ -979,10 +1083,10 @@ async def _generate_session_title(
 
         # Route through the shared providers helper so future provider
         # work (flex tier, new SDK upgrades, etc.) propagates here
-        # without a parallel migration. Pass the cached
-        # ``_get_aux_client()`` singleton so the httpx connection pool
-        # stays warm across calls — building a fresh client per title
-        # would cost a TCP+TLS handshake every session.
+        # without a parallel migration. Pass this loop's cached
+        # ``_get_aux_client()`` so the httpx connection pool stays warm
+        # across calls — building a fresh client per title would cost a
+        # TCP+TLS handshake every session.
         response = await call_provider_openai_compat_sync(
             client=_get_aux_client(),
             model=title_model,

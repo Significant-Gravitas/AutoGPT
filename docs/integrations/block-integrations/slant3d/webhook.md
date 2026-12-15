@@ -1,7 +1,16 @@
+---
+description: Start a workflow when a Slant3D order status changes, with the event details and tracking information.
+layout:
+  description:
+    visible: false
+---
+
 # Slant3D Webhook
 <!-- MANUAL: file_description -->
 Blocks for receiving webhook notifications about Slant3D order status updates.
 <!-- END MANUAL -->
+
+[Slant 3D on AutoGPT](https://agpt.co/integrations/slant3d/)
 
 ## Slant3D Order Webhook
 

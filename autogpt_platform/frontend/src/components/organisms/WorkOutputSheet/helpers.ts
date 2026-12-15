@@ -1,3 +1,5 @@
+import { neutralizeCsvFormula } from "@/lib/csv";
+
 export type OutputType = "table" | "doc" | "image" | "unknown";
 
 export const MAX_PREVIEW_ROWS = 100;
@@ -108,17 +110,6 @@ export function cellText(value: unknown): string {
   return String(value);
 }
 
-const FORMULA_TRIGGER_CHARS = new Set(["=", "+", "-", "@"]);
-
-function hasFormulaPrefix(text: string): boolean {
-  for (const char of text) {
-    if (FORMULA_TRIGGER_CHARS.has(char)) return true;
-    const code = char.charCodeAt(0);
-    if (char.trim() !== "" && code > 0x1f && code !== 0x7f) return false;
-  }
-  return false;
-}
-
 /**
  * Neutralize spreadsheet-formula injection: any untrusted *string* cell (or
  * header) that would be evaluated as a formula gets a leading apostrophe.
@@ -127,7 +118,7 @@ function hasFormulaPrefix(text: string): boolean {
  */
 function neutralizeFormula(value: unknown, text: string): string {
   if (typeof value === "number" || typeof value === "boolean") return text;
-  return hasFormulaPrefix(text) ? `'${text}` : text;
+  return neutralizeCsvFormula(text);
 }
 
 export function toCsv(

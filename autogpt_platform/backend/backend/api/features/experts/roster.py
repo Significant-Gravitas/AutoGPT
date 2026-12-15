@@ -1,7 +1,7 @@
 """The expert roster as the skills catalog ships it: one YAML file per expert.
 
-``Significant-Gravitas/skills-catalog`` holds ``experts/<key>.yml`` beside the
-skill packages. Each file is the whole template: persona, voice, day-one rows,
+``autogpt_platform/catalog`` holds ``experts/<key>.yml`` beside the skill
+packages. Each file is the whole template: persona, voice, day-one rows,
 preload workflows, routine proposals and the ordered skills it bundles. The
 catalog's ``release.json`` binds every file's hash into the release, and
 ``store.skill_catalog`` publishes the roster together with the skills so a
@@ -30,6 +30,8 @@ EXPERTS_DIR = "experts"
 EXPERT_FILE_SUFFIX = ".yml"
 
 _KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+# The characters PostHog allows in a feature flag key.
+_FLAG_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class RosterError(ValueError):
@@ -57,7 +59,8 @@ class RoutineSpec(BaseModel):
 
 class ExpertSpec(BaseModel):
     """One ``experts/<key>.yml``. Field names match ``RosterEntry`` so the
-    two never drift; ``skills`` is the ordered bundle."""
+    two never drift; ``skills`` is the ordered bundle, and ``status`` becomes
+    ``is_draft``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -77,6 +80,10 @@ class ExpertSpec(BaseModel):
     preloads: list[PreloadSpec] = []
     routines: list[RoutineSpec] = []
     skills: list[str] = []
+    # A draft is shown only to staff; an access flag shows the expert only to
+    # the users that PostHog flag is on for.
+    status: Literal["live", "draft"] = "live"
+    access_flag: str | None = Field(default=None, pattern=_FLAG_KEY_RE.pattern)
 
     @field_validator("categories")
     @classmethod
@@ -151,6 +158,8 @@ def roster_entry(spec: ExpertSpec) -> RosterEntry:
             )
             for r in spec.routines
         ],
+        is_draft=spec.status == "draft",
+        access_flag=spec.access_flag,
     )
 
 

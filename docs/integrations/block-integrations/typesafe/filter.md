@@ -1,7 +1,16 @@
+---
+description: Filter a bounded list using item-by-item TypeSafe Jev scores and an explicit threshold.
+layout:
+  description:
+    visible: false
+---
+
 # Typesafe Filter
 <!-- MANUAL: file_description -->
 Filter a bounded list using item-by-item Jev scores and an explicit threshold.
 <!-- END MANUAL -->
+
+[TypeSafe on AutoGPT](https://agpt.co/integrations/typesafe/)
 
 ## Jev Filter
 
