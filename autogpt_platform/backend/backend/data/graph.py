@@ -2307,11 +2307,16 @@ def _sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
         )
     except ValidationError:
         return None
-    return (graph_id, graph_version) if graph_id else None
+    # A version the version column cannot hold names no row, and reaches the
+    # size query as an int4, so it is left out rather than failing the read.
+    if not graph_id or not 1 <= graph_version <= _INT4_MAX:
+        return None
+    return graph_id, graph_version
 
 
 # The Agent Executor block's own `graph_id: str` and `graph_version: int`.
 _SUB_GRAPH_REF = TypeAdapter(tuple[str, int])
+_INT4_MAX: Final = 2**31 - 1
 
 
 async def get_connected_output_nodes(node_id: str) -> list[tuple[Link, Node]]:
@@ -3080,15 +3085,18 @@ async def __create_graph(
         ]
     )
 
-    # Measured as a read of the saved graph will measure it; raising here rolls
-    # the save back, so a graph is never stored that cannot then be read.
+    # Measured as a read of each saved graph will measure it, every sub-workflow
+    # included, because the save stores those as graphs of their own and a read
+    # of one walks its own tree; raising here rolls the save back, so nothing is
+    # stored that cannot then be read.
     refs_only: AgentGraphInclude = {
         "Nodes": {"where": {"agentBlockId": AgentExecutorBlock().id}}
     }
-    if saved := await AgentGraph.prisma(tx).find_first(
-        where={"id": graph.id, "version": graph.version}, include=refs_only
+    if saved := await AgentGraph.prisma(tx).find_many(
+        where={"OR": [{"id": g.id, "version": g.version} for g in graphs]},
+        include=refs_only,
     ):
-        await get_sub_graphs_of_each([saved], tx, refs_only)
+        await get_sub_graphs_of_each(saved, tx, refs_only)
 
 
 async def graph_owner_id(graph_id: str, tx: Prisma | None = None) -> str | None:

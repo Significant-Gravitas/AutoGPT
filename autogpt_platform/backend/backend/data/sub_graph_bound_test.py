@@ -158,6 +158,26 @@ async def test_a_library_batch_leaves_out_only_the_card_past_the_bound(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_save_stores_no_sub_workflow_that_is_itself_past_the_bound(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    # The save stores each sub-workflow as a graph of its own, and a read of one
+    # walks its own tree, so a sub-workflow past the bound is refused even when
+    # the root it arrives with reaches nothing of its own.
+    async with _saved(_values(1), _values(1)) as (left, right):
+        monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 1)
+        carrier = _runs(left, right)
+        root = _values(1)
+        root.sub_graphs = [carrier]
+
+        with pytest.raises(SubGraphsTooLargeError):
+            await create_graph(root, DEFAULT_USER_ID)
+
+        assert await AgentGraph.prisma().count(where={"id": carrier.id}) == 0
+        assert await AgentGraph.prisma().count(where={"id": root.id}) == 0
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("version", ["1", 1.0, 1, True, 1.5, "abc", {"x": 1}, None])
 async def test_the_walk_reads_a_version_as_the_executor_does(
     server: SpinTestServer, version: object
@@ -182,11 +202,13 @@ async def test_the_walk_reads_a_version_as_the_executor_does(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("version", [{"not": "a version"}, "2147483648", -1])
 async def test_a_draft_naming_a_version_that_is_not_one_still_saves(
-    server: SpinTestServer,
+    server: SpinTestServer, version: object
 ):
     # A draft's Agent Executor fields are never schema-checked, so the walk the
-    # save and the read both run has to pass over a reference it cannot use.
+    # save and the read both run has to pass over a reference it cannot use:
+    # one that is not a version, and one the version column cannot hold.
     malformed = Graph(
         id=str(uuid4()),
         name="Names a version that is not one",
@@ -198,7 +220,7 @@ async def test_a_draft_naming_a_version_that_is_not_one_still_saves(
                 input_default={
                     "user_id": DEFAULT_USER_ID,
                     "graph_id": str(uuid4()),
-                    "graph_version": {"not": "a version"},
+                    "graph_version": version,
                     "inputs": {},
                     "input_schema": {},
                     "output_schema": {},
