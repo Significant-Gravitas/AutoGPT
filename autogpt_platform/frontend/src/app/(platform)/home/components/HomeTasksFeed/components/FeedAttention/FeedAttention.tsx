@@ -13,7 +13,9 @@ interface Props {
 /** What else needs the customer that no card asks (a workflow's approval,
  *  a paused Expert, credits), as the old Home's rows, in one card under
  *  Needs you's decision; the section's heading counts them. A decision
- *  here reads the Home feed again, so the row it answered goes. */
+ *  here reads the Home feed again, so the row it answered goes. Each
+ *  row's approve is secondary, so it never adds a second primary button
+ *  to Home. */
 export function FeedAttention({ items }: Props) {
   const { visibleRows, pendingIDs, decide, held, carousel } = useNeedsYou({
     items,
@@ -34,6 +36,7 @@ export function FeedAttention({ items }: Props) {
               failed={held.hasFailed(item.id)}
               onOpen={() => carousel.openAt(item.id)}
               onDecide={(approved) => held.decide([item], approved)}
+              approveVariant="secondary"
             />
           ) : (
             <AttentionRow
@@ -41,6 +44,7 @@ export function FeedAttention({ items }: Props) {
               item={item}
               isProcessing={pendingIDs.has(item.id)}
               onDecision={decide}
+              approveVariant="secondary"
             />
           ),
         )}

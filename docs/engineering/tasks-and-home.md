@@ -1914,8 +1914,13 @@ and asks for no tasks.
   Home has none with that ask in front. The first visit's starter, the quiet
   day's idea and the trial receipt keep their primary button, since no
   decision card shows with them. The old Home's rows under Needs you keep
-  the look they have with tasks off, so a workflow approval row's dark
-  approve tick still shows beside a decision card.
+  the look they have with tasks off except for one thing: the approve tick
+  of a workflow approval row and of a held call's row is secondary
+  (`FeedAttention` passes `approveVariant="secondary"` to `AttentionRow`
+  and `HeldCall`), so a row never adds a second primary button beside the
+  decision card, the trial receipt or the first visit's starter. With
+  tasks off, the old Needs you passes nothing and its approve tick stays
+  primary.
 - **A question with choices.** A question card whose chat asked one
   question with choices shows them as buttons, as the prototype's headline
   card does; picking one sends it (above), then the card says "Remy has your

@@ -1,7 +1,13 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { screen, within } from "@/tests/integrations/test-utils";
+import { render, screen, within } from "@/tests/integrations/test-utils";
+import { folder } from "../../copilot/components/ApprovalQueue/__tests__/fixtures";
+import { NeedsYou } from "../components/NeedsYou/NeedsYou";
 import { renderTasksFeed } from "./renderTasksFeed";
+import {
+  attentionItems,
+  attentionUnderCardFeed,
+} from "../components/HomeTasksFeed/__fixtures__/feedEdges";
 import {
   NOW,
   approvalsCard,
@@ -15,6 +21,7 @@ import {
   remy,
   taskView,
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
+import { homeHeldItem, makeDashboard } from "./heldItems";
 import { serveFeeds } from "./taskFeed";
 
 vi.mock("next/navigation", () => ({
@@ -194,4 +201,46 @@ describe("One primary button per screen", () => {
       "Message Remy",
     ]);
   });
+
+  test("a workflow approval row under the decision card has a secondary approve tick", async () => {
+    serveFeeds(attentionUnderCardFeed);
+    renderTasksFeed();
+
+    const approve = await screen.findByRole("button", {
+      name: "Approve: Approve the invoice run",
+    });
+    expect(primaryButtons(document.body).map(primaryName)).toEqual([
+      "Answer in the chat",
+    ]);
+    expect(approve.classList.contains("bg-surface")).toBe(true);
+  });
+
+  test("a held call's approve tick under the decision card is secondary", async () => {
+    const held = homeHeldItem(folder("f1", "Q3 reports"));
+    serveFeeds({ ...attentionUnderCardFeed, attention: [held] });
+    renderTasksFeed();
+
+    const approve = await screen.findByRole("button", {
+      name: `Approve: ${held.title}`,
+    });
+    expect(primaryButtons(document.body).map(primaryName)).toEqual([
+      "Answer in the chat",
+    ]);
+    expect(approve.classList.contains("bg-surface")).toBe(true);
+  });
+
+  test("Home with tasks off keeps the rows' dark approve tick", () => {
+    const held = homeHeldItem(folder("f1", "Q3 reports"));
+    render(<NeedsYou dashboard={makeDashboard([...attentionItems, held])} />);
+
+    expect(primaryButtons(document.body).map(primaryName)).toEqual([
+      "Approve: Approve the invoice run",
+      `Approve: ${held.title}`,
+    ]);
+  });
 });
+
+/** An icon button's name is its label; a text button's, its text. */
+function primaryName(button: HTMLElement) {
+  return button.getAttribute("aria-label") ?? button.textContent;
+}
