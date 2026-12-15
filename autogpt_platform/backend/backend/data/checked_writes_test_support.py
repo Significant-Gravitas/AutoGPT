@@ -189,11 +189,10 @@ async def served(
     client_type: type[ClientT],
     transport: AnotherProcess,
 ) -> AsyncIterator[ClientT]:
-    """*client_type*'s retrying client, three quick attempts, answered through
-    *transport*, which serves its service's own app as another process
-    would."""
+    """*client_type*'s retrying client, sending a call again without a wait,
+    answered through *transport*, which serves its service's own app as
+    another process would."""
     monkeypatch.setattr(service_module, "instrument_fastapi", lambda *_a, **_k: None)
-    monkeypatch.setattr(service_module, "api_comm_retry", 3)
     monkeypatch.setattr(service_module, "api_comm_max_wait", 0)
     client = get_service_client(client_type, request_retry=True)
     inner = cast(Any, client)

@@ -2,9 +2,9 @@
 
 The executor checks an expert's turn with ``check_private_expert``, a route a
 database manager from the release before doesn't have. The RPC client waits
-up to five minutes (``rpc_client_missing_route_wait_seconds``) for such a
-manager to be replaced, so the check makes one attempt, and an older manager
-is asked the same through the separate reads its release makes.
+up to five minutes (``RPC_CALL_DEADLINE_SECONDS``) for such a manager to be
+replaced, so the check makes one attempt, and an older manager is asked the
+same through the separate reads its release makes.
 
 Both releases' expert routes are served here, in this process, by the real
 app builder (``AppService.build_fastapi_app``), and the executor reaches them
