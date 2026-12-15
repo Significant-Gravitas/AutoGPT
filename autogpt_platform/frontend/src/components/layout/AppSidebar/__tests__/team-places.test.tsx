@@ -167,15 +167,17 @@ function rowNames() {
   return names;
 }
 
-// Once the team list has answered, the All teams row carries its length.
+// Once the team list has answered, the All teams row says its length.
 async function shownCount(count: number) {
   await waitFor(() =>
-    expect(rowNames().at(-1)).toMatch(new RegExp(`^All teams\\s*${count}$`)),
+    expect(rowNames().at(-1)).toMatch(
+      new RegExp(`^All teams, ${count} teams?$`),
+    ),
   );
 }
 
 function mainLinks() {
-  const home = screen.getByRole("link", { name: /Home/ });
+  const home = screen.getByRole("link", { name: "Home" });
   const menu = home.closest<HTMLElement>('[data-sidebar="menu"]');
   if (!menu) throw new Error("the main links have no menu");
   return within(menu)
@@ -209,7 +211,7 @@ describe("AppSidebar — teams", () => {
     openCompany([...MEMBER_TEAMS, ...LOOKED_AT]);
     renderSidebar();
 
-    await screen.findByRole("link", { name: /Marketplace/ });
+    await screen.findByRole("link", { name: "Marketplace" });
     expect(mainLinks()).toEqual(["/home", "/marketplace", "/build"]);
     expect(screen.queryByRole("button", { name: "Teams" })).toBeNull();
     expect(
@@ -248,7 +250,7 @@ describe("AppSidebar — teams", () => {
     });
     renderSidebar();
 
-    await screen.findByRole("link", { name: /Marketplace/ });
+    await screen.findByRole("link", { name: "Marketplace" });
     expect(mainLinks()).toEqual([
       "/home",
       "/library",
@@ -269,7 +271,7 @@ describe("AppSidebar — teams", () => {
       "Engineering",
       "Marketing",
       "Ops",
-      "All teams 10",
+      "All teams, 10 teams",
     ]);
     expect(mainLinks()).toContain("/library");
   });
@@ -289,7 +291,7 @@ describe("AppSidebar — teams", () => {
     renderSidebar();
 
     await shownCount(3);
-    expect(rowNames()).toEqual(["All teams 3"]);
+    expect(rowNames()).toEqual(["All teams, 3 teams"]);
   });
 
   it("keeps a listed team where it is when she uses it, and lists an unlisted one second", async () => {
@@ -297,7 +299,6 @@ describe("AppSidebar — teams", () => {
     renderSidebar();
     await shownCount(10);
 
-    // Design is already her newest: nothing to tell the server.
     act(() => markTeamUsed(ORG_ID, "team-design"));
     act(() => markTeamUsed(ORG_ID, "team-marketing"));
     expect(rowNames()).toEqual([
@@ -306,7 +307,7 @@ describe("AppSidebar — teams", () => {
       "Engineering",
       "Marketing",
       "Ops",
-      "All teams 10",
+      "All teams, 10 teams",
     ]);
 
     act(() => markTeamUsed(ORG_ID, "team-finance"));
@@ -316,11 +317,51 @@ describe("AppSidebar — teams", () => {
       "Design",
       "Engineering",
       "Marketing",
-      "All teams 10",
+      "All teams, 10 teams",
     ]);
     await waitFor(() =>
-      expect(used).toEqual(["team-marketing", "team-finance"]),
+      expect(used).toEqual(["team-design", "team-marketing", "team-finance"]),
     );
+  });
+
+  it("tells the server of every use but a second one of the team it told it of last", async () => {
+    openCompany([...MEMBER_TEAMS, ...LOOKED_AT]);
+    renderSidebar();
+    await shownCount(10);
+
+    // Design is already her newest, which the server hears of all the same.
+    act(() => markTeamUsed(ORG_ID, "team-design"));
+    act(() => markTeamUsed(ORG_ID, "team-design"));
+    act(() => markTeamUsed(ORG_ID, "team-sales"));
+    act(() => markTeamUsed(ORG_ID, "team-design"));
+
+    await waitFor(() =>
+      expect(used).toEqual(["team-design", "team-sales", "team-design"]),
+    );
+  });
+
+  it("fills the place of a listed team she leaves with the most recently used of the rest", async () => {
+    openCompany([...MEMBER_TEAMS, ...LOOKED_AT]);
+    renderSidebar();
+    await shownCount(10);
+
+    // She leaves Design: the team list, read again, has her outside it.
+    act(() =>
+      syncMemberTeams(ORG_ID, [
+        ...MEMBER_TEAMS.map((each) =>
+          each.id === "team-design" ? { ...each, is_member: false } : each,
+        ),
+        ...LOOKED_AT,
+      ]),
+    );
+
+    expect(rowNames().slice(0, 5)).toEqual([
+      "General Everyone",
+      "Engineering",
+      "Marketing",
+      "Ops",
+      "Sales",
+    ]);
   });
 
   it("holds the order for the visit when the team list is read again, as joining a team does", async () => {
@@ -341,14 +382,15 @@ describe("AppSidebar — teams", () => {
       "Engineering",
       "Marketing",
     ]);
+    await waitFor(() => expect(used).toEqual(["team-finance"]));
   });
 
   it.each([
     ["/teams/team-engineering", "Engineering"],
-    ["/teams", "All teams 10"],
+    ["/teams", "All teams, 10 teams"],
     // Sales isn't listed, and Research is a team she only looks at.
-    ["/teams/team-sales", "All teams 10"],
-    ["/teams/team-research", "All teams 10"],
+    ["/teams/team-sales", "All teams, 10 teams"],
+    ["/teams/team-research", "All teams, 10 teams"],
   ])("on %s, lights %s", async (pathname, lit) => {
     page.pathname = pathname;
     openCompany([...MEMBER_TEAMS, ...LOOKED_AT]);
