@@ -29,6 +29,9 @@ interface Props {
    *  shell, and its question an h3 under the sheet's title (h4 on Home). */
   variant?: "hero" | "compact";
   autoFocus?: AutoFocus;
+  /** False when another ask on the screen holds its one primary button
+   *  (every ask after the first in an Expert's sheet). */
+  hasPrimary?: boolean;
 }
 
 /** One decision with everything needed to make it: who asks, which task
@@ -42,6 +45,7 @@ export function AskCard({
   stepDots,
   variant = "hero",
   autoFocus = null,
+  hasPrimary = true,
 }: Props) {
   const ask = useAskCard(card, handlers);
   const { headingId, reasonId, ticks, buttons, reason, error, isBusy } = ask;
@@ -121,6 +125,7 @@ export function AskCard({
       ) : null}
       <AskActions
         buttons={buttons}
+        hasPrimary={hasPrimary}
         reason={reason}
         reasonId={reasonId}
         namedBy={card.title ? namesId : undefined}

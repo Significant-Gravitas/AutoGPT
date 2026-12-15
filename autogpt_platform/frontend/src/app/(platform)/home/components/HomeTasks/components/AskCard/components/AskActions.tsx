@@ -16,6 +16,8 @@ interface ActionButton {
 
 interface Props {
   buttons: ActionButton[];
+  /** False when another ask on the screen holds its primary button. */
+  hasPrimary: boolean;
   reason: string | null;
   reasonId: string;
   /** Id of the fact naming the task, which describes every button. */
@@ -28,9 +30,11 @@ interface Props {
 }
 
 /** The card's one or two buttons, each saying what will happen: the first
- *  is the screen's one primary button, the second secondary. */
+ *  is the screen's one primary button, the second secondary. Where another
+ *  ask holds it, both are secondary. */
 export function AskActions({
   buttons,
+  hasPrimary,
   reason,
   reasonId,
   namedBy,
@@ -45,7 +49,7 @@ export function AskActions({
           <Button
             key={button.key}
             id={button.id}
-            variant={button.isPrimary ? "primary" : "secondary"}
+            variant={hasPrimary && button.isPrimary ? "primary" : "secondary"}
             disabled={button.disabled}
             loading={button.isBusy}
             aria-describedby={describedBy(

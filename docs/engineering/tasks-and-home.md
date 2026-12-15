@@ -1907,9 +1907,15 @@ and asks for no tasks.
   result's next step is a secondary button ("Yes, Mondays at 8:00 AM") with
   a quiet ghost "Not now", on Home and on the chat's task card. In an
   Expert's sheet, "Message Max" is secondary while the sheet lists an ask,
-  whose first button is then the sheet's primary, and primary otherwise. The
-  first visit's starter, the quiet day's idea and the trial receipt keep
-  their primary button, since no decision card shows with them.
+  and primary otherwise. Only the first ask in the sheet has a primary
+  button (its first action); a second ask's buttons are both secondary
+  (`AskCard`'s `hasPrimary`), and its quiet links are unchanged. A first ask
+  with choices has no button, so such a sheet has no primary button, as
+  Home has none with that ask in front. The first visit's starter, the quiet
+  day's idea and the trial receipt keep their primary button, since no
+  decision card shows with them. The old Home's rows under Needs you keep
+  the look they have with tasks off, so a workflow approval row's dark
+  approve tick still shows beside a decision card.
 - **A question with choices.** A question card whose chat asked one
   question with choices shows them as buttons, as the prototype's headline
   card does; picking one sends it (above), then the card says "Remy has your

@@ -88,12 +88,17 @@ export function ExpertSheet({
             {/* Rows reach 10 px past the sheet's edge, so their words line
                 up with the title; the asks and headings sit in as far. */}
             <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-0.5">
-              {asks.map((card) => (
+              {asks.map((card, index) => (
                 <div
                   key={card.id}
                   className="mx-2.5 border-b border-separator pb-5 last:border-b-0"
                 >
-                  <AskCard card={card} handlers={handlers} variant="compact" />
+                  <AskCard
+                    card={card}
+                    handlers={handlers}
+                    variant="compact"
+                    hasPrimary={index === 0}
+                  />
                 </div>
               ))}
               {results.length ? (
@@ -168,7 +173,8 @@ export function ExpertSheet({
             </div>
             <div className="border-t border-separator pt-4">
               <Button
-                // An ask's first button is the sheet's one primary button.
+                // The first ask's first button is the sheet's one primary
+                // button.
                 variant={asks.length ? "secondary" : "primary"}
                 className="w-full"
                 leadingIcon={BubbleChatIcon}

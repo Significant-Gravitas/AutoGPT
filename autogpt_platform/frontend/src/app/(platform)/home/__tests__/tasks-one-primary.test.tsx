@@ -141,6 +141,46 @@ describe("One primary button per screen", () => {
     ).toBe(true);
   });
 
+  test("an Expert's sheet with two asks has one primary button, on the first ask", async () => {
+    const invoice = approvalsCard(
+      taskView("t-invoice", { title: "Invoice reminder" }),
+      [emailPart("i1", "lee@example.com", "Your invoice")],
+      { id: "approvals-t-invoice-g1", ask: "OK to send the invoice reminder?" },
+    );
+    serveFeeds(
+      homeFeed({
+        cards: [tenEmails, invoice],
+        team: [member(max, "needs_you", { needs_you: 2 })],
+      }),
+    );
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const team = await screen.findByRole("region", { name: "Your team" });
+    await user.click(
+      within(team).getByRole("button", { name: /^Max, Needs you/ }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: /Max/ });
+    const [first, second] = within(sheet).getAllByRole("region");
+
+    expect(primaryButtons(sheet).map((button) => button.textContent)).toEqual([
+      "Send all 4",
+    ]);
+    expect(primaryButtons(first).map((button) => button.textContent)).toEqual([
+      "Send all 4",
+    ]);
+    expect(
+      within(second)
+        .getByRole("button", { name: "Send it" })
+        .classList.contains("bg-surface"),
+    ).toBe(true);
+    expect(
+      within(sheet)
+        .getByRole("button", { name: "Message Max" })
+        .classList.contains("bg-surface"),
+    ).toBe(true);
+  });
+
   test("an Expert's sheet with no decision keeps Message as its primary button", async () => {
     serveFeeds(busyHome);
     const user = userEvent.setup();
