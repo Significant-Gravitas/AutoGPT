@@ -969,8 +969,11 @@ async def get_graph_execution_meta(
     user_id: str,
     execution_id: str,
     organization_id: str | None = None,
+    include_deleted: bool = False,
 ) -> GraphExecutionMeta | None:
-    where: AgentGraphExecutionWhereInput = {"id": execution_id, "isDeleted": False}
+    where: AgentGraphExecutionWhereInput = {"id": execution_id}
+    if not include_deleted:
+        where["isDeleted"] = False
     if organization_id is not None:
         team_ids = await get_user_team_ids(user_id, organization_id)
         where["AND"] = _execution_visibility_filters(user_id, organization_id, team_ids)

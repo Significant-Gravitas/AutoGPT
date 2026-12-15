@@ -22,10 +22,12 @@ from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
     ExecutionTrigger,
+    GraphExecutionMeta,
     GraphExecutionWithNodes,
 )
 from backend.data.graph import GraphSettings, Node
 from backend.data.model import APIKeyCredentials, User
+from backend.executor import utils
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
     CRED_ERR_INVALID_TYPE_MISMATCH,
@@ -38,6 +40,7 @@ from backend.executor.utils import (
     _validate_node_input_credentials,
     add_graph_execution,
     is_credential_validation_error_message,
+    stop_graph_execution,
     validate_exec,
 )
 from backend.util.mock import MockObject
@@ -1196,9 +1199,6 @@ async def test_stop_graph_execution_with_database_manager_when_prisma_disconnect
 async def test_a_stop_waits_on_the_status_alone(mocker: MockerFixture):
     """However long the wait, a stop reads the run's whole row once, for the
     event it publishes when the run has ended."""
-    from backend.data.execution import ExecutionStatus, GraphExecutionMeta
-    from backend.executor.utils import stop_graph_execution
-
     mocker.patch(
         "backend.executor.utils.get_async_execution_queue",
         return_value=mocker.AsyncMock(),
@@ -1226,7 +1226,7 @@ async def test_a_stop_waits_on_the_status_alone(mocker: MockerFixture):
 
     assert execution_store.get_graph_execution_status.await_count == 3
     execution_store.get_graph_execution_meta.assert_awaited_once_with(
-        execution_id="run-1", user_id="test-user"
+        execution_id="run-1", user_id="test-user", include_deleted=True
     )
     event_bus.publish.assert_awaited_once_with(ended)
 
@@ -1237,9 +1237,6 @@ async def test_a_run_the_stop_ends_itself_is_published_as_terminated(
 ):
     """The event is read after the write, so the page and a waiting block see
     the run TERMINATED."""
-    from backend.data.execution import ExecutionStatus, GraphExecutionMeta
-    from backend.executor import utils
-
     stored = {"status": ExecutionStatus.QUEUED}
     mocker.patch(
         "backend.executor.utils.get_async_execution_queue",
@@ -1330,7 +1327,7 @@ async def test_stop_graph_execution_cascades_to_child_with_reviews(
         side_effect=get_exec_status_side_effect
     )
     mock_execution_db.get_graph_execution_meta = mocker.AsyncMock(
-        side_effect=lambda execution_id, user_id: {
+        side_effect=lambda execution_id, user_id, **_: {
             parent_exec_id: mock_parent_exec,
             child_exec_id: mock_child_exec,
         }.get(execution_id)
