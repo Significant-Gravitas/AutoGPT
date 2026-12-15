@@ -344,7 +344,9 @@ async def test_build_cached_search_results_merges_all_branches(mocker):
     }
     # Each branch is awaited exactly once with the expected arguments.
     mock_library.assert_awaited_once_with("user-1", "youtube", "youtube", None)
-    mock_marketplace.assert_awaited_once_with([], "youtube", "youtube")
+    # The user travels with it, so a query too long for the search engine is
+    # reported against whoever searched.
+    mock_marketplace.assert_awaited_once_with([], "youtube", "youtube", "user-1")
 
 
 @pytest.mark.parametrize("flag_on", [True, False])

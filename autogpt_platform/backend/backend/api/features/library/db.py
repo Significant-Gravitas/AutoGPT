@@ -2938,29 +2938,28 @@ async def migrate_webhook_presets_to_new_version(
     # Resolve the trigger block of each pinned version once. A preset is
     # compatible only if its pinned version uses the same trigger block as the
     # new version — that's what guarantees the registered webhook still matches.
-    old_trigger_block_by_version: dict[int, str | None] = {}
+    old_trigger_by_version: dict[int, graph_db.NodeModel] = {}
     for version in {preset.agentGraphVersion for preset in candidates}:
         old_graph = await graph_db.get_graph(new_graph.id, version, user_id=user_id)
-        old_trigger_node = old_graph.webhook_input_node if old_graph else None
-        old_trigger_block_by_version[version] = (
-            old_trigger_node.block_id if old_trigger_node else None
-        )
+        if old_graph and (old_trigger_node := old_graph.webhook_input_node):
+            old_trigger_by_version[version] = old_trigger_node
 
     compatible_ids = {
         preset.id
         for preset in candidates
-        if old_trigger_block_by_version.get(preset.agentGraphVersion)
-        == new_trigger_node.block_id
+        if (old_trigger := old_trigger_by_version.get(preset.agentGraphVersion))
+        and old_trigger.block_id == new_trigger_node.block_id
     }
 
     skipped_presets: list[library_model.SkippedWebhookPreset] = []
     for preset in candidates:
         if preset.id in compatible_ids:
             continue
+        old_trigger = old_trigger_by_version.get(preset.agentGraphVersion)
         logger.warning(
             f"Not migrating preset #{preset.id} for graph #{new_graph.id} to "
             f"v{new_graph.version}: its trigger block "
-            f"({old_trigger_block_by_version.get(preset.agentGraphVersion)}) "
+            f"({old_trigger.block_id if old_trigger else None}) "
             f"differs from the new trigger block ({new_trigger_node.block_id}). "
             f"Preset left pinned to v{preset.agentGraphVersion}; trigger needs "
             f"reconfiguration."
@@ -2978,19 +2977,15 @@ async def migrate_webhook_presets_to_new_version(
             skipped_presets=skipped_presets
         )
 
-    # Preserve candidate order for a deterministic query. Re-assert userId,
-    # the organizations and the version guard so a concurrent activation that
-    # already bumped a preset past new_graph.version can't be downgraded
-    # between the find_many above and this update.
-    ids_to_migrate = [preset.id for preset in candidates if preset.id in compatible_ids]
-    migrate_where: prisma.types.AgentPresetWhereInput = {
-        "id": {"in": ids_to_migrate},
-        "userId": user_id,
-        "agentGraphVersion": {"lt": new_graph.version},
-        "isDeleted": False,
-    }
-    if in_organizations:
-        migrate_where["AND"] = in_organizations
+    # Each preset stores its trigger config under the key of its own pinned
+    # version's trigger node, so the move is one bump and one re-key per old
+    # version, in candidate order for a deterministic query.
+    ids_by_old_version: dict[int, list[str]] = {}
+    for preset in candidates:
+        if preset.id in compatible_ids:
+            ids_by_old_version.setdefault(preset.agentGraphVersion, []).append(
+                preset.id
+            )
 
     # reassign_ids() gives every node a new UUID when an agent is edited, so a
     # preset's stored `_node_input_mask_{old_prefix}` key would no longer match
@@ -2999,26 +2994,41 @@ async def migrate_webhook_presets_to_new_version(
     # prefix, in the same transaction as the version bump: a preset pinned to the
     # new version with the old key is no longer a retry candidate, so a partial
     # write kills the trigger for good.
+    count = 0
     async with transaction() as tx:
-        count = await prisma.models.AgentPreset.prisma(tx).update_many(
-            where=migrate_where,
-            data={"agentGraphVersion": new_graph.version},
-        )
-        # Scoped to presets now pinned to this version so a preset that a
-        # concurrent activation already bumped past it isn't re-keyed to the
-        # wrong node.
-        prefixed = await prisma.models.AgentNodeExecutionInputOutput.prisma(
-            tx
-        ).find_many(
-            where={
-                "agentPresetId": {"in": ids_to_migrate},
-                "name": {"startswith": library_model.NODE_INPUT_MASK_PREFIX},
-                "AgentPreset": {"is": {"agentGraphVersion": new_graph.version}},
-            },
-        )
-        await prisma.models.AgentNodeExecutionInputOutput.prisma(tx).update_many(
-            where={"id": {"in": _trigger_mask_row_ids(prefixed)}},
-            data={"name": library_model.node_input_mask_key(new_trigger_node.id)},
+        for version, preset_ids in ids_by_old_version.items():
+            # The bump demands the exact version the key was read at, so a preset
+            # another activation moved meanwhile keeps the key that move gave it.
+            version_where: prisma.types.AgentPresetWhereInput = {
+                "id": {"in": preset_ids},
+                "userId": user_id,
+                "agentGraphVersion": version,
+                "isDeleted": False,
+            }
+            if in_organizations:
+                version_where["AND"] = in_organizations
+            count += await prisma.models.AgentPreset.prisma(tx).update_many(
+                where=version_where,
+                data={"agentGraphVersion": new_graph.version},
+            )
+            # The old trigger node names the row, so no stored config is read; the
+            # version scope keeps a preset bumped past it mid-move from being re-keyed.
+            await prisma.models.AgentNodeExecutionInputOutput.prisma(tx).update_many(
+                where={
+                    "agentPresetId": {"in": preset_ids},
+                    "name": library_model.node_input_mask_key(
+                        old_trigger_by_version[version].id
+                    ),
+                    "AgentPreset": {"is": {"agentGraphVersion": new_graph.version}},
+                },
+                data={"name": library_model.node_input_mask_key(new_trigger_node.id)},
+            )
+
+    if count < len(compatible_ids):
+        logger.warning(
+            f"{len(compatible_ids) - count} webhook preset(s) of graph "
+            f"#{new_graph.id} changed under this move and stay where they are "
+            f"(user #{user_id}); the next activation moves them on"
         )
 
     if count > 0:
@@ -3031,27 +3041,6 @@ async def migrate_webhook_presets_to_new_version(
         migrated_count=count,
         skipped_presets=skipped_presets,
     )
-
-
-def _trigger_mask_row_ids(
-    rows: list[prisma.models.AgentNodeExecutionInputOutput],
-) -> list[str]:
-    """Each preset's trigger-config row, picked as its readers pick it: a graph
-    input may use the mask prefix too."""
-    by_preset: dict[
-        str | None, dict[str, prisma.models.AgentNodeExecutionInputOutput]
-    ] = {}
-    for row in rows:
-        by_preset.setdefault(row.agentPresetId, {})[row.name] = row
-    return [
-        named[key].id
-        for named in by_preset.values()
-        if (
-            key := library_model.stored_trigger_mask_key(
-                {name: row.data for name, row in named.items()}
-            )
-        )
-    ]
 
 
 async def delete_preset(user_id: str, preset_id: str) -> None:
