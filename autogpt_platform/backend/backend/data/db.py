@@ -76,7 +76,12 @@ def bound_pool_wait(seconds: int) -> None:
     whatever ``DB_POOL_TIMEOUT`` says, then raise `DatabasePoolBusyError`. For
     the database manager, whose callers ask again. The client reads its URL as
     it connects (`Prisma._prepare_connect_args`), so one already connected
-    keeps its wait until it connects again."""
+    keeps its wait until it connects again.
+
+    It sets the client's ``_datasource``, which Prisma keeps private: its
+    ``connect`` takes no URL, and this shared client is built at import,
+    before the process knows it is the database manager, so neither the
+    constructor nor ``connect`` can be given the bounded URL."""
     prisma._datasource = {"url": add_param(DATABASE_URL, "pool_timeout", str(seconds))}
 
 

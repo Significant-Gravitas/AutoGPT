@@ -37,7 +37,7 @@ async def test_a_query_with_no_connection_free_raises_busy_at_the_pools_bound():
                 with pytest.raises(DatabasePoolBusyError):
                     await client.query_raw("SELECT 1")
     finally:
-        await client.disconnect()
+        await client.disconnect(db.DISCONNECT_TIMEOUT)
 
 
 def test_bounding_the_pool_wait_sets_it_on_the_connection_url(
