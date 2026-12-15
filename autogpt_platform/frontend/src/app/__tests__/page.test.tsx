@@ -47,6 +47,8 @@ describe("/", () => {
         "https://discord.gg/autogpt",
         "https://x.com/Auto_GPT",
         "https://www.reddit.com/r/AutoGPT/",
+        "https://www.linkedin.com/company/autogptofficial/",
+        "https://www.youtube.com/@A_GPT",
       ],
     });
   });

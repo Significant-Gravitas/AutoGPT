@@ -35,9 +35,14 @@ from backend.copilot.sdk.file_ref import (
 )
 from backend.data.workspace_internal import WORKING_FILE_METADATA
 
+from .agent_generator.limits import log_limit_hit
+from .agent_generator.pipeline import agent_json_too_large
 from .models import ErrorResponse
 
 logger = logging.getLogger(__name__)
+
+# The fixer and validator repeat a node's id in a message per input or link.
+MAX_GRAPH_ID_LENGTH = 256
 
 # Structured (not bare ``{"type": "object"}``) so constrained tool-arg decoders
 # have keys to follow instead of collapsing the value to ``{}``. Nested props are
@@ -148,14 +153,20 @@ async def resolve_agent_json_or_error(
         return None, ErrorResponse(
             message=missing_message, error=missing_error, session_id=session_id
         )
-    if shape_error := _shape_error(graph):
+    # Every graph tool takes no more than the save pipeline accepts, refused
+    # in the one place the save path and fix_agent_graph read it from.
+    if (
+        too_large := agent_json_too_large(graph, session_id, user_id=user_id)
+    ) is not None:
+        return None, too_large
+    if shape_error := _shape_error(graph, user_id=user_id):
         return None, ErrorResponse(
             message=shape_error, error=invalid_error, session_id=session_id
         )
     return graph, None
 
 
-def _shape_error(graph: dict[str, Any]) -> str | None:
+def _shape_error(graph: dict[str, Any], *, user_id: str | None = None) -> str | None:
     """Why *graph* can't be read as nodes and links, or None.
 
     Checked before the fixer and validator walk it, which assume objects and
@@ -165,7 +176,42 @@ def _shape_error(graph: dict[str, Any]) -> str | None:
         items = graph.get(key, [])
         if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
             return f"The agent JSON's '{key}' must be a list of objects."
+        if refused := [i.get("id") for i in items if not _is_short_id(i.get("id"))]:
+            _log_id_limit_hit(refused[0], user_id)
+            return (
+                f"Each id in the agent JSON's '{key}' must be a string of at most "
+                f"{MAX_GRAPH_ID_LENGTH} characters."
+            )
+    # The fixer and validator index a link by its endpoints, so an unhashable
+    # one raises there before any check can report it.
+    if refused := [
+        link.get(end)
+        for link in graph.get("links", [])
+        for end in ("source_id", "sink_id")
+        if not _is_short_id(link.get(end))
+    ]:
+        _log_id_limit_hit(refused[0], user_id)
+        return (
+            f"Each 'source_id' and 'sink_id' in the agent JSON's 'links' must be a "
+            f"string of at most {MAX_GRAPH_ID_LENGTH} characters."
+        )
     return None
+
+
+def _log_id_limit_hit(refused: Any, user_id: str | None) -> None:
+    """Report the refusal, sized by the id when it has a size."""
+    log_limit_hit(
+        "agent_graph_id_length",
+        user_id=user_id,
+        measured=len(refused) if isinstance(refused, str) else None,
+        cap=MAX_GRAPH_ID_LENGTH,
+    )
+
+
+def _is_short_id(value: Any) -> bool:
+    return value is None or (
+        isinstance(value, str) and len(value) <= MAX_GRAPH_ID_LENGTH
+    )
 
 
 def _coerce_to_graph(value: Any) -> dict[str, Any] | None:

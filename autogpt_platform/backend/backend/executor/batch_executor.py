@@ -544,10 +544,9 @@ class BatchExecutor(AppService):
 
         load_dotenv()
         self._shutdown_event = threading.Event()
-        # Eagerly import callback modules so their handlers are
-        # registered before the first walk.
-        _bootstrap_callbacks()
-
+        # Callback modules are bootstrapped lazily by ``_loop_forever`` on the
+        # first pending batch so an idle BatchExecutor does not hold dream /
+        # graphiti modules in memory.
         self._loop_thread = threading.Thread(
             target=self._run_loop,
             daemon=True,
@@ -579,9 +578,16 @@ class BatchExecutor(AppService):
 
 async def _loop_forever(shutdown: threading.Event) -> None:
     """Walk the queue every ``WALK_INTERVAL_SECONDS`` until shutdown."""
+    bootstrapped = False
     while not shutdown.is_set():
         try:
-            await walk_once(api_key_for=_default_api_key_for)
+            if not bootstrapped:
+                if await list_pending():
+                    _bootstrap_callbacks()
+                    bootstrapped = True
+                    await walk_once(api_key_for=_default_api_key_for)
+            else:
+                await walk_once(api_key_for=_default_api_key_for)
         except Exception:
             logger.exception("BatchExecutor walk failed — continuing")
         # ``shutdown.wait`` returns True if shutdown was set during the
