@@ -1,6 +1,7 @@
 """What a rule costs, against a real Postgres: the estimate Otto quotes before
 setting one, what the runs a rule started cost, and the rules that paused."""
 
+import logging
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
@@ -254,10 +255,19 @@ async def test_home_hears_of_a_rule_that_paused_itself_until_it_is_switched_off(
 
 @pytest.mark.parametrize(
     "limit_cents, paused",
-    [(None, None), (50, None), (42, "Reached its limit of $0.42 in 30 days")],
+    [
+        (None, None),
+        (50, None),
+        (42, "Reached its limit of $0.42 in 30 days"),
+        (40, "Reached its limit of $0.40 in 30 days"),
+    ],
 )
 async def test_a_rule_pauses_once_its_runs_over_30_days_cost_its_monthly_limit(
-    user_id: str, deals: str, limit_cents: int | None, paused: str | None
+    user_id: str,
+    deals: str,
+    caplog: pytest.LogCaptureFixture,
+    limit_cents: int | None,
+    paused: str | None,
 ):
     workflow = await _workflow(user_id, preflight_cents=10)
     spec = _spec(workflow, "row_added", monthly_cap_cents=limit_cents)
@@ -271,15 +281,23 @@ async def test_a_rule_pauses_once_its_runs_over_30_days_cost_its_monthly_limit(
         user_id, "Deals", [{"deal": "Pilot"}], writer=SYNC, organization_id=ORG
     )
 
-    starts = await _claim_all(rule.id)
+    with caplog.at_level(logging.ERROR, logger=rule_dispatch.__name__):
+        starts = await _claim_all(rule.id)
 
     (listed,) = await rule_store.list_rules(user_id, deals, organization_id=ORG)
     assert (len(starts), listed.paused_reason) == (0 if paused else 1, paused)
+    hits = [r for r in caplog.records if vars(r).get("rule_id") == rule.id]
+    assert [(r.levelno, r.measured, r.cap) for r in hits] == (
+        [(logging.ERROR, 42, limit_cents)] if paused else []
+    )
 
 
-@pytest.mark.parametrize("own_run, started", [(True, 2), (False, 3)])
+@pytest.mark.parametrize(
+    "own_run, running_cents, started",
+    [(True, None, 2), (False, None, 3), (True, 20, 1), (True, 70, 0)],
+)
 async def test_runs_still_going_count_at_what_the_workflows_finished_runs_cost(
-    user_id: str, deals: str, own_run: bool, started: int
+    user_id: str, deals: str, own_run: bool, running_cents: int | None, started: int
 ):
     """$1.00 limit, $0.40 a run: a burst of changes stops a run past the limit,
     priced by the rule's own finished runs, else by the workflow's."""
@@ -293,6 +311,10 @@ async def test_runs_still_going_count_at_what_the_workflows_finished_runs_cost(
         await _fired(rule.id, user_id, run, days_ago=1)
         # Run by hand: the workflow's, not the rule's, so not its price.
         await _run(user_id, workflow, cost=10)
+    if running_cents is not None:
+        # Its cost so far counts once, and only where it is past the price.
+        going = await _run(user_id, workflow, cost=running_cents, status="RUNNING")
+        await _fired(rule.id, user_id, going, days_ago=0)
     rows = [{"deal": deal} for deal in ("Annual", "Pilot", "Renewal", "Upsell")]
     await db.write_rows(user_id, "Deals", rows, writer=SYNC, organization_id=ORG)
 
@@ -344,7 +366,7 @@ async def test_the_owner_sets_changes_and_removes_a_rules_monthly_limit(
         organization_id=ORG,
     )
 
-    assert "Never more than $5.00 a month" in estimate.describe()
+    assert "A limit of $5.00 over 30 days" in estimate.describe()
     assert [r.monthly_cap_cents for r in (rule, left, raised, removed)] == [
         500,
         500,

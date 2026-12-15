@@ -86,8 +86,8 @@ class RuleEstimate(BaseModel):
             return ""
         limit = dollars(self.monthly_cap_cents)
         return (
-            f"Never more than {limit} a month, give or take one run: it pauses "
-            f"when its runs over the last 30 days reach {limit}."
+            f"A limit of {limit} over 30 days: it pauses once its runs cost that, "
+            "and runs already going still finish."
         )
 
 
@@ -163,14 +163,14 @@ async def month_costs(
 
 
 async def spent(tx: Any, rule: CollectionRule, now: datetime) -> float:
-    """What the rule's runs over the last 30 days cost, in cents, counting each
-    run still going at what its finished runs cost, so a burst of changes stops
-    at the rule's limit instead of running past it before any run has finished."""
+    """What the rule's runs over the last 30 days cost, in cents. A run still going
+    counts at what its finished runs cost, or at what it has cost so far if more,
+    so a burst of changes stops at the limit before any run has finished."""
     rows = await query_raw_with_schema(
-        "SELECT COALESCE(SUM(cost), 0)::float AS cents, "
-        "count(*) FILTER (WHERE done)::int AS finished, "
+        "SELECT count(*) FILTER (WHERE done)::int AS finished, "
         "COALESCE(SUM(cost) FILTER (WHERE done), 0)::float AS finished_cents, "
-        "count(*) FILTER (WHERE going)::int AS going "
+        "COALESCE(array_agg(cost::float) FILTER (WHERE going), ARRAY[]::float8[]) "
+        "AS going "
         "FROM (SELECT COALESCE((e.\"stats\"->>'cost')::numeric, 0) AS cost, "
         f'e."executionStatus" IN {_FINISHED} AS done, '
         f'(f."status" = \'claimed\' OR e."executionStatus" NOT IN {_FINISHED}) '
@@ -187,18 +187,20 @@ async def spent(tx: Any, rule: CollectionRule, now: datetime) -> float:
         client=tx,
     )
     found = rows[0] if rows else {}
-    cents, going = float(found.get("cents") or 0), int(found.get("going") or 0)
+    finished = int(found.get("finished") or 0)
+    cents = float(found.get("finished_cents") or 0)
+    going = [float(cost) for cost in found.get("going") or []]
     if not going:
         return cents
-    finished = int(found.get("finished") or 0)
     if finished:
-        return cents + going * float(found.get("finished_cents") or 0) / finished
-    agent = await LibraryAgent.prisma(tx).find_first(
-        where={"id": rule.libraryAgentId, "userId": rule.userId}
-    )
-    graph_id = agent.agentGraphId if agent else ""
-    _, average = await _recent_runs(rule.userId, graph_id, client=tx)
-    return cents + going * average
+        average = cents / finished
+    else:
+        agent = await LibraryAgent.prisma(tx).find_first(
+            where={"id": rule.libraryAgentId, "userId": rule.userId}
+        )
+        graph_id = agent.agentGraphId if agent else ""
+        _, average = await _recent_runs(rule.userId, graph_id, client=tx)
+    return cents + sum(max(cost, average) for cost in going)
 
 
 async def _recent_runs(

@@ -60,13 +60,13 @@ KNOWN = RuleEstimate(
         (
             KNOWN.model_copy(update={"monthly_cap_cents": 5000}),
             "About $15.00 a month: 10 runs a day at $0.05 a run (the average of its "
-            "last 12 runs). Never more than $50.00 a month, give or take one run: it "
-            "pauses when its runs over the last 30 days reach $50.00.",
+            "last 12 runs). A limit of $50.00 over 30 days: it pauses once its runs "
+            "cost that, and runs already going still finish.",
         ),
         (
             KNOWN.model_copy(update={"monthly_cap_cents": 1000}),
-            "Never more than $10.00 a month, give or take one run: it pauses when its "
-            "runs over the last 30 days reach $10.00. Without the limit, 10 runs a "
+            "A limit of $10.00 over 30 days: it pauses once its runs cost that, and "
+            "runs already going still finish. Without the limit, 10 runs a "
             "day at $0.05 a run (the average of its last 12 runs) would cost about "
             "$15.00 a month, so it would reach the limit and pause.",
         ),
@@ -78,8 +78,8 @@ KNOWN = RuleEstimate(
                     "monthly_cap_cents": 1000,
                 }
             ),
-            "Never more than $10.00 a month, give or take one run: it pauses when its "
-            "runs over the last 30 days reach $10.00. Without the limit, 800 runs a "
+            "A limit of $10.00 over 30 days: it pauses once its runs cost that, and "
+            "runs already going still finish. Without the limit, 800 runs a "
             "day at $0.05 a run (the average of its last 12 runs) would cost about "
             "$750.00 a month, so it would reach its cap of 500 runs a day and pause.",
         ),
@@ -92,8 +92,8 @@ KNOWN = RuleEstimate(
                 }
             ),
             "How often it would run isn't known. $0.05 a run (the average of its last "
-            "12 runs). Never more than $10.00 a month, give or take one run: it "
-            "pauses when its runs over the last 30 days reach $10.00.",
+            "12 runs). A limit of $10.00 over 30 days: it pauses once its runs cost "
+            "that, and runs already going still finish.",
         ),
     ],
 )
