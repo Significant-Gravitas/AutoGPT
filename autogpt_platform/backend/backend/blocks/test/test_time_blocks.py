@@ -4,6 +4,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from backend.blocks.time_blocks import (
+    MAX_REPEATED_MESSAGE_BYTES,
+    CountdownTimerBlock,
     DateStrftimeFormat,
     GetCurrentDateAndTimeBlock,
     GetCurrentDateBlock,
@@ -117,6 +119,54 @@ async def test_get_current_date_and_time_runs_with_minimal_execution_context():
         tzinfo=ZoneInfo("UTC")
     )
     assert abs(datetime.now(tz=ZoneInfo("UTC")) - parsed) <= timedelta(seconds=10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message_length, repeat, allowed",
+    [
+        (4_000, 1000, True),
+        (5_000, 1000, False),
+        (5 * 1024 * 1024, 1, True),
+        # The quotes JSON adds put these either side of the cap: 2 x 2_097_152
+        # bytes is exactly it, and one character more is two bytes over.
+        (2_097_150, 2, True),
+        (2_097_151, 2, False),
+    ],
+)
+async def test_a_repeated_countdown_message_is_bounded_in_total(
+    message_length, repeat, allowed
+):
+    block = CountdownTimerBlock()
+    input_data = block.input_schema(
+        input_message="x" * message_length, seconds=0, repeat=repeat
+    )
+    outputs = block.run(input_data=input_data)
+    if not allowed:
+        with pytest.raises(BlockInputError, match="more than the limit"):
+            await outputs.__anext__()
+        return
+    messages = [value async for _, value in outputs]
+    assert len(messages) == repeat
+    if repeat > 1:
+        assert sum(len(m) for m in messages) <= MAX_REPEATED_MESSAGE_BYTES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param({"text": "x" * 5_000}, id="structured"),
+        pytest.param("\u65e5" * 2_000, id="multibyte"),
+    ],
+)
+async def test_a_repeated_message_is_measured_as_json_not_by_length(message):
+    # Both messages are under the cap by character or item count and over it as
+    # JSON, so a count that is not the JSON size lets them through.
+    block = CountdownTimerBlock()
+    input_data = block.input_schema(input_message=message, seconds=0, repeat=1_000)
+    with pytest.raises(BlockInputError, match="more than the limit"):
+        await block.run(input_data=input_data).__anext__()
 
 
 @pytest.mark.asyncio

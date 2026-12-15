@@ -269,6 +269,18 @@ When you continue with a sign-in provider such as Google or Microsoft, and an ac
 - A code expires after 10 minutes, works once, and only in the browser that started the sign-in. A code that couldn't be sent doesn't count toward the five an hour.
 - The hour and the minute start on the clock, and the 30-day windows are fixed too, not rolling. None of these are configurable.
 
+### Account emails in total
+
+Every email the Platform sends to sign you in or to confirm a change to your sign-in (verification, set-password, password reset, email change, sign-in codes, and the note that a sign-in method was added) also counts toward two limits, whichever page or action asked for it:
+
+| Limit               | Counted per       |
+| ------------------- | ----------------- |
+| 20 emails an hour   | email address     |
+| 300 emails a minute | everyone together |
+
+- The hour and the minute start on the clock. Normal use stays well under both.
+- **What you see:** past either limit, the email isn't sent. Neither limit is configurable.
+
 ### The authentication API
 
 Requests to the authentication API under `/api/auth/` are limited per IP address and path:

@@ -141,6 +141,11 @@ class RoutineNotFoundError(NotFoundError):
     """No such routine on this owner."""
 
 
+class RoutineChangingError(Exception):
+    """A delete kept finding the routine's jobs rewritten under it; trying
+    again finishes it."""
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 
