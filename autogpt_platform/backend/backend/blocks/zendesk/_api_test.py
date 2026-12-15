@@ -102,11 +102,15 @@ async def test_search_is_limited_to_tickets():
     client, request = _client(_response(200, {"results": [_TICKET], "count": 41}))
 
     tickets, total = await client.search_tickets(
-        "status:open", 25, "updated_at", "desc"
+        "status:open ticket_type:incident", 25, "updated_at", "desc"
     )
 
     assert [t.id for t in tickets] == [7] and total == 41
-    assert request.await_args.kwargs["params"]["query"] == "type:ticket status:open"
+    query = request.await_args.kwargs["params"]["query"]
+    assert query == "type:ticket status:open ticket_type:incident"
+    with pytest.raises(ValueError, match="type: term"):
+        await client.search_tickets("refund Type:user", 25, "updated_at", "desc")
+    assert request.await_count == 1
 
 
 async def test_comments_are_the_newest_page_returned_oldest_first():

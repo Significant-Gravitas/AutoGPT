@@ -34,7 +34,11 @@ Sends one create request to Zendesk's Tickets API with the subject and the body 
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Turn an email or a form submission into a ticket for the customer who sent it, tagged by topic.
+**Email to Ticket**: Turn an email an expert reads into a ticket for the customer who sent it, tagged by topic.
+
+**Form Submissions**: Open a ticket for each contact-form submission so the support team answers it in Zendesk.
+
+**Escalation**: Open a ticket for a customer when an expert finds a problem it cannot solve on its own.
 <!-- END MANUAL -->
 
 ---
@@ -65,7 +69,11 @@ Reads the ticket, then its comments newest first, and returns up to the latest 1
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Give an expert the whole conversation on a ticket so it can summarise it or draft the next reply.
+**Ticket Summaries**: Give an expert a ticket's latest 100 replies and notes so it can summarise them for the team.
+
+**Reply Drafts**: Read the conversation so far before an expert drafts the next answer to the customer.
+
+**Check Before Changing**: Read a ticket's status and assignee before a workflow updates it.
 <!-- END MANUAL -->
 
 ---
@@ -96,7 +104,11 @@ Lists the tickets in a Zendesk view, up to 100, in the order the view sorts them
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Work through the 'Unassigned tickets' queue on a schedule, triaging each new ticket.
+**Queue Triage**: Work through the 'Unassigned tickets' view on a schedule, triaging each new ticket.
+
+**Morning Digest**: Send the team a summary each morning of the tickets waiting in a view.
+
+**Backlog Alerts**: Warn the team when a view holds more tickets than it should.
 <!-- END MANUAL -->
 
 ---
@@ -130,7 +142,11 @@ Runs a Zendesk search limited to tickets and returns up to 100 of them, with the
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Find the open tickets that mention a refund, to answer them together.
+**Answer a Topic Together**: Find the open tickets that mention a refund, to answer them together.
+
+**Outage Reach**: Count the new tickets that mention an error to see how many customers it affects.
+
+**Customer History**: Find a customer's earlier tickets before an expert answers their latest one.
 <!-- END MANUAL -->
 
 ---
@@ -163,7 +179,11 @@ Sets only the fields you give: status, priority or assignee. Setting the same va
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Mark a ticket pending after a reply asks the customer a question, or raise its priority when an expert spots an outage.
+**Waiting on the Customer**: Mark a ticket pending after a reply asks the customer a question.
+
+**Outage Priority**: Raise a ticket's priority when an expert sees it is part of an outage.
+
+**Routing**: Assign a ticket to the team member who handles its topic.
 <!-- END MANUAL -->
 
 ---

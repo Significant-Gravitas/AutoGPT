@@ -28,7 +28,11 @@ Reads one user by id from Zendesk's Users API: name, email, role, organization a
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Look up a ticket's requester to greet them by name and reply in their time zone.
+**Personal Replies**: Look up a ticket's requester to greet them by name.
+
+**Time Zones**: Schedule a follow-up for working hours in the requester's time zone.
+
+**Account Context**: See which organization a requester belongs to before an expert answers.
 <!-- END MANUAL -->
 
 ---

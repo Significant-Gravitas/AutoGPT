@@ -18,6 +18,8 @@ MAX_ATTEMPTS = 3
 MAX_PAGE_SIZE = 100
 
 _ACCOUNT_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.zendesk\.com")
+# A second type: term beside the search's own would let users or organizations in.
+_TYPE_TERM = re.compile(r"(?<![\w-])type:", re.IGNORECASE)
 
 TicketStatus = Literal["open", "pending", "hold", "solved"]
 TicketPriority = Literal["low", "normal", "high", "urgent"]
@@ -82,6 +84,11 @@ class ZendeskClient:
         self, query: str, limit: int, sort_by: SortField, sort_order: SortOrder
     ) -> tuple[list[ZendeskTicket], int]:
         """Tickets matching a Zendesk search, and how many match in all."""
+        if _TYPE_TERM.search(query):
+            raise ValueError(
+                "Search Tickets finds tickets only: take the type: term out of "
+                "the query."
+            )
         data = await self._request(
             "GET",
             "/search",

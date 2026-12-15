@@ -29,7 +29,11 @@ Adds a comment marked not public through an update of the ticket, which is how Z
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Record an expert's triage summary or a link to the related Linear issue on the ticket for the team.
+**Triage Notes**: Record an expert's triage summary on the ticket for the team.
+
+**Linked Work**: Note the Linear issue that tracks the bug a customer reported.
+
+**Hand-over Notes**: Leave context for the next person when a ticket changes hands.
 <!-- END MANUAL -->
 
 ---
@@ -60,7 +64,11 @@ Adds a public comment through an update of the ticket. The requester sees it, an
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-Send a reply an expert drafted and you approved, such as the answer to a refund question.
+**Approved Answers**: Send a reply an expert drafted and you approved, such as the answer to a refund question.
+
+**Fix Announcements**: Tell the customers on an outage's tickets that the fix has shipped.
+
+**Missing Details**: Ask a customer for what a ticket lacks, such as an order number.
 <!-- END MANUAL -->
 
 ---
