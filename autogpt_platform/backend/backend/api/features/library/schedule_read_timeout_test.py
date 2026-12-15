@@ -233,6 +233,16 @@ async def test_batch_read_converts_and_walks_a_sub_agent_its_agents_share_once(
     node_from_db = mocker.spy(graph_db.NodeModel, "from_db")
     lookups = _count_block_lookups(monkeypatch)
 
+    async def _no_schedules(*args: object, **kwargs: object) -> ScheduleInfo:
+        return ScheduleInfo()
+
+    # Both reads answer the same about schedules, so the comparison below is
+    # about the converted models: a scheduler read that times out in one of the
+    # two and not the other differs on availability alone. Each module binds the
+    # name itself, so both are patched.
+    monkeypatch.setattr(_get_many, "_fetch_schedule_info", _no_schedules)
+    monkeypatch.setattr(library_db, "_fetch_schedule_info", _no_schedules)
+
     batch = await _get_many.get_library_agents_by_ids(agent_ids, user_id)
 
     # Each agent's own node and the sub-agent's node are converted once.
