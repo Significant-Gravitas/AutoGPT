@@ -590,11 +590,13 @@ def truncate_search_text(text: str) -> str:
     if len(text) <= MAX_SEARCH_QUERY_LENGTH:
         return text
     cut = text[:MAX_SEARCH_QUERY_LENGTH]
-    if text[MAX_SEARCH_QUERY_LENGTH].isspace():
+    if cut[-1].isspace() or text[MAX_SEARCH_QUERY_LENGTH].isspace():
         return cut.rstrip()
-    half_word = re.search(r"\S+$", cut)
+    # Scanned, not matched: a trailing-context pattern backtracks from every
+    # start position, which costs milliseconds even at this length.
+    words = cut.rsplit(None, 1)
     # Unless one word fills the bound on its own, where a half word is all there is.
-    return cut[: half_word.start()].rstrip() if half_word and half_word.start() else cut
+    return words[0] if len(words) == 2 else cut
 
 
 def lexical_rank_tsquery_sql(text_param: str, prefix_match: bool = False) -> str:

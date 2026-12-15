@@ -185,4 +185,4 @@ async def test_the_goals_keywords_survive_the_cut():
 
     kwargs = mock_shim.unified_hybrid_search.await_args.kwargs
     assert kwargs["lexical_query"] == "youtube summarize video"
-    assert len(kwargs["query"]) == MAX_SEARCH_QUERY_LENGTH
+    assert len(kwargs["query"]) <= MAX_SEARCH_QUERY_LENGTH

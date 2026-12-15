@@ -482,6 +482,14 @@ def test_the_bound_cuts_back_to_a_whole_word():
     assert len(truncate_search_text("x" * 600)) == MAX_SEARCH_QUERY_LENGTH
 
 
+def test_the_bound_keeps_a_whole_word_before_a_newline():
+    """A pasted goal carries newlines, and the word before one is whole. A
+    trailing-context pattern reads it as a fragment, because Python's ``$``
+    matches before a final newline too."""
+    bounded = truncate_search_text("word " * 101 + "hellox" + "\n" + "y" * 20)
+    assert bounded.endswith("hellox")
+
+
 def test_bound_search_query_strips_before_it_cuts():
     """Leading whitespace does not count toward the bound, so a padded query
     still searches for its words."""
