@@ -353,8 +353,8 @@ async def inject_skill_invocation(
             f"The user ran /{invocation.name}, but the '{found.skill.name}' skill "
             f"with these arguments filled in would be longer than "
             f"{MAX_RENDERED_BODY_CHARS:,} characters, so it was not loaded. Tell "
-            f"the user, and ask them to shorten the arguments by at least "
-            f"{exc.chars - MAX_RENDERED_BODY_CHARS:,} characters."
+            "the user, and ask them to shorten the arguments; the skill can "
+            "fill them in more than once, so a small cut may be enough."
         )
     block = f"<{SKILL_INVOCATION_TAG}>\n{rendered}\n</{SKILL_INVOCATION_TAG}>\n\n"
     return await persist_current_user_message(
