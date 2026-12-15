@@ -44,8 +44,15 @@ FIT_CASES = pytest.mark.parametrize(
         ("cred-1", "github", "api_key", False),
         ("cred-1", "airtable", "user_password", False),
         (RETIRED_KEY_ID, "ideogram", "api_key", False),
+        ("cred-1", "ProviderName.AIRTABLE", "api_key", True),
     ],
-    ids=["its-own", "another-provider", "another-type", "a-retired-platform-key"],
+    ids=[
+        "its-own",
+        "another-provider",
+        "another-type",
+        "a-retired-platform-key",
+        "its-own-saved-in-the-legacy-form",
+    ],
 )
 
 

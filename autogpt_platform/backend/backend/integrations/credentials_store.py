@@ -46,17 +46,18 @@ def canonical_provider(stored: str) -> str:
 
     On Python 3.13, ``str(ProviderName.MCP)`` returns ``"ProviderName.MCP"``
     instead of ``"mcp"``, and credentials persisted then still carry it.
-    Anything already canonical, or naming a member we no longer have, comes
-    back unchanged.
+    Anything already canonical comes back unchanged.
     """
     if not stored.startswith("ProviderName."):
         return stored
     from backend.integrations.providers import ProviderName
 
+    name = stored.removeprefix("ProviderName.")
     try:
-        return ProviderName[stored.removeprefix("ProviderName.")].value
+        return ProviderName[name].value
     except KeyError:
-        return stored
+        # An SDK provider's pseudo-member is named after its value, upper-cased.
+        return name.lower()
 
 
 def provider_matches(stored: str, expected: str) -> bool:
