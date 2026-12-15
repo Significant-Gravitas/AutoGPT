@@ -25,9 +25,7 @@ from backend.blocks._base import BlockType
 from backend.data._lazy_stripe import _LazyStripeProxy, register_stripe_initializer
 
 
-def _run_clean(
-    code: str, *, eager_override: str = "0", timeout: int = 300
-) -> str:
+def _run_clean(code: str, *, eager_override: str = "0", timeout: int = 300) -> str:
     env = {**os.environ, "AUTOGPT_EAGER_LOAD_BLOCKS": eager_override}
     result = subprocess.run(
         [sys.executable, "-c", code],
