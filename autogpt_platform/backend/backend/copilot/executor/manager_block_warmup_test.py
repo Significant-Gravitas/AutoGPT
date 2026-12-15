@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from backend.blocks import LazyBlockRegistry
 from backend.copilot.executor.manager import CoPilotExecutor
 
 
@@ -23,11 +24,18 @@ def test_run_opens_its_port_before_loading_blocks_and_taking_turns() -> None:
     executor._run_thread = MagicMock()
     executor._run_thread.start.side_effect = lambda: order.append("run_thread")
 
-    def load_blocks() -> dict:
+    registry = LazyBlockRegistry({})
+
+    def load_blocks() -> LazyBlockRegistry:
         order.append("load_blocks")
-        return {}
+        return registry
 
     with (
+        patch.object(
+            registry,
+            "materialize",
+            side_effect=lambda: order.append("materialize_blocks"),
+        ),
         patch(
             "backend.copilot.executor.manager._load_catalog",
             side_effect=lambda: order.append("load_catalog"),
@@ -57,6 +65,7 @@ def test_run_opens_its_port_before_loading_blocks_and_taking_turns() -> None:
         "load_catalog",
         "warm_cli",
         "load_blocks",
+        "materialize_blocks",
         "freeze_heap",
         "cancel_thread",
         "run_thread",

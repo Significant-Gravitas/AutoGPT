@@ -306,6 +306,8 @@ def test_manifest_validation_and_lazy_registry_in_process(tmp_path: Path) -> Non
         }
     )
     assert broken_registry.get("broken") is None
+    assert "broken" not in broken_registry
+    assert len(broken_registry) == 1
     with pytest.raises(KeyError):
         _ = broken_registry["broken"]
     assert [bid for bid, _ in broken_registry.items()] == ["valid"]

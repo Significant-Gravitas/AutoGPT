@@ -2300,10 +2300,9 @@ class ExecutionManager(AppProcess):
             addr=settings.config.pyro_host,
         )
 
-        # Warm the block registry (manifest + SDK provider configs in lazy mode,
-        # or full scan when eager) and freeze it before taking runs. Individual
-        # block modules then import on demand (~0.1-93 ms, ~0-2 ms GC) under
-        # per-block locks instead of stalling the first run for tens of seconds.
+        # Warm the block registry (manifest and SDK provider configs in lazy
+        # mode, or full scan when eager) and freeze it before taking runs.
+        # Individual block modules then import on first use under per-block locks.
         load_started = time.monotonic()
         block_count = len(get_blocks())
         logger.info(

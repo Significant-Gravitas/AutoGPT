@@ -125,7 +125,7 @@ class LazyBlockRegistry(Mapping[str, type["AnyBlockSchema"]]):
         return len(self._entries)
 
     def __iter__(self) -> Iterator[str]:
-        return iter(self._entries)
+        return iter(tuple(self._entries))
 
     def __contains__(self, key: object) -> bool:
         return key in self._entries
@@ -143,6 +143,8 @@ class LazyBlockRegistry(Mapping[str, type["AnyBlockSchema"]]):
                 module = importlib.import_module(entry.module)
                 block_cls: type["AnyBlockSchema"] = getattr(module, entry.class_name)
             except (ImportError, AttributeError) as exc:
+                with self._lock:
+                    self._entries.pop(block_id, None)
                 logger.error(
                     "Failed to load block %s (%s.%s) from manifest: %s",
                     block_id,
@@ -166,11 +168,18 @@ class LazyBlockRegistry(Mapping[str, type["AnyBlockSchema"]]):
 
     def materialize(self) -> None:
         """Import and cache every enabled block class in this registry."""
-        for block_id in self._entries:
+        skipped: list[str] = []
+        for block_id in tuple(self._entries):
             try:
                 self[block_id]
             except KeyError:
-                continue
+                skipped.append(block_id)
+        if skipped:
+            logger.warning(
+                "Skipped %d block(s) that failed to import during materialize(): %s",
+                len(skipped),
+                ", ".join(skipped),
+            )
 
     def block_ids_of_type(self, *block_types: BlockType) -> list[str]:
         wanted = {bt.value for bt in block_types}
