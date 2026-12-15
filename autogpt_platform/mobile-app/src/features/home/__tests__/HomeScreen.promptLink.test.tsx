@@ -1,0 +1,201 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+
+import HomeScreen from "@/app/(app)/index";
+import { redirectSystemPath } from "@/app/+native-intent";
+import { releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
+import { listExperts, type Expert } from "@/lib/api/experts";
+
+import { startChat } from "../startChat";
+
+jest.mock("expo-router", () => ({
+  useLocalSearchParams: () => ({}),
+  router: { navigate: jest.fn(), push: jest.fn() },
+}));
+jest.mock("@/lib/session", () => ({
+  queryClient: { invalidateQueries: jest.fn() },
+  isSessionGone: () => false,
+  signOut: jest.fn(),
+}));
+jest.mock("@/lib/analytics/client", () => ({
+  hasAnalyticsKey: () => false,
+  track: jest.fn(),
+}));
+jest.mock("react-native-keyboard-controller", () => ({
+  KeyboardAvoidingView: ({ children }: React.PropsWithChildren) => children,
+}));
+jest.mock("@/components/ScreenHeader", () => ({
+  ScreenHeader: ({ center }: { center: React.ReactNode }) => center,
+}));
+jest.mock("@/features/home/components/HomeRows", () => ({ HomeRows: () => null }));
+jest.mock("@/features/home/components/HomeViewed", () => ({ HomeViewed: () => null }));
+jest.mock("@/features/home/components/RecipientPicker", () => {
+  const { Text } = jest.requireActual<typeof import("react-native")>("react-native");
+  return {
+    RecipientPicker: ({ selected }: { selected: { name: string } | null }) => (
+      <Text>{`Talking to ${selected?.name ?? "Otto"}`}</Text>
+    ),
+  };
+});
+jest.mock("@/features/chat/useAttachments", () => ({
+  useAttachments: () => ({
+    attachments: [],
+    readyFiles: [],
+    message: null,
+    clear: jest.fn(),
+    attach: jest.fn(),
+    remove: jest.fn(),
+    retry: jest.fn(),
+  }),
+}));
+// Stands in for the composer: shows the text it starts with, and whether it listens.
+jest.mock("@/features/chat/components/Composer", () => {
+  const { Pressable, Text, TextInput, View } =
+    jest.requireActual<typeof import("react-native")>("react-native");
+  return {
+    Composer: ({
+      initialText,
+      startsDictating,
+      onSend,
+    }: {
+      initialText?: string;
+      startsDictating?: boolean;
+      onSend: (text: string) => Promise<boolean>;
+    }) => (
+      <View>
+        <TextInput accessibilityLabel="Message" value={initialText ?? ""} />
+        {startsDictating ? <Text>Listening</Text> : null}
+        <Pressable accessibilityRole="button" onPress={() => void onSend(initialText ?? "")}>
+          <Text>Send</Text>
+        </Pressable>
+      </View>
+    ),
+  };
+});
+jest.mock("@/lib/api/chat", () => ({
+  ...jest.requireActual("@/lib/api/chat"),
+  getSuggestedPrompts: jest.fn(async () => []),
+}));
+jest.mock("@/lib/api/home", () => ({
+  ...jest.requireActual("@/lib/api/home"),
+  getHome: jest.fn(() => new Promise(() => {})),
+}));
+jest.mock("@/lib/api/experts", () => ({
+  ...jest.requireActual("@/lib/api/experts"),
+  listExperts: jest.fn(),
+}));
+jest.mock("../startChat", () => ({ startChat: jest.fn(async () => {}) }));
+
+const mina: Expert = {
+  id: "expert-1",
+  name: "Mina",
+  role: "Finance",
+  job_title: null,
+  avatar_url: null,
+  tagline: null,
+  categories: ["finance"],
+  last_run_at: null,
+  last_run_status: null,
+  schedules_paused_at: null,
+  setup_status: "ready",
+  source_template_id: null,
+};
+
+function openLink(url: string) {
+  return redirectSystemPath({ path: url, initial: false });
+}
+
+async function renderHome() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  await render(
+    <QueryClientProvider client={client}>
+      <HomeScreen />
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  jest.mocked(listExperts).mockResolvedValue([mina]);
+});
+
+afterEach(async () => {
+  releaseHeldPrompt();
+  jest.clearAllMocks();
+  await cleanup();
+});
+
+test("a link opened before Home is ready waits, then opens the expert's chat with the text unsent", async () => {
+  expect(openLink("autogpt-app://prompt?expert=expert-1&text=Draft%20the%20Q3%20report")).toBe("/");
+
+  await renderHome();
+
+  expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
+  expect(screen.getByDisplayValue("Draft the Q3 report")).toBeOnTheScreen();
+  expect(startChat).not.toHaveBeenCalled();
+});
+
+test("a link that arrives while Home is open replaces the recipient and the text", async () => {
+  await renderHome();
+  expect(await screen.findByText("Talking to Otto")).toBeOnTheScreen();
+
+  await act(async () => {
+    openLink("autogpt-app://prompt?expert=expert-1&text=First");
+  });
+  expect(await screen.findByDisplayValue("First")).toBeOnTheScreen();
+  expect(screen.getByText("Talking to Mina")).toBeOnTheScreen();
+
+  await act(async () => {
+    openLink("autogpt-app://prompt?text=Second");
+  });
+  expect(await screen.findByDisplayValue("Second")).toBeOnTheScreen();
+  expect(screen.getByText("Talking to Otto")).toBeOnTheScreen();
+  expect(startChat).not.toHaveBeenCalled();
+});
+
+test("an expert who is not on the team leaves the text with Otto and says so", async () => {
+  jest.mocked(listExperts).mockResolvedValue([]);
+  openLink("autogpt-app://prompt?expert=gone-expert&text=Are%20you%20there%3F");
+
+  await renderHome();
+
+  expect(
+    await screen.findByText("That expert isn't on your team, so this goes to Otto."),
+  ).toBeOnTheScreen();
+  expect(screen.getByText("Talking to Otto")).toBeOnTheScreen();
+  expect(screen.getByDisplayValue("Are you there?")).toBeOnTheScreen();
+});
+
+test("a link with no text opens an empty composer, and a dictation link starts listening", async () => {
+  openLink("autogpt-app://prompt?expert=expert-1&dictate=1");
+
+  await renderHome();
+
+  expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
+  expect(screen.getByLabelText("Message")).toHaveDisplayValue("");
+  expect(screen.getByText("Listening")).toBeOnTheScreen();
+});
+
+test("a long message is cut to 1,000 characters", async () => {
+  openLink(`autogpt-app://prompt?text=${"a".repeat(1500)}`);
+
+  await renderHome();
+
+  expect(await screen.findByDisplayValue("a".repeat(1000))).toBeOnTheScreen();
+});
+
+test("sending goes to the linked expert, and the link is spent", async () => {
+  openLink("autogpt-app://prompt?expert=expert-1&text=Book%20the%20flights");
+  await renderHome();
+  expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
+
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(startChat).toHaveBeenCalledWith("Book the flights", "expert-1", []));
+
+  // Home opening again later starts empty, with Otto.
+  await cleanup();
+  await renderHome();
+  expect(await screen.findByText("Talking to Otto")).toBeOnTheScreen();
+  expect(screen.queryByDisplayValue("Book the flights")).toBeNull();
+});

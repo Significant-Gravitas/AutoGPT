@@ -64,6 +64,9 @@ export default function HomeScreen() {
           </Text>
         ) : null}
         <Composer
+          key={home.draft?.key ?? "home"}
+          initialText={home.draft?.text}
+          startsDictating={home.draft?.dictate}
           onSend={home.submit}
           isDisabled={home.isStarting}
           placeholder={home.placeholder}

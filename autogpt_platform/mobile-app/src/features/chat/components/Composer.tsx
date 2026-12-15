@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IconButton } from "@/components/IconButton";
 import { tapSend } from "@/lib/haptics";
+import { useMountEffect } from "@/lib/useMountEffect";
 import { createStyles, spacing, type, useScheme } from "@/lib/theme";
 
 import { isUploading, type Attachment } from "../attachmentHelpers";
@@ -26,6 +27,8 @@ interface Props {
   onRetryAttachment?: (id: string) => void;
   /** Starts the field with this text, focused, ready to finish and send. */
   initialText?: string;
+  /** Starts listening as soon as it opens, as a dictation shortcut asks. */
+  startsDictating?: boolean;
 }
 
 export function Composer({
@@ -39,6 +42,7 @@ export function Composer({
   onRemoveAttachment,
   onRetryAttachment,
   initialText,
+  startsDictating,
 }: Props) {
   const styles = useStyles();
   const scheme = useScheme();
@@ -50,6 +54,9 @@ export function Composer({
   const dictation = useDictation({
     getDraft: () => text,
     onText: (dictated) => setText((prev) => appendDictation(prev, dictated)),
+  });
+  useMountEffect(() => {
+    if (startsDictating) void dictation.start();
   });
   const hasReadyFile = attachments.some((item) => item.status === "ready");
   // The main button dictates until there is something to send.

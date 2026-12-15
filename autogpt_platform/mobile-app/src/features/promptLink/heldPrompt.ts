@@ -1,0 +1,43 @@
+import { useSyncExternalStore } from "react";
+
+import type { PromptLink } from "./helpers";
+
+// A prompt link waits here until Home is on screen: the link can arrive
+// before sign-in, before the plan check, or while the app is still starting.
+export interface HeldPrompt extends PromptLink {
+  id: number;
+  /** When it arrived, so Home only trusts a team list fetched since. */
+  at: number;
+}
+
+let held: HeldPrompt | null = null;
+let lastID = 0;
+const listeners = new Set<() => void>();
+
+function notify() {
+  listeners.forEach((listener) => listener());
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function holdPrompt(link: PromptLink) {
+  lastID += 1;
+  held = { ...link, id: lastID, at: Date.now() };
+  notify();
+}
+
+/** Once sent, and at sign-out, so it never comes back. */
+export function releaseHeldPrompt() {
+  if (!held) return;
+  held = null;
+  notify();
+}
+
+export function useHeldPrompt() {
+  return useSyncExternalStore(subscribe, () => held);
+}

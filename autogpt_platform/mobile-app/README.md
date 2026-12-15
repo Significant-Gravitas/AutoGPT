@@ -12,6 +12,7 @@ An Expo Router app for iOS and Android that talks to the same web app and backen
 - **Opening fast:** the app saves the chat list, your experts and your last few chats on the phone, so they open at once and then catch up with the server. A chat also starts loading as your finger lands on its row.
 - **Steps:** while the expert is thinking or working, a single pulsing line shows until the reply lands, then the steps fold to one expandable line.
 - **Attach and dictate:** in a chat, attach photos and files; anywhere the composer is, dictate into the field. While you talk the mic button is an orb that moves with your voice; tap it to use what you said.
+- **Links, Siri and Shortcuts:** `autogpt-app://prompt?expert=<id>&text=<message>` opens a new chat with that expert, or with Otto when there is no `expert`, with the message in the composer, unsent; `dictate=1` starts listening instead. The message is cut to 1,000 characters. A link that comes before sign-in waits until Home opens, and an expert who isn't on your team leaves the message with Otto, with a note saying so. On iPhone, Shortcuts, Siri, Spotlight and the Action Button get three actions: Send Message (pick Otto or an expert, then say or type the message; the app opens with it ready to send), Start Dictation (opens a chat that is already listening, with Otto unless you pick someone) and List Experts (your team, to pass on to Send Message).
 - **Connecting services:** when Otto or an expert needs a service, the chat shows a card with one row per service: sign in, add a key or login, reconnect, or allow an expert to use an account you already have. Once every row is connected, the chat carries on by itself after a sign-in from the card; a card whose accounts were already there, or one setting up a trigger, shows Continue instead. For Ayrshare, link your social accounts in the in-app browser, then tap Continue in chat. ChatGPT (Codex) shows a code to enter on ChatGPT's page and marks the row connected after sign-in.
 - **Approvals:** when Otto or an expert asks before acting, the chat shows the oldest waiting request just above the composer: what it wants to do and its first inputs, with Approve and Reject (Release and Keep it out for a read held back because it carries instructions). Tap it for the request in a sheet, every input with each list in full, though the server may shorten a very long input. When the server offers it, the sheet can also stop asking for that action, in this chat, in every chat with that expert, or across your team; a read held back or a request to spend never offers this. An answer leaves a short receipt and the chat carries on by itself once nothing else waits, unless the chat still has a question open for you, when it waits for that answer; with others still waiting, Continue now carries on with what you answered. A request answered on the web or on Home shows "Answered elsewhere".
 - **Images and visual answers:** images in a reply show inline, and a tap opens one full screen. Files from your workspace load at once with your sign-in; an image from another site shows its address first and loads when you tap it. When Otto answers with cards, as on the web, the chat draws them natively: headline numbers, charts, workflow steps, images, timelines, tables and options to tap, which send the option as your reply.
@@ -86,6 +87,12 @@ Push needs a development or store build on a real phone. A simulator gets no pus
 
 The newest registration owns a phone's token, so the app registers again each time it opens. That way the account signed in on the phone in hand gets its pushes.
 
+### Siri and Shortcuts
+
+The actions are App Intents in the app itself, not an extension. `plugins/app-intents/withAppIntents.js` copies the Swift in `plugins/app-intents/swift` into the app target at prebuild. They need a development or store build of version 0.4.0 or later; Expo Go has none.
+
+Each action only opens the prompt link, so the app treats it as it treats any link. Send Message and Start Dictation list the team from `shortcut-experts.json`, a copy the app writes to its own Documents folder each time it loads your team (ids, names and roles, no token) and deletes at sign-out.
+
 ## Environment
 
 Set these in `.env.local` (see `.env.example`). Trailing slashes are dropped.
@@ -138,7 +145,7 @@ Builds read the profile's `env` in `eas.json`, then the EAS environment named by
 
 ### Over-the-air updates
 
-A JavaScript-only fix can reach phones without a store release. Each profile builds on its own channel (`dev`, `production`), and an update only reaches builds of the same `version` (the `appVersion` runtime policy), so any native change needs a new version and a store build.
+A JavaScript-only fix can reach phones without a store release. Each profile builds on its own channel (`dev`, `production`), and an update only reaches builds of the same `version` (the `appVersion` runtime policy), so any native change needs a new version and a store build. Version 0.4.0 is one: it adds the Siri and Shortcuts actions, so 0.3.x phones get no update until they install the 0.4.0 store build. The prompt link itself is JavaScript.
 
 ```sh
 pnpm update:production   # or pnpm update:dev
@@ -175,6 +182,9 @@ CI (`.github/workflows/platform-mobile-app-ci.yml`) runs lint, types and tests o
 - A connect card that also asks for details, and a connect that hits a paywall, send you to the web to finish.
 - A routine's run history starts with this version of the backend; runs from before it don't show.
 - An image from another site in a reply waits for a tap before it loads, since its address could carry data out. Videos in replies show as their names.
+- Siri and Shortcuts never send a message by themselves: Send Message opens the chat with the message ready, and you tap send. Any app or web page can open the prompt link, so the app never sends from it.
+- Siri can't take an expert's name in the first sentence ("Message Mina in AutoGPT"); it asks who the message is for. The actions offer the team as the app last loaded it, so open the app once after hiring someone.
+- The Siri and Shortcuts actions are iPhone only; on Android, only the link works.
 - Only `http` and `https` links open.
 - Plain HTTP only works in development; release builds need HTTPS.
 - If the server can't be reached for the plan check, the app lets you in; the server still refuses chats and runs for an account with no plan, and the app checks again when it does.

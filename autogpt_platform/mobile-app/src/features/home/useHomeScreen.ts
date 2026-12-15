@@ -13,6 +13,7 @@ import { ApiError } from "@/lib/api/client";
 import { expertKeys, listExperts } from "@/lib/api/experts";
 import { getHome, homeKeys } from "@/lib/api/home";
 import { isSessionGone, signOut } from "@/lib/session";
+import { releaseHeldPrompt, useHeldPrompt } from "@/features/promptLink/heldPrompt";
 
 import { areaPrompts } from "./areaPrompts";
 import { recipientFromParam } from "./openHome";
@@ -23,6 +24,8 @@ import {
   ottoWording,
 } from "./helpers";
 import { startChat } from "./startChat";
+
+const LINKED_EXPERT_GONE = "That expert isn't on your team, so this goes to Otto.";
 
 const FALLBACK_PROMPTS = [
   "Plan my week",
@@ -47,6 +50,19 @@ export function useHomeScreen() {
     setHandledAt(params.at);
     setSelectedID(recipientFromParam(params.recipient));
   }
+  // A prompt link (Siri, Shortcuts, any app) picks the recipient and fills
+  // the composer once per link; a new key starts the composer afresh with it.
+  const linked = useHeldPrompt();
+  const [appliedLinkID, setAppliedLinkID] = useState<number | null>(null);
+  const [draft, setDraft] = useState<{ key: number; text: string; dictate: boolean } | null>(
+    null,
+  );
+  if (linked && linked.id !== appliedLinkID) {
+    setAppliedLinkID(linked.id);
+    setSelectedID(linked.expertID);
+    setDraft({ key: linked.id, text: linked.text, dictate: linked.dictate });
+    setError(null);
+  }
   // Asked once, the first time Home opens after sign-in; Settings changes it later.
   const [asksConsent, setAsksConsent] = useState(
     () => hasAnalyticsKey() && readConsent() === "unset",
@@ -65,6 +81,18 @@ export function useHomeScreen() {
   const suggested = (data ?? []).filter(Boolean).slice(0, 6).map(ottoWording);
   const team = experts.data ?? [];
   const selected = team.find((expert) => expert.id === selectedID) ?? null;
+  // Only a list fetched since the link came in can say the expert has gone.
+  const isLinkedExpertGone =
+    linked !== null &&
+    selectedID !== null &&
+    selectedID === linked.expertID &&
+    experts.isSuccess &&
+    experts.dataUpdatedAt >= linked.at &&
+    !selected;
+  if (isLinkedExpertGone) {
+    setSelectedID(null);
+    setError(LINKED_EXPERT_GONE);
+  }
   // The suggestions come from what Otto knows about the user's business; an
   // expert gets starters for their own area instead.
   const ottoPrompts = suggested.length > 0 ? suggested : FALLBACK_PROMPTS;
@@ -131,6 +159,7 @@ export function useHomeScreen() {
       if (expertID === undefined) return false;
       await startChat(text, expertID ?? undefined, files.readyFiles);
       files.clear();
+      releaseHeldPrompt();
       return true;
     } catch (caught) {
       if (isSessionGone(caught)) {
@@ -154,6 +183,7 @@ export function useHomeScreen() {
     selected,
     select,
     placeholder: inputPlaceholder(selected, hasExistingWork(dashboard)),
+    draft,
     rows,
     hasDashboard: dashboard !== undefined,
     asksConsent,
