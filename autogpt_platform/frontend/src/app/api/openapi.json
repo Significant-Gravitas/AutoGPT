@@ -4003,6 +4003,9 @@
           "422": {
             "description": "Invalid request, or detail `email_undeliverable`: the mail provider won't deliver to this address"
           },
+          "429": {
+            "description": "Too many emails to this address, or in total"
+          },
           "503": {
             "description": "Service-token verification is not configured"
           }
@@ -9748,6 +9751,232 @@
           },
           "503": {
             "description": "The reset did not finish; it is safe to retry"
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines": {
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "List Expert Routines",
+        "description": "Every routine the expert has, switched on or off.",
+        "operationId": "list_expert_routines",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/ExpertRoutine" },
+                  "title": "Response List Expert Routines"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}": {
+      "delete": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Delete Expert Routine",
+        "operationId": "delete_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": {
+            "description": "It was not removed; it is safe to try again"
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}/disable": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Disable Expert Routine",
+        "description": "Switch a routine off, keeping it to switch back on later.",
+        "operationId": "disable_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExpertRoutine" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}/enable": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Enable Expert Routine",
+        "description": "Switch a routine back on as it was last set up.",
+        "operationId": "enable_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExpertRoutine" }
+              }
+            }
+          },
+          "400": {
+            "description": "It can't run as it stands, e.g. a past time"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "409": { "description": "It has questions to answer first, in chat" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}/runs": {
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "List Expert Routine Runs",
+        "description": "The routine's latest runs, newest first, each running, succeeded or\nfailed, with why it failed.",
+        "operationId": "list_expert_routine_runs",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/RoutineRun" },
+                  "title": "Response List Expert Routine Runs"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
           }
         }
       }
@@ -29319,6 +29548,81 @@
         "title": "ExpertResetResult",
         "description": "What one reset did."
       },
+      "ExpertRoutine": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "expert_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Expert Id"
+          },
+          "key": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Key"
+          },
+          "title": { "type": "string", "title": "Title" },
+          "prompt": { "type": "string", "title": "Prompt" },
+          "crons": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Crons",
+            "default": []
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At"
+          },
+          "asks": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Asks",
+            "default": []
+          },
+          "session_mode": {
+            "type": "string",
+            "title": "Session Mode",
+            "default": "THREAD"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "TEMPLATE"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "customized": {
+            "type": "boolean",
+            "title": "Customized",
+            "default": false
+          },
+          "grants_credentials": {
+            "type": "boolean",
+            "title": "Grants Credentials",
+            "default": false
+          },
+          "credential_pins": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CredentialPin"
+            },
+            "type": "object",
+            "title": "Credential Pins",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "required": ["id", "title", "prompt"],
+        "title": "ExpertRoutine",
+        "description": "Standing work done unattended, as the API and the fire path see it.\n\nA template's row is a proposal; a hire's row is that proposal until\nsomebody switches it on. A row the owner dictated is neither — it is\nalready theirs."
+      },
       "ExpertRun": {
         "properties": {
           "execution_id": { "type": "string", "title": "Execution Id" },
@@ -38514,6 +38818,39 @@
         "type": "object",
         "required": ["store_listing_version_id", "is_approved", "comments"],
         "title": "ReviewSubmissionRequest"
+      },
+      "RoutineRun": {
+        "properties": {
+          "turn_id": { "type": "string", "title": "Turn Id" },
+          "status": {
+            "type": "string",
+            "enum": ["running", "succeeded", "failed"],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Reason"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ended At"
+          }
+        },
+        "type": "object",
+        "required": ["turn_id", "status", "started_at"],
+        "title": "RoutineRun"
       },
       "RunningExecutionDetail": {
         "properties": {

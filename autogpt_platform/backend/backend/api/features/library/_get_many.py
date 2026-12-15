@@ -7,6 +7,7 @@ from pydantic import BaseModel
 import backend.api.features.library.model as library_model
 import backend.data.graph as graph_db
 from backend.data.includes import library_agent_include
+from backend.util.exceptions import SubGraphsTooLargeError
 
 from ._schedule_info import _fetch_schedule_info
 from .db import _fetch_execution_counts, _fetch_store_listing
@@ -97,6 +98,9 @@ async def _load_details(
                 _fetch_store_listing(row.AgentGraph.id),
                 graph_db.get_sub_graphs(row.AgentGraph),
             )
+    except SubGraphsTooLargeError:
+        # Already reported where the bound was hit, with the measurement.
+        return None
     except Exception as e:
         logger.error(f"Error loading LibraryAgent #{row.id}: {e}")
         return None

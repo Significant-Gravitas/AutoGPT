@@ -413,6 +413,7 @@ class RunAgentTool(BaseTool):
                     "Please provide either a username_agent_slug "
                     "(format 'username/agent-name') or a library_agent_id"
                 ),
+                error="missing_identifier",
                 session_id=session_id,
             ).from_outside()
 
@@ -453,6 +454,7 @@ class RunAgentTool(BaseTool):
             if has_library_id and library_agent is None:
                 return ErrorResponse(
                     message=f"Library workflow '{params.library_agent_id}' not found",
+                    error="agent_not_found",
                     session_id=session_id,
                 ).from_outside()
             if not graph:
@@ -463,6 +465,7 @@ class RunAgentTool(BaseTool):
                 )
                 return ErrorResponse(
                     message=f"Workflow '{identifier}' not found",
+                    error="agent_not_found",
                     session_id=session_id,
                 ).from_outside()
             scope_error = await require_installed_workflow(
@@ -1669,7 +1672,11 @@ async def _agent_graph(
     username, agent_name = params.username_agent_slug.split("/", 1)
     # Only an approved listing resolves by slug, and a listing is public: the
     # caller's own workflow runs from here too, whichever org it belongs to.
-    graph, _ = await fetch_graph_from_store_slug(username, agent_name)
+    try:
+        graph, _ = await fetch_graph_from_store_slug(username, agent_name)
+    except NotFoundError:
+        # The listing names a version that is no longer available.
+        return None, None
     return graph, None
 
 

@@ -31,6 +31,7 @@ from backend.util.exceptions import (
     DatabaseError,
     NotFoundError,
     PreconditionFailed,
+    SubGraphsTooLargeError,
 )
 from backend.util.settings import Settings
 from backend.util.sql import escape_like
@@ -428,7 +429,9 @@ async def get_available_graph(
         graph.clear_auto_credentials()
         return graph
 
-    except NotFoundError:
+    except (NotFoundError, SubGraphsTooLargeError):
+        # Both are answered by the global handlers, as 404 and 400; wrapping
+        # either in a DatabaseError would answer 500 and log a second event.
         raise
     except Exception as e:
         logger.error(f"Error getting agent: {e}")
@@ -1641,7 +1644,9 @@ async def review_store_submission(
             reviewed_submission
         )
 
-    except (NotFoundError, PreconditionFailed, ConflictError):
+    except (NotFoundError, PreconditionFailed, ConflictError, SubGraphsTooLargeError):
+        # Each has a global handler; wrapping one in a DatabaseError would answer
+        # 500 instead and log a second event.
         raise
     except Exception as e:
         logger.error(f"Could not create store submission review: {e}")

@@ -657,7 +657,14 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
 
     run.assert_not_called()
     assert result.isError
-    assert "Folder 'folder-1' not found" in result.content[0].text
+    # The answer to an id that names nothing, worded as the library's own
+    # folder lookup words it, so it doesn't reveal the folder exists in
+    # another organization.
+    assert json.loads(result.content[0].text) == {
+        "type": "error",
+        "message": "Folder #folder-1 not found",
+        "error": "folder_not_found",
+    }
     library.return_value.get_folder.assert_awaited_once_with("folder-1", "user-1")
 
 
@@ -818,6 +825,68 @@ async def test_a_result_leaves_out_the_session_made_for_the_call(
     reply = json.loads(result.content[0].text)
     assert reply["type"] == ("error" if fails else "folder_deleted"), reply
     assert "session_id" not in reply
+
+
+async def test_a_padded_id_reaches_the_tool_as_it_was_checked(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """The organization check reads an id stripped, so the tool gets it
+    stripped too: a padded id would pass the check and then miss."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("list_folders")),
+    )
+    execute = mocker.patch.object(
+        type(TOOL_REGISTRY["list_folders"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
+
+    await _call("list_folders", {"parent_id": "  folder-1 "})
+
+    assert no_tenancy_lookups.await_args.args[1]["parent_id"] == "folder-1"
+    assert execute.await_args.kwargs["parent_id"] == "folder-1"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "blank"),
+    [
+        (
+            "move_folder",
+            {"folder_id": "folder-1", "target_parent_id": "   "},
+            "target_parent_id",
+        ),
+        (
+            "move_agents_to_folder",
+            {"agent_ids": ["agent-1"], "folder_id": "   "},
+            "folder_id",
+        ),
+    ],
+)
+async def test_a_blank_folder_target_reaches_the_tool_as_sent(
+    mocker: pytest_mock.MockerFixture,
+    no_tenancy_lookups: mock.AsyncMock,
+    tool: str,
+    args: dict[str, Any],
+    blank: str,
+):
+    """A blank target names no folder, and the tool looks it up and answers
+    not found; stripped to "", it would read as no folder and write one."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes(tool)),
+    )
+    execute = mocker.patch.object(
+        type(TOOL_REGISTRY[tool]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
+
+    await _call(tool, args)
+
+    assert execute.await_args.kwargs[blank] == "   "
 
 
 async def test_a_client_gets_full_links_to_the_app(
