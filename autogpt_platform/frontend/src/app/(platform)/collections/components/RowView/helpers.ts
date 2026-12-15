@@ -97,7 +97,7 @@ function shown(column: TableColumn | undefined, value: unknown) {
     column?.type === "link"
       ? asList(value).map(String).join(", ")
       : column &&
-          column.type !== "url" &&
+          column.type !== "text.url" &&
           (column.type !== "checkbox" || typeof value === "boolean")
         ? cellText(column, value)
         : String(value);

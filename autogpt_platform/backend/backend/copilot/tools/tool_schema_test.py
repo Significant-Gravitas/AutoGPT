@@ -362,13 +362,17 @@ from ._test_data import make_session
 # branch merged with SECRT-3756 at 8aa0a816177 (96 tools):
 #     merged tree                                 88,548
 #     + headroom                       +300       88,848
-# Raised for collection links, notes and history (SECRT-3808), behind the same flag.
-# Measured on that branch merged with its base at 2ca94783bd8 (96 tools):
-#     merged tree                                 88,771
-#     + headroom                       +300       89,071
+# Its links between rows (SECRT-3808) add link fields and owned-row deletes. Measured
+# on that branch merged with SECRT-3756 at b3996f1605c (96 tools):
+#     merged tree                                 88,757
+#     + headroom                       +300       89,057
+# Its row view (SECRT-3808) adds notes, history and a row's details. Measured on that
+# branch merged with SECRT-3808 at 0b132651fec (96 tools):
+#     merged tree                                 88,875
+#     + headroom                       +300       89,175
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 89_071
+_CHAR_BUDGET = 89_175
 
 
 @pytest.fixture(scope="module")
@@ -631,9 +635,17 @@ def test_total_schema_char_budget() -> None:
 # branch merged with SECRT-3756 at 8aa0a816177:
 #     merged tree                                 79,746
 #     + headroom                       +300       80,046
+# Its links between rows (SECRT-3808) add link fields and owned-row deletes. Measured
+# on that branch merged with SECRT-3756 at b3996f1605c:
+#     merged tree                                 79,945
+#     + headroom                       +300       80,245
+# Its row view (SECRT-3808) adds notes, history and a row's details. Measured on that
+# branch merged with SECRT-3808 at 0b132651fec:
+#     merged tree                                 80,056
+#     + headroom                       +300       80,356
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_SESSION_WIRE_BUDGET = 80_046
+_SESSION_WIRE_BUDGET = 80_356
 
 
 def test_largest_declared_session_wire_budget() -> None:

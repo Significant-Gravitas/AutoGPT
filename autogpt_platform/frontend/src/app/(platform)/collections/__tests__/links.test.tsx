@@ -284,3 +284,106 @@ test("a row that one other row belongs to says so in the singular", async () => 
     within(ask).getByText("1 row belongs to it, and goes with it."),
   ).toBeDefined();
 });
+
+test("a delete that finishes keeps another row's open confirmation", async () => {
+  const pilot = {
+    ...ANNUAL,
+    id: "r2",
+    key: "Pilot",
+    values: { deal: "Pilot" },
+  };
+  let finishAnnual: () => void = () => {};
+  const annualDeleted = new Promise<void>((resolve) => {
+    finishAnnual = resolve;
+  });
+  let annualGone = false;
+  serve([]);
+  server.use(
+    http.get(`${BASE}/rows`, () =>
+      HttpResponse.json({
+        rows: annualGone ? [pilot] : [ANNUAL, pilot],
+        total: annualGone ? 1 : 2,
+      }),
+    ),
+    http.delete(`${BASE}/rows/:rowID`, async ({ params, request }) => {
+      const children = params.rowID === "r1" ? 2 : 1;
+      if (new URL(request.url).searchParams.get("with_children") !== "true") {
+        return HttpResponse.json(
+          { detail: "Deleting the row would also delete rows", children },
+          { status: 409 },
+        );
+      }
+      await annualDeleted;
+      annualGone = true;
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  render(<CollectionViewPage />);
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Delete Annual plan" }),
+  );
+  const annual = await screen.findByRole("dialog", {
+    name: "Delete Annual plan?",
+  });
+  await userEvent.click(
+    within(annual).getByRole("button", { name: "Delete all" }),
+  );
+  await userEvent.click(within(annual).getByRole("button", { name: "Cancel" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Delete Annual plan?" }),
+    ).toBeNull(),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Delete Pilot" }));
+  await screen.findByRole("dialog", { name: "Delete Pilot?" });
+  finishAnnual();
+
+  // Annual plan's delete lands after Pilot's question opened; the question stays.
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Delete Annual plan" }),
+    ).toBeNull(),
+  );
+  expect(screen.getByRole("dialog", { name: "Delete Pilot?" })).toBeDefined();
+});
+
+test("using a held link value leaves focus on the picker, not a Remove button", async () => {
+  const held = {
+    ...ANNUAL,
+    pending: { company: "c2" },
+    pending_from: {
+      company: {
+        writer: "workflow:g1",
+        writer_name: "CRM sync",
+        at: "2026-11-21T10:00:00Z",
+        titles: ["Brightline"],
+      },
+    },
+  };
+  serve([]);
+  server.use(
+    http.get(`${BASE}/rows`, () =>
+      HttpResponse.json({ rows: [held], total: 1, waiting: 1 }),
+    ),
+    http.post(`${BASE}/rows/:rowID/accept`, () =>
+      HttpResponse.json({ ...ANNUAL, revision: 4 }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "CRM sync wrote a newer company of Annual plan",
+    }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Use Brightline" }),
+  );
+
+  await waitFor(() =>
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Choose company of Annual plan",
+    ),
+  );
+});

@@ -66,7 +66,7 @@ test("a changed address shows in full, not only its host", () => {
       site: { old: "https://example.com/old", new: "https://example.com/new" },
     },
   } as unknown as RowChange;
-  const site = { field: "site", type: "url" } as TableColumn;
+  const site = { field: "site", type: "text.url" } as TableColumn;
 
   expect(changeLines(change, [site])).toEqual([
     "You changed site from https://example.com/old to https://example.com/new",

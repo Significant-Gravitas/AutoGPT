@@ -4,7 +4,7 @@ import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
-import type { TableRow } from "../../CollectionTable/helpers";
+import { fieldValue, type TableRow } from "../../CollectionTable/helpers";
 
 interface Props {
   collectionID: string;
@@ -84,6 +84,8 @@ export function RelatedList({
 }
 
 function relatedTitle(related: RelatedRows, row: TableRow) {
-  const value = related.title_field ? row.values[related.title_field] : null;
+  const value = related.title_field
+    ? fieldValue(row, related.title_field)
+    : null;
   return (typeof value === "string" && value) || row.key || "Untitled";
 }

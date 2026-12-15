@@ -49,6 +49,7 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
               variant="ghost"
               shape="sharp"
               aria-label={`Choose ${label}`}
+              data-cell-control
             >
               {canAdd ? "Choose" : "Change"}
             </Button>

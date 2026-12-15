@@ -12,6 +12,7 @@ from backend.util.test import SpinTestServer
 
 from . import db, history, notes
 from .model import (
+    OWNER,
     CollectionError,
     CollectionNotFoundError,
     FieldSpec,
@@ -44,6 +45,7 @@ async def ledger(user_id: str) -> str:
             FieldSpec(name="memo", type=TEXT),
         ],
         key_field="invoice",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id, "Invoices", [{"invoice": "INV-7", "amount": 3400}], writer=SYNC
@@ -233,8 +235,11 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
         "Companies",
         [FieldSpec(name="domain", type=TEXT), FieldSpec(name="name", type=TEXT)],
         key_field="domain",
+        writer=OWNER,
     )
-    await db.change_schema(user_id, companies.id, SchemaChange(title_field="name"))
+    await db.change_schema(
+        user_id, companies.id, SchemaChange(title_field="name"), writer=OWNER
+    )
     await db.write_rows(
         user_id,
         "Companies",
@@ -249,6 +254,7 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
             FieldSpec(name="company", type=LINK, target=companies.id),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
@@ -272,7 +278,11 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
 
 async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str):
     companies = await db.create_collection(
-        user_id, "Companies", [FieldSpec(name="domain", type=TEXT)], key_field="domain"
+        user_id,
+        "Companies",
+        [FieldSpec(name="domain", type=TEXT)],
+        key_field="domain",
+        writer=OWNER,
     )
     await db.create_collection(
         user_id,
@@ -282,6 +292,7 @@ async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str)
             FieldSpec(name="company", type=LINK, target=companies.id),
         ],
         key_field="deal",
+        writer=OWNER,
     )
     for deal in ("Annual plan", "Pilot"):
         await db.write_rows(
@@ -302,7 +313,11 @@ async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str)
 
 async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str):
     invoices = await db.create_collection(
-        user_id, "Invoices", [FieldSpec(name="invoice", type=TEXT)], key_field="invoice"
+        user_id,
+        "Invoices",
+        [FieldSpec(name="invoice", type=TEXT)],
+        key_field="invoice",
+        writer=OWNER,
     )
     await db.write_rows(
         user_id, "Invoices", [{"invoice": "INV-7"}, {"invoice": "INV-8"}], writer=SYNC
@@ -314,6 +329,7 @@ async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str)
             FieldSpec(name="line", type=TEXT),
             FieldSpec(name="invoice", type=LINK, target=invoices.id, owns=True),
         ],
+        writer=OWNER,
     )
     await db.write_rows(
         user_id,
