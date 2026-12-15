@@ -1,6 +1,7 @@
 import json
 import logging
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import cast
@@ -2607,31 +2608,12 @@ async def test_migrate_webhook_presets_rekeys_input_mask(mocker):
 
 @pytest.mark.asyncio
 async def test_a_version_move_rekeys_only_the_trigger_config_row(
-    server: SpinTestServer,
+    triggered_preset_setup: tuple[str, str, str],
 ):
     """On Postgres: a graph input named with the mask prefix is not the trigger
     config, so it keeps its name while the config row moves to the new node, and
     a preset another activation moved past this version keeps its key."""
-    user_id = str(uuid.uuid4())
-    await get_or_create_user({"sub": user_id, "email": f"rekey-{user_id}@example.com"})
-    graph_id = str(uuid.uuid4())
-    for version in (1, 2, 3):
-        await prisma.models.AgentGraph.prisma().create(
-            data={"id": graph_id, "version": version, "userId": user_id}
-        )
-    webhook = await prisma.models.IntegrationWebhook.prisma().create(
-        data={
-            "userId": user_id,
-            "provider": "generic_webhook",
-            "credentialsId": "",
-            "webhookType": "plain",
-            "resource": "",
-            "events": [],
-            "config": "{}",
-            "secret": "",
-            "providerWebhookId": "",
-        }
-    )
+    user_id, graph_id, webhook_id = triggered_preset_setup
     preset, bumped = [
         await prisma.models.AgentPreset.prisma().create(
             data={
@@ -2640,7 +2622,7 @@ async def test_a_version_move_rekeys_only_the_trigger_config_row(
                 "userId": user_id,
                 "agentGraphId": graph_id,
                 "agentGraphVersion": 1,
-                "webhookId": webhook.id,
+                "webhookId": webhook_id,
             }
         )
         for name in ("p", "bumped")
@@ -2681,38 +2663,26 @@ async def test_a_version_move_rekeys_only_the_trigger_config_row(
         )
         return await move_presets(self, *args, **kwargs)
 
-    try:
-        with (
-            patch.object(db.graph_db, "get_graph", AsyncMock(return_value=old_graph)),
-            patch.object(
-                prisma.actions.AgentNodeExecutionInputOutputActions,
-                "find_many",
-                refuse_load,
-            ),
-            patch.object(
-                prisma.actions.AgentPresetActions,
-                "update_many",
-                move_after_a_concurrent_activation,
-            ),
-        ):
-            result = await db.migrate_webhook_presets_to_new_version(user_id, new_graph)
-        rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
-            where={"agentPresetId": preset.id}
-        )
-        bumped_rows = (
-            await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
-                where={"agentPresetId": bumped.id}
-            )
-        )
-    finally:
-        await prisma.models.AgentNodeExecutionInputOutput.prisma().delete_many(
-            where={"agentPresetId": {"in": [preset.id, bumped.id]}}
-        )
-        await prisma.models.AgentPreset.prisma().delete_many(
-            where={"id": {"in": [preset.id, bumped.id]}}
-        )
-        await prisma.models.IntegrationWebhook.prisma().delete(where={"id": webhook.id})
-        await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
+    with (
+        patch.object(db.graph_db, "get_graph", AsyncMock(return_value=old_graph)),
+        patch.object(
+            prisma.actions.AgentNodeExecutionInputOutputActions,
+            "find_many",
+            refuse_load,
+        ),
+        patch.object(
+            prisma.actions.AgentPresetActions,
+            "update_many",
+            move_after_a_concurrent_activation,
+        ),
+    ):
+        result = await db.migrate_webhook_presets_to_new_version(user_id, new_graph)
+    rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
+        where={"agentPresetId": preset.id}
+    )
+    bumped_rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
+        where={"agentPresetId": bumped.id}
+    )
 
     new_key = library_model.node_input_mask_key("newnode2-x")
     assert result.migrated_count == 1
@@ -2728,31 +2698,12 @@ async def test_a_version_move_rekeys_only_the_trigger_config_row(
 
 @pytest.mark.asyncio
 async def test_a_move_past_an_intermediate_one_leaves_the_key_on_its_own_version(
-    server: SpinTestServer,
+    triggered_preset_setup: tuple[str, str, str],
 ):
     """On Postgres: when another activation moves a preset to a version in
     between mid-move, the preset's stored key still names the trigger node of
     the version it ends up pinned to, so webhook delivery unwraps its config."""
-    user_id = str(uuid.uuid4())
-    await get_or_create_user({"sub": user_id, "email": f"midmove-{user_id}@x.com"})
-    graph_id = str(uuid.uuid4())
-    for version in (1, 2, 3):
-        await prisma.models.AgentGraph.prisma().create(
-            data={"id": graph_id, "version": version, "userId": user_id}
-        )
-    webhook = await prisma.models.IntegrationWebhook.prisma().create(
-        data={
-            "userId": user_id,
-            "provider": "generic_webhook",
-            "credentialsId": "",
-            "webhookType": "plain",
-            "resource": "",
-            "events": [],
-            "config": "{}",
-            "secret": "",
-            "providerWebhookId": "",
-        }
-    )
+    user_id, graph_id, webhook_id = triggered_preset_setup
     preset = await prisma.models.AgentPreset.prisma().create(
         data={
             "name": "p",
@@ -2760,7 +2711,7 @@ async def test_a_move_past_an_intermediate_one_leaves_the_key_on_its_own_version
             "userId": user_id,
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
-            "webhookId": webhook.id,
+            "webhookId": webhook_id,
         }
     )
     # reassign_ids() gives each version its own trigger node, so each version
@@ -2795,26 +2746,18 @@ async def test_a_move_past_an_intermediate_one_leaves_the_key_on_its_own_version
             await db.migrate_webhook_presets_to_new_version(user_id, version_of(2))
         return version_of(1)
 
-    try:
-        with patch.object(
-            db.graph_db,
-            "get_graph",
-            AsyncMock(side_effect=resolve_after_an_intermediate_move),
-        ):
-            await db.migrate_webhook_presets_to_new_version(user_id, version_of(3))
-        moved = await prisma.models.AgentPreset.prisma().find_unique(
-            where={"id": preset.id}
-        )
-        rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
-            where={"agentPresetId": preset.id}
-        )
-    finally:
-        await prisma.models.AgentNodeExecutionInputOutput.prisma().delete_many(
-            where={"agentPresetId": preset.id}
-        )
-        await prisma.models.AgentPreset.prisma().delete(where={"id": preset.id})
-        await prisma.models.IntegrationWebhook.prisma().delete(where={"id": webhook.id})
-        await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
+    with patch.object(
+        db.graph_db,
+        "get_graph",
+        AsyncMock(side_effect=resolve_after_an_intermediate_move),
+    ):
+        await db.migrate_webhook_presets_to_new_version(user_id, version_of(3))
+    moved = await prisma.models.AgentPreset.prisma().find_unique(
+        where={"id": preset.id}
+    )
+    rows = await prisma.models.AgentNodeExecutionInputOutput.prisma().find_many(
+        where={"agentPresetId": preset.id}
+    )
 
     assert moved_midway and moved
     # What delivery does: read the config under the key of the trigger node of
@@ -2824,6 +2767,45 @@ async def test_a_move_past_an_intermediate_one_leaves_the_key_on_its_own_version
         node_by_version[moved.agentGraphVersion],
     )
     assert trigger_config == {"repo": "a/b"}
+
+
+@pytest.fixture
+async def triggered_preset_setup(
+    server: SpinTestServer,
+) -> AsyncIterator[tuple[str, str, str]]:
+    """On Postgres: a user, three versions of one graph and a webhook for the
+    preset-move tests, with everything a move touches deleted afterwards."""
+    user_id = str(uuid.uuid4())
+    await get_or_create_user({"sub": user_id, "email": f"move-{user_id}@example.com"})
+    graph_id = str(uuid.uuid4())
+    for version in (1, 2, 3):
+        await prisma.models.AgentGraph.prisma().create(
+            data={"id": graph_id, "version": version, "userId": user_id}
+        )
+    webhook = await prisma.models.IntegrationWebhook.prisma().create(
+        data={
+            "userId": user_id,
+            "provider": "generic_webhook",
+            "credentialsId": "",
+            "webhookType": "plain",
+            "resource": "",
+            "events": [],
+            "config": "{}",
+            "secret": "",
+            "providerWebhookId": "",
+        }
+    )
+    try:
+        yield user_id, graph_id, webhook.id
+    finally:
+        await prisma.models.AgentNodeExecutionInputOutput.prisma().delete_many(
+            where={"AgentPreset": {"is": {"agentGraphId": graph_id}}}
+        )
+        await prisma.models.AgentPreset.prisma().delete_many(
+            where={"agentGraphId": graph_id}
+        )
+        await prisma.models.IntegrationWebhook.prisma().delete(where={"id": webhook.id})
+        await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
 
 
 @pytest.mark.asyncio
