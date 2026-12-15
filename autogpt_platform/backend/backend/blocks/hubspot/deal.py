@@ -145,8 +145,12 @@ class HubSpotGetDealBlock(Block):
         deal = response.json()
         associations = deal.get("associations") or {}
         yield "deal", deal
-        yield "contact_ids", _associated_ids(associations, "contacts")
-        yield "company_ids", _associated_ids(associations, "companies")
+        yield "contact_ids", await _associated_ids(
+            credentials, input_data.deal_id, associations, "contacts"
+        )
+        yield "company_ids", await _associated_ids(
+            credentials, input_data.deal_id, associations, "companies"
+        )
         yield "status", "retrieved"
 
 
@@ -326,9 +330,24 @@ def _deal_url(deal_id: str) -> str:
     return f"{DEALS_URL}/{quote(deal_id, safe='')}"
 
 
-def _associated_ids(associations: dict[str, Any], object_type: str) -> list[str]:
-    # HubSpot lists a record once per association type, so an ID can repeat.
-    results = (associations.get(object_type) or {}).get("results", [])
+async def _associated_ids(
+    credentials: HubSpotCredentials,
+    deal_id: str,
+    associations: dict[str, Any],
+    object_type: str,
+) -> list[str]:
+    # HubSpot inlines 100 and pages the rest, and lists a record once per
+    # association type, so an ID can repeat.
+    page = associations.get(object_type) or {}
+    results = list(page.get("results", []))
+    while after := ((page.get("paging") or {}).get("next") or {}).get("after"):
+        response = await Requests().get(
+            f"{_deal_url(deal_id)}/associations/{object_type}",
+            headers=_headers(credentials),
+            params={"after": after},
+        )
+        page = response.json()
+        results += page.get("results", [])
     return list(dict.fromkeys(str(r["id"]) for r in results))
 
 

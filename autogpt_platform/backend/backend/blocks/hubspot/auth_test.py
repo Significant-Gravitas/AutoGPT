@@ -101,14 +101,21 @@ def test_oauth_is_offered_next_to_the_api_key_when_configured(hubspot_oauth_env)
         (HubSpotCompanyBlock, _auth.COMPANY_SCOPES),
         (HubSpotContactBlock, _auth.CONTACT_SCOPES),
         (HubSpotEngagementBlock, _auth.CONTACT_SCOPES),
-        (HubSpotDealBlock, _auth.DEAL_SCOPES),
-        (HubSpotGetDealBlock, _auth.DEAL_READ_SCOPES),
-        (HubSpotSearchDealsBlock, _auth.DEAL_READ_SCOPES),
+        (HubSpotDealBlock, {"crm.objects.deals.read", "crm.objects.deals.write"}),
+        (HubSpotGetDealBlock, {"crm.objects.deals.read"}),
+        (HubSpotSearchDealsBlock, {"crm.objects.deals.read"}),
         (
             HubSpotAssociateDealBlock,
-            _auth.DEAL_SCOPES | _auth.CONTACT_SCOPES | _auth.COMPANY_SCOPES,
+            {
+                "crm.objects.deals.read",
+                "crm.objects.deals.write",
+                "crm.objects.contacts.read",
+                "crm.objects.contacts.write",
+                "crm.objects.companies.read",
+                "crm.objects.companies.write",
+            },
         ),
-        (HubSpotDealPipelinesBlock, _auth.DEAL_READ_SCOPES),
+        (HubSpotDealPipelinesBlock, {"crm.objects.deals.read"}),
     ],
 )
 def test_credential_field_asks_for_a_token_hubspot_still_issues(block_cls, scopes):

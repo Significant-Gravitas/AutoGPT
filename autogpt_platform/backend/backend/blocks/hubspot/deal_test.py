@@ -94,6 +94,30 @@ async def test_get_asks_for_associations_and_lists_each_record_once(hubspot):
     assert outputs["status"] == "retrieved"
 
 
+async def test_get_reads_the_association_pages_past_the_first(hubspot):
+    request = hubspot(
+        "get",
+        {
+            "id": "123",
+            "associations": {
+                "contacts": {
+                    "results": [{"id": "3", "type": "deal_to_contact"}],
+                    "paging": {"next": {"after": "MTAw"}},
+                }
+            },
+        },
+    )
+    rest = Mock()
+    rest.json.return_value = {"results": [{"id": "4", "type": "deal_to_contact"}]}
+    request.side_effect = [request.return_value, rest]
+
+    outputs = await _run(HubSpotGetDealBlock(), deal_id="123")
+
+    assert outputs["contact_ids"] == ["3", "4"]
+    assert request.await_args.args == (f"{DEALS}/123/associations/contacts",)
+    assert request.await_args.kwargs["params"] == {"after": "MTAw"}
+
+
 async def test_get_of_a_deal_with_no_associations_lists_none(hubspot):
     hubspot("get", {"id": "123", "properties": {}})
 
