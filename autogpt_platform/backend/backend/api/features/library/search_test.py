@@ -149,40 +149,20 @@ def test_extract_lexical_keywords_empty_when_only_stopwords():
 
 
 @pytest.mark.parametrize(
-    "goal",
-    [
-        "goal " * 2_000,
-        ("and " * 128) + "youtube summarize video",
-        ("and " * 128) + ("x" * 513),
-        "x" * 513,
-    ],
-    ids=["long-sentence", "keywords-past-the-cut", "long-keyword", "one-long-word"],
+    "keywords",
+    ["youtube summarize video", "x" * (MAX_SEARCH_QUERY_LENGTH + 1)],
+    ids=["keywords past the cut", "one keyword past the bound"],
 )
 @pytest.mark.asyncio
-async def test_every_query_this_path_delegates_is_within_the_bound(goal: str):
-    """A goal is long by design, so this path bounds what it hands the engine
-    and the engine's own bound finds nothing left to report; an ERROR per goal
-    would bury the cuts that mean a search someone typed was shortened. Both
-    queries, because one extracted keyword can exceed the bound by itself."""
+async def test_this_path_hands_the_engine_its_goal_within_the_bound(keywords: str):
+    """A goal is long by design, so this path cuts what it hands the engine and
+    the engine's own bound finds nothing to report. The keywords are taken before
+    the cut, where a goal's own words can sit, and cut too, since one keyword can
+    exceed the bound by itself."""
     patcher, mock_shim = _patch_search(([], 0))
     with patcher:
-        await hybrid_search_library_agents(query=goal, user_id="u1")
+        await hybrid_search_library_agents(query="and " * 128 + keywords, user_id="u1")
 
     kwargs = mock_shim.unified_hybrid_search.await_args.kwargs
     assert len(kwargs["query"]) <= MAX_SEARCH_QUERY_LENGTH
-    assert len(kwargs["lexical_query"]) <= MAX_SEARCH_QUERY_LENGTH
-
-
-@pytest.mark.asyncio
-async def test_the_goals_keywords_survive_the_cut():
-    """A goal's own words can sit past the engine's character bound, so the
-    keywords are taken before it; otherwise the lexical query is stopwords."""
-    patcher, mock_shim = _patch_search(([], 0))
-    with patcher:
-        await hybrid_search_library_agents(
-            query=("and " * 128) + "youtube summarize video", user_id="u1"
-        )
-
-    kwargs = mock_shim.unified_hybrid_search.await_args.kwargs
-    assert kwargs["lexical_query"] == "youtube summarize video"
-    assert len(kwargs["query"]) <= MAX_SEARCH_QUERY_LENGTH
+    assert kwargs["lexical_query"] == keywords[:MAX_SEARCH_QUERY_LENGTH]

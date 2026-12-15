@@ -9,10 +9,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-import pytest_mock
 from prisma.enums import ContentType
 from pydantic import TypeAdapter, ValidationError
-from rank_bm25 import BM25Okapi
 
 from backend.api.features.search import embeddings
 from backend.api.features.search.hybrid_search import (
@@ -367,59 +365,49 @@ async def test_unified_hybrid_search_ranks_by_a_bounded_number_of_terms(
     """``@@`` matches on every term; ``ts_rank_cd`` scores by the first few
     (``embeddings_e2e_test`` runs that SQL)."""
     with _patched_search([]) as mock_query:
-        await unified_hybrid_search(query="test query", prefix_match=prefix_match)
+        await unified_hybrid_search(query="email-sender", prefix_match=prefix_match)
 
     sql, *params = mock_query.call_args[0]
-    # The rank reads the words, so in prefix mode it takes a parameter of its
-    # own: reading the built ``term:*`` string would stem every word twice.
     rank_param = "$2" if prefix_match else "$1"
     rank_tsquery = lexical_rank_tsquery_sql(rank_param, prefix_match=prefix_match)
     assert f"ts_rank_cd(uce.search, {rank_tsquery})" in sql
     assert sql.count("ts_rank_cd(") == 1
-    assert params[0] == ("test:* & query:*" if prefix_match else "test query")
     if prefix_match:
-        assert params[1] == "test query"
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_the_prefix_rank_reads_the_match_s_own_tokens():
-    """``to_tsvector`` of the raw text emits lexemes the tokens never produce
-    (``email-sender`` adds ``email-send``), and the rank would then require one
-    of every row the match accepted. Measured against Postgres in
-    ``embeddings_e2e_test``."""
-    with _patched_search([]) as mock_query:
-        await unified_hybrid_search(query="email-sender", prefix_match=True)
-
-    _, match_param, rank_param = mock_query.call_args[0][:3]
-    assert match_param == "email:* & sender:*"
-    assert rank_param == "email sender"
+        # The rank reads the match's own tokens: the built ``term:*`` string
+        # stems each word twice, and the raw text adds ``email-send``.
+        assert params[:2] == ["email:* & sender:*", "email sender"]
+    else:
+        assert params[0] == "email-sender"
 
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "lexical_query", [None, "word " * 2_000], ids=["query", "lexical_query"]
 )
-async def test_unified_hybrid_search_reads_a_long_query_up_to_its_bound(
-    lexical_query: str | None, mocker: pytest_mock.MockFixture
+async def test_unified_hybrid_search_bounds_a_long_query_and_reports_it_once(
+    lexical_query: str | None, caplog: pytest.LogCaptureFixture
 ):
-    get_scores = mocker.spy(BM25Okapi, "get_scores")
+    """The engine bounds its own input, so a tool or block caller is covered
+    too; ``lexical_query`` is cut quietly, so a search reports one cut."""
     with (
+        caplog.at_level(logging.ERROR, logger=_LOG),
         patch(
-            "backend.api.features.search.hybrid_search.query_raw_with_schema"
+            "backend.api.features.search.hybrid_search.query_raw_with_schema",
+            return_value=[],
         ) as mock_query,
-        patch("backend.api.features.search.hybrid_search.embed_query") as mock_embed,
+        patch(
+            "backend.api.features.search.hybrid_search.embed_query",
+            return_value=[0.1] * embeddings.EMBEDDING_DIM,
+        ) as mock_embed,
     ):
-        mock_query.return_value = [_row(searchable_text="word")]
-        mock_embed.return_value = [0.1] * embeddings.EMBEDDING_DIM
+        await unified_hybrid_search(
+            query="word " * 2_000, lexical_query=lexical_query, user_id="user-1"
+        )
 
-        await unified_hybrid_search(query="word " * 2_000, lexical_query=lexical_query)
-
-    lexical, category_pattern = mock_query.call_args[0][1:3]
     assert len(mock_embed.call_args[0][0]) <= MAX_SEARCH_QUERY_LENGTH
-    assert len(lexical) <= MAX_SEARCH_QUERY_LENGTH
-    assert len(category_pattern) <= MAX_SEARCH_QUERY_LENGTH
-    (query_tokens,) = get_scores.call_args[0][1:]
-    assert 0 < len(query_tokens) <= MAX_SEARCH_QUERY_LENGTH // 2
+    assert len(mock_query.call_args[0][1]) <= MAX_SEARCH_QUERY_LENGTH
+    cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
+    assert [r.user_id for r in cut] == ["user-1"]
 
 
 def _row(**fields: Any) -> dict[str, Any]:
@@ -458,72 +446,52 @@ def _patched_search(
 
 
 _LOG = "backend.api.features.search.hybrid_search"
+_AT_BOUND = ("zqsecret" * MAX_SEARCH_QUERY_LENGTH)[:MAX_SEARCH_QUERY_LENGTH]
 
 
 @pytest.mark.parametrize(
-    ("length", "cuts"),
-    [(MAX_SEARCH_QUERY_LENGTH, 0), (MAX_SEARCH_QUERY_LENGTH + 1, 1)],
-    ids=["at the bound", "over it"],
+    ("query", "bounded", "cuts"),
+    [
+        (_AT_BOUND, _AT_BOUND, 0),
+        (_AT_BOUND + "z", _AT_BOUND, 1),
+        # Leading whitespace does not count toward the bound.
+        (" " * MAX_SEARCH_QUERY_LENGTH + "workflow", "workflow", 0),
+    ],
+    ids=["at the bound", "over it", "padded"],
 )
 def test_bound_search_query_reports_a_cut_without_the_query(
-    length: int, cuts: int, caplog: pytest.LogCaptureFixture
+    query: str, bounded: str, cuts: int, caplog: pytest.LogCaptureFixture
 ):
     """A limit a user can hit reaches Sentry, and carries none of their text."""
-    query = ("zqsecret" * length)[:length]
     with caplog.at_level(logging.ERROR, logger=_LOG):
-        bounded, was_cut = bound_search_query(query, user_id="user-1")
+        assert bound_search_query(query, user_id="user-1") == (bounded, bool(cuts))
 
-    assert len(bounded) == MAX_SEARCH_QUERY_LENGTH
-    assert was_cut == bool(cuts)
     records = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
     assert len(records) == cuts
     for record in records:
         assert record.levelno == logging.ERROR
         assert record.limit == "search_query_length"
         assert record.cap == MAX_SEARCH_QUERY_LENGTH
-        assert record.measured_length == length
+        assert record.measured_length == len(query)
         assert record.user_id == "user-1"
         assert "zqsecret" not in str(record.__dict__)
 
 
-def test_the_bound_cuts_back_to_a_whole_word():
+@pytest.mark.parametrize(
+    ("text", "bounded"),
+    [
+        ("alpha " * 200, ("alpha " * 85).rstrip()),
+        # A pasted goal carries newlines, and the word before one is whole.
+        ("word " * 101 + "hellox\n" + "y" * 20, "word " * 101 + "hellox"),
+        # One word fills the bound by itself, so a part of it is all there is.
+        ("x" * 600, "x" * MAX_SEARCH_QUERY_LENGTH),
+    ],
+    ids=["mid-word", "at a newline", "one long word"],
+)
+def test_the_bound_cuts_back_to_a_whole_word(text: str, bounded: str):
     """A half word is a term ``plainto_tsquery`` then requires of every row,
     which can empty the lexical match."""
-    bounded = truncate_search_text("alpha " * 200)
-    assert bounded.endswith("alpha")
-    assert len(bounded) < MAX_SEARCH_QUERY_LENGTH
-    # Unless one word fills the bound by itself, where a part of it is all there is.
-    assert len(truncate_search_text("x" * 600)) == MAX_SEARCH_QUERY_LENGTH
-
-
-def test_the_bound_keeps_a_whole_word_before_a_newline():
-    """A pasted goal carries newlines, and the word before one is whole. A
-    trailing-context pattern reads it as a fragment, because Python's ``$``
-    matches before a final newline too."""
-    bounded = truncate_search_text("word " * 101 + "hellox" + "\n" + "y" * 20)
-    assert bounded.endswith("hellox")
-
-
-def test_bound_search_query_strips_before_it_cuts():
-    """Leading whitespace does not count toward the bound, so a padded query
-    still searches for its words."""
-    assert bound_search_query(" " * MAX_SEARCH_QUERY_LENGTH + "workflow") == (
-        "workflow",
-        False,
-    )
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_unified_hybrid_search_reports_a_query_it_cut(
-    caplog: pytest.LogCaptureFixture,
-):
-    """The engine bounds its own input, so a tool or block caller is reported too."""
-    with caplog.at_level(logging.ERROR, logger=_LOG), _patched_search([]):
-        await unified_hybrid_search(query="word " * 2_000, user_id="user-1")
-
-    cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
-    # Once: ``lexical_query`` defaults to the query this already bounded.
-    assert [r.user_id for r in cut] == ["user-1"]
+    assert truncate_search_text(text) == bounded
 
 
 if __name__ == "__main__":

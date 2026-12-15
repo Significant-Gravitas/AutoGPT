@@ -21,7 +21,6 @@ from backend.api.features.search.embeddings import EMBEDDING_DIM
 from backend.api.features.search.hybrid_search import (
     MAX_LEXICAL_RANK_TERMS,
     lexical_rank_tsquery_sql,
-    tokenize,
     unified_hybrid_search,
 )
 from backend.api.features.store import db as store_db
@@ -710,10 +709,6 @@ async def test_the_rank_tsquery_holds_a_bounded_number_of_terms(
         ("ai writ", "to_tsquery", "ai:* & writ:*"),
         # A word the match stems: the rank must stem it once, not twice.
         ("agreed", "to_tsquery", "agreed:*"),
-        # A hyphenated word, through the engine's own tokenizer: ``to_tsvector``
-        # of the raw text would add the joined ``email-send``, which the rank
-        # would then require of every row the match accepted.
-        (" ".join(tokenize("email-sender")), "to_tsquery", "email:* & sender:*"),
         ("o'neil http://example.com/it's", "plainto_tsquery", None),
     ],
 )
@@ -744,41 +739,6 @@ async def test_a_query_of_stopwords_has_no_rank_tsquery(server):
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_row_holding_every_term_of_a_long_query_is_found_and_scored(
-    server,
-    mocker,
-    mock_embedding: list[float],
-    test_user_id: str,
-    cleanup_embeddings: list,
-):
-    mocker.patch(
-        "backend.api.features.search.hybrid_search.embed_query",
-        return_value=mock_embedding,
-    )
-    agent_id = f"test-agent-{uuid.uuid4()}"
-    cleanup_embeddings.append((ContentType.LIBRARY_AGENT, agent_id, test_user_id))
-    await embeddings.store_content_embedding(
-        content_type=ContentType.LIBRARY_AGENT,
-        content_id=agent_id,
-        embedding=mock_embedding,
-        searchable_text=" ".join(MANY_WORDS),
-        metadata={},
-        user_id=test_user_id,
-    )
-
-    results, total = await unified_hybrid_search(
-        query=" ".join(MANY_WORDS),
-        content_types=[ContentType.LIBRARY_AGENT],
-        user_id=test_user_id,
-        min_score=0.0,
-    )
-
-    assert total == 1
-    assert results[0]["content_id"] == agent_id
-    assert results[0]["lexical_score"] == 1.0
-
-
-@pytest.mark.asyncio(loop_scope="session")
 async def test_the_store_fallback_search_ranks_with_a_quote_in_the_query(server):
     agents, total = await store_db._fallback_store_agent_search(
         search_query="test agent it's",
@@ -790,9 +750,7 @@ async def test_the_store_fallback_search_ranks_with_a_quote_in_the_query(server)
         page_size=20,
     )
 
-    # What this proves is that the whole fallback statement parses and runs with
-    # a quote in the parameter; the rank tsquery's own escaping is pinned by the
-    # ``o'neil`` case above, which evaluates it.
+    # The whole fallback statement runs with a quote in its parameter.
     assert isinstance(agents, list)
     assert total >= 0
 

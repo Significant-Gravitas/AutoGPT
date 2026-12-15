@@ -560,10 +560,8 @@ async def unified_hybrid_search(
 def bound_search_query(query: str, *, user_id: str | None = None) -> tuple[str, bool]:
     """Bound a query a person sent, and report the cut when there was one.
 
-    Returns the bounded query and whether it was cut, so a caller that tells its
-    own caller does not re-derive that. The engines call this again as a
-    backstop, where an already-bounded query reports nothing.
-    """
+    The engines call this again as a backstop, where an already-bounded query
+    reports nothing."""
     stripped = query.strip()
     bounded = truncate_search_text(stripped)
     if bounded == stripped:
@@ -599,9 +597,7 @@ def truncate_search_text(text: str) -> str:
         return cut.rstrip()
     # Scanned, not matched: a trailing-context pattern backtracks from every
     # start position, which costs milliseconds even at this length.
-    words = cut.rsplit(None, 1)
-    # Unless one word fills the bound on its own, where a half word is all there is.
-    return words[0] if len(words) == 2 else cut
+    return cut.rsplit(None, 1)[0]
 
 
 def lexical_rank_tsquery_sql(text_param: str, prefix_match: bool = False) -> str:
