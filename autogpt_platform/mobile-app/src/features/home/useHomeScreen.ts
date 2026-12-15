@@ -54,7 +54,7 @@ export function useHomeScreen() {
     const next = draftFor(params.at);
     if (next) {
       setDraft(next);
-      files.adopt(next.files);
+      files.replace(next.files);
     }
   }
   // Asked once, the first time Home opens after sign-in; Settings changes it later.
@@ -137,8 +137,10 @@ export function useHomeScreen() {
       const expertID = await recipientID();
       if (expertID === undefined) return false;
       await startChat(text, expertID ?? undefined, files.readyFiles);
-      files.clear();
-      clearHomeDraft();
+      if (!draft || homeDraftFor(draft.at)) {
+        files.clear();
+      }
+      if (draft) clearHomeDraft(draft.at);
       return true;
     } catch (caught) {
       if (isSessionGone(caught)) {

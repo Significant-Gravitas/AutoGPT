@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react-native";
 import type { ShareIntent } from "expo-share-intent";
 
+import { MAX_ATTACHMENT_BYTES } from "@/features/chat/attachmentHelpers";
 import { openHome } from "@/features/home/openHome";
 import { startChat } from "@/features/home/startChat";
 import { expertKeys, type Expert } from "@/lib/api/experts";
@@ -9,7 +10,7 @@ import { expertKeys, type Expert } from "@/lib/api/experts";
 import { shareIntentOptions } from "../shareIntent";
 import { ShareIntake } from "../ShareIntake";
 import { discardSharedCopies } from "../sharedCopies";
-import { uploadShared } from "../uploadShared";
+import { uploadShared, type UploadResult } from "../uploadShared";
 
 let mockModule: object | null = {};
 let mockShare: { hasShareIntent: boolean; shareIntent: ShareIntent };
@@ -81,11 +82,18 @@ async function openShare(shareIntent: ShareIntent) {
     defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } },
   });
   client.setQueryData(expertKeys.list, [expert]);
-  await render(
-    <QueryClientProvider client={client}>
-      <ShareIntake />
-    </QueryClientProvider>,
-  );
+  function tree() {
+    return (
+      <QueryClientProvider client={client}>
+        <ShareIntake />
+      </QueryClientProvider>
+    );
+  }
+  const view = await render(tree());
+  return async (next: ShareIntent) => {
+    mockShare = { hasShareIntent: true, shareIntent: next };
+    await view.rerender(tree());
+  };
 }
 
 async function press(name: string) {
@@ -171,6 +179,37 @@ it("offers to finish in the app when a file can't be sent", async () => {
 
   expect(openHome).toHaveBeenCalledWith(null, { text: "Check this", files: [] });
   expect(mockReset).toHaveBeenCalled();
+});
+
+it("keeps the note when a file is too large to upload", async () => {
+  await openShare({
+    ...PDF,
+    files: PDF.files?.map((file) => ({ ...file, size: MAX_ATTACHMENT_BYTES + 1 })) ?? [],
+  });
+  expect(screen.getByText("That file is too large to attach.")).toBeTruthy();
+  await fireEvent.changeText(screen.getByLabelText("Note"), "Check this");
+  await press("Open in AutoGPT");
+  expect(openHome).toHaveBeenCalledWith(null, { text: "Check this", files: [] });
+  expect(uploadShared).not.toHaveBeenCalled();
+});
+
+it("keeps a new share open when the earlier upload finishes", async () => {
+  let complete: (result: UploadResult) => void = () => {};
+  jest.mocked(uploadShared).mockReturnValueOnce(
+    new Promise((resolve) => {
+      complete = resolve;
+    }),
+  );
+  const replaceShare = await openShare(PDF);
+  await press("Send");
+  await replaceShare(LINK);
+  await fireEvent.changeText(screen.getByLabelText("Note"), "Keep this");
+  await act(async () => {
+    complete({ ok: true, file: { id: "file-1", name: "report.pdf", isImage: false } });
+  });
+  expect(screen.getByDisplayValue("Keep this")).toBeTruthy();
+  expect(startChat).not.toHaveBeenCalled();
+  expect(mockReset).not.toHaveBeenCalled();
 });
 
 it("keeps a file that uploaded when the chat couldn't start, and sends it on the retry", async () => {

@@ -102,9 +102,14 @@ it("opens empty when the request carries no draft", async () => {
 });
 
 it("takes a draft that arrives while Home is already open", async () => {
+  setHomeDraft("42", {
+    text: "Old",
+    files: [{ id: "file-1", name: "report.pdf", isImage: false }],
+  });
+  mockParams = { recipient: "otto", at: "42" };
   const client = newClient();
   const view = await render(homeTree(client));
-  expect(screen.getByText("Composer: ")).toBeTruthy();
+  expect(screen.getByText("report.pdf (ready)")).toBeTruthy();
 
   setHomeDraft("43", {
     text: "Look at this",
@@ -115,4 +120,5 @@ it("takes a draft that arrives while Home is already open", async () => {
 
   expect(screen.getByText("Composer: Look at this")).toBeTruthy();
   expect(screen.getByText("photo.jpg (ready)")).toBeTruthy();
+  expect(screen.queryByText("report.pdf (ready)")).toBeNull();
 });

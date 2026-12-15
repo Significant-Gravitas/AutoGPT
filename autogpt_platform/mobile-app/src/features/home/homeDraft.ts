@@ -18,6 +18,6 @@ export function homeDraftFor(at: string | undefined) {
 }
 
 /** Called once the draft is sent, so Home opening again doesn't bring it back. */
-export function clearHomeDraft() {
-  latest = null;
+export function clearHomeDraft(at?: string) {
+  if (at === undefined || latest?.at === at) latest = null;
 }

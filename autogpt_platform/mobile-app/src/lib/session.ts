@@ -1,5 +1,6 @@
 import { QueryCache, QueryClient } from "@tanstack/react-query";
 
+import { clearHomeDraft } from "@/features/home/homeDraft";
 import { resetAnalytics } from "@/lib/analytics/client";
 import { billingKeys } from "@/lib/api/billing";
 import { chatKeys } from "@/lib/api/chat";
@@ -81,6 +82,7 @@ async function clearSession() {
   queryClient.clear();
   void queryPersister.removeClient();
   clearSharedFiles();
+  clearHomeDraft();
   clearDeliveredNotifications();
   resetAnalytics();
   const controller = new AbortController();

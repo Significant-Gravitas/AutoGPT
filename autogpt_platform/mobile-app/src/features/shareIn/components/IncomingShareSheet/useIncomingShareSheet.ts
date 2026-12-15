@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import {
   admitPicks,
@@ -10,7 +10,7 @@ import { openHome } from "@/features/home/openHome";
 import { startChat } from "@/features/home/startChat";
 import { ApiError } from "@/lib/api/client";
 import { expertKeys, listExperts } from "@/lib/api/experts";
-import { isSessionGone, signOut } from "@/lib/session";
+import { isSessionGone, sessionGeneration, signOut } from "@/lib/session";
 
 import {
   NOTHING_TO_SEND_MESSAGE,
@@ -36,6 +36,13 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
   const [isSending, setIsSending] = useState(false);
   // State lands a render late; the ref stops a second tap in the same frame.
   const isSendingRef = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const experts = useQuery({ queryKey: expertKeys.list, queryFn: listExperts });
   const { accepted, notice } = admitPicks(0, content.files);
   const hasSomething = content.text !== null || accepted.length > 0;
@@ -59,7 +66,7 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
   }
 
   /** Every file uploaded, or null when one couldn't go. */
-  async function uploadAll() {
+  async function uploadAll(isCurrent: () => boolean) {
     const done: UploadedFile[] = [];
     let failure: string | null = null;
     for (const file of accepted) {
@@ -70,6 +77,7 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
       }
       setUpload(file.uri, { status: "uploading" });
       const result = await uploadShared(file);
+      if (!isCurrent()) return null;
       if (result.ok) {
         setUpload(file.uri, { status: "ready", file: result.file });
         done.push(result.file);
@@ -83,20 +91,23 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
   }
 
   async function send() {
-    if (!hasSomething || isSendingRef.current) return;
+    if (!mounted.current || !hasSomething || isSendingRef.current) return;
+    const generation = sessionGeneration();
+    const isCurrent = () => mounted.current && sessionGeneration() === generation;
     isSendingRef.current = true;
     setIsSending(true);
     setError(null);
     try {
-      const files = await uploadAll();
-      if (!files) return;
+      const files = await uploadAll(isCurrent);
+      if (!files || !isCurrent()) return;
       await startChat(
         shareMessage(note, content.text),
         recipientID ?? undefined,
         files.map(({ id, name }) => ({ id, name })),
       );
-      finish();
+      if (isCurrent()) finish();
     } catch (caught) {
+      if (!isCurrent()) return;
       if (isSessionGone(caught)) {
         void signOut();
         return;
@@ -108,12 +119,13 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
       );
     } finally {
       isSendingRef.current = false;
-      setIsSending(false);
+      if (isCurrent()) setIsSending(false);
     }
   }
 
   /** Finishes in the app: Home, with the message and the files that uploaded. */
   function openInApp() {
+    if (!mounted.current || isSendingRef.current) return;
     openHome(recipientID, {
       text: shareMessage(note, content.text),
       files: uploadedFiles(),
@@ -142,7 +154,9 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
     canSend: hasSomething && !isSending,
     isSending,
     // Offered once the sheet couldn't send, as the way to finish in the app.
-    canOpenInApp: error !== null && !isSending,
+    canOpenInApp:
+      !isSending &&
+      (error !== null || (notice !== null && shareMessage(note, content.text) !== "")),
     send,
     openInApp,
     close,

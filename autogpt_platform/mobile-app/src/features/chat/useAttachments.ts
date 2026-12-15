@@ -95,8 +95,9 @@ export function useAttachments(sessionID: string | null, initial: UploadedFile[]
   }
 
   async function attach() {
+    const selection = active.current;
     const source = await chooseAttachSource();
-    if (!source) return;
+    if (!source || selection !== active.current) return;
     const room = MAX_ATTACHMENTS - items.length;
     if (room <= 0) {
       setNotice(TOO_MANY_MESSAGE);
@@ -106,11 +107,13 @@ export function useAttachments(sessionID: string | null, initial: UploadedFile[]
     try {
       picked = await pickFrom(source, room);
     } catch (error) {
+      if (selection !== active.current) return;
       setNotice(
         error instanceof CameraBlockedError ? CAMERA_BLOCKED_MESSAGE : null,
       );
       return;
     }
+    if (selection !== active.current) return;
     const { accepted, notice: limitNotice } = admitPicks(items.length, picked);
     setNotice(limitNotice);
     const fresh: Item[] = accepted.map((file) => ({
@@ -140,16 +143,14 @@ export function useAttachments(sessionID: string | null, initial: UploadedFile[]
     setItems((prev) => prev.filter((item) => item.id !== id));
   }
 
-  /** Adds files that are already uploaded, such as those from a share. */
-  function adopt(files: UploadedFile[]) {
+  function replace(files: UploadedFile[]) {
     setNotice(null);
-    setItems((prev) => [...prev, ...files.map(uploadedItem)].slice(0, MAX_ATTACHMENTS));
+    active.current = new Set();
+    setItems(files.slice(0, MAX_ATTACHMENTS).map(uploadedItem));
   }
 
   function clear() {
-    setNotice(null);
-    active.current.clear();
-    setItems([]);
+    replace([]);
   }
 
   const failure = items.find((item) => item.status === "failed")?.error;
@@ -159,7 +160,7 @@ export function useAttachments(sessionID: string | null, initial: UploadedFile[]
     readyFiles: readyFiles(items),
     message: notice ?? failure ?? null,
     attach,
-    adopt,
+    replace,
     retry,
     remove,
     clear,
