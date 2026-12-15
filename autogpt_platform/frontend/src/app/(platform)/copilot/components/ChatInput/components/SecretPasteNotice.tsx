@@ -5,6 +5,7 @@ import { Alert02Icon } from "@hugeicons/core-free-icons";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
 import { AttentionCard } from "@/components/organisms/AttentionCard/AttentionCard";
 import type { SaveableSecret } from "@/lib/secret-detection";
 import { cn } from "@/lib/utils";
@@ -48,12 +49,18 @@ export function SecretPasteNotice({
               // The button sits beside the text, and under it on a phone.
               <AttentionCard.Content>
                 <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
-                  <span className="min-w-0 flex-1">
+                  <Text
+                    variant="body"
+                    leading="5"
+                    tone="inherit"
+                    as="span"
+                    className="min-w-0 flex-1"
+                  >
                     This looks like {article(offer.service)} {offer.service}{" "}
                     {offer.noun}. Anything you send here is saved in the chat.
                     To let {assistantName} use it, save it as a connection
                     instead.
-                  </span>
+                  </Text>
                   <AttentionCard.Actions placement="inline">
                     <Button
                       type="button"
@@ -68,7 +75,7 @@ export function SecretPasteNotice({
               </AttentionCard.Content>
             ) : (
               <AttentionCard.Content asChild>
-                <span>
+                <Text variant="body" leading="5" tone="inherit" as="span">
                   This looks like an API key or other secret. Anything you send
                   here is saved in the chat. To let {assistantName} use a key,
                   add it under{" "}
@@ -81,7 +88,7 @@ export function SecretPasteNotice({
                     Integrations
                   </Link>{" "}
                   instead.
-                </span>
+                </Text>
               </AttentionCard.Content>
             )}
           </AttentionCard.Row>

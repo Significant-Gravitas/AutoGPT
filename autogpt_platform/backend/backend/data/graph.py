@@ -44,9 +44,12 @@ from backend.blocks import get_block, get_block_definition, get_blocks
 from backend.blocks._base import Block, BlockType, EmptySchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
-from backend.blocks.own_model_lists import own_model_replacement
-from backend.data.llm_registry.llm_models import is_llm_model_field
+from backend.blocks.own_model_lists import own_model_replacements
+from backend.data.llm_registry.llm_models import (
+    LEGACY_MODEL_MAPPINGS,
+    LLMModel,
+    is_llm_model_field,
+)
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
@@ -64,7 +67,11 @@ from backend.util.json import SafeJson, dumps
 from backend.util.models import Pagination
 from backend.util.request import parse_url
 from backend.util.text import split_camelcase
-from backend.util.text_limits import MAX_GRAPH_NAME_LENGTH, MAX_INSTRUCTIONS_LENGTH
+from backend.util.text_limits import (
+    MAX_GRAPH_NAME_LENGTH,
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_LIST_ENTRIES,
+)
 
 from .block import BlockInput
 from .db import BaseDbModel, execute_raw_with_schema, query_raw_with_schema, transaction
@@ -237,12 +244,8 @@ class NodeModel(Node):
         input_default = type_utils.convert(node.constantInput, BlockInput)
         # A node saved on a model its block's own list no longer offers reads
         # as the model it runs, so the builder shows, and saves, that one.
-        if (
-            moved := own_model_replacement(
-                node.agentBlockId, input_default.get("model")
-            )
-        ) is not None:
-            input_default = {**input_default, "model": moved}
+        if moved := own_model_replacements(node.agentBlockId, input_default):
+            input_default = {**input_default, **moved}
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
@@ -319,6 +322,9 @@ GRAPH_TEXT_MAX_LENGTHS = {
     "description": MAX_INSTRUCTIONS_LENGTH,
     "instructions": MAX_INSTRUCTIONS_LENGTH,
 }
+
+# Each sub-graph a save carries is written, and gets a library entry, on its own.
+MAX_SUB_GRAPHS_PER_SAVE = MAX_LIST_ENTRIES
 
 
 class GraphBaseMeta(BaseDbModel):
@@ -1402,6 +1408,7 @@ class GraphModel(Graph, GraphMeta):
 
                 sanitized_name = sanitize_pin_name(name)
                 vals = node.input_default
+                tool_arguments: dict[str, Any] = {}
                 if i == 0:
                     fields = (
                         block.output_schema.get_fields()
@@ -1421,8 +1428,16 @@ class GraphModel(Graph, GraphMeta):
                             raise ValueError(
                                 f"{prefix}, tool_input_schema is not an object"
                             )
-                        fields = {*fields, *properties}
-                if sanitized_name not in fields and not is_tool_pin(name):
+                        # Looked up, not merged into `fields`: a copy per link
+                        # would cost links x arguments.
+                        tool_arguments = properties
+                if (
+                    sanitized_name not in fields
+                    and sanitized_name not in tool_arguments
+                    and not is_tool_pin(name)
+                ):
+                    if tool_arguments:
+                        fields = {*fields, *tool_arguments}
                     fields_msg = f"Allowed fields: {fields}"
                     raise ValueError(f"{prefix}, `{name}` invalid, {fields_msg}")
 
@@ -2243,6 +2258,24 @@ async def is_graph_version_owner(graph_id: str, version: int, user_id: str) -> b
     )
 
 
+async def get_owned_graph_organizations(
+    user_id: str, graph_ids: list[str]
+) -> dict[str, str | None]:
+    """The organization of the version of each of these graphs that
+    ``get_graph(version=None)`` gives its owner, in one read of the tags.
+
+    Graphs the user has no version of are left out.
+    """
+    if not graph_ids:
+        return {}
+    graphs = await AgentGraph.prisma().find_many(
+        where={"id": {"in": graph_ids}, "userId": user_id},
+        order=_active_else_newest_order(None),
+        distinct=["id"],
+    )
+    return {graph.id: graph.organizationId for graph in graphs}
+
+
 async def assert_graph_within(
     graph_id: str, user_id: str, organization_ids: Collection[str | None]
 ) -> None:
@@ -2879,6 +2912,11 @@ async def __create_graph(
     organization_id: str | None = None,
     team_id: str | None = None,
 ):
+    if len(graph.sub_graphs) > MAX_SUB_GRAPHS_PER_SAVE:
+        raise ValueError(
+            "Workflow has too many sub-workflows: "
+            f"at most {MAX_SUB_GRAPHS_PER_SAVE} are allowed"
+        )
     graphs = [graph] + graph.sub_graphs
     for g in graphs:
         g.links = dedupe_links(g.links)
