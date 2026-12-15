@@ -335,7 +335,7 @@ async def replace_team(
     """
     updated = await OnboardingBrainDump.prisma().update_many(
         where={"userId": user_id, "recordingId": recording_id, "updatedAt": read_at},
-        data={"recommendedExperts": Json(team)},
+        data={"recommendedExperts": SafeJson(team)},
     )
     return updated == 1
 
@@ -447,7 +447,10 @@ async def replace_plan(
     """
     updated = await OnboardingBrainDump.prisma().update_many(
         where={"userId": user_id, "recordingId": recording_id, "updatedAt": read_at},
-        data={"suggestedPrompts": SafeJson(prompts), "recommendedExperts": Json(team)},
+        data={
+            "suggestedPrompts": SafeJson(prompts),
+            "recommendedExperts": SafeJson(team),
+        },
     )
     return updated == 1
 
