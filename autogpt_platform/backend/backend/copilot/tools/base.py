@@ -10,7 +10,11 @@ from openai.types.chat import ChatCompletionToolParam
 from prisma.enums import APIKeyPermission
 from prisma.errors import ClientNotConnectedError
 
-from backend.copilot.ai_spans import mark_tool_failed, mark_tool_raised, tool_span
+from backend.copilot.ai_spans import (
+    mark_tool_failed,
+    mark_tool_raised,
+    tool_span,
+)
 from backend.copilot.context import args_already_bound, get_current_envelope
 from backend.copilot.google_data_redaction import (
     GOOGLE_DATA_METADATA_KEY,
@@ -33,6 +37,7 @@ from backend.util.truncate import truncate
 from backend.util.workspace import WorkspaceManager
 
 from .capability_gates import gate_denied, gate_denied_error
+from .external_links import caller_strings
 from .models import (
     ApprovalRequiredResponse,
     ErrorResponse,
@@ -405,6 +410,14 @@ class BaseTool:
     # run such a call on its own, in the order the model wrote it, so a copy
     # made beside the command building the file never stores half of it.
     writes_files: bool = False
+    # True where the tool's text echoes values the caller chose that can read
+    # as a page in the app (workspace paths, folder names, a docs path): an
+    # External API client then gets all of the tool's message and suggestions
+    # as written, since a file or folder named /library is not the Library
+    # page; its link fields still become full links. `execute` reads it, so a
+    # tool another tool's `_execute` calls directly answers under the outer
+    # tool's setting.
+    echoes_caller_paths: bool = False
 
     @property
     def name(self) -> str:
@@ -472,6 +485,16 @@ class BaseTool:
         surface when it reaches something the v2 API has no permission for.
         """
         return self.parameters
+
+    @property
+    def external_description(self) -> str:
+        """The description the MCP server advertises in place of ``description``.
+
+        Override where ``description`` steers Otto through something only its
+        chat has, such as a card, so an external client's model isn't sent
+        looking for it.
+        """
+        return self.description
 
     def external_permissions(self, args: dict[str, Any]) -> list[APIKeyPermission]:
         """Permissions an external call needs on top of ``allow_external_use``'s.
@@ -568,7 +591,11 @@ class BaseTool:
             tool_transaction(self.name, tool_call_id, session.session_id) as span,
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
-            answering_external_caller(session.external_caller),
+            answering_external_caller(
+                session.external_caller,
+                not self.echoes_caller_paths,
+                caller_strings(kwargs) if session.external_caller else (),
+            ),
             tool_span(
                 self.name,
                 user_id=user_id,
@@ -619,18 +646,20 @@ class BaseTool:
                 session.session_id,
                 envelope.depth,
             )
+            refusal = ErrorResponse(
+                message=(
+                    f"{self.name} is not available in this delegated turn, "
+                    "so the call did not run and nothing was created or "
+                    "changed. Say so in your report, and never report that "
+                    "it happened."
+                ),
+                session_id=session.session_id,
+            )
+            mark_tool_failed(refusal.failure_reason())
             return StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
-                output=ErrorResponse(
-                    message=(
-                        f"{self.name} is not available in this delegated turn, "
-                        "so the call did not run and nothing was created or "
-                        "changed. Say so in your report, and never report that "
-                        "it happened."
-                    ),
-                    session_id=session.session_id,
-                ).model_dump_json(),
+                output=refusal.model_dump_json(),
                 success=False,
             )
 
@@ -638,12 +667,12 @@ class BaseTool:
         # dispatch, so gating it by name has to happen on the way in or it
         # does not happen at all.
         if gate_denied(self.name):
+            denial = gate_denied_error(self.name, session.session_id)
+            mark_tool_failed(denial.failure_reason())
             return StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
-                output=gate_denied_error(
-                    self.name, session.session_id
-                ).model_dump_json(),
+                output=denial.model_dump_json(),
                 success=False,
             )
 
@@ -696,7 +725,7 @@ class BaseTool:
             result = await self._execute(user_id, session, **run_kwargs)
             google_data, outside = result.holds_google_data, result.outside
             if result.type == ResponseType.ERROR:
-                mark_tool_failed()
+                mark_tool_failed(result.failure_reason())
             if user_id:
                 await _record_activity(self, user_id, session, result, kwargs)
             raw_output = full = result.model_dump_json(exclude_none=True)

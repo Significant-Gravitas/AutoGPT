@@ -48,7 +48,7 @@ from backend.util.timezone_utils import get_user_timezone_or_utc
 from .base import BaseTool
 from .models import (
     ErrorResponse,
-    ResponseType,
+    ScheduleCreatedResponse,
     SetupRequirementsResponse,
     ToolResponseBase,
 )
@@ -56,17 +56,6 @@ from .schedule_credentials import INTEGRATIONS_PARAM, pin_schedule_credentials
 from .schedule_duplicates import find_duplicate_followup
 
 logger = logging.getLogger(__name__)
-
-
-class ScheduleCreatedResponse(ToolResponseBase):
-    """Response confirming a follow-up was scheduled."""
-
-    type: ResponseType = ResponseType.SCHEDULE_CREATED
-    schedule_id: str
-    next_run_time: str
-    is_recurring: bool
-    # True when an identical follow-up was already set and nothing was added.
-    already_scheduled: bool = False
 
 
 class ScheduleFollowupTool(BaseTool):
