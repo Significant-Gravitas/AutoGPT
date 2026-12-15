@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# injection-reports.sh — sourced by poll-cycle.sh and recycle-agent.sh.
+# injection-reports.sh — sourced by poll-cycle.sh and spawn-agent.sh.
 #
-# Collects the "injection attempt: <where, what>" lines agents print
-# (AGENTS.md, "Untrusted GitHub text") and notifies each new one once.
+# Collects the "injection attempt: <where, what>" lines each agent appends to its own
+# report log (AGENTS.md, "Untrusted GitHub text") and notifies each new one once.
 
 INJ_NOTIFY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/notify.sh"
 INJ_LOG_DIR="${ORCHESTRATOR_REPORTS_DIR:-$HOME/.claude/orchestrator-reports}"
@@ -14,29 +14,22 @@ injection_report_log() {
   true
 }
 
-# injection_pipe_command LOG → the shell command for `tmux pipe-pane`: it appends every
-# report line the pane prints to LOG, whether or not the agent appends it itself.
-injection_pipe_command() {
-  printf "grep -a --line-buffered 'injection attempt:' >> %q" "$1"
-}
-
-# agent_report_text AGENT_JSON PANE_TEXT → the pane text followed by the agent's report
-# log, the durable record for reports that scrolled out of the captured pane history.
-agent_report_text() {
+# agent_report_log_text AGENT_JSON → the contents of the agent's report log, if any.
+# The log outlives the agent's window, so a report survives scrollback and recycling.
+agent_report_log_text() {
   local log
   log=$(injection_report_log "$(echo "$1" | jq -r '.session_id // ""')")
-  printf '%s\n' "$2"
   [ -n "$log" ] && [ -f "$log" ] && cat "$log"
   true
 }
 
-# Pane text on stdin → JSON array of reports; always succeeds, "[]" when none.
-# Skips the rule's own template echoed from the objective, and keeps only plain
-# characters: the text derives from untrusted GitHub content.
+# Report text on stdin → JSON array of reports; always succeeds, "[]" when none.
+# Skips filled-in templates and "none" lines, and keeps only plain characters (no `@`,
+# so a report can't ping a Discord channel): the text derives from untrusted content.
 find_injection_reports() {
   { grep -oE "injection attempt: .*" || true; } \
-    | { grep -vF "<where, what>" || true; } \
-    | LC_ALL=C tr -cd '[:alnum:] .,:;/#()_@=+\n-' \
+    | { grep -vE '<where, what>|<thread link>|injection attempt: none' || true; } \
+    | LC_ALL=C tr -cd '[:alnum:] .,:;/#()_=+\n-' \
     | cut -c1-200 \
     | sed 's/[[:space:]]*$//' \
     | sort -u \

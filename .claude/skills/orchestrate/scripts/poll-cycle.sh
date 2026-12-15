@@ -19,12 +19,13 @@ CLASSIFY="$SCRIPTS_DIR/classify-pane.sh"
 # shellcheck source=injection-reports.sh
 . "$SCRIPTS_DIR/injection-reports.sh"
 
-# with_injection_reports AGENT_JSON WINDOW PANE_TEXT → AGENT_JSON with .injection_reports
-# updated from the pane; each new report is notified once, so it survives the window's recycle.
+# with_injection_reports AGENT_JSON WINDOW → AGENT_JSON with .injection_reports updated
+# from the report log the worker writes; each new report is notified once. The pane is
+# never read for reports: it also shows text commenters wrote, so anyone could forge one.
 with_injection_reports() {
-  local agent="$1" window="$2" pane="$3" known found
+  local agent="$1" window="$2" known found
   known=$(echo "$agent" | jq -c '.injection_reports // []')
-  found=$(agent_report_text "$agent" "$pane" | find_injection_reports)
+  found=$(agent_report_log_text "$agent" | find_injection_reports)
   notify_new_injection_reports "$window" "$known" "$found"
   echo "$agent" | jq -c --argjson r "$(merge_injection_reports "$known" "$found")" '.injection_reports = $r'
 }
@@ -103,11 +104,10 @@ while IFS= read -r agent; do
     continue
   fi
 
-  # Pass-through terminal-state agents. A pending_evaluation window is still open, and the
-  # agent's final summary may hold an injection report printed after ORCHESTRATOR:DONE.
+  # Pass-through terminal-state agents. A pending_evaluation agent may still have written a
+  # report after ORCHESTRATOR:DONE, so its log is read once more.
   if [[ "$STATE" == "pending_evaluation" ]]; then
-    PANE=$(tmux capture-pane -t "$WINDOW" -p -J -S -500 2>/dev/null || echo "")
-    agent=$(with_injection_reports "$agent" "$WINDOW" "$PANE" || echo "$agent")
+    agent=$(with_injection_reports "$agent" "$WINDOW" || echo "$agent")
   fi
   if [[ "$STATE" == "done" || "$STATE" == "escalated" || "$STATE" == "complete" || "$STATE" == "pending_evaluation" ]]; then
     UPDATED_AGENTS=$(echo "$UPDATED_AGENTS" | jq --argjson a "$agent" '. + [$a]')
@@ -127,8 +127,7 @@ while IFS= read -r agent; do
 
   # Capture full pane output once — used for hash (stuck detection) and checkpoint parsing.
   # Use -S -500 to get the last ~500 lines of scrollback so checkpoints aren't missed.
-  # -J joins wrapped rows, so a long line (a checkpoint, a report) is matched as one line.
-  RAW=$(tmux capture-pane -t "$WINDOW" -p -J -S -500 2>/dev/null || echo "")
+  RAW=$(tmux capture-pane -t "$WINDOW" -p -S -500 2>/dev/null || echo "")
 
   # --- Checkpoint tracking ---
   # Parse any "CHECKPOINT:<step>" lines the agent has output and merge into state file.
@@ -148,7 +147,7 @@ while IFS= read -r agent; do
   fi
 
   # --- Injection-attempt reports ---
-  agent=$(with_injection_reports "$agent" "$WINDOW" "$RAW" || echo "$agent")
+  agent=$(with_injection_reports "$agent" "$WINDOW" || echo "$agent")
 
   # Compute content hash for stuck-detection (only for running agents)
   CURRENT_HASH=""
