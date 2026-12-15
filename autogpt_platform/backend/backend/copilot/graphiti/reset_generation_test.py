@@ -133,16 +133,27 @@ async def test_the_reset_waits_for_an_episode_being_written_then_erases_it(
     mocker.patch.object(scope_lock, "_POLL_SECONDS", 0.01)
     queue = await _queue("being written")
     worker = asyncio.create_task(_run_worker(queue))
-    await asyncio.wait_for(writing.wait(), timeout=10)
+    reset: asyncio.Task | None = None
+    try:
+        await asyncio.wait_for(writing.wait(), timeout=10)
 
-    reset = asyncio.create_task(reset_generation.erase_scope_for_reset(_SCOPE))
-    await asyncio.sleep(0.05)
-    assert not reset.done()
-    release.set()
+        reset = asyncio.create_task(reset_generation.erase_scope_for_reset(_SCOPE))
+        await asyncio.sleep(0.05)
+        assert not reset.done()
+        release.set()
 
-    assert await asyncio.wait_for(reset, timeout=10) == 2
-    await worker
-    assert graph.nodes == []
+        assert await asyncio.wait_for(reset, timeout=10) == 2
+        await worker
+        assert graph.nodes == []
+    finally:
+        # An early exit leaves neither task running into the next test.
+        release.set()
+        for task in (reset, worker):
+            if task is not None and not task.done():
+                task.cancel()
+        await asyncio.gather(
+            *(t for t in (reset, worker) if t is not None), return_exceptions=True
+        )
 
 
 @pytest.mark.asyncio
@@ -153,6 +164,25 @@ async def test_a_reset_that_cannot_take_the_lock_erases_nothing(
     lock_redis.values[write_lock_key(_GROUP)] = "another writer"
 
     with pytest.raises(reset_generation.GraphBusyError):
+        await reset_generation.erase_scope_for_reset(_SCOPE)
+
+    assert graph.nodes == ["learned before the reset"]
+    assert reset_generation_key(_GROUP) not in lock_redis.values
+
+
+@pytest.mark.asyncio
+async def test_a_reset_without_redis_for_the_lock_erases_nothing(
+    graph: FakeGraph, lock_redis: FakeRedis, mocker: MockerFixture
+):
+    """Redis cannot be reached to take the write lock, though the
+    generation could still be moved on: the reset fails before either."""
+    mocker.patch.object(
+        scope_lock,
+        "_take_or_wait_turn",
+        AsyncMock(side_effect=ConnectionError("down")),
+    )
+
+    with pytest.raises(reset_generation.GraphLockUnavailableError):
         await reset_generation.erase_scope_for_reset(_SCOPE)
 
     assert graph.nodes == ["learned before the reset"]

@@ -93,7 +93,7 @@ async def graph_write_lock(
     ``wait_seconds`` for it. Yields ``BUSY`` (another writer kept it for the
     whole wait) or ``UNAVAILABLE`` (Redis could not be reached) instead of
     raising; the caller decides what to do without it: the worker and a
-    forget write anyway, the backfill skips the graph."""
+    forget write anyway, the backfill skips the graph, a reset fails."""
     key = write_lock_key(group_id)
     token = uuid.uuid4().hex
     state = await _acquire(key, token, wait_seconds)

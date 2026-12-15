@@ -60,7 +60,7 @@ from backend.copilot.credential_selection import CredentialPin
 from backend.copilot.graphiti import erase as graphiti_erase
 from backend.copilot.graphiti import ingest as graphiti_ingest
 from backend.copilot.graphiti.erase_fake_graph import FakeGraph
-from backend.copilot.graphiti.scope import MemoryScope
+from backend.copilot.graphiti.scope import MemoryScope, reset_generation_key
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools.models import ErrorResponse
 from backend.copilot.tools.routines import ScheduleRoutineTool
@@ -76,6 +76,7 @@ from backend.data.graph import Graph, GraphSettings, Node
 from backend.data.human_review import get_pending_reviews_for_user
 from backend.data.onboarding import get_user_onboarding
 from backend.data.onboarding_steps import OnboardingStep
+from backend.data.redis_client import get_redis_async
 from backend.data.user import get_or_create_user
 from backend.executor import utils as execution_utils
 from backend.util.background import _background_tasks
@@ -8377,14 +8378,19 @@ async def test_an_episode_queued_before_a_reset_is_not_written_after_it(
     queue = state.group_queues.pop(scope.group_id)
     state.group_workers.pop(scope.group_id)
 
-    result = await expert_reset.reset_expert(test_user.id, expert_id)
-    assert result.memory_nodes_erased == 1
-    assert graph.nodes == []
+    try:
+        result = await expert_reset.reset_expert(test_user.id, expert_id)
+        assert result.memory_nodes_erased == 1
+        assert graph.nodes == []
 
-    await graphiti_ingest._ingestion_worker(test_user.id, scope.group_id, queue)
+        await graphiti_ingest._ingestion_worker(test_user.id, scope.group_id, queue)
 
-    assert queue.empty()
-    assert graph.nodes == []
+        assert queue.empty()
+        assert graph.nodes == []
+    finally:
+        # The reset wrote the graph's generation into the real Redis.
+        redis = await get_redis_async()
+        await redis.delete(reset_generation_key(scope.group_id))
 
 
 @pytest.mark.asyncio(loop_scope="session")

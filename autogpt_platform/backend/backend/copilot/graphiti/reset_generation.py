@@ -21,8 +21,8 @@ than letting it through. A graph never reset has no key; its generation is
 the empty token, and so is the generation of a payload that carries none.
 
 What is not covered:
-- Redis unreachable. The reset cannot move the generation on, so it fails
-  and is safe to retry. An episode queued meanwhile is stamped with the
+- Redis unreachable. The reset can neither take the write lock nor move
+  the generation on, so it fails before erasing and is safe to retry. An episode queued meanwhile is stamped with the
   empty token (logged), so it is dropped if its graph was ever reset. A
   worker that cannot read the generation writes anyway, with a warning, as
   it writes without the lock (``scope_lock.py``).
@@ -62,16 +62,26 @@ class GraphBusyError(Exception):
     """Another writer kept the graph's write lock for the whole wait."""
 
 
+class GraphLockUnavailableError(Exception):
+    """Redis could not be reached to take the graph's write lock."""
+
+
 async def erase_scope_for_reset(scope: MemoryScope) -> int:
     """Move *scope*'s generation on and erase its graph, holding the graph's
     write lock; returns how many nodes were erased. Raises ``GraphBusyError``
-    when another writer kept the lock, and whatever Redis raised when the
-    generation could not be moved on, before anything is erased."""
+    when another writer kept the lock, ``GraphLockUnavailableError`` when
+    Redis could not be reached to take it, and whatever Redis raised when the
+    generation could not be moved on, all before anything is erased: unlike
+    an ingestion or a forget, a reset never erases without the lock."""
     group_id = scope.group_id
     wait = RESET_LOCK_WAIT_SECONDS
     async with graph_write_lock(group_id, wait_seconds=wait) as lock:
         if lock is LockState.BUSY:
             raise GraphBusyError(f"Graph {group_id[:20]} is being written to")
+        if lock is not LockState.HELD:
+            raise GraphLockUnavailableError(
+                f"Graph {group_id[:20]}'s write lock is unavailable"
+            )
         await _move_on(group_id)
         return await erase_scope(scope)
 
