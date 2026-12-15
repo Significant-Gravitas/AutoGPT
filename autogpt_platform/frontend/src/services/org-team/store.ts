@@ -1,6 +1,8 @@
 import { Key, storage } from "@/services/storage/local-storage";
 import { create } from "zustand";
 
+import { listOpenedTeam, listTeams } from "./team-order";
+
 export interface Org {
   id: string;
   name: string;
@@ -17,6 +19,9 @@ export interface Team {
   isDefault: boolean;
   joinPolicy: string;
   orgId: string;
+  // When the person last used it, else when they joined it, in milliseconds;
+  // absent or null when the server doesn't say.
+  lastUsedAt?: number | null;
 }
 
 interface OrgTeamState {
@@ -24,6 +29,10 @@ interface OrgTeamState {
   activeTeamID: string | null;
   orgs: Org[];
   teams: Team[];
+  // The teams the sidebar lists after General, in order (`team-order.ts`):
+  // worked out when the team list arrives, then held for the visit. Null
+  // while it loads.
+  listedTeamIDs: string[] | null;
   isLoaded: boolean;
   // Goes up each time an organization gives way to another (or is closed),
   // never as the first one opens: what rebuilds the parts of the app that
@@ -41,6 +50,9 @@ interface OrgTeamState {
   setActiveTeam(teamID: string | null): void;
   setOrgs(orgs: Org[]): void;
   setTeams(teams: Team[]): void;
+  // The person used one of their teams just now (`team-use.ts`): it becomes
+  // their newest, and the sidebar lists it if it didn't.
+  recordTeamUse(teamID: string, at: number): void;
   setLoaded(loaded: boolean): void;
   // The caller's own personal organization and its default team, as the server
   // gave them, in one update. Saves nothing: without organizations there is no
@@ -78,10 +90,12 @@ function openScope(
   orgID: string | null,
   team: Team | null = null,
 ) {
+  const teams = team ? [team] : [];
   return {
     activeOrgID: orgID,
     activeTeamID: team?.id ?? null,
-    teams: team ? [team] : [],
+    teams,
+    listedTeamIDs: listTeams(null, teams),
     isLoaded: false,
     switchCount: countSwitch(state, orgID),
     awaitingPersonalOrg: false,
@@ -96,6 +110,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   activeTeamID: null,
   orgs: [],
   teams: [],
+  listedTeamIDs: null,
   isLoaded: false,
   switchCount: 0,
   personalOrgID: null,
@@ -121,7 +136,24 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   },
 
   setTeams(teams: Team[]) {
-    set({ teams });
+    set((state) => ({
+      teams,
+      listedTeamIDs: listTeams(state.listedTeamIDs, teams),
+    }));
+  },
+
+  recordTeamUse(teamID: string, at: number) {
+    set((state) => {
+      const team = state.teams.find((member) => member.id === teamID);
+      if (!team) return state;
+      return {
+        teams: state.teams.map((member) =>
+          member.id === teamID ? { ...member, lastUsedAt: at } : member,
+        ),
+        listedTeamIDs:
+          state.listedTeamIDs && listOpenedTeam(state.listedTeamIDs, team),
+      };
+    });
   },
 
   setLoaded(loaded: boolean) {
@@ -179,6 +211,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       activeTeamID: null,
       orgs: [],
       teams: [],
+      listedTeamIDs: null,
       isLoaded: false,
       personalOrgID: null,
       awaitingPersonalOrg: false,
