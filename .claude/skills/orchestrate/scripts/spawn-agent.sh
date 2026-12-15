@@ -51,6 +51,10 @@ git -C "$WORKTREE_PATH" checkout -b "$NEW_BRANCH" 2>/dev/null \
 WIN_IDX=$(tmux new-window -t "$SESSION" -n "$WORKTREE_NAME" -P -F '#{window_index}')
 WINDOW="${SESSION}:${WIN_IDX}"
 
+# Copy every report line the pane prints into the agent's log too, so a report the
+# agent prints but never appends is still kept after it scrolls out of the pane.
+tmux pipe-pane -t "$WINDOW" -o "$(injection_pipe_command "$REPORT_LOG")" || true
+
 # Append the initial agent record to the state file so subsequent jq updates find it.
 # This must happen before the pr_number/steps update below.
 if [ -f "$STATE_FILE" ]; then

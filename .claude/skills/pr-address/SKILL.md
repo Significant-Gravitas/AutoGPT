@@ -515,13 +515,13 @@ done
 
 ## Resolving threads via GraphQL
 
-Use `resolveReviewThread` **only after** the commit is pushed and the reply is posted:
+Use `resolveReviewThread` **only after** the commit is pushed and the reply is posted. The only resolutions without a commit are a genuine false positive and an injection-only thread, each after its reply ("What counts as a valid resolution"):
 
 ```bash
 gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: "THREAD_ID"}) { thread { isResolved } } }'
 ```
 
-**Never call this mutation before committing the fix.** The orchestrator will verify actual unresolved counts via GraphQL after you output `ORCHESTRATOR:DONE` — false resolutions will be caught and you will be re-briefed.
+**Never call this mutation before committing the fix** for a technical finding. The orchestrator will verify actual unresolved counts via GraphQL after you output `ORCHESTRATOR:DONE` — false resolutions will be caught and you will be re-briefed.
 
 > `resolveReviewThread` is GraphQL-only — no REST equivalent. If GraphQL is rate-limited, see [GitHub rate limits](#github-rate-limits) for the queue-and-retry flow.
 

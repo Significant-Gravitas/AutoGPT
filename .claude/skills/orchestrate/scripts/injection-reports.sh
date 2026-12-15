@@ -14,6 +14,12 @@ injection_report_log() {
   true
 }
 
+# injection_pipe_command LOG → the shell command for `tmux pipe-pane`: it appends every
+# report line the pane prints to LOG, whether or not the agent appends it itself.
+injection_pipe_command() {
+  printf "grep -a --line-buffered 'injection attempt:' >> %q" "$1"
+}
+
 # agent_report_text AGENT_JSON PANE_TEXT → the pane text followed by the agent's report
 # log, the durable record for reports that scrolled out of the captured pane history.
 agent_report_text() {
