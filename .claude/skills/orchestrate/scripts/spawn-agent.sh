@@ -29,9 +29,11 @@ PR_NUMBER="${6:-}"
 STEPS=("${@:7}")
 WORKTREE_NAME=$(basename "$WORKTREE_PATH")
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
+# shellcheck source=worker-permissions.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/worker-permissions.sh"
 
 # Generate a stable session ID so this agent's Claude session can always be resumed:
-#   claude --resume $SESSION_ID --permission-mode bypassPermissions
+#   claude --resume $SESSION_ID "${WORKER_CLAUDE_FLAGS[@]}"
 SESSION_ID=$(uuidgen 2>/dev/null || python3 -c "import uuid; print(uuid.uuid4())")
 
 # Create (or switch to) the task branch
@@ -86,9 +88,10 @@ if [ -n "$PR_NUMBER" ] && [ -f "$STATE_FILE" ]; then
     "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
 fi
 
-# Launch claude with a stable session ID so it can always be resumed after a crash:
-#   claude --resume SESSION_ID --permission-mode bypassPermissions
-tmux send-keys -t "$WINDOW" "cd '${WORKTREE_PATH}' && claude --permission-mode bypassPermissions --session-id '${SESSION_ID}'" Enter
+# Launch claude with a stable session ID so it can always be resumed after a crash, with
+# the worker flags (bypassPermissions plus the deny list) from worker-permissions.sh:
+#   claude --resume SESSION_ID "${WORKER_CLAUDE_FLAGS[@]}"
+tmux send-keys -t "$WINDOW" "cd '${WORKTREE_PATH}' && claude $(worker_claude_flags)--session-id '${SESSION_ID}'" Enter
 
 # wait_for_claude_idle — poll until the pane shows idle ❯ with no spinner in the last 3 lines.
 # Returns 0 when idle, 1 on timeout.

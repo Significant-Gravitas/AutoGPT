@@ -77,11 +77,14 @@ spare/N branch  →  spawn-agent.sh (--session-id UUID)  →  window + feat/bran
 
 **To resume a done or crashed session:**
 ```bash
+# Every worker runs with the same flags: bypassPermissions plus the deny list
+. .claude/skills/orchestrate/scripts/worker-permissions.sh
+
 # Resume by stored session ID (preferred — exact session, full context)
-claude --resume SESSION_ID --permission-mode bypassPermissions
+claude --resume SESSION_ID "${WORKER_CLAUDE_FLAGS[@]}"
 
 # Or resume most recent session in that worktree directory
-cd /path/to/worktree && claude --continue --permission-mode bypassPermissions
+cd /path/to/worktree && claude --continue "${WORKER_CLAUDE_FLAGS[@]}"
 ```
 
 **To manually recycle when ready:**
@@ -166,12 +169,15 @@ If multiple PRs need testing at the same time, pick the one furthest along (fewe
 Agent sessions are saved to disk. To restore a closed or crashed session:
 
 ```bash
+# worker_claude_flags prints the worker flags quoted for a line typed into the pane
+. .claude/skills/orchestrate/scripts/worker-permissions.sh
+
 # If session_id is in state (preferred):
 NEW_WIN=$(tmux new-window -t SESSION -n WORKTREE_NAME -P -F '#{window_index}')
-tmux send-keys -t "SESSION:${NEW_WIN}" "cd /path/to/worktree && claude --resume SESSION_ID --permission-mode bypassPermissions" Enter
+tmux send-keys -t "SESSION:${NEW_WIN}" "cd /path/to/worktree && claude --resume SESSION_ID $(worker_claude_flags)" Enter
 
 # If no session_id (use --continue for most recent session in that directory):
-tmux send-keys -t "SESSION:${NEW_WIN}" "cd /path/to/worktree && claude --continue --permission-mode bypassPermissions" Enter
+tmux send-keys -t "SESSION:${NEW_WIN}" "cd /path/to/worktree && claude --continue $(worker_claude_flags)" Enter
 ```
 
 `--continue` restores the full conversation history including all tool calls, file edits, and context. The agent resumes exactly where it left off. After restoring, update the window address in the state file:
@@ -691,7 +697,7 @@ Add this to agent briefings when there are >20 unresolved threads:
 2. **Never ask the user to pick a worktree** — auto-assign from `find-spare.sh` output
 3. **Never restart a running agent** — only restart on `idle` kicks (foreground is a shell)
 4. **Auto-dismiss settings dialogs** — if "Enter to confirm" appears, send Down+Enter
-5. **Always `--permission-mode bypassPermissions`** on every spawn
+5. **Always the worker flags** on every spawn and resume: `--permission-mode bypassPermissions` plus the deny list, both from `scripts/worker-permissions.sh` (`WORKER_CLAUDE_FLAGS`, or `worker_claude_flags` for a line typed with `tmux send-keys`). Never launch a worker with `bypassPermissions` alone.
 6. **Escalate after 3 kicks** — mark `escalated`, surface to user
 7. **Atomic state writes** — always write to `.tmp` then `mv`
 8. **Never approve destructive commands** outside the worktree scope — when in doubt, escalate

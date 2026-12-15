@@ -27,6 +27,8 @@ chmod +x "$STABLE_SCRIPTS_DIR"/*.sh
 SCRIPTS_DIR="$STABLE_SCRIPTS_DIR"
 
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
+# shellcheck source=worker-permissions.sh
+. "$SCRIPTS_DIR/worker-permissions.sh"
 # Adaptive polling: starts at base interval, backs off up to POLL_IDLE_MAX when
 # no agents need attention, resets on any activity or waiting_approval state.
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
@@ -127,9 +129,9 @@ handle_kick() {
 
   # Resume the exact session so the agent retains full context — no need to re-send objective
   if [ -n "$session_id" ]; then
-    tmux send-keys -t "$window" "cd '${worktree_path}' && claude --resume '${session_id}' --permission-mode bypassPermissions" Enter
+    tmux send-keys -t "$window" "cd '${worktree_path}' && claude --resume '${session_id}' $(worker_claude_flags)" Enter
   else
-    tmux send-keys -t "$window" "cd '${worktree_path}' && claude --continue --permission-mode bypassPermissions" Enter
+    tmux send-keys -t "$window" "cd '${worktree_path}' && claude --continue $(worker_claude_flags)" Enter
   fi
 
   wait_for_prompt "$window" || echo "[$(date +%H:%M:%S)] KICK WARNING  $window — timed out waiting for ❯"
