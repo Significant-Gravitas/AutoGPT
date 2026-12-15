@@ -109,6 +109,13 @@ async def publish_workspace_skill_file(
     Every blob is stored before this runs, so readers see either the whole
     previous package or the whole new one: a refused or failed publication
     leaves every row as it was.
+
+    The root's ``file_id``, minted by the caller once per publication, keys
+    it: a resend of this call, made when its answer was lost, finds the root
+    its first send published live at the path, and answers "stored" with it,
+    where it would read as a file already there. That answer names no files
+    the first send replaced, whose blobs are then left in storage, as a
+    cleanup that fails leaves them.
     """
     folder = skill_owner_folder(write.path)
     if folder is None:
@@ -131,6 +138,16 @@ async def publish_workspace_skill_file(
                 **scope,
             }
         )
+        if (
+            existing is not None
+            and existing.id == write.file_id
+            and existing.storagePath == write.storage_path
+        ):
+            # This publication's own root, published by an earlier send of
+            # it: the answer that send gave.
+            return WorkspaceSkillPublication(
+                status="stored", file=WorkspaceFile.from_db(existing)
+            )
         if existing and not write.overwrite:
             return WorkspaceSkillPublication(status="exists")
         origin = skill_origin(write.metadata) or SKILL_ORIGIN_USER

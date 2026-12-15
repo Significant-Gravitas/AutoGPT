@@ -13,6 +13,7 @@ including that nothing a routine's own turn does can create another one.
 """
 
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -476,6 +477,9 @@ class ScheduleRoutineTool(BaseTool):
                 # default rather than a change to leave alone.
                 grants_credentials=True if grant is None else bool(grant),
                 credential_pins=credential_pins,
+                # Minted once, so a resend after a lost answer finds the
+                # routine this call made.
+                routine_id=str(uuid.uuid4()),
             )
             if not enabled:
                 return created

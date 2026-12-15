@@ -17,6 +17,7 @@ from backend.api.features.orgs.db import resolve_member_tenancy
 from backend.data import tenancy
 from backend.data.graph import get_graph
 from backend.data.integrations import Webhook, get_webhook
+from backend.data.keyed_writes import answering_a_resend
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.tenancy import agent_graph_attachment_barrier
@@ -142,7 +143,18 @@ async def setup_triggered_preset(
     expert_id: str | None = None,
     organization_id: str | None = None,
     team_id: str | None = None,
+    preset_id: str | None = None,
 ) -> models.LibraryAgentPreset:
+    """Set up a webhook-triggered preset (`_setup_triggered_preset`).
+
+    *preset_id*, minted by the caller once per preset, is the new preset's
+    id: a resend of this call, made when its answer was lost, finds the
+    preset its first send made and answers with it, before a webhook is
+    registered for it a second time."""
+    if made := await db.preset_made(user_id, preset_id, graph_id):
+        # Answered under the call's check, as the first send's answer was.
+        async with checked_writes(user_id, organization_id, team_id, "create"):
+            return made
     await refuse_without_access(user_id, organization_id, team_id, "create")
     return await _setup_triggered_preset(
         user_id=user_id,
@@ -157,6 +169,7 @@ async def setup_triggered_preset(
         organization_id=organization_id,
         team_id=team_id,
         checked_in=(organization_id, team_id),
+        preset_id=preset_id,
     )
 
 
@@ -174,8 +187,10 @@ async def _setup_triggered_preset(
     organization_id: str | None = None,
     team_id: str | None = None,
     checked_in: tuple[str | None, str | None],
+    preset_id: str | None = None,
 ) -> models.LibraryAgentPreset:
-    """Create a webhook-triggered ``LibraryAgentPreset`` for the given graph.
+    """Create a webhook-triggered ``LibraryAgentPreset`` for the given graph,
+    under *preset_id* when given.
 
     Sets up the webhook for the graph's trigger node — auto-registering it with
     the provider for auto-setup webhooks, or just minting the ingress URL for
@@ -350,7 +365,7 @@ async def _setup_triggered_preset(
             if new_webhook is None:
                 # One branch above set it; never reached.
                 raise RuntimeError("No webhook was set up for the trigger")
-            return await db.create_preset(
+            created = await db.create_preset(
                 user_id=user_id,
                 preset=models.LibraryAgentPresetCreatable(
                     graph_id=graph.id,
@@ -366,12 +381,18 @@ async def _setup_triggered_preset(
                 organization_id=organization_id,
                 team_id=team_id,
                 enforce_scope=True,
+                preset_id=preset_id,
             )
     except Exception:
         # Until it is attached, a webhook registered for this setup is orphaned.
         if new_webhook is not None:
             await _prune_dangling_webhook(user_id, new_webhook.id)
         raise
+    if new_webhook is not None and created.webhook_id != new_webhook.id:
+        # Another send of this preset made it first, with a webhook of its
+        # own: the one set up here is attached to nothing.
+        await _prune_dangling_webhook(user_id, new_webhook.id)
+    return created
 
 
 async def update_triggered_preset(
@@ -622,6 +643,10 @@ async def delete_preset_with_webhook_cleanup(
     A delete that fails after the webhook was detached still prunes it: the
     preset no longer references it, so nothing else would.
 
+    A resend of this call (`answering_a_resend`), made by its client when the
+    answer was lost, finds the preset already deleted, by its first send, and
+    answers as that send did: deleted.
+
     Raises:
         NotFoundError: if the preset doesn't exist for this user.
     """
@@ -636,6 +661,8 @@ async def delete_preset_with_webhook_cleanup(
                 enforce_team_scope,
             )
             if not preset:
+                if answering_a_resend():
+                    return
                 raise NotFoundError(f"Preset #{preset_id} not found")
             async with agent_graph_attachment_barrier(preset.graph_id):
                 detached = await _delete_preset_locked(

@@ -4,8 +4,8 @@ behind the retrying client its callers use (`served`, `database_manager`), and
 a transaction a write makes outlive its bound (`open_transaction`,
 `until_it_has_ended`). For keyed writes (`backend.data.keyed_writes`): an
 answer lost on its way back (`LosesTheFirstAnswer`), a send answered as a
-given attempt (`as_attempt`), and a row held until sends wait behind it
-(`row_held`)."""
+given attempt (`as_attempt`), and a row or lock held until sends wait behind
+it (`row_held`, `advisory_lock_held`)."""
 
 import asyncio
 from collections.abc import AsyncIterator, Coroutine
@@ -89,9 +89,9 @@ SELECT count(*)::int AS n FROM behind
 """
 
 
-class HeldRow:
-    """A row held locked (`row_held`): wait until sessions wait behind it,
-    and let it go."""
+class HeldLock:
+    """A lock held (`lock_held`, `row_held`): wait until sessions wait behind
+    it, and let it go."""
 
     def __init__(self) -> None:
         self.held, self.asked, self.reached, self.release = (
@@ -117,50 +117,70 @@ class HeldRow:
 
 
 @asynccontextmanager
-async def row_held(table: LiteralString, key: str) -> AsyncIterator[HeldRow]:
-    """Hold *table*'s row *key* (its ``id``) locked FOR UPDATE, in a
-    transaction of its own. A write that inserts a row referring to it waits
-    at its foreign key check, its own key already in place, and a second
-    insert of the same key waits behind that one. The waits are read on the
-    holder's own connection, from `pg_locks` and `pg_blocking_pids`: live on
-    every read, where `pg_stat_activity` keeps one snapshot for the
-    transaction. The lock goes when the block ends, at the latest."""
-    row = HeldRow()
+async def lock_held(statement: LiteralString, *args: Any) -> AsyncIterator[HeldLock]:
+    """Hold the lock *statement* takes, in a transaction of its own, until the
+    block ends at the latest. The waits are read on the holder's own
+    connection, from `pg_locks` and `pg_blocking_pids`: live on every read,
+    where `pg_stat_activity` keeps one snapshot for the transaction."""
+    lock = HeldLock()
 
     async def hold() -> None:
         try:
             async with prisma.tx(timeout=KEYED_WAIT * 3) as tx:
-                await tx.query_raw(
-                    f'SELECT 1 FROM "{table}" WHERE id = $1 FOR UPDATE', key
-                )
-                row.held.set()
+                await tx.execute_raw(statement, *args)
+                lock.held.set()
                 while True:
-                    await row.asked.wait()
-                    row.asked.clear()
-                    if row.release.is_set():
+                    await lock.asked.wait()
+                    lock.asked.clear()
+                    if lock.release.is_set():
                         break
                     async with asyncio.timeout(KEYED_WAIT.total_seconds()):
                         while True:
                             (behind,) = await tx.query_raw(_WAITING_BEHIND_THIS_SESSION)
-                            if row.release.is_set() or behind["n"] >= row.wanted[-1]:
+                            if lock.release.is_set() or (
+                                behind["n"] >= lock.wanted[-1]
+                            ):
                                 break
                             await asyncio.sleep(0.05)
-                    row.reached.set()
+                    lock.reached.set()
         finally:
             # A hold that failed lets its waiter go too; the failure is
             # raised where the hold is awaited.
-            row.held.set()
-            row.reached.set()
+            lock.held.set()
+            lock.reached.set()
 
     holding = asyncio.create_task(hold())
     try:
         async with asyncio.timeout(KEYED_WAIT.total_seconds()):
-            await row.held.wait()
-        yield row
+            await lock.held.wait()
+        yield lock
     finally:
-        row.release.set()
-        row.asked.set()
+        lock.release.set()
+        lock.asked.set()
         await holding
+
+
+@asynccontextmanager
+async def row_held(table: LiteralString, key: str) -> AsyncIterator[HeldLock]:
+    """Hold *table*'s row *key* (its ``id``) locked FOR UPDATE (`lock_held`).
+    A write that inserts a row referring to it waits at its foreign key
+    check, its own key already in place, and a second insert of the same key
+    waits behind that one."""
+    async with lock_held(
+        f'SELECT 1 FROM "{table}" WHERE id = $1 FOR UPDATE', key
+    ) as lock:
+        yield lock
+
+
+@asynccontextmanager
+async def advisory_lock_held(key: str) -> AsyncIterator[HeldLock]:
+    """Hold the transaction advisory lock *key* names, as
+    ``pg_advisory_xact_lock(hashtextextended(key, 0))`` takes it
+    (`lock_held`)."""
+    async with lock_held(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key
+    ) as lock:
+        yield lock
 
 
 @asynccontextmanager
