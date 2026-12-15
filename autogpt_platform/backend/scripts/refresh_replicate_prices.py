@@ -92,6 +92,9 @@ def main() -> int:
         print("Set REPLICATE_API_KEY to list the official collection", file=sys.stderr)
         return 1
     models = _fetch_collection(api_key)
+    if not models:
+        print("Replicate listed no official models", file=sys.stderr)
+        return 1
     priced: dict[str, Any] = {}
     unpriced: dict[str, str] = {}
     for index, model in enumerate(models):
@@ -371,7 +374,7 @@ def _fetch_collection(api_key: str) -> list[dict[str, Any]]:
     url: str | None = _COLLECTION_URL
     while url:
         data = json.loads(_fetch(url, {"Authorization": f"Bearer {api_key}"}))
-        models += data.get("models", [])
+        models += data["models"]
         url = data.get("next")
     return models
 

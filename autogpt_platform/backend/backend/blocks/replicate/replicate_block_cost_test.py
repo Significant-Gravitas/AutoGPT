@@ -298,8 +298,8 @@ async def test_official_model_without_a_price_is_refused_before_it_runs(
 
 
 def test_every_official_model_is_priced_or_has_a_reason():
-    """A model Replicate lists as official is either priced or named with the
-    reason it can't be, so a model missing from the table can't go unnoticed."""
+    """Every model the refresh listed is either priced or named with the reason it
+    can't be; one missing from the file is refused when it runs (test above)."""
     priced, unpriced = set(OFFICIAL_PRICES.priced), set(OFFICIAL_PRICES.unpriced)
     assert set(OFFICIAL_PRICES.collection) == priced | unpriced
     assert not priced & unpriced
