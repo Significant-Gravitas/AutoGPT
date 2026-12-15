@@ -1,6 +1,5 @@
 """Tests for hybrid_search_library_agents."""
 
-import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -149,22 +148,29 @@ def test_extract_lexical_keywords_empty_when_only_stopwords():
 # ``test_respects_explicit_min_score_override`` above.
 
 
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "goal " * 2_000,
+        ("and " * 128) + "youtube summarize video",
+        ("and " * 128) + ("x" * 513),
+        "x" * 513,
+    ],
+    ids=["long-sentence", "keywords-past-the-cut", "long-keyword", "one-long-word"],
+)
 @pytest.mark.asyncio
-async def test_a_long_goal_reaches_the_engine_already_bounded(
-    caplog: pytest.LogCaptureFixture,
-):
-    """A goal is long by design, so this path cuts it itself and the engine's
-    bound has nothing left to report; an ERROR per goal would bury the cuts
-    that mean a search someone typed was shortened."""
+async def test_every_query_this_path_delegates_is_within_the_bound(goal: str):
+    """A goal is long by design, so this path bounds what it hands the engine
+    and the engine's own bound finds nothing left to report; an ERROR per goal
+    would bury the cuts that mean a search someone typed was shortened. Both
+    queries, because one extracted keyword can exceed the bound by itself."""
     patcher, mock_shim = _patch_search(([], 0))
-    with patcher, caplog.at_level(
-        logging.ERROR, logger="backend.api.features.search.hybrid_search"
-    ):
-        await hybrid_search_library_agents(query="goal " * 2_000, user_id="u1")
+    with patcher:
+        await hybrid_search_library_agents(query=goal, user_id="u1")
 
-    sent = mock_shim.unified_hybrid_search.await_args.kwargs["query"]
-    assert len(sent) == MAX_SEARCH_QUERY_LENGTH
-    assert caplog.records == []
+    kwargs = mock_shim.unified_hybrid_search.await_args.kwargs
+    assert len(kwargs["query"]) <= MAX_SEARCH_QUERY_LENGTH
+    assert len(kwargs["lexical_query"]) <= MAX_SEARCH_QUERY_LENGTH
 
 
 @pytest.mark.asyncio

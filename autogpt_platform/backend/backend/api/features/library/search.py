@@ -180,7 +180,8 @@ async def hybrid_search_library_agents(
     # to what the engine reads: a goal is long by design, so reporting a cut per
     # goal would bury the cuts that mean a search someone typed was shortened.
     query = truncate_search_text(query)
-    lexical_query = keywords or query
+    # Both, because one keyword can be longer than the bound by itself.
+    lexical_query = truncate_search_text(keywords or query)
 
     # Query at min_score=0 so we can log sub-threshold near-misses for
     # retuning, then filter to ``min_score`` before returning.
