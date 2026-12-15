@@ -120,13 +120,17 @@ async def memory_scope_access(
 async def _start_refusal(user_id: str, organization_id: str) -> RefusalReason | None:
     """Why the organization rollout refuses background memory work starting
     in *organization_id* (`background_start_refusal`), or "unreadable" when
-    that can't be read."""
+    that can't be read. That is logged as an error, so Sentry files it: a
+    rollout that stays unreadable would skip the organization's memory work
+    every night."""
     try:
         return await background_start_refusal(user_id, organization_id, None)
     except Exception:
-        logger.warning(
-            f"Memory work for ...{user_id[-8:]} in {organization_id} skipped "
-            "tonight: could not read whether its owner may start work there",
+        logger.error(
+            "Memory work for ...%s in %s skipped tonight: could not read whether "
+            "its owner may start work there",
+            user_id[-8:],
+            organization_id,
             exc_info=True,
         )
         return "unreadable"
