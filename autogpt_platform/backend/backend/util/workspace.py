@@ -16,18 +16,20 @@ from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Awaitable, Optional, TypeVar
 
-from prisma.errors import UniqueViolationError
+from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel
 
 from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
     credit_db,
     require_exact_chat_session_scope,
     workspace_db,
     workspace_folder_db,
     workspace_skill_db,
 )
+from backend.data.db_errors import sqlstate
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.skill_capacity import skill_owner_folder
 from backend.data.tenancy import ResourceAccess
@@ -63,6 +65,23 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+
+# How the file row's own trigger (`enforce_workspace_artifact_scope`) refuses
+# a row whose owner has lost the organization or team: a check violation, in
+# these words.
+_CHECK_VIOLATION = "23514"
+_LOST_ACCESS_REFUSALS = (
+    "workspace artifact owner lacks live organization access",
+    "workspace artifact owner lacks live workspace access",
+)
+
+
+def _refused_for_lost_access(error: DataError) -> bool:
+    """Whether *error* is the file row's trigger refusing a row whose owner
+    has lost the organization or team."""
+    return sqlstate(error) == _CHECK_VIOLATION and any(
+        refusal in str(error) for refusal in _LOST_ACCESS_REFUSALS
+    )
 
 
 class SkillPackageFile(BaseModel):
@@ -137,14 +156,22 @@ class WorkspaceManager:
         """*action*, under an access guard for this manager's scope at
         ``self.access``: checked before it starts, once a second while it
         runs, and after it ends, and stopped once access is gone. It holds no
-        lock, so a membership change never waits for it.
+        lock, so a membership change never waits for it. The check after it
+        ends can refuse an action whose write landed: the answer is then
+        `LiveResourceAccessRevoked`, though the write stands, so a caller
+        must not take that answer as "nothing written" and write again.
 
-        What it writes is checked in the call that writes it: it acts for
-        the user there (`acting_for`), at the strictest of what the writes
-        need (*writes*), ``self.access`` and what its caller already acts
-        for in this same scope (`access_to_act_for`), so a manager made to
-        view writes nothing a viewer couldn't, and a caller's stricter scope
-        is never loosened."""
+        What it writes is checked in the call that writes it. Through the
+        database manager, the call acts for the user there (`acting_for`),
+        at the strictest of what the writes need (*writes*), ``self.access``
+        and what its caller already acts for in this same scope
+        (`access_to_act_for`), so a manager made to view writes nothing a
+        viewer couldn't, and a caller's stricter scope is never loosened. In
+        a process with its own database connection, such as the API's,
+        nothing reads ``acting_for``: there the file row's own trigger
+        (``enforce_workspace_artifact_scope``) refuses a row whose owner has
+        lost the organization or team, which is answered as the guard's
+        refusal is (`LiveResourceAccessRevoked`)."""
         if self.user_global_config or self.organization_id is None:
             return await action
         scope = (self.user_id, self.organization_id, self.team_id)
@@ -161,7 +188,14 @@ class WorkspaceManager:
                 )
             handed_off = True
             with acting_for(*scope, access_to_act_for(*scope, *needs, self.access)):
-                return await guard.run(action, validated=True)
+                try:
+                    return await guard.run(action, validated=True)
+                except DataError as error:
+                    if not _refused_for_lost_access(error):
+                        raise
+                    raise LiveResourceAccessRevoked(
+                        "workspace_access_revoked"
+                    ) from error
         finally:
             # A refused action never starts; close it rather than leave it
             # unawaited. Once handed off, guard.run owns it.
@@ -621,7 +655,7 @@ class WorkspaceManager:
                 file_id,
             )
             raise
-        except BaseException:
+        except Exception:
             # A failure the record's call answered: delete the blob unless the
             # record landed anyway (`_discard_unwritten`). Shielded so a
             # cancel can't interrupt the cleanup itself.
@@ -825,9 +859,9 @@ class WorkspaceManager:
         storage_paths: Sequence[str],
     ) -> None:
         """Delete the blobs a failed write stored for row *file_id*. A write
-        whose reply was lost, or that was cancelled once sent, may have
-        committed anyway: its row then exists and every blob it names must
-        stay."""
+        whose reply was lost may have committed anyway: its row then exists
+        and every blob it names must stay. (A write cancelled while its
+        record was on its way never comes here: it keeps its blob.)"""
         try:
             if await workspace_db().get_workspace_file(
                 file_id, self.workspace_id, **self._scope_kwargs()
