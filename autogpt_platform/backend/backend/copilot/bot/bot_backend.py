@@ -29,6 +29,7 @@ from backend.copilot.response_model import (
 from backend.copilot.turn_pause import TurnPause
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
+    PlatformLinkLost,
     PlatformLinkOwnerGuard,
 )
 from backend.data.redis_client import get_redis_async
@@ -96,6 +97,18 @@ class BotStreamError(Exception):
 
 class PlatformLinkRevokedError(Exception):
     pass
+
+
+def _link_check_failure(failed: LiveResourceAccessRevoked) -> Exception:
+    """What a check of the platform link that stopped the work becomes: the
+    link no longer its owner's (`PlatformLinkLost`) ends the turn quietly
+    (`PlatformLinkRevokedError`); a check that got no answer is a failure the
+    user is told of (`BotStreamError`)."""
+    if isinstance(failed, PlatformLinkLost):
+        return PlatformLinkRevokedError()
+    return BotStreamError(
+        "link_check_unanswered", "the platform link's check got no answer"
+    )
 
 
 class ChatTurnDeniedError(Exception):
@@ -348,8 +361,8 @@ class BotBackend:
         )
         try:
             await link.run(deliver())
-        except LiveResourceAccessRevoked as lost:
-            raise PlatformLinkRevokedError from lost
+        except LiveResourceAccessRevoked as failed:
+            raise _link_check_failure(failed) from failed
 
     async def refresh_server_name(
         self, platform: str, platform_server_id: str, server_name: str
@@ -698,8 +711,8 @@ class BotBackend:
         try:
             try:
                 await link.validate()
-            except LiveResourceAccessRevoked as lost:
-                raise PlatformLinkRevokedError from lost
+            except LiveResourceAccessRevoked as failed:
+                raise _link_check_failure(failed) from failed
             link.start_heartbeat()
             link.on_loss(stop_a_delivery)
             while True:
@@ -707,10 +720,17 @@ class BotBackend:
                     _, chunk = await link.run_step(
                         _next_chunk(queue, handle.session_id)
                     )
-                except LiveResourceAccessRevoked as lost:
-                    raise PlatformLinkRevokedError from lost
+                except LiveResourceAccessRevoked as failed:
+                    raise _link_check_failure(failed) from failed
                 delivering = asyncio.current_task()
                 try:
+                    # Lost after the step handed its chunk over but before
+                    # `delivering` was set, when `stop_a_delivery` had nothing
+                    # to stop: the chunk doesn't go.
+                    try:
+                        link.raise_if_lost()
+                    except LiveResourceAccessRevoked as failed:
+                        raise _link_check_failure(failed) from failed
                     if isinstance(chunk, StreamTextDelta):
                         if chunk.delta:
                             if (

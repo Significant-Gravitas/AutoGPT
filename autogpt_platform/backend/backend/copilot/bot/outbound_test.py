@@ -202,6 +202,67 @@ async def test_deliver_message_rechecks_the_link_before_posting():
     adapter.post_channel_message.assert_not_awaited()
 
 
+_LINK_LOST = False
+_CHECK_UNANSWERED = ConnectionError("the platform-linking service is out of reach")
+
+
+async def _sent(
+    send: str, adapter: AsyncMock, api: AsyncMock
+) -> outbound.DeliveryResult:
+    """A post of *send*'s kind, to a channel named by id (listing a channel
+    makes a check of its own) or the user's DM."""
+    if send == "message":
+        return await outbound.deliver_message(
+            adapter, api, "discord", "user-1", "999888777666555444", "hi"
+        )
+    if send == "thread":
+        return await outbound.create_thread(
+            adapter, api, "discord", "user-1", "999888777666555444", "Notes", "hi"
+        )
+    return await outbound.deliver_dm(adapter, api, "discord", "user-1", "hi")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("send", "checks", "recorded_in"),
+    [
+        ("message", [_LINK_LOST], "999888777666555444"),
+        ("message", [_CHECK_UNANSWERED], "999888777666555444"),
+        ("thread", [_LINK_LOST], "thread-7"),
+        # The DM channel is opened under a check of its own first.
+        ("dm", [True, _LINK_LOST], "dm-9"),
+    ],
+    ids=["message, link lost", "message, unanswered", "thread", "dm"],
+)
+async def test_a_post_the_platform_took_is_recorded_though_the_check_after_it_fails(
+    sent_store: _FakeRedis, send: str, checks: list, recorded_in: str
+):
+    """The platform takes the post, and then the check after it fails: the
+    link is no longer its owner's, or the check gets no answer. No check can
+    take a post back, so it is recorded as this user's and reported as sent,
+    and Otto doesn't send it again."""
+    adapter = _adapter(
+        channel_server="g1",
+        posted=PostedRef(id="100"),
+        thread=PostedRef(id="100", channel_id="thread-7"),
+        dm_channel="dm-9",
+    )
+    api = _api(["g1"])
+    api.get_dm_user_id.return_value = "pu-1"
+    # The link was checked just before the post; the check after it is the
+    # last of these.
+    api.is_platform_link_owner.side_effect = checks
+
+    result = await _sent(send, adapter, api)
+
+    assert {
+        "ok": result.ok,
+        "ref": result.ref_id,
+        "recorded": _key("discord", recorded_in, "100") in sent_store.store,
+        "checks made": api.is_platform_link_owner.await_count,
+    } == {"ok": True, "ref": "100", "recorded": True, "checks made": len(checks)}
+
+
 @pytest.mark.asyncio
 async def test_deliver_message_empty_content_is_distinct_error():
     adapter = _adapter()

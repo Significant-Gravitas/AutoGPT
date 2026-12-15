@@ -1891,6 +1891,9 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "NeedConfirmation",
     "NotAuthorizedError",
     "NotFoundError",
+    # A platform link's check got no answer: the bot tells the user to try
+    # again; resending would repeat the whole call, a turn's start with it.
+    "PlatformLinkUnconfirmedError",
     "PreconditionFailed",
     "RaisedExpertLifetimeLimitExceededError",
     # A request refused at admission: its caller is told to come back, not

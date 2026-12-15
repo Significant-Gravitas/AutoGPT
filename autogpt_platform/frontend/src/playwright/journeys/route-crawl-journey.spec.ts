@@ -67,6 +67,7 @@ const ISSUES = "https://github.com/Significant-Gravitas/AutoGPT/issues";
 // No setup link looks like this: the page's state for a lapsed one.
 const UNKNOWN_LINK_TOKEN = "route-crawl-unknown-link";
 const UNKNOWN_INVITATION_TOKEN = "route-crawl-unknown-invitation";
+const UNKNOWN_TEAM_ID = "route-crawl-unknown-team";
 
 const ROUTES = listAppRoutes();
 const STATIC_ROUTES = ROUTES.filter((route) => !isDynamic(route));
@@ -245,7 +246,7 @@ test.describe("route crawl journey", () => {
   });
 
   test(
-    "the user's own workflow, hired expert, a lapsed setup link and an unknown invitation link load",
+    "the user's own workflow, hired expert, a lapsed setup link, an unknown invitation link and a team's place load",
     {
       annotation: NO_SAMPLE.map((route) => ({
         type: "unsampled route",
@@ -299,6 +300,9 @@ test.describe("route crawl journey", () => {
               },
             ],
           },
+          // Organizations are off here, so any team's place is the
+          // not-found page (route-table.ts).
+          { route: "/teams/[teamId]", path: `/teams/${UNKNOWN_TEAM_ID}` },
         ],
         [user],
       );

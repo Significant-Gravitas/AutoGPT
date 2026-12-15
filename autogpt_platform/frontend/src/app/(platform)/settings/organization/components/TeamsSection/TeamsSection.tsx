@@ -4,6 +4,7 @@ import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMember
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import {
@@ -19,6 +20,7 @@ import {
 } from "@hugeicons/core-free-icons";
 
 import { cn } from "@/lib/utils";
+import NextLink from "next/link";
 
 import { SHOW_DELETE_TEAM } from "./helpers";
 import { CreateTeamDialog } from "./components/CreateTeamDialog/CreateTeamDialog";
@@ -59,9 +61,14 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
   return (
     <section className="flex flex-col gap-4" data-testid="org-teams-section">
       <div className="flex items-center justify-between">
-        <Text variant="h4" as="h2">
-          Teams ({teams.length})
-        </Text>
+        <div className="flex items-baseline gap-3">
+          <Text variant="h4" as="h2">
+            Teams ({teams.length})
+          </Text>
+          <Link href="/teams" variant="secondary">
+            All teams
+          </Link>
+        </div>
         {canCreate ? (
           <Button
             variant="secondary"
@@ -136,6 +143,15 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
                       </button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      {team.is_member ? (
+                        <DropdownMenuItem asChild data-testid="team-open-item">
+                          <NextLink
+                            href={`/teams/${encodeURIComponent(team.id)}`}
+                          >
+                            Open
+                          </NextLink>
+                        </DropdownMenuItem>
+                      ) : null}
                       {!team.is_default &&
                       team.join_policy === "OPEN" &&
                       !team.is_member ? (

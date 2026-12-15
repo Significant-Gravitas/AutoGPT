@@ -25,6 +25,12 @@ class UpdateTeamRequest(BaseModel):
     )  # OPEN or PRIVATE
 
 
+class TeamAdminResponse(BaseModel):
+    user_id: str
+    name: str | None
+    email: str
+
+
 class TeamResponse(BaseModel):
     id: str
     name: str
@@ -36,6 +42,27 @@ class TeamResponse(BaseModel):
     member_count: int
     is_member: bool
     created_at: datetime
+    is_team_admin: bool = Field(
+        default=False, description="Whether the caller is one of the team's admins."
+    )
+    last_used_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the caller last used the team, else when they joined it; "
+            "null unless they are an active member."
+        ),
+    )
+    workflow_count: int | None = Field(
+        default=None,
+        description=(
+            "With detail=full: how many workflows the team has; null for a team "
+            "whose workflows the caller may not view."
+        ),
+    )
+    admins: list[TeamAdminResponse] | None = Field(
+        default=None,
+        description="With detail=full, for organization owners and admins only.",
+    )
 
     @staticmethod
     def from_db(
@@ -43,6 +70,8 @@ class TeamResponse(BaseModel):
         member_count: int = 0,
         is_member: bool = False,
         redact_description: bool = False,
+        is_team_admin: bool = False,
+        last_used_at: datetime | None = None,
     ) -> "TeamResponse":
         # redact_description hides the description of PRIVATE teams an org admin
         # can see for governance but isn't a member of ("governance without
@@ -58,6 +87,8 @@ class TeamResponse(BaseModel):
             member_count=member_count,
             is_member=is_member,
             created_at=ws.createdAt,
+            is_team_admin=is_team_admin,
+            last_used_at=last_used_at,
         )
 
 

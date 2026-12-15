@@ -272,11 +272,21 @@ def _make_ws_member(
     m.isBillingManager = isBillingManager
     m.status = status
     m.joinedAt = joinedAt
+    # No TeamMemberUse row: the team list reads the membership's joinedAt.
+    m.Use = None
     user_mock = MagicMock(email=user_email)
     user_mock.name = user_name
     m.User = user_mock
     m.Team = _make_workspace(id=workspaceId)
     return m
+
+
+def _answer_writes_as_the_list(client, membership=None, member_count: int = 1):
+    """A team write answers with the team as its writer's list shows it
+    (`team_db._team_response_after_write`): their active membership, or
+    none, and the team's active member count."""
+    client.teammember.find_first = AsyncMock(return_value=membership)
+    client.teammember.count = AsyncMock(return_value=member_count)
 
 
 def _owner_ctx(org_id=ORG_ID, user_id=USER_ID, team_id=None) -> RequestContext:
@@ -1437,12 +1447,17 @@ class TestWorkspaceDbCreate:
         self.prisma.execute_raw = AsyncMock(return_value=1)
         self.prisma.orgmember.find_first = AsyncMock(return_value=_make_member())
         self.prisma.team.create = AsyncMock(return_value=ws)
-        self.prisma.teammember.create = AsyncMock()
+        self.prisma.teammember.create = AsyncMock(
+            return_value=_make_ws_member(workspaceId="ws-new", isAdmin=True)
+        )
 
         result = await create_team(org_id=ORG_ID, name="Dev", user_id=USER_ID)
 
         assert result.name == "Default"  # from mock
         assert result.member_count == 1
+        # The creator's answer is the team as their list shows it.
+        assert (result.is_member, result.is_team_admin) == (True, True)
+        assert result.last_used_at == FIXED_NOW
 
         # Verify creator is marked as admin
         wsm_data = self.prisma.teammember.create.call_args[1]["data"]
@@ -1495,6 +1510,9 @@ class TestWorkspaceDbJoinLeave:
         )
         self.prisma.teammember.find_unique = AsyncMock(return_value=None)
         self.prisma.teammember.create = AsyncMock()
+        _answer_writes_as_the_list(
+            self.prisma, _make_ws_member(userId=OTHER_USER_ID), member_count=2
+        )
 
         result = await join_team(WS_ID, OTHER_USER_ID, ORG_ID)
 
@@ -1502,6 +1520,9 @@ class TestWorkspaceDbJoinLeave:
         self.prisma.teammember.create.assert_called_once()
         create_data = self.prisma.teammember.create.call_args[1]["data"]
         assert create_data["userId"] == OTHER_USER_ID
+        # The joiner's answer is the team as their list shows it.
+        assert (result.is_member, result.member_count) == (True, 2)
+        assert result.last_used_at == FIXED_NOW
 
     @pytest.mark.asyncio
     async def test_join_open_workspace_already_member_is_idempotent(self):
@@ -1514,6 +1535,7 @@ class TestWorkspaceDbJoinLeave:
             return_value=_make_member(userId=USER_ID)
         )
         self.prisma.teammember.find_unique = AsyncMock(return_value=_make_ws_member())
+        _answer_writes_as_the_list(self.prisma, _make_ws_member())
 
         await join_team(WS_ID, USER_ID, ORG_ID)
 
@@ -1829,6 +1851,7 @@ class TestWorkspaceRoutes:
             ORG_ID,
             ctx.user_id,
             can_manage_workspaces=False,
+            detail_for=None,
         )
 
     def test_list_team_members_requires_org_membership(self, mocker):
@@ -3487,6 +3510,7 @@ class TestDefaultWorkspaceProtection:
         default_ws = _make_workspace(isDefault=True)
         self.prisma.team.find_unique = AsyncMock(return_value=default_ws)
         self.prisma.team.update = AsyncMock(return_value=default_ws)
+        _answer_writes_as_the_list(self.prisma)
 
         await update_team(WS_ID, {"name": "General"})
         self.prisma.team.update.assert_called_once()
@@ -3501,6 +3525,7 @@ class TestDefaultWorkspaceProtection:
             side_effect=[non_default_ws, updated_ws]
         )
         self.prisma.team.update = AsyncMock(return_value=updated_ws)
+        _answer_writes_as_the_list(self.prisma)
 
         await update_team("ws-other", {"joinPolicy": "PRIVATE"})
         self.prisma.team.update.assert_called_once()
@@ -4484,7 +4509,16 @@ class TestPersonalOrgBootstrapOnDemand:
             joinPolicy="OPEN",
             orgId=org_id,
             createdAt=datetime(2026, 12, 1, tzinfo=timezone.utc),
-            Members=[MagicMock(userId=user_id) for user_id in member_ids],
+            # Active members, none with a use recorded yet (no TeamMemberUse).
+            Members=[
+                MagicMock(
+                    userId=user_id,
+                    isAdmin=index == 0,
+                    joinedAt=datetime(2026, 12, 2, tzinfo=timezone.utc),
+                    Use=None,
+                )
+                for index, user_id in enumerate(member_ids)
+            ],
         )
         team.name = "Default"
         org = MagicMock(
@@ -4519,6 +4553,10 @@ class TestPersonalOrgBootstrapOnDemand:
             True,
             2,
         )
+        # The caller's own row, as the list reads it: their role, and when
+        # they joined, since they haven't used the team yet.
+        assert team.is_team_admin is True
+        assert team.last_used_at == datetime(2026, 12, 2, tzinfo=timezone.utc)
         # One read, of the canonical personal org: the oldest one the caller
         # owns, as get_user_default_team finds it.
         self.prisma.orgmember.find_first.assert_awaited_once()
@@ -4534,7 +4572,9 @@ class TestPersonalOrgBootstrapOnDemand:
         teams = query["include"]["Org"]["include"]["Teams"]
         assert teams["where"] == DEFAULT_TEAM_WHERE
         assert teams["order_by"] == DEFAULT_TEAM_ORDER
-        assert teams["include"] == {"Members": {"where": {"status": "ACTIVE"}}}
+        assert teams["include"] == {
+            "Members": {"where": {"status": "ACTIVE"}, "include": {"Use": True}}
+        }
         self.create_org.assert_not_called()
 
     @pytest.mark.asyncio
@@ -4734,6 +4774,10 @@ class TestTeamManagementByTeamId:
         self.prisma.team.update = AsyncMock(
             return_value=_make_workspace(id=WS_ID, name="Renamed", isDefault=False)
         )
+        _answer_writes_as_the_list(
+            self.prisma,
+            _make_ws_member(workspaceId=WS_ID, userId=USER_ID, isAdmin=True),
+        )
         # No active team: team_id is None (no X-Team-Id header).
         self._use_ctx(_mgmt_ctx(user_id=USER_ID, team_id=None, team_admin=False))
 
@@ -4759,6 +4803,7 @@ class TestTeamManagementByTeamId:
         self.prisma.team.update = AsyncMock(
             return_value=_make_workspace(id=WS_ID, name="Renamed", isDefault=False)
         )
+        _answer_writes_as_the_list(self.prisma)
         self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
 
         resp = client.patch(
@@ -5295,6 +5340,10 @@ class TestTeamManagementByTeamIdScope:
         self.prisma.team.update = AsyncMock(
             return_value=_make_workspace(id=WS_ID, name="Renamed", isDefault=False)
         )
+        _answer_writes_as_the_list(
+            self.prisma,
+            _make_ws_member(workspaceId=WS_ID, userId=USER_ID, isAdmin=True),
+        )
         # No active team: team_id is None (no X-Team-Id header).
         self._use_ctx(
             _mgmt_ctx(user_id=USER_ID, team_id=None, team_admin=False),
@@ -5318,6 +5367,7 @@ class TestTeamManagementByTeamIdScope:
         self.prisma.team.update = AsyncMock(
             return_value=_make_workspace(id=WS_ID, name="Renamed", isDefault=False)
         )
+        _answer_writes_as_the_list(self.prisma)
         self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
 
         resp = client.patch(
