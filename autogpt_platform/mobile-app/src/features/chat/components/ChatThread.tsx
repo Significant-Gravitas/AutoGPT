@@ -28,6 +28,8 @@ interface Props {
   isCached: boolean;
   /** Who the chat is with; null until their name has loaded. */
   recipientName: string | null;
+  /** Text to start the composer with, put there from the chat's panel. */
+  draft?: { text: string; key: number } | null;
 }
 
 export function ChatThread({
@@ -35,6 +37,7 @@ export function ChatThread({
   detail,
   isCached,
   recipientName,
+  draft,
 }: Props) {
   const primer = usePushPrimer();
   const {
@@ -144,6 +147,8 @@ export function ChatThread({
           />
           {line ? <Text style={styles.error}>{line}</Text> : null}
           <Composer
+            key={draft?.key}
+            initialText={draft?.text}
             placeholder={composerPlaceholder(recipientName)}
             onSend={handleSend}
             onStop={handleStop}

@@ -1,0 +1,254 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+
+import {
+  getExpertComputer,
+  getExpertDetail,
+  listExpertRuns,
+  listFollowupSchedules,
+  listGraphSchedules,
+} from "@/lib/api/expertActivity";
+import {
+  deleteRoutine,
+  disableRoutine,
+  enableRoutine,
+  listRoutineRuns,
+  listRoutines,
+  type Routine,
+} from "@/lib/api/routines";
+import { listPausedScheduledChats } from "@/lib/api/scheduledChats";
+
+import { ActivityTab } from "../components/ActivityTab";
+
+jest.mock("expo-router", () => ({ router: { push: jest.fn() } }));
+jest.mock("@/lib/session", () => ({ sessionGeneration: () => 1 }));
+jest.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+}));
+jest.mock("react-native-keyboard-controller", () => ({
+  KeyboardAvoidingView: ({ children }: React.PropsWithChildren) => children,
+}));
+// The swipe itself is the library's; the test presses the action it reveals.
+jest.mock("react-native-gesture-handler/ReanimatedSwipeable", () => {
+  const { View } = jest.requireActual<typeof import("react-native")>("react-native");
+  return function Swipeable({
+    children,
+    renderRightActions,
+  }: React.PropsWithChildren<{ renderRightActions: () => React.ReactNode }>) {
+    return (
+      <View>
+        {children}
+        {renderRightActions()}
+      </View>
+    );
+  };
+});
+jest.mock("@/features/computer/components/ComputerViewer", () => ({
+  ComputerViewer: () => null,
+}));
+jest.mock("@/lib/api/expertActivity", () => ({
+  ...jest.requireActual("@/lib/api/expertActivity"),
+  getExpertDetail: jest.fn(),
+  listGraphSchedules: jest.fn(),
+  listFollowupSchedules: jest.fn(),
+  listExpertRuns: jest.fn(),
+  getExpertComputer: jest.fn(),
+}));
+jest.mock("@/lib/api/routines", () => ({
+  ...jest.requireActual("@/lib/api/routines"),
+  listRoutines: jest.fn(),
+  enableRoutine: jest.fn(),
+  disableRoutine: jest.fn(),
+  deleteRoutine: jest.fn(),
+  listRoutineRuns: jest.fn(),
+}));
+jest.mock("@/lib/api/scheduledChats", () => ({
+  ...jest.requireActual("@/lib/api/scheduledChats"),
+  listPausedScheduledChats: jest.fn(),
+}));
+
+const EXPERT_ID = "expert-1";
+
+const digest: Routine = {
+  id: "digest",
+  title: "Morning digest",
+  prompt: "Summarise my inbox.",
+  crons: ["0 9 * * 1-5"],
+  run_at: null,
+  asks: [],
+  enabled: true,
+  customized: true,
+};
+const report: Routine = {
+  id: "report",
+  title: "Weekly report",
+  prompt: "Write the weekly report.",
+  crons: ["0 17 * * 5"],
+  run_at: null,
+  asks: ["Which repo?"],
+  enabled: false,
+  customized: false,
+};
+
+async function renderTab() {
+  const onCompose = jest.fn();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { gcTime: Infinity } },
+  });
+  await render(
+    <QueryClientProvider client={client}>
+      <ActivityTab expertID={EXPERT_ID} expertName="Mina" isOpen onCompose={onCompose} />
+    </QueryClientProvider>,
+  );
+  return { onCompose };
+}
+
+beforeEach(() => {
+  jest.mocked(getExpertDetail).mockResolvedValue({
+    id: EXPERT_ID,
+    name: "Mina",
+    identity: "",
+    voice_preferences: "",
+    boundaries: "",
+    weekly_budget: null,
+    weekly_spend: 0,
+    autopilot_mode: null,
+    source_template_id: null,
+    schedules_paused_at: null,
+    workflows: [],
+  });
+  jest.mocked(listGraphSchedules).mockResolvedValue([]);
+  jest.mocked(listFollowupSchedules).mockResolvedValue([
+    {
+      id: "job",
+      name: "Morning digest",
+      next_run_time: "",
+      expert_id: EXPERT_ID,
+      routine_id: "digest",
+    },
+  ]);
+  jest.mocked(listExpertRuns).mockResolvedValue([]);
+  jest.mocked(getExpertComputer).mockResolvedValue({
+    e2b_active: false,
+    box: null,
+    screen_on: false,
+  });
+  jest.mocked(listPausedScheduledChats).mockResolvedValue([]);
+  jest.mocked(listRoutines).mockResolvedValue([digest, report]);
+});
+
+afterEach(() => {
+  jest.clearAllMocks();
+});
+
+test("each routine has a switch, and a routine's jobs stay out of Upcoming", async () => {
+  await renderTab();
+
+  expect(await screen.findByText("Morning digest")).toBeOnTheScreen();
+  expect(screen.getByText("Weekly report")).toBeOnTheScreen();
+  expect(screen.getByText("Off · needs a few answers")).toBeOnTheScreen();
+  expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked();
+  expect(screen.getByRole("switch", { name: "Weekly report" })).not.toBeChecked();
+  expect(screen.queryByText("Upcoming")).toBeNull();
+});
+
+test("pausing and resuming a routine switches it off and on", async () => {
+  jest.mocked(disableRoutine).mockResolvedValue({ ...digest, enabled: false });
+  jest.mocked(enableRoutine).mockResolvedValue(digest);
+  await renderTab();
+
+  fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
+  await waitFor(() => expect(disableRoutine).toHaveBeenCalledWith(EXPERT_ID, "digest"));
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Morning digest" })).not.toBeChecked(),
+  );
+
+  fireEvent.press(screen.getByRole("switch", { name: "Morning digest" }));
+  await waitFor(() => expect(enableRoutine).toHaveBeenCalledWith(EXPERT_ID, "digest"));
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked(),
+  );
+});
+
+test("a switch that fails goes back and says so", async () => {
+  jest.mocked(disableRoutine).mockRejectedValue(new Error("down"));
+  await renderTab();
+
+  fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
+
+  expect(await screen.findByText("Couldn't change the routine. Try again.")).toBeOnTheScreen();
+  expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked();
+});
+
+test("switching on a proposal with open questions takes it to the chat", async () => {
+  const { onCompose } = await renderTab();
+
+  fireEvent.press(await screen.findByRole("switch", { name: "Weekly report" }));
+
+  expect(onCompose).toHaveBeenCalledWith("Switch on my “Weekly report” routine. ");
+  expect(enableRoutine).not.toHaveBeenCalled();
+});
+
+test("swiping a routine away deletes it", async () => {
+  jest.mocked(deleteRoutine).mockResolvedValue(undefined);
+  await renderTab();
+
+  fireEvent.press(await screen.findByRole("button", { name: "Delete Morning digest" }));
+
+  await waitFor(() => expect(deleteRoutine).toHaveBeenCalledWith(EXPERT_ID, "digest"));
+  await waitFor(() => expect(screen.queryByText("Morning digest")).toBeNull());
+});
+
+test("Add routine opens the chat with the start of the request", async () => {
+  const { onCompose } = await renderTab();
+
+  fireEvent.press(await screen.findByRole("button", { name: "Add routine" }));
+
+  expect(onCompose).toHaveBeenCalledWith("Set up a routine to ");
+});
+
+test("a routine's details show its runs and why one failed, and Edit goes to chat", async () => {
+  jest.mocked(listRoutineRuns).mockResolvedValue([
+    {
+      turn_id: "t3",
+      status: "running",
+      reason: null,
+      session_id: "s",
+      started_at: new Date().toISOString(),
+      ended_at: null,
+    },
+    {
+      turn_id: "t2",
+      status: "failed",
+      reason: "It couldn't use GitHub: the connection is missing or was refused.",
+      session_id: "s",
+      started_at: "2026-12-14T09:00:00Z",
+      ended_at: "2026-12-14T09:02:00Z",
+    },
+    {
+      turn_id: "t1",
+      status: "succeeded",
+      reason: null,
+      session_id: "s",
+      started_at: "2026-12-13T09:00:00Z",
+      ended_at: "2026-12-13T09:01:00Z",
+    },
+  ]);
+  const { onCompose } = await renderTab();
+
+  fireEvent.press(await screen.findByText("Morning digest"));
+
+  expect(await screen.findByText("Running")).toBeOnTheScreen();
+  expect(screen.getByText("Failed")).toBeOnTheScreen();
+  expect(screen.getByText("Succeeded")).toBeOnTheScreen();
+  expect(
+    screen.getByText("It couldn't use GitHub: the connection is missing or was refused."),
+  ).toBeOnTheScreen();
+  expect(listRoutineRuns).toHaveBeenCalledWith(EXPERT_ID, "digest");
+
+  fireEvent.press(screen.getByRole("button", { name: "Edit routine" }));
+
+  expect(onCompose).toHaveBeenCalledWith(
+    expect.stringMatching(/^Change my “Morning digest” routine\. .*Summarise my inbox\.\n\nChange it to $/s),
+  );
+});

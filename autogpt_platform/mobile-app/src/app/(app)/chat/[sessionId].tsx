@@ -30,6 +30,8 @@ export default function ChatScreen() {
     isFilesOpen,
     openFiles,
     closeFiles,
+    draft,
+    compose,
   } = useChatScreen(sessionId);
   const styles = useStyles();
   const colors = useColors();
@@ -54,6 +56,7 @@ export default function ChatScreen() {
           detail={detail}
           isCached={isCached}
           recipientName={recipientName}
+          draft={draft}
         />
       );
     }
@@ -118,6 +121,7 @@ export default function ChatScreen() {
           tint={identity?.tint ?? null}
           isOpen={isFilesOpen}
           onClose={closeFiles}
+          onCompose={compose}
         />
       );
     }

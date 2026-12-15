@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import ChatScreen from "@/app/(app)/chat/[sessionId]";
 import { chatKeys, emptySession } from "@/lib/api/chat";
@@ -26,7 +26,15 @@ jest.mock("expo-router", () => ({
   useFocusEffect: jest.fn(),
 }));
 jest.mock("react-native-drawer-layout", () => ({
-  Drawer: ({ children }: React.PropsWithChildren) => children,
+  Drawer: ({
+    children,
+    renderDrawerContent,
+  }: React.PropsWithChildren<{ renderDrawerContent: () => React.ReactNode }>) => (
+    <>
+      {children}
+      {renderDrawerContent()}
+    </>
+  ),
 }));
 jest.mock("react-native-keyboard-controller", () => ({
   KeyboardStickyView: ({ children }: React.PropsWithChildren) => children,
@@ -45,7 +53,17 @@ jest.mock("@/components/IconButton", () => ({ IconButton: () => null }));
 jest.mock("@/components/Toast", () => ({ Toast: () => null }));
 jest.mock("@/features/chat/components/ChatIdentity", () => ({ ChatIdentity: () => null }));
 jest.mock("@/features/files/components/FilesPanel", () => ({ FilesPanel: () => null }));
-jest.mock("@/features/expertPanel/components/ExpertPanel", () => ({ ExpertPanel: () => null }));
+// Stands in for the panel's "Add routine", which hands the composer its text.
+jest.mock("@/features/expertPanel/components/ExpertPanel", () => {
+  const { Pressable, Text } = jest.requireActual<typeof import("react-native")>("react-native");
+  return {
+    ExpertPanel: ({ onCompose }: { onCompose: (text: string) => void }) => (
+      <Pressable accessibilityRole="button" onPress={() => onCompose("Set up a routine to ")}>
+        <Text>Add routine</Text>
+      </Pressable>
+    ),
+  };
+});
 jest.mock("@/features/chat/components/MessageList", () => ({ MessageList: () => null }));
 jest.mock("@/features/chat/components/ApprovalQueue/ApprovalQueue", () => ({
   ApprovalQueue: () => null,
@@ -59,7 +77,9 @@ jest.mock("@/features/chat/useMessageList", () => ({ useMessageList: () => ({}) 
 jest.mock("@/features/chat/components/Composer", () => {
   const { TextInput } = jest.requireActual<typeof import("react-native")>("react-native");
   return {
-    Composer: ({ placeholder }: { placeholder: string }) => <TextInput placeholder={placeholder} />,
+    Composer: ({ placeholder, initialText }: { placeholder: string; initialText?: string }) => (
+      <TextInput placeholder={placeholder} value={initialText ?? ""} />
+    ),
   };
 });
 jest.mock("@/features/push/pushSetup", () => ({
@@ -108,4 +128,13 @@ test("an expert chat keeps the fallback if the expert is missing", async () => {
   const { rendered } = openChat(expert.id, []);
   await rendered;
   expect(screen.getByPlaceholderText("Ask anything")).toBeOnTheScreen();
+});
+
+test("the panel's Add routine starts the composer with the request", async () => {
+  const { rendered } = openChat(expert.id, [expert]);
+  await rendered;
+
+  await fireEvent.press(screen.getByRole("button", { name: "Add routine" }));
+
+  expect(await screen.findByDisplayValue("Set up a routine to ")).toBeOnTheScreen();
 });
