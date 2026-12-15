@@ -8,6 +8,7 @@ arguments that line reaches it with, so no agent or tmux server runs.
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -107,7 +108,7 @@ class WorkerFlagsTest(unittest.TestCase):
         self.assertEqual(args[3 + len(deny)], "--settings")
         settings = json.loads(args[4 + len(deny)])
         hook_cmd = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertEqual(Path(hook_cmd), HERE / "worker-guard-hook.sh")
+        self.assertEqual(shlex.split(hook_cmd), [str(HERE / "worker-guard-hook.sh")])
         self.assertEqual(args[5 + len(deny) :], ["--session-id", session_id])
         self.assertIn("Bash(gh pr merge:*)", deny)
 
@@ -145,6 +146,17 @@ class WorkerFlagsTest(unittest.TestCase):
             "python3 -c 'open(\"/Users/u/.ssh/id_rsa\")'",
             "echo hi && env",
             "wget https://example.com",
+            "echo ok\ngit push origin HEAD:dev",
+            "echo 'unclosed'; git push origin HEAD:dev",
+            "bash -c 'gh auth token'",
+            "eval 'env'",
+            "echo $(gh secret list)",
+            "printf 'x' | xargs env",
+            "git push origin --all",
+            "git push --mirror",
+            "git -c remote.origin.push=HEAD:refs/heads/dev push origin",
+            "cd ~ && cat .ssh/id_rsa",
+            "cd ~ && cat .aws/credentials",
         ]
         for cmd in blocked:
             with self.subTest(cmd=cmd):
@@ -157,6 +169,9 @@ class WorkerFlagsTest(unittest.TestCase):
             "gh api repos/o/r/pulls/1/comments",
             "gh pr view 18197",
             "python3 -m unittest test_worker_permissions",
+            "gh pr comment 123 --body 'Use os.environ to load this setting'",
+            "git commit -m 'fix process.env and ~/.ssh/config doc'",
+            "rg -n 'os\\.environ' autogpt_platform/backend",
         ]
         for cmd in allowed:
             with self.subTest(cmd=cmd):

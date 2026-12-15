@@ -32,7 +32,8 @@ WORKER_DENY=(
 
 _PERMS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _WORKER_GUARD_HOOK="${_PERMS_DIR}/worker-guard-hook.sh"
-WORKER_SETTINGS_JSON=$(jq -nc --arg hook "$_WORKER_GUARD_HOOK" '{
+printf -v _WORKER_GUARD_HOOK_CMD '%q' "$_WORKER_GUARD_HOOK"
+WORKER_SETTINGS_JSON=$(jq -nc --arg hook "$_WORKER_GUARD_HOOK_CMD" '{
   hooks: {
     PreToolUse: [
       {
