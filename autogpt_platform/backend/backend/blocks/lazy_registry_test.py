@@ -32,6 +32,7 @@ def _run_clean(code: str, *, eager_override: str = "0", timeout: int = 300) -> s
         capture_output=True,
         text=True,
         check=False,
+        cwd=Path(__file__).resolve().parents[2],
         env=env,
         timeout=timeout,
     )

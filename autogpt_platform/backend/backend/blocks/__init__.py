@@ -46,11 +46,13 @@ def _iter_block_source_files(
 
 
 def compute_blocks_source_fingerprint(blocks_root: Path | None = None) -> str:
-    """Return a deterministic fingerprint of all non-test block source files."""
+    """Return a content-based SHA-256 fingerprint of all non-test block sources."""
     digest = hashlib.sha256()
     for path, rel in _iter_block_source_files(blocks_root, load_examples=True):
-        st = path.stat()
-        digest.update(f"{rel.as_posix()}:{st.st_size}:{st.st_mtime_ns}\n".encode())
+        digest.update(rel.as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
     return digest.hexdigest()
 
 
@@ -74,7 +76,7 @@ class _ManifestEntry(BaseModel):
     @field_validator("module")
     @classmethod
     def _validate_module(cls, value: str) -> str:
-        if not _VALID_BLOCK_MODULE_RE.match(value):
+        if not _VALID_BLOCK_MODULE_RE.fullmatch(value):
             raise ValueError(f"Invalid block module name: {value!r}")
         return value
 
@@ -91,7 +93,7 @@ class _BlockManifest(BaseModel):
     @classmethod
     def _validate_provider_modules(cls, values: list[str]) -> list[str]:
         for value in values:
-            if not _VALID_BLOCK_MODULE_RE.match(value):
+            if not _VALID_BLOCK_MODULE_RE.fullmatch(value):
                 raise ValueError(f"Invalid provider module name: {value!r}")
         return values
 
@@ -183,11 +185,9 @@ class LazyBlockRegistry(Mapping[str, type["AnyBlockSchema"]]):
 
     def block_ids_of_type(self, *block_types: BlockType) -> list[str]:
         wanted = {bt.value for bt in block_types}
-        return [
-            block_id
-            for block_id, entry in self._entries.items()
-            if entry.block_type in wanted
-        ]
+        with self._lock:
+            snapshot = tuple(self._entries.items())
+        return [block_id for block_id, entry in snapshot if entry.block_type in wanted]
 
 
 class _LazyBlockItemsView(ItemsView[str, type["AnyBlockSchema"]]):
