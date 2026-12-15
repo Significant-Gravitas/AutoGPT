@@ -27,7 +27,6 @@ from backend.data.execution import (
 )
 from backend.data.graph import GraphSettings, Node
 from backend.data.model import APIKeyCredentials, User
-from backend.executor import utils
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
     CRED_ERR_INVALID_TYPE_MISMATCH,
@@ -1262,7 +1261,7 @@ async def test_a_run_the_stop_ends_itself_is_published_as_terminated(
     bus = mocker.patch("backend.executor.utils.get_async_execution_event_bus")
     bus.return_value.publish = mocker.AsyncMock()
 
-    await utils.stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
+    await stop_graph_execution(user_id="u", graph_exec_id="run-1", cascade=False)
 
     bus.return_value.publish.assert_awaited_once()
     assert bus.return_value.publish.await_args.args[0].status == (
