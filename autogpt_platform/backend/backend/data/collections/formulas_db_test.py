@@ -210,6 +210,15 @@ async def test_a_childs_writes_update_its_parents_sum_once_and_flag_it_for_rules
     )
     assert flagged == 1
 
+    # Two children whose sum is past a float's range leave it empty.
+    await db.write_rows(
+        user_id,
+        "Lines",
+        [{"line": f"L{n}", "amount": 1e308, "deal": "Annual"} for n in (4, 5)],
+        writer=SYNC,
+    )
+    assert (await _values(user_id, "Deals", "Annual")).get("total") is None
+
 
 async def test_moving_or_deleting_a_child_updates_both_parents(
     user_id: str, crm: dict[str, str]
@@ -288,7 +297,7 @@ async def test_an_edit_landing_under_a_refresh_keeps_its_values_and_their_formul
     expected: dict[str, Any],
 ):
     """A line's delete refreshes Annual's total; the owner's edit of Annual
-    commits after that refresh read Annual and before it writes."""
+    arrives after that refresh read Annual, and waits for it."""
     await db.write_rows(
         user_id,
         "Deals",
@@ -298,31 +307,108 @@ async def test_an_edit_landing_under_a_refresh_keeps_its_values_and_their_formul
     await db.write_rows(
         user_id, "Lines", [{"line": "L1", "amount": 100, "deal": "Annual"}], writer=SYNC
     )
-    met = asyncio.Barrier(2)
-    edited = asyncio.Event()
     work_out = computed.work_out_rows
-    held: list[bool] = []
+    editing: list[asyncio.Task[Any]] = []
 
-    async def refresh_waits_for_the_edit(tx: Any, user: str, plan: Any, rows: Any):
+    async def edit_once_the_refresh_has_read(tx: Any, user: str, plan: Any, rows: Any):
         # The first rows worked out are the refresh's, just read.
-        if not held:
-            held.append(True)
-            await asyncio.wait_for(met.wait(), timeout=10)
-            await asyncio.wait_for(edited.wait(), timeout=10)
+        if not editing:
+            editing.append(
+                asyncio.create_task(
+                    db.update_row(user_id, "Deals", edit, writer=SYNC, key="Annual")
+                )
+            )
+            await _waited_on_or_done(await _pid(tx), editing[0])
         return await work_out(tx, user, plan, rows)
 
-    async def edit_once_the_refresh_has_read() -> None:
-        await asyncio.wait_for(met.wait(), timeout=10)
-        await db.update_row(user_id, "Deals", edit, writer=SYNC, key="Annual")
-        edited.set()
-
-    monkeypatch.setattr(computed, "work_out_rows", refresh_waits_for_the_edit)
-    editing = asyncio.create_task(edit_once_the_refresh_has_read())
-    await db.delete_rows(user_id, "Lines", keys=["L1"], writer=SYNC)
-    await editing
+    monkeypatch.setattr(computed, "work_out_rows", edit_once_the_refresh_has_read)
+    try:
+        await db.delete_rows(user_id, "Lines", keys=["L1"], writer=SYNC)
+        await editing[0]
+    finally:
+        for task in editing:
+            task.cancel()
+        await asyncio.gather(*editing, return_exceptions=True)
 
     annual = await _values(user_id, "Deals", "Annual")
     assert {k: annual.get(k) for k in [*expected, "total"]} == {**expected, "total": 0}
+
+
+async def test_a_refresh_crossing_a_formula_change_ends_with_the_new_formula(
+    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    """Annual's size is refreshed for its company's new headcount while the owner
+    changes size's formula: whichever runs second reads the other's result."""
+    await db.write_rows(
+        user_id, "Deals", [{"deal": "Annual", "company": "tidewell.com"}], writer=SYNC
+    )
+    work_out = computed.work_out_rows
+    changing: list[asyncio.Task[Any]] = []
+    change = SchemaChange(
+        change_formulas=[FormulaChange(field="size", formula="company.employees * 10")]
+    )
+
+    async def change_the_formula_once_read(tx: Any, user: str, plan: Any, rows: Any):
+        # The first rows worked out are the refresh's, with the formula it read.
+        if not changing:
+            changing.append(
+                asyncio.create_task(
+                    db.change_schema(user_id, crm["deals"], change, writer=OWNER)
+                )
+            )
+            await _waited_on_or_done(await _pid(tx), changing[0])
+        return await work_out(tx, user, plan, rows)
+
+    monkeypatch.setattr(computed, "work_out_rows", change_the_formula_once_read)
+    try:
+        await db.update_row(
+            user_id, "Companies", {"employees": 55}, writer=SYNC, key="tidewell.com"
+        )
+        await changing[0]
+    finally:
+        for task in changing:
+            task.cancel()
+        await asyncio.gather(*changing, return_exceptions=True)
+
+    assert (await _values(user_id, "Deals", "Annual"))["size"] == 550
+
+
+async def test_a_formula_collection_made_during_a_retype_of_its_source_waits_for_it(
+    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    """A new collection's formula multiplies Companies' headcount while the owner
+    retypes it to text: the retype, which runs second, sees the new reader."""
+    check = computed.check_change
+    retyping: list[asyncio.Task[Any]] = []
+    retype = SchemaChange(change_types=[TypeChange(field="employees", type=TEXT)])
+
+    async def retype_once_checked(tx: Any, *args: Any) -> None:
+        await check(tx, *args)
+        if not retyping:
+            retyping.append(
+                asyncio.create_task(
+                    db.change_schema(user_id, crm["companies"], retype, writer=OWNER)
+                )
+            )
+            await _waited_on_or_done(await _pid(tx), retyping[0])
+
+    monkeypatch.setattr(computed, "check_change", retype_once_checked)
+    try:
+        await db.create_collection(
+            user_id,
+            "Accounts",
+            [
+                FieldSpec(name="company", type=LINK, target="Companies"),
+                _formula("double", "company.employees * 2"),
+            ],
+            writer=OWNER,
+        )
+        with pytest.raises(CollectionError, match="Formula 'double'"):
+            await retyping[0]
+    finally:
+        for task in retyping:
+            task.cancel()
+        await asyncio.gather(*retyping, return_exceptions=True)
 
 
 async def test_a_value_read_through_a_link_follows_the_linked_row(
@@ -711,14 +797,26 @@ async def _met_or_waited_on(met: asyncio.Barrier, pid: int) -> None:
     locks of the backend *pid*."""
     arrived = asyncio.ensure_future(met.wait())
     try:
-        while not arrived.done() and not await query_raw_with_schema(
+        await _waited_on_or_done(pid, arrived)
+    finally:
+        arrived.cancel()
+
+
+async def _waited_on_or_done(pid: int, other: asyncio.Future[Any]) -> None:
+    """Returns once some session waits on the locks of the backend *pid*, or
+    *other* is done; at most 10 s."""
+    async with asyncio.timeout(10):
+        while not other.done() and not await query_raw_with_schema(
             "SELECT 1 FROM pg_stat_activity "
             "WHERE $1::int = ANY(pg_blocking_pids(pid))",
             pid,
         ):
             await asyncio.sleep(0.02)
-    finally:
-        arrived.cancel()
+
+
+async def _pid(tx: Any) -> int:
+    (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
+    return me["pid"]
 
 
 async def _collection(collection_id: str) -> Collection:

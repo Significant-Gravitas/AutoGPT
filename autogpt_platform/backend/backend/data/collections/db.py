@@ -835,6 +835,7 @@ async def _create(
         fields.add(field)
     key = check_key_field(fields, key_field) if key_field else None
     if any(spec.formula for spec in specs):
+        await computed.lock_schema_changes(tx, user_id)
         await computed.check_change(tx, user_id, collection_id, clean, fields)
     return await Collection.prisma(tx).create(
         data={

@@ -279,11 +279,16 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
     assert created.changes["company"].stored == StoredChange(old=None, new=company_id)
 
 
-async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str):
+async def test_a_row_a_missing_link_adds_records_its_creation_once_with_its_formulas(
+    user_id: str,
+):
     companies = await db.create_collection(
         user_id,
         "Companies",
-        [FieldSpec(name="domain", type=TEXT)],
+        [
+            FieldSpec(name="domain", type=TEXT),
+            FieldSpec(name="label", type=TEXT, formula='domain & "!"'),
+        ],
         key_field="domain",
         writer=OWNER,
     )
@@ -312,6 +317,7 @@ async def test_a_row_a_missing_link_adds_records_its_creation_once(user_id: str)
     assert [(c.kind, c.writer, c.row_title) for c in changes] == [
         ("created", SYNC, "acme.com")
     ]
+    assert _values(changes[0])["label"] == (None, "acme.com!")
 
 
 async def test_a_row_a_missing_link_adds_carries_the_cause_of_the_write(user_id: str):

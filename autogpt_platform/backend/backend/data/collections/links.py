@@ -399,12 +399,15 @@ async def _add_by_key(
         where={"collectionId": target.id, "key": key}
     )
     assert row is not None
-    if inserted:
-        # The write's own cause, so a rule's run creating a row keeps its loop guard.
-        await history.created(tx, row, target, cause)
     await computed.refresh_rows(
         tx, target.userId, target, [row.id], writer=writer, record=False
     )
+    if inserted:
+        # Read again, so the creation holds the formulas just worked out.
+        row = await CollectionRow.prisma(tx).find_unique(where={"id": row.id})
+        assert row is not None
+        # The write's own cause, so a rule's run creating a row keeps its loop guard.
+        await history.created(tx, row, target, cause)
     return row.id
 
 

@@ -101,13 +101,7 @@ async def scope_of(
 async def lock_for_change(tx: Any, user_id: str, ref: str) -> None:
     """Before a schema change to *ref*: it and the collections whose formulas read
     it, locked in id order, so changes to two that read each other take turns."""
-    # One owner's schema changes take turns, so none adds a reader meanwhile; a
-    # new collection that does is locked when its fields are saved.
-    await execute_raw_with_schema(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        f"collection-schema:{user_id}",
-        client=tx,
-    )
+    await lock_schema_changes(tx, user_id)
     found = await query_raw_with_schema(
         'SELECT "id" FROM {schema_prefix}"Collection" '
         'WHERE "userId" = $1 AND ("id" = $2 OR "nameKey" = $3) '
@@ -123,6 +117,16 @@ async def lock_for_change(tx: Any, user_id: str, ref: str) -> None:
     readers = {reader.id for reader in await readers_of(tx, user_id, target)}
     for collection_id in sorted(readers | {target}):
         await _lock(tx, user_id, collection_id)
+
+
+async def lock_schema_changes(tx: Any, user_id: str) -> None:
+    """One owner's schema changes, and new collections with formulas, take turns,
+    so none adds a reader to a collection another is changing."""
+    await execute_raw_with_schema(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"collection-schema:{user_id}",
+        client=tx,
+    )
 
 
 async def check_change(
@@ -267,15 +271,17 @@ async def refresh_rows(
     """The formulas of *row_ids* worked out again, and each change saved. Only the
     formula fields are written, and only over the revision read, so a row another
     write changed meanwhile is read and worked out again."""
-    plan = await plan_for(
-        tx, user_id, collection, FieldSet(stored_fields(collection.fields))
-    )
+    # Shared: no schema change or recompute of this collection runs meanwhile.
+    locked = await _share(tx, user_id, collection.id)
+    if locked is None:
+        return
+    plan = await plan_for(tx, user_id, locked, FieldSet(stored_fields(locked.fields)))
     if not plan:
         return
     pending = row_ids
     for _ in range(REFRESH_TRIES):
         rows = await CollectionRow.prisma(tx).find_many(
-            where={"id": {"in": pending}, "collectionId": collection.id}
+            where={"id": {"in": pending}, "collectionId": locked.id}
         )
         worked = await work_out_rows(
             tx, user_id, plan, [(r.id, _data(r)) for r in rows]
@@ -288,11 +294,11 @@ async def refresh_rows(
             if updated is None:
                 pending.append(row.id)
             elif record:
-                await history.computed(tx, row, updated, collection, writer, cause)
+                await history.computed(tx, row, updated, locked, writer, cause)
         if not pending:
             return
     logger.warning(
-        f"Formulas of {len(pending)} rows in collection {collection.id} left to "
+        f"Formulas of {len(pending)} rows in collection {locked.id} left to "
         f"their next write: each changed {REFRESH_TRIES} times under the refresh"
     )
 
@@ -428,6 +434,20 @@ async def _lock(tx: Any, user_id: str, collection_id: str) -> Collection | None:
     return await Collection.prisma(tx).find_unique(where={"id": collection_id})
 
 
+async def _share(tx: Any, user_id: str, collection_id: str) -> Collection | None:
+    # The lock a history row's foreign key takes: it waits only for a FOR UPDATE.
+    found = await query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"Collection" '
+        'WHERE "id" = $1 AND "userId" = $2 FOR KEY SHARE',
+        collection_id,
+        user_id,
+        client=tx,
+    )
+    if not found:
+        return None
+    return await Collection.prisma(tx).find_unique(where={"id": collection_id})
+
+
 async def _save_reader(
     tx: Any, user_id: str, reader: Collection, fields: FieldSet
 ) -> None:
@@ -523,9 +543,10 @@ def _aggregate(rollup: Rollup) -> str:
     if rollup.type is FieldType.DATE:
         value = f"CASE WHEN jsonb_typeof({cell}) = 'string' THEN r.\"data\" ->> $4 END"
     else:
+        # Numeric: a cell keeps every digit of a whole number, past a float's range.
         value = (
             f"CASE WHEN jsonb_typeof({cell}) = 'number' "
-            f'THEN (r."data" ->> $4)::float8 END'
+            f'THEN (r."data" ->> $4)::numeric END'
         )
     fn = {"sum": "SUM", "average": "AVG", "min": "MIN", "max": "MAX"}[rollup.fn]
     total = f"{fn}({value})"
