@@ -140,16 +140,16 @@ class PlatformLinkingManager(AppService):
         platform_user_id: str,
         expected_owner_user_id: str,
     ) -> bool:
+        # As `resolve_owner` reads it: a closed account's link counts as
+        # unlinked, so the bot's guard stops what it does for that account.
         db = platform_linking_db()
         if platform_server_id is not None:
             owner = await db.find_server_link_owner(
-                platform.value,
-                platform_server_id,
+                platform.value, platform_server_id, open_only=True
             )
         else:
             owner = await db.find_user_link_owner(
-                platform.value,
-                platform_user_id,
+                platform.value, platform_user_id, open_only=True
             )
         return owner == expected_owner_user_id
 

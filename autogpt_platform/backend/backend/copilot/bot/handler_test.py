@@ -23,7 +23,12 @@ from .adapters.base import (
     MessageHistoryEntry,
     ReferencedConversation,
 )
-from .bot_backend import ChatTurnDeniedError, LinkTokenResult, ResolveResult
+from .bot_backend import (
+    BotBackend,
+    ChatTurnDeniedError,
+    LinkTokenResult,
+    ResolveResult,
+)
 from .handler import MAX_TURN_FILE_IDS, MessageHandler, TargetState
 from .prompt import PendingMessage, build_thread_name, clamp_thread_name
 
@@ -1242,6 +1247,101 @@ class TestBatching:
         )
         get_session.assert_not_awaited()
         adapter.rename_thread.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_thread_rename_retries_after_one_unanswered_link_check(self):
+        """The link's check before the rename gets no answer: no sign the
+        link is gone, so the rename is tried again, and goes through once
+        the check answers."""
+        api = _api()
+
+        async def title_stream(*args, **kwargs):
+            await kwargs["on_session_id"]("session-5")
+            await kwargs["on_owner_user_id"]("owner-1")
+            yield "Done"
+            await kwargs["on_finish"]()
+
+        api.stream_chat = title_stream
+        api.is_platform_link_owner = AsyncMock(
+            side_effect=[ConnectionError("out of reach"), True, True]
+        )
+        handler = MessageHandler(api)
+        adapter = _adapter()
+        redis = AsyncMock(get=AsyncMock(return_value=None), set=AsyncMock())
+
+        with (
+            patch(
+                "backend.copilot.bot.turn_stream.get_redis_async",
+                new=AsyncMock(return_value=redis),
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=AsyncMock(return_value=_chat_session("Retried Title")),
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
+            ),
+            patch("backend.copilot.bot.turn_stream.sleep", new=AsyncMock()),
+            _capture_handler_tasks() as captured,
+        ):
+            await handler._stream_batch(
+                [PendingMessage(username="Bently", user_id="u1", text="hi")],
+                _ctx(channel_type="channel", channel_id="parent-1"),
+                adapter,
+                "thread-5",
+            )
+            await asyncio.gather(*captured, return_exceptions=True)
+
+        assert api.is_platform_link_owner.await_count == 3
+        adapter.rename_thread.assert_awaited_once_with("thread-5", "Retried Title")
+
+
+class TestTheLinkCheckedAsAReplyStarts:
+    @pytest.mark.asyncio
+    async def test_an_unanswered_check_tells_the_user_the_reply_failed(self):
+        """The platform link's check as the reply starts gets no answer: no
+        sign the link is gone, so the user is told the reply failed and why
+        (the account link couldn't be checked), not left with no reply."""
+        with patch(
+            "backend.copilot.bot.bot_backend.get_platform_linking_manager_client"
+        ):
+            api = BotBackend()
+        api._client = MagicMock()
+        api._client.record_bot_event = AsyncMock()
+        api._client.start_chat_turn = AsyncMock(
+            return_value=ChatTurnHandle(
+                session_id="sess", turn_id="turn", user_id="owner-1"
+            )
+        )
+        api._client.is_platform_link_owner = AsyncMock(
+            side_effect=ConnectionError("the platform-linking service is out of reach")
+        )
+        handler = MessageHandler(api)
+        adapter = _adapter()
+
+        with (
+            TestStreamFallback._redis_patch(),
+            patch(
+                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
+                new=AsyncMock(return_value=asyncio.Queue()),
+            ),
+            patch(
+                "backend.copilot.bot.bot_backend.stream_registry.unsubscribe_from_session",
+                new=AsyncMock(),
+            ),
+        ):
+            await handler._stream_batch(
+                [PendingMessage(username="Bently", user_id="u1", text="hi")],
+                _ctx(),
+                adapter,
+                "target-1",
+            )
+
+        replies = [call.args[1] for call in adapter.send_message.await_args_list]
+        assert any("the account link couldn't be checked" in reply for reply in replies)
 
 
 class TestStreamFallback:

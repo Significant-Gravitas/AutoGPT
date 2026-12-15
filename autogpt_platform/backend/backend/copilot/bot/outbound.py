@@ -116,7 +116,7 @@ async def deliver_message(
     if link is None:
         return DeliveryResult(ok=False, kind="message", error="not_authorized")
     try:
-        ref = await _run_outbound_action(
+        ref = await _send_outbound(
             link, adapter.post_channel_message(channel_id, content)
         )
     except (TimeoutError, PlatformLinkLostError) as error:
@@ -170,7 +170,7 @@ async def deliver_dm(
     if channel_id is None:
         return DeliveryResult(ok=False, kind="dm", error="dm_unavailable")
     try:
-        ref = await _run_outbound_action(
+        ref = await _send_outbound(
             link, adapter.post_channel_message(channel_id, content)
         )
     except (TimeoutError, PlatformLinkLostError) as error:
@@ -215,7 +215,7 @@ async def create_thread(
     if link is None:
         return DeliveryResult(ok=False, kind="thread", error="not_authorized")
     try:
-        ref = await _run_outbound_action(
+        ref = await _send_outbound(
             link, adapter.create_channel_thread(channel_id, thread_name, content)
         )
     except (TimeoutError, PlatformLinkLostError) as error:
@@ -394,3 +394,25 @@ async def _run_outbound_action(link: PlatformLinkOwnerGuard, action: Awaitable[T
             return await link.run(action, validated=True)
     except LiveResourceAccessRevoked as lost:
         raise PlatformLinkLostError("platform link authorization expired") from lost
+
+
+async def _send_outbound(link: PlatformLinkOwnerGuard, send: Awaitable[T]) -> T:
+    """*send* run as `_run_outbound_action` runs any action, but answered
+    once the platform has taken it, even when the check after it then fails
+    or times out: no check can take a post back, so it is recorded and
+    reported as sent, and Otto doesn't send it again."""
+    taken: list[T] = []
+
+    async def kept() -> T:
+        taken.append(result := await send)
+        return result
+
+    try:
+        return await _run_outbound_action(link, kept())
+    except (TimeoutError, PlatformLinkLostError) as error:
+        if not taken:
+            raise
+        logger.warning(
+            "Platform link check failed after the platform took a post: %s", error
+        )
+        return taken[0]
