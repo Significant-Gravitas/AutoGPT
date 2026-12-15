@@ -42,7 +42,7 @@ _MAX_REPLY_BYTES = 4096
 _REVIEW_NAME = re.compile(r"^accounts/\d+/locations/\d+/reviews/[^/\s]+$")
 _REVIEW_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 # This block's own page token: Google's, then where in that page to carry on.
-_CURSOR = re.compile(r"^(?P<token>.*)~(?P<index>\d+)(?:~(?P<last>[A-Za-z0-9_-]+))?$")
+_CURSOR = re.compile(r"^(?P<token>.*)~(?P<last>[A-Za-z0-9_-]+)$")
 _TEST_REVIEW_NAME = f"{TEST_ACCOUNT}/locations/9876543210/reviews/AbFvOqm"
 _TEST_REVIEW_RAW = {
     "name": _TEST_REVIEW_NAME,
@@ -174,29 +174,22 @@ class GoogleBusinessProfileListReviewsBlock(Block):
     async def _fetch(credentials: GoogleCredentials, query: Input) -> dict[str, Any]:
         """Read pages until there are enough reviews.
 
-        A run can stop part-way through a page. Its token then names the page,
-        how far into it the run got and the last review it returned:
-        ``<Google's token>~<index>~<review ID>``. A review that arrived since
-        moves the rest along, so the next run carries on after that review.
+        A run can stop part-way through a page. Its token then names the page
+        and the last review it returned (``<Google's token>~<review ID>``), and
+        the next run carries on after that review. Reviews that arrived since
+        can push it onto a later page, so the next run looks for it there too.
         """
         ref = await resolve_location(credentials, query.location, need_account=True)
         url = f"{V4_API}/{ref.full_name}/reviews"
-        token, skip, last = split_page_token(query.page_token)
+        token, after = split_page_token(query.page_token)
         found: list[dict[str, Any]] = []
         reply: dict[str, Any] = {}
         for _ in range(_MAX_PAGES):
-            params: dict[str, Any] = {"pageSize": _PAGE_SIZE}
-            if order := _ORDER.get(query.sort_by):
-                params["orderBy"] = order
-            reply = await call_business_profile(
-                "GET",
-                url,
-                credentials,
-                params={**params, "pageToken": token} if token else params,
-            )
+            reply = await _reviews_page(url, credentials, query.sort_by, token)
             page = json_objects(reply.get("reviews"))
             next_page = str(reply.get("nextPageToken") or "")
-            for index in range(_resume_at(page, skip, last), len(page)):
+            start, after = _start_after(page, after)
+            for index in range(start, len(page)):
                 if not (query.unanswered_only and page[index].get("reviewReply")):
                     found.append(page[index])
                 if len(found) == query.max_reviews:
@@ -206,38 +199,62 @@ class GoogleBusinessProfileListReviewsBlock(Block):
                         "reviews": found,
                         "nextPageToken": rest or next_page,
                     }
-            token, skip, last = next_page, 0, ""
+            token = next_page
             if not token:
                 break
+        if after:
+            raise BusinessProfileInputError(
+                "The review this page token carries on from isn't in the list any "
+                "more, or not within the pages this block reads. List the reviews "
+                "again without a page token."
+            )
         return {**reply, "reviews": found, "nextPageToken": token}
 
 
-def split_page_token(value: str) -> tuple[str, int, str]:
-    """A token from an earlier run: Google's page token, how many of that page's
-    reviews the run went through, and the ID of the last one it returned."""
+async def _reviews_page(
+    url: str, credentials: GoogleCredentials, sort_by: str, token: str
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"pageSize": _PAGE_SIZE}
+    if order := _ORDER.get(sort_by):
+        params["orderBy"] = order
+    if token:
+        params["pageToken"] = token
+    return await call_business_profile("GET", url, credentials, params=params)
+
+
+def split_page_token(value: str) -> tuple[str, str]:
+    """A token from an earlier run: Google's page token, and the ID of the last
+    review the run returned when it stopped part-way through that page."""
     value = value.strip()
     if "~" not in value:
-        return value, 0, ""
+        return value, ""
     match = _CURSOR.match(value)
     if match is None:
         raise BusinessProfileInputError(
             f"{value!r} isn't a page token from List Google Business Profile Reviews."
         )
-    return match["token"], int(match["index"]), match["last"] or ""
+    return match["token"], match["last"]
 
 
-def _resume_at(page: list[dict[str, Any]], skip: int, last: str) -> int:
-    """Where to carry on in a page: after the review the last run ended on, or
-    at its index when that review is no longer on the page."""
+def _start_after(page: list[dict[str, Any]], after: str) -> tuple[int, str]:
+    """Where to start reading ``page``, and the review still to find.
+
+    Until the review a token carries on from turns up, every page before it
+    is skipped: its reviews arrived since and come ahead of it in the list.
+    """
+    if not after:
+        return 0, ""
     ids = [_review_id(review) for review in page]
-    return ids.index(last) + 1 if last and last in ids else skip
+    if after in ids:
+        return ids.index(after) + 1, ""
+    return len(page), after
 
 
 def _token_after(token: str, page: list[dict[str, Any]], index: int) -> str:
     """The token to carry on after ``page[index]``; empty at the page's end."""
     if index + 1 >= len(page):
         return ""
-    return f"{token}~{index + 1}~{_review_id(page[index])}"
+    return f"{token}~{_review_id(page[index])}"
 
 
 def _review_id(review: dict[str, Any]) -> str:
