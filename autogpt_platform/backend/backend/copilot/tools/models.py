@@ -20,11 +20,19 @@ from backend.copilot.graphiti.memory_model import MemoryForgetFailure
 from backend.copilot.tool_image import ImageCarrier
 from backend.copilot.tools.error_codes import declared_error_codes
 from backend.copilot.tools.execution_utils import NodeFailureSummary
+from backend.copilot.tools.external_links import (
+    APP_LINK_FIELDS,
+    FILES_PAGE,
+    pages_in_full,
+)
 from backend.copilot.tools.review_card import preview_input
 from backend.data.feedback_prompts import FeedbackPromptKind
 from backend.data.graph import BaseGraph, GraphTriggerInfo
 from backend.data.model import CredentialsMetaInput
 from backend.integrations.providers import ProviderName
+from backend.util.settings import Config
+
+_config = Config()
 
 
 class ResponseType(str, Enum):
@@ -175,21 +183,63 @@ class ResponseType(str, Enum):
 
 
 # Set while a tool runs for an External API client, such as an MCP client.
-# Its session is made for that one call, so its id means nothing to the client.
+# Its session is made for that one call, so its id means nothing to the client,
+# and a path in the app opens only inside the app, so it gets full links.
 # Read when a response is serialized: only what `BaseTool.execute` serializes
-# while the tool runs leaves the id out, and there `model_dump()` drops it as
-# `model_dump_json()` does. A response serialized afterwards keeps it.
+# while the tool runs is changed for the client, and there `model_dump()` does
+# what `model_dump_json()` does. A response serialized afterwards is unchanged.
 _external_caller: ContextVar[bool] = ContextVar("tool_external_caller", default=False)
+# False while a tool runs whose text echoes the caller's own paths (the
+# workspace file tools): a file at /library is a path, not the Library page.
+_text_names_pages: ContextVar[bool] = ContextVar("tool_text_names_pages", default=True)
+# The strings the call sent, while its reply is serialized: a page inside one,
+# such as a search for "search /library", is the caller's text, not a link.
+_caller_strings: ContextVar[tuple[str, ...]] = ContextVar(
+    "tool_caller_strings", default=()
+)
 
 
 @contextmanager
-def answering_external_caller(external: bool) -> Iterator[None]:
-    """While open, a response leaves out its session_id if `external`."""
+def answering_external_caller(
+    external: bool,
+    text_names_pages: bool = True,
+    caller_strings: tuple[str, ...] = (),
+) -> Iterator[None]:
+    """While open, a response leaves out its session_id and links to the app in
+    full if `external`; its text's pages too, unless `text_names_pages` is
+    false for a tool whose text echoes the caller's paths. A page inside one of
+    `caller_strings`, the strings the call sent, stays as the caller wrote it."""
     token = _external_caller.set(external)
+    pages = _text_names_pages.set(text_names_pages)
+    strings = _caller_strings.set(caller_strings)
     try:
         yield
     finally:
+        _caller_strings.reset(strings)
+        _text_names_pages.reset(pages)
         _external_caller.reset(token)
+
+
+def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
+    """A serialized response as an External API client gets it: without the
+    session id, and with full links where the chat gets paths in the app."""
+    data.pop("session_id", None)
+    app = (_config.frontend_base_url or _config.platform_base_url).rstrip("/")
+    if not app:
+        return data
+    for field in APP_LINK_FIELDS:
+        if (link := data.get(field)) and link.startswith("/"):
+            data[field] = app + link
+    download_url = data.get("download_url")
+    if download_url and download_url.startswith("workspace://"):
+        data["download_url"] = app + FILES_PAGE
+    if not _text_names_pages.get():
+        return data
+    if message := data.get("message"):
+        data["message"] = pages_in_full(message, app, _caller_strings.get())
+    if suggestions := data.get("suggestions"):
+        data["suggestions"] = [pages_in_full(text, app) for text in suggestions]
+    return data
 
 
 # Base response model
@@ -205,9 +255,7 @@ class ToolResponseBase(ImageCarrier):
     @model_serializer(mode="wrap")
     def _for_the_caller(self, handler: SerializerFunctionWrapHandler):
         data = handler(self)
-        if _external_caller.get():
-            data.pop("session_id", None)
-        return data
+        return _for_an_external_caller(data) if _external_caller.get() else data
 
     # None until the producer declares it, and the content judge then reads the
     # whole response.

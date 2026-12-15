@@ -43,9 +43,15 @@ from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import RateLimitUnavailable, SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.copilot.tools import models as tool_models
 from backend.copilot.tools._test_data import setup_test_data
 from backend.copilot.tools.base import CARD_HINTS
-from backend.copilot.tools.models import ErrorResponse, FolderDeletedResponse
+from backend.copilot.tools.models import (
+    AgentOutputResponse,
+    ErrorResponse,
+    FolderDeletedResponse,
+    NoResultsResponse,
+)
 from backend.data.tenancy import BILLING_ONLY_ORG_ROLE
 from backend.util.exceptions import GraphValidationError
 from backend.util.workspace_test import _make_workspace_file
@@ -812,6 +818,90 @@ async def test_a_result_leaves_out_the_session_made_for_the_call(
     reply = json.loads(result.content[0].text)
     assert reply["type"] == ("error" if fails else "folder_deleted"), reply
     assert "session_id" not in reply
+
+
+async def test_a_client_gets_full_links_to_the_app(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """A path in the app opens only inside the app, so a client gets the full
+    link, in the reply's fields and in its text."""
+    mocker.patch.object(tool_models._config, "frontend_base_url", "https://app.example")
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("view_agent_output")),
+    )
+    mocker.patch.object(
+        type(TOOL_REGISTRY["view_agent_output"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=AgentOutputResponse(
+            message="No runs yet. Open it at /library/agents/la-1.",
+            agent_name="Digest",
+            agent_id="g-1",
+            library_agent_link="/library/agents/la-1",
+        ),
+    )
+
+    result = await _call("view_agent_output", {})
+
+    reply = json.loads(result.content[0].text)
+    assert (reply["library_agent_link"], reply["message"]) == (
+        "https://app.example/library/agents/la-1",
+        "No runs yet. Open it at https://app.example/library/agents/la-1.",
+    )
+
+
+async def test_a_page_inside_the_clients_own_query_reaches_it_as_written(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """The server hands the call's own strings to the serializer, so a search
+    echoed in the reply keeps the client's words, while a page the tool names
+    on its own becomes a full link."""
+    mocker.patch.object(tool_models._config, "frontend_base_url", "https://app.example")
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("find_library_agent")),
+    )
+
+    async def answer(self, user_id, session, query: str = "", **kwargs):
+        return NoResultsResponse(
+            message=f"No workflows matching '{query}' found.",
+            suggestions=["Check your library at /library"],
+            session_id=None,
+        )
+
+    mocker.patch.object(type(TOOL_REGISTRY["find_library_agent"]), "_execute", answer)
+
+    result = await _call("find_library_agent", {"query": "search /library"})
+
+    reply = json.loads(result.content[0].text)
+    assert reply["message"] == "No workflows matching 'search /library' found."
+    assert reply["suggestions"] == ["Check your library at https://app.example/library"]
+
+
+async def test_a_workspace_path_that_looks_like_a_page_reaches_a_client_as_written(
+    mocker: pytest_mock.MockerFixture, no_tenancy_lookups: mock.AsyncMock
+):
+    """A workspace file tool echoes the client's own paths: a file at /library
+    is not the Library page."""
+    mocker.patch.object(tool_models._config, "frontend_base_url", "https://app.example")
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*_tool_scopes("read_workspace_file")),
+    )
+    mocker.patch.object(
+        type(TOOL_REGISTRY["read_workspace_file"]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(
+            message="File not found at path: /library", session_id=None
+        ),
+    )
+
+    result = await _call("read_workspace_file", {"path": "/library"})
+
+    reply = json.loads(result.content[0].text)
+    assert reply["message"] == "File not found at path: /library"
 
 
 @pytest.mark.parametrize("billing", [False, True], ids=["billing off", "billing on"])

@@ -37,6 +37,7 @@ from backend.util.truncate import truncate
 from backend.util.workspace import WorkspaceManager
 
 from .capability_gates import gate_denied, gate_denied_error
+from .external_links import caller_strings
 from .models import (
     ApprovalRequiredResponse,
     ErrorResponse,
@@ -409,6 +410,14 @@ class BaseTool:
     # run such a call on its own, in the order the model wrote it, so a copy
     # made beside the command building the file never stores half of it.
     writes_files: bool = False
+    # True where the tool's text echoes values the caller chose that can read
+    # as a page in the app (workspace paths, folder names, a docs path): an
+    # External API client then gets all of the tool's message and suggestions
+    # as written, since a file or folder named /library is not the Library
+    # page; its link fields still become full links. `execute` reads it, so a
+    # tool another tool's `_execute` calls directly answers under the outer
+    # tool's setting.
+    echoes_caller_paths: bool = False
 
     @property
     def name(self) -> str:
@@ -582,7 +591,11 @@ class BaseTool:
             tool_transaction(self.name, tool_call_id, session.session_id) as span,
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
-            answering_external_caller(session.external_caller),
+            answering_external_caller(
+                session.external_caller,
+                not self.echoes_caller_paths,
+                caller_strings(kwargs) if session.external_caller else (),
+            ),
             tool_span(
                 self.name,
                 user_id=user_id,

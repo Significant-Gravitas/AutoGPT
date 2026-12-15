@@ -396,6 +396,8 @@ class WorkspaceDeleteResponse(ToolResponseBase):
 class ListWorkspaceFilesTool(BaseTool):
     """Tool for listing files in user's workspace."""
 
+    echoes_caller_paths = True
+
     @property
     def name(self) -> str:
         return "list_workspace_files"
@@ -657,6 +659,7 @@ class ReadWorkspaceFileTool(BaseTool):
 
     # ``save_to_path`` copies the file into the sandbox.
     writes_files = True
+    echoes_caller_paths = True
 
     MAX_INLINE_SIZE_BYTES = 32 * 1024
     PREVIEW_SIZE = 500
@@ -1078,6 +1081,7 @@ class WriteWorkspaceFileTool(BaseTool):
     """Tool for writing files to workspace."""
 
     writes_files = True
+    echoes_caller_paths = True
 
     @property
     def name(self) -> str:
@@ -1360,6 +1364,7 @@ class DeleteWorkspaceFileTool(BaseTool):
     """Tool for deleting files from workspace."""
 
     writes_files = True
+    echoes_caller_paths = True
 
     @property
     def name(self) -> str:
