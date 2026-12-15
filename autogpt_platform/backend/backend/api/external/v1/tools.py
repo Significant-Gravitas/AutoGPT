@@ -145,7 +145,8 @@ async def run_agent(
 
     Returns:
         - setup_requirements: If inputs or credentials are missing
-        - execution_started: If agent was run or scheduled successfully
+        - execution_started: If agent was run successfully
+        - schedule_created: If agent was scheduled, or already was
         - error: If something went wrong
     """
     session = _create_ephemeral_session(auth.user_id, auth.organization_id)
