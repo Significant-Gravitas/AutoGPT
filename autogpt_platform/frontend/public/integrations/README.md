@@ -17,6 +17,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `elevenlabs.png`  | [ElevenLabs app icon](https://elevenlabs.io/apple-icon.png)                                                                                                                      |
 | `heygen.png`      | [HeyGen app icon](https://app.heygen.com/apple-touch-icon.png), linked from [app.heygen.com](https://app.heygen.com)                                                            |
 | `mercury.png`     | [Mercury app icon](https://mercury.com/apple-icon.png), rounded to match the other logos                                                                                         |
+| `mimikflow.png`   | [MimikFlow brand icon](https://mimikflow.com/brand/mimikflow-icon.svg), linked from [mimikflow.com](https://mimikflow.com); rendered at 128x128 and rounded to match the other logos |
 | `mixpanel.png`    | [Mixpanel app icon](https://framerusercontent.com/images/j6EPdIw4BKPE9dPx3zrTjkkAM14.png), linked from [mixpanel.com](https://mixpanel.com); rounded to match the other logos
 | `openseo.png`     | [OpenSEO app icon](https://github.com/every-app/open-seo/blob/0ffff93101043aad7600a3b6a499a0cd2887ef49/public/apple-touch-icon.png), served at [openseo.so](https://openseo.so)  |
 | `posthog.png`     | [PostHog brand logomark](https://github.com/PostHog/posthog.com/blob/master/static/brand/posthog-logomark%402x.png)                                                              |
