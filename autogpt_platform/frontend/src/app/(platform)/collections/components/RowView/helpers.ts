@@ -15,7 +15,11 @@ export function rowHref(collectionID: string, rowID: string) {
   return `/collections/${collectionID}/rows/${rowID}`;
 }
 
-export function columnsOf(fields: CollectionField[]): TableColumn[] {
+/** The table's columns; a date column carries *zone*, the owner's, to show times in. */
+export function columnsOf(
+  fields: CollectionField[],
+  zone: string,
+): TableColumn[] {
   return fields.map((field) => ({
     field: field.name,
     type: field.type,
@@ -23,6 +27,7 @@ export function columnsOf(fields: CollectionField[]): TableColumn[] {
     unit: field.unit,
     target: field.target,
     many: field.many,
+    zone: field.type === "date" ? zone : null,
   }));
 }
 

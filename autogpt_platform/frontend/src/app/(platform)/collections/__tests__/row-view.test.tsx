@@ -316,6 +316,32 @@ test("a row opens with every field, its held value and who changed what", async 
   expect(panel.getByText("$3,500")).toBeDefined();
 });
 
+test("a time in the row view shows where the owner is", async () => {
+  serve([]);
+  const fields = [...INVOICES.fields, { name: "sent", type: "date" }];
+  const row = {
+    ...INV7,
+    values: { ...INV7.values, sent: "2026-11-18T02:00:00Z" },
+  };
+  server.use(
+    http.get(`${API}/invoices`, () =>
+      HttpResponse.json({
+        collection: { ...INVOICES, fields },
+        limits: LIMITS,
+      }),
+    ),
+    http.get(`${API}/invoices/rows/r1`, () =>
+      HttpResponse.json({ row, related: [], notes: [], history: [] }),
+    ),
+    http.get("/api/proxy/api/auth/user/timezone", () =>
+      HttpResponse.json({ timezone: "America/New_York" }),
+    ),
+  );
+  const panel = within(await openInvoice());
+
+  expect(await panel.findByText("2026-11-17 21:00 EST")).toBeDefined();
+});
+
 test("keeping my value from the row view declines the newer one", async () => {
   const writes: Write[] = [];
   serve(writes);
