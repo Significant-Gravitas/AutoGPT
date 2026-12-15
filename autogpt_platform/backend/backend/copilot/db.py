@@ -355,11 +355,20 @@ async def create_chat_session(
     *session_id*, minted by the caller once per chat, is the row's id: a
     resend of this call, made when its answer was lost, finds the chat its
     first send made and answers with it (`created_once`), where it would
-    otherwise be refused on the id."""
+    otherwise be refused on the id. Only a chat in the scope this call names
+    is its own: a chat under the id in another organization, team or expert
+    was made by another create, which this one is refused against on the id,
+    as before."""
 
     async def made() -> ChatSessionInfo | None:
         chat = await PrismaChatSession.prisma().find_first(
-            where={"id": session_id, "userId": user_id}
+            where={
+                "id": session_id,
+                "userId": user_id,
+                "organizationId": organization_id or None,
+                "teamId": team_id or None,
+                "expertId": expert_id or None,
+            }
         )
         return ChatSessionInfo.from_db(chat) if chat else None
 

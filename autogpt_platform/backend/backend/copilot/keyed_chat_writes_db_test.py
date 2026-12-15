@@ -32,8 +32,10 @@ from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_QUEUED,
     ChatMessage,
+    SessionIdConflictError,
     create_chat_session,
     get_chat_session,
+    get_or_create_client_chat_session,
     upsert_chat_session,
 )
 from backend.copilot.tree import TurnEnvelope
@@ -401,6 +403,47 @@ async def test_two_sends_of_one_new_chat_at_once_make_it_once(
         "answered": [chat.session_id for chat in answers],
         "chats": await _chats(me),
     } == {"answered": [key, key], "chats": [key]}
+
+
+async def test_two_creates_of_one_chat_in_two_teams_at_once_refuse_one(
+    accounts: Accounts,
+):
+    """Two creates of one client-named chat at once, in two teams of the
+    organization: one makes it, and the other is refused on the id
+    (`SessionIdConflictError`, the route's 409), not answered with the chat,
+    nor cached in the team it asked for."""
+    me = await accounts.personal()
+    other_team = await accounts.team(me.org_id, me)
+    key = str(uuid.uuid4())
+
+    def create(team_id: str):
+        return get_or_create_client_chat_session(
+            me.user_id,
+            key,
+            dry_run=False,
+            organization_id=me.org_id,
+            team_id=team_id,
+        )
+
+    async with row_held("User", me.user_id) as held:
+        sends = asyncio.gather(
+            create(me.team_id), create(other_team), return_exceptions=True
+        )
+        try:
+            await held.let_go(2)
+        finally:
+            outcomes = await sends
+
+    stored = await ChatSessionRow.prisma().find_unique(where={"id": key})
+    read = await get_chat_session(key, me.user_id)
+    assert stored is not None and read is not None
+    assert {
+        "refused": sum(isinstance(o, SessionIdConflictError) for o in outcomes),
+        "made in": [
+            o.team_id for o in outcomes if isinstance(o, chat_model.ChatSession)
+        ],
+        "read in": read.team_id,
+    } == {"refused": 1, "made in": [stored.teamId], "read in": stored.teamId}
 
 
 # ---------- the follow-up that wakes a chat ----------
