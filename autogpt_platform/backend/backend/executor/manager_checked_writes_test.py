@@ -117,6 +117,26 @@ async def test_each_output_is_written_for_the_runs_scope():
 
 
 @pytest.mark.asyncio
+async def test_each_output_is_keyed_by_an_id_of_its_own():
+    """Each output is sent with an id minted for it, which the database
+    manager stores it under: a resend after a lost answer carries the same
+    id and stores nothing more, and two outputs never share one."""
+    db_client = MagicMock(spec=["upsert_execution_output", "get_node_execution"])
+    db_client.upsert_execution_output = AsyncMock()
+    db_client.get_node_execution = AsyncMock(return_value=None)
+
+    await _run_node(db_client)
+
+    keys = [
+        call.kwargs.get("output_id")
+        for call in db_client.upsert_execution_output.await_args_list
+    ]
+    assert len(keys) == 2
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+
+
+@pytest.mark.asyncio
 async def test_a_refused_output_stops_the_node_and_writes_nothing_more():
     """The database manager refused the first output: the run's user has no
     access where it runs any more. The block's next output is never written,

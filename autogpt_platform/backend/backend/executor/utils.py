@@ -3,6 +3,7 @@ import logging
 import math
 import threading
 import time
+import uuid
 from collections import defaultdict
 from concurrent.futures import Future
 from typing import (
@@ -2274,6 +2275,9 @@ async def _add_graph_execution(
             trigger_ref=trigger_ref,
             schedule_id=schedule_id,
             webhook_id=webhook_id,
+            # The run's id, minted once: a resend after a lost answer finds
+            # the run this call started instead of starting a second.
+            graph_exec_id=str(uuid.uuid4()),
         )
 
         if parent_exec_id is None:

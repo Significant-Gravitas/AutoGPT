@@ -11,7 +11,9 @@ is switched off while it runs finishes, billed for every step: a switch-off
 stops what starts next (`backend.api.org_rollout.background_start_allowed`).
 A run whose charge is answered and the answer lost on its way back is billed
 once for that step all the same: the executor's client sends the charge
-again, with the key the charge was minted with, and the ledger has it.
+again, with the key the charge was minted with, and the ledger has it. So is
+one whose output's answer is lost: each value is stored once, keyed by the
+id its output was minted with.
 """
 
 import asyncio
@@ -92,9 +94,12 @@ EXECUTOR_POD = textwrap.dedent(
             ]
     # The answer to the first call the test names is lost on its way back,
     # once the database manager has made the call, as a dropped connection
-    # loses it: the executor's client sends the call again.
+    # loses it: the executor's client sends the call again. Its sync client
+    # makes some calls (a step's charge) and its async client others (a
+    # step's outputs).
     if lose := os.environ.get("E2E_LOSE_ANSWER_TO"):
         send, lost = httpx.HTTPTransport.handle_request, []
+        send_async = httpx.AsyncHTTPTransport.handle_async_request
 
         def losing(transport, request):
             response = send(transport, request)
@@ -105,7 +110,17 @@ EXECUTOR_POD = textwrap.dedent(
                 raise httpx.ReadError("the answer was lost", request=request)
             return response
 
+        async def losing_async(transport, request):
+            response = await send_async(transport, request)
+            if request.url.path.endswith("/" + lose) and not lost:
+                lost.append(lose)
+                await response.aclose()
+                print(f"E2E lost the answer to {lose}", flush=True)
+                raise httpx.ReadError("the answer was lost", request=request)
+            return response
+
         httpx.HTTPTransport.handle_request = losing
+        httpx.AsyncHTTPTransport.handle_async_request = losing_async
     entry = GraphExecutionEntry.model_validate_json(sys.stdin.read())
     with DatabaseManager():
         init_worker()
@@ -484,6 +499,53 @@ async def test_a_run_whose_charge_answer_is_lost_bills_each_step_once(
         "status": ExecutionStatus.COMPLETED,
         "charges": [-KEYED_STEP_COST] * 3,
         "balance": 1000 - 3 * KEYED_STEP_COST,
+    }, output[
+        -6000:
+    ]
+
+
+async def test_a_run_whose_output_answer_is_lost_stores_each_value_once(
+    runs: _Runs, monkeypatch: pytest.MonkeyPatch
+):
+    """A three-step run in the user's own personal org. The answer to the
+    first step's output is lost on its way back to the executor, once the
+    database manager has stored it, so the executor's client sends the
+    output again. The resend carries the id the output was minted with: the
+    run completes with each step's value stored once."""
+    me = await runs.personal()
+    graph_id, version = await runs.workflow_in(
+        me,
+        me.org_id,
+        me.team_id,
+        [
+            (StoreValueBlock(), {"input": "a"}),
+            (StoreValueBlock(), {}),
+            (StoreValueBlock(), {}),
+        ],
+    )
+    entry = await _queue(
+        runs, me, me.org_id, me.team_id, graph_id, version, monkeypatch
+    )
+
+    returncode, output = await _run_on_an_executor_pod(
+        entry, credits=False, lose_the_answer_to="upsert_execution_output"
+    )
+
+    run = await get_graph_execution(
+        me.user_id, entry.graph_exec_id, include_node_executions=True
+    )
+    assert run is not None
+    assert {
+        "an answer was lost": "E2E lost the answer to upsert_execution_output"
+        in output,
+        "exit": returncode,
+        "status": run.status,
+        "stored": [node.output_data.get("output") for node in run.node_executions],
+    } == {
+        "an answer was lost": True,
+        "exit": 0,
+        "status": ExecutionStatus.COMPLETED,
+        "stored": [["a"], ["a"], ["a"]],
     }, output[
         -6000:
     ]

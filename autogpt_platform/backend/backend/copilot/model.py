@@ -1483,17 +1483,22 @@ async def _save_session_to_db(
         await db.update_chat_session(**update_kwargs)
 
     if new_messages:
+        # Every row is sent with an id, so the batch is keyed: a resend of
+        # the call after a lost answer finds the rows its first send saved
+        # (`add_chat_messages_batch`). A message without one gets one minted
+        # for this save only, not kept on the message: a message object can
+        # be saved again, into this chat after a failed save or into another
+        # chat, and a kept id would be refused there as a second submit.
+        row_ids = [msg.id or str(uuid.uuid4()) for msg in new_messages]
         messages_data = []
-        for msg in new_messages:
+        for msg, row_id in zip(new_messages, row_ids):
             messages_data.append(
                 {
-                    # ``id`` is optional — when the caller supplies one
-                    # (frontend-provided per-click UUID) it becomes the
-                    # Prisma row's PK and a duplicate POST raises
-                    # ``UniqueViolationError`` we catch as the dedup
-                    # signal.  When None, Prisma generates via
-                    # ``@default(uuid())`` (existing behaviour).
-                    "id": msg.id,
+                    # When the caller supplies the id (frontend-provided
+                    # per-click UUID) it becomes the Prisma row's PK and a
+                    # duplicate POST raises ``UniqueViolationError`` we
+                    # catch as the dedup signal.
+                    "id": row_id,
                     "role": msg.role,
                     "content": msg.content,
                     "name": msg.name,

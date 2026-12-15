@@ -1,4 +1,5 @@
 import threading
+import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -364,11 +365,16 @@ def test_a_charge_whose_locks_stay_held_fails_the_node_and_pages_nobody():
 
     assert ended == ExecutionStatus.FAILED
     assert processor.execution_stats.error == LOCKS_HELD_AT_BILLING
+    # Keyed by an id minted for it, so a resend after a lost answer stores
+    # the error output once.
+    output_id = db_client.upsert_execution_output.call_args.kwargs.get("output_id")
     db_client.upsert_execution_output.assert_called_once_with(
         node_exec_id="node-exec-1",
         output_name="error",
         output_data=LOCKS_HELD_AT_BILLING,
+        output_id=output_id,
     )
+    assert uuid.UUID(output_id).version == 4
     status.assert_any_call(
         db_client=db_client,
         exec_id="node-exec-1",
@@ -584,6 +590,43 @@ def test_a_run_that_failed_keeps_its_failure_after_its_user_lost_access():
         )
 
     assert (status, reads) == (ExecutionStatus.FAILED, [True])
+
+
+def test_a_charge_refused_for_want_of_credit_keys_its_error_output():
+    """The node's pre-flight charge finds too little credit, and the node
+    fails with an error output: written under an id minted for it, so a
+    resend of the write after a lost answer stores it once."""
+    db_client = MagicMock()
+    queued = MagicMock()
+    queued.to_node_execution_entry.return_value = _queued_node_execution()
+    db_client.get_node_executions.return_value = [queued]
+    db_client.has_live_resource_access.return_value = True
+    processor = ExecutionProcessor()
+    processor.node_evaluation_loop = MagicMock()
+    processor.node_execution_loop = MagicMock()
+    processor.on_node_execution = MagicMock()
+    unaffordable = InsufficientBalanceError("Not enough credits", "user-1", 0, 5)
+
+    with (
+        patch(
+            "backend.executor.manager.billing.charge_usage", side_effect=unaffordable
+        ),
+        patch("backend.executor.manager.billing.handle_insufficient_funds_notif"),
+        patch(
+            "backend.executor.manager.automod_manager",
+            MagicMock(config=MagicMock(enabled=False)),
+        ),
+    ):
+        _run_dispatch(processor, db_client, _graph_execution(), node_status=MagicMock())
+
+    output_id = db_client.upsert_execution_output.call_args.kwargs.get("output_id")
+    db_client.upsert_execution_output.assert_called_once_with(
+        node_exec_id="node-exec-1",
+        output_name="error",
+        output_data=str(unaffordable),
+        output_id=output_id,
+    )
+    assert uuid.UUID(output_id).version == 4
 
 
 def _one_node_run(reads: list[bool], answer) -> tuple[ExecutionProcessor, MagicMock]:

@@ -18,6 +18,7 @@ from prisma.models import UserWorkspace, UserWorkspaceFile
 from prisma.types import UserWorkspaceFileWhereInput
 
 from backend.data.db import transaction
+from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.skill_capacity import skill_owner_folder
 from backend.data.workspace_scope import (
     SHARED_ROOTS,
@@ -220,6 +221,13 @@ async def create_workspace_file(
             soft-deleted in the same transaction, so a refused write keeps it,
             and only while it is still at ``path``
 
+    ``file_id``, minted by the caller once per file it writes, is the row's
+    id: a resend of this call, made when its answer was lost, finds the row
+    its first send wrote, in the same workspace at the same path and storage
+    path, and answers with it (`created_once`). That is looked up before the
+    quota and the file it replaces, which the first send already counted and
+    retired, could refuse the resend.
+
     Returns:
         Created WorkspaceFile instance
     """
@@ -227,6 +235,61 @@ async def create_workspace_file(
     if not path.startswith("/"):
         path = f"/{path}"
 
+    async def written() -> WorkspaceFile | None:
+        row = await UserWorkspaceFile.prisma().find_first(
+            where={
+                "id": file_id,
+                "workspaceId": workspace_id,
+                "path": path,
+                "storagePath": storage_path,
+            }
+        )
+        return WorkspaceFile.from_db(row) if row else None
+
+    async def write() -> WorkspaceFile:
+        return await _create_workspace_file_row(
+            workspace_id=workspace_id,
+            file_id=file_id,
+            name=name,
+            path=path,
+            storage_path=storage_path,
+            mime_type=mime_type,
+            size_bytes=size_bytes,
+            checksum=checksum,
+            metadata=metadata,
+            organization_id=organization_id,
+            team_id=team_id,
+            session_id=session_id,
+            execution_id=execution_id,
+            user_global_config=user_global_config,
+            is_internal=is_internal,
+            storage_limit_bytes=storage_limit_bytes,
+            replacing_file_id=replacing_file_id,
+        )
+
+    return await created_once(file_id, written, write)
+
+
+async def _create_workspace_file_row(
+    *,
+    workspace_id: str,
+    file_id: str,
+    name: str,
+    path: str,
+    storage_path: str,
+    mime_type: str,
+    size_bytes: int,
+    checksum: Optional[str],
+    metadata: Optional[dict],
+    organization_id: str | None,
+    team_id: str | None,
+    session_id: str | None,
+    execution_id: str | None,
+    user_global_config: bool,
+    is_internal: bool,
+    storage_limit_bytes: int,
+    replacing_file_id: Optional[str],
+) -> WorkspaceFile:
     # Only rows in the scope the file lands in hold its path, so only they
     # are replaced; every other live file still counts toward the quota.
     scope = _workspace_scope_where(
@@ -784,6 +847,11 @@ async def soft_delete_workspace_file(
         file_id: The file ID
         workspace_id: Workspace ID for scoping (required)
 
+    A resend of this call (`answering_a_resend`), made by its client when the
+    answer was lost, finds the file already deleted, by its first send: it
+    answers with the deleted row as that send did, so its caller still
+    deletes the blob. A first send that finds the file gone answers None.
+
     Returns:
         Updated WorkspaceFile instance or None if not found
     """
@@ -796,7 +864,21 @@ async def soft_delete_workspace_file(
         user_global_config=user_global_config,
     )
     if file is None:
-        return None
+        if not answering_a_resend():
+            return None
+        deleted = await UserWorkspaceFile.prisma().find_first(
+            where={
+                "id": file_id,
+                "isDeleted": True,
+                "workspaceId": workspace_id,
+                **_workspace_scope_where(
+                    organization_id,
+                    team_id,
+                    user_global_config=user_global_config,
+                ),
+            }
+        )
+        return WorkspaceFile.from_db(deleted) if deleted else None
 
     updated = await UserWorkspaceFile.prisma().update(
         where={"id": file_id},

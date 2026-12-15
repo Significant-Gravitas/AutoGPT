@@ -53,6 +53,7 @@ from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
 from backend.data.expert_run_output import reconstruct_run_outputs
+from backend.data.keyed_writes import created_once
 from backend.data.run_visibility import run_access_filters
 from backend.data.sharing.execution_shares import (
     live_execution_share,
@@ -1134,43 +1135,71 @@ async def create_graph_execution(
     trigger_ref: Optional[str] = None,
     schedule_id: Optional[str] = None,
     webhook_id: Optional[str] = None,
+    graph_exec_id: Optional[str] = None,
 ) -> GraphExecutionWithNodes:
-    async with live_resource_access_barrier(
-        user_id, organization_id, team_id, "execute"
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Execution access was revoked")
-        async with agent_graph_attachment_barrier(graph_id):
-            from backend.data import graph as graph_db
+    """Start a run of the graph: its row, and a queued execution of each of
+    its starting nodes.
 
-            await graph_db.validate_graph_execution_permissions(
-                user_id=user_id,
-                graph_id=graph_id,
-                graph_version=graph_version,
-                is_sub_graph=parent_graph_exec_id is not None,
-                parent_graph_exec_id=parent_graph_exec_id,
-                organization_id=organization_id,
-                team_id_restriction=team_id,
-            )
-            return await _create_graph_execution_locked(
-                graph_id=graph_id,
-                graph_version=graph_version,
-                starting_nodes_input=starting_nodes_input,
-                inputs=inputs,
-                user_id=user_id,
-                preset_id=preset_id,
-                credential_inputs=credential_inputs,
-                nodes_input_masks=nodes_input_masks,
-                parent_graph_exec_id=parent_graph_exec_id,
-                is_dry_run=is_dry_run,
-                organization_id=organization_id,
-                team_id=team_id,
-                expert_id=expert_id,
-                trigger_source=trigger_source,
-                trigger_ref=trigger_ref,
-                schedule_id=schedule_id,
-                webhook_id=webhook_id,
-            )
+    *graph_exec_id*, minted by the caller once per run it starts, is the new
+    run's id: a resend of this call, made when its answer was lost, finds the
+    run its first send started and answers with it, rather than starting a
+    second (`created_once`). That is looked up before the access check and
+    the graph's checks, any of which could refuse the resend of a run that
+    started. Without one, each call starts a run.
+    """
+
+    async def started() -> GraphExecutionWithNodes | None:
+        run = await AgentGraphExecution.prisma().find_first(
+            where={
+                "id": graph_exec_id,
+                "userId": user_id,
+                "agentGraphId": graph_id,
+                "agentGraphVersion": graph_version,
+            },
+            include=GRAPH_EXECUTION_INCLUDE_WITH_NODES,
+        )
+        return GraphExecutionWithNodes.from_db(run) if run else None
+
+    async def start() -> GraphExecutionWithNodes:
+        async with live_resource_access_barrier(
+            user_id, organization_id, team_id, "execute"
+        ) as allowed:
+            if not allowed:
+                raise NotAuthorizedError("Execution access was revoked")
+            async with agent_graph_attachment_barrier(graph_id):
+                from backend.data import graph as graph_db
+
+                await graph_db.validate_graph_execution_permissions(
+                    user_id=user_id,
+                    graph_id=graph_id,
+                    graph_version=graph_version,
+                    is_sub_graph=parent_graph_exec_id is not None,
+                    parent_graph_exec_id=parent_graph_exec_id,
+                    organization_id=organization_id,
+                    team_id_restriction=team_id,
+                )
+                return await _create_graph_execution_locked(
+                    graph_id=graph_id,
+                    graph_version=graph_version,
+                    starting_nodes_input=starting_nodes_input,
+                    inputs=inputs,
+                    user_id=user_id,
+                    preset_id=preset_id,
+                    credential_inputs=credential_inputs,
+                    nodes_input_masks=nodes_input_masks,
+                    parent_graph_exec_id=parent_graph_exec_id,
+                    is_dry_run=is_dry_run,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                    expert_id=expert_id,
+                    trigger_source=trigger_source,
+                    trigger_ref=trigger_ref,
+                    schedule_id=schedule_id,
+                    webhook_id=webhook_id,
+                    graph_exec_id=graph_exec_id,
+                )
+
+    return await created_once(graph_exec_id, started, start)
 
 
 async def _create_graph_execution_locked(
@@ -1191,9 +1220,10 @@ async def _create_graph_execution_locked(
     trigger_ref: Optional[str] = None,
     schedule_id: Optional[str] = None,
     webhook_id: Optional[str] = None,
+    graph_exec_id: Optional[str] = None,
 ) -> GraphExecutionWithNodes:
     """
-    Create a new AgentGraphExecution record.
+    Create a new AgentGraphExecution record, under *graph_exec_id* when given.
     Returns:
         The id of the AgentGraphExecution and the list of ExecutionResult for each node.
     """
@@ -1231,6 +1261,7 @@ async def _create_graph_execution_locked(
 
     result = await AgentGraphExecution.prisma().create(
         data={
+            **({"id": graph_exec_id} if graph_exec_id else {}),
             "agentGraphId": graph_id,
             "agentGraphVersion": graph_version,
             "executionStatus": ExecutionStatus.INCOMPLETE,
@@ -1411,17 +1442,40 @@ async def upsert_execution_output(
     node_exec_id: str,
     output_name: str,
     output_data: Any | None,
+    output_id: str | None = None,
 ) -> None:
     """
     Insert AgentNodeExecutionInputOutput record for as one of AgentNodeExecution.Output.
+
+    *output_id*, minted by the caller once per output, is the row's id: a
+    resend of this call, made when its answer was lost, finds the output its
+    first send stored and stores nothing more (`created_once`). Without one,
+    each call stores a row.
     """
-    data: AgentNodeExecutionInputOutputCreateInput = {
-        "name": output_name,
-        "referencedByOutputExecId": node_exec_id,
-    }
-    if output_data is not None:
-        data["data"] = SafeJson(output_data)
-    await AgentNodeExecutionInputOutput.prisma().create(data=data)
+
+    async def stored() -> Literal[True] | None:
+        row = await AgentNodeExecutionInputOutput.prisma().find_first(
+            where={
+                "id": output_id,
+                "referencedByOutputExecId": node_exec_id,
+                "name": output_name,
+            }
+        )
+        return True if row else None
+
+    async def store() -> Literal[True]:
+        data: AgentNodeExecutionInputOutputCreateInput = {
+            "name": output_name,
+            "referencedByOutputExecId": node_exec_id,
+        }
+        if output_id is not None:
+            data["id"] = output_id
+        if output_data is not None:
+            data["data"] = SafeJson(output_data)
+        await AgentNodeExecutionInputOutput.prisma().create(data=data)
+        return True
+
+    await created_once(output_id, stored, store)
 
 
 async def get_execution_outputs_by_node_exec_id(

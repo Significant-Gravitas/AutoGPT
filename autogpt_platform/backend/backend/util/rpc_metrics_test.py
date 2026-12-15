@@ -20,6 +20,7 @@ from backend.util import service as service_module
 from backend.util.exceptions import ScopeLocksBusyError
 from backend.util.rpc_metrics import (
     CALL_ATTEMPT_HEADER,
+    answering_attempt,
     report_calls_in_flight_at_shutdown,
     watch_loop_lag,
 )
@@ -61,6 +62,10 @@ class _MeteredService(AppService):
         error = ScopeLocksBusyError("A lock this call needs stayed held for 10s")
         error.lock = "org"
         raise error
+
+    @expose
+    async def attempt(self) -> int:
+        return answering_attempt.get()
 
 
 class _MeteredServiceClient(AppServiceClient):
@@ -199,6 +204,24 @@ async def test_a_server_counts_a_call_sent_again():
         - before
         == 1
     )
+
+
+@pytest.mark.asyncio
+async def test_a_server_answers_each_call_as_the_attempt_it_names():
+    """The handler answers as the attempt its call named, which a keyed
+    write reads to tell its own resend (`backend.data.keyed_writes`); a call
+    that names none is a first send. The number lasts only for its call."""
+    async with _served(_MeteredService()) as client:
+        first = await client.post(
+            "/attempt", json={}, headers={CALL_ATTEMPT_HEADER: "1"}
+        )
+        again = await client.post(
+            "/attempt", json={}, headers={CALL_ATTEMPT_HEADER: "3"}
+        )
+        unnamed = await client.post("/attempt", json={})
+
+    assert [first.json(), again.json(), unnamed.json()] == [1, 3, 1]
+    assert answering_attempt.get() == 1
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import uuid
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,6 +32,7 @@ from backend.copilot.tools.base import (
     _index_json,
     _outline,
     _persist_and_summarize,
+    _record_activity,
     _summarize_binary_fields,
 )
 from backend.copilot.tools.models import (
@@ -55,6 +57,7 @@ from backend.data.acting_for import (
     ActingFor,
     acting_for_headers,
 )
+from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
     LiveResourceAccessRevoked,
@@ -1660,3 +1663,29 @@ class TestPersistedGoogleOutputIsFlagged:
 
         metadata = manager.write_file.await_args.kwargs["metadata"]
         assert metadata.get(GOOGLE_DATA_METADATA_KEY, False) is google
+
+
+@pytest.mark.asyncio
+async def test_each_tool_activity_event_is_keyed_by_an_id_of_its_own():
+    """A tool's activity event is sent with an id minted for it, so the
+    client's resend after a lost answer records it once; two events never
+    share one."""
+    database = AsyncMock()
+    tool = MagicMock()
+    tool.activity_event = MagicMock(
+        side_effect=lambda **_: ActivityEventDraft(
+            category="FILE", event_type="file.created", title="notes.txt"
+        )
+    )
+    session = MagicMock(session_id="s1", expert_id=None, organization_id=None)
+
+    with patch("backend.copilot.tools.base.activity_event_db", return_value=database):
+        for _ in range(2):
+            await _record_activity(tool, "u1", session, MagicMock(), {})
+
+    keys = [
+        call.kwargs["event_id"]
+        for call in database.create_activity_event.await_args_list
+    ]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any, Literal, Sequence
 
@@ -358,7 +359,11 @@ async def _record_activity(
         draft.session_id = draft.session_id or session.session_id
         draft.expert_id = draft.expert_id or session.expert_id
         draft.organization_id = draft.organization_id or session.organization_id
-        await activity_event_db().create_activity_event(user_id=user_id, draft=draft)
+        # Minted once, so the client's resend after a lost answer records the
+        # event once.
+        await activity_event_db().create_activity_event(
+            user_id=user_id, draft=draft, event_id=str(uuid.uuid4())
+        )
     except LiveResourceAccessRevoked:
         # Refused in its call: the user's access there ended as the tool ran.
         logger.info(

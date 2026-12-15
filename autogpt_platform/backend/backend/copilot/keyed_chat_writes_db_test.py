@@ -1,0 +1,544 @@
+"""A chat's writes sent twice, against Postgres, through the database manager's
+own app and the retrying client Otto's executor uses
+(`backend.data.keyed_writes`): a queued message, a batch of messages a turn
+saves, a new chat, the follow-up that wakes a chat once its subtask ends, and
+a chat's generated title.
+
+The client sends a call again when its answer is lost, with the same id. A
+message's id is also the key that drops a second submit of the same message,
+so a message write tells its own resend from a second submit by the attempt
+its call names: on a resend, the row already saved under the id is the first
+send's, and the answer. A second submit is still refused. The follow-up has
+no row of its own to find: its resend finds the chat already woken by its
+first send, and answers as that send did."""
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator, Callable, Coroutine
+from typing import Any
+
+import pytest
+import pytest_asyncio
+from prisma.errors import UniqueViolationError
+from prisma.models import ChatMessage as ChatMessageRow
+from prisma.models import ChatSession as ChatSessionRow
+
+from backend.api.request_path.conftest import Account, Accounts
+from backend.copilot import db as chat_rows
+from backend.copilot import model as chat_model
+from backend.copilot import turn_queue
+from backend.copilot.background_task import BackgroundContext
+from backend.copilot.model import (
+    CHAT_STATUS_IDLE,
+    CHAT_STATUS_QUEUED,
+    ChatMessage,
+    create_chat_session,
+    get_chat_session,
+    upsert_chat_session,
+)
+from backend.copilot.tree import TurnEnvelope
+from backend.copilot.trial_cost_context import TrialCostContext
+from backend.data.checked_writes_test_support import (
+    LosesTheFirstAnswer,
+    as_attempt,
+    database_manager,
+    row_held,
+)
+from backend.data.db import prisma
+from backend.data.db_manager import DatabaseManager
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def accounts() -> AsyncIterator[Accounts]:
+    connected_here = not prisma.is_connected()
+    if connected_here:
+        await prisma.connect()
+    made = Accounts()
+    try:
+        yield made
+    finally:
+        try:
+            await made.clean_up()
+        finally:
+            if connected_here:
+                await prisma.disconnect()
+
+
+async def _chat(account: Account) -> str:
+    chat = await create_chat_session(
+        account.user_id,
+        dry_run=False,
+        organization_id=account.org_id,
+        team_id=account.team_id,
+    )
+    return chat.session_id
+
+
+async def _rows(session_id: str) -> list[tuple[str, int, str, str | None]]:
+    rows = await ChatMessageRow.prisma().find_many(
+        where={"sessionId": session_id}, order={"sequence": "asc"}
+    )
+    return [(row.id, row.sequence, row.role, row.content) for row in rows]
+
+
+async def _status(session_id: str) -> str:
+    chat = await ChatSessionRow.prisma().find_unique_or_raise(where={"id": session_id})
+    return chat.chatStatus
+
+
+def _app():
+    return DatabaseManager().build_fastapi_app()
+
+
+async def _first_then_resend(
+    account: Account, send: Callable[[], Coroutine[Any, Any, Any]]
+) -> list[Any]:
+    """*send* as a first send, then, once it waits at its insert behind
+    *account*'s row held here, as its resend; then the row is let go. What
+    each answered, or raised."""
+    sends: list[asyncio.Task[Any]] = []
+    try:
+        async with row_held("User", account.user_id) as held:
+            sends.append(as_attempt(1, send()))
+            await held.waiting(1)
+            sends.append(as_attempt(2, send()))
+            await held.let_go(2)
+    finally:
+        # Let go before either is awaited: a send waits on the row.
+        answers = await asyncio.gather(*sends, return_exceptions=True)
+    return answers
+
+
+# ---------- a queued message ----------
+
+
+async def _enqueue(account: Account, session_id: str, message_id: str):
+    return await turn_queue.enqueue_turn(
+        user_id=account.user_id,
+        session_id=session_id,
+        organization_id=account.org_id,
+        team_id=account.team_id,
+        message="hello",
+        message_id=message_id,
+    )
+
+
+async def test_a_queued_message_whose_answer_is_lost_queues_its_chat(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The message is saved and its answer lost on the way back. The client
+    sends it again: the resend finds the row its first send saved, so the
+    message is queued as sent, its chat flipped to queued. Before, the
+    resend's id collision read as a second submit, and the message waited
+    in a chat left idle, never to run."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    key = str(uuid.uuid4())
+    transport = LosesTheFirstAnswer(_app(), "add_chat_message")
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        monkeypatch.setattr(turn_queue, "chat_db", lambda: client)
+        queued = await _enqueue(me, session_id, key)
+
+    assert {
+        "lost": transport.lost,
+        "attempts": transport.attempts,
+        "answered": queued.id if queued else None,
+        "rows": await _rows(session_id),
+        "chat": await _status(session_id),
+    } == {
+        "lost": ["add_chat_message"],
+        "attempts": ["1", "2"],
+        "answered": key,
+        "rows": [(key, 0, "user", "hello")],
+        "chat": CHAT_STATUS_QUEUED,
+    }
+
+
+async def test_a_second_submit_of_a_queued_message_is_still_dropped(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Two submits of one message, each answered: the second, a first send
+    of its own, finds the id saved and is dropped, as a double click is."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    key = str(uuid.uuid4())
+
+    async with database_manager(monkeypatch) as (client, _):
+        monkeypatch.setattr(turn_queue, "chat_db", lambda: client)
+        first = await _enqueue(me, session_id, key)
+        second = await _enqueue(me, session_id, key)
+
+    assert {
+        "first": first.id if first else None,
+        "second": second,
+        "rows": await _rows(session_id),
+    } == {"first": key, "second": None, "rows": [(key, 0, "user", "hello")]}
+
+
+async def test_a_message_resent_while_its_first_send_is_saving_is_saved_once(
+    accounts: Accounts,
+):
+    """A resend arrives while the first send is still saving: the first
+    waits at its insert, its id in place, behind the author's row held
+    here, and the resend waits behind it. The first saves; the resend,
+    refused on the id, finds that row and answers with it."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    key = str(uuid.uuid4())
+
+    def send() -> Any:
+        return chat_rows.add_chat_message(
+            session_id=session_id,
+            role="user",
+            sequence=0,
+            content="hello",
+            message_id=key,
+            author_user_id=me.user_id,
+        )
+
+    answers = await _first_then_resend(me, send)
+
+    assert {
+        "answered": [
+            answer.id if isinstance(answer, ChatMessage) else repr(answer)
+            for answer in answers
+        ],
+        "rows": await _rows(session_id),
+    } == {"answered": [key, key], "rows": [(key, 0, "user", "hello")]}
+
+
+# ---------- a turn's batch of messages ----------
+
+
+async def test_a_batch_whose_answer_is_lost_is_saved_once(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """A turn saves its two new messages, and the answer is lost on the way
+    back. The save gave each an id before it sent them, so the resend finds
+    the rows its first send saved and answers with the sequence they start
+    at: each message is saved once, and the turn's copy has their
+    sequences."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    session = await get_chat_session(session_id, me.user_id)
+    assert session is not None
+    session.messages += [
+        ChatMessage(role="user", content="hi"),
+        ChatMessage(role="assistant", content="hello"),
+    ]
+    transport = LosesTheFirstAnswer(_app(), "add_chat_messages_batch")
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        monkeypatch.setattr(chat_model, "chat_db", lambda: client)
+        await upsert_chat_session(session)
+
+    rows = await _rows(session_id)
+    assert {
+        "lost": transport.lost,
+        "attempts": transport.attempts,
+        "rows": [(sequence, role, content) for _, sequence, role, content in rows],
+        "the turn's copy": [m.sequence for m in session.messages],
+    } == {
+        "lost": ["add_chat_messages_batch"],
+        "attempts": ["1", "2"],
+        "rows": [(0, "user", "hi"), (1, "assistant", "hello")],
+        "the turn's copy": [0, 1],
+    }
+
+
+def _batch(account: Account, ids: list[str]) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": ids[0],
+            "role": "user",
+            "content": "hi",
+            "author_user_id": account.user_id,
+        },
+        {"id": ids[1], "role": "assistant", "content": "hello"},
+    ]
+
+
+async def test_a_batch_resent_while_its_first_send_is_saving_is_saved_once(
+    accounts: Accounts,
+):
+    """A resend arrives while the first send is still saving: the first
+    waits at its insert, behind the author's row held here, and the resend
+    waits behind it. The first saves; the resend, refused, finds every row it
+    sent saved in order and answers with the sequence they start at."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+
+    def send() -> Any:
+        return chat_rows.add_chat_messages_batch(
+            session_id=session_id, messages=_batch(me, ids), start_sequence=0
+        )
+
+    answers = await _first_then_resend(me, send)
+
+    assert {"answered": answers, "rows": await _rows(session_id)} == {
+        "answered": [0, 0],
+        "rows": [(ids[0], 0, "user", "hi"), (ids[1], 1, "assistant", "hello")],
+    }
+
+
+async def test_a_second_submit_of_a_saved_batch_is_still_refused(
+    accounts: Accounts,
+):
+    """A first send whose ids are already saved is a second submit of the
+    same messages: refused on the id, as before, and nothing more saved."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    await chat_rows.add_chat_messages_batch(
+        session_id=session_id, messages=_batch(me, ids), start_sequence=0
+    )
+
+    with pytest.raises(UniqueViolationError):
+        await as_attempt(
+            1,
+            chat_rows.add_chat_messages_batch(
+                session_id=session_id, messages=_batch(me, ids), start_sequence=0
+            ),
+        )
+
+    assert len(await _rows(session_id)) == 2
+
+
+# ---------- a new chat ----------
+
+
+async def _new_chat(client: Any, account: Account, session_id: str):
+    return await client.create_chat_session(
+        session_id=session_id,
+        user_id=account.user_id,
+        organization_id=account.org_id,
+        team_id=account.team_id,
+    )
+
+
+async def _chats(account: Account) -> list[str]:
+    chats = await ChatSessionRow.prisma().find_many(where={"userId": account.user_id})
+    return [chat.id for chat in chats]
+
+
+async def test_a_new_chat_whose_answer_is_lost_is_made_once(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The chat is made and its answer lost; the resend, under the same id,
+    finds it and answers with it, where it was refused on the id before."""
+    me = await accounts.personal()
+    key = str(uuid.uuid4())
+    transport = LosesTheFirstAnswer(_app(), "create_chat_session")
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        made = await _new_chat(client, me, key)
+
+    assert {
+        "lost": transport.lost,
+        "answers": transport.statuses,
+        "answered": made.session_id,
+        "chats": await _chats(me),
+    } == {
+        "lost": ["create_chat_session"],
+        "answers": [200, 200],
+        "answered": key,
+        "chats": [key],
+    }
+
+
+async def test_two_sends_of_one_new_chat_at_once_make_it_once(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    me = await accounts.personal()
+    key = str(uuid.uuid4())
+
+    async with database_manager(monkeypatch) as (client, _):
+        async with row_held("User", me.user_id) as held:
+            sends = asyncio.gather(
+                _new_chat(client, me, key), _new_chat(client, me, key)
+            )
+            try:
+                await held.let_go(2)
+            finally:
+                answers = await sends
+
+    assert {
+        "answered": [chat.session_id for chat in answers],
+        "chats": await _chats(me),
+    } == {"answered": [key, key], "chats": [key]}
+
+
+# ---------- the follow-up that wakes a chat ----------
+
+
+async def _waiting_follow_up(account: Account) -> tuple[str, str]:
+    """A subtask whose work is back, waiting to wake its idle parent chat:
+    the task's id and the parent chat's."""
+    parent, child = await _chat(account), await _chat(account)
+    envelope = TurnEnvelope(tree_id=str(uuid.uuid4()), depth=0)
+    context = BackgroundContext(
+        envelope=envelope,
+        child_envelope=envelope,
+        cost_context=TrialCostContext(user_id=account.user_id, trial_id=None),
+        organization_id=account.org_id,
+        team_id=account.team_id,
+        llm_auth_provider="platform",
+    )
+    task_id = str(uuid.uuid4())
+    await prisma.execute_raw(
+        'INSERT INTO "ChatBackgroundTask" (id, "userId", "parentSessionId", '
+        '"childSessionId", "launchTurnId", "childTurnId", context, outcome) '
+        "VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'completed')",
+        task_id,
+        account.user_id,
+        parent,
+        child,
+        envelope.tree_id,
+        str(uuid.uuid4()),
+        context.model_dump_json(),
+    )
+    assert await _status(parent) == CHAT_STATUS_IDLE
+    return task_id, parent
+
+
+async def _follow_up(client: Any, account: Account, task_id: str) -> str:
+    return await client.enqueue_background_followup(
+        task_id=task_id, user_id=account.user_id, message="carry on", metadata={}
+    )
+
+
+async def test_a_follow_up_whose_answer_is_lost_answers_queued(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The follow-up is queued into its chat and its answer lost. The resend
+    finds the task past waiting, its wake queued in the chat by the first
+    send, and answers "queued", as that send did, so its caller dispatches
+    it; before, it answered "closed" and the wake waited for the next sweep."""
+    me = await accounts.personal()
+    task_id, parent = await _waiting_follow_up(me)
+    transport = LosesTheFirstAnswer(_app(), "enqueue_background_followup")
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        answer = await _follow_up(client, me, task_id)
+
+    assert {
+        "lost": transport.lost,
+        "answers": transport.statuses,
+        "answer": answer,
+        "wakes": [content for _, _, _, content in await _rows(parent)],
+        "chat": await _status(parent),
+    } == {
+        "lost": ["enqueue_background_followup"],
+        "answers": [200, 200],
+        "answer": "queued",
+        "wakes": ["carry on"],
+        "chat": CHAT_STATUS_QUEUED,
+    }
+
+
+async def test_two_sends_of_one_follow_up_at_once_queue_it_once(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Both sends wait for the parent chat's row, held here; the first
+    queues the wake, and the second, finding it queued, answers as the
+    first did."""
+    me = await accounts.personal()
+    task_id, parent = await _waiting_follow_up(me)
+
+    async with database_manager(monkeypatch) as (client, _):
+        async with row_held("ChatSession", parent) as held:
+            sends = asyncio.gather(
+                _follow_up(client, me, task_id), _follow_up(client, me, task_id)
+            )
+            try:
+                await held.let_go(2)
+            finally:
+                answers = await sends
+
+    assert {
+        "answers": answers,
+        "wakes": [content for _, _, _, content in await _rows(parent)],
+    } == {"answers": ["queued", "queued"], "wakes": ["carry on"]}
+
+
+# ---------- a chat's generated title ----------
+
+
+async def _generated_title(client: Any, account: Account, session_id: str) -> bool:
+    return await client.update_chat_session_title(
+        session_id=session_id,
+        user_id=account.user_id,
+        title="Trip plans",
+        only_if_empty=True,
+    )
+
+
+async def _title(session_id: str) -> str | None:
+    chat = await ChatSessionRow.prisma().find_unique_or_raise(where={"id": session_id})
+    return chat.title
+
+
+async def test_a_generated_title_whose_answer_is_lost_answers_set(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """The title is set only where the chat has none, and its answer lost.
+    The resend finds the chat titled, with the title its first send set, and
+    answers set, as that send did, so its caller caches the title."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    transport = LosesTheFirstAnswer(_app(), "update_chat_session_title")
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        titled = await _generated_title(client, me, session_id)
+
+    assert {
+        "lost": transport.lost,
+        "answers": transport.statuses,
+        "titled": titled,
+        "title": await _title(session_id),
+    } == {
+        "lost": ["update_chat_session_title"],
+        "answers": [200, 200],
+        "titled": True,
+        "title": "Trip plans",
+    }
+
+
+async def test_a_generated_title_never_replaces_another_title(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    await chat_rows.update_chat_session_title(session_id, me.user_id, "Mine")
+
+    async with database_manager(monkeypatch) as (client, _):
+        titled = await _generated_title(client, me, session_id)
+
+    assert (titled, await _title(session_id)) == (False, "Mine")
+
+
+async def test_two_sends_of_one_generated_title_at_once_both_answer_set(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Both wait to title the chat, behind its row held here: the first
+    sets the title, and the second, finding it set to the same one, answers
+    as the first did."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+
+    async with database_manager(monkeypatch) as (client, _):
+        async with row_held("ChatSession", session_id) as held:
+            sends = asyncio.gather(
+                _generated_title(client, me, session_id),
+                _generated_title(client, me, session_id),
+            )
+            try:
+                await held.let_go(2)
+            finally:
+                answers = await sends
+
+    assert (answers, await _title(session_id)) == ([True, True], "Trip plans")
