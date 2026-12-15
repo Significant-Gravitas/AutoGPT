@@ -20,6 +20,7 @@ from sqlalchemy.exc import OperationalError
 
 from backend.executor.jobstore import (
     ResilientSQLAlchemyJobStore,
+    UnreadableJobError,
     limited_reads,
     stored_job,
     write_job_if_unchanged,
@@ -76,29 +77,39 @@ def test_unrestorable_job_is_parked_not_deleted():
         assert _next_run_time(store, "good") is not None
 
 
-def test_one_job_lookup_answers_absent_for_an_unrestorable_row():
-    """A caller asking after one schedule gets "no such schedule", never the
-    restore error: upstream lets that out of ``get_job``, so a route answers 500
-    for a row whose listing gave a 404. A paused job still restores."""
+def test_one_job_lookup_tells_an_unrestorable_row_from_an_absent_one():
+    """A row that cannot restore raises ``UnreadableJobError``, never
+    ``JobLookupError``, which ``get_job`` answers None for: a caller removing
+    or reconciling a schedule would read that None as "already gone". The row
+    is kept, and a paused job still restores."""
     with _store() as (store, scheduler):
         scheduler.add_job(noop, "interval", seconds=3600, id="paused")
         scheduler.add_job(noop, "interval", seconds=3600, id="poisoned")
         scheduler.pause_job("paused")
         _poison(store, "poisoned")
 
-        assert store.lookup_job("poisoned") is None
-        assert scheduler.get_job("poisoned") is None
+        with pytest.raises(UnreadableJobError):
+            store.lookup_job("poisoned")
+        with pytest.raises(UnreadableJobError):
+            scheduler.get_job("poisoned")
+        assert store.lookup_job("absent") is None
+        assert scheduler.get_job("absent") is None
         assert scheduler.get_job("paused") is not None
         assert _ids(store) == {"paused", "poisoned"}
 
 
 def test_one_job_lookup_propagates_a_database_error():
-    """Only the restore is forgiven: a read that fails is not a missing job."""
+    """Only the restore is answered for: a read that fails is not a bad row."""
     with _store() as (store, _scheduler):
-        store.engine = _DeadEngine()
+        real_engine = store.engine
+        try:
+            store.engine = _DeadEngine()
 
-        with pytest.raises(OperationalError):
-            store.lookup_job("poisoned")
+            with pytest.raises(OperationalError):
+                store.lookup_job("poisoned")
+        finally:
+            # The teardown disposes what it opened; _DeadEngine cannot.
+            store.engine = real_engine
 
 
 class _DeadEngine:

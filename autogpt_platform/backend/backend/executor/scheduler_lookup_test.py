@@ -1,12 +1,14 @@
 """Reads that answer without loading every schedule: one by id, and each
 graph's next run from the schedule index."""
 
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import Column, Float, LargeBinary, MetaData, String, Table, insert
 
+from backend.executor.jobstore import UnreadableJobError
 from backend.executor.schedule_index_test_helpers import (
     _graph_job_kwargs,
     _mock_job,
@@ -31,7 +33,7 @@ _TENANCY = {
 
 
 @pytest.fixture
-def scheduler() -> Scheduler:
+def scheduler() -> Iterator[Scheduler]:
     scheduler = _scheduler_with_index()
     assert scheduler._schedule_index is not None
     jobs = {}
@@ -50,7 +52,23 @@ def scheduler() -> Scheduler:
         job_id
     )
     scheduler.scheduler.get_jobs.return_value = list(jobs.values())
-    return scheduler
+    try:
+        yield scheduler
+    finally:
+        # The index engine this fixture opened; nothing else closes it.
+        assert scheduler._schedule_index is not None
+        scheduler._schedule_index._engine.dispose()
+
+
+def test_an_unreadable_row_answers_as_no_such_schedule(scheduler: Scheduler):
+    """The route answers 404, not 500, for a row whose payload cannot be
+    restored — what the listing it replaced did. The store raises rather than
+    answering None, so a caller acting on absence still hears about it
+    (``jobstore_test.py``); this is the one caller that turns it into
+    "no such schedule"."""
+    scheduler.scheduler.get_job.side_effect = UnreadableJobError("my-run")
+
+    assert scheduler.get_graph_execution_schedule("my-run", "u1") is None
 
 
 def test_one_schedule_is_found_exactly_when_the_listing_shows_it(
@@ -84,7 +102,7 @@ _LATER = datetime(2026, 12, 2, 9, tzinfo=UTC)
 
 
 @pytest.fixture
-def next_run_scheduler() -> Scheduler:
+def next_run_scheduler() -> Iterator[Scheduler]:
     """u1's graph schedules on g1 (two) and g2 (paused), u2's on g3, with
     the jobstore's next-run column beside the index and no job loadable."""
     scheduler = _scheduler_with_index()
@@ -126,7 +144,11 @@ def next_run_scheduler() -> Scheduler:
     }
     scheduler.scheduler.get_job.side_effect = AssertionError("a job was loaded")
     scheduler.scheduler.get_jobs.side_effect = AssertionError("jobs were loaded")
-    return scheduler
+    try:
+        yield scheduler
+    finally:
+        # The index engine this fixture opened; nothing else closes it.
+        index._engine.dispose()
 
 
 @pytest.mark.parametrize(

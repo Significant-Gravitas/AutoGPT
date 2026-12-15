@@ -139,6 +139,7 @@ from backend.executor import utils as execution_utils
 from backend.executor.jobstore import (
     WRITE_TIMEOUT,
     ResilientSQLAlchemyJobStore,
+    UnreadableJobError,
     limited_reads,
     stored_job,
     write_job_if_unchanged,
@@ -5064,7 +5065,18 @@ class Scheduler(AppService):
     ) -> GraphExecutionJobInfo | None:
         """One graph schedule, paused ones included, if *user_id* may see it
         under the rules :meth:`get_execution_schedules` applies."""
-        job = self.scheduler.get_job(schedule_id, jobstore=Jobstores.EXECUTION.value)
+        try:
+            job = self.scheduler.get_job(
+                schedule_id, jobstore=Jobstores.EXECUTION.value
+            )
+        except UnreadableJobError:
+            # Answer for this one schedule as the listing did; the row is kept,
+            # and a listing parks it and reports the restore failure.
+            logger.error(
+                f"Schedule {schedule_id} is unreadable; answering as absent",
+                exc_info=True,
+            )
+            return None
         info = _job_to_info(job) if job else None
         if not isinstance(info, GraphExecutionJobInfo):
             return None

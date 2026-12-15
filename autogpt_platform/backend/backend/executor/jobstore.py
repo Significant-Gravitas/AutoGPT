@@ -40,6 +40,12 @@ def limited_reads(seconds: float) -> Iterator[None]:
         READ_TIMEOUT.reset(token)
 
 
+class UnreadableJobError(Exception):
+    """A job's row exists but its payload cannot be restored. Deliberately not
+    a ``JobLookupError``: ``get_job`` answers None for those, which a caller
+    removing or reconciling a schedule reads as "already gone"."""
+
+
 class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
     """Parks jobs it cannot restore instead of deleting them.
 
@@ -145,9 +151,10 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
 
     def lookup_job(self, job_id):
         """Upstream's read of one job, bounded by ``READ_TIMEOUT`` when set,
-        answering "no such job" for a row it cannot restore instead of raising
-        out of ``get_job``. A listing or a reconcile parks the row. The restore
-        runs outside the read's transaction, which it does not need."""
+        raising ``UnreadableJobError`` for a row it cannot restore, which a
+        caller that answers for one schedule turns into "no such schedule".
+        The restore runs outside the read's transaction, which it does not
+        need."""
         selectable = select(self.jobs_t.c.job_state).where(self.jobs_t.c.id == job_id)
         with _read(self.engine) as connection:
             job_state = connection.execute(selectable).scalar()
@@ -157,15 +164,8 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
             return self._reconstitute_job(job_state)
         except (KeyboardInterrupt, SystemExit):
             raise
-        except BaseException:
-            # The report ``_stored_job``'s caught raise used to make, which its
-            # caller no longer gets now that this answers "absent" instead.
-            self._logger.warning(
-                f"Stored job {job_id} unreadable, answering as absent; the row "
-                "is kept and a listing parks it",
-                exc_info=True,
-            )
-            return None
+        except BaseException as exc:
+            raise UnreadableJobError(job_id) from exc
 
     @contextmanager
     def _write(self) -> Iterator[Connection]:
