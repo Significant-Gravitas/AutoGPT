@@ -76,7 +76,7 @@ Create an Asana task with a title, description, assignee and due date, in a proj
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls [`POST /tasks`](https://developers.asana.com/reference/createtask) with the task in the given project, or in the workspace when no project is given. When a section is given it then calls [`POST /sections/{section_gid}/addTask`](https://developers.asana.com/reference/addtaskforsection). The create is sent once and not retried, so a slow reply cannot create the task twice. The assignee can be `me`, an email address or a user ID.
+Calls [`POST /tasks`](https://developers.asana.com/reference/createtask) with the task in the given project, or in the workspace when no project is given. When a section is given it then calls [`POST /sections/{section_gid}/addTask`](https://developers.asana.com/reference/addtaskforsection); if that fails, the block still outputs the new task, then fails with an error naming it, because running it again would make a second task. The create is sent once and not retried, so a slow reply cannot create the task twice. The assignee can be `me`, an email address or a user ID.
 <!-- END MANUAL -->
 
 ### Inputs

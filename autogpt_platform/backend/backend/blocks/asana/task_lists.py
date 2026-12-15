@@ -196,7 +196,8 @@ def search_filters(data: AsanaSearchTasksBlock.Input) -> dict[str, str]:
     filters = {
         "text": data.text,
         "assignee.any": data.assignee,
-        "projects.any": data.project_id,
+        # Given both, Asana returns the project's tasks as well as the section's.
+        "projects.any": "" if data.section_id else data.project_id,
         "sections.any": data.section_id,
         "sort_by": data.sort_by.value,
     }

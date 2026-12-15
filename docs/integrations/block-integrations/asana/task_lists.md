@@ -76,7 +76,7 @@ Search an Asana workspace's tasks by text, assignee, project or section. Asana a
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls [`GET /workspaces/{workspace_gid}/tasks/search`](https://developers.asana.com/reference/searchtasksforworkspace) with the filters that were given (`text`, `assignee.any`, `projects.any`, `sections.any`, and `completed=false` unless completed tasks are asked for). Asana offers search only to premium workspaces and answers a free one with 402, which the block reports as needing a paid plan. Search returns one page of up to 100 tasks, and a newly changed task can take up to a minute to show up.
+Calls [`GET /workspaces/{workspace_gid}/tasks/search`](https://developers.asana.com/reference/searchtasksforworkspace) with the filters that were given (`text`, `assignee.any`, `projects.any`, `sections.any`, and `completed=false` unless completed tasks are asked for). A section drops the project filter, because Asana answers both with the project's tasks as well as the section's. Asana offers search only to premium workspaces and answers a free one with 402, which the block reports as needing a paid plan. Search returns one page of up to 100 tasks, and a newly changed task can take up to a minute to show up.
 <!-- END MANUAL -->
 
 ### Inputs

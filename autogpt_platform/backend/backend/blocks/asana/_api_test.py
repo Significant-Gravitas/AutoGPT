@@ -253,10 +253,15 @@ def test_a_task_with_nowhere_to_go_is_refused(fields, reason):
         create_task_fields(_create_input(**fields))
 
 
-async def test_a_new_task_with_a_section_is_moved_into_it():
+@pytest.mark.parametrize(
+    "move_status, error_start",
+    [(200, None), (404, "Created task t1 (")],
+    ids=["moved", "move-refused-keeps-the-task"],
+)
+async def test_a_new_task_with_a_section_is_moved_into_it(move_status, error_start):
     client, request = _client(
         _response(201, {"data": {"gid": "t1", "name": "Chase the quote"}}),
-        _response(200, {"data": {}}),
+        _response(move_status, {"data": {}}),
     )
     block = AsanaCreateTaskBlock()
 
@@ -272,6 +277,8 @@ async def test_a_new_task_with_a_section_is_moved_into_it():
         )
 
     assert outputs["task_id"] == "t1"
+    assert ("error" in outputs) == (error_start is not None)
+    assert outputs.get("error", "").startswith(error_start or "")
     move = request.await_args_list[1]
     assert move.args == ("POST", f"{API}/sections/s1/addTask")
     assert move.kwargs["json"] == {"data": {"task": "t1"}}
@@ -307,12 +314,22 @@ def test_an_update_that_says_nothing_or_contradicts_itself_is_refused(fields):
         update_task_fields(_update_input(**fields))
 
 
-def test_search_sends_only_the_filters_given():
+@pytest.mark.parametrize(
+    "fields, scope",
+    [
+        ({}, {}),
+        ({"project_id": "p1"}, {"projects.any": "p1"}),
+        ({"project_id": "p1", "section_id": "s1"}, {"sections.any": "s1"}),
+    ],
+    ids=["workspace", "project", "section-without-its-project"],
+)
+def test_search_sends_only_the_filters_given(fields, scope):
     data = AsanaSearchTasksBlock.Input(
         credentials=TEST_CREDENTIALS_INPUT,
         workspace_id="w1",
         text="venue",
         assignee="me",
+        **fields,
     )
 
     assert search_filters(data) == {
@@ -320,6 +337,7 @@ def test_search_sends_only_the_filters_given():
         "assignee.any": "me",
         "sort_by": "modified_at",
         "completed": "false",
+        **scope,
     }
 
 

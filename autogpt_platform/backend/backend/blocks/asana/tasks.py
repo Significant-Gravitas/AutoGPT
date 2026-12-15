@@ -91,29 +91,43 @@ class AsanaCreateTaskBlock(Block):
                 ("task", TEST_TASK),
                 ("url", TEST_TASK.permalink_url),
             ],
-            test_mock={"create": lambda credentials, fields, section_id: TEST_TASK},
+            test_mock={
+                "create": lambda credentials, fields, section_id: (TEST_TASK, "")
+            },
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
     @staticmethod
     async def create(
         credentials: AsanaCredentials, fields: dict[str, Any], section_id: str
-    ) -> AsanaTask:
+    ) -> tuple[AsanaTask, str]:
+        """The new task, and why it is not in the section if the move failed."""
         client = AsanaClient(credentials)
         task = await client.create_task(fields)
-        if section_id:
+        if not section_id:
+            return task, ""
+        try:
             await client.add_task_to_section(section_id, task.gid)
-        return task
+        # The task exists by now, so any failure must still hand back its ID.
+        except Exception as e:
+            return task, str(e)
+        return task, ""
 
     async def run(
         self, input_data: Input, *, credentials: AsanaCredentials, **kwargs
     ) -> BlockOutput:
-        task = await self.create(
+        task, not_moved = await self.create(
             credentials, create_task_fields(input_data), input_data.section_id
         )
         yield "task_id", task.gid
         yield "task", task
         yield "url", task.permalink_url
+        if not_moved:
+            yield "error", (
+                f"Created task {task.gid} ({task.permalink_url}), but could not put "
+                f"it in section {input_data.section_id}: {not_moved.rstrip('.')}. "
+                "Move it there in Asana; running this block again makes a second task."
+            )
 
 
 def create_task_fields(data: AsanaCreateTaskBlock.Input) -> dict[str, Any]:
