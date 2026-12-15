@@ -55,7 +55,11 @@ from backend.api.external.v2.mcp_calls import (
 )
 from backend.api.external.v2.mcp_idempotency import ToolReply, run_with_retry_key
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.external.v2.mcp_tenancy import check_ids_in_tenant
+from backend.api.external.v2.mcp_tenancy import (
+    NotInTenant,
+    check_ids_in_tenant,
+    strip_tenanted_ids,
+)
 from backend.api.external.v2.mcp_tool_hints import tool_hints
 from backend.api.external.v2.tenancy import (
     RESOURCE_PERMISSIONS,
@@ -67,6 +71,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sdk.tool_adapter import _execute_tool_sync
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.models import answering_external_caller
 from backend.data.auth.api_key import validate_api_key
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.auth.oauth import (
@@ -520,9 +525,17 @@ def _create_tool_handler(
             raise ToolError(f"Missing required permission(s): {', '.join(missing)}")
         if reaches_resources and access_token.role_refusal:
             raise ToolError(access_token.role_refusal)
-        await check_ids_in_tenant(
-            tool.name, kwargs, access_token.client_id, access_token.organization_id
-        )
+        strip_tenanted_ids(tool.name, kwargs)
+        try:
+            await check_ids_in_tenant(
+                tool.name, kwargs, access_token.client_id, access_token.organization_id
+            )
+        except NotInTenant as e:
+            with answering_external_caller(True):
+                text = e.reply.model_dump_json(exclude_none=True)
+            return CallToolResult(
+                content=[TextContent(type="text", text=text)], isError=True
+            )
 
         reply = await run_with_retry_key(
             tool.name,

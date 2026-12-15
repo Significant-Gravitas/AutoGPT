@@ -499,12 +499,23 @@ async def get_library_agent_organizations_by_any_id(
     return organizations
 
 
-async def get_library_agent_id_by_graph_id(user_id: str, graph_id: str) -> str | None:
+async def get_library_agent_id_by_graph_id(
+    user_id: str, graph_id: str, organization_id: str | None = None
+) -> str | None:
     """Id-only lookup for building deep links (e.g. the expert run post) —
-    no relation includes, no schedule info, unlike the full getter below."""
-    agent = await prisma.models.LibraryAgent.prisma().find_first(
-        where={"agentGraphId": graph_id, "userId": user_id, "isDeleted": False},
-    )
+    no relation includes, no schedule info, unlike the full getter below.
+
+    An archived entry counts. With ``organization_id`` only an entry in that
+    organization or an untagged one does, as an External API call sees them.
+    """
+    where: prisma.types.LibraryAgentWhereInput = {
+        "agentGraphId": graph_id,
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if organization_id is not None:
+        where["OR"] = [{"organizationId": organization_id}, {"organizationId": None}]
+    agent = await prisma.models.LibraryAgent.prisma().find_first(where=where)
     return agent.id if agent else None
 
 

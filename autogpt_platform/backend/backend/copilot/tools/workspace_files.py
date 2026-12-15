@@ -193,7 +193,9 @@ async def _resolve_file(
         file_info = await manager.get_file_info(file_id)
         if file_info is None:
             return ErrorResponse(
-                message=f"File not found: {file_id}", session_id=session_id
+                message=f"File not found: {file_id}",
+                error="file_not_found",
+                session_id=session_id,
             )
         return file_id, file_info
 
@@ -201,7 +203,9 @@ async def _resolve_file(
     file_info = await manager.get_file_info_by_path(path)
     if file_info is None:
         return ErrorResponse(
-            message=f"File not found at path: {path}", session_id=session_id
+            message=f"File not found at path: {path}",
+            error="file_not_found",
+            session_id=session_id,
         )
     return file_info.id, file_info
 
@@ -516,6 +520,16 @@ class ListWorkspaceFilesTool(BaseTool):
         try:
             manager = await get_workspace_manager(user_id, session_id)
             folders = await manager.list_folders(include_internal=not external)
+            if folder_id and folder_id not in {f.id for f in folders}:
+                # Listed, a folder that isn't there would read as an empty one.
+                return ErrorResponse(
+                    message=(
+                        f"Folder '{folder_id}' not found among the folders "
+                        "this call can see"
+                    ),
+                    error="folder_not_found",
+                    session_id=session_id,
+                )
             descend = folder_id if recursive else None
             subtree, unsearched = (
                 _folder_subtree(folders, descend) if descend else ([], 0)
@@ -1466,7 +1480,9 @@ class DeleteWorkspaceFileTool(BaseTool):
 
             if not await manager.delete_file(target_file_id):
                 return ErrorResponse(
-                    message=f"File not found: {target_file_id}", session_id=session_id
+                    message=f"File not found: {target_file_id}",
+                    error="file_not_found",
+                    session_id=session_id,
                 )
             return WorkspaceDeleteResponse(
                 file_id=target_file_id,
