@@ -177,6 +177,14 @@ export async function recordingOnboardingStep(
   try {
     await act();
     await expect
+      .poll(() => stepStatus, {
+        message: `${step} should be posted`,
+        timeout: 30_000,
+        intervals: [100],
+      })
+      .not.toBeNull();
+    expect(stepStatus, `${step} should be recorded`).toBeLessThan(400);
+    await expect
       .poll(progress, {
         message: `the page should record onboarding step ${step}`,
         timeout: 30_000,
