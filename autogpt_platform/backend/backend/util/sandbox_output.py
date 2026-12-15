@@ -81,14 +81,32 @@ def limit_sandbox_responses(sandbox: S) -> S:
     for service in services:
         # The SDK takes no transport from its caller.
         service._rpc._http_client = http_client
-    file_apis = [sandbox._envd_api, sandbox.files._envd_api_streaming]
-    # Each service also probes the daemon's health after a failed request.
-    file_apis += [service._envd_health_api for service in services]
-    for api in file_apis:
+    for api in _envd_http_clients(sandbox):
         # Uncompressed, so the counter sees what the SDK will decode.
         api.headers["accept-encoding"] = "identity"
         api.event_hooks["response"].append(_count_api_body)
     return sandbox
+
+
+def _envd_http_clients(sandbox: object) -> list[httpx.AsyncClient]:
+    """Every file API client the SDK keeps on the box, found rather than named:
+    an SDK version that adds one (2.64.0 added the filesystem's download client)
+    must not leave it unlimited because nobody listed it here."""
+    found: list[httpx.AsyncClient] = []
+    seen: set[int] = set()
+    todo: list[object] = [sandbox]
+    while todo:
+        for value in vars(todo.pop()).values():
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            if isinstance(value, httpx.AsyncClient):
+                found.append(value)
+            elif type(value).__module__.startswith("e2b.") and hasattr(
+                value, "__dict__"
+            ):
+                todo.append(value)
+    return found
 
 
 class OutputLimitedCodeSandbox(AsyncCodeSandbox):

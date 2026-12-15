@@ -425,8 +425,10 @@ async def test_a_limited_sandbox_leaves_a_file_to_its_reader(monkeypatch):
         (200, b'[{"name": "f", "x": "', b'"}]', lambda s: s.files.write("/f", "c")),
         # A health check is not a file, though it is also a GET answered with 200.
         (200, b"", b"", lambda s: s.is_running()),
+        # 2.64.0 reads a non-streamed download whole, on a client of its own.
+        (500, b'{"message": "', b'"}', lambda s: s.files.read("/f")),
     ],
-    ids=["error-404", "error-500", "write", "health-check"],
+    ids=["error-404", "error-500", "write", "health-check", "download-error"],
 )
 @pytest.mark.asyncio
 async def test_a_limited_sandbox_stops_a_long_file_api_answer(
