@@ -5,6 +5,9 @@ const mirrorEvent = vi.hoisted(() => vi.fn((event: ErrorEvent) => event));
 vi.mock("@/services/analytics/sentry-posthog", () => ({
   createPostHogSentryProcessor: () => mirrorEvent,
 }));
+vi.mock("@/services/analytics/posthog-capture", () => ({
+  capturePostHogEvent: vi.fn(),
+}));
 
 const { initMock, reportingObserverIntegrationMock } = vi.hoisted(() => ({
   initMock: vi.fn(),
