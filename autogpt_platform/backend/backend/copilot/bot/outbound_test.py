@@ -271,8 +271,10 @@ async def test_a_post_the_platform_took_is_recorded_though_the_check_after_it_ti
     """The platform takes the post, and the check after it outlasts the
     action's bound (`OUTBOUND_ACTION_TIMEOUT_SECONDS`): the post is recorded
     and reported as sent all the same, as one whose check said the link was
-    lost is."""
-    monkeypatch.setattr(outbound, "OUTBOUND_ACTION_TIMEOUT_SECONDS", 1.0)
+    lost is. The bound is near zero, so the test waits on no clock: the post
+    is taken in the action's first step, which is queued before the bound's
+    timer can run, however slow the runner, and the check never answers."""
+    monkeypatch.setattr(outbound, "OUTBOUND_ACTION_TIMEOUT_SECONDS", 0.001)
     never = asyncio.Event()
 
     async def unanswered(*_args, **_kwargs) -> bool:
