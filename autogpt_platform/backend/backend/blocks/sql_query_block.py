@@ -219,8 +219,9 @@ class SQLQueryBlock(Block):
         graph_version: int | None = None,
         **_kwargs: Any,
     ) -> BlockOutput:
-        # Validate query structure and read-only constraints.
-        error = self._validate_query(input_data)
+        # Validate query structure and read-only constraints. Parsing is
+        # CPU-bound, so keep it off the event loop like the query itself.
+        error = await asyncio.to_thread(self._validate_query, input_data, user_id)
         if error:
             yield "error", error
             return
@@ -271,6 +272,7 @@ class SQLQueryBlock(Block):
                 username=username,
                 port=port,
                 database=db_name,
+                user_id=user_id,
             )
 
         try:
@@ -312,9 +314,13 @@ class SQLQueryBlock(Block):
             )
 
     @staticmethod
-    def _validate_query(input_data: "SQLQueryBlock.Input") -> str | None:
+    def _validate_query(
+        input_data: "SQLQueryBlock.Input", user_id: str | None = None
+    ) -> str | None:
         """Validate query structure and read-only constraints."""
-        stmt_error, parsed_stmt = _validate_single_statement(input_data.query)
+        stmt_error, parsed_stmt = _validate_single_statement(
+            input_data.query, user_id=user_id
+        )
         if stmt_error:
             return stmt_error
         assert parsed_stmt is not None

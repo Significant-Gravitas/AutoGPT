@@ -1,8 +1,10 @@
 """Tests for SQLQueryBlock: single-statement validation, URL validation,
 error sanitization, SSRF protection, and read/write mode behavior."""
 
+import logging
 from datetime import date, datetime, time
 from decimal import Decimal
+from time import perf_counter
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,12 +16,17 @@ from sqlalchemy.exc import OperationalError
 from backend.blocks.sql_query_block import SQLQueryBlock, UserPasswordCredentials
 from backend.blocks.sql_query_helpers import (
     _CONNECT_TIMEOUT_SECONDS,
+    _MAX_ERROR_LENGTH,
+    _MAX_QUERY_LENGTH,
+    ERROR_TRUNCATED_ALERT,
+    QUERY_TOO_LONG_ALERT,
     DatabaseType,
     _configure_session,
     _execute_query,
     _run_in_transaction,
     _sanitize_error,
     _serialize_value,
+    _truncate_error,
     _validate_query_is_read_only,
     _validate_single_statement,
 )
@@ -82,6 +89,42 @@ class TestValidateSingleStatement:
     def test_comment_only_query(self):
         error, stmt = _validate_single_statement("-- just a comment")
         assert error == "Query is empty."
+        assert stmt is None
+
+    def test_query_at_length_limit_accepted(self):
+        query = "SELECT '" + "a" * (_MAX_QUERY_LENGTH - 9) + "'"
+        assert len(query) == _MAX_QUERY_LENGTH
+        error, stmt = _validate_single_statement(query)
+        assert error is None
+        assert stmt is not None
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "SELECT '" + "a" * _MAX_QUERY_LENGTH + "'",
+            "a;" * _MAX_QUERY_LENGTH,
+            "SELECT 1" + " " * _MAX_QUERY_LENGTH,
+        ],
+        ids=["literal", "statement_list", "padding"],
+    )
+    def test_overlong_query_rejected_without_parsing(self, query: str):
+        with patch("backend.blocks.sql_query_helpers.sqlparse.parsestream") as parse:
+            error, stmt = _validate_single_statement(query)
+        parse.assert_not_called()
+        assert error == "Query is too long (max 100,000 characters)."
+        assert stmt is None
+
+    def test_second_statement_refused_before_the_rest_is_parsed(self):
+        # The third statement alone is over sqlparse's token limit.
+        query = "SELECT 1; SELECT 2; SELECT " + "1 + " * 6_000 + "1"
+        error, stmt = _validate_single_statement(query)
+        assert error == "Only single statements are allowed."
+        assert stmt is None
+
+    def test_unparseable_query_reported(self):
+        error, stmt = _validate_single_statement("SELECT " + "1 + " * 6_000 + "1")
+        assert error is not None
+        assert error.startswith("Could not parse the query: ")
         assert stmt is None
 
 
@@ -157,6 +200,31 @@ class TestSerializeValue:
         result = _serialize_value(val)
         assert result == "123456789.123456789012345678"
         assert isinstance(result, str)
+
+    @pytest.mark.parametrize("number", [-(2**63), 2**63, 2**64 - 1])
+    def test_decimal_integer_within_json_range(self, number: int):
+        result = _serialize_value(Decimal(number))
+        assert result == number
+        assert isinstance(result, int)
+
+    @pytest.mark.parametrize("number", [-(2**63) - 1, 2**64, 10**30])
+    def test_decimal_integer_beyond_json_range(self, number: int):
+        assert _serialize_value(Decimal(number)) == str(number)
+
+    @pytest.mark.parametrize(
+        "literal", ["1E+100000", "-1E+100000", "1E+999999999999999999"]
+    )
+    def test_decimal_large_exponent_kept_in_exponent_form(self, literal: str):
+        assert _serialize_value(Decimal(literal)) == literal
+
+    def test_list_items_serialized(self):
+        # PostgreSQL arrays (e.g. NUMERIC[]) arrive as nested lists
+        value = [[Decimal("42"), Decimal("3.14")], [Decimal("1E+100000"), None]]
+        assert _serialize_value(value) == [[42, "3.14"], ["1E+100000", None]]
+        assert _serialize_value([date(2024, 6, 15), b"\xca\xfe"]) == [
+            "2024-06-15",
+            "cafe",
+        ]
 
     def test_datetime(self):
         dt = datetime(2024, 1, 1, 12, 0, 0)
@@ -335,6 +403,146 @@ class TestSanitizeError:
         assert "tested" in result
         assert '"<database>"' in result
 
+    @pytest.mark.parametrize("filler", ["://", "[a%", "abc"])
+    def test_long_error_truncated(self, filler: str):
+        conn = "postgresql://user:pass@1.2.3.4:5432/db"
+        error = f'invalid input syntax for type integer: "{filler * 30_000}"'
+        result = _sanitize_error(error, conn)
+        assert result == "invalid input syntax for type integer: ... [truncated]"
+
+    def test_error_at_length_limit_unchanged(self):
+        conn = "postgresql://user:pass@1.2.3.4:5432/db"
+        error = ("syntax error " * _MAX_ERROR_LENGTH)[:_MAX_ERROR_LENGTH]
+        assert _sanitize_error(error, conn) == error
+
+    def test_truncation_cuts_between_words(self):
+        """The kept text ends on a word boundary rather than mid-word."""
+        conn = "postgresql://user:pass@1.2.3.4:5432/db"
+        host = "db.internal.example.com"
+        prefix = "could not translate host name "
+        padding = "x" * (_MAX_ERROR_LENGTH - len(prefix) - len("db.internal") - 1)
+        error = f"{padding} {prefix}{host} to address"
+        assert error[:_MAX_ERROR_LENGTH].endswith(" db.internal")
+        result = _sanitize_error(error, conn, host="1.2.3.4", original_host=host)
+        assert "db.internal" not in result
+        assert result.endswith(
+            "could not translate host name <host> to ... [truncated]"
+        )
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "x" * (_MAX_ERROR_LENGTH + 100),
+            " " + "x" * (_MAX_ERROR_LENGTH + 100),
+        ],
+        ids=["no_whitespace", "whitespace_only_before_the_cut"],
+    )
+    def test_a_message_with_no_word_boundary_keeps_its_text(self, error: str):
+        """With nothing to cut between, the user still sees the message."""
+        result = _truncate_error(error)
+
+        assert result.startswith("x" * (_MAX_ERROR_LENGTH - 1))
+        assert result.endswith(" ... [truncated]")
+
+    @pytest.mark.parametrize(
+        ("clause", "kwargs"),
+        [
+            (
+                'permission denied for user "report reader"',
+                {"username": "report reader"},
+            ),
+            (
+                'database "month end" does not exist',
+                {"database": "month end"},
+            ),
+        ],
+    )
+    def test_name_holding_a_space_is_scrubbed_when_the_cut_falls_inside_it(
+        self, clause: str, kwargs: dict[str, str]
+    ):
+        """The cut lands on whitespace, and a quoted name may contain one."""
+        conn = "postgresql://user:pass@1.2.3.4:5432/db"
+        name = next(iter(kwargs.values()))
+        first_word = name.split()[0]
+        offset = clause.index(name) + len(first_word)
+        error = f"{'x' * (_MAX_ERROR_LENGTH - offset - 5)} {clause} on relation t"
+        assert _truncate_error(error).endswith(f"{first_word} ... [truncated]")
+
+        result = _sanitize_error(error, conn, **kwargs)
+
+        assert first_word not in result
+
+    def test_credentials_holding_an_encoded_slash_are_scrubbed(self):
+        """A userinfo carries ``/`` percent-encoded, so the scan still spans it."""
+        error = (
+            "connection to postgresql://u%2Fser:p%2Fss@db.test.invalid:5432/db failed"
+        )
+
+        result = _sanitize_error(
+            error,
+            "postgresql://user:pass@host:5432/db",
+            host="db.test.invalid",
+            port=5432,
+        )
+
+        assert "p%2Fss" not in result
+        assert "://***:***@" in result
+
+    def test_credential_scan_stays_linear_on_a_long_message(self):
+        """A run of "://" with no "@" once backtracked from every one of them."""
+        # A driver echoes the query, which may be _MAX_QUERY_LENGTH characters.
+        message = "://" * 33_000
+
+        started = perf_counter()
+        result = _sanitize_error(message, "postgresql://user:pass@host:5432/db")
+
+        assert perf_counter() - started < 5.0
+        assert result.endswith("... [truncated]")
+
+
+class TestLimitHitsAreReported:
+    """A limit a user hits is logged at ERROR, the only level Sentry receives."""
+
+    def test_a_refused_query_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+
+        error, _ = _validate_single_statement(
+            "SELECT " + "x" * _MAX_QUERY_LENGTH, user_id="user-1"
+        )
+
+        assert error is not None
+        record = next(r for r in caplog.records if r.message == QUERY_TOO_LONG_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-1"
+        assert fields["limit"] == "sql_query_query_length"
+        assert fields["limit_characters"] == _MAX_QUERY_LENGTH
+        assert fields["measured_characters"] == _MAX_QUERY_LENGTH + 7
+
+    def test_a_cut_error_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+
+        _truncate_error("x" * (_MAX_ERROR_LENGTH + 11), user_id="user-2")
+
+        record = next(r for r in caplog.records if r.message == ERROR_TRUNCATED_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-2"
+        assert fields["limit"] == "sql_query_error_length"
+        assert fields["limit_characters"] == _MAX_ERROR_LENGTH
+        assert fields["measured_characters"] == _MAX_ERROR_LENGTH + 11
+
+    def test_a_query_within_the_limit_is_not_reported(
+        self, caplog: pytest.LogCaptureFixture
+    ):
+        """Only a hit is an event, or every run would page someone."""
+        caplog.set_level(logging.ERROR)
+
+        _validate_single_statement("SELECT 1", user_id="user-3")
+        _truncate_error("short", user_id="user-3")
+
+        assert caplog.records == []
+
 
 # ---------------------------------------------------------------------------
 # Helpers for run()-level integration tests
@@ -459,6 +667,15 @@ class TestSQLQueryBlockRunSSRF:
 @pytest.mark.asyncio
 class TestSQLQueryBlockRunErrorHandling:
     """Error handling: connection failures and timeouts."""
+
+    async def test_overlong_query_refused_before_host_lookup(self):
+        block = SQLQueryBlock()
+        creds = _make_credentials()
+        input_data = _make_input(creds, query="SELECT " + "1" * _MAX_QUERY_LENGTH)
+        block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
+        outputs = await _collect_outputs(block, input_data, creds)
+        assert outputs == {"error": "Query is too long (max 100,000 characters)."}
+        block.check_host_allowed.assert_not_called()
 
     async def test_connection_failure_sanitized_no_credentials(self):
         """Connection error must not leak credentials."""
