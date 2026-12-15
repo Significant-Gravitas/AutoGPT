@@ -11,6 +11,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from prisma.errors import RawQueryError
 from prisma.models import Collection, CollectionRow
 
 from backend.data.db import query_raw_with_schema, transaction
@@ -87,6 +88,7 @@ TITLE_RESULTS = 10
 # Rows listed per collection that links to a row.
 RELATED_ROWS = 20
 MAX_ACTIVITY = 30
+DEADLOCK_DETECTED = "40P01"  # Postgres SQLSTATE
 
 
 async def list_collections(user_id: str) -> list[CollectionInfo]:
@@ -357,23 +359,16 @@ async def delete_rows(
 ) -> int:
     """Deletes the rows named; a row other rows belong to is refused, saying how
     many, unless *with_children* deletes them with it."""
-    # Under the collection lock, so a delete waits for an edit that read the row.
-    async with transaction() as tx:
-        locked = await _lock(tx, user_id, collection, create=False)
-        ids = list(row_ids or [])
-        if keys:
-            keyed = await CollectionRow.prisma(tx).find_many(
-                where={
-                    "collectionId": locked.id,
-                    "key": {"in": [_lookup_key(locked, k) for k in keys]},
-                }
-            )
-            ids += [row.id for row in keyed]
-        if not ids:
-            return 0
-        return await links.delete_rows(
-            tx, user_id, locked.id, ids, with_children=with_children, writer=writer
+    try:
+        return await _delete_rows(
+            user_id, collection, keys, row_ids, with_children, writer
         )
+    except RawQueryError as e:
+        if (e.meta or {}).get("code") != DEADLOCK_DETECTED:
+            raise
+    # A row that starts linking to a doomed row after the first read can deadlock
+    # the delete, which no lock order prevents; a fresh transaction reads it in time.
+    return await _delete_rows(user_id, collection, keys, row_ids, with_children, writer)
 
 
 async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
@@ -636,6 +631,33 @@ async def change_schema(
         )
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
     return _info(updated, count)
+
+
+async def _delete_rows(
+    user_id: str,
+    collection: str,
+    keys: list[str] | None,
+    row_ids: list[str] | None,
+    with_children: bool,
+    writer: Writer,
+) -> int:
+    # Under the collection lock, so a delete waits for an edit that read the row.
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection, create=False)
+        ids = list(row_ids or [])
+        if keys:
+            keyed = await CollectionRow.prisma(tx).find_many(
+                where={
+                    "collectionId": locked.id,
+                    "key": {"in": [_lookup_key(locked, k) for k in keys]},
+                }
+            )
+            ids += [row.id for row in keyed]
+        if not ids:
+            return 0
+        return await links.delete_rows(
+            tx, user_id, locked.id, ids, with_children=with_children, writer=writer
+        )
 
 
 async def _find(user_id: str, ref: str) -> Collection | None:

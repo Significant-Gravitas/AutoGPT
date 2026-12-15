@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from prisma.errors import RawQueryError
 from prisma.models import CollectionRow, CollectionRowLink
 
 from backend.data.db import query_raw_with_schema
@@ -810,6 +811,76 @@ async def test_a_link_written_while_its_row_is_deleted_is_refused(
 
     pilot = await db.get_row(user_id, "Deals", key="Pilot")
     assert pilot is not None and pilot.values.get("company") is None
+
+
+async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_again(
+    user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    pilot = await _deal(user_id, {"deal": "Pilot"})
+    real_read, real_one, real_delete = links._links_into, db._one, links.delete_rows
+    deleting = asyncio.current_task()
+    assert deleting is not None
+    editing: list[asyncio.Task[Any]] = []
+    holds_the_deal = asyncio.Event()
+    failed: list[Exception] = []
+
+    async def link_the_deal_after_the_first_read(tx: Any, *args: Any):
+        found = await real_read(tx, *args)
+        if not editing:
+            # A link from Pilot commits after the first read; a second edit takes Pilot.
+            await db.update_row(
+                user_id, "Deals", {"company": "tidewell.com"}, writer=SYNC, key="Pilot"
+            )
+            editing.append(
+                asyncio.create_task(
+                    db.update_row(
+                        user_id,
+                        "Deals",
+                        {"partners": ["tidewell.com"]},
+                        writer=SYNC,
+                        key="Pilot",
+                    )
+                )
+            )
+            await asyncio.wait_for(holds_the_deal.wait(), timeout=10)
+        return found
+
+    async def link_again_once_the_delete_waits_on_the_deal(
+        tx: Any, *args: Any, **kw: Any
+    ):
+        row = await real_one(tx, *args, **kw)
+        if editing and asyncio.current_task() is editing[0]:
+            (me,) = await query_raw_with_schema(
+                "SELECT pg_backend_pid() AS pid", client=tx
+            )
+            holds_the_deal.set()
+            await asyncio.wait_for(_blocked_by(me["pid"], deleting), timeout=10)
+        return row
+
+    async def delete_noting_failures(*args: Any, **kwargs: Any) -> int:
+        try:
+            return await real_delete(*args, **kwargs)
+        except Exception as e:
+            failed.append(e)
+            raise
+
+    monkeypatch.setattr(links, "_links_into", link_the_deal_after_the_first_read)
+    monkeypatch.setattr(db, "_one", link_again_once_the_delete_waits_on_the_deal)
+    monkeypatch.setattr(links, "delete_rows", delete_noting_failures)
+    try:
+        deleted = db.delete_rows(user_id, "Companies", keys=["tidewell.com"])
+        assert await asyncio.wait_for(deleted, timeout=30) == 1
+        await asyncio.wait_for(editing[0], timeout=10)
+    finally:
+        await _settle(editing)
+
+    (deadlocked,) = failed
+    assert isinstance(deadlocked, RawQueryError) and deadlocked.meta["code"] == "40P01"
+    assert await db.get_row(user_id, "Companies", key="tidewell.com") is None
+    after = await db.get_row(user_id, "Deals", row_id=pilot.id)
+    assert after is not None
+    assert (after.values["company"], after.values["partners"]) == (None, [])
+    assert await _link_triples(crm["deals"]) == set()
 
 
 async def test_a_link_field_renamed_during_a_delete_is_still_cleared(
