@@ -278,6 +278,44 @@ async def test_a_busy_error_names_the_lock_its_wait_was_for(mocker, waits_for, l
     assert caught.value.lock == lock
 
 
+@pytest.mark.asyncio
+async def test_a_lock_wait_that_failed_otherwise_names_no_later_busy_error(mocker):
+    """A wait for the scope's locks that failed some other way leaves no
+    name behind: a later statement of the write's own that waits out the
+    bound is answered busy on "work", not on the scope's locks."""
+    _fake_transactions(mocker)
+    dropped = MagicMock(execute_raw=AsyncMock(side_effect=ConnectionError("dropped")))
+
+    with pytest.raises(ScopeLocksBusyError) as caught:
+        with _where(inside_a_request=False, checked=True):
+            with pytest.raises(ConnectionError):
+                await tenancy.lock_live_scope_shared(
+                    dropped, "user-1", "org-1", "team-1"
+                )
+            async with tenancy.live_request_transaction():
+                raise _lock_timeout()
+
+    assert caught.value.lock == "work"
+
+
+@pytest.mark.asyncio
+async def test_a_busy_error_names_a_lock_waited_for_in_a_task_of_its_own(mocker):
+    """A wait for the scope's locks in a task of its own, as a barrier's
+    can be, is still named on the busy answer: the name travels with the
+    error, not with the task that waited."""
+    _fake_transactions(mocker)
+    locks = MagicMock(execute_raw=AsyncMock(side_effect=_lock_timeout()))
+
+    with pytest.raises(ScopeLocksBusyError) as caught:
+        with _where(inside_a_request=False, checked=True):
+            async with tenancy.live_request_transaction():
+                await asyncio.create_task(
+                    tenancy.lock_live_scope_shared(locks, "user-1", "org-1", "team-1")
+                )
+
+    assert caught.value.lock == "scope"
+
+
 def _fake_transactions(mocker, ended: list[str] | None = None) -> MagicMock:
     """A client whose every ``tx()`` is a new transaction; each one's end is
     appended to *ended*."""
