@@ -1287,13 +1287,15 @@ class TestBatching:
             patch("backend.copilot.bot.turn_stream.sleep", new=AsyncMock()),
             _capture_handler_tasks() as captured,
         ):
-            await handler._stream_batch(
-                [PendingMessage(username="Bently", user_id="u1", text="hi")],
-                _ctx(channel_type="channel", channel_id="parent-1"),
-                adapter,
-                "thread-5",
-            )
-            await asyncio.gather(*captured, return_exceptions=True)
+            # Bounded, so a regression fails here rather than hanging.
+            async with asyncio.timeout(10):
+                await handler._stream_batch(
+                    [PendingMessage(username="Bently", user_id="u1", text="hi")],
+                    _ctx(channel_type="channel", channel_id="parent-1"),
+                    adapter,
+                    "thread-5",
+                )
+                await asyncio.gather(*captured, return_exceptions=True)
 
         assert api.is_platform_link_owner.await_count == 3
         adapter.rename_thread.assert_awaited_once_with("thread-5", "Retried Title")
@@ -1333,12 +1335,13 @@ class TestTheLinkCheckedAsAReplyStarts:
                 new=AsyncMock(),
             ),
         ):
-            await handler._stream_batch(
-                [PendingMessage(username="Bently", user_id="u1", text="hi")],
-                _ctx(),
-                adapter,
-                "target-1",
-            )
+            async with asyncio.timeout(10):
+                await handler._stream_batch(
+                    [PendingMessage(username="Bently", user_id="u1", text="hi")],
+                    _ctx(),
+                    adapter,
+                    "target-1",
+                )
 
         replies = [call.args[1] for call in adapter.send_message.await_args_list]
         assert any("the account link couldn't be checked" in reply for reply in replies)

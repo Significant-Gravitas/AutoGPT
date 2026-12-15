@@ -1,5 +1,6 @@
 """Tests for proactive-output authorization + channel resolution."""
 
+import asyncio
 import json
 import re
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -261,6 +262,35 @@ async def test_a_post_the_platform_took_is_recorded_though_the_check_after_it_fa
         "recorded": _key("discord", recorded_in, "100") in sent_store.store,
         "checks made": api.is_platform_link_owner.await_count,
     } == {"ok": True, "ref": "100", "recorded": True, "checks made": len(checks)}
+
+
+@pytest.mark.asyncio
+async def test_a_post_the_platform_took_is_recorded_though_the_check_after_it_times_out(
+    sent_store: _FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    """The platform takes the post, and the check after it outlasts the
+    action's bound (`OUTBOUND_ACTION_TIMEOUT_SECONDS`): the post is recorded
+    and reported as sent all the same, as one whose check said the link was
+    lost is."""
+    monkeypatch.setattr(outbound, "OUTBOUND_ACTION_TIMEOUT_SECONDS", 1.0)
+    never = asyncio.Event()
+
+    async def unanswered(*_args, **_kwargs) -> bool:
+        await never.wait()
+        return True
+
+    adapter = _adapter(channel_server="g1", posted=PostedRef(id="100"))
+    api = _api(["g1"])
+    api.is_platform_link_owner.side_effect = unanswered
+
+    async with asyncio.timeout(10):
+        result = await _sent("message", adapter, api)
+
+    assert {
+        "ok": result.ok,
+        "ref": result.ref_id,
+        "recorded": _key("discord", "999888777666555444", "100") in sent_store.store,
+    } == {"ok": True, "ref": "100", "recorded": True}
 
 
 @pytest.mark.asyncio

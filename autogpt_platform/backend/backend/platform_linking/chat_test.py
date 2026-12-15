@@ -31,6 +31,7 @@ from backend.util.testing import DroppedCancel, cancel_left_running
 
 from .chat import (
     _link_still_owned,
+    _SessionPlace,
 )
 from .chat import _while_linked as _the_real_while_linked
 from .chat import (
@@ -67,6 +68,13 @@ def _mock_live_tenant_access():
         patch(
             "backend.platform_linking.chat.background_start_refusal",
             new=AsyncMock(return_value=None),
+        ),
+        # A new session's chat route reads the owner's settings through the
+        # database manager, which no test here starts: the platform's route,
+        # unless a test patches its own.
+        patch(
+            "backend.platform_linking.chat.resolve_default_chat_route",
+            new=AsyncMock(return_value=("platform", None)),
         ),
     ):
         yield
@@ -513,7 +521,11 @@ class TestStartChatTurn:
             ),
             patch(
                 "backend.platform_linking.chat._turn_session",
-                new=AsyncMock(return_value=(session, "org-1", "team-1")),
+                new=AsyncMock(
+                    return_value=_SessionPlace(
+                        session=session, organization_id="org-1", team_id="team-1"
+                    )
+                ),
             ),
             patch("backend.platform_linking.chat.background_start_refusal", new=gate),
             patch("backend.platform_linking.chat.append_and_save_message", new=stored),
@@ -1520,6 +1532,48 @@ class TestEnsureChatSession:
         assert (result.denial.reason, result.session_id) == ("organizations_off", None)
         gate.assert_awaited_once_with("owner-1", "company-org", "company-team")
         created.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_reused_session_the_rollout_refuses_is_denied(self):
+        """A cached session the conversation could go on in, in a company,
+        is asked about as a new one would be: refused, the bot gets the
+        denial, not the session."""
+        db = MagicMock(find_user_link_owner=AsyncMock(return_value="owner-1"))
+        cached = MagicMock(
+            session_id="cached",
+            organization_id="company-org",
+            team_id="company-team",
+            expert_id=None,
+        )
+        gate = AsyncMock(return_value="off")
+        with (
+            patch("backend.platform_linking.chat.platform_linking_db", return_value=db),
+            patch(
+                "backend.platform_linking.chat._default_scope",
+                new=AsyncMock(return_value=("company-org", "company-team")),
+            ),
+            patch(
+                "backend.platform_linking.chat.get_chat_session",
+                new=AsyncMock(return_value=cached),
+            ),
+            patch(
+                "backend.platform_linking.chat.session_reusable",
+                new=AsyncMock(return_value=True),
+            ),
+            patch(
+                "backend.platform_linking.chat._may", new=AsyncMock(return_value=True)
+            ),
+            patch(
+                "backend.platform_linking.chat._turn_tenancy",
+                new=AsyncMock(return_value=("company-org", "company-team")),
+            ),
+            patch("backend.platform_linking.chat.background_start_refusal", new=gate),
+        ):
+            result = await ensure_chat_session(Platform.DISCORD, "pu1", None, "cached")
+
+        assert result.denial is not None
+        assert (result.denial.reason, result.session_id) == ("organizations_off", None)
+        gate.assert_awaited_once_with("owner-1", "company-org", "company-team")
 
     @pytest.mark.asyncio
     async def test_reuses_valid_cached_session(self):
