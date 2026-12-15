@@ -34,10 +34,17 @@ SCRIBE_MODEL = "scribe_v3"
 # Scribe's batch price, $0.20 per audio hour (elevenlabs.io/pricing/api, 18 Nov 2026).
 USD_PER_AUDIO_SECOND = 0.20 / 3600
 SCRIBE_TIMEOUT = ClientTimeout(total=15 * 60)
-USER_FIXABLE_STATUSES = {
+INPUT_REFUSED = (
+    "ElevenLabs couldn't transcribe this; check that the file is audio or video "
+    "and that the language code is valid"
+)
+SCRIBE_REFUSALS = {
+    400: INPUT_REFUSED,
     401: "ElevenLabs rejected the API key",
+    422: INPUT_REFUSED,
     429: "ElevenLabs is rate-limiting this API key; try again later",
 }
+INPUT_REFUSED_STATUSES = frozenset({400, 422})
 
 
 class SpeechSegment(BaseModel):
@@ -177,15 +184,18 @@ class TranscribeSpeechBlock(Block):
                 input_data.max_speakers,
             )
         except HTTPClientError as e:
-            if e.status_code not in USER_FIXABLE_STATUSES:
-                raise
-            if is_system_credential(credentials.id):
+            platform_key = is_system_credential(credentials.id)
+            if platform_key and e.status_code not in INPUT_REFUSED_STATUSES:
                 # Not a ValueError, so the executor sends it to Sentry; no quota shown.
                 raise RuntimeError(
-                    f"ElevenLabs refused the platform's API key (HTTP {e.status_code})"
+                    "ElevenLabs refused a request on the platform's API key "
+                    f"(HTTP {e.status_code})"
                 ) from e
+            reason = SCRIBE_REFUSALS.get(
+                e.status_code, "ElevenLabs refused the request"
+            )
             raise BlockExecutionError(
-                message=f"{USER_FIXABLE_STATUSES[e.status_code]}: {e}",
+                message=f"{reason}: {e}",
                 block_name=self.name,
                 block_id=self.id,
             ) from e

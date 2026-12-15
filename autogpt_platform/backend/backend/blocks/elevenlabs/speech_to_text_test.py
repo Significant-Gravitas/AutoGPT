@@ -23,7 +23,7 @@ from backend.executor.billing import charge_reconciled_usage, usage_hold
 from backend.executor.utils import block_usage_cost
 from backend.integrations.credentials_store import elevenlabs_credentials
 from backend.util.exceptions import BlockExecutionError
-from backend.util.request import HTTPClientError
+from backend.util.request import HTTPClientError, HTTPServerError
 
 PLATFORM_KEY_INPUT = {
     "id": elevenlabs_credentials.id,
@@ -141,19 +141,31 @@ async def test_a_platform_key_run_holds_an_hour_and_settles_to_the_audio_scribe_
     [
         (401, TEST_CREDENTIALS, BlockExecutionError, True),
         (429, TEST_CREDENTIALS, BlockExecutionError, True),
-        (400, TEST_CREDENTIALS, HTTPClientError, True),
+        (400, TEST_CREDENTIALS, BlockExecutionError, True),
+        (422, elevenlabs_credentials, BlockExecutionError, True),
         (429, elevenlabs_credentials, RuntimeError, False),
+        (403, elevenlabs_credentials, RuntimeError, False),
+        (500, elevenlabs_credentials, HTTPServerError, True),
     ],
-    ids=["rejected-key", "rate-limited", "other-client-error", "platform-key"],
+    ids=[
+        "rejected-key",
+        "rate-limited",
+        "bad-input",
+        "bad-input-platform-key",
+        "platform-key-rate-limited",
+        "platform-key-refused",
+        "server-error",
+    ],
 )
-async def test_only_a_rejected_own_key_or_a_rate_limit_is_the_users_to_fix(
+async def test_which_scribe_errors_are_the_users_to_fix(
     status, credentials, raised, quotes_elevenlabs
 ):
+    error = HTTPServerError if status >= 500 else HTTPClientError
     with pytest.raises(raised) as caught:
         await _run(
             A_THEN_B_THEN_A,
             {"credentials": PLATFORM_KEY_INPUT},
-            error=HTTPClientError(f"HTTP {status} Error, Body: quota used", status),
+            error=error(f"HTTP {status} Error, Body: quota used", status),
             credentials=credentials,
         )
     assert ("quota used" in str(caught.value)) == quotes_elevenlabs
