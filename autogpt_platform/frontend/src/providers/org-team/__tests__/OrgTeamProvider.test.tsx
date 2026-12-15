@@ -731,6 +731,7 @@ describe("OrgTeamProvider", () => {
                   is_member: true,
                   member_count: 3,
                   created_at: "2026-01-01T00:00:00Z",
+                  last_used_at: "2026-12-14T11:00:00Z",
                 },
                 {
                   id: "team-private",
@@ -778,6 +779,8 @@ describe("OrgTeamProvider", () => {
       isDefault: true,
       joinPolicy: "OPEN",
       orgId: PERSONAL_ORG.id,
+      // A plain fetch leaves the time a string; the store keeps milliseconds.
+      lastUsedAt: Date.parse("2026-12-14T11:00:00Z"),
     });
     // Teams are badges/filters now — the provider never auto-selects one.
     expect(useOrgTeamStore.getState().activeTeamID).toBeNull();
