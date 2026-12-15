@@ -1,7 +1,6 @@
 """A turn sent by someone in another person's multiplayer chat, against a real
 database and Redis: it runs as its sender, in its creator's slot."""
 
-import os
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -28,13 +27,7 @@ from backend.data.tenancy import (
     disconnect_live_transaction_lease_database,
 )
 
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.skipif(
-        os.environ.get("RUN_ORG_ISOLATION_DB_TESTS") != "1",
-        reason="Requires an isolated migrated PostgreSQL database and Redis cluster",
-    ),
-]
+pytestmark = pytest.mark.asyncio
 
 
 class Chat(BaseModel):

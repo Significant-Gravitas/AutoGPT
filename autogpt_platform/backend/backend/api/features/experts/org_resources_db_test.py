@@ -1,4 +1,3 @@
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -33,13 +32,7 @@ from backend.util.exceptions import (
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import LocalWorkspaceStorage
 
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.skipif(
-        os.environ.get("RUN_ORG_ISOLATION_DB_TESTS") != "1",
-        reason="Requires an isolated migrated PostgreSQL database and Redis cluster",
-    ),
-]
+pytestmark = pytest.mark.asyncio
 
 
 @pytest_asyncio.fixture
