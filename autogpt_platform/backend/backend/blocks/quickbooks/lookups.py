@@ -1,6 +1,7 @@
 """Look up the customers, vendors and products or services other blocks need by id."""
 
 import logging
+from typing import TypeVar
 
 from backend.blocks.quickbooks._api import (
     QuickBooksClient,
@@ -16,7 +17,7 @@ from backend.blocks.quickbooks._config import (
     QuickBooksCredentialsInput,
     quickbooks,
 )
-from backend.blocks.quickbooks._query import contains, equals
+from backend.blocks.quickbooks._query import contains
 from backend.sdk import (
     Block,
     BlockCategory,
@@ -109,9 +110,16 @@ class QuickBooksFindCustomersBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: QuickBooksCredentials, **kwargs
     ) -> BlockOutput:
-        where = contact_filters(input_data.name, input_data.email)
-        yield "customers", await self.find_customers(
-            credentials, where, input_data.limit
+        by_name = contains("DisplayName", input_data.name)
+        email = input_data.email.strip().lower()
+        if not email:
+            yield "customers", await self.find_customers(
+                credentials, by_name, input_data.limit
+            )
+            return
+        customers = await self.find_customers(credentials, by_name, MAX_CONTACTS)
+        yield "customers", with_email(
+            customers, email, input_data.limit, "customer", kwargs.get("user_id")
         )
 
 
@@ -176,19 +184,10 @@ class QuickBooksFindVendorsBlock(Block):
                 credentials, by_name, input_data.limit
             )
             return
-        # QuickBooks may refuse a filter on a vendor's email, so it is matched here.
         vendors = await self.find_vendors(credentials, by_name, MAX_CONTACTS)
-        matches = [vendor for vendor in vendors if vendor.email.lower() == email]
-        if not matches and len(vendors) == MAX_CONTACTS:
-            logger.error(
-                "QuickBooks vendor email search reached its vendor cap",
-                extra={"user_id": kwargs.get("user_id"), "cap": MAX_CONTACTS},
-            )
-            raise ValueError(
-                f"No vendor has that email among the first {MAX_CONTACTS:,} found "
-                "by name. Add part of the vendor's name to narrow the search."
-            )
-        yield "vendors", matches[: input_data.limit]
+        yield "vendors", with_email(
+            vendors, email, input_data.limit, "vendor", kwargs.get("user_id")
+        )
 
 
 class QuickBooksFindItemsBlock(Block):
@@ -248,8 +247,24 @@ class QuickBooksFindItemsBlock(Block):
         yield "items", await self.find_items(credentials, where, input_data.limit)
 
 
-def contact_filters(name: str, email: str) -> list[str]:
-    return [*contains("DisplayName", name), *equals("PrimaryEmailAddr", email)]
+Contact = TypeVar("Contact", QuickBooksCustomer, QuickBooksVendor)
+
+
+def with_email(
+    contacts: list[Contact], email: str, limit: int, kind: str, user_id: str | None
+) -> list[Contact]:
+    # QuickBooks may refuse a filter on an email, so it is matched here.
+    matches = [contact for contact in contacts if contact.email.lower() == email]
+    if not matches and len(contacts) == MAX_CONTACTS:
+        logger.error(
+            "QuickBooks email search reached its contact cap",
+            extra={"user_id": user_id, "cap": MAX_CONTACTS, "kind": kind},
+        )
+        raise ValueError(
+            f"No {kind} has that email among the first {MAX_CONTACTS:,} found by "
+            f"name. Add part of the {kind}'s name to narrow the search."
+        )
+    return matches[:limit]
 
 
 def item_filters(name: str) -> list[str]:

@@ -81,7 +81,8 @@ class QuickBooksFindInvoicesBlock(Block):
             default="",
         )
         invoice_number: str = SchemaField(
-            description="Only the invoice with this number, e.g. '1037'",
+            description="Only the invoice with this number, e.g. '1037', whatever "
+            "its status",
             default="",
             advanced=True,
         )
@@ -158,8 +159,10 @@ class QuickBooksFindInvoicesBlock(Block):
 
 
 def invoice_filters(data: QuickBooksFindInvoicesBlock.Input, today: date) -> list[str]:
+    # A number names one invoice, so it is found whether paid or not.
+    status = [] if data.invoice_number.strip() else status_filters(data.status, today)
     return [
-        *status_filters(data.status, today),
+        *status,
         *equals("CustomerRef", data.customer_id),
         *equals("DocNumber", data.invoice_number),
         *date_range("DueDate", data.due_from, data.due_to),

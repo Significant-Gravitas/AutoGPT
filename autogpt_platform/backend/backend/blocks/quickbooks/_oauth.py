@@ -12,7 +12,7 @@ from typing import Any, ClassVar
 from urllib.parse import urlencode
 
 import jwt
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, ValidationError
 
 from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName, SecretStr
 from backend.util.settings import Config
@@ -169,12 +169,13 @@ class QuickBooksOAuthHandler(BaseOAuthHandler):
 
 def _realm_id(id_token: str | None) -> str:
     """The company the user connected, from the ID token's `realmid` claim."""
-    if not id_token:
+    try:
+        # Received straight from Intuit's token endpoint over TLS, which OpenID
+        # Connect Core 3.1.3.7 accepts in place of checking the signature.
+        claims = jwt.decode(id_token or "", options={"verify_signature": False})
+        return _IDTokenClaims.model_validate(claims).realmid
+    except (jwt.PyJWTError, ValidationError) as e:
         raise QuickBooksError(
             "QuickBooks did not say which company was connected. Connect again.",
             400,
-        )
-    # Received straight from Intuit's token endpoint over TLS, which OpenID
-    # Connect Core 3.1.3.7 accepts in place of checking the signature.
-    claims = jwt.decode(id_token, options={"verify_signature": False})
-    return _IDTokenClaims.model_validate(claims).realmid
+        ) from e

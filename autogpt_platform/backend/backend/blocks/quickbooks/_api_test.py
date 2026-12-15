@@ -11,13 +11,14 @@ from pydantic import ValidationError
 from backend.blocks.quickbooks._api import (
     QuickBooksBill,
     QuickBooksClient,
+    QuickBooksCustomer,
     QuickBooksError,
     QuickBooksInvoice,
     QuickBooksPayment,
     QuickBooksVendor,
 )
 from backend.blocks.quickbooks._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
-from backend.blocks.quickbooks._query import literal
+from backend.blocks.quickbooks._query import contains, literal
 from backend.blocks.quickbooks.bills import QuickBooksFindBillsBlock, bill_filters
 from backend.blocks.quickbooks.invoices import (
     QuickBooksCreateInvoiceBlock,
@@ -27,8 +28,8 @@ from backend.blocks.quickbooks.invoices import (
 )
 from backend.blocks.quickbooks.lookups import (
     MAX_CONTACTS,
+    QuickBooksFindCustomersBlock,
     QuickBooksFindVendorsBlock,
-    contact_filters,
     item_filters,
 )
 from backend.blocks.quickbooks.payments import QuickBooksFindPaymentsBlock
@@ -347,20 +348,22 @@ def test_a_literal_escapes_quotes_and_backslashes(value: str, quoted: str):
 
 
 @pytest.mark.parametrize(
-    "status, expected",
+    "status, number, expected",
     [
-        ("any", []),
-        ("unpaid", ["Balance > '0'"]),
-        ("overdue", ["Balance > '0'", "DueDate < '2026-11-28'"]),
-        ("paid", ["Balance = '0'"]),
+        ("any", "", []),
+        ("unpaid", "", ["Balance > '0'"]),
+        ("overdue", "", ["Balance > '0'", "DueDate < '2026-11-28'"]),
+        ("paid", "", ["Balance = '0'"]),
+        # A number names one document, so it is found whether paid or not.
+        ("unpaid", "1037", ["DocNumber = '1037'"]),
     ],
 )
-def test_invoice_and_bill_status_filters(status: str, expected: list[str]):
+def test_invoice_and_bill_status_filters(status: str, number: str, expected: list[str]):
     invoices = QuickBooksFindInvoicesBlock.Input(
-        credentials=TEST_CREDENTIALS_INPUT, status=status
+        credentials=TEST_CREDENTIALS_INPUT, status=status, invoice_number=number
     )
     bills = QuickBooksFindBillsBlock.Input(
-        credentials=TEST_CREDENTIALS_INPUT, status=status
+        credentials=TEST_CREDENTIALS_INPUT, status=status, bill_number=number
     )
 
     assert invoice_filters(invoices, TODAY) == expected
@@ -385,14 +388,11 @@ def test_invoice_filters_combine_customer_number_and_due_range():
     ]
 
 
-def test_contact_filters_match_part_of_a_name_and_a_whole_email():
-    assert contact_filters("Amy's", "amy@example.com") == [
-        "DisplayName LIKE '%Amy\\'s%'",
-        "PrimaryEmailAddr = 'amy@example.com'",
-    ]
-    assert contact_filters(" ", "") == []
+def test_a_name_search_matches_part_of_a_name():
+    assert contains("DisplayName", "Amy's") == ["DisplayName LIKE '%Amy\\'s%'"]
+    assert contains("DisplayName", " ") == []
     with pytest.raises(ValueError, match="wildcard"):
-        contact_filters("100% Design", "")
+        contains("DisplayName", "100% Design")
 
 
 def test_an_item_search_keeps_to_what_an_invoice_line_can_sell():
@@ -402,22 +402,34 @@ def test_an_item_search_keeps_to_what_an_invoice_line_can_sell():
     ]
 
 
-async def test_a_vendor_email_is_matched_among_the_vendors_found_by_name():
-    hicks = QuickBooksVendor(id="41", display_name="Hicks", email="AP@Hicks.example")
-    other = QuickBooksVendor(id="42", display_name="Hicks Paint", email="x@y.example")
+@pytest.mark.parametrize(
+    "block, fetch, model, output",
+    [
+        (QuickBooksFindVendorsBlock, "find_vendors", QuickBooksVendor, "vendors"),
+        (
+            QuickBooksFindCustomersBlock,
+            "find_customers",
+            QuickBooksCustomer,
+            "customers",
+        ),
+    ],
+    ids=["vendors", "customers"],
+)
+async def test_an_email_is_matched_among_the_contacts_found_by_name(
+    block, fetch, model, output
+):
+    hicks = model(id="41", display_name="Hicks", email="AP@Hicks.example")
+    other = model(id="42", display_name="Hicks Paint", email="x@y.example")
     find = AsyncMock(return_value=[other, hicks])
-    data = QuickBooksFindVendorsBlock.Input(
+    data = block.Input(
         credentials=TEST_CREDENTIALS_INPUT, name="Hicks", email=" ap@hicks.example"
     )
-    with patch.object(QuickBooksFindVendorsBlock, "find_vendors", find):
+    with patch.object(block, fetch, find):
         outputs = [
-            output
-            async for output in QuickBooksFindVendorsBlock().run(
-                data, credentials=TEST_CREDENTIALS
-            )
+            output async for output in block().run(data, credentials=TEST_CREDENTIALS)
         ]
 
-    assert outputs == [("vendors", [hicks])]
+    assert outputs == [(output, [hicks])]
     assert find.await_args.args[1:] == (["DisplayName LIKE '%Hicks%'"], MAX_CONTACTS)
 
 
@@ -440,7 +452,7 @@ async def test_a_vendor_email_search_cut_off_at_the_cap_says_so_and_reports_it(
         ):
             pass
 
-    [record] = [r for r in caplog.records if "vendor cap" in r.getMessage()]
+    [record] = [r for r in caplog.records if "contact cap" in r.getMessage()]
     assert (record.levelname, record.user_id, record.cap) == ("ERROR", "user-1", 1000)
 
 

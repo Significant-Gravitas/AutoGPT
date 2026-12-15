@@ -71,7 +71,8 @@ class QuickBooksFindBillsBlock(Block):
             default="",
         )
         bill_number: str = SchemaField(
-            description="Only the bill with this number, as the vendor wrote it",
+            description="Only the bill with this number, as the vendor wrote it, "
+            "whatever its status",
             default="",
             advanced=True,
         )
@@ -143,8 +144,10 @@ class QuickBooksFindBillsBlock(Block):
 
 
 def bill_filters(data: QuickBooksFindBillsBlock.Input, today: date) -> list[str]:
+    # A number names one bill, so it is found whether paid or not.
+    status = [] if data.bill_number.strip() else status_filters(data.status, today)
     return [
-        *status_filters(data.status, today),
+        *status,
         *equals("VendorRef", data.vendor_id),
         *equals("DocNumber", data.bill_number),
         *date_range("DueDate", data.due_from, data.due_to),

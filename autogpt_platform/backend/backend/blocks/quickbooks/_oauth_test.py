@@ -125,8 +125,13 @@ async def test_code_exchange_stores_the_company_from_the_id_token(
     )
 
 
-async def test_an_exchange_without_an_id_token_refuses_to_guess_the_company():
-    http = _http(_response(200, _tokens(id_token=None)))
+@pytest.mark.parametrize(
+    "id_token",
+    [None, "not-a-jwt", _id_token(sub="intuit-user")],
+    ids=["missing", "malformed", "no-realmid"],
+)
+async def test_an_exchange_whose_id_token_names_no_company_refuses_to_guess(id_token):
+    http = _http(_response(200, _tokens(id_token=id_token)))
     with (
         patch.object(QuickBooksClient, "raw_requests", return_value=http),
         pytest.raises(QuickBooksError, match="which company"),
