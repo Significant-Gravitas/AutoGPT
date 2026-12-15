@@ -11,10 +11,11 @@ from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from prisma.errors import RawQueryError
+from prisma.errors import DataError
 from prisma.models import Collection, CollectionRow
 
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db_errors import sqlstate_of
 from backend.data.user import get_user_by_id
 from backend.util.json import SafeJson
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -263,8 +264,8 @@ async def delete_rows(
     many, unless *with_children* deletes them with it."""
     try:
         return await _delete_rows(user_id, collection, keys, row_ids, with_children)
-    except RawQueryError as e:
-        if (e.meta or {}).get("code") != DEADLOCK_DETECTED:
+    except DataError as e:
+        if sqlstate_of(e) != DEADLOCK_DETECTED:
             raise
     # A row that starts linking to a doomed row after the first read can deadlock
     # the delete, which no lock order prevents; a fresh transaction reads it in time.

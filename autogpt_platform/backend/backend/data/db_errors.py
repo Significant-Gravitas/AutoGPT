@@ -85,6 +85,14 @@ class _QueryEngine(AsyncQueryEngine):
         return super()._process_response_data(data=data, response=response)
 
 
+def sqlstate_of(error: DataError) -> str | None:
+    """The SQLSTATE of the Postgres error that failed *error*'s query, from a raw
+    query's code or the message a model query quotes."""
+    data: Any = error.data
+    user_facing: Any = data.get("user_facing_error") if is_dict(data) else None
+    return _sqlstate(user_facing) if user_facing else None
+
+
 def _cured_by_a_retry(user_facing: dict[str, Any]) -> bool:
     return (
         user_facing.get("error_code") in CONNECTION_ERROR_CODES

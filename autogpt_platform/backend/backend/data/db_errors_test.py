@@ -17,7 +17,7 @@ import pytest
 from prisma.errors import DataError, PrismaError, RawQueryError, UniqueViolationError
 
 from backend.data import db
-from backend.data.db_errors import DatabaseConnectionError
+from backend.data.db_errors import DatabaseConnectionError, sqlstate_of
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.util import retry as retry_module
 from backend.util import service as service_module
@@ -171,6 +171,26 @@ async def test_a_query_raises_what_the_engine_answered(answer, raised):
             await client.query_raw("SELECT 1")
 
     assert type(caught.value) is raised
+
+
+@pytest.mark.parametrize(
+    "answer, sqlstate",
+    [
+        pytest.param(
+            _raw_query_failed("40P01", "ERROR: deadlock detected"), "40P01", id="raw"
+        ),
+        pytest.param(
+            _query_failed("40P01", "deadlock detected", "ERROR"), "40P01", id="model"
+        ),
+        pytest.param(DUPLICATE, None, id="no-postgres-code"),
+    ],
+)
+async def test_a_failed_query_names_its_sqlstate_in_either_form(answer, sqlstate):
+    async with _engine_answering(answer) as engine:
+        with pytest.raises(DataError) as caught:
+            await _client_on(engine).query_raw("SELECT 1")
+
+    assert sqlstate_of(caught.value) == sqlstate
 
 
 async def test_an_answer_without_errors_is_returned_as_before():
