@@ -97,7 +97,8 @@ jobs:
       # disk. So the wheel is fetched here, before the tests, and the test is
       # told where it is.
       - name: Download a pip wheel for pipx to take offline
-        run: python -m pip download pip --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pip-wheels"
+        run: |
+          python -m pip download pip --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pip-wheels"
 
       - name: Run pytest
         env:
@@ -188,7 +189,8 @@ jobs:
 
       # As in the test job: the pip wheel the pipx test hands to pipx.
       - name: Download a pip wheel for pipx to take offline
-        run: python -m pip download pip --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pip-wheels"
+        run: |
+          python -m pip download pip --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pip-wheels"
 
       - name: Run coverage
         env:
