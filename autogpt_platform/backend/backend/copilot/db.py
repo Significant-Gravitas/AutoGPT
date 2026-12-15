@@ -30,6 +30,7 @@ from backend.util.json import SafeJson, dumps, sanitize_string
 from backend.util.sql import escape_like
 
 from .duplicate_message_id import is_duplicate_chat_message_id_error
+from .limit_report import cut_to_limit
 from .model import (
     CHAT_STATUS_RUNNING,
     INTERVIEW_STAGES,
@@ -1242,7 +1243,9 @@ async def set_session_pending_question(
     copy of it. Scoped to *user_id* so a caller can never mark another
     user's session. *text* is cut to ``PENDING_QUESTION_MAX_LENGTH``.
     """
-    text = text[:PENDING_QUESTION_MAX_LENGTH]
+    text = cut_to_limit(
+        text, PENDING_QUESTION_MAX_LENGTH, "pending_question_length", user_id
+    )
     await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
         "COALESCE(\"metadata\", '{{}}'::jsonb) || "

@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -221,12 +222,17 @@ async def test_autopilot_lists_an_experts_credentials(experts):
     experts.list_expert_credentials.assert_awaited_once_with("user-1", "expert-b")
 
 
-async def test_grant_request_keeps_what_it_records_short(experts):
+async def test_grant_request_keeps_what_it_records_short(
+    experts, caplog: pytest.LogCaptureFixture
+):
     chat = MagicMock()
     chat.set_session_pending_question = AsyncMock()
     session = _session("expert-a")
     tool = RequestCredentialGrantTool()
-    with patch(f"{_PATH}.chat_db", return_value=chat):
+    with (
+        patch(f"{_PATH}.chat_db", return_value=chat),
+        caplog.at_level(logging.ERROR, logger="backend.copilot.limit_report"),
+    ):
         result = await tool._execute(
             "user-1",
             session,
@@ -242,6 +248,18 @@ async def test_grant_request_keeps_what_it_records_short(experts):
     assert event is not None and event.object_id is not None
     assert event.provider is not None
     assert (len(event.object_id), len(event.provider)) == (128, 64)
+    # Both cuts reach Sentry as an ERROR, with the sizes and no credential id.
+    hits = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
+    assert sorted(hit["copilot_limit"] for hit in hits) == [
+        "grant_credential_id_length",
+        "grant_provider_length",
+    ]
+    assert {(hit["size"], hit["cap"]) for hit in hits} == {
+        (PENDING_QUESTION_MAX_LENGTH * 3, 128),
+        (PENDING_QUESTION_MAX_LENGTH, 64),
+    }
+    assert {hit["user_id"] for hit in hits} == {"user-1"}
+    assert not any("cccc" in record.getMessage() for record in caplog.records)
 
 
 async def test_expert_requests_a_grant_and_leaves_a_pending_question(experts):

@@ -11,6 +11,7 @@ from typing import Any
 
 from backend.api.features.experts.models import ExpertCredentialRef, ExpertWorkflowRef
 from backend.copilot.context import is_unattended_turn
+from backend.copilot.limit_report import cut_to_limit
 from backend.copilot.model import ChatSession, PendingQuestion
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import chat_db, experts_db
@@ -648,12 +649,17 @@ class RequestCredentialGrantTool(BaseTool):
                 error="not_an_expert_session",
                 session_id=session_id,
             )
-        credential_id = credential_id.strip()[:128]
+        credential_id = cut_to_limit(
+            credential_id.strip(), 128, "grant_credential_id_length", user_id
+        )
         if not credential_id:
             return ErrorResponse(
                 message="credential_id is required", session_id=session_id
             )
-        provider_slug = provider.strip().lower()[:64] or None
+        provider_slug = (
+            cut_to_limit(provider.strip().lower(), 64, "grant_provider_length", user_id)
+            or None
+        )
         reason = reason.strip()[:300]
         text = (
             f"Grant me the {provider_slug or 'integration'} credential "

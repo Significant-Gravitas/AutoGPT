@@ -14,6 +14,7 @@ at the bottom prove the NULL semantics against the real Postgres.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -487,15 +488,28 @@ def test_a_stored_pending_question_is_cut_when_read():
 
 
 @pytest.mark.asyncio
-async def test_pending_question_text_is_cut_before_it_is_stored():
+async def test_pending_question_text_is_cut_before_it_is_stored(
+    caplog: pytest.LogCaptureFixture,
+):
     raw = AsyncMock(return_value=1)
-    with patch("backend.copilot.db.db.execute_raw_with_schema", raw):
+    with (
+        patch("backend.copilot.db.db.execute_raw_with_schema", raw),
+        caplog.at_level(logging.ERROR, logger="backend.copilot.limit_report"),
+    ):
         await set_session_pending_question(
             "s1", "u1", "q" * (PENDING_QUESTION_MAX_LENGTH * 3), datetime.now(UTC)
         )
 
     stored = json.loads(raw.call_args.args[3])
     assert stored["text"] == "q" * PENDING_QUESTION_MAX_LENGTH
+    # The cut reaches Sentry as an ERROR, with the sizes and no question text.
+    [hit] = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
+    assert hit == {
+        "copilot_limit": "pending_question_length",
+        "size": PENDING_QUESTION_MAX_LENGTH * 3,
+        "cap": PENDING_QUESTION_MAX_LENGTH,
+        "user_id": "u1",
+    }
 
 
 @pytest.mark.asyncio

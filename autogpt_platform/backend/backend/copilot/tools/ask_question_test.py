@@ -1,5 +1,6 @@
 """Tests for AskQuestionTool."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -410,12 +411,13 @@ async def test_questions_are_capped(tool: AskQuestionTool, session: ChatSession)
 
 @pytest.mark.asyncio
 async def test_question_text_and_keyword_are_capped(
-    tool: AskQuestionTool, session: ChatSession
+    tool: AskQuestionTool, session: ChatSession, caplog: pytest.LogCaptureFixture
 ):
     db = MagicMock()
     db.set_session_pending_question = AsyncMock()
-    with patch(
-        "backend.copilot.tools.ask_question.chat_db", MagicMock(return_value=db)
+    with (
+        patch("backend.copilot.tools.ask_question.chat_db", MagicMock(return_value=db)),
+        caplog.at_level(logging.ERROR, logger="backend.copilot.limit_report"),
     ):
         result = await tool._execute(
             user_id=None,
@@ -429,6 +431,17 @@ async def test_question_text_and_keyword_are_capped(
     pending = session.metadata.pending_question
     assert pending is not None
     assert len(pending.text) == PENDING_QUESTION_MAX_LENGTH
+    # Every cut reaches Sentry as an ERROR, with the sizes and no question text.
+    hits = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
+    assert sorted(hit["copilot_limit"] for hit in hits) == (
+        ["keyword_length"] * 3 + ["question_length"] * 3
+    )
+    assert {(hit["size"], hit["cap"]) for hit in hits} == {
+        (5_000, MAX_QUESTION_LENGTH),
+        (500, MAX_KEYWORD_LENGTH),
+    }
+    assert {hit["user_id"] for hit in hits} == {session.user_id}
+    assert not any("qqqq" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.asyncio
