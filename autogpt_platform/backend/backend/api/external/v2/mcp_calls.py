@@ -28,11 +28,33 @@ from backend.copilot.tools.base import BaseTool, without_card_hints
 from backend.copilot.tools.run_agent import RunAgentInput
 from backend.data.credit import get_credit_model
 
+from .idempotency import MAX_KEY_LENGTH
 from .rate_limit import file_upload_limiter, graph_exec_limiter, search_limiter
 
 logger = logging.getLogger(__name__)
 
 config = ChatConfig()
+
+RETRY_KEY = "idempotency_key"
+
+# Arguments the server adds to a tool's MCP schema and handles itself before the
+# tool runs, so neither the tool nor Otto's own schema ever sees them.
+SERVER_ARGUMENTS: dict[str, dict[str, dict[str, Any]]] = {
+    # REST's run route takes an Idempotency-Key header; an MCP call has none.
+    "run_agent": {
+        RETRY_KEY: {
+            "type": "string",
+            "maxLength": MAX_KEY_LENGTH,
+            "description": (
+                "A value you choose so a retry can't start a second run. Repeating "
+                "a call with the same value returns the run the first call started. "
+                "Bound to the call's other arguments; expires after 24 hours. A "
+                "schedule ignores it, since scheduling the same thing again "
+                "already returns the existing schedule."
+            ),
+        },
+    },
+}
 
 
 def input_schema(tool: BaseTool) -> dict[str, Any]:
@@ -46,7 +68,10 @@ def input_schema(tool: BaseTool) -> dict[str, Any]:
     parameters = without_card_hints(tool.external_parameters)
     schema: dict[str, Any] = {
         "type": "object",
-        "properties": parameters.get("properties", {}),
+        "properties": {
+            **parameters.get("properties", {}),
+            **SERVER_ARGUMENTS.get(tool.name, {}),
+        },
         "additionalProperties": False,
     }
     if required := parameters.get("required"):
@@ -60,9 +85,18 @@ def check_arguments(tool: BaseTool, args: dict[str, Any]) -> None:
     The tools take ``**kwargs``, so an unadvertised argument would reach code
     the advertised schema keeps external callers away from.
     """
-    allowed = tool.external_parameters.get("properties", {})
+    allowed = {
+        **tool.external_parameters.get("properties", {}),
+        **SERVER_ARGUMENTS.get(tool.name, {}),
+    }
     if unknown := sorted(set(args) - set(allowed)):
         raise ToolError(f"Unknown argument(s): {', '.join(unknown)}")
+
+
+def take_server_arguments(tool: BaseTool, args: dict[str, Any]) -> dict[str, Any]:
+    """Remove the server's own arguments from ``args``, and return them."""
+    names = SERVER_ARGUMENTS.get(tool.name, {})
+    return {name: args.pop(name) for name in list(args) if name in names}
 
 
 def missing_scopes(
@@ -101,7 +135,7 @@ async def check_tool_limits(
             await limiter.check(user_id)
         except HTTPException as exc:
             raise ToolError(str(exc.detail)) from exc
-    if tool.name == "run_agent" and _starts_a_paid_run(args):
+    if tool.name == "run_agent" and starts_a_paid_run(args):
         try:
             credit_model = await get_credit_model(user_id, organization_id)
             balance = await credit_model.get_credits(user_id)
@@ -123,12 +157,12 @@ def _tool_limiters(tool: BaseTool, args: dict[str, Any]) -> list[RateLimiter]:
     return list(dict.fromkeys(limiters))
 
 
-def _starts_a_paid_run(args: dict[str, Any]) -> bool:
+def starts_a_paid_run(args: dict[str, Any]) -> bool:
     """A run now, not a dry run and not a schedule, as REST's run route refuses.
 
     Read with the tool's own model, so this check and the tool agree on what
     the arguments ask for: a blank `cron` is no schedule to either. Arguments
-    the model refuses start nothing.
+    the model refuses count as a run; the tool refuses them itself.
     """
     try:
         params = RunAgentInput(**args)
