@@ -24,6 +24,7 @@ does not re-verify org membership.
 
 import asyncio
 import logging
+import time
 from collections.abc import Collection, Coroutine, Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from contextvars import Context, ContextVar, copy_context
@@ -863,10 +864,13 @@ async def _lock_advisory_scope(
 ) -> None:
     """*scope*'s advisory lock, then each of *more*'s in the order given, all
     in one statement: exclusive, or *shared*. For a *change*, the wait is
-    bounded (`_waiting_at_most_for_a_change`)."""
+    bounded, once for all of the change's lock statements
+    (`_waiting_at_most_for_a_change`)."""
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
     waiting = _waiting_for_lock.set(_lock_kind(scope))
-    async with _waiting_at_most_for_a_change(client) if change else nullcontext():
+    async with (
+        _waiting_at_most_for_a_change(client, scope) if change else nullcontext()
+    ):
         if not more:
             await client.execute_raw(f"SELECT {lock}(hashtextextended($1, 0))", scope)
         else:
@@ -879,28 +883,61 @@ async def _lock_advisory_scope(
     _waiting_for_lock.reset(waiting)
 
 
+# The change a transaction is making, by the client its statements run on,
+# and when its wait for its locks ends: all of a change's bounded lock
+# statements share one ``CHANGE_LOCK_TIMEOUT``, from the first of them
+# (`_waiting_at_most_for_a_change`).
+_change_lock_deadline: ContextVar[tuple[Prisma, float] | None] = ContextVar(
+    "change_lock_deadline", default=None
+)
+
+
 @asynccontextmanager
-async def _waiting_at_most_for_a_change(client: Prisma) -> AsyncIterator[None]:
-    """A change's lock statements inside wait at most ``CHANGE_LOCK_TIMEOUT``,
-    then raise `OrganizationBusyError`. The transaction's own lock timeout is
-    put back once they have their locks; past the bound the transaction is
-    over, and nothing was changed."""
-    rows = await client.query_raw("SELECT current_setting('lock_timeout') AS t")
-    await client.query_raw(
-        "SELECT set_config('lock_timeout', $1, true)",
-        f"{CHANGE_LOCK_TIMEOUT // timedelta(milliseconds=1)}ms",
+async def _waiting_at_most_for_a_change(
+    client: Prisma, scope: str
+) -> AsyncIterator[None]:
+    """A change's lock statement inside waits only for what is left of the
+    change's ``CHANGE_LOCK_TIMEOUT``, counted from its first lock statement on
+    *client*'s transaction, then raises `OrganizationBusyError`; with nothing
+    left, it raises before it waits. So the writes queued behind a change wait
+    one bound at most, however many statements it takes its locks in.
+
+    The transaction's own lock timeout is put back once the statement has
+    its locks; past the bound the transaction is over, and nothing was
+    changed. Outside a transaction each statement has the whole bound."""
+    started = _change_lock_deadline.get()
+    if started is not None and started[0] is client:
+        deadline = started[1]
+    else:
+        deadline = time.monotonic() + CHANGE_LOCK_TIMEOUT.total_seconds()
+        if client is not prisma:
+            _change_lock_deadline.set((client, deadline))
+    left = int((deadline - time.monotonic()) * 1000)
+    if left <= 0:
+        _answered_busy(scope)
+        raise OrganizationBusyError()
+    # Read before set, left to right in one statement.
+    rows = await client.query_raw(
+        "SELECT current_setting('lock_timeout') AS t, "
+        "set_config('lock_timeout', $1, true)",
+        f"{left}ms",
     )
     try:
         yield
     except DataError as error:
         if sqlstate(error) != LOCK_NOT_AVAILABLE:
             raise
-        logger.warning(
-            "A change waited %gs for its locks and answered busy",
-            CHANGE_LOCK_TIMEOUT.total_seconds(),
-        )
+        _answered_busy(scope)
         raise OrganizationBusyError() from error
     await client.query_raw("SELECT set_config('lock_timeout', $1, true)", rows[0]["t"])
+
+
+def _answered_busy(scope: str) -> None:
+    logger.warning(
+        "A change waited out its %gs for its locks, at %s, and answered busy",
+        CHANGE_LOCK_TIMEOUT.total_seconds(),
+        scope,
+    )
 
 
 async def lock_live_org_scope(client: Prisma, organization_id: str) -> None:

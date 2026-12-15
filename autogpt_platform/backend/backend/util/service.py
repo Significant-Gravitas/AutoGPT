@@ -42,7 +42,7 @@ from tenacity.stop import stop_base
 import backend.util.exceptions as exceptions
 from backend.api.utils.validation_errors import describe_validation_error
 from backend.data import redis_client
-from backend.data.db_errors import DatabaseConnectionError
+from backend.data.db_errors import DatabaseConnectionError, DatabasePoolBusyError
 from backend.monitoring.instrumentation import instrument_fastapi
 from backend.util import tracing
 from backend.util.json import to_dict
@@ -1393,14 +1393,18 @@ def _loaded_backend_error_class(
 
 class _ScopeLocksBusyAttempts(stop_base):
     """Stops a call's retries once ``SCOPE_LOCKS_BUSY_ATTEMPTS`` of its attempts
-    have ended in `ScopeLocksBusyError`."""
+    have ended busy: on a lock a change held (`ScopeLocksBusyError`), or with
+    no pooled connection free (`DatabasePoolBusyError`). Each such attempt held
+    the server for its whole wait, so asking on and on would keep up the load
+    that made it busy."""
 
     def __init__(self) -> None:
         self.busy = 0
 
     def __call__(self, retry_state: RetryCallState) -> bool:
         if retry_state.outcome is not None and isinstance(
-            retry_state.outcome.exception(), exceptions.ScopeLocksBusyError
+            retry_state.outcome.exception(),
+            (exceptions.ScopeLocksBusyError, DatabasePoolBusyError),
         ):
             self.busy += 1
         return self.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS

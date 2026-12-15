@@ -116,9 +116,9 @@ class _Refusals:
         counted_wait = tenancy._waiting_at_most_for_a_change
 
         @asynccontextmanager
-        async def counting(client: Prisma) -> AsyncIterator[None]:
+        async def counting(client: Prisma, scope: str) -> AsyncIterator[None]:
             try:
-                async with counted_wait(client):
+                async with counted_wait(client, scope):
                     yield
             except OrganizationBusyError:
                 self.count += 1

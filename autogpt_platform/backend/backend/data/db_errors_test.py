@@ -221,6 +221,24 @@ async def test_the_database_manager_client_retries_a_query_the_database_dropped(
     assert all(r.exc_info is None for r in failures)
 
 
+async def test_the_database_manager_client_stops_asking_a_busy_pool_after_a_few_tries(
+    monkeypatch, no_retry_wait
+):
+    """Each try that finds no pooled connection held the manager for the
+    pool's whole wait: the client asks again only a few times
+    (`SCOPE_LOCKS_BUSY_ATTEMPTS`), as for a busy lock, and then raises."""
+    busy_pool = [POOL_WAITED_OUT] * (service_module.SCOPE_LOCKS_BUSY_ATTEMPTS + 2)
+
+    async with _database_manager_answering(monkeypatch, *busy_pool, NO_ROW) as (
+        client,
+        statuses,
+    ):
+        with pytest.raises(DatabasePoolBusyError):
+            await client.is_auth_session_active("session-1", "user-1")
+
+    assert statuses == [503] * service_module.SCOPE_LOCKS_BUSY_ATTEMPTS
+
+
 @pytest.mark.parametrize(
     "answer, raised",
     [
