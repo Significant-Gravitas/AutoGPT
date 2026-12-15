@@ -106,6 +106,8 @@ def _to_agent_summaries_map(
 class CreateFolderTool(BaseTool):
     """Tool for creating a library folder."""
 
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
+
     @property
     def name(self) -> str:
         return "create_folder"
@@ -314,6 +316,8 @@ class ListFoldersTool(BaseTool):
 class UpdateFolderTool(BaseTool):
     """Tool for updating a folder's properties."""
 
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
+
     @property
     def name(self) -> str:
         return "update_folder"
@@ -406,6 +410,8 @@ class UpdateFolderTool(BaseTool):
 class MoveFolderTool(BaseTool):
     """Tool for moving a folder to a new parent."""
 
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
+
     @property
     def name(self) -> str:
         return "move_folder"
@@ -489,6 +495,8 @@ class MoveFolderTool(BaseTool):
 class DeleteFolderTool(BaseTool):
     """Tool for deleting a folder."""
 
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
+
     @property
     def name(self) -> str:
         return "delete_folder"
@@ -562,6 +570,8 @@ class DeleteFolderTool(BaseTool):
 
 class MoveAgentsToFolderTool(BaseTool):
     """Tool for moving agents into a folder."""
+
+    echoes_caller_paths = True  # a folder's name, as the caller chose it
 
     @property
     def name(self) -> str:

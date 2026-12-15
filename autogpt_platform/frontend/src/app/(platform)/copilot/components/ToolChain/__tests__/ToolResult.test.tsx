@@ -284,6 +284,48 @@ describe("ToolResult", () => {
       expect(screen.getByText("Scrapes")).toBeDefined();
     });
 
+    it.each([
+      [
+        "its schedule reply",
+        {
+          type: "schedule_created",
+          schedule_id: "sched-1",
+          name: "Morning digest",
+          graph_name: "Daily Digest",
+          next_run_time: "2026-08-21T10:00:00Z",
+          library_agent_id: "lib-1",
+        },
+      ],
+      [
+        "the run reply a chat saved before schedules had their own",
+        {
+          type: "execution_started",
+          execution_id: "sched-1",
+          graph_name: "Daily Digest",
+          status: "SCHEDULED",
+          library_agent_id: "lib-1",
+        },
+      ],
+    ])("renders a run_agent schedule from %s as a schedule", (_, output) => {
+      render(
+        <ToolResult
+          row={row(output, "run_agent", {
+            schedule_name: "Morning digest",
+            cron: "0 8 * * *",
+          })}
+        />,
+      );
+
+      expect(screen.getByText("Morning digest")).toBeDefined();
+      expect(screen.getByText(/^Runs Daily Digest/)).toBeDefined();
+      expect(screen.queryByTestId("execution-card")).toBeNull();
+      expect(
+        screen
+          .getByRole("link", { name: "Open schedule" })
+          .getAttribute("href"),
+      ).toBe("/library/agents/lib-1?activeTab=scheduled&activeItem=sched-1");
+    });
+
     it("renders execution outputs when run_agent finishes with outputs", () => {
       render(
         <ToolResult
@@ -673,6 +715,7 @@ describe("ToolResult", () => {
       );
 
       expect(screen.getByText("Follow-up scheduled")).toBeDefined();
+      expect(screen.queryByRole("link", { name: "Open schedule" })).toBeNull();
     });
 
     it("renders folders for list_folders", () => {
