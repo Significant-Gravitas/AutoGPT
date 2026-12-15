@@ -47,12 +47,14 @@ async def search_agents(
     ``external_scope``); None searches the whole library.
     """
     if source == "marketplace":
-        return await _search_marketplace(query, session_id)
+        return await _search_marketplace(query, session_id, user_id)
     else:
         return await _search_library(query, session_id, user_id, include_graph, tenant)
 
 
-async def _search_marketplace(query: str, session_id: str | None) -> ToolResponseBase:
+async def _search_marketplace(
+    query: str, session_id: str | None, user_id: str | None
+) -> ToolResponseBase:
     """Search marketplace agents, with direct creator/slug lookup fallback."""
     query = query.strip()
     if not query:
@@ -72,7 +74,9 @@ async def _search_marketplace(query: str, session_id: str | None) -> ToolRespons
 
         if not agents:
             logger.info(f"Searching marketplace for: {query}")
-            results = await store_db().get_store_agents(search_query=query, page_size=5)
+            results = await store_db().get_store_agents(
+                search_query=query, page_size=5, user_id=user_id
+            )
             for agent in results.agents:
                 agents.append(_marketplace_agent_to_info(agent))
     except NotFoundError:

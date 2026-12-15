@@ -706,9 +706,9 @@ async def test_the_rank_tsquery_holds_a_bounded_number_of_terms(
     "text, match_fn, match_text",
     [
         ("AI writing assistant", "plainto_tsquery", "AI writing assistant"),
-        # Production passes the built prefix tsquery as this parameter, which
-        # the rank builder re-parses as text, so the case must do the same.
-        ("ai:* & writ:*", "to_tsquery", "ai:* & writ:*"),
+        ("ai writ", "to_tsquery", "ai:* & writ:*"),
+        # A word the match stems: the rank must stem it once, not twice.
+        ("agreed", "to_tsquery", "agreed:*"),
         ("o'neil http://example.com/it's", "plainto_tsquery", None),
     ],
 )

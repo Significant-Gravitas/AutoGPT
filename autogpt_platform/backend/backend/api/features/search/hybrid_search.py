@@ -334,8 +334,17 @@ async def unified_hybrid_search(
     params.append(lexical_tsquery)
     query_param = f"${param_idx}"
     param_idx += 1
+
+    # The rank takes its lexemes from the words themselves, as the match does.
+    # Reading them off the built ``term:*`` string would stem them a second time
+    # (``agreed`` matches as ``agre`` and would rank as ``agr``, a wider prefix).
+    rank_param = query_param
+    if lexical_fn == "to_tsquery":
+        params.append(lexical_query)
+        rank_param = f"${param_idx}"
+        param_idx += 1
     rank_tsquery = lexical_rank_tsquery_sql(
-        query_param, prefix_match=lexical_fn == "to_tsquery"
+        rank_param, prefix_match=lexical_fn == "to_tsquery"
     )
 
     # Query lowercase for category matching — keep tied to the
@@ -573,20 +582,29 @@ def truncate_search_text(text: str) -> str:
     ``MAX_SEARCH_QUERY_LENGTH`` characters is the design rather than a limit
     somebody ran into. Anything a person typed goes through
     ``bound_search_query``, so that a cut reaches Sentry.
+
+    The cut falls back to a whole word, because a half word is a term
+    ``plainto_tsquery`` then requires of every row, which can empty the match.
     """
-    return text.strip()[:MAX_SEARCH_QUERY_LENGTH]
+    text = text.strip()
+    if len(text) <= MAX_SEARCH_QUERY_LENGTH:
+        return text
+    cut = text[:MAX_SEARCH_QUERY_LENGTH]
+    if text[MAX_SEARCH_QUERY_LENGTH].isspace():
+        return cut.rstrip()
+    half_word = re.search(r"\S+$", cut)
+    # Unless one word fills the bound on its own, where a half word is all there is.
+    return cut[: half_word.start()].rstrip() if half_word and half_word.start() else cut
 
 
 def lexical_rank_tsquery_sql(text_param: str, prefix_match: bool = False) -> str:
-    # Interpolated verbatim into SQL, so it is a placeholder and never text.
     """SQL for the tsquery ``ts_rank_cd`` scores by: the first
     ``MAX_LEXICAL_RANK_TERMS`` distinct lexemes of *text_param*, AND-ed (as
     ``term:*`` with *prefix_match*); NULL when it has none.
 
     Postgres picks the lexemes, as it does for the ``@@`` match: what reads as
     one word can be several terms there (``a-b``, ``a_b``)."""
-    # In prefix mode the caller's parameter is itself a built tsquery string
-    # (``'ai':* & 'writ':*``), which ``to_tsvector`` below re-parses as text.
+    # Interpolated verbatim into SQL below, so it is a placeholder, never text.
     if not re.fullmatch(r"\$\d+", text_param):
         raise ValueError(f"text_param must be a SQL placeholder, got {text_param!r}")
     prefix = " || ':*'" if prefix_match else ""

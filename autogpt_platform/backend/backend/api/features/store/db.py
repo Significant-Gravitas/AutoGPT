@@ -77,9 +77,13 @@ async def get_store_agents(
     page: int = 1,
     page_size: int = 20,
     public_search: bool = False,
+    user_id: str | None = None,
 ) -> store_model.StoreAgentsResponse:
     """
     Get PUBLIC store agents from the StoreAgent view.
+
+    ``user_id`` names whoever asked, for the log when their query is too long;
+    the marketplace itself is public, so callers without one simply omit it.
 
     Search behavior:
     - With search_query: Uses hybrid search (semantic + lexical)
@@ -105,6 +109,11 @@ async def get_store_agents(
     # Before the try below, which would turn this 400 into a DatabaseError.
     if search_query and "\x00" in search_query:
         raise ValueError("Search text must not contain NUL characters")
+
+    # Once, above both search paths: each bounds its own input as a backstop, so
+    # a query bounded here reports one cut rather than one per path it reaches.
+    if search_query:
+        search_query, _ = bound_search_query(search_query, user_id=user_id)
 
     try:
         # If search_query is provided, use hybrid search (embeddings + tsvector)

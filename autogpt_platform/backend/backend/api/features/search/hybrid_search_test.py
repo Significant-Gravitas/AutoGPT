@@ -23,6 +23,7 @@ from backend.api.features.search.hybrid_search import (
     bound_search_query,
     lexical_rank_tsquery_sql,
     tokenize,
+    truncate_search_text,
     unified_hybrid_search,
 )
 
@@ -368,10 +369,16 @@ async def test_unified_hybrid_search_ranks_by_a_bounded_number_of_terms(
     with _patched_search([]) as mock_query:
         await unified_hybrid_search(query="test query", prefix_match=prefix_match)
 
-    sql = mock_query.call_args[0][0]
-    rank_tsquery = lexical_rank_tsquery_sql("$1", prefix_match=prefix_match)
+    sql, *params = mock_query.call_args[0]
+    # The rank reads the words, so in prefix mode it takes a parameter of its
+    # own: reading the built ``term:*`` string would stem every word twice.
+    rank_param = "$2" if prefix_match else "$1"
+    rank_tsquery = lexical_rank_tsquery_sql(rank_param, prefix_match=prefix_match)
     assert f"ts_rank_cd(uce.search, {rank_tsquery})" in sql
     assert sql.count("ts_rank_cd(") == 1
+    assert params[0] == ("test:* & query:*" if prefix_match else "test query")
+    if prefix_match:
+        assert params[1] == "test query"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -465,9 +472,19 @@ def test_bound_search_query_reports_a_cut_without_the_query(
         assert "zqsecret" not in str(record.__dict__)
 
 
+def test_the_bound_cuts_back_to_a_whole_word():
+    """A half word is a term ``plainto_tsquery`` then requires of every row,
+    which can empty the lexical match."""
+    bounded = truncate_search_text("alpha " * 200)
+    assert bounded.endswith("alpha")
+    assert len(bounded) < MAX_SEARCH_QUERY_LENGTH
+    # Unless one word fills the bound by itself, where a part of it is all there is.
+    assert len(truncate_search_text("x" * 600)) == MAX_SEARCH_QUERY_LENGTH
+
+
 def test_bound_search_query_strips_before_it_cuts():
-    """The marketplace fallback sliced the raw text, so a query of 512 spaces
-    and a word searched for nothing."""
+    """Leading whitespace does not count toward the bound, so a padded query
+    still searches for its words."""
     assert bound_search_query(" " * MAX_SEARCH_QUERY_LENGTH + "workflow") == (
         "workflow",
         False,

@@ -805,8 +805,9 @@ async def test_get_store_agents_rejects_nul_before_querying():
 async def test_get_store_agents_reads_a_long_query_up_to_the_search_bound(
     caplog: pytest.LogCaptureFixture,
 ):
-    """Both the hybrid search and its lexical fallback cut the query, rank rows
-    by a bounded number of its terms, and report the cut they made."""
+    """The marketplace cuts the query once for the whole call, rank rows by a
+    bounded number of its terms, and reports that one cut with who asked —
+    not once per search path the query reaches."""
     caplog.set_level(logging.ERROR, logger="backend.api.features.search.hybrid_search")
     with patch(
         "backend.api.features.store.hybrid_search.query_raw_with_schema",
@@ -818,7 +819,7 @@ async def test_get_store_agents_reads_a_long_query_up_to_the_search_bound(
         "backend.api.features.store.hybrid_search.embed_query",
         AsyncMock(return_value=[0.1] * EMBEDDING_DIM),
     ) as embed:
-        await db.get_store_agents(search_query="word " * 2_000)
+        await db.get_store_agents(search_query="word " * 2_000, user_id="user-1")
 
     assert len(embed.call_args.args[0]) <= MAX_SEARCH_QUERY_LENGTH
     hybrid_sql, lexical, category_pattern, *_ = hybrid_query_raw.call_args.args
@@ -829,10 +830,10 @@ async def test_get_store_agents_reads_a_long_query_up_to_the_search_bound(
     assert len(fallback_text) <= MAX_SEARCH_QUERY_LENGTH
     assert lexical_rank_tsquery_sql("$1") in fallback_sql
     assert fallback_sql.count("plainto_tsquery") == 1  # the @@ match only
-    # One per site: each is handed the caller's own query, not the other's cut.
+    # Once for the call, however many search paths the query then reaches.
     cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
     # 9,999: the bound strips before it measures, so the trailing space is gone.
-    assert [r.measured_length for r in cut] == [9_999, 9_999]
+    assert [(r.measured_length, r.user_id) for r in cut] == [(9_999, "user-1")]
     assert {r.cap for r in cut} == {MAX_SEARCH_QUERY_LENGTH}
 
 

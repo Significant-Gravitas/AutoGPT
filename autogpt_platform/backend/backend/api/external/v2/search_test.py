@@ -3,6 +3,7 @@
 import logging
 from unittest.mock import AsyncMock
 
+import fastapi
 import pytest
 import pytest_mock
 from fastapi import Response
@@ -137,3 +138,34 @@ async def test_a_query_within_the_bound_carries_no_notice(
     )
 
     assert found.notices is None
+
+
+@pytest.mark.asyncio
+async def test_a_refused_request_reports_no_cut(
+    mocker: pytest_mock.MockFixture, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The bound sits below the permission checks, so a request this route
+    refuses never reports a cut, and never reaches the engine."""
+    mocker.patch("backend.api.external.v2.search.enforce", new_callable=AsyncMock)
+    engine = mocker.patch(
+        "backend.api.external.v2.search.unified_hybrid_search", new_callable=AsyncMock
+    )
+    without_library = TenantContext(
+        user_id="user-1", scopes=[], type="api_key", organization_id="org-a"
+    )
+
+    with caplog.at_level(
+        logging.ERROR, logger="backend.api.features.search.hybrid_search"
+    ), pytest.raises(fastapi.HTTPException) as refused:
+        await search(
+            response=Response(),
+            query="zqsecret " * 200,
+            content_types=[SearchContentType.LIBRARY_AGENT],
+            category=None,
+            page=PageRequest(limit=25),
+            auth=without_library,
+        )
+
+    assert refused.value.status_code == 403
+    engine.assert_not_awaited()
+    assert [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED] == []

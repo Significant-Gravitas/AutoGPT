@@ -13,6 +13,7 @@ import pytest
 
 from backend.api.features.search.hybrid_search import (
     MAX_SEARCH_QUERY_LENGTH,
+    SEARCH_QUERY_CUT_NOTICE,
     SEARCH_QUERY_TRUNCATED,
 )
 from backend.copilot.tools.search_docs import SearchDocsTool
@@ -100,3 +101,37 @@ async def test_a_query_longer_than_the_bound_is_cut_and_said_in_the_answer(
     )
     cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
     assert [r.user_id for r in cut] == ["user-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_query_is_said_in_an_answer_that_found_something(
+    mocker, caplog: pytest.LogCaptureFixture
+):
+    """The notice belongs on a successful answer as much as on an empty one:
+    results can look like they cover words that never reached the index."""
+    db = MagicMock()
+    db.unified_hybrid_search = AsyncMock(
+        return_value=(
+            [
+                {
+                    "metadata": {"path": "platform/getting-started"},
+                    "searchable_text": "how to begin",
+                    "combined_score": 0.9,
+                }
+            ],
+            1,
+        )
+    )
+    mocker.patch("backend.copilot.tools.search_docs.search", return_value=db)
+    session = MagicMock()
+    session.session_id = "sess-1"
+
+    with caplog.at_level(
+        logging.ERROR, logger="backend.api.features.search.hybrid_search"
+    ):
+        result = await SearchDocsTool()._execute(
+            user_id="user-1", session=session, query="zqsecret " * 200
+        )
+
+    assert result.count == 1
+    assert SEARCH_QUERY_CUT_NOTICE in result.message
