@@ -2660,6 +2660,7 @@ async def test_a_version_move_rekeys_only_the_trigger_config_row(
     preset, bumped = [
         await prisma.models.AgentPreset.prisma().create(
             data={
+                "organizationId": "org-test",
                 "name": name,
                 "description": "",
                 "userId": user_id,
@@ -2749,6 +2750,7 @@ async def test_a_move_past_an_intermediate_one_leaves_the_key_on_its_own_version
     user_id, graph_id, webhook_id = triggered_preset_setup
     preset = await prisma.models.AgentPreset.prisma().create(
         data={
+            "organizationId": "org-test",
             "name": "p",
             "description": "",
             "userId": user_id,
@@ -3289,7 +3291,12 @@ async def test_agent_organizations_are_read_by_either_id(server: SpinTestServer)
             )
         for version in (1, 2, 3):
             await prisma.models.AgentGraph.prisma().create(
-                data={"id": graph_id, "version": version, "userId": user_id}
+                data={
+                    "organizationId": "org-a",
+                    "id": graph_id,
+                    "version": version,
+                    "userId": user_id,
+                }
             )
         older, archived, deleted, theirs = [
             (

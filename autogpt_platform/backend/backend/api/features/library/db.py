@@ -498,7 +498,7 @@ async def get_library_agent_id_by_graph_id(
     no relation includes, no schedule info, unlike the full getter below.
 
     An archived entry counts. With ``organization_id`` only an entry in that
-    organization or an untagged one does, as an External API call sees them.
+    organization does, as an External API call sees them.
     """
     where: prisma.types.LibraryAgentWhereInput = {
         "agentGraphId": graph_id,
@@ -506,7 +506,7 @@ async def get_library_agent_id_by_graph_id(
         "isDeleted": False,
     }
     if organization_id is not None:
-        where["OR"] = [{"organizationId": organization_id}, {"organizationId": None}]
+        where["organizationId"] = organization_id
     agent = await prisma.models.LibraryAgent.prisma().find_first(where=where)
     return agent.id if agent else None
 
