@@ -21,6 +21,7 @@ from backend.api.features.library import db as library_db
 from backend.api.features.library.model import ScheduleInfo
 from backend.api.model import CreateGraph
 from backend.blocks.agent import AgentExecutorBlock
+from backend.blocks.basic import StoreValueBlock
 from backend.blocks.code_executor import ExecuteCodeBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.blocks.llm import AITextGeneratorBlock
@@ -235,9 +236,11 @@ async def test_batch_read_converts_and_walks_a_sub_agent_its_agents_share_once(
         await library_db.get_library_agent(agent_id, user_id) for agent_id in agent_ids
     ]
     # Read one by one, each card walks the shared sub-agent for itself; the
-    # batch walks it once for all three. Counted as a bound rather than an
-    # equality, which would ride on how many of the background walks a read
-    # starts happen to land inside each window.
+    # batch walks it once for all three. A bound rather than an equality,
+    # because a read starts background walks of its own and how many land
+    # inside each window is not fixed. The failing-walk test below can compare
+    # exactly, because it counts a walk that raises before anything is
+    # scheduled.
     assert 0 < batch_lookups < lookups.pop(ExecuteCodeBlock().id, 0)
     assert [a.model_dump() for a in batch] == [a.model_dump() for a in singles]
     for agent in batch:
@@ -262,7 +265,24 @@ async def test_batch_read_walks_a_failing_sub_agent_once(
     single_lookups = lookups.pop(AITextGeneratorBlock().id, 0)
     assert single_lookups > 0
 
-    assert await _get_many.get_library_agents_by_ids(agent_ids, user_id) == []
+    healthy = await graph_db.create_graph(
+        graph_db.Graph(
+            name="Healthy",
+            description="",
+            nodes=[graph_db.Node(block_id=StoreValueBlock().id)],
+        ),
+        user_id,
+    )
+    [healthy_agent] = await library_db.create_library_agent(
+        healthy, user_id, create_library_agents_for_sub_graphs=False
+    )
+
+    batch = await _get_many.get_library_agents_by_ids(
+        [*agent_ids, healthy_agent.id], user_id
+    )
+
+    # The broken cards are left out; the one that reads fine still answers.
+    assert [agent.id for agent in batch] == [healthy_agent.id]
     assert lookups.pop(AITextGeneratorBlock().id, 0) == single_lookups
 
 

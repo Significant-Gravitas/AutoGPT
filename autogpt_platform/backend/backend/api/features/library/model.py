@@ -7,7 +7,12 @@ import prisma.enums
 import prisma.models
 import pydantic
 
-from backend.data.graph import GraphModel, GraphSettings, GraphTriggerInfo
+from backend.data.graph import (
+    GraphModel,
+    GraphSettings,
+    GraphTriggerInfo,
+    graph_model_reusing_sub_graph_models,
+)
 from backend.data.includes import MAX_NODE_INPUT_OUTPUT_FETCH
 from backend.data.model import (
     CredentialsMetaInput,
@@ -378,7 +383,9 @@ class LibraryAgent(pydantic.BaseModel):
         """
         Factory method that constructs a LibraryAgent from a Prisma LibraryAgent
         model instance. A caller reading several agents passes `graph`, built by
-        `graph_model_reusing_sub_graph_models`, instead of `sub_graphs`.
+        `graph_model_reusing_sub_graph_models`, instead of `sub_graphs`. That graph
+        must already be this reader's view of it: the picked files are cleared
+        while it is built, not here.
         """
         if not agent.AgentGraph:
             raise ValueError("Associated Agent record is required.")
@@ -386,12 +393,14 @@ class LibraryAgent(pydantic.BaseModel):
 
         with_sub_graphs = graph is not None or sub_graphs is not None
         if graph is None:
-            graph = GraphModel.from_db(agent.AgentGraph, sub_graphs=sub_graphs)
-            if agent.AgentGraph.userId != agent.userId:
-                # Someone else's agent in this user's library (e.g. from the
-                # marketplace): its input defaults mustn't carry the owner's
-                # picked files or the credentials embedded in them.
-                graph.clear_auto_credentials()
+            # Built by the same rule a batch read uses, so one decision covers
+            # the workflow and each of its sub-workflows: whoever does not own
+            # one sees none of the files picked in it, nor the credentials
+            # embedded in them. That is the case for someone else's agent in
+            # this user's library, e.g. one from the marketplace.
+            graph = graph_model_reusing_sub_graph_models(
+                agent.AgentGraph, sub_graphs or [], {}, agent.userId
+            )
         elif (graph.id, graph.version) != (
             agent.agentGraphId,
             agent.agentGraphVersion,

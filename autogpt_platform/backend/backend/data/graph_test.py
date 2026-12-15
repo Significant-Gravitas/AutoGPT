@@ -37,7 +37,7 @@ from backend.blocks.io import (
     AgentInputBlock,
     AgentOutputBlock,
 )
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
+from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, AITextGeneratorBlock, LLMModel
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.data.graph import (
@@ -1332,6 +1332,60 @@ async def test_an_edit_that_unnames_an_output_keeps_the_saved_version(
     }
     versions = await get_graph_all_versions(created.id, user_id=DEFAULT_USER_ID)
     assert [version.version for version in versions] == [created.version]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_every_version_sharing_a_failing_sub_graph_names_the_same_cause(
+    server: SpinTestServer,
+):
+    # The versions share one sub-graph model, so only the first walks it. The
+    # rest read what that walk left behind, and must be told what it was: a
+    # refusal naming nothing is not actionable for whoever has to fix it.
+    sub_graph = await db_create_graph(
+        Graph(
+            name="Sub",
+            description="",
+            nodes=[
+                Node(
+                    block_id=AITextGeneratorBlock().id,
+                    input_default={"prompt": "Hi", "model": "no-such-model"},
+                )
+            ],
+        ),
+        DEFAULT_USER_ID,
+    )
+    parent_id = str(uuid4())
+    for _ in range(3):
+        await db_create_graph(
+            Graph(
+                id=parent_id,
+                name="Parent",
+                description="",
+                nodes=[
+                    Node(
+                        block_id=AgentExecutorBlock().id,
+                        input_default={
+                            "user_id": DEFAULT_USER_ID,
+                            "graph_id": sub_graph.id,
+                            "graph_version": sub_graph.version,
+                            "inputs": {},
+                            "input_schema": {},
+                            "output_schema": {},
+                        },
+                    )
+                ],
+            ),
+            DEFAULT_USER_ID,
+        )
+
+    versions = await get_graph_all_versions(
+        parent_id, user_id=DEFAULT_USER_ID, include_subgraphs=True
+    )
+
+    assert len(versions) == 3
+    for version in versions:
+        with pytest.raises(ValueError, match="no-such-model"):
+            version.credentials_input_schema
 
 
 @pytest.mark.asyncio(loop_scope="session")
