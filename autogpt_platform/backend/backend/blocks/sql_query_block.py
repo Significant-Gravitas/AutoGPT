@@ -306,7 +306,15 @@ class SQLQueryBlock(Block):
         except QueryWorkerError as e:
             yield "error", str(e)
         except TimeoutError:
-            yield "error", f"Query timed out after {input_data.timeout}s."
+            timed_out = f"Query timed out after {input_data.timeout}s."
+            if not input_data.read_only:
+                # The worker is stopped at the deadline, which can fall after its
+                # COMMIT, so a retry could apply the statement a second time.
+                timed_out += (
+                    " The write may or may not have been applied; check the "
+                    "database before retrying."
+                )
+            yield "error", timed_out
         except ModuleNotFoundError:
             yield (
                 "error",

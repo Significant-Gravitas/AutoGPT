@@ -854,8 +854,10 @@ def _limit_memory(limit: int) -> None:
         in_use = next(
             int(line.split()[1]) * 1024 for line in status if line.startswith("VmData:")
         )
-    _, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    inherited_soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
     soft = in_use + limit
-    if hard != resource.RLIM_INFINITY:
-        soft = min(soft, hard)
+    # Never raise a limit the parent was given: a lower inherited cap wins.
+    for cap in (inherited_soft, hard):
+        if cap != resource.RLIM_INFINITY:
+            soft = min(soft, cap)
     resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))

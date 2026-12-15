@@ -6,10 +6,12 @@ import io
 import json
 import logging
 import os
+import resource
 import socket
 import sys
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from pathlib import Path
 from time import perf_counter
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -694,7 +696,11 @@ class TestSQLQueryBlockRunErrorHandling:
     @pytest.mark.parametrize(
         "raised, expected",
         [
-            (TimeoutError("stopped"), "Query timed out after 30s."),
+            (
+                TimeoutError("stopped"),
+                "Query timed out after 30s. The write may or may not have been "
+                "applied; check the database before retrying.",
+            ),
             (
                 QueryWorkerError("Query result is too large."),
                 "Query result is too large.",
@@ -1894,46 +1900,40 @@ class TestRunInTransactionSQLite:
         assert affected == -1
         assert truncated is False
 
-    def test_a_write_over_the_response_limit_is_rolled_back(self):
-        """A size refusal must mean nothing was written, so a retry is safe."""
-        engine = self._make_sqlite_engine()
-        with engine.connect() as conn:
-            conn = conn.execution_options(isolation_level="AUTOCOMMIT")
-            conn.execute(text("CREATE TABLE t (payload TEXT)"))
+    @pytest.mark.parametrize(
+        "limit_bytes, rows_left",
+        [(100, 0), (2**20, 1)],
+        ids=["over_the_limit_writes_nothing", "within_the_limit_commits"],
+    )
+    def test_a_write_is_decided_before_it_commits(
+        self, tmp_path: Path, limit_bytes: int, rows_left: int
+    ):
+        """A size refusal must mean nothing was written, so a retry is safe.
 
-            with pytest.raises(ResultTooLarge) as caught:
-                _run_in_transaction(
-                    conn,
-                    "sqlite",
-                    "INSERT INTO t VALUES ('" + "x" * 500 + "') RETURNING payload",
-                    10,
-                    False,
-                    100,
-                )
+        Counted from a second connection, because the writer's own connection
+        sees its uncommitted row whether or not the COMMIT ran.
+        """
+        engine = create_engine(f"sqlite:///{tmp_path / 'write.db'}")
+        write = "INSERT INTO t VALUES ('" + "x" * 500 + "') RETURNING payload"
+        try:
+            with engine.connect() as conn:
+                conn = conn.execution_options(isolation_level="AUTOCOMMIT")
+                conn.execute(text("CREATE TABLE t (payload TEXT)"))
+                if rows_left:
+                    _run_in_transaction(conn, "sqlite", write, 10, False, limit_bytes)
+                else:
+                    with pytest.raises(ResultTooLarge) as caught:
+                        _run_in_transaction(
+                            conn, "sqlite", write, 10, False, limit_bytes
+                        )
+                    assert caught.value.limit_bytes == limit_bytes
+                    assert caught.value.measured_bytes > 500
 
-            assert caught.value.limit_bytes == 100
-            assert caught.value.measured_bytes > 500
-            kept = conn.execute(text("SELECT count(*) FROM t")).fetchone()
-            assert kept is not None and kept[0] == 0
-
-    def test_a_write_within_the_response_limit_commits(self):
-        """The check must not refuse a write that fits."""
-        engine = self._make_sqlite_engine()
-        with engine.connect() as conn:
-            conn = conn.execution_options(isolation_level="AUTOCOMMIT")
-            conn.execute(text("CREATE TABLE t (payload TEXT)"))
-
-            _run_in_transaction(
-                conn,
-                "sqlite",
-                "INSERT INTO t VALUES ('small') RETURNING payload",
-                10,
-                False,
-                2**20,
-            )
-
-            kept = conn.execute(text("SELECT count(*) FROM t")).fetchone()
-            assert kept is not None and kept[0] == 1
+            with engine.connect() as reader:
+                kept = reader.execute(text("SELECT count(*) FROM t")).fetchone()
+            assert kept is not None and kept[0] == rows_left
+        finally:
+            engine.dispose()
 
     def test_fetchmany_truncation(self):
         engine = self._make_sqlite_engine()
@@ -2199,7 +2199,10 @@ def _test_database_url() -> URL:
 class TestExecuteQueryInWorker:
     """The query runs in a worker process with a memory limit and a deadline."""
 
-    async def test_rows_come_back(self):
+    # The cases that reach the test database take the ``server`` fixture for its
+    # service preflight; the loopback, cancellation and slot tests need none.
+
+    async def test_rows_come_back(self, server):
         result = await SQLQueryBlock.execute_query(
             connection_url=_test_database_url(),
             query=(
@@ -2216,13 +2219,13 @@ class TestExecuteQueryInWorker:
             False,
         )
 
-    async def test_driver_error_keeps_its_class_and_text(self):
+    async def test_driver_error_keeps_its_class_and_text(self, server):
         with pytest.raises(DataError, match="division by zero"):
             await _execute_query_in_worker(
                 _test_database_url(), "SELECT 1/0", timeout=10, max_rows=1
             )
 
-    async def test_long_driver_error_cut_in_the_worker(self, monkeypatch):
+    async def test_long_driver_error_cut_in_the_worker(self, server, monkeypatch):
         monkeypatch.setattr(sql_query_helpers, "_MAX_RESULT_BYTES", 2**20)
         with pytest.raises(DataError) as caught:
             await _execute_query_in_worker(
@@ -2239,7 +2242,9 @@ class TestExecuteQueryInWorker:
         reason="_limit_memory sets RLIMIT_DATA on Linux only, so the 1 GiB "
         "response cap would let this result through elsewhere",
     )
-    async def test_result_over_the_memory_limit_fails_in_the_worker(self, monkeypatch):
+    async def test_result_over_the_memory_limit_fails_in_the_worker(
+        self, server, monkeypatch
+    ):
         monkeypatch.setattr(sql_query_helpers, "_WORKER_MEMORY_LIMIT", 32 * 2**20)
         monkeypatch.setattr(sql_query_helpers, "_MAX_RESULT_BYTES", 2**30)
         with pytest.raises(OperationalError, match="memory"):
@@ -2250,7 +2255,7 @@ class TestExecuteQueryInWorker:
                 max_rows=1,
             )
 
-    async def test_result_over_the_size_limit_refused(self, monkeypatch):
+    async def test_result_over_the_size_limit_refused(self, server, monkeypatch):
         monkeypatch.setattr(sql_query_helpers, "_MAX_RESULT_BYTES", 2**20)
         with pytest.raises(QueryWorkerError, match="too large"):
             await _execute_query_in_worker(
@@ -2287,31 +2292,75 @@ class TestExecuteQueryInWorker:
         assert workers[0].returncode is not None
 
     async def test_one_loop_runs_at_most_its_share_of_workers(self, monkeypatch):
+        """Forced order: while the first caller holds the only slot, the second
+        must reach the gate and spawn nothing until the first is released."""
         monkeypatch.setattr(sql_query_helpers, "_WORKERS_PER_LOOP", 1)
-        monkeypatch.setattr(sql_query_helpers, "_worker_slots", WeakKeyDictionary())
-        monkeypatch.setattr(sql_query_helpers, "_CONNECT_TIMEOUT_SECONDS", 0)
-        monkeypatch.setattr(sql_query_helpers, "_WORKER_DEADLINE_SLACK_SECONDS", 1)
+        at_gate = asyncio.Event()
+        release_first = asyncio.Event()
+
+        class _WatchedSlots(asyncio.Semaphore):
+            """Signals when a second caller reaches the gate."""
+
+            def __init__(self) -> None:
+                super().__init__(1)
+                self.attempts = 0
+
+            async def acquire(self) -> bool:
+                self.attempts += 1
+                if self.attempts == 2:
+                    at_gate.set()
+                return await super().acquire()
+
+        monkeypatch.setattr(
+            sql_query_helpers,
+            "_worker_slots",
+            WeakKeyDictionary({asyncio.get_running_loop(): _WatchedSlots()}),
+        )
         workers = _record_workers(monkeypatch)
-        alive_at_start: list[int] = []
-        original_exchange = sql_query_helpers._exchange
+        answer = json.dumps({"result": [[], [], 0, False]}).encode()
+        held = False
 
         async def exchange(worker: Any, request: bytes) -> bytes:
-            alive_at_start.append(sum(w.returncode is None for w in workers))
-            return await original_exchange(worker, request)
+            nonlocal held
+            if not held:
+                held = True
+                await release_first.wait()
+            return answer
 
         monkeypatch.setattr(sql_query_helpers, "_exchange", exchange)
-        with socket.create_server(("127.0.0.1", 0)) as server:
-            outcomes = await asyncio.gather(
-                *(
-                    _execute_query_in_worker(
-                        _unanswering_url(server), "SELECT 1", timeout=1, max_rows=1
-                    )
-                    for _ in range(2)
-                ),
-                return_exceptions=True,
+        tasks = [
+            asyncio.create_task(
+                _execute_query_in_worker(
+                    _loopback_url(), "SELECT 1", timeout=30, max_rows=1
+                )
             )
-        assert all(isinstance(o, TimeoutError) for o in outcomes)
-        assert alive_at_start == [1, 1]
+            for _ in range(2)
+        ]
+        try:
+            for _ in range(100):
+                if at_gate.is_set() or len(workers) == 2:
+                    break
+                await asyncio.sleep(0.05)
+            assert (
+                len(workers) == 1
+            ), "the second caller spawned a worker while the first held the slot"
+        finally:
+            release_first.set()
+        results = await asyncio.wait_for(asyncio.gather(*tasks), 60)
+        assert len(workers) == 2
+        assert results == [([], [], 0, False)] * 2
+
+
+def _loopback_url() -> URL:
+    """A URL the patched exchange never connects to."""
+    return URL.create(
+        "postgresql",
+        username="u",
+        password="p",
+        host="127.0.0.1",
+        port=1,
+        database="d",
+    )
 
 
 def _unanswering_url(server: socket.socket) -> URL:
@@ -2338,6 +2387,71 @@ def _record_workers(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         sql_query_helpers.asyncio, "create_subprocess_exec", recording_spawn
     )
     return workers
+
+
+class TestTimedOutWriteIsUnconfirmed:
+    """The deadline can fall after a COMMIT, so a write's outcome is unknown."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "read_only, extra_wording",
+        [(True, False), (False, True)],
+        ids=["read_only_keeps_the_plain_timeout", "a_write_says_it_is_unconfirmed"],
+    )
+    async def test_a_timed_out_write_tells_the_caller_to_check(
+        self, read_only: bool, extra_wording: bool
+    ):
+        block = SQLQueryBlock()
+        creds = _make_credentials()
+        input_data = _make_input(creds, read_only=read_only)
+        block.check_host_allowed = AsyncMock(return_value=["1.2.3.4"])  # type: ignore[assignment]
+        block.execute_query = AsyncMock(side_effect=TimeoutError)  # type: ignore[assignment]
+
+        outputs = await _collect_outputs(block, input_data, creds)
+
+        error = outputs["error"]
+        assert error.startswith(f"Query timed out after {input_data.timeout}s.")
+        assert ("check the database before retrying" in error) is extra_wording
+
+
+class TestWorkerMemoryLimit:
+    """The worker never raises a limit its parent was given."""
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_DATA is Linux-only")
+    @pytest.mark.parametrize(
+        "inherited_soft, expected",
+        [
+            (resource.RLIM_INFINITY, "target"),
+            (64 * 2**20, 64 * 2**20),
+        ],
+        ids=["unlimited_keeps_the_target", "a_lower_cap_is_kept"],
+    )
+    def test_a_lower_inherited_limit_wins(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        inherited_soft: int,
+        expected: int | str,
+    ):
+        applied: list[tuple[int, int]] = []
+        monkeypatch.setattr(
+            sql_query_helpers.resource,
+            "getrlimit",
+            lambda _which: (inherited_soft, resource.RLIM_INFINITY),
+        )
+        monkeypatch.setattr(
+            sql_query_helpers.resource,
+            "setrlimit",
+            lambda _which, limits: applied.append(limits),
+        )
+
+        sql_query_helpers._limit_memory(512 * 2**20)
+
+        assert len(applied) == 1
+        soft, _hard = applied[0]
+        if expected == "target":
+            assert soft > 512 * 2**20
+        else:
+            assert soft == expected
 
 
 class TestWorkerAnswer:
