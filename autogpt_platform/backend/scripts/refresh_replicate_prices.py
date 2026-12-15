@@ -259,11 +259,12 @@ def _input_options(
             if exact or sized:
                 return [(key, v) for v in exact or sized]
         return []
-    # Any other criterion maps only onto the one input whose choices hold its
-    # value, or end it ("sora-2-pro-high" is the "high" resolution).
+    # Any other criterion maps only onto the one input whose choices hold its value,
+    # end it ("sora-2-pro-high" is "high") or start it ("std-with-video-input").
     for same in (
         lambda v: str(v).lower() == text,
         lambda v: text.endswith("-" + str(v).lower()),
+        lambda v: text.startswith(str(v).lower() + "-"),
     ):
         matches = [
             (key, v)

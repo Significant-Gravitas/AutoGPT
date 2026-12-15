@@ -183,6 +183,32 @@ async def test_community_model_is_charged_by_run_time(fake_replicate):
             100 * 2e-6 + 8192 * 10e-6,
             id="tokens-from-text-and-default-cap",
         ),
+        # No token is shorter than a byte, so unreported tokens count UTF-8 bytes.
+        pytest.param(
+            "anthropic/claude-sonnet-5",
+            {"prompt": "猫" * 100},
+            {},
+            "hello",
+            300 * 2e-6 + 8192 * 10e-6,
+            id="tokens-from-text-bytes",
+        ),
+        # A text field's value is text, link or not; characters stay characters.
+        pytest.param(
+            "xai/grok-text-to-speech",
+            {"text": "https://example.com " + "猫" * 80},
+            {},
+            "https://x/a.mp3",
+            100 * 1.5e-5,
+            id="characters-from-text-starting-with-a-link",
+        ),
+        pytest.param(
+            "kwaivgi/kling-o1",
+            {"mode": "std", "duration": 5},
+            {},
+            "https://x/v.mp4",
+            5 * 0.126,
+            id="variant-tier-named-after-its-mode",
+        ),
         pytest.param(
             "openai/clip",
             {"text": "a cat"},
@@ -224,6 +250,12 @@ async def test_official_run_price(
             {"prompt": "hi"},
             "max_completion_tokens",
             id="no-cap-on-output-tokens",
+        ),
+        pytest.param(
+            "openai/gpt-5",
+            {"prompt": "hi", "max_completion_tokens": -1},
+            "max_completion_tokens",
+            id="negative-cap-on-output-tokens",
         ),
         pytest.param(
             "topazlabs/image-upscale",

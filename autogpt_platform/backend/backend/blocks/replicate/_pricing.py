@@ -92,8 +92,9 @@ def run_refusal(
         )
     for quantity in price.quantities.values():
         values = [model_inputs.get(key) for key in quantity.inputs]
-        if quantity.required and not sum(
-            _input_units(quantity.kind, value) for value in values
+        if (
+            quantity.required
+            and sum(_input_units(quantity.kind, value) for value in values) <= 0
         ):
             return f"set '{quantity.inputs[0]}' so this model's charge has a limit"
     return None
@@ -171,7 +172,8 @@ def _units(
     if quantity.kind == "outputs":
         return float(len(output)) if isinstance(output, list) else 1.0
     values = [model_inputs.get(key, price.defaults.get(key)) for key in quantity.inputs]
-    from_inputs = sum(_input_units(quantity.kind, value) for value in values)
+    by_bytes = metric == "token_input_count"
+    from_inputs = sum(_input_units(quantity.kind, v, by_bytes) for v in values)
     if from_inputs > 0:
         return from_inputs
     return quantity.max_units or 0.0
@@ -205,9 +207,9 @@ def _number(value: object) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
-def _input_units(kind: str, value: object) -> float:
-    """A number counts as itself, text by its characters (no fewer than its
-    tokens), and files one each; a link or data URI is a file, never text."""
+def _input_units(kind: str, value: object, by_bytes: bool = False) -> float:
+    """A number counts as itself, text by its characters or, billed per token,
+    its UTF-8 bytes (no token is shorter than a byte), and files one each."""
     if value is None or isinstance(value, bool) or value == "":
         return 0.0
     if isinstance(value, (list, dict)) and kind == "input_text":
@@ -217,11 +219,10 @@ def _input_units(kind: str, value: object) -> float:
     if isinstance(value, (int, float)):
         return float(value) if kind == "input_value" and math.isfinite(value) else 0.0
     text = str(value)
-    is_file = text.startswith(("http://", "https://", "data:"))
     if kind == "input_files":
         return 1.0
     if kind == "input_text":
-        return 0.0 if is_file else float(len(text))
+        return float(len(text.encode()) if by_bytes else len(text))
     try:
         number = float(text)
     except ValueError:

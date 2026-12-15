@@ -83,19 +83,25 @@ async def test_official_model_without_version_uses_model_endpoint(fake_replicate
 @pytest.mark.asyncio
 async def test_pinned_version_of_the_named_model_runs_it(fake_replicate):
     fake_replicate.add_model(
-        COMMUNITY_MODEL, official=False, latest_version=LATEST_VERSION
+        COMMUNITY_MODEL,
+        official=False,
+        latest_version=LATEST_VERSION,
+        versions=(OTHER_VERSION,),
     )
 
-    await _run(COMMUNITY_MODEL, version=LATEST_VERSION)
+    await _run(COMMUNITY_MODEL, version=OTHER_VERSION)
 
     assert fake_replicate.predictions_created() == ["/v1/predictions"]
-    assert fake_replicate.requests[-1][2]["version"] == LATEST_VERSION
+    assert fake_replicate.requests[-1][2]["version"] == OTHER_VERSION
 
 
 @pytest.mark.asyncio
 async def test_pinned_version_of_another_model_is_refused(fake_replicate):
     fake_replicate.add_model(
         COMMUNITY_MODEL, official=False, latest_version=LATEST_VERSION
+    )
+    fake_replicate.add_model(
+        "someone/else", official=False, latest_version=OTHER_VERSION
     )
 
     with pytest.raises(BlockInputError) as exc_info:

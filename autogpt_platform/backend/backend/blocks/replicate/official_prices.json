@@ -4459,7 +4459,9 @@
      "criteria": [
       {
        "key": "model_variant",
-       "value": "low-with-source-images"
+       "value": "low-with-source-images",
+       "input": "quality",
+       "input_value": "low"
       }
      ],
      "usd_per_unit": {
@@ -4470,7 +4472,9 @@
      "criteria": [
       {
        "key": "model_variant",
-       "value": "medium-with-source-images"
+       "value": "medium-with-source-images",
+       "input": "quality",
+       "input_value": "medium"
       }
      ],
      "usd_per_unit": {
@@ -4481,7 +4485,9 @@
      "criteria": [
       {
        "key": "model_variant",
-       "value": "high-with-source-images"
+       "value": "high-with-source-images",
+       "input": "quality",
+       "input_value": "high"
       }
      ],
      "usd_per_unit": {
@@ -4960,7 +4966,9 @@
      "criteria": [
       {
        "key": "model_variant",
-       "value": "std-with-video-input"
+       "value": "std-with-video-input",
+       "input": "mode",
+       "input_value": "std"
       }
      ],
      "usd_per_unit": {
@@ -4984,7 +4992,9 @@
      "criteria": [
       {
        "key": "model_variant",
-       "value": "pro-with-video-input"
+       "value": "pro-with-video-input",
+       "input": "mode",
+       "input_value": "pro"
       }
      ],
      "usd_per_unit": {
