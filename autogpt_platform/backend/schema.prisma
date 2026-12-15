@@ -3556,14 +3556,14 @@ enum APIKeyPermission {
   EXECUTE_BLOCK // Can execute individual blocks (v1 only)
   READ_BLOCK // Can get block information
   WRITE_LIBRARY // Can add agents to library
-  USE_TOOLS // Can use v1 chat tools, and v2 MCP tools that spend platform resources
+  USE_TOOLS // Can use the v1 chat tools; no v2 MCP tool needs it
   MANAGE_INTEGRATIONS // Can initiate OAuth flows and create credentials
   READ_INTEGRATIONS // Can list credentials and providers
   DELETE_INTEGRATIONS // Can delete credentials
 
   // V2 permissions
   READ_SCHEDULE // Can list schedules
-  WRITE_SCHEDULE // Can create and delete schedules
+  WRITE_SCHEDULE // Can create, pause, resume and delete schedules
   READ_STORE // Can read marketplace submissions (listings are public and accessible without this permission)
   WRITE_STORE // Can create, update, delete marketplace submissions
   READ_LIBRARY // Can list library agents and runs

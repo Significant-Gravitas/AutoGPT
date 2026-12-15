@@ -24,6 +24,8 @@ interface Props {
   attachments?: Attachment[];
   onRemoveAttachment?: (id: string) => void;
   onRetryAttachment?: (id: string) => void;
+  /** Starts the field with this text, focused, ready to finish and send. */
+  initialText?: string;
 }
 
 export function Composer({
@@ -36,10 +38,11 @@ export function Composer({
   attachments = [],
   onRemoveAttachment,
   onRetryAttachment,
+  initialText,
 }: Props) {
   const styles = useStyles();
   const scheme = useScheme();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText ?? "");
   const [isSending, setIsSending] = useState(false);
   // State lands a render late; the ref stops a second press in the same frame.
   const isSendingRef = useRef(false);
@@ -100,6 +103,7 @@ export function Composer({
     <ComposerField
       text={text}
       onChangeText={setText}
+      autoFocus={!!initialText}
       placeholder={placeholder}
       canSend={canSend}
       onSend={handleSend}
