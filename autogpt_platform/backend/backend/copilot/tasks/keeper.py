@@ -160,7 +160,8 @@ async def keep_task(
     """Decide *task* from the facts and write it once, version-checked; on a
     lost write re-read it and try once more, unless a newer run read further.
     The second try asks no level again: it keeps the first answer when the
-    task changed in nothing the levels read, else writes level 1 alone.
+    task changed in nothing the levels read but a tick's steps and standing
+    line (``keeper_write.Attempt.still_holds``), else writes level 1 alone.
     *waiting_cards* and *holds_chat_facts* are as ``gather_facts`` takes them."""
     earlier: Attempt | None = None
     for _ in range(2):

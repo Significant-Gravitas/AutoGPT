@@ -6,7 +6,8 @@ and 3 add (``LevelsResult.amend``), version-checked. A write that fails with
 the levels' part is made again with level 1's part alone, so nothing they
 add can cost level 1's write. After a lost write, the levels' first answer
 is kept only when level 1 decides the same and the task changed in nothing
-the levels read; ``keeper.py`` asks no level again either way.
+the levels read but what a tick during the reply writes; ``keeper.py`` asks
+no level again either way.
 """
 
 import logging
@@ -38,6 +39,11 @@ _READ_BY_LEVELS = {
     "last_turn_at",
     "next_step",
 }
+# What a tick during the reply (``early.py``) writes, and no other writer
+# changes alone: the steps and their plain standing line. On a retry whose
+# level 1 decides the same, the levels would read the same decided steps;
+# only the standing line in their packet is older, as it was before the tick.
+_TICKED = {"steps", "standing"}
 
 
 class Attempt(BaseModel):
@@ -50,10 +56,12 @@ class Attempt(BaseModel):
 
     def still_holds(self, level1: Level1Decision, task: ExpertTask) -> bool:
         """Whether the levels' answer fits a retry on *task* re-read: level 1
-        decides the same and nothing the levels read has changed."""
+        decides the same and nothing the levels read has changed but what a
+        tick writes."""
+        read = _READ_BY_LEVELS - _TICKED
         return self.level1 == level1 and self.task.model_dump(
-            include=_READ_BY_LEVELS
-        ) == task.model_dump(include=_READ_BY_LEVELS)
+            include=read
+        ) == task.model_dump(include=read)
 
 
 async def write_attempt(

@@ -257,6 +257,44 @@ async def test_a_lost_write_asks_no_model_again(user_id, jev, small_model, other
     assert task.last_sequence == 2
 
 
+async def test_a_tick_landing_first_keeps_the_levels_answer(user_id, jev, small_model):
+    """A tick still on its way from the reply (``early.py``) lands while the
+    keeper asks the model: it moved only the steps and their standing line,
+    to what level 1 merges again from the same list. The second try keeps
+    the levels' answer and asks neither model again."""
+    jev.return_value = jev_result({"turn": choice("finished", 0.5)})
+    chat_id = await new_chat(user_id)
+    await expert_tasks.create_expert_task(
+        task_draft(user_id, chat_id, steps=("Find flights", "Book hotel"))
+    )
+    await _save(
+        chat_id,
+        [
+            user_row(0, "Plan it"),
+            *todo_call(
+                1, "a", ("Find flights", "completed"), ("Book hotel", "in_progress")
+            ),
+        ],
+    )
+    ticked = [
+        ExpertTaskStep(name="Find flights", state="done"),
+        ExpertTaskStep(name="Book hotel", state="doing"),
+    ]
+
+    async def reply(*_args, **_kwargs):
+        if small_model.await_count == 1:
+            await _bump(chat_id, user_id, steps=ticked, standing="Book hotel")
+        return words_reply(finished="yes")
+
+    small_model.side_effect = reply
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    assert (jev.await_count, small_model.await_count) == (1, 1)
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert (task.status, task.steps, task.last_sequence) == (S.DONE, ticked, 2)
+
+
 async def test_a_new_open_task_has_the_plain_standing_line_after_its_first_turn(
     user_id, small_model
 ):

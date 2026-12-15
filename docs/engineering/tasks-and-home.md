@@ -434,7 +434,10 @@ Levels 2 and 3 never cost level 1's write:
   never skips the next task.
 - The second try after a lost write asks no level again: it keeps the first
   answer when the other writer changed nothing the levels read (marking the
-  task seen, say), else writes level 1 alone.
+  task seen, say), else writes level 1 alone. A tick during the reply that
+  lands first moved only the steps and their standing line; when level 1
+  decides the same on the task read again, the first answer is kept too, so
+  a late tick never costs the turn what levels 2 and 3 added.
 
 Level 1 treats an Expert's opening question card as an open question (rule
 2): while the card went through and the person has not written since
