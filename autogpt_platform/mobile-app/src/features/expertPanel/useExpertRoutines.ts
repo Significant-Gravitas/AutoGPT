@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type Mutation } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { PLAN_REQUIRED_MESSAGE } from "@/features/chat/chatErrors";
@@ -12,13 +12,20 @@ import {
   routineKeys,
   type Routine,
 } from "@/lib/api/routines";
+import { getTimezone, preferenceKeys } from "@/lib/api/preferences";
 import { listPausedScheduledChats, scheduledChatKeys } from "@/lib/api/scheduledChats";
+import { phoneTimezone } from "@/features/settings/notificationHelpers";
 
-import { needsAnswers, routineRows, setUpRoutineText } from "./routineHelpers";
+import { needsAnswers, routineRows, scheduleZone, setUpRoutineText } from "./routineHelpers";
 
 const SWITCH_FAILED = "Couldn't change the routine. Try again.";
 const DELETE_FAILED = "Couldn't remove the routine. Try again.";
 const NEEDS_ANSWERS = "This routine needs a few answers first. Tap it to set it up in chat.";
+
+interface ToggleVars {
+  routine: Routine;
+  on: boolean;
+}
 
 interface Args {
   expertID: string;
@@ -46,6 +53,11 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
     queryFn: listPausedScheduledChats,
     enabled: isOpen,
   });
+  const timezone = useQuery({
+    queryKey: preferenceKeys.timezone,
+    queryFn: getTimezone,
+    enabled: isOpen,
+  });
 
   function patchRoutine(id: string, patch: Partial<Routine>) {
     queryClient.setQueryData<Routine[]>(listKey, (current) =>
@@ -54,32 +66,52 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
   }
 
   const toggleKey = [...listKey, "toggle"];
+  // Toggles and deletes share one queue per expert, sent in tap order, so a
+  // slow reply can't land after a later tap's request.
+  const scope = { id: `routine-changes-${expertID}` };
+
+  /** Whether this is the only toggle of the routine still waiting or in flight. */
+  function isNewestToggle(routineID: string) {
+    const pending = queryClient.isMutating({
+      mutationKey: toggleKey,
+      predicate: (mutation: Mutation<unknown, unknown, unknown>) =>
+        (mutation.state.variables as ToggleVars | undefined)?.routine.id === routineID,
+    });
+    return pending <= 1;
+  }
+
+  function readListBack() {
+    void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
+  }
+
   const toggle = useMutation({
     mutationKey: toggleKey,
-    // One request at a time, in tap order, so a slow "off" can't land after a later "on".
-    scope: { id: `routine-toggle-${expertID}` },
-    mutationFn: ({ routine, on }: { routine: Routine; on: boolean }) =>
+    scope,
+    mutationFn: ({ routine, on }: ToggleVars) =>
       on ? enableRoutine(expertID, routine.id) : disableRoutine(expertID, routine.id),
     onMutate({ routine, on }) {
       void queryClient.cancelQueries({ queryKey: listKey, exact: true });
       patchRoutine(routine.id, { enabled: on });
     },
+    // A later tap's switch position stands until its own request answers.
     onError(_error, { routine }) {
-      patchRoutine(routine.id, { enabled: routine.enabled });
+      if (isNewestToggle(routine.id)) patchRoutine(routine.id, { enabled: routine.enabled });
     },
     onSuccess(updated) {
-      patchRoutine(updated.id, updated);
+      if (isNewestToggle(updated.id)) patchRoutine(updated.id, updated);
     },
     onSettled() {
       void queryClient.invalidateQueries({ queryKey: ["schedules"] });
       // The last toggle to finish reads the list back, so the switches show what the server kept.
-      if (queryClient.isMutating({ mutationKey: toggleKey }) <= 1) {
-        void queryClient.invalidateQueries({ queryKey: listKey, exact: true });
-      }
+      if (queryClient.isMutating({ mutationKey: toggleKey }) <= 1) readListBack();
     },
   });
   const remove = useMutation({
+    scope,
     mutationFn: (routine: Routine) => deleteRoutine(expertID, routine.id),
+    onMutate() {
+      void queryClient.cancelQueries({ queryKey: listKey, exact: true });
+    },
     onSuccess(_result, routine) {
       queryClient.setQueryData<Routine[]>(listKey, (current) =>
         current?.filter((item) => item.id !== routine.id),
@@ -87,13 +119,25 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
       setOpenRoutineID((id) => (id === routine.id ? null : id));
       void queryClient.invalidateQueries({ queryKey: ["schedules"] });
     },
+    onSettled: readListBack,
   });
 
   const rows = routineRows({
     routines: routines.data ?? [],
     followups: followups.data ?? [],
     paused: paused.data ?? [],
+    zone: timezone.data ? scheduleZone(timezone.data.timezone, phoneTimezone()) : null,
   });
+
+  // Without the pause list, a routine a failure streak stopped would read as on.
+  const hasFailed =
+    (routines.isError && routines.data === undefined) ||
+    (paused.isError && paused.data === undefined);
+
+  function retry() {
+    void routines.refetch();
+    void paused.refetch();
+  }
 
   function setEnabled(routine: Routine, on: boolean) {
     if (on && needsAnswers(routine)) {
@@ -127,8 +171,8 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
 
   return {
     isLoading: routines.isPending,
-    hasFailed: routines.isError && routines.data === undefined,
-    retry: routines.refetch,
+    hasFailed,
+    retry,
     rows,
     openRow: rows.find((row) => row.routine.id === openRoutineID) ?? null,
     open: setOpenRoutineID,

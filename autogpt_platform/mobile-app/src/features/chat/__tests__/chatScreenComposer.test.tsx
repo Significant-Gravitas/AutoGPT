@@ -6,6 +6,8 @@ import { chatKeys, emptySession } from "@/lib/api/chat";
 import { expertKeys, listExperts, type Expert } from "@/lib/api/experts";
 
 const SESSION_ID = "00000000-0000-4000-8000-000000000001";
+const OTHER_SESSION_ID = "00000000-0000-4000-8000-000000000002";
+let mockSessionID = SESSION_ID;
 const expert: Expert = {
   id: "expert-1",
   name: "Mina",
@@ -22,7 +24,7 @@ const expert: Expert = {
 };
 
 jest.mock("expo-router", () => ({
-  useLocalSearchParams: () => ({ sessionId: "00000000-0000-4000-8000-000000000001" }),
+  useLocalSearchParams: () => ({ sessionId: mockSessionID }),
   useFocusEffect: jest.fn(),
 }));
 jest.mock("react-native-drawer-layout", () => ({
@@ -70,15 +72,31 @@ jest.mock("@/features/chat/components/ApprovalQueue/ApprovalQueue", () => ({
 }));
 jest.mock("@/features/chat/components/ScrollToEndButton", () => ({ ScrollToEndButton: () => null }));
 jest.mock("@/features/chat/useChatThread", () => ({
-  useChatThread: () => ({ messages: [] }),
+  useChatThread: () => ({ messages: [], send: () => true }),
 }));
-jest.mock("@/features/chat/useAttachments", () => ({ useAttachments: () => ({}) }));
-jest.mock("@/features/chat/useMessageList", () => ({ useMessageList: () => ({}) }));
+jest.mock("@/features/chat/useAttachments", () => ({ useAttachments: () => ({ clear: () => {} }) }));
+jest.mock("@/features/chat/useMessageList", () => ({
+  useMessageList: () => ({ anchorNextTurn: () => {} }),
+}));
 jest.mock("@/features/chat/components/Composer", () => {
-  const { TextInput } = jest.requireActual<typeof import("react-native")>("react-native");
+  const { Pressable, Text, TextInput, View } =
+    jest.requireActual<typeof import("react-native")>("react-native");
   return {
-    Composer: ({ placeholder, initialText }: { placeholder: string; initialText?: string }) => (
-      <TextInput placeholder={placeholder} value={initialText ?? ""} />
+    Composer: ({
+      placeholder,
+      initialText,
+      onSend,
+    }: {
+      placeholder: string;
+      initialText?: string;
+      onSend: (text: string) => boolean;
+    }) => (
+      <View>
+        <TextInput placeholder={placeholder} value={initialText ?? ""} />
+        <Pressable accessibilityRole="button" onPress={() => onSend(initialText ?? "")}>
+          <Text>Send</Text>
+        </Pressable>
+      </View>
     ),
   };
 });
@@ -95,17 +113,23 @@ jest.mock("@/lib/api/experts", () => ({
 }));
 
 function openChat(expertID?: string, experts?: Expert[]) {
+  mockSessionID = SESSION_ID;
   const client = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(chatKeys.session(SESSION_ID), emptySession(SESSION_ID, expertID));
+  for (const id of [SESSION_ID, OTHER_SESSION_ID]) {
+    client.setQueryData(chatKeys.session(id), emptySession(id, expertID));
+  }
   if (experts) client.setQueryData(expertKeys.list, experts);
-  const rendered = render(
-    <QueryClientProvider client={client}>
-      <ChatScreen />
-    </QueryClientProvider>,
-  );
-  return { client, rendered };
+  function tree() {
+    return (
+      <QueryClientProvider client={client}>
+        <ChatScreen />
+      </QueryClientProvider>
+    );
+  }
+  const rendered = render(tree());
+  return { client, rendered, tree };
 }
 
 test("an ordinary chat shows Otto in the composer", async () => {
@@ -137,4 +161,27 @@ test("the panel's Add routine starts the composer with the request", async () =>
   await fireEvent.press(screen.getByRole("button", { name: "Add routine" }));
 
   expect(await screen.findByDisplayValue("Set up a routine to ")).toBeOnTheScreen();
+});
+
+test("the request stays with its chat and is spent once sent", async () => {
+  const { rendered, tree } = openChat(expert.id, [expert]);
+  const { rerender } = await rendered;
+
+  await fireEvent.press(screen.getByRole("button", { name: "Add routine" }));
+  expect(await screen.findByDisplayValue("Set up a routine to ")).toBeOnTheScreen();
+
+  mockSessionID = OTHER_SESSION_ID;
+  await rerender(tree());
+  expect(screen.queryByDisplayValue("Set up a routine to ")).toBeNull();
+
+  mockSessionID = SESSION_ID;
+  await rerender(tree());
+  expect(await screen.findByDisplayValue("Set up a routine to ")).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+
+  mockSessionID = OTHER_SESSION_ID;
+  await rerender(tree());
+  mockSessionID = SESSION_ID;
+  await rerender(tree());
+  expect(screen.queryByDisplayValue("Set up a routine to ")).toBeNull();
 });

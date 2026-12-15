@@ -30,6 +30,7 @@ interface Props {
   recipientName: string | null;
   /** Text to start the composer with, put there from the chat's panel. */
   draft?: { text: string; key: number } | null;
+  onDraftSent?: () => void;
 }
 
 export function ChatThread({
@@ -38,6 +39,7 @@ export function ChatThread({
   isCached,
   recipientName,
   draft,
+  onDraftSent,
 }: Props) {
   const primer = usePushPrimer();
   const {
@@ -76,6 +78,7 @@ export function ChatThread({
   function handleSend(text: string) {
     const isSent = sendAndAnchor(text, true);
     if (isSent) files.clear();
+    if (isSent && draft?.text) onDraftSent?.();
     return isSent;
   }
 

@@ -16,6 +16,7 @@ import {
   listRoutines,
   type Routine,
 } from "@/lib/api/routines";
+import { getTimezone } from "@/lib/api/preferences";
 import { listPausedScheduledChats } from "@/lib/api/scheduledChats";
 
 import { ActivityTab } from "../components/ActivityTab";
@@ -61,6 +62,10 @@ jest.mock("@/lib/api/routines", () => ({
   disableRoutine: jest.fn(),
   deleteRoutine: jest.fn(),
   listRoutineRuns: jest.fn(),
+}));
+jest.mock("@/lib/api/preferences", () => ({
+  ...jest.requireActual("@/lib/api/preferences"),
+  getTimezone: jest.fn(),
 }));
 jest.mock("@/lib/api/scheduledChats", () => ({
   ...jest.requireActual("@/lib/api/scheduledChats"),
@@ -137,6 +142,7 @@ beforeEach(() => {
   });
   jest.mocked(listPausedScheduledChats).mockResolvedValue([]);
   jest.mocked(listRoutines).mockResolvedValue([digest, report]);
+  jest.mocked(getTimezone).mockResolvedValue({ timezone: "UTC" });
 });
 
 afterEach(async () => {
@@ -215,6 +221,63 @@ test("quick off-then-on sends the requests in order and ends on", async () => {
   expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked();
 });
 
+test("an earlier tap's reply doesn't flip the switch back while a later one waits", async () => {
+  const store = serveRoutines();
+  let finishDisable: () => void = () => {};
+  let finishEnable: () => void = () => {};
+  jest.mocked(disableRoutine).mockReturnValue(
+    new Promise((resolve) => {
+      finishDisable = () => resolve(store({ ...digest, enabled: false }));
+    }),
+  );
+  jest.mocked(enableRoutine).mockReturnValue(
+    new Promise((resolve) => {
+      finishEnable = () => resolve(store(digest));
+    }),
+  );
+  await renderTab();
+
+  await fireEvent.press(await screen.findByRole("switch", { name: "Morning digest" }));
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Morning digest" })).not.toBeChecked(),
+  );
+  await fireEvent.press(screen.getByRole("switch", { name: "Morning digest" }));
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked(),
+  );
+
+  finishDisable();
+  await waitFor(() => expect(enableRoutine).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked();
+
+  finishEnable();
+  await waitFor(() => expect(listRoutines).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("switch", { name: "Morning digest" })).toBeChecked();
+});
+
+test("when the pause list won't load, the routines wait for it rather than read as on", async () => {
+  jest.mocked(listPausedScheduledChats).mockRejectedValue(new Error("down"));
+  await renderTab();
+
+  expect(await screen.findByText("Some activity didn't load.")).toBeOnTheScreen();
+  expect(screen.queryByRole("switch", { name: "Morning digest" })).toBeNull();
+
+  jest.mocked(listPausedScheduledChats).mockResolvedValue([]);
+  await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+
+  expect(await screen.findByRole("switch", { name: "Morning digest" })).toBeChecked();
+});
+
+test("a routine's times name the account's zone when the phone is elsewhere", async () => {
+  jest.mocked(getTimezone).mockResolvedValue({ timezone: "Pacific/Chatham" });
+  jest.mocked(listRoutineRuns).mockResolvedValue([]);
+  await renderTab();
+
+  await fireEvent.press(await screen.findByText("Morning digest"));
+
+  expect(await screen.findByText(/Weekdays at 9:00.*\(Pacific\/Chatham\)$/)).toBeOnTheScreen();
+});
+
 test("a switch that fails goes back and says so", async () => {
   jest.mocked(disableRoutine).mockRejectedValue(new Error("down"));
   await renderTab();
@@ -235,7 +298,9 @@ test("switching on a proposal with open questions takes it to the chat", async (
 });
 
 test("swiping a routine away deletes it", async () => {
-  jest.mocked(deleteRoutine).mockResolvedValue(undefined);
+  jest.mocked(deleteRoutine).mockImplementation(async () => {
+    jest.mocked(listRoutines).mockResolvedValue([report]);
+  });
   await renderTab();
 
   await fireEvent.press(await screen.findByRole("button", { name: "Delete Morning digest" }));

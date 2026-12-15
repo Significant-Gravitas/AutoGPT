@@ -1,4 +1,4 @@
-import { cadenceText, routineRows } from "../routineHelpers";
+import { cadenceText, routineRows, scheduleZone } from "../routineHelpers";
 
 const routine = {
   id: "r",
@@ -23,6 +23,24 @@ describe("cadenceText", () => {
     expect(cadenceText({ crons: ["0 9 * * 1", "0 9 * * 3"], run_at: null })).toBe(
       "On a custom schedule",
     );
+  });
+});
+
+describe("scheduleZone", () => {
+  it("names the account's zone only when the phone is in another", () => {
+    expect(scheduleZone("Europe/London", "Europe/London")).toBeNull();
+    expect(scheduleZone("America/New_York", "Europe/London")).toBe("America/New_York");
+    expect(scheduleZone("not-set", "Europe/London")).toBe("UTC");
+    expect(scheduleZone("not-set", "UTC")).toBeNull();
+  });
+
+  it("labels repeating times but not a one-off instant", () => {
+    expect(cadenceText({ crons: ["0 9 * * *"], run_at: null }, "America/New_York")).toMatch(
+      /^Every day at 9:00.* \(America\/New_York\)$/,
+    );
+    expect(
+      cadenceText({ crons: [], run_at: "2026-12-20T09:00:00Z" }, "America/New_York"),
+    ).not.toMatch(/New_York/);
   });
 });
 

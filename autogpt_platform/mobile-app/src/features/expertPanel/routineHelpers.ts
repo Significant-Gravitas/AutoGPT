@@ -13,16 +13,26 @@ export interface RoutineRow {
   /** Why a failure streak stopped it; null while it runs or is off. */
   pausedSummary: string | null;
   detail: string;
+  /** When it runs, in words. */
+  cadence: string;
 }
 
 interface RoutineRowsArgs {
   routines: Routine[];
   followups: ScheduleInfo[];
   paused: PausedScheduledChat[];
+  /** The zone its times are set in, when it isn't the phone's; see `scheduleZone`. */
+  zone?: string | null;
   now?: Date;
 }
 
-export function routineRows({ routines, followups, paused, now = new Date() }: RoutineRowsArgs) {
+export function routineRows({
+  routines,
+  followups,
+  paused,
+  zone = null,
+  now = new Date(),
+}: RoutineRowsArgs) {
   return routines.map((routine): RoutineRow => {
     const pausedSummary =
       routine.enabled
@@ -32,6 +42,7 @@ export function routineRows({ routines, followups, paused, now = new Date() }: R
       routine,
       pausedSummary,
       detail: pausedSummary ?? stateText(routine, nextRun(routine.id, followups), now),
+      cadence: cadenceText(routine, zone),
     };
   });
 }
@@ -56,8 +67,21 @@ function nextRun(routineID: string, followups: ScheduleInfo[]) {
   return times[0] ?? null;
 }
 
-/** "Every day at 9:00 AM", "Weekdays at 8:30 AM and 1:00 PM", "Once, 3 Jan 9:00 AM". */
-export function cadenceText(routine: Pick<Routine, "crons" | "run_at">) {
+/**
+ * The zone a routine's repeating times are kept in, or null when the phone is
+ * already in it. The server sets them in the account's zone, or UTC before one
+ * was chosen.
+ */
+export function scheduleZone(accountZone: string, phoneZone: string) {
+  const zone = accountZone && accountZone !== "not-set" ? accountZone : "UTC";
+  return zone === phoneZone ? null : zone;
+}
+
+/**
+ * "Every day at 9:00 AM", "Weekdays at 8:30 AM and 1:00 PM", "Once, 3 Jan 9:00 AM".
+ * Repeating times read in *zone* when given; a one-off is an instant, shown in the phone's.
+ */
+export function cadenceText(routine: Pick<Routine, "crons" | "run_at">, zone?: string | null) {
   if (routine.run_at) {
     const at = new Date(routine.run_at);
     if (Number.isNaN(at.getTime())) return "Once";
@@ -72,7 +96,8 @@ export function cadenceText(routine: Pick<Routine, "crons" | "run_at">) {
   const days = new Set(crons.map((cron) => cron.days));
   if (days.size > 1) return "On a custom schedule";
   const times = crons.map((cron) => clock(cron.hour, cron.minute)).join(" and ");
-  return `${daysText(crons[0].days)} at ${times}`;
+  const cadence = `${daysText(crons[0].days)} at ${times}`;
+  return zone ? `${cadence} (${zone})` : cadence;
 }
 
 interface DailyCron {

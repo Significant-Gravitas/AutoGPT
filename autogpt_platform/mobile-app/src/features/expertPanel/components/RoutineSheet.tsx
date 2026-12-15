@@ -7,7 +7,7 @@ import { BottomSheet } from "@/features/connections/components/BottomSheet";
 import type { Routine } from "@/lib/api/routines";
 import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 
-import { cadenceText, editRoutineText, needsAnswers, type RoutineRow } from "../routineHelpers";
+import { editRoutineText, needsAnswers, type RoutineRow } from "../routineHelpers";
 import { useRoutineRuns } from "../useRoutineRuns";
 import { RoutineRunRow } from "./RoutineRunRow";
 
@@ -84,7 +84,7 @@ export function RoutineSheet({
             {routine.title}
           </Text>
           <Text style={[styles.muted, row.pausedSummary ? styles.error : null]}>
-            {`${row.detail} · ${cadenceText(routine)}`}
+            {`${row.detail} · ${row.cadence}`}
           </Text>
         </View>
         {row.pausedSummary ? (

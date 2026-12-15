@@ -32,6 +32,7 @@ export default function ChatScreen() {
     closeFiles,
     draft,
     compose,
+    clearDraft,
   } = useChatScreen(sessionId);
   const styles = useStyles();
   const colors = useColors();
@@ -57,6 +58,7 @@ export default function ChatScreen() {
           isCached={isCached}
           recipientName={recipientName}
           draft={draft}
+          onDraftSent={clearDraft}
         />
       );
     }
