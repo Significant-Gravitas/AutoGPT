@@ -82,14 +82,26 @@ def extract_substitutions(command: str):
             if ch == "$" and i + 1 < n and command[i + 1] == "(":
                 depth = 1
                 j = i + 2
+                sub_single = False
+                sub_double = False
                 while j < n and depth > 0:
-                    if command[j] == "\\" and j + 1 < n:
+                    c = command[j]
+                    if c == "\\" and not sub_single and j + 1 < n:
                         j += 2
                         continue
-                    if command[j] == "(":
-                        depth += 1
-                    elif command[j] == ")":
-                        depth -= 1
+                    if c == "'" and not sub_double:
+                        sub_single = not sub_single
+                        j += 1
+                        continue
+                    if c == '"' and not sub_single:
+                        sub_double = not sub_double
+                        j += 1
+                        continue
+                    if not sub_single and not sub_double:
+                        if c == "(":
+                            depth += 1
+                        elif c == ")":
+                            depth -= 1
                     j += 1
                 if depth == 0:
                     subs.append(command[i + 2 : j - 1])

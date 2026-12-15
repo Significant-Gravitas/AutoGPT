@@ -172,6 +172,7 @@ class WorkerFlagsTest(unittest.TestCase):
             "gh pr comment 123 --body 'Use os.environ to load this setting'",
             "git commit -m 'fix process.env and ~/.ssh/config doc'",
             "rg -n 'os\\.environ' autogpt_platform/backend",
+            "printf '%s\\n' \"$(printf '%s' ')')\"",
         ]
         for cmd in allowed:
             with self.subTest(cmd=cmd):
