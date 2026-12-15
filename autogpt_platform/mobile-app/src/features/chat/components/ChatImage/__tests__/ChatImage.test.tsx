@@ -89,6 +89,20 @@ it.each([
   ["data:image/png;base64,AAAA"],
   ["/relative.png"],
   ["javascript:alert(1)"],
+  ["https://trusted.example.com\\@evil.example.com/a.png"],
+  ["https://user@evil.example.com/a.png"],
+  ["https://trusted.example.com @evil.example.com/a.png"],
+  ["https://evil.example.com%2f@trusted.example.com/a.png"],
+  ["https://trusted.example.com/a.png\nhttps://evil.example.com"],
+  ["https://trusted.example.com/a\u0000.png"],
 ])("leaves %s as its alt text", (uri) => {
   expect(chatImageSource(uri)).toBeNull();
+});
+
+it("names the host the image is fetched from", () => {
+  expect(chatImageSource("https://Images.Example.com:8443/cat.png?u=a@b#x")).toEqual({
+    kind: "web",
+    uri: "https://Images.Example.com:8443/cat.png?u=a@b#x",
+    host: "images.example.com",
+  });
 });
