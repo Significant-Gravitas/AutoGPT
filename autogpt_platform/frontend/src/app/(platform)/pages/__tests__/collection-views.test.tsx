@@ -610,7 +610,7 @@ test("the activity section lists who changed what and opens a changed row", asyn
 test("a button in the row panel reads its field one link away", async () => {
   serve();
   const started: unknown[] = [];
-  let finished = false;
+  let checks = 0;
   server.use(
     http.get("/api/proxy/api/collections/ideas", () =>
       HttpResponse.json({
@@ -648,13 +648,14 @@ test("a button in the row panel reads its field one link away", async () => {
       },
     ),
     http.get("/api/proxy/api/graphs/graph-draft/executions/run-1", () => {
-      finished = true;
+      checks += 1;
       return HttpResponse.json({ id: "run-1", status: "COMPLETED" });
     }),
   );
+  const user = pollUnderTestClock();
   render(<PageViewPage />);
 
-  await userEvent.click(
+  await user.click(
     (
       await screen.findAllByRole("button", {
         name: "Open cohort retention chart",
@@ -662,7 +663,7 @@ test("a button in the row panel reads its field one link away", async () => {
     )[0],
   );
   const panel = within(await screen.findByRole("dialog"));
-  await userEvent.click(
+  await user.click(
     await panel.findByRole("button", { name: "Draft: cohort retention chart" }),
   );
 
@@ -671,8 +672,8 @@ test("a button in the row panel reads its field one link away", async () => {
       { inputs: { keyword: "cohort retention chart", site: "tidewell.com" } },
     ]),
   );
-  // Follow the run to its end, so its two-second poll isn't left for teardown.
-  await waitFor(() => expect(finished).toBe(true), { timeout: 8_000 });
+  // Follow the run to its end, its first check, so no poll is left for teardown.
+  await untilPolled(() => expect(checks).toBe(1));
   await waitFor(() =>
     expect(
       panel

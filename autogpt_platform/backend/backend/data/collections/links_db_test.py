@@ -868,7 +868,9 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
     monkeypatch.setattr(db, "_one", link_again_once_the_delete_waits_on_the_deal)
     monkeypatch.setattr(links, "delete_rows", delete_noting_failures)
     try:
-        deleted = db.delete_rows(user_id, "Companies", keys=["tidewell.com"])
+        deleted = db.delete_rows(
+            user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+        )
         assert await asyncio.wait_for(deleted, timeout=30) == 1
         await asyncio.wait_for(editing[0], timeout=10)
     finally:
@@ -994,6 +996,67 @@ async def test_an_edit_of_a_linking_row_and_its_targets_delete_do_not_deadlock(
     after = await db.get_row(user_id, "Deals", row_id=deal.id)
     assert after is not None
     assert (after.values["company"], after.values["stage"]) == (None, "Won")
+
+
+async def test_two_deletes_whose_rows_link_into_each_other_s_collection_both_finish(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    await db.create_collection(
+        user_id, "Alpha", [FieldSpec(name="a", type=TEXT)], "a", writer=OWNER
+    )
+    await db.create_collection(
+        user_id,
+        "Beta",
+        [
+            FieldSpec(name="b", type=TEXT),
+            FieldSpec(name="alpha", type=LINK, target="Alpha"),
+        ],
+        "b",
+        writer=OWNER,
+    )
+    beta = SchemaChange(add_fields=[FieldSpec(name="beta", type=LINK, target="Beta")])
+    await db.change_schema(user_id, "Alpha", beta, writer=OWNER)
+    await db.write_rows(user_id, "Alpha", [{"a": "A1"}, {"a": "A2"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Beta", [{"b": "B1", "alpha": "A1"}, {"b": "B2"}], writer=SYNC
+    )
+    await db.update_row(user_id, "Alpha", {"beta": "B2"}, writer=SYNC, key="A2")
+    real_share, real_delete = links._share_collections, links.delete_rows
+    both_hold_their_own = asyncio.Barrier(2)
+    shared: list[set[str]] = []
+    failed: list[Exception] = []
+
+    async def share_once_both_hold_their_own(tx: Any, row_ids: set[str]) -> None:
+        # Each delete holds its own collection, then asks for the other's.
+        shared.append(row_ids)
+        if len(shared) <= 2:
+            await asyncio.wait_for(both_hold_their_own.wait(), timeout=10)
+        await real_share(tx, row_ids)
+
+    async def delete_noting_failures(*args: Any, **kwargs: Any) -> int:
+        try:
+            return await real_delete(*args, **kwargs)
+        except Exception as e:
+            failed.append(e)
+            raise
+
+    monkeypatch.setattr(links, "_share_collections", share_once_both_hold_their_own)
+    monkeypatch.setattr(links, "delete_rows", delete_noting_failures)
+    deletes = [
+        asyncio.create_task(db.delete_rows(user_id, name, keys=[key], writer=SYNC))
+        for name, key in (("Alpha", "A1"), ("Beta", "B2"))
+    ]
+    try:
+        assert await asyncio.wait_for(asyncio.gather(*deletes), timeout=30) == [1, 1]
+    finally:
+        await _settle(deletes)
+
+    (deadlocked,) = failed
+    assert isinstance(deadlocked, RawQueryError) and deadlocked.meta["code"] == "40P01"
+    b1 = await db.get_row(user_id, "Beta", key="B1")
+    a2 = await db.get_row(user_id, "Alpha", key="A2")
+    assert b1 is not None and a2 is not None
+    assert (b1.values["alpha"], a2.values["beta"]) == (None, None)
 
 
 async def test_a_hop_whose_collection_is_gone_is_left_out(

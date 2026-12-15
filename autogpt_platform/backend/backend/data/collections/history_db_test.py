@@ -362,6 +362,19 @@ async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str)
     assert sorted(r.values["line"] for r in page.rows) == ["Customs fee", "Freight"]
 
 
+async def test_a_row_named_by_id_is_read_even_with_a_key_its_collection_lacks(
+    user_id: str,
+):
+    notes = await db.create_collection(
+        user_id, "Notes", [FieldSpec(name="note", type=TEXT)], writer=OWNER
+    )
+    row = await db.add_row(user_id, notes.id, {"note": "Call the bank"})
+
+    detail = await db.row_detail(user_id, notes.id, key="N-1", row_id=row.id)
+
+    assert detail is not None and detail.row.id == row.id
+
+
 async def test_notes_are_kept_newest_first_capped_and_only_the_owners(
     user_id: str, ledger: str, monkeypatch: pytest.MonkeyPatch
 ):

@@ -278,8 +278,10 @@ async def row_detail(
     found = await _find(user_id, collection)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
+    # An id wins over a key, as in get_row.
+    key = None if row_id else _lookup_key(found, key)
     row = await CollectionRow.prisma().find_first(
-        where=_row_where(user_id, found.id, key=_lookup_key(found, key), row_id=row_id)
+        where=_row_where(user_id, found.id, key=key, row_id=row_id)
     )
     if row is None:
         return None

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from backend.api.features.pages.design import MAX_SECTIONS, PageDesign
 from backend.api.features.pages.resolve import resolve_page
 from backend.api.features.pages.resolved import (
+    PageCollectionActivity,
     PageCollectionBoard,
     PageCollectionCards,
     PageCollectionChart,
@@ -31,7 +32,13 @@ from backend.api.features.pages.service import (
 )
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
-from backend.data.collections.model import CollectionRowRecord
+from backend.data.collections.model import (
+    OWNER,
+    CollectionRowRecord,
+    FieldChange,
+    RowChange,
+)
+from backend.data.collections.titles import UNTITLED, title_text
 from backend.data.db_accessors import pages_db
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -319,7 +326,43 @@ def _outside_parts(page: ResolvedPage) -> list[Any]:
         elif isinstance(s, (PageCollectionNumbers, PageCollectionChart)):
             parts.append(s.block)
             parts += _outside_names(s, [])
+        elif isinstance(s, PageCollectionActivity):
+            parts += _outside_changes(s.changes)
+            parts += [c.options for c in s.columns if c.options]
+            # A change keeps the name its field had then, or a removed field's.
+            named = {name for change in s.changes for name in change.changes}
+            gone = sorted(named - {c.field for c in s.columns})
+            parts += _outside_names(s, _outside_fields(*s.columns) + gone)
     return parts
+
+
+def _outside_changes(changes: list[RowChange]) -> list[Any]:
+    """An activity's titles and values but what the owner typed in the app: the
+    value an edit of theirs replaced may be a workflow's, as may one they accepted."""
+    typed = [
+        c.new
+        for change in changes
+        for c in change.changes.values()
+        if _typed(change, c) and c.new is not None
+    ]
+    mine = {UNTITLED} | {t for v in typed for t in (str(v), title_text(v)) if t}
+    parts: list[Any] = [ch.row_title for ch in changes if ch.row_title not in mine]
+    return parts + [
+        v
+        for change in changes
+        for c in change.changes.values()
+        for v in ((c.old,) if _typed(change, c) else (c.old, c.new))
+        if v is not None
+    ]
+
+
+def _typed(change: RowChange, value: FieldChange) -> bool:
+    """Whether the owner typed *value* in the app; a link's shows other rows' titles."""
+    return (
+        change.writer == OWNER
+        and change.kind in ("created", "changed")
+        and value.stored is None
+    )
 
 
 def _outside_names(
@@ -329,6 +372,7 @@ def _outside_names(
         | PageCollectionBoard
         | PageCollectionNumbers
         | PageCollectionChart
+        | PageCollectionActivity
     ),
     fields: list[str],
 ) -> list[list[str]]:

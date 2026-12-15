@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from backend.api.features.pages.resolved import (
+    PageCollectionActivity,
     PageCollectionBoard,
     PageCollectionCards,
     PageCollectionChart,
@@ -18,10 +19,15 @@ from backend.copilot.gate.subject import NO_OP
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.render_ui_models import StatItem, StatsBlock
 from backend.data.collections.model import (
+    OWNER,
+    ChangeKind,
     CollectionRowRecord,
+    FieldChange,
     FieldType,
     HeldFrom,
     LinkRef,
+    RowChange,
+    StoredChange,
 )
 
 from . import flag_disabled_tools, get_available_tools
@@ -306,6 +312,66 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
     names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
     expected = [["Pipeline", "deal"], ["Pipeline", "stage", "deal"], ["Pipeline"]]
     assert names == (expected if from_outside else [])
+
+
+def test_an_activity_declares_all_but_the_values_its_owner_typed() -> None:
+    workflow = "workflow:g1"
+    changes = [
+        _change(OWNER, "created", "Ana's deal", deal="Ana's deal", note="Call Ana"),
+        _change(workflow, "created", "Lumen lead", memo="From the form"),
+        _change(
+            OWNER,
+            "changed",
+            "Lumen lead",
+            memo=FieldChange(old="From the form", new="Met them"),
+        ),
+        _change(OWNER, "accepted", "Lumen lead", note="Suggested follow-up"),
+        _change(
+            OWNER,
+            "changed",
+            "Ana's deal",
+            company=FieldChange(new="Bolt Logistics", stored=StoredChange(new="c9")),
+        ),
+        _change(workflow, "changed", "Lumen lead", dropped="Old import"),
+    ]
+    activity = PageCollectionActivity(
+        kind="collection_activity",
+        index=0,
+        collection_id="c1",
+        collection_name="Pipeline",
+        columns=[
+            PageTableColumn(field=f, type=FieldType.TEXT)
+            for f in ("deal", "note", "memo", "company")
+        ],
+        changes=changes,
+    )
+
+    parts = _outside_parts(ResolvedPage(title="Deals", sections=[activity]))
+
+    text = str(parts)
+    # A workflow's title and values, the value an owner's edit replaced, a value
+    # they accepted, a link's title, and a removed field's value.
+    shown = ["Lumen lead", "From the form", "Suggested follow-up", "Bolt Logistics"]
+    assert [v for v in (*shown, "Old import") if v not in text] == []
+    assert [v for v in ("Ana's deal", "Call Ana", "Met them") if v in text] == []
+    assert ["dropped"] in parts
+
+
+def _change(
+    writer: str, kind: ChangeKind, title: str, **values: FieldChange | str
+) -> RowChange:
+    return RowChange(
+        id=f"{kind}-{title}",
+        at=datetime.now(UTC),
+        row_id=title,
+        row_title=title,
+        writer=writer,
+        kind=kind,
+        changes={
+            name: v if isinstance(v, FieldChange) else FieldChange(new=v)
+            for name, v in values.items()
+        },
+    )
 
 
 def test_learned_card_options_are_judged_even_when_no_row_matches() -> None:

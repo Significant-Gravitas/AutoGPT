@@ -7,6 +7,7 @@ import {
   type TableColumn,
   type TableRow,
 } from "../CollectionTable/helpers";
+import { isStoredTime } from "../CollectionTable/times";
 
 // History keeps whole values; a line shows the start of a long one.
 const SHOWN_CHARS = 200;
@@ -96,16 +97,21 @@ function asList(value: unknown): unknown[] {
 
 function shown(column: TableColumn | undefined, value: unknown) {
   if (value === null || value === undefined || value === "") return "nothing";
-  // History keeps a value as written: "no", from before the field was a
-  // checkbox, and a whole address, where a table cell shows only its host.
+  // History keeps values as written: "no" from before a checkbox, a whole address
+  // where a cell shows its host, and text from before a date that is no time.
   const text =
     column?.type === "link"
       ? asList(value).map(String).join(", ")
       : column &&
           column.type !== "text.url" &&
-          (column.type !== "checkbox" || typeof value === "boolean")
+          (column.type !== "checkbox" || typeof value === "boolean") &&
+          !isInvalidTime(value)
         ? cellText(column, value)
         : String(value);
   if (text.length > SHOWN_CHARS) return `${text.slice(0, SHOWN_CHARS)}\u2026`;
   return text || "nothing";
+}
+
+function isInvalidTime(value: unknown) {
+  return isStoredTime(value) && Number.isNaN(Date.parse(value));
 }
