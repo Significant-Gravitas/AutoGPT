@@ -1258,6 +1258,7 @@ class TestRegressionStore:
         # Graph lookup must filter by userId
         mock_graph = MagicMock()
         mock_graph.id = GRAPH_ID
+        mock_graph.userId = USER_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)
@@ -2174,6 +2175,7 @@ class TestPR15MarketplaceOrg:
 
         mock_graph = MagicMock()
         mock_graph.id = GRAPH_ID
+        mock_graph.userId = USER_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)

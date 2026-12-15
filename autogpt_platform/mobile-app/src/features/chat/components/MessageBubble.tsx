@@ -15,6 +15,7 @@ import { NoticeCard } from "./NoticeCard/NoticeCard";
 import { OnboardingCard } from "./OnboardingCard/OnboardingCard";
 import { SetupCard } from "./SetupCard/SetupCard";
 import { StepsBlock } from "./StepsBlock";
+import { VisualAnswer } from "./VisualAnswer/VisualAnswer";
 
 interface Props {
   message: UIMessage;
@@ -103,6 +104,17 @@ export function MessageBubble({
         }
         if (block.kind === "desktop") {
           return <DesktopCard key={block.key} link={block.link} expertID={expertID} />;
+        }
+        if (block.kind === "visual") {
+          return (
+            <VisualAnswer
+              key={block.key}
+              blocks={block.blocks}
+              replyText={replyText}
+              isBusy={isBusy}
+              onSend={onSend}
+            />
+          );
         }
         if (block.kind === "steps") {
           return <StepsBlock key={block.key} steps={block.steps} />;
