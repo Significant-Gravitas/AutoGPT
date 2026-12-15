@@ -181,29 +181,44 @@ async def test_a_skipped_take_resent_from_the_browser_starts_again(user_id: str)
 
 
 @pytest.mark.parametrize(
-    ("part_index", "claim"),
+    ("part_index", "claim", "resent"),
     [
-        (0, (db, "start_dump")),
-        (0, (routes.storage, "claim_recording_slot")),
-        (1, (routes.storage, "append_part")),
+        (0, (db, "start_dump"), False),
+        (0, (routes.storage, "claim_recording_slot"), False),
+        (1, (routes.storage, "append_part"), False),
+        (1, (routes.storage, "append_part"), True),
     ],
-    ids=["first part, before the row", "first part, before its slot", "next part"],
+    ids=[
+        "first part, before the row",
+        "first part, before its slot",
+        "next part",
+        "next part, resent",
+    ],
 )
 async def test_a_late_part_landing_after_the_discard_gives_back_what_it_claimed(
-    user_id: str, mocker: MockerFixture, part_index: int, claim: tuple[object, str]
+    user_id: str,
+    mocker: MockerFixture,
+    part_index: int,
+    claim: tuple[object, str],
+    resent: bool,
 ):
     """The part passed its discard check just before the user threw the take away,
-    and gives back the row, the buffer and the open-recording slot it then takes."""
-    upload, resume = await _late_part_held_before(user_id, mocker, claim, part_index)
+    and gives back the row, the buffer and the open-recording slot it then takes.
+    A part resending the take on purpose keeps its buffer, and the slot with it."""
+    upload, resume = await _late_part_held_before(
+        user_id, mocker, claim, part_index, resent
+    )
 
     await routes.discard_brain_dump(user_id=user_id, recording_id="rec-voice")
     resume.set()
 
-    assert await _status_of(upload) == 409
-    assert await routes.storage.buffered_size(user_id, "rec-voice") == 0
+    assert await _status_of(upload) == (200 if resent else 409)
     redis = await redis_client.get_redis_async()
     live = routes.storage._live_recordings_key(user_id)
-    assert await redis.zscore(live, "rec-voice") is None
+    buffered = await routes.storage.buffered_size(user_id, "rec-voice") > 0
+    held = await redis.zscore(live, "rec-voice") is not None
+    await routes.storage.discard_parts(user_id, "rec-voice")
+    assert (buffered, held) == (resent, resent)
     response = await service.finalize_typed_dump(
         user_id, "rec-typed", TYPED_TEXT, BackgroundTasks()
     )
@@ -369,6 +384,7 @@ async def _late_part_held_before(
     mocker: MockerFixture,
     claim: tuple[object, str] = (db, "start_dump"),
     part_index: int = 0,
+    resent: bool = False,
 ) -> tuple[asyncio.Task, asyncio.Event]:
     """Upload a part of ``rec-voice`` and hold it just before ``claim``, by
     default part 0 before the row's."""
@@ -383,7 +399,7 @@ async def _late_part_held_before(
 
     mocker.patch.object(owner, name, new=held_claim)
     upload = asyncio.create_task(
-        _upload_part(user_id, "rec-voice", part_index=part_index)
+        _upload_part(user_id, "rec-voice", resent=resent, part_index=part_index)
     )
     await asyncio.wait_for(checked.wait(), timeout=5)
     return upload, claim_row

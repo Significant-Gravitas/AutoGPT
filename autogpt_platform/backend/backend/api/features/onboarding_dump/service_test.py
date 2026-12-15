@@ -679,6 +679,37 @@ async def test_two_concurrent_voice_finalizes_only_process_the_take_once(
 
 
 @pytest.mark.asyncio
+async def test_a_finalize_retry_keeps_the_parts_the_running_finalize_reads(
+    dumps: DumpStore, storage_mocks: dict[str, AsyncMock]
+):
+    """``transcribing`` is claimed before the parts are assembled, so a retry
+    that reads it leaves them to the finalize that claimed it."""
+    await start_voice_take(dumps)
+    assembling, resume = asyncio.Event(), asyncio.Event()
+
+    async def held_assemble(*_: str) -> bytes:
+        assembling.set()
+        await asyncio.wait_for(resume.wait(), timeout=5)
+        return b"opus-audio-bytes"
+
+    storage_mocks["assemble_parts"].side_effect = held_assemble
+    first = asyncio.create_task(finalize_voice())
+    await asyncio.wait_for(assembling.wait(), timeout=5)
+    try:
+        retry = await service.finalize_voice_dump(
+            USER_ID, RECORDING_ID, 12.0, None, BackgroundTasks()
+        )
+        storage_mocks["discard_parts"].assert_not_awaited()
+    finally:
+        resume.set()
+        await first
+
+    assert retry.status == BrainDumpStatus.transcribing
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+
+
+@pytest.mark.asyncio
 async def test_two_concurrent_typed_finalizes_only_queue_one_pipeline(
     mocker: MockerFixture,
     dumps: DumpStore,

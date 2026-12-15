@@ -114,9 +114,10 @@ async def finalize_voice_dump(
             BrainDumpStatus.completed,
         )
     ):
-        # The audio is stored, so parts a retry replayed first only hold a
-        # buffer and a slot.
-        await storage.discard_parts(user_id, recording_id)
+        # Past ``transcribing`` the audio is stored, so parts a retry replayed
+        # first only hold a buffer and a slot. Before that, they are the input.
+        if existing.status != BrainDumpStatus.transcribing:
+            await storage.discard_parts(user_id, recording_id)
         return _pipeline_response(
             existing.status, existing.transcript, BrainDumpInputMode.voice
         )

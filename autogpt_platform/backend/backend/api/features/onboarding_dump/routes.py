@@ -138,13 +138,7 @@ async def upload_brain_dump_part(
     if not await storage.claim_recording_slot(
         user_id, recording_id, MAX_OPEN_RECORDINGS
     ):
-        raise fastapi.HTTPException(
-            status_code=429,
-            detail=(
-                f"You have {MAX_OPEN_RECORDINGS} recordings in progress. "
-                "Finish or discard one before starting another."
-            ),
-        )
+        raise _too_many_open_recordings()
 
     if part_index == 0:
         await db.start_dump(user_id, recording_id, BrainDumpInputMode.voice)
@@ -152,6 +146,13 @@ async def upload_brain_dump_part(
     cumulative = await storage.append_part(
         user_id, recording_id, part_index, b"".join(chunks)
     )
+    # A discard between the claim above and this write released the slot, and a
+    # resent part reads no mark, so the buffer the write made claims it again.
+    if not await storage.claim_recording_slot(
+        user_id, recording_id, MAX_OPEN_RECORDINGS
+    ):
+        await storage.discard_parts(user_id, recording_id)
+        raise _too_many_open_recordings()
     # A discard marks before it releases, and this reads the mark after writing,
     # so a discard landing since the check above is seen by one of the two.
     if not resent and await storage.was_discarded(user_id, recording_id):
@@ -179,6 +180,16 @@ async def upload_brain_dump_part(
         part_index=part_index,
         received_bytes=total,
         total_bytes=cumulative,
+    )
+
+
+def _too_many_open_recordings() -> fastapi.HTTPException:
+    return fastapi.HTTPException(
+        status_code=429,
+        detail=(
+            f"You have {MAX_OPEN_RECORDINGS} recordings in progress. "
+            "Finish or discard one before starting another."
+        ),
     )
 
 
