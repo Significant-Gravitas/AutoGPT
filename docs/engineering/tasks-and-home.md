@@ -870,7 +870,12 @@ turn). A card parked in a later turn never joins an older group.
   tool with no allowlist (a held read's) keeps every argument; both store
   `shown` as null, as a row written before the allowlist reads. The
   frontend shows `shown` when it is present (`shownFieldKeys`, and the chain
-  row's copy of the card), else every argument as before.
+  row's copy of the card), else every argument as before. The mobile app's
+  approval tray reads the same payload and follows the same rules
+  (`mobile-app/src/features/chat/components/ApprovalQueue/helpers.ts`,
+  `fieldRows`): the `shown` arguments, an id only as its name, and a
+  schedule only in words (a cron in the expert panel's words, "Every Monday
+  at 8:00 AM", or "On a custom schedule").
 
   The stored `arguments` stay whole. A held call lost from Redis is rebuilt
   from them (`held._from_row`) and runs only if they hash back to the review
@@ -920,7 +925,8 @@ turn). A card parked in a later turn never joins an older group.
   something you would not want sent there, ..."). Every surface then words
   it the same way (`gate/supervisor_words.py::supervisor_line` for Home's
   attention rows and a linked channel's card, `supervisorLine` in the
-  frontend for the chat's card and Home's approval cards): scope shows the
+  frontend for the chat's card and Home's approval cards, and in the mobile
+  app for its approval tray): scope shows the
   question alone, with "Want me to go ahead?" added if the line is not a
   question; risk shows "Not sure this is safe." and the sentence. No doubt
   means the LLM decided alone (Jev off, timed out or failed, on the

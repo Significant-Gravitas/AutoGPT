@@ -5,6 +5,7 @@ import type {
   ReviewResult,
   RuleScope,
 } from "@/lib/api/reviews";
+import { cadenceText } from "@/features/expertPanel/routineHelpers";
 import { OTTO_NAME } from "@/lib/otto";
 
 // Held calls in a chat; any other review belongs to a workflow run.
@@ -16,8 +17,16 @@ const REDACTED = "[redacted]";
 const LIST_MAX = 5;
 const LIST_SHOWN = 3;
 const PREVIEW_FIELDS = 2;
+// As the server and the web word a supervisor's reason (backend
+// gate/supervisor_words.py, the web's supervisorLine.ts).
+const SAFE = "Not sure this is safe";
+const GO_AHEAD = "Want me to go ahead?";
+const CHECK_FIRST = "I want to check this with you before I go ahead.";
 
 export type CardStatus = "idle" | "approving" | "rejecting";
+
+/** What the supervisor's ask doubts: going beyond the request, or a risk. */
+export type Doubt = "scope" | "risk";
 
 export interface ApprovalSpend {
   estimate: number;
@@ -39,6 +48,9 @@ export interface ApprovalItem {
   toolName: string;
   args: Record<string, unknown>;
   fields: { key: string; label: string; format: string | null }[];
+  /** The inputs the card shows, in order (the server's allowlist for the tool);
+   *  null on a request stored before it, which shows every input. */
+  shown: string[] | null;
   clipped: string[];
   references: { key: string; id: string; name: string | null }[];
   /** How many ids each referenced argument held; the server names only the first few. */
@@ -46,6 +58,10 @@ export interface ApprovalItem {
   subject: { kind: string; name: string; irreversible: boolean };
   reason: string;
   reasonKind: string;
+  /** Null on the model's own verdict and on a request stored before. */
+  doubt: Doubt | null;
+  /** Which supervisor judged ("llm", "jev+llm"); null when no model did. */
+  decidedBy: string | null;
   passage: string | null;
   unjudged: boolean;
   reader: string;
@@ -99,6 +115,7 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
         const key = str(field, "key");
         return key ? [{ key, label: str(field, "label") ?? key, format: str(field, "format") }] : [];
       }),
+    shown: Array.isArray(payload.shown) ? strings(payload.shown) : null,
     clipped: strings(payload.clipped),
     references: asArray(payload.references).flatMap((value) => {
       const ref = asObject(value) ?? {};
@@ -114,6 +131,8 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
     },
     reason: str(payload, "reason") ?? "",
     reasonKind: str(payload, "reason_kind") ?? "mode",
+    doubt: payload.doubt === "scope" || payload.doubt === "risk" ? payload.doubt : null,
+    decidedBy: str(payload, "decided_by"),
     passage: str(payload, "passage"),
     unjudged: payload.judged === false,
     reader: str(payload, "reader") ?? OTTO_NAME,
@@ -157,9 +176,30 @@ export function reasonLine(item: ApprovalItem): string | null {
   if (isHeldRead(item))
     return `It contains instructions aimed at ${item.reader}, so it was held back. ${item.reader} hasn't seen it.`;
   if (!item.reason) return null;
-  if (item.reasonKind === "supervisor") return `Not sure this is safe: ${item.reason}`;
+  if (item.reasonKind === "supervisor")
+    return supervisorLine(item.reason, item.doubt, item.decidedBy);
   if (item.reasonKind === "subject" || item.reasonKind === "rule") return item.reason;
   return null;
+}
+
+/**
+ * A doubt about scope is the expert's own question; a risk keeps "safe". The
+ * model alone names no doubt and writes its reason for engineers, so the card
+ * asks in a plain sentence of its own.
+ */
+export function supervisorLine(reason: string, doubt: Doubt | null, decidedBy: string | null) {
+  if (doubt === "scope") {
+    const sentence = asSentence(reason);
+    return sentence.endsWith("?") ? sentence : `${sentence} ${GO_AHEAD}`;
+  }
+  if (doubt === "risk") return `${SAFE}. ${asSentence(reason)}`;
+  if (decidedBy === "llm") return CHECK_FIRST;
+  return `${SAFE}: ${reason}`;
+}
+
+function asSentence(text: string) {
+  const capital = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`;
 }
 
 export function approveLabel(item: ApprovalItem) {
@@ -263,23 +303,38 @@ export function ruleCopy(rule: ChatRule, scope: RuleScope, item: ApprovalItem, w
 }
 
 /**
- * The inputs a card shows, in order, as label and readable value. A long list
- * is cut short unless `full`, for the sheet that shows the whole request.
+ * The inputs a card shows, in order, as label and readable value: the ones the
+ * server lists for the tool, or every input on a request stored before it did.
+ * A schedule shows only in words. A long list is cut short unless `full`, for
+ * the sheet that shows the whole request.
  */
 export function fieldRows(item: ApprovalItem, { full = false } = {}): FieldRow[] {
   if (isHeldRead(item)) return [];
   const hidden = [...item.headlineKeys, ...(item.preview?.covers ?? [])];
+  const keys = item.shown ? shownKeys(item, item.shown, hidden) : everyKey(item, hidden);
+  return keys.flatMap((key) => {
+    const value = valueText(item, key, full);
+    if (value === null) return [];
+    const label = item.fields.find((field) => field.key === key)?.label ?? humanize(key);
+    return [{ key, label, value }];
+  });
+}
+
+// An id shows only as a name it resolved to, never as itself.
+function shownKeys(item: ApprovalItem, shown: string[], hidden: string[]) {
+  const named = new Set(item.references.filter((ref) => ref.name).map((ref) => ref.key));
+  return [...new Set(shown)].filter(
+    (key) => !hidden.includes(key) && hasValue(item.args[key]) && (!isIdKey(key) || named.has(key)),
+  );
+}
+
+function everyKey(item: ApprovalItem, hidden: string[]) {
   const present = [...new Set([...item.fields.map((f) => f.key), ...Object.keys(item.args)])].filter(
     (key) => !hidden.includes(key) && hasValue(item.args[key]),
   );
   const referenced = new Set(item.references.map((ref) => ref.key));
   const named = present.filter((key) => !isIdKey(key) || referenced.has(key));
-  const keys = named.length > 0 || item.headline.object ? named : present;
-  return keys.map((key) => ({
-    key,
-    label: item.fields.find((field) => field.key === key)?.label ?? humanize(key),
-    value: valueText(item, key, full),
-  }));
+  return named.length > 0 || item.headline.object ? named : present;
 }
 
 /** A line or two under the headline: the first inputs, or the cost. */
@@ -303,12 +358,15 @@ export function fieldCount(count: number) {
   return count === 1 ? "1 field" : `${count} fields`;
 }
 
-function valueText(item: ApprovalItem, key: string, full: boolean) {
+// Null for a schedule these words cannot name: it is left out, never shown raw.
+function valueText(item: ApprovalItem, key: string, full: boolean): string | null {
   const value = item.args[key];
   const refs = item.references.filter((ref) => ref.key === key);
   if (refs.some((ref) => ref.name)) return referenceText(item, key, refs, full);
   const format = item.fields.find((field) => field.key === key)?.format;
-  if (format === "seconds" && typeof value === "number" && value >= 0) return durationText(value);
+  if (format === "seconds")
+    return typeof value === "number" && value >= 0 ? durationText(value) : null;
+  if (format === "cron") return cronText(value);
   if (value === REDACTED) return "Hidden";
   if (Array.isArray(value)) {
     return value.every(isScalar)
@@ -325,23 +383,28 @@ function valueText(item: ApprovalItem, key: string, full: boolean) {
   return item.clipped.includes(key) ? `${text}…` : text;
 }
 
-// The server names only the first few ids. The card counts the rest; the full
-// request lists every id it was sent, by name where it has one.
+// The server names only the first few ids. An id shows only as the name it
+// resolved to; the rest, named or not, are counted.
 function referenceText(
   item: ApprovalItem,
   key: string,
   refs: ApprovalItem["references"],
   full: boolean,
 ) {
-  const names = new Map(refs.map((ref) => [ref.id, ref.name ?? ref.id]));
   const value = item.args[key];
   const ids = Array.isArray(value) && value.every(isScalar) ? value.map(scalarText) : [];
-  const labels =
-    full && ids.length > refs.length
-      ? ids.map((id) => names.get(id) ?? id)
-      : refs.map((ref) => ref.name ?? ref.id);
-  const total = Math.max(item.referenceTotals[key] ?? 0, ids.length, labels.length);
+  const labels = refs.flatMap((ref) => (ref.name ? [ref.name] : []));
+  const total = Math.max(item.referenceTotals[key] ?? 0, ids.length, refs.length);
   return listText(labels, full, total);
+}
+
+// A cron in words, as the expert panel words a routine's; a shape those words
+// cannot name reads "On a custom schedule".
+function cronText(value: unknown) {
+  const crons = (Array.isArray(value) ? value : [value]).filter(
+    (cron): cron is string => typeof cron === "string" && cron.trim() !== "",
+  );
+  return crons.length > 0 ? cadenceText({ crons, run_at: null }) : null;
 }
 
 function listText(values: string[], full: boolean, total = values.length) {
