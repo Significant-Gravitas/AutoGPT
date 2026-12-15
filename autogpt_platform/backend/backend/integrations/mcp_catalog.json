@@ -1064,6 +1064,24 @@
     }
   },
   {
+    "name": "mcp_netlify",
+    "display_name": "Netlify",
+    "description": "List and create Netlify sites, check deploys and traffic, deploy a site, manage environment variables and forms, and start Netlify agent runs.",
+    "mcp_server": {
+      "server_url": "https://mcp.netlify.com/mcp",
+      "documentation_url": "https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/",
+      "setup_instructions": "Sign in with your Netlify account and approve access. Otto acts as you, with your Netlify permissions, so it can deploy sites and change environment variables.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "legacy_server_urls": [
+        "https://netlify-mcp.netlify.app/mcp"
+      ],
+      "icon_id": "netlify"
+    }
+  },
+  {
     "name": "mcp_notion",
     "display_name": "Notion",
     "description": "Search and edit workspace pages and databases.",

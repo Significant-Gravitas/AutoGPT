@@ -448,7 +448,7 @@ merges the website pageviews into the new user:
 | `voice_mode_error` | browser | live | `stage` | The VAD, synthesis or send failed. |
 | `dictation_rejected` | browser | live | — | The transcription API cannot read a recording from the chat composer's mic, and the composer offers Record again in place of Retry. |
 | `dictation_rerecorded` | browser | live | — | A new composer recording starts while that rejection is on screen. |
-| `visual_option_clicked` | browser | live | none | An option card in one of Otto's visual answers is clicked, which sends its title as the user's reply. |
+| `visual_option_clicked` | browser, mobile app | live | none | An option card in one of Otto's visual answers is clicked or tapped, which sends its title as the user's reply. |
 | `experts_section_viewed` | browser | live | — | The marketplace experts shelf renders with results. |
 | `expert_profile_opened` | browser, mobile app | live | `template_id` | An expert profile page opens. In the mobile app, each time its expert page comes to the front. |
 | `hire_started` | browser, mobile app | live | `template_id`, `surface` (`expert_page`; `marketplace_list`, the + on a row of the mobile app's marketplace; `onboarding` was the hire step's, now gone) | A hire button is clicked. The onboarding plan's hires have no click: they are `plan_experts_hired` and `expert_hired` with `via: plan`. |

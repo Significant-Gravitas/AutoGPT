@@ -417,6 +417,30 @@ def test_datadog_offers_a_server_for_each_site():
         assert found is not None and found.name == "mcp_datadog"
 
 
+def test_netlify_env_var_form_and_install_changes_are_irreversible():
+    effects = get_mcp_effect_maps()["mcp_netlify"]
+    assert sorted(effects.irreversible) == sorted(
+        [
+            "netlify-project-services-updater",
+            "netlify-extension-services-updater",
+            "netlify-project-manage-env-vars",
+            "netlify-project-manage-form-submissions",
+            "netlify-project-update-project-name",
+            "netlify-project-update-visitor-access-controls",
+            "netlify-extension-change-extension-installation",
+        ]
+    )
+    assert "netlify-deploy-services-updater" in effects.external
+    assert "netlify-project-services-reader" in effects.read
+
+
+def test_netlify_previous_server_url_still_finds_the_entry():
+    entry = get_mcp_catalog_entry_for_url("https://netlify-mcp.netlify.app/mcp")
+    assert entry is not None and entry.name == "mcp_netlify"
+    current = get_mcp_catalog_entry_for_url("https://mcp.netlify.com/mcp")
+    assert current is not None and current.name == "mcp_netlify"
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server
@@ -668,6 +692,14 @@ def test_a_tool_cannot_carry_two_effects():
             "delete_datadog_dashboard",
             "irreversible",
         ),
+        ("https://mcp.netlify.com/mcp", "netlify-deploy-services-reader", "read"),
+        ("https://mcp.netlify.com/mcp", "netlify-deploy-services-updater", "external"),
+        (
+            "https://netlify-mcp.netlify.app/mcp",
+            "netlify-project-manage-env-vars",
+            "irreversible",
+        ),
+        ("https://mcp.netlify.com/mcp", "not_published", None),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )

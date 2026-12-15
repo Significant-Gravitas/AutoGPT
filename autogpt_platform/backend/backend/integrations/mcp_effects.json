@@ -1769,6 +1769,66 @@
       "cancel_datadog_workflow_instance"
     ]
   },
+  "mcp_netlify": {
+    "source": "https://github.com/netlify/netlify-mcp/tree/main/src/tools",
+    "read": [
+      "get-netlify-coding-context",
+      "get-design-import-job-status",
+      "netlify-open-deployments",
+      "netlify-refresh-deployments",
+      "netlify-open-agent-run",
+      "netlify-refresh-agent-run",
+      "netlify-get-database-setup-steps",
+      "netlify-user-services-reader",
+      "netlify-deploy-services-reader",
+      "netlify-team-services-reader",
+      "netlify-project-services-reader",
+      "netlify-extension-services-reader",
+      "netlify-observability-services-reader",
+      "netlify-agent-runner-services-reader",
+      "netlify-user-get-user",
+      "netlify-deploy-get-deploy",
+      "netlify-deploy-get-deploy-for-site",
+      "netlify-team-get-team",
+      "netlify-team-get-teams",
+      "netlify-team-get-team-env-vars",
+      "netlify-project-get-project",
+      "netlify-project-get-projects",
+      "netlify-project-get-forms-for-project",
+      "netlify-extension-get-extensions",
+      "netlify-extension-get-full-extension-details",
+      "netlify-observability-get-counts",
+      "netlify-observability-get-topk",
+      "netlify-observability-get-timeseries",
+      "netlify-observability-get-request-logs",
+      "netlify-observability-get-request-detail",
+      "netlify-agent-runner-get-run",
+      "netlify-agent-runner-list-runs"
+    ],
+    "external": [
+      "netlify-deploy-services-updater",
+      "netlify-agent-runner-services-updater",
+      "netlify-feedback-services-updater",
+      "netlify-deploy-site",
+      "netlify-submit-feedback",
+      "netlify-answer-agent-run-question",
+      "import-claude-design-from-url",
+      "netlify-project-create-new-project",
+      "netlify-project-update-forms",
+      "netlify-agent-runner-start-run",
+      "netlify-agent-runner-follow-up-run",
+      "netlify-agent-runner-answer-run-question"
+    ],
+    "irreversible": [
+      "netlify-project-services-updater",
+      "netlify-extension-services-updater",
+      "netlify-project-manage-env-vars",
+      "netlify-project-manage-form-submissions",
+      "netlify-project-update-project-name",
+      "netlify-project-update-visitor-access-controls",
+      "netlify-extension-change-extension-installation"
+    ]
+  },
   "mcp_roam": {
     "source": "https://developer.ro.am/docs/integrations/mcp",
     "read": [
