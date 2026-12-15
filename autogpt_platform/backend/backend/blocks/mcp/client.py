@@ -84,6 +84,8 @@ MAX_TOOL_RESULT_BYTES = 8 * 1024 * 1024
 # Said wherever a refused ``tools/call`` reply arrives after the tool ran, so
 # the two sites that refuse one cannot drift apart.
 _MAY_HAVE_RUN = "; the server may already have applied its side effects"
+# One message for every limit hit, so Sentry groups them and `limit` selects one.
+_LIMIT_HIT = "MCP server limit hit"
 _SUPPORTED_AUTH_SCHEMES = {
     "basic": "Basic",
     "bearer": "Bearer",
@@ -315,13 +317,20 @@ class MCPClient:
             )
         except ResponseTooLargeError as e:
             message = f"MCP server reply is too large: {e}"
+            if is_tool_call:
+                message += _MAY_HAVE_RUN
+            _log_limit_hit(
+                "MAX_TOOL_RESULT_BYTES" if is_tool_call else "MAX_REPLY_BYTES",
+                self._server_host,
+                cap_bytes=e.limit,
+                method=payload.get("method"),
+                status=e.status_code,
+            )
             # An oversized body doesn't unsay the status: a credential probe
             # reads it to tell a refusal from a call that merely failed.
             if e.status_code is not None and e.status_code >= 400:
                 refused = HTTPClientError if e.status_code < 500 else HTTPServerError
                 raise refused(message, e.status_code) from e
-            if is_tool_call:
-                message += _MAY_HAVE_RUN
             raise MCPClientError(message) from e
 
     def _decode_reply(self, response: Response, *, strict: bool) -> _Reply:
@@ -885,9 +894,11 @@ class MCPClient:
 
         listed = result["tools"]
         if len(listed) > MAX_TOOLS_PER_SERVER:
-            logger.warning(
-                f"MCP server {self._server_host} listed {len(listed)} tools; "
-                f"keeping the first {MAX_TOOLS_PER_SERVER}"
+            _log_limit_hit(
+                "MAX_TOOLS_PER_SERVER",
+                self._server_host,
+                cap=MAX_TOOLS_PER_SERVER,
+                listed=len(listed),
             )
             listed = listed[:MAX_TOOLS_PER_SERVER]
 
@@ -913,9 +924,11 @@ class MCPClient:
                 )
             )
         if dropped:
-            logger.warning(
-                f"Dropped {len(dropped)} MCP tool(s) from {self._server_host} with an "
-                f"invalid x-mcp-header, first {str(dropped[0])[:100]!r}"
+            _log_limit_hit(
+                "mcp_header_annotations",
+                self._server_host,
+                dropped=len(dropped),
+                first_dropped=str(dropped[0])[:100],
             )
         return tools
 
@@ -929,6 +942,12 @@ class MCPClient:
         if not isinstance(raw, list):
             return []
         if len(raw) > MAX_CONTENT_ITEMS:
+            _log_limit_hit(
+                "MAX_CONTENT_ITEMS",
+                self._server_host,
+                cap=MAX_CONTENT_ITEMS,
+                items=len(raw),
+            )
             raise MCPClientError(
                 f"MCP tool result has {len(raw)} content items; "
                 f"at most {MAX_CONTENT_ITEMS} are read{_MAY_HAVE_RUN}"
@@ -942,9 +961,11 @@ class MCPClient:
                 wrapped += 1
                 blocks.append({"type": "text", "text": str(item)})
         if wrapped:
-            logger.warning(
-                f"MCP server {self._server_host} returned {wrapped} content item(s) "
-                "that are not objects; treating them as text"
+            _log_limit_hit(
+                "mcp_content_item_type",
+                self._server_host,
+                replaced=wrapped,
+                items=len(raw),
             )
         return blocks
 
@@ -1027,3 +1048,12 @@ class MCPClient:
             structured_content=result.get("structuredContent"),
             is_error=bool(result.get("isError", False)),
         )
+
+
+def _log_limit_hit(limit: str, host: str, **fields: Any) -> None:
+    """One ERROR per hit, because only ERROR becomes a Sentry event: a user
+    losing tools or a refused reply must not pass unnoticed."""
+    logger.error(
+        _LIMIT_HIT,
+        extra={"json_fields": {"limit": limit, "mcp_server_host": host, **fields}},
+    )

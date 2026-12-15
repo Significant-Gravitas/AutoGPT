@@ -32,6 +32,7 @@ from backend.util.request import (
     AUTH_STATUS_CODES,
     CREDENTIAL_REJECTED_STATUS_CODES,
     HTTPClientError,
+    HTTPServerError,
     validate_url_host,
 )
 
@@ -367,8 +368,10 @@ class RunMCPToolTool(BaseTool):
                     session,
                 )
 
-        except HTTPClientError as e:
-            if e.status_code in AUTH_STATUS_CODES:
+        except (HTTPClientError, HTTPServerError) as e:
+            # A 5xx keeps its status and the server's words instead of the generic
+            # handler's "try again"; auth statuses are 4xx, so it falls through.
+            if isinstance(e, HTTPClientError) and e.status_code in AUTH_STATUS_CODES:
                 credential_rejected = e.status_code in CREDENTIAL_REJECTED_STATUS_CODES
                 # Fire the setup card whether or not a credential row exists.
                 rejected = (

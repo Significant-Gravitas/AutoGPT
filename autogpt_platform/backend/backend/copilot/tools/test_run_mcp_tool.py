@@ -478,6 +478,51 @@ async def test_execute_tool_empty_content_returns_none():
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_server_error_names_its_status_and_keeps_the_servers_words():
+    """A 5xx reaches the status handler, not the generic "try again".
+
+    An oversized reply to a ``tools/call`` says the tool may already have
+    run; the generic handler drops that and invites a retry.
+    """
+    from backend.util.request import HTTPServerError
+
+    tool = RunMCPToolTool()
+    session = make_session(_USER_ID)
+    detail = (
+        "MCP server reply is too large: Response body is larger than 8388608 bytes"
+        "; the server may already have applied its side effects"
+    )
+
+    with patch(
+        "backend.copilot.tools.run_mcp_tool.validate_url_host", new_callable=AsyncMock
+    ):
+        with patch(
+            "backend.copilot.tools.run_mcp_tool.auto_lookup_mcp_credential",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            mock_client = AsyncMock()
+            mock_client.call_tool = AsyncMock(
+                side_effect=HTTPServerError(detail, status_code=500)
+            )
+            with patch(
+                "backend.copilot.tools.run_mcp_tool.MCPClient",
+                return_value=mock_client,
+            ):
+                response = await tool._execute(
+                    user_id=_USER_ID,
+                    session=session,
+                    server_url=_SERVER_URL,
+                    tool_name="charge",
+                    tool_arguments={},
+                )
+
+    assert isinstance(response, ErrorResponse)
+    assert "HTTP 500" in response.message
+    assert "may already have applied its side effects" in (response.error or "")
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_execute_tool_returns_error_on_tool_failure():
     """When the MCP tool returns is_error=True, an ErrorResponse is returned."""
     tool = RunMCPToolTool()
