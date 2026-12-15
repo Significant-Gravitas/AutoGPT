@@ -78,11 +78,13 @@ api_comm_max_wait = config.pyro_client_max_wait
 # call written into a connection as the server closes it fails with httpx.ReadError.
 rpc_server_keepalive_seconds = 60
 rpc_client_keepalive_expiry_seconds = rpc_server_keepalive_seconds / 2
-# A checked write whose scope's locks stayed held past its lock wait
-# (`ScopeLocksBusyError`) is tried this many times in all: a change stuck
-# holding them then fails the write within about half a minute, instead of the
-# write retrying for the whole budget above, each try holding one of the
-# database manager's slots while it waits.
+# A call answered busy, on locks a change held past its lock wait
+# (`ScopeLocksBusyError`) or with no pooled connection free
+# (`DatabasePoolBusyError`), is tried this many times in all: a change stuck
+# holding the locks then fails a checked write within about half a minute,
+# instead of the write being sent again until its deadline
+# (`RPC_CALL_DEADLINE_SECONDS`), each try holding one of the database
+# manager's slots while it waits.
 SCOPE_LOCKS_BUSY_ATTEMPTS = 3
 # How long the RPC server, told to stop, keeps answering the calls it has
 # before it cuts them: past the 30 s a checked write's transaction may last
@@ -1370,10 +1372,11 @@ def get_service_client(
 
 # What a server answers "ask again" (HTTP 503 with `ASK_AGAIN_HEADER`): a
 # condition that passes, so the same call can succeed when sent again: a lost
-# database connection, a lock a call outside a request waited out while a change
-# held it, Redis or a webhook's setup lock out of reach, an expert whose hire
-# couldn't reattach its triggers. Anything else a method raises is its answer,
-# and a new passing condition joins this.
+# database connection, or a pool with no connection free (`DatabasePoolBusyError`,
+# one of them); a lock or request slot a call outside a request waited out
+# (`ScopeLocksBusyError`); Redis or a webhook's setup lock out of reach; an
+# expert whose hire couldn't reattach its triggers. Anything else a method
+# raises is its answer, and a new passing condition joins this.
 ASKED_AGAIN_ERRORS: tuple[type[Exception], ...] = (
     DatabaseConnectionError,
     exceptions.ScopeLocksBusyError,

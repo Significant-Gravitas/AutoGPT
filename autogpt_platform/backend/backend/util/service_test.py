@@ -1807,6 +1807,7 @@ class _RefusedWithFields(Exception):
         (TimeoutError("query timed out"), TimeoutError),
         (DatabaseError("connection reset"), DatabaseError),
         (MissingConfigError("no key set"), MissingConfigError),
+        (OrganizationBusyError(), OrganizationBusyError),
         (ValueError("bad input"), ValueError),
     ],
 )
