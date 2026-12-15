@@ -58,16 +58,26 @@ MESSAGE_VAL_FLAGS = {"-m", "--message", "--body", "--title", "--notes"}
 CRED_PATH_RE = re.compile(r"(^|[/~\\])\.?(ssh|aws)(/|$)")
 
 
+def _skip_comment(command: str, i: int) -> int:
+    """Advance past a shell comment starting at '#' to the end of the line."""
+    nl = command.find("\n", i)
+    return len(command) if nl == -1 else nl + 1
+
+
+def _is_comment_start(command: str, i: int) -> bool:
+    return command[i] == "#" and (i == 0 or command[i - 1] in " \t\r\n;|&(")
+
+
 def _scan_cmd_subst(command: str, start: int):
     """Scan a $(...) substitution starting after '$(' with independent quote state.
 
-    Returns (end_index_after_paren, nested_substitutions) or (None, []) if unclosed.
+    Returns the index right after the matching ')', or None if unclosed.
     """
     i = start
     n = len(command)
     in_single = False
     in_double = False
-    nested = []
+    paren_depth = 0
     while i < n:
         c = command[i]
         if c == "\\" and not in_single and i + 1 < n:
@@ -81,27 +91,30 @@ def _scan_cmd_subst(command: str, start: int):
             in_double = not in_double
             i += 1
             continue
+        if not in_single and not in_double and _is_comment_start(command, i):
+            i = _skip_comment(command, i)
+            continue
         if not in_single:
             if c == "$" and i + 1 < n and command[i + 1] == "(":
-                end, inner = _scan_cmd_subst(command, i + 2)
+                end = _scan_cmd_subst(command, i + 2)
                 if end is None:
-                    return None, []
-                nested.append(command[i + 2 : end - 1])
-                nested.extend(inner)
+                    return None
                 i = end
                 continue
-            if not in_double and c == ")":
-                return i + 1, nested
-            if in_double and c == ")":
-                # A ')' inside double quotes is literal, not the substitution terminator.
-                i += 1
-                continue
+            if not in_double:
+                if c == "(":
+                    paren_depth += 1
+                elif c == ")":
+                    if paren_depth > 0:
+                        paren_depth -= 1
+                    else:
+                        return i + 1
         i += 1
-    return None, []
+    return None
 
 
 def extract_substitutions(command: str):
-    """Extract $(...) and unquoted `...` command substitutions outside single quotes."""
+    """Extract immediate $(...) and unquoted `...` substitutions outside single quotes."""
     subs = []
     i = 0
     n = len(command)
@@ -120,13 +133,15 @@ def extract_substitutions(command: str):
             in_double = not in_double
             i += 1
             continue
+        if not in_single and not in_double and _is_comment_start(command, i):
+            i = _skip_comment(command, i)
+            continue
         if not in_single:
             if ch == "$" and i + 1 < n and command[i + 1] == "(":
-                end, nested = _scan_cmd_subst(command, i + 2)
+                end = _scan_cmd_subst(command, i + 2)
                 if end is None:
                     deny("Unclosed command substitution is not allowed for orchestrate workers.")
                 subs.append(command[i + 2 : end - 1])
-                subs.extend(nested)
                 i = end
                 continue
             if ch == "`":

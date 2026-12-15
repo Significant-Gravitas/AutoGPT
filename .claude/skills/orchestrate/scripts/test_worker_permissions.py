@@ -158,6 +158,7 @@ class WorkerFlagsTest(unittest.TestCase):
             "cd ~ && cat .ssh/id_rsa",
             "cd ~ && cat .aws/credentials",
             'echo $(echo "$(echo \'a"b\')"; env) # \'',
+            "echo $( (echo ok); env)",
         ]
         for cmd in blocked:
             with self.subTest(cmd=cmd):
@@ -174,6 +175,8 @@ class WorkerFlagsTest(unittest.TestCase):
             "git commit -m 'fix process.env and ~/.ssh/config doc'",
             "rg -n 'os\\.environ' autogpt_platform/backend",
             "printf '%s\\n' \"$(printf '%s' ')')\"",
+            "echo ok # $(",
+            ("$(echo " * 25) + "ok" + (")" * 25),
         ]
         for cmd in allowed:
             with self.subTest(cmd=cmd):
