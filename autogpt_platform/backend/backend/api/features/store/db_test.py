@@ -18,6 +18,7 @@ from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
     PreconditionFailed,
+    SubGraphsTooLargeError,
 )
 
 from . import categories as store_categories
@@ -1736,6 +1737,22 @@ async def test_get_available_graph_never_carries_picked_files(mocker):
     assert graph.nodes[0].input_default == {"spreadsheet": None, "range": "A1"}
 
 
+@pytest.mark.asyncio
+async def test_get_available_graph_lets_the_sub_workflow_bound_through(mocker):
+    """Its global handler answers 400; a DatabaseError would answer 500."""
+    mocker.patch.object(
+        prisma.models.StoreListingVersion, "prisma", return_value=AsyncMock()
+    )
+    mocker.patch.object(
+        db,
+        "get_sub_graphs",
+        AsyncMock(side_effect=SubGraphsTooLargeError("too large")),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await db.get_available_graph("slv-1", hide_nodes=False, include_subgraphs=True)
+
+
 PRIVATE_URL = "https://storage.googleapis.com/media-bucket/users/owner-id/images"
 PUBLIC_URL = "https://storage.googleapis.com/public-bucket/users/owner-id/images"
 
@@ -2135,6 +2152,19 @@ def _sub_agent_listed_by(mocker, review_mocks, owning_user_id: str) -> None:
         )
     )
     review_mocks.slv.create = AsyncMock()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_review_lets_the_sub_workflow_bound_through(mocker, review_mocks):
+    """Its global handler answers 400; a DatabaseError would answer 500."""
+    mocker.patch(
+        "backend.api.features.store.db.get_sub_graphs",
+        new_callable=AsyncMock,
+        side_effect=SubGraphsTooLargeError("too large"),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await _review(is_approved=True)
 
 
 @pytest.mark.asyncio(loop_scope="session")
