@@ -25,6 +25,7 @@ from backend.blocks import (
     MANIFEST_PATH,
     MANIFEST_VERSION,
     _discover_all_blocks,
+    _iter_block_source_files,
     compute_blocks_source_fingerprint,
 )
 from backend.sdk.registry import AutoRegistry
@@ -53,17 +54,7 @@ def _static_provider_modules(blocks_root: Path) -> set[str]:
     even if some provider modules were already imported in the same process.
     """
     found: set[str] = set()
-    for path in sorted(blocks_root.rglob("*.py")):
-        if (
-            not path.is_file()
-            or path.name in {"__init__.py", "conftest.py"}
-            or path.name.startswith("test_")
-            or path.name.endswith("_test.py")
-        ):
-            continue
-        rel = path.relative_to(blocks_root)
-        if {"test", "tests"}.intersection(rel.parts[:-1]):
-            continue
+    for path, rel in _iter_block_source_files(blocks_root, load_examples=True):
         source = path.read_text(encoding="utf-8")
         if any(marker in source for marker in _PROVIDER_MARKERS):
             mod_rel = str(rel)[:-3].replace(os.path.sep, ".")

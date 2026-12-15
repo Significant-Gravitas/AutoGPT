@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import ItemsView, Iterator, Mapping, Sequence, ValuesView
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -22,10 +22,12 @@ MANIFEST_PATH = Path(__file__).parent / "_manifest.json"
 _VALID_BLOCK_MODULE_RE = re.compile(r"^backend\.blocks\.[a-z0-9_.]+$")
 
 
-def compute_blocks_source_fingerprint(blocks_root: Path | None = None) -> str:
-    """Return a deterministic fingerprint of all non-test block source files."""
+def _iter_block_source_files(
+    blocks_root: Path | None = None, *, load_examples: bool = True
+) -> list[tuple[Path, Path]]:
+    """Return sorted ``(path, relative_path)`` pairs for non-test block modules."""
     root = blocks_root or Path(__file__).parent
-    digest = hashlib.sha256()
+    files: list[tuple[Path, Path]] = []
     for path in sorted(root.rglob("*.py")):
         if (
             not path.is_file()
@@ -37,6 +39,16 @@ def compute_blocks_source_fingerprint(blocks_root: Path | None = None) -> str:
         rel = path.relative_to(root)
         if {"test", "tests"}.intersection(rel.parts[:-1]):
             continue
+        if not load_examples and rel.parts[0] == "examples":
+            continue
+        files.append((path, rel))
+    return files
+
+
+def compute_blocks_source_fingerprint(blocks_root: Path | None = None) -> str:
+    """Return a deterministic fingerprint of all non-test block source files."""
+    digest = hashlib.sha256()
+    for path, rel in _iter_block_source_files(blocks_root, load_examples=True):
         st = path.stat()
         digest.update(f"{rel.as_posix()}:{st.st_size}:{st.st_mtime_ns}\n".encode())
     return digest.hexdigest()
@@ -98,7 +110,16 @@ class LazyBlockRegistry(Mapping[str, type["AnyBlockSchema"]]):
     def __init__(self, entries: dict[str, _ManifestEntry]) -> None:
         self._entries = entries
         self._loaded: dict[str, type["AnyBlockSchema"]] = {}
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
+        self._block_locks: dict[str, threading.RLock] = {}
+
+    def _lock_for(self, block_id: str) -> threading.RLock:
+        with self._lock:
+            block_lock = self._block_locks.get(block_id)
+            if block_lock is None:
+                block_lock = threading.RLock()
+                self._block_locks[block_id] = block_lock
+            return block_lock
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -114,7 +135,7 @@ class LazyBlockRegistry(Mapping[str, type["AnyBlockSchema"]]):
             return cached_cls
 
         entry = self._entries[block_id]
-        with self._lock:
+        with self._lock_for(block_id):
             if (cached_cls := self._loaded.get(block_id)) is not None:
                 return cached_cls
 
@@ -137,10 +158,19 @@ class LazyBlockRegistry(Mapping[str, type["AnyBlockSchema"]]):
             self._loaded[block_id] = block_cls
             return block_cls
 
+    def items(self) -> ItemsView[str, type["AnyBlockSchema"]]:
+        return _LazyBlockItemsView(self)
+
+    def values(self) -> ValuesView[type["AnyBlockSchema"]]:
+        return _LazyBlockValuesView(self)
+
     def materialize(self) -> None:
         """Import and cache every enabled block class in this registry."""
         for block_id in self._entries:
-            self[block_id]
+            try:
+                self[block_id]
+            except KeyError:
+                continue
 
     def block_ids_of_type(self, *block_types: BlockType) -> list[str]:
         wanted = {bt.value for bt in block_types}
@@ -149,6 +179,24 @@ class LazyBlockRegistry(Mapping[str, type["AnyBlockSchema"]]):
             for block_id, entry in self._entries.items()
             if entry.block_type in wanted
         ]
+
+
+class _LazyBlockItemsView(ItemsView[str, type["AnyBlockSchema"]]):
+    def __iter__(self) -> Iterator[tuple[str, type["AnyBlockSchema"]]]:
+        for block_id in self._mapping:
+            try:
+                yield (block_id, self._mapping[block_id])
+            except KeyError:
+                continue
+
+
+class _LazyBlockValuesView(ValuesView[type["AnyBlockSchema"]]):
+    def __iter__(self) -> Iterator[type["AnyBlockSchema"]]:
+        for block_id in self._mapping:
+            try:
+                yield self._mapping[block_id]
+            except KeyError:
+                continue
 
 
 def _load_lazy_registry_from_manifest(
@@ -206,6 +254,12 @@ def _load_lazy_registry_from_manifest(
         )
         return None
 
+    logger.info(
+        "Loaded lazy block registry from %s (%d blocks, %d provider modules)",
+        manifest_path,
+        len(enabled),
+        len(manifest.provider_modules),
+    )
     return LazyBlockRegistry(enabled)
 
 
@@ -214,26 +268,10 @@ def _discover_all_blocks(*, load_examples: bool) -> dict[str, type["AnyBlockSche
     from backend.blocks._base import Block
 
     # Dynamically load all modules under backend.blocks
-    current_dir = Path(__file__).parent
-    modules = []
-    for f in sorted(current_dir.rglob("*.py")):
-        if (
-            not f.is_file()
-            or f.name in {"__init__.py", "conftest.py"}
-            or f.name.startswith("test_")
-            or f.name.endswith("_test.py")
-        ):
-            continue
-
-        # Skip examples directory if not enabled
-        relative_path = f.relative_to(current_dir)
-        if {"test", "tests"}.intersection(relative_path.parts[:-1]):
-            continue
-        if not load_examples and relative_path.parts[0] == "examples":
-            continue
-
-        module_path = str(relative_path)[:-3].replace(os.path.sep, ".")
-        modules.append(module_path)
+    modules = [
+        str(relative_path)[:-3].replace(os.path.sep, ".")
+        for _, relative_path in _iter_block_source_files(load_examples=load_examples)
+    ]
 
     for module in modules:
         if not re.match("^[a-z0-9_.]+$", module):

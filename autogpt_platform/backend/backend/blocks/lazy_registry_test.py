@@ -297,12 +297,21 @@ def test_manifest_validation_and_lazy_registry_in_process(tmp_path: Path) -> Non
                 module="backend.blocks.nonexistent_mod_xyz",
                 class_name="MissingBlock",
                 block_type=BlockType.STANDARD.value,
-            )
+            ),
+            "valid": _ManifestEntry(
+                module="backend.blocks.basic",
+                class_name="StoreValueBlock",
+                block_type=BlockType.STANDARD.value,
+            ),
         }
     )
     assert broken_registry.get("broken") is None
     with pytest.raises(KeyError):
         _ = broken_registry["broken"]
+    assert [bid for bid, _ in broken_registry.items()] == ["valid"]
+    assert [cls.__name__ for cls in broken_registry.values()] == ["StoreValueBlock"]
+    broken_registry.materialize()
+    assert "valid" in broken_registry._loaded
 
     with patch.object(blocks_mod, "get_blocks", return_value=registry):
         assert blocks_mod._block_ids_of_type(BlockType.STANDARD) == ["b-std"]
@@ -314,7 +323,28 @@ def test_lazy_stripe_proxy_waits_for_concurrent_initializers_in_process() -> Non
     proxy = _LazyStripeProxy()
 
     init_started = threading.Event()
+    t2_waiting = threading.Event()
     allow_finish = threading.Event()
+
+    real_lock = object.__getattribute__(proxy, "_lock")
+    seen_keys: list[object] = []
+
+    def access_stripe() -> None:
+        seen_keys.append(proxy.api_key)
+
+    t1 = threading.Thread(target=access_stripe)
+    t2 = threading.Thread(target=access_stripe)
+
+    class _ObservedLock:
+        def __enter__(self) -> None:
+            if threading.current_thread() is t2:
+                t2_waiting.set()
+            real_lock.acquire()
+
+        def __exit__(self, *_args: object) -> None:
+            real_lock.release()
+
+    object.__setattr__(proxy, "_lock", _ObservedLock())
 
     def slow_init(mod: types.ModuleType) -> None:
         init_started.set()
@@ -323,16 +353,19 @@ def test_lazy_stripe_proxy_waits_for_concurrent_initializers_in_process() -> Non
 
     object.__getattribute__(proxy, "_initializers").append(slow_init)
 
-    seen_keys: list[object] = []
-    with patch("importlib.import_module", return_value=fake_stripe):
-        t1 = threading.Thread(target=lambda: seen_keys.append(proxy.api_key))
-        t2 = threading.Thread(target=lambda: seen_keys.append(proxy.api_key))
-        t1.start()
-        assert init_started.wait(timeout=5.0)
-        t2.start()
-        allow_finish.set()
-        t1.join(timeout=5.0)
-        t2.join(timeout=5.0)
+    with patch.dict(sys.modules, {"stripe": fake_stripe}):
+        try:
+            t1.start()
+            assert init_started.wait(timeout=5.0)
+            t2.start()
+            assert t2_waiting.wait(timeout=5.0)
+            allow_finish.set()
+        finally:
+            allow_finish.set()
+            if t1.is_alive():
+                t1.join(timeout=5.0)
+            if t2.is_alive():
+                t2.join(timeout=5.0)
 
     assert seen_keys == ["sk_test_configured", "sk_test_configured"]
     proxy.custom_attr = "hello"
@@ -366,6 +399,12 @@ from unittest.mock import AsyncMock, patch
 os.environ["STRIPE_API_KEY"] = "sk_test_lazy_stripe_init"
 
 for mod_name in (
+    "backend.api.external.v2.credits",
+    "backend.api.features.account_deletion.service",
+    "backend.api.features.billing.subscriptions.routes",
+    "backend.api.features.subscription_activation_routes",
+    "backend.api.features.subscription_trial_routes",
+    "backend.data.account_erasure.subscriptions",
     "backend.data.credit",
     "backend.data.org_credit",
     "backend.data.posthog_lifecycle_sync",
@@ -374,6 +413,11 @@ for mod_name in (
     "backend.data.stripe_invoice_payments",
     "backend.data.stripe_reconciliation",
     "backend.data.subscription_activation",
+    "backend.data.subscription_activation_checkout",
+    "backend.data.subscription_activation_events",
+    "backend.data.subscription_activation_evidence",
+    "backend.data.subscription_activation_return",
+    "backend.data.subscription_activation_stripe",
     "backend.data.subscription_checkout",
     "backend.data.subscription_lookup_cache",
     "backend.data.subscription_payment_failure",
@@ -390,9 +434,6 @@ for mod_name in (
     "backend.notifications.lifecycle",
     "backend.notifications.payment_failure_analytics",
     "backend.notifications.trial",
-    "backend.api.features.billing.subscriptions.routes",
-    "backend.api.features.subscription_activation_routes",
-    "backend.api.features.subscription_trial_routes",
 ):
     __import__(mod_name)
 

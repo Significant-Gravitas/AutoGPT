@@ -208,7 +208,7 @@ COPY --from=docs-filter /docs /app/docs
 # Install the project package to create entry point scripts in .venv/bin/
 # (e.g., rest, executor, ws, db, scheduler, notification - see [tool.poetry.scripts])
 # and generate the build-time lazy block manifest so services avoid eagerly
-# importing all ~695 blocks at startup.
+# importing every block module at startup.
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root
 RUN poetry run generate-block-manifest

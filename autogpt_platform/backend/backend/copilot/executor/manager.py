@@ -150,8 +150,9 @@ class CoPilotExecutor(AppProcess):
 
         _load_catalog()
         start_cli_warmup()
-        # Load the block registry before taking turns. A turn's first tool call
-        # loads it otherwise, and the collections over the grown heap stall every turn.
+        # Warm the block registry (manifest + SDK provider configs in lazy mode)
+        # and freeze it before taking turns. Individual block modules then load
+        # on demand without pulling every unused block onto the post-freeze heap.
         load_started = time.monotonic()
         block_count = len(get_blocks())
         logger.info(
