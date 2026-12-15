@@ -34,6 +34,7 @@ from backend.util.exceptions import (
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
     NotFoundError,
+    OrganizationBusyError,
     WebhookSetupUnavailableError,
 )
 from backend.util.process import AppProcess
@@ -300,6 +301,25 @@ def test_expert_lookup_errors_preserve_rpc_status_and_type():
             response=missing_tenancy_response,
             method_name="resolve_private_expert_tenancy",
         )
+
+
+def test_a_change_the_organization_was_too_busy_for_is_a_503():
+    """Busy, not broken: the change was rolled back, so the server answers
+    503, its message for the person who made it, rather than the catch-all's
+    500."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.post("/busy")
+    def busy():
+        raise OrganizationBusyError()
+
+    response = TestClient(app, raise_server_exceptions=False).post("/busy")
+
+    assert (response.status_code, response.json()["type"]) == (
+        503,
+        "OrganizationBusyError",
+    )
 
 
 def test_a_conflict_is_answered_as_a_409_not_a_server_error():
@@ -1891,11 +1911,17 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "NeedConfirmation",
     "NotAuthorizedError",
     "NotFoundError",
+    # A change that waited out its locks: the person who made it is told to
+    # try again; nothing was changed.
+    "OrganizationBusyError",
     # A platform link's check got no answer: the bot tells the user to try
     # again; resending would repeat the whole call, a turn's start with it.
     "PlatformLinkUnconfirmedError",
     "PreconditionFailed",
     "RaisedExpertLifetimeLimitExceededError",
+    # A removal that couldn't give the membership back: the person who made
+    # it is sent to support, since asking again can't finish it.
+    "RemovalUnfinishedError",
     # A request refused at admission: its caller is told to come back, not
     # retried by the client.
     "RequestSlotUnavailableError",

@@ -1,15 +1,37 @@
 """Removing a member from an organization, or from one of its teams, and
 their part of it with them."""
 
+import asyncio
+import functools
+import logging
+import random
+import time
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+from typing import ParamSpec
+
 from backend.api.features.account_deletion.scheduled_work import (
     stop_member_work_in_org,
 )
+from backend.data import tenancy
 from backend.data.account_erasure.org_segment import delete_org_segment
 from backend.data.account_erasure.shared_agents import hand_over_in_org
+from backend.util.exceptions import OrganizationBusyError, RemovalUnfinishedError
 
 from . import db as org_db
 from . import team_db
 from .member_runs import stop_member_runs
+
+logger = logging.getLogger(__name__)
+P = ParamSpec("P")
+
+# How long the step that ends a suspended membership, or the one that gives it
+# back, keeps asking again while the organization is busy, each try waiting at
+# most `tenancy.CHANGE_LOCK_TIMEOUT` for its locks.
+FINISHING_BUSY_LIMIT = timedelta(seconds=30)
+# The pause before each new try, in seconds, drawn at random: the writes
+# queued behind the last try get through first.
+FINISHING_BUSY_PAUSE = (0.5, 1.0)
 
 
 async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) -> None:
@@ -20,9 +42,9 @@ async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) 
     have elsewhere stays.
 
     Their membership is suspended first, so nothing new of theirs starts or
-    is made there meanwhile. A removal that fails gives the membership back,
-    and running it again finishes it; the last step refuses while anything
-    of theirs is left there.
+    is made there meanwhile. A removal that fails, or is cancelled, gives the
+    membership back (`_give_back`), and running it again finishes it; the
+    last step refuses while anything of theirs is left there.
     """
     await org_db.start_org_member_removal(org_id, user_id, requesting_user_id)
     try:
@@ -30,9 +52,17 @@ async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) 
         await org_db.assert_no_owned_schedules(
             org_id, user_id, await org_db.member_team_ids(org_id, user_id)
         )
-        await org_db.finalize_org_member_removal(org_id, user_id, requesting_user_id)
-    except Exception:
-        await org_db.restore_org_member(org_id, user_id, requesting_user_id)
+        await _until_not_busy(
+            org_db.finalize_org_member_removal, org_id, user_id, requesting_user_id
+        )
+    except BaseException as cause:
+        await _give_back(
+            cause,
+            functools.partial(
+                org_db.restore_org_member, org_id, user_id, requesting_user_id
+            ),
+            functools.partial(_left_suspended, org_id, user_id),
+        )
         raise
     await org_db.revoke_member_keys(org_id, user_id)
 
@@ -101,18 +131,114 @@ async def _remove_team_membership(
         await org_db.assert_no_owned_schedules(
             resolved_org_id, user_id, [ws_id], team_id=ws_id
         )
-        await team_db.finalize_team_member_removal(
+        await _until_not_busy(
+            team_db.finalize_team_member_removal,
             ws_id,
             user_id,
             resolved_org_id,
             requesting_user_id,
             require_manage_permission,
         )
-    except Exception:
-        await team_db.restore_team_member(
-            ws_id, resolved_org_id, user_id, requesting_user_id
+    except BaseException as cause:
+        await _give_back(
+            cause,
+            functools.partial(
+                team_db.restore_team_member,
+                ws_id,
+                resolved_org_id,
+                user_id,
+                requesting_user_id,
+            ),
+            functools.partial(_left_suspended, resolved_org_id, user_id, team_id=ws_id),
         )
         raise
+
+
+async def _give_back(
+    cause: BaseException,
+    restore: Callable[[], Awaitable[None]],
+    left_suspended: Callable[[str], None],
+) -> None:
+    """Give back the membership a removal suspended, once the removal failed
+    or was cancelled (*cause*), asking again while the organization is busy
+    (`_until_not_busy`).
+
+    A cancellation doesn't stop it: in a task of its own, it goes on, and a
+    removal cancelled again meanwhile waits for it, then goes on being
+    cancelled. A membership that isn't given back is left suspended, which
+    is logged (*left_suspended*). After a failure, one the organization
+    stayed busy for answers `RemovalUnfinishedError`, since asking again
+    can't finish a removal from a suspended membership; after a
+    cancellation, the removal is cancelled as it was."""
+
+    async def give_back() -> None:
+        try:
+            await _until_not_busy(restore)
+        except OrganizationBusyError:
+            left_suspended(
+                f"it stayed busy for {FINISHING_BUSY_LIMIT.total_seconds():g}s"
+            )
+            raise
+        except BaseException as failure:
+            left_suspended(type(failure).__name__)
+            raise
+
+    giving_back = asyncio.create_task(give_back())
+    try:
+        await asyncio.shield(giving_back)
+    except BaseException as failure:
+        if not giving_back.done():
+            await asyncio.wait({giving_back})
+            raise
+        if isinstance(cause, asyncio.CancelledError):
+            return
+        if isinstance(failure, OrganizationBusyError):
+            raise RemovalUnfinishedError() from failure
+        raise
+
+
+async def _until_not_busy(
+    step: Callable[P, Awaitable[None]], *args: P.args, **kwargs: P.kwargs
+) -> None:
+    """Run *step*, which ends or gives back a membership already suspended,
+    asking again while the organization is busy (`OrganizationBusyError`),
+    within ``FINISHING_BUSY_LIMIT``: a new try starts only when its whole wait
+    fits in what is left.
+
+    Each try waits for its locks only as long as any change does, then rolls
+    back whole, and the next waits a short pause first, so the writes queued
+    behind it go on meanwhile. Unlike the step that starts a removal, which is
+    refused at once because nothing is committed yet, these can't be left to
+    the person to retry: the removal has cleared the member's part, and a
+    removal starts only from an active membership."""
+    deadline = time.monotonic() + FINISHING_BUSY_LIMIT.total_seconds()
+    while True:
+        try:
+            return await step(*args, **kwargs)
+        except OrganizationBusyError:
+            pause = random.uniform(*FINISHING_BUSY_PAUSE)
+            next_try_ends = (
+                time.monotonic() + pause + tenancy.CHANGE_LOCK_TIMEOUT.total_seconds()
+            )
+            if next_try_ends > deadline:
+                raise
+            await asyncio.sleep(pause)
+
+
+def _left_suspended(
+    org_id: str, user_id: str, why: str, *, team_id: str | None = None
+) -> None:
+    """Record a removal that failed, or was cancelled, and couldn't give the
+    membership back (*why*): it stays suspended, which nothing else records,
+    and a removal won't start from it."""
+    logger.error(
+        "Removing user %s from organization %s%s didn't finish, and the "
+        "membership couldn't be given back (%s): it is left suspended",
+        user_id,
+        org_id,
+        f" (team {team_id})" if team_id else "",
+        why,
+    )
 
 
 async def _clear_their_part(
