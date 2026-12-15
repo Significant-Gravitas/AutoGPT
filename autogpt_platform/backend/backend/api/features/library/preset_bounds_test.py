@@ -70,7 +70,7 @@ def test_a_refusal_is_logged_for_sentry(caplog, inputs: dict, unit: str):
     record = records[0]
     assert record.levelno == logging.ERROR
     assert f"over the {unit} bound" in record.getMessage()
-    fields = record.json_fields  # type: ignore[attr-defined]
+    fields = vars(record)["json_fields"]
     assert fields["user_id"] == "user-1"
     assert fields["limit"] < fields["measured"]
     assert _SECRET_TEXT not in str(vars(record))
@@ -221,7 +221,7 @@ async def test_updating_a_preset_refuses_oversized_inputs(
     # The payload bounds reach Sentry naming this caller's user; the named-input
     # count is a different bound and logs nothing.
     refused = [r for r in caplog.records if r.levelno >= logging.ERROR]
-    assert [r.json_fields["user_id"] for r in refused] == (  # type: ignore[attr-defined]
+    assert [vars(r)["json_fields"]["user_id"] for r in refused] == (
         ["user-1"] * refusals_logged
     )
 

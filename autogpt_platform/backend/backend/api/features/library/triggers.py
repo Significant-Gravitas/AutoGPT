@@ -263,9 +263,12 @@ async def update_triggered_preset(
             # The stored mask overrides preset.credentials at execution, so it
             # must carry the new credentials, not the ones the caller echoed back.
             stored_inputs = {**graph_inputs, mask_key: trigger_config_with_credentials}
-            # What update_preset stores; `payload` is the trigger node's, not a
-            # stored row — see setup_triggered_preset.
-            db.check_preset_inputs({**stored_inputs, **credentials}, user_id=user_id)
+            # What update_preset stores, in the shape it stores it; `payload` is
+            # the trigger node's, not a stored row — see setup_triggered_preset.
+            db.check_preset_inputs(
+                {**stored_inputs, **db.stored_credential_inputs(credentials)},
+                user_id=user_id,
+            )
 
             # Validate as setup does, before the webhook is registered.
             try:

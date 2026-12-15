@@ -2620,13 +2620,7 @@ async def update_preset(
                 )
             update_data["InputPresets"] = {
                 "create": preset_input_rows(
-                    {
-                        **inputs,
-                        **{
-                            key: creds_meta.model_dump(exclude_none=True)
-                            for key, creds_meta in credentials.items()
-                        },
-                    },
+                    {**inputs, **stored_credential_inputs(credentials)},
                     user_id=user_id,
                 ),
             }
@@ -2718,6 +2712,17 @@ def _json_value_count(data: object) -> int:
         elif isinstance(value, list):
             pending.extend(value)
     return count
+
+
+def stored_credential_inputs(
+    credentials: Mapping[str, CredentialsMetaInput],
+) -> dict[str, object]:
+    """The shape an updated preset stores its credentials in, so a caller's
+    bound check counts what the write will hold rather than the model."""
+    return {
+        key: creds_meta.model_dump(exclude_none=True)
+        for key, creds_meta in credentials.items()
+    }
 
 
 def _refuse_preset_inputs(

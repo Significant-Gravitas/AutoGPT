@@ -110,7 +110,7 @@ You can have up to 200 schedules, paused ones included. A new one past that is r
 
 ### Templates and triggers
 
-A template's or a trigger's saved inputs, its trigger settings included, hold at most 256 KiB, measured as JSON, and at most 5,000 values, where every list item, object field and plain value counts as one. Saving one past either is refused with `400`, with a message naming the limit.
+A template's or a trigger's saved inputs, its trigger settings included, hold at most 256 KiB, measured as JSON, and at most 5,000 values, where every JSON value counts as one: each list item, each object field, and the lists and objects themselves, the enclosing one included. Saving one past either is refused with `400`, with a message naming the limit.
 
 - **Counted per:** template or trigger.
 - Not configurable.

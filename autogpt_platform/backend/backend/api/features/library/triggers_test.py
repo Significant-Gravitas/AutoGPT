@@ -938,6 +938,32 @@ async def test_an_update_filled_to_the_bound_is_stored():
 
 
 @pytest.mark.asyncio
+async def test_an_update_at_the_bound_counts_a_credential_as_stored():
+    """`update_preset` drops a credential's unset title at the write, so a
+    preflight counting the model refuses a payload whose stored form fits."""
+    credentials = {
+        "github": CredentialsMetaInput(id="c-1", provider="github", type="api_key")
+    }
+    inputs: dict = {"_node_input_mask_trigger": {"repo": "owner/repo"}}
+    stored = {**inputs, **db.stored_credential_inputs(credentials)}
+    # Pad until the stored form sits exactly on the bound. The model carries one
+    # value more, the title the write drops, so counting it would refuse this.
+    inputs["filler"] = [0] * (
+        db.MAX_PRESET_INPUT_VALUES - db._json_value_count(stored) - 1
+    )
+
+    with _update_patches(current=_preset(webhook_id="wh-old")) as m:
+        await update_triggered_preset(
+            user_id=_USER,
+            preset_id="preset-1",
+            inputs=inputs,
+            credentials=credentials,
+        )
+
+    m["update"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_an_update_with_an_oversized_name_registers_no_webhook():
     with _update_patches(current=_preset(webhook_id="wh-old")) as m:
         with pytest.raises(InvalidInputError, match="Preset name is too long"):
