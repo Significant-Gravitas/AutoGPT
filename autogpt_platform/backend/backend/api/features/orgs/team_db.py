@@ -70,6 +70,8 @@ async def create_team(
     require_live_permission: bool = False,
 ) -> TeamResponse:
     """Create a workspace and make the creator an admin."""
+    if general_team.is_reserved_name(name):
+        raise ValueError(general_team.RESERVED_NAME_REFUSAL)
     async with transaction() as tx:
         await _check_team_count(tx, org_id)
         await lock_org_membership(tx, org_id, user_id)
@@ -276,6 +278,12 @@ async def update_team(
             raise NotFoundError(f"Workspace {ws_id} not found")
         if not update_data:
             return TeamResponse.from_db(current)
+        new_name = update_data.get("name")
+        if new_name is not None and new_name != current.name:
+            if current.isDefault:
+                raise ValueError(general_team.rename_refusal(current.name))
+            if general_team.is_reserved_name(new_name):
+                raise ValueError(general_team.RESERVED_NAME_REFUSAL)
         if "joinPolicy" in update_data and current.isDefault:
             raise ValueError("Cannot change the default workspace's join policy")
         updated = await tx.team.update(where={"id": ws_id}, data=update_data)
@@ -378,8 +386,22 @@ async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:
             if existing.status != "ACTIVE":
                 raise ValueError("Workspace membership is being removed")
             return TeamResponse.from_db(ws, is_member=True)
+        is_admin = is_billing_manager = False
+        if ws.isDefault:
+            # The default team's roles are the organization's (`general_team`).
+            org_member = await tx.orgmember.find_unique_or_raise(
+                where={"orgId_userId": {"orgId": org_id, "userId": user_id}}
+            )
+            is_admin = general_team.is_admin(org_member)
+            is_billing_manager = org_member.isBillingManager
         await tx.teammember.create(
-            data={"teamId": ws_id, "userId": user_id, "status": OrgMemberStatus.ACTIVE}
+            data={
+                "teamId": ws_id,
+                "userId": user_id,
+                "status": OrgMemberStatus.ACTIVE,
+                "isAdmin": is_admin,
+                "isBillingManager": is_billing_manager,
+            }
         )
     return TeamResponse.from_db(ws, is_member=True)
 
@@ -404,7 +426,7 @@ async def start_team_member_removal(
     ws_id: str,
     user_id: str,
     org_id: str | None,
-    default_refusal: Callable[[str], str] | None,
+    default_refusal: Callable[[str], str],
     requesting_user_id: str,
     require_manage_permission: bool,
     last_admin_message: str,
@@ -414,7 +436,7 @@ async def start_team_member_removal(
     cleared (`member_removal.py`). Returns the team's organization.
 
     *default_refusal* gives the message refusing the organization's default
-    team (given its name); None lets it go ahead."""
+    team, which nobody leaves on its own (given its name)."""
     team = await prisma.team.find_unique(where={"id": ws_id})
     if team is None or team.archivedAt is not None:
         raise NotFoundError(f"Workspace {ws_id} not found")
@@ -446,7 +468,7 @@ async def start_team_member_removal(
         current_team = await tx.team.find_unique(where={"id": ws_id})
         if current_team is None or current_team.archivedAt is not None:
             raise NotFoundError(f"Workspace {ws_id} not found")
-        if default_refusal is not None and current_team.isDefault:
+        if current_team.isDefault:
             raise ValueError(default_refusal(current_team.name))
         member = await tx.teammember.find_unique(
             where={"teamId_userId": {"teamId": ws_id, "userId": user_id}},

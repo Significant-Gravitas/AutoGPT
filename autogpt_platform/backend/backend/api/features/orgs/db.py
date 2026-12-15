@@ -43,6 +43,7 @@ from backend.data.tenancy import (
 )
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
+from . import general_team
 from .general_team import GENERAL_TEAM_NAME, name_default_team_general
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
@@ -821,7 +822,9 @@ async def assert_not_last_team_admin(client: Prisma, org_id: str, user_id: str) 
             "userId": user_id,
             "isAdmin": True,
             "status": "ACTIVE",
-            "Team": {"is": {"orgId": org_id, "archivedAt": None}},
+            # The default team's admins are the organization's
+            # (`general_team`), so it never runs out of them.
+            "Team": {"is": {"orgId": org_id, "archivedAt": None, "isDefault": False}},
         }
     )
     for team_id in sorted(membership.teamId for membership in memberships):
@@ -878,16 +881,16 @@ async def add_org_member(
         )
         await _revoke_pending_member_invitations(org_id, user_id, tx)
 
-        default_ws = await tx.team.find_first(
-            where={"orgId": org_id, "isDefault": True}
-        )
-        if default_ws:
+        # Every live default team, with the organization's roles there.
+        for default_team in await tx.team.find_many(
+            where={"orgId": org_id, **_DEFAULT_TEAM}
+        ):
             await tx.teammember.create(
                 data={
-                    "teamId": default_ws.id,
+                    "teamId": default_team.id,
                     "userId": user_id,
-                    "isAdmin": is_admin,
-                    "isBillingManager": is_billing_manager,
+                    "isAdmin": general_team.is_admin(member),
+                    "isBillingManager": member.isBillingManager,
                     "status": "ACTIVE",
                 }
             )
@@ -964,21 +967,8 @@ async def update_org_member(
                 data=update_data,
             )
             await _revoke_pending_member_invitations(org_id, user_id, tx)
-
-        if is_admin is not None or is_billing_manager is not None:
-            default_ws = await tx.team.find_first(
-                where={"orgId": org_id, "isDefault": True}
-            )
-            if default_ws:
-                team_update_data = {}
-                if is_admin is not None:
-                    team_update_data["isAdmin"] = is_admin
-                if is_billing_manager is not None:
-                    team_update_data["isBillingManager"] = is_billing_manager
-                await tx.teammember.update_many(
-                    where={"teamId": default_ws.id, "userId": user_id},
-                    data=team_update_data,
-                )
+            # Every live default team holds the new role too.
+            await general_team.mirror_org_roles(tx, org_id, user_id)
 
     members = await list_org_members(org_id)
     match = next((m for m in members if m.user_id == user_id), None)
@@ -1295,6 +1285,9 @@ async def transfer_ownership(
             new_owner_id,
             client=tx,
         )
+        # Both now hold their new roles in the default team too.
+        for user_id in (current_owner_id, new_owner_id):
+            await general_team.mirror_org_roles(tx, org_id, user_id)
 
 
 # ---------------------------------------------------------------------------
