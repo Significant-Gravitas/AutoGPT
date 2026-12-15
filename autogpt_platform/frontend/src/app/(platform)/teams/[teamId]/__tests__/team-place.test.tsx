@@ -208,7 +208,8 @@ function teamReads(teamID: string) {
   );
 }
 
-// The app's own default of three more tries, without the wait between them.
+// Takes the wait out of the hook's retries. The hook's own retry rule decides
+// how many there are; `retry: 3` applies only if that rule is removed.
 function retryingQueryClient() {
   return new QueryClient({
     defaultOptions: { queries: { retry: 3, retryDelay: 0 } },

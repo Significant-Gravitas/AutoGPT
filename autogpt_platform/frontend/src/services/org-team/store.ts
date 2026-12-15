@@ -57,7 +57,12 @@ interface OrgTeamState {
   // The person used one of their teams just now (`team-use.ts`): it becomes
   // their newest, and the sidebar lists it if it didn't.
   recordTeamUse(teamID: string, at: number): void;
+  // `team-use.ts` is sending the server a use of this team: another use of
+  // it sends nothing, until another organization opens.
   noteTeamUseSent(teamID: string): void;
+  // The server didn't record the use of this team just sent: its next use is
+  // sent again.
+  forgetTeamUseSent(teamID: string): void;
   setLoaded(loaded: boolean): void;
   // The caller's own personal organization and its default team, as the server
   // gave them, in one update. Saves nothing: without organizations there is no
@@ -165,6 +170,12 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
 
   noteTeamUseSent(teamID: string) {
     set({ lastSentTeamUse: teamID });
+  },
+
+  forgetTeamUseSent(teamID: string) {
+    set((state) =>
+      state.lastSentTeamUse === teamID ? { lastSentTeamUse: null } : state,
+    );
   },
 
   setLoaded(loaded: boolean) {

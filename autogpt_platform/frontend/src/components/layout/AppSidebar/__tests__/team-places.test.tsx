@@ -340,6 +340,30 @@ describe("AppSidebar — teams", () => {
     );
   });
 
+  it("tells the server again of a team whose last use it failed to record", async () => {
+    openCompany([...MEMBER_TEAMS, ...LOOKED_AT]);
+    renderSidebar();
+    await shownCount(10);
+    let failures = 1;
+    server.use(
+      http.post("*/api/orgs/:orgId/workspaces/:wsId/used", ({ params }) => {
+        used.push(String(params.wsId));
+        return failures-- > 0
+          ? HttpResponse.json({ detail: "Try again" }, { status: 503 })
+          : new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    act(() => markTeamUsed(ORG_ID, "team-design"));
+    // Once the failed send is known, using Design again tells the server.
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().lastSentTeamUse).toBeNull(),
+    );
+    act(() => markTeamUsed(ORG_ID, "team-design"));
+
+    await waitFor(() => expect(used).toEqual(["team-design", "team-design"]));
+  });
+
   it("fills the place of a listed team she leaves with the most recently used of the rest", async () => {
     openCompany([...MEMBER_TEAMS, ...LOOKED_AT]);
     renderSidebar();

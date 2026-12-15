@@ -8,8 +8,8 @@ import { useOrgTeamStore } from "./store";
  * the team if it didn't. The server is told every time, except when this
  * page load last told it about the same team in the open organization. Call
  * it only for a team the person is in: the server refuses any other, since
- * looking at a team isn't using it. A failure is left alone, as nothing
- * waits on it.
+ * looking at a team isn't using it. If the server doesn't record a use, the
+ * next use of that team tells it again; nothing else waits on it.
  */
 export function markTeamUsed(orgID: string, teamID: string) {
   const store = useOrgTeamStore.getState();
@@ -19,5 +19,7 @@ export function markTeamUsed(orgID: string, teamID: string) {
     if (store.lastSentTeamUse === teamID) return;
     store.noteTeamUseSent(teamID);
   }
-  void postV2RecordWorkspaceUse(orgID, teamID).catch(() => undefined);
+  void postV2RecordWorkspaceUse(orgID, teamID).catch(() =>
+    useOrgTeamStore.getState().forgetTeamUseSent(teamID),
+  );
 }
