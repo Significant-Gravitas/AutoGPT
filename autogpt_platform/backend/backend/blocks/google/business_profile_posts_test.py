@@ -109,6 +109,15 @@ async def test_an_offer_has_no_button_and_keeps_its_coupon(
             },
             "isn't a date or time",
         ),
+        (
+            {
+                "post_type": "event",
+                "title": "Class",
+                "starts_at": "2026-12-20T10:00:01",
+                "ends_at": "2026-12-20T10:00:59",
+            },
+            "end must come after the start",
+        ),
     ],
 )
 async def test_refuses_posts_google_would_not_take(
@@ -163,6 +172,29 @@ async def test_uploads_a_photo_then_adds_it(fake_google: FakeGoogle, run, stored
         "description": "The new counter",
     }
     assert outputs["photo"][0].url == "https://lh3.googleusercontent.com/p1"
+
+
+@pytest.mark.parametrize(
+    "declared, data, sent_as",
+    [
+        ("application/octet-stream", b"\xff\xd8\xff\xe0 jpeg bytes", "image/jpeg"),
+        ("image/jpeg", b"\x89PNG\r\n\x1a\n png bytes", "image/png"),
+    ],
+)
+async def test_reads_the_photo_type_from_the_file_itself(
+    fake_google: FakeGoogle, run, stored, declared: str, data: bytes, sent_as: str
+):
+    # A photo served as /download.bin comes back as application/octet-stream.
+    fake_google.routes[("POST", f"{_MEDIA}:startUpload")] = {"resourceName": "slot-2"}
+    fake_google.routes[("POST", f"{UPLOAD_API}/slot-2")] = {}
+    fake_google.routes[("POST", _MEDIA)] = {"name": f"{_LOCATION}/media/p2"}
+    await run(
+        GoogleBusinessProfileAddPhotoBlock(),
+        location=_LOCATION,
+        photo=f"data:{declared};base64,{base64.b64encode(data).decode()}",
+    )
+    [upload] = fake_google.sent("POST", f"{UPLOAD_API}/slot-2")
+    assert (upload["data"], upload["content_type"]) == (data, sent_as)
 
 
 async def test_refuses_a_file_that_isnt_a_photo(fake_google: FakeGoogle, run, stored):

@@ -109,6 +109,13 @@ async def test_clearing_the_last_special_date_clears_the_field(location, run):
             {"regular_hours": [{"day": "MONDAY", "closed": True}]},
             "leaves no opening hours",
         ),
+        (
+            {
+                "replace_all_regular_hours": True,
+                "special_hours": [{"date": "2026-12-25", "closed": True}],
+            },
+            "give the week's hours",
+        ),
     ],
 )
 async def test_refuses_changes_that_would_go_wrong(location, run, fields, message):

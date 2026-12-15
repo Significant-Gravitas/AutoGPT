@@ -26,6 +26,8 @@ WEEKDAYS: tuple[Weekday, ...] = (
     "SATURDAY",
     "SUNDAY",
 )
+# The latest a special-hours period may close on the morning after it opens.
+_LATEST_NEXT_DAY_CLOSE = 11 * 60 + 59
 _TIME = re.compile(r"^(\d{1,2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m?\.?)?$", re.IGNORECASE)
 
 
@@ -84,14 +86,37 @@ def to_period(hours: OpeningHours) -> dict[str, Any]:
 def hours_from_periods(periods: Any) -> list[OpeningHours]:
     """A location's ``regularHours.periods`` as stretches people can read."""
     return [
-        OpeningHours(
-            day=period["openDay"],
-            opens=format_time(period.get("openTime")),
-            closes=format_time(period.get("closeTime")),
-        )
+        stretch
         for period in sorted(json_objects(periods), key=_period_order)
         if period.get("openDay") in WEEKDAYS
+        for stretch in _daily_stretches(period)
     ]
+
+
+def _daily_stretches(period: dict[str, Any]) -> list[OpeningHours]:
+    """One period as stretches that each fit a day, as ``to_period`` reads them.
+
+    A stretch closes the day it opens, or after midnight when it closes earlier
+    than it opens. A period that runs past the next midnight, such as Monday
+    09:00 to Tuesday 17:00, becomes one stretch a day: Monday 09:00 to 24:00,
+    then Tuesday 00:00 to 17:00.
+    """
+    day: Weekday = period["openDay"]
+    opens = format_time(period.get("openTime"))
+    closes = format_time(period.get("closeTime"))
+    close_day = period.get("closeDay")
+    last: Weekday = close_day if close_day in WEEKDAYS else day
+    days = (WEEKDAYS.index(last) - WEEKDAYS.index(day)) % 7
+    if days == 0 or (days == 1 and closes <= opens):
+        return [OpeningHours(day=day, opens=opens, closes=closes)]
+    stretches = [OpeningHours(day=day, opens=opens, closes="24:00")]
+    stretches += [
+        OpeningHours(day=_day_after(day, step), opens="00:00", closes="24:00")
+        for step in range(1, days)
+    ]
+    if closes != "00:00":
+        stretches.append(OpeningHours(day=last, opens="00:00", closes=closes))
+    return stretches
 
 
 def merge_special_hours(
@@ -121,7 +146,8 @@ def to_special_period(hours: SpecialHours) -> dict[str, Any]:
         )
     opens = parse_time(hours.opens)
     closes = parse_time(hours.closes, closing=True)
-    end = day + timedelta(days=1) if _minutes(closes) <= _minutes(opens) else day
+    _check_special_range(hours.date, _minutes(opens), _minutes(closes))
+    end = day + timedelta(days=1) if _minutes(closes) < _minutes(opens) else day
     return {
         "startDate": _date_dict(day),
         "openTime": opens,
@@ -129,6 +155,21 @@ def to_special_period(hours: SpecialHours) -> dict[str, Any]:
         "closeTime": closes,
         "closed": False,
     }
+
+
+def _check_special_range(day: str, opens: int, closes: int) -> None:
+    """Google takes special hours shorter than a day that close by 11:59 the
+    morning after they open."""
+    if closes == opens:
+        raise BusinessProfileInputError(
+            f"On {day} the opening and closing times are the same. Give the "
+            "hours, or mark the date closed."
+        )
+    if closes < opens and closes > _LATEST_NEXT_DAY_CLOSE:
+        raise BusinessProfileInputError(
+            f"Special hours on {day} can run past midnight only until 11:59 "
+            "the next morning."
+        )
 
 
 def special_hours_from_periods(periods: Any) -> list[SpecialHours]:
@@ -203,7 +244,11 @@ def _minutes(time_of_day: dict[str, int]) -> int:
 
 
 def _next_day(day: Weekday) -> Weekday:
-    return WEEKDAYS[(WEEKDAYS.index(day) + 1) % 7]
+    return _day_after(day, 1)
+
+
+def _day_after(day: Weekday, days: int) -> Weekday:
+    return WEEKDAYS[(WEEKDAYS.index(day) + days) % 7]
 
 
 def _period_order(period: dict[str, Any]) -> tuple[int, str]:

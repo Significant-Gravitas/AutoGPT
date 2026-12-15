@@ -155,6 +155,7 @@ async def test_lists_the_most_used_searches_first(
         ]
     ]
     assert (outputs["start_month"], outputs["end_month"]) == (["2026-10"], ["2026-12"])
+    assert outputs["complete"] == [True]
     first = fake_google.sent("GET", _KEYWORDS_URL)[0]["params"]
     assert {key: first[key] for key in first if key.startswith("monthlyRange")} == {
         "monthlyRange.startMonth.year": 2026,
@@ -162,3 +163,44 @@ async def test_lists_the_most_used_searches_first(
         "monthlyRange.endMonth.year": 2026,
         "monthlyRange.endMonth.month": 12,
     }
+
+
+async def test_the_most_used_search_can_be_on_a_later_page(
+    fake_google: FakeGoogle, run, today: date
+):
+    fake_google.routes[("GET", _KEYWORDS_URL)] = [
+        {
+            "searchKeywordsCounts": [
+                {"searchKeyword": "cake shop", "insightsValue": {"value": "10"}}
+            ],
+            "nextPageToken": "p2",
+        },
+        {
+            "searchKeywordsCounts": [
+                {"searchKeyword": "bread", "insightsValue": {"value": "120"}}
+            ]
+        },
+    ]
+    outputs = await run(
+        GoogleBusinessProfileGetSearchKeywordsBlock(),
+        location="locations/7",
+        max_keywords=1,
+    )
+    assert outputs["keywords"] == [[SearchKeyword(keyword="bread", impressions=120)]]
+    assert outputs["complete"] == [True]
+
+
+async def test_says_when_google_had_more_searches_than_it_read(
+    fake_google: FakeGoogle, run, today: date
+):
+    fake_google.routes[("GET", _KEYWORDS_URL)] = lambda params: {
+        "searchKeywordsCounts": [
+            {"searchKeyword": "bread", "insightsValue": {"value": "5"}}
+        ],
+        "nextPageToken": "more",
+    }
+    outputs = await run(
+        GoogleBusinessProfileGetSearchKeywordsBlock(), location="locations/7"
+    )
+    assert outputs["complete"] == [False]
+    assert len(fake_google.sent("GET", _KEYWORDS_URL)) == 20

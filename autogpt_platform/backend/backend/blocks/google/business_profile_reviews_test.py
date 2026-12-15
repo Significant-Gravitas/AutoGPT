@@ -88,7 +88,8 @@ async def test_a_page_with_fewer_reviews_than_wanted_ends_the_list(
     )
     assert "next_page_token" not in outputs
     [page] = fake_google.sent("GET", _REVIEWS)
-    assert page["params"] == {"pageSize": 50, "orderBy": "update_time desc"}
+    # Newest first is Google's own order, so no orderBy is sent.
+    assert page["params"] == {"pageSize": 50}
 
 
 async def test_reading_on_with_the_token_misses_no_unanswered_review(

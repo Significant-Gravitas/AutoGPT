@@ -17,7 +17,7 @@ Changes the opening hours Google Search and Maps show for a business: the regula
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Reads the location's current hours, applies the change with Google's Business Information API, then reads the location back. A day in regular hours replaces only that day: name a day twice for a split day (09:00 to 12:00 and 13:00 to 17:00), or mark it closed. Times can be written as `09:00`, `17:30` or `5pm`, and a closing time earlier than the opening time runs past midnight. Special hours replace whatever a date had, and dates in remove special dates go back to the regular hours.
+Reads the location's current hours, applies the change with Google's Business Information API, then reads the location back. A day in regular hours replaces only that day: name a day twice for a split day (09:00 to 12:00 and 13:00 to 17:00), or mark it closed. Times can be written as `09:00`, `17:30` or `5pm`, and a closing time earlier than the opening time runs past midnight. Special hours replace whatever a date had, and dates in remove special dates go back to the regular hours. Google takes special hours shorter than a day, and ones that run past midnight must end by 11:59 the next morning.
 
 The block refuses a change that would leave no opening hours at all; to show a business as closed, use Update Google Business Profile Info with `CLOSED_TEMPORARILY`. Google may review a change before it goes live, which the location's `has_pending_edits` shows.
 <!-- END MANUAL -->

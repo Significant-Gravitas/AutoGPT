@@ -35,7 +35,8 @@ from .business_profile_locations import LOCATION_INPUT_DESCRIPTION
 # Google keeps about six months of search keywords, by month.
 _MAX_MONTHS = 6
 _PAGE_SIZE = 100
-_MAX_PAGES = 10
+# At most 2,000 keywords a run; Google doesn't say its pages are in order.
+_MAX_PAGES = 20
 
 
 class SearchKeyword(BaseModel):
@@ -92,6 +93,12 @@ class GoogleBusinessProfileGetSearchKeywordsBlock(Block):
         )
         start_month: str = SchemaField(description="The first month covered (YYYY-MM)")
         end_month: str = SchemaField(description="The last month covered (YYYY-MM)")
+        complete: bool = SchemaField(
+            description=(
+                "False when Google had more searches than the block reads; the "
+                "list then ranks only those it read"
+            )
+        )
 
     def __init__(self):
         super().__init__(
@@ -115,8 +122,9 @@ class GoogleBusinessProfileGetSearchKeywordsBlock(Block):
                 ("keywords", [to_keyword(raw) for raw in _TEST_KEYWORDS]),
                 ("start_month", str),
                 ("end_month", str),
+                ("complete", True),
             ],
-            test_mock={"_fetch": lambda *args, **kwargs: _TEST_KEYWORDS},
+            test_mock={"_fetch": lambda *args, **kwargs: (_TEST_KEYWORDS, True)},
             effect=BlockEffect.READ,
         )
 
@@ -124,7 +132,7 @@ class GoogleBusinessProfileGetSearchKeywordsBlock(Block):
         self, input_data: Input, *, credentials: GoogleCredentials, **kwargs
     ) -> BlockOutput:
         first, last = keyword_months(input_data.months, _today())
-        found = await translate_errors(
+        found, complete = await translate_errors(
             self._fetch(credentials, input_data, first, last), self.name, self.id
         )
         keywords = sorted(
@@ -134,11 +142,16 @@ class GoogleBusinessProfileGetSearchKeywordsBlock(Block):
         yield "keywords", keywords[: input_data.max_keywords]
         yield "start_month", first.strftime("%Y-%m")
         yield "end_month", last.strftime("%Y-%m")
+        yield "complete", complete
 
     @staticmethod
     async def _fetch(
         credentials: GoogleCredentials, query: Input, first: date, last: date
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Every keyword Google has for the months, and whether that was all.
+
+        Every page is read before ranking: a later page can hold the most used.
+        """
         ref = await resolve_location(credentials, query.location, need_account=False)
         url = f"{PERFORMANCE_API}/{ref.location}/searchkeywords/impressions/monthly"
         params: dict[str, Any] = {
@@ -157,9 +170,9 @@ class GoogleBusinessProfileGetSearchKeywordsBlock(Block):
             )
             found += json_objects(reply.get("searchKeywordsCounts"))
             token = str(reply.get("nextPageToken") or "")
-            if not token or len(found) >= query.max_keywords:
-                break
-        return found
+            if not token:
+                return found, True
+        return found, False
 
 
 def keyword_months(months: int, today: date) -> tuple[date, date]:

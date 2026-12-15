@@ -271,8 +271,11 @@ async def _pages(
         items += json_objects(reply.get(key))
         token = str(reply.get("nextPageToken") or "")
         if not token:
-            break
-    return items
+            return items
+    raise BusinessProfileInputError(
+        f"This Google account has more {key} than the Business Profile blocks read "
+        f"({_MAX_PAGES} pages). Name the location you want, as accounts/…/locations/…."
+    )
 
 
 def _find_location(

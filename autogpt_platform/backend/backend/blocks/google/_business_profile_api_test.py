@@ -220,3 +220,42 @@ async def test_never_sends_a_create_twice(
     monkeypatch.setattr("backend.blocks.google._business_profile_api.Requests", _Client)
     await call_business_profile(method, _ACCOUNTS, TEST_CREDENTIALS)
     assert sent["attempts"] == attempts
+
+
+def _endless(key: str, item: dict, pages_before_last: int | None = None):
+    """A list Google keeps paging, or ends after ``pages_before_last`` pages."""
+    served: list[int] = []
+
+    def reply(params: dict) -> dict:
+        served.append(1)
+        more = pages_before_last is None or len(served) <= pages_before_last
+        return {key: [item], **({"nextPageToken": "more"} if more else {})}
+
+    return reply
+
+
+@pytest.mark.parametrize("key", ["accounts", "locations"])
+async def test_says_so_when_google_has_more_pages_than_it_reads(
+    fake_google: FakeGoogle, run, key: str
+):
+    if key == "accounts":
+        fake_google.routes[("GET", _ACCOUNTS)] = _endless(key, {"name": "accounts/1"})
+    else:
+        fake_google.routes[("GET", _ACCOUNTS)] = _accounts("accounts/1")
+    fake_google.routes[("GET", f"{INFO_API}/accounts/1/locations")] = _endless(
+        "locations", {"name": "locations/7", "title": "Shop 7"}
+    )
+    with pytest.raises(BlockInputError, match=f"more {key} than the Business Profile"):
+        await run(GoogleBusinessProfileListLocationsBlock())
+
+
+async def test_reads_up_to_the_last_page_it_allows(fake_google: FakeGoogle, run):
+    fake_google.routes[("GET", _ACCOUNTS)] = _accounts("accounts/1")
+    fake_google.routes[("GET", f"{INFO_API}/accounts/1/locations")] = _endless(
+        "locations", {"name": "locations/7", "title": "Shop 7"}, pages_before_last=19
+    )
+    outputs = await run(GoogleBusinessProfileListLocationsBlock())
+    assert len(fake_google.sent("GET", f"{INFO_API}/accounts/1/locations")) == 20
+    assert [loc.location for loc in outputs["locations"][0]] == [
+        "accounts/1/locations/7"
+    ]

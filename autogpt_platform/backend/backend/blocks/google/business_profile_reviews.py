@@ -34,7 +34,8 @@ from ._business_profile_models import translate_errors
 from .business_profile_locations import LOCATION_INPUT_DESCRIPTION, TEST_ACCOUNT
 
 _STARS = {"ONE": 1, "TWO": 2, "THREE": 3, "FOUR": 4, "FIVE": 5}
-_ORDER = {"newest": "update_time desc", "highest": "rating desc", "lowest": "rating"}
+# Google lists the newest first unless asked otherwise.
+_ORDER = {"highest": "rating desc", "lowest": "rating"}
 _PAGE_SIZE = 50
 _MAX_PAGES = 10
 _MAX_REPLY_BYTES = 4096
@@ -180,7 +181,9 @@ class GoogleBusinessProfileListReviewsBlock(Block):
         found: list[dict[str, Any]] = []
         reply: dict[str, Any] = {}
         for _ in range(_MAX_PAGES):
-            params = {"pageSize": _PAGE_SIZE, "orderBy": _ORDER[query.sort_by]}
+            params: dict[str, Any] = {"pageSize": _PAGE_SIZE}
+            if order := _ORDER.get(query.sort_by):
+                params["orderBy"] = order
             reply = await call_business_profile(
                 "GET",
                 url,

@@ -17,7 +17,7 @@ Lists the searches people typed on Google Search and Maps before finding a busin
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Fetches the searches people typed before finding the business on Google Search and Maps, from the Business Profile Performance API. Google counts the unique people who used each search in a month and adds the months up; for a search too few people used, it gives only an upper bound, marked below threshold. The block covers whole months, ending with last month, up to six months back.
+Fetches the searches people typed before finding the business on Google Search and Maps, from the Business Profile Performance API. Google counts the unique people who used each search in a month and adds the months up; for a search too few people used, it gives only an upper bound, marked below threshold. The block covers whole months, ending with last month, up to six months back. It reads every page Google returns, up to 2,000 searches, before ranking them, and `complete` says whether that was all of them.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -36,6 +36,7 @@ Fetches the searches people typed before finding the business on Google Search a
 | keywords | The searches, the most used first | List[SearchKeyword] |
 | start_month | The first month covered (YYYY-MM) | str |
 | end_month | The last month covered (YYYY-MM) | str |
+| complete | False when Google had more searches than the block reads; the list then ranks only those it read | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

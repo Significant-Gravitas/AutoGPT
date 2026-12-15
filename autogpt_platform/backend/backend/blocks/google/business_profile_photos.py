@@ -55,7 +55,8 @@ PhotoCategory = Literal[
     "ROOMS",
     "TEAMS",
 ]
-_PHOTO_TYPES = ("image/jpeg", "image/png")
+# How a JPG and a PNG file start. A link's file name can say anything.
+_PHOTO_SIGNATURES = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG\r\n\x1a\n": "image/png"}
 
 
 class BusinessPhoto(BaseModel):
@@ -162,12 +163,14 @@ class GoogleBusinessProfileAddPhotoBlock(Block):
             return_format="for_external_api",
         )
         parsed = parse_data_uri(data_uri)
-        if parsed is None or parsed[0] not in _PHOTO_TYPES:
-            raise BusinessProfileInputError("Google takes JPG and PNG photos only.")
         try:
-            return base64.b64decode(parsed[1], validate=True), parsed[0]
+            data = base64.b64decode(parsed[1], validate=True) if parsed else b""
         except (binascii.Error, ValueError):
             raise BusinessProfileInputError("The photo couldn't be read.") from None
+        kind = photo_type(data)
+        if kind is None:
+            raise BusinessProfileInputError("Google takes JPG and PNG photos only.")
+        return data, kind
 
     @staticmethod
     async def _upload(
@@ -192,3 +195,11 @@ class GoogleBusinessProfileAddPhotoBlock(Block):
         if query.description.strip() and query.category != "COVER":
             body["description"] = query.description.strip()
         return await call_business_profile("POST", media_url, credentials, body=body)
+
+
+def photo_type(data: bytes) -> str | None:
+    """The photo's media type, read from how the file starts."""
+    return next(
+        (kind for start, kind in _PHOTO_SIGNATURES.items() if data.startswith(start)),
+        None,
+    )

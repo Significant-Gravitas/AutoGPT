@@ -205,7 +205,9 @@ def _moment(value: str, *, end: bool) -> datetime:
             return datetime.combine(
                 date.fromisoformat(value), time(23, 59) if end else time()
             )
-        return datetime.fromisoformat(value).replace(tzinfo=None)
+        # Google takes hours and minutes; seconds would compare unseen.
+        moment = datetime.fromisoformat(value)
+        return moment.replace(tzinfo=None, second=0, microsecond=0)
     except ValueError:
         raise BusinessProfileInputError(
             f"{value!r} isn't a date or time. Write it as YYYY-MM-DD or YYYY-MM-DDTHH:MM."

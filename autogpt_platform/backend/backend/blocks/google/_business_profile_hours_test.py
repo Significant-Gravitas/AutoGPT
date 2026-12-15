@@ -125,7 +125,7 @@ def test_holiday_hours_replace_that_date_and_keep_the_rest():
 def test_closed_dates_and_late_nights_are_written_as_google_wants():
     changes = [
         SpecialHours(date="2026-12-26", closed=True),
-        SpecialHours(date="2026-12-31", opens="20:00", closes="01:00"),
+        SpecialHours(date="2026-12-31", opens="20:00", closes="11:59"),
     ]
     assert merge_special_hours([], changes, remove=[]) == [
         {"startDate": {"year": 2026, "month": 12, "day": 26}, "closed": True},
@@ -133,7 +133,7 @@ def test_closed_dates_and_late_nights_are_written_as_google_wants():
             "startDate": {"year": 2026, "month": 12, "day": 31},
             "openTime": {"hours": 20, "minutes": 0},
             "endDate": {"year": 2027, "month": 1, "day": 1},
-            "closeTime": {"hours": 1, "minutes": 0},
+            "closeTime": {"hours": 11, "minutes": 59},
             "closed": False,
         },
     ]
@@ -144,11 +144,52 @@ def test_closed_dates_and_late_nights_are_written_as_google_wants():
     [
         (SpecialHours(date="2026-12-24"), "an opening and a closing time"),
         (SpecialHours(date="24/12/2026", closed=True), "isn't a date"),
+        (
+            SpecialHours(date="2026-12-31", opens="20:00", closes="13:00"),
+            "only until 11:59 the next morning",
+        ),
+        (
+            SpecialHours(date="2026-12-31", opens="09:00", closes="09:00"),
+            "opening and closing times are the same",
+        ),
     ],
 )
 def test_refuses_special_hours_it_cant_place(change: SpecialHours, message: str):
     with pytest.raises(BusinessProfileInputError, match=message):
         merge_special_hours([], [change], remove=[])
+
+
+@pytest.mark.parametrize(
+    "period, expected",
+    [
+        (
+            _period("MONDAY", 9, 17, close_day="TUESDAY"),
+            [("MONDAY", "09:00", "24:00"), ("TUESDAY", "00:00", "17:00")],
+        ),
+        (
+            _period("FRIDAY", 18, 2, close_day="SUNDAY"),
+            [
+                ("FRIDAY", "18:00", "24:00"),
+                ("SATURDAY", "00:00", "24:00"),
+                ("SUNDAY", "00:00", "02:00"),
+            ],
+        ),
+        (
+            _period("SATURDAY", 20, 0, close_day="MONDAY"),
+            [("SATURDAY", "20:00", "24:00"), ("SUNDAY", "00:00", "24:00")],
+        ),
+        (
+            _period("FRIDAY", 18, 2, close_day="SATURDAY"),
+            [("FRIDAY", "18:00", "02:00")],
+        ),
+    ],
+)
+def test_a_period_longer_than_a_day_reads_as_one_stretch_a_day(period, expected):
+    stretches = hours_from_periods([period])
+    assert [(s.day, s.opens, s.closes) for s in stretches] == expected
+    # Written back, the stretches cover the same time.
+    written = merge_regular_hours([], stretches, replace_all=True)
+    assert hours_from_periods(written) == stretches
 
 
 def test_reads_back_what_google_stores():

@@ -119,6 +119,12 @@ class GoogleBusinessProfileUpdateHoursBlock(Block):
                 self.name,
                 self.id,
             )
+        if input_data.replace_all_regular_hours and not input_data.regular_hours:
+            raise BlockInputError(
+                "To replace the whole week, give the week's hours in regular_hours.",
+                self.name,
+                self.id,
+            )
         account, raw = await translate_errors(
             self._update(credentials, input_data), self.name, self.id
         )
