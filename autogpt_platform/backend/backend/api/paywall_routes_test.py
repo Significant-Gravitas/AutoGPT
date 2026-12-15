@@ -239,6 +239,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/experts/{expert_id}/credentials",
     "GET /api/experts/{expert_id}/detach-preview",
     "GET /api/experts/{expert_id}/onboarding",
+    "GET /api/experts/{expert_id}/routines",
+    "GET /api/experts/{expert_id}/routines/{routine_id}/runs",
     "GET /api/experts/{expert_id}/runs",
     "GET /api/graphs",
     "GET /api/graphs/{graph_id}",
@@ -310,6 +312,10 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/experts/{expert_id}/reset",
     "DELETE /api/experts/{expert_id}/credentials/{credential_id}",
     "DELETE /api/experts/{expert_id}/workflows/{workflow_id}",
+    # Switching a routine off or removing it stops work; switching one on is
+    # what checks the paywall.
+    "POST /api/experts/{expert_id}/routines/{routine_id}/disable",
+    "DELETE /api/experts/{expert_id}/routines/{routine_id}",
     "DELETE /api/graphs/{graph_id}",
     "DELETE /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/stop",
