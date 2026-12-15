@@ -155,8 +155,8 @@ def test_appended_arguments_count_towards_the_bound():
 
 
 def test_the_bound_counts_the_rendered_text_not_the_tokens_it_replaces():
-    """A placeholder leaves the text when its value arrives, so charging for
-    both refused a command that fits."""
+    """The bound counts the rendered text: a placeholder's own length is
+    credited back when its value goes in."""
     body = "$ARGUMENTS\n" * 4_000 + "end"
 
     rendered = render_skill_body(body, "A" * 40, [])
@@ -181,6 +181,43 @@ def test_a_later_placeholder_that_shrinks_the_text_is_not_refused_early():
 
     assert len(rendered) == 1_000 * len(arguments)
     assert len(rendered) <= MAX_RENDERED_BODY_CHARS
+
+
+def test_the_render_stops_before_filling_in_every_placeholder(monkeypatch):
+    """The early stop is what bounds working memory, so it refuses mid-pass
+    rather than building the whole string and refusing at the end."""
+    filled = 0
+    pattern = si._PLACEHOLDER
+
+    class CountingPattern:
+        def sub(self, repl, string):
+            def counted(match):
+                nonlocal filled
+                filled += 1
+                return repl(match)
+
+            return pattern.sub(counted, string)
+
+    monkeypatch.setattr(si, "_PLACEHOLDER", CountingPattern())
+    monkeypatch.setattr(si, "MAX_RENDERED_BODY_CHARS", 100)
+
+    body = "$0" * 50
+    with pytest.raises(SkillRenderTooLargeError):
+        render_skill_body(body, "A" * 102, [])
+
+    # Two of the fifty: each fills 100 characters of a 100-character budget.
+    assert filled == 2, filled
+
+
+def test_a_placeholder_index_too_long_to_read_is_left_alone():
+    """Python refuses a decimal string past 4,300 digits and a skill body can
+    hold one, so an unreadable index must not raise out of the render."""
+    digits = "1" * 4_301
+
+    rendered = render_skill_body("$" + digits, "value", [])
+
+    assert rendered.startswith("$" + digits)
+    assert rendered.endswith("ARGUMENTS: value")
 
 
 def test_a_long_backslash_run_is_rendered_as_is():

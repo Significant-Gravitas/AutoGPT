@@ -155,7 +155,12 @@ def render_skill_body(body: str, arguments: str, names: list[str]) -> str:
             return backslashes + insert(arguments, token)
         index = bracket_index or digit_index
         if index is not None:
-            position = int(index)
+            try:
+                position = int(index)
+            except ValueError:
+                # Python refuses a decimal string past 4,300 digits and a body
+                # can hold one; an index we cannot read is left as written.
+                return match.group(0)
             if position >= len(positional):
                 return match.group(0)
             received = True
@@ -348,7 +353,8 @@ async def inject_skill_invocation(
             f"The user ran /{invocation.name}, but the '{found.skill.name}' skill "
             f"with these arguments filled in would be longer than "
             f"{MAX_RENDERED_BODY_CHARS:,} characters, so it was not loaded. Tell "
-            "the user, and ask them to shorten the arguments."
+            f"the user, and ask them to shorten the arguments by at least "
+            f"{exc.chars - MAX_RENDERED_BODY_CHARS:,} characters."
         )
     block = f"<{SKILL_INVOCATION_TAG}>\n{rendered}\n</{SKILL_INVOCATION_TAG}>\n\n"
     return await persist_current_user_message(
