@@ -1,5 +1,5 @@
 ---
-description: Add photos to a business's Google profile: its logo, cover, storefront, interior, products, food and team.
+description: Add photos to a business's Google profile, such as its logo, cover, storefront, interior, products, food and team.
 layout:
   description:
     visible: false

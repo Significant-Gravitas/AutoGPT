@@ -1,5 +1,5 @@
 ---
-description: Report how people find and contact a business on Google Search and Maps: views, calls, website clicks and direction requests.
+description: Report how people find and contact a business on Google Search and Maps, from profile views to calls, website clicks and direction requests.
 layout:
   description:
     visible: false
