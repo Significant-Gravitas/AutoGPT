@@ -7,9 +7,15 @@ from backend.api.features.orgs.rollout import org_collaboration_enabled
 
 SHARED_MEMORY_DISABLED = "Organization collaboration is not enabled for this account."
 
+# Shared memory is left out of the organizations rollout: it stays off
+# whatever the organization flag or a grant says, and its routes
+# (`api/features/orgs/memory_routes.py`) aren't mounted. Its code stays, so
+# the tests that cover it turn it on here.
+SHARED_MEMORY = False
+
 
 async def shared_memory_enabled(user_id: str | None) -> bool:
-    if not user_id:
+    if not SHARED_MEMORY or not user_id:
         return False
     return await org_collaboration_enabled(user_id)
 

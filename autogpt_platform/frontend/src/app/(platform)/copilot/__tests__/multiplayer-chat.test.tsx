@@ -1,14 +1,9 @@
-import {
-  getGetV2GetSessionMockHandler200,
-  getGetV2ListParticipantsMockHandler200,
-  getGetV2PreviewSharedCopyMockHandler200,
-} from "@/app/api/__generated__/endpoints/chat/chat.msw";
-import { getGetV2ListOrganizationMembersMockHandler200 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
+import { getGetV2GetSessionMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import type { SessionDetailResponseMessagesItem } from "@/app/api/__generated__/models/sessionDetailResponseMessagesItem";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { copilotStreamErrorHandler } from "@/tests/integrations/copilot-sse";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   renderHost,
@@ -20,7 +15,10 @@ import {
 } from "./sse-helpers";
 
 // Alice started this chat and added Bob; Carol was in it and left. Bob is
-// signed in.
+// signed in. Shared chats are left out of the organizations rollout: nobody
+// can add people to a chat, and a chat shows no people control, with
+// organizations on too. A chat already shared still answers its turns one at
+// a time.
 
 vi.mock("@/services/environment", async (importActual) => {
   const actual = await importActual<typeof import("@/services/environment")>();
@@ -137,33 +135,6 @@ function chatSession(creator: string, isMultiplayer: boolean) {
   });
 }
 
-function multiplayerChat() {
-  return [
-    chatSession("alice", true),
-    getGetV2ListParticipantsMockHandler200({
-      is_multiplayer: true,
-      owner_user_id: "alice",
-      participants: [
-        {
-          user_id: "alice",
-          role: "owner",
-          name: "Alice Smith",
-          email: "alice@example.com",
-          joined_at: new Date("2026-12-01T00:00:00Z"),
-        },
-        {
-          user_id: "bob",
-          role: "member",
-          name: "Bob Jones",
-          email: "bob@example.com",
-          joined_at: new Date("2026-12-02T00:00:00Z"),
-        },
-      ],
-      max_participants: 20,
-    }),
-  ];
-}
-
 async function messageRow(text: string) {
   const row = (await screen.findByText(text)).closest("[data-message-id]");
   if (!(row instanceof HTMLElement)) throw new Error(`No row for "${text}"`);
@@ -193,38 +164,24 @@ describe.each(STREAM_PATHS)("a multiplayer chat on the %s path", (path) => {
     streamPath.runtime = path === "stream runtime";
   });
 
-  it("names who sent other people's messages and leaves yours as they were", async () => {
-    const [session, participants] = multiplayerChat();
-    server.use(participants);
-    renderHost({ sessionResponse: session });
+  it.each([
+    ["a private chat in an organization", "bob", false],
+    ["a chat already shared", "alice", true],
+  ])(
+    "shows %s no people control, with organizations on",
+    async (_, creator, isMultiplayer) => {
+      orgs.enabled = true;
+      renderHost({ sessionResponse: chatSession(creator, isMultiplayer) });
+      await messageRow("Add a team dinner");
 
-    const fromAlice = await messageRow("Can you plan the offsite?");
-    expect(await within(fromAlice).findByText("Alice Smith")).toBeDefined();
-    expect(
-      within(await messageRow("Book the venue too")).getByText("Alice Smith"),
-    ).toBeDefined();
-    expect(
-      within(await messageRow("Thanks everyone")).getByText(
-        "Someone who left this chat",
-      ),
-    ).toBeDefined();
-
-    const yours = await messageRow("Add a team dinner");
-    expect(within(yours).queryByText("Bob Jones")).toBeNull();
-    expect(within(yours).queryByText("Someone who left this chat")).toBeNull();
-    expect(
-      within(await messageRow("Here is a plan.")).queryByText("Alice Smith"),
-    ).toBeNull();
-    // The people in it are a click away, even without organizations on.
-    expect(
-      screen.getByRole("button", { name: "People in this chat" }),
-    ).toBeDefined();
-  });
+      expect(
+        screen.queryByRole("button", { name: "People in this chat" }),
+      ).toBeNull();
+    },
+  );
 
   it("says why a message was refused while Otto answers someone else, and gives it back", async () => {
-    const [session, participants] = multiplayerChat();
     server.use(
-      participants,
       copilotStreamErrorHandler({
         baseUrl: TEST_BACKEND_BASE_URL,
         sessionId: TEST_SESSION_ID,
@@ -232,7 +189,7 @@ describe.each(STREAM_PATHS)("a multiplayer chat on the %s path", (path) => {
         body: { detail: BUSY },
       }),
     );
-    renderHost({ sessionResponse: session });
+    renderHost({ sessionResponse: chatSession("alice", true) });
     await messageRow("Add a team dinner");
 
     await typeAndSend("Also invite the design team");
@@ -252,43 +209,5 @@ describe.each(STREAM_PATHS)("a multiplayer chat on the %s path", (path) => {
     await waitFor(() =>
       expect(composer.value).toBe("Also invite the design team"),
     );
-  });
-
-  it("opens a private chat's people from the header and offers to share it as a new chat", async () => {
-    orgs.enabled = true;
-    server.use(
-      getGetV2ListParticipantsMockHandler200({
-        is_multiplayer: false,
-        owner_user_id: "bob",
-        participants: [],
-        max_participants: 20,
-      }),
-      getGetV2ListOrganizationMembersMockHandler200([]),
-      getGetV2PreviewSharedCopyMockHandler200({
-        message_count: 8,
-        tools_used: {},
-      }),
-    );
-    renderHost({ sessionResponse: chatSession("bob", false) });
-    const yours = await messageRow("Add a team dinner");
-    // A private chat names no one.
-    expect(within(yours).queryByText("Bob Jones")).toBeNull();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "People in this chat" }),
-    );
-
-    expect(
-      await screen.findByText("Only you can see this chat so far."),
-    ).toBeDefined();
-    expect(await screen.findByText("8 messages go with it.")).toBeDefined();
-    fireEvent.click(screen.getByRole("radio", { name: "From a message" }));
-    fireEvent.click(screen.getByRole("combobox", { name: "Start from" }));
-    expect(
-      await screen.findByRole("option", { name: "Can you plan the offsite?" }),
-    ).toBeDefined();
-    expect(
-      screen.getByRole("option", { name: "Thanks everyone" }),
-    ).toBeDefined();
   });
 });

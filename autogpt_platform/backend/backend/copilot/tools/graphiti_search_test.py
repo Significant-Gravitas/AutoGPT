@@ -10,7 +10,7 @@ import pytest
 from graphiti_core.edges import EntityEdge
 from graphiti_core.nodes import EpisodeType, EpisodicNode
 
-from backend.copilot.graphiti import tiers
+from backend.copilot.graphiti import rollout, tiers
 from backend.copilot.graphiti.client import derive_memory_group_id
 from backend.copilot.graphiti.memory_model import MemoryEnvelope, MemoryKind, SourceKind
 from backend.copilot.graphiti.scope import MemoryScope
@@ -26,6 +26,7 @@ _NOW = datetime(2025, 1, 1, tzinfo=timezone.utc)
 
 @pytest.fixture(autouse=True)
 def _enable_shared_memory_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rollout, "SHARED_MEMORY", True)
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
 
 

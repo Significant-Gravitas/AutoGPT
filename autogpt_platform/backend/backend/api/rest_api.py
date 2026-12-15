@@ -45,7 +45,6 @@ import backend.api.features.builder.routes
 import backend.api.features.chat.at_reset as chat_at_reset
 import backend.api.features.chat.continuation as chat_continuation
 import backend.api.features.chat.feedback as chat_feedback
-import backend.api.features.chat.participants as chat_participants
 import backend.api.features.chat.routes as chat_routes
 import backend.api.features.chat.share as chat_share
 import backend.api.features.chat.speech as chat_speech
@@ -72,7 +71,6 @@ import backend.api.features.onboarding_dump.voice_handoff as voice_handoff
 import backend.api.features.orgs.grant_routes
 import backend.api.features.orgs.invitation_routes
 import backend.api.features.orgs.invitee_routes
-import backend.api.features.orgs.memory_routes
 import backend.api.features.orgs.plan_status_routes
 import backend.api.features.orgs.routes as org_routes
 import backend.api.features.orgs.team_routes
@@ -670,11 +668,6 @@ app.include_router(
     prefix="/api/chat",
 )
 app.include_router(
-    chat_participants.router,
-    tags=["v2", "chat", "participants"],
-    prefix="/api/chat",
-)
-app.include_router(
     chat_share.public_router,
     tags=["v2", "chat", "share", "public"],
     prefix="/api/public/shared/chats",
@@ -718,11 +711,6 @@ app.include_router(
     backend.api.features.orgs.team_use_routes.router,
     tags=["v2", "orgs", "workspaces"],
     prefix="/api/orgs/{org_id}/workspaces",
-)
-app.include_router(
-    backend.api.features.orgs.memory_routes.router,
-    tags=["v2", "orgs", "memory"],
-    prefix="/api/orgs/{org_id}/memory",
 )
 app.include_router(
     backend.api.features.orgs.invitation_routes.org_router,
