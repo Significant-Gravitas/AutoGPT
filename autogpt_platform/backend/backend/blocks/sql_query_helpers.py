@@ -103,6 +103,7 @@ _JSON_INT_MAX = 2**64 - 1
 # long past its connect and statement timeouts it is given before it is killed.
 _WORKER_MEMORY_LIMIT = 512 * 2**20
 _MAX_RESULT_BYTES = 16 * 2**20
+_REAP_SECONDS = 5
 _WORKER_DEADLINE_SLACK_SECONDS = 30
 # Workers one event loop runs at once: as many as asyncio.to_thread ran before.
 _WORKERS_PER_LOOP = min(32, (os.cpu_count() or 1) + 4)
@@ -650,7 +651,13 @@ async def _execute_query_in_worker(
         finally:
             if worker.returncode is None:
                 worker.kill()
-                await worker.wait()
+                try:
+                    await asyncio.wait_for(_reap(worker), _REAP_SECONDS)
+                except (TimeoutError, OSError):
+                    # Never mask the error that brought us here.
+                    logger.warning(
+                        f"SQL query worker {worker.pid} did not exit when killed"
+                    )
     if not raw:
         logger.warning(
             f"SQL query worker exited with code {worker.returncode} and no answer"
@@ -666,6 +673,19 @@ def _loop_worker_slots() -> asyncio.Semaphore:
     if (slots := _worker_slots.get(loop)) is None:
         slots = _worker_slots[loop] = asyncio.Semaphore(_WORKERS_PER_LOOP)
     return slots
+
+
+async def _reap(worker: asyncio.subprocess.Process) -> None:
+    """Drain stdout, then collect the killed worker.
+
+    On Python 3.11 and 3.12 Process.wait() returns only once every pipe
+    transport has disconnected, and a reader that stopped mid-answer leaves
+    stdout paused, so the wait never ends without the drain (measured: 3.11.16
+    and 3.12.14 hang, 3.13.18 and 3.14.10 do not)."""
+    if worker.stdout is not None:
+        while await worker.stdout.read(2**16):
+            pass
+    await worker.wait()
 
 
 async def _exchange(worker: asyncio.subprocess.Process, request: bytes) -> bytes:

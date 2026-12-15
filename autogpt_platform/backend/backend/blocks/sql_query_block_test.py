@@ -13,7 +13,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from weakref import WeakKeyDictionary
 
@@ -2119,6 +2119,35 @@ class TestExecuteQueryIntegration:
             assert kwargs["connect_args"]["connect_timeout"] == _CONNECT_TIMEOUT_SECONDS
 
 
+class TestReapDrainsBeforeWaiting:
+    """On 3.11 and 3.12 Process.wait() returns only once the pipes disconnect, so
+    the order below is what keeps a killed worker from hanging the query there."""
+
+    async def test_stdout_is_drained_before_the_wait(self):
+        order: list[str] = []
+
+        class _Stdout:
+            def __init__(self) -> None:
+                self.chunks = 2
+
+            async def read(self, _n: int) -> bytes:
+                order.append("read")
+                self.chunks -= 1
+                return b"x" if self.chunks > 0 else b""
+
+        class _Worker:
+            stdout = _Stdout()
+            pid = 1
+
+            async def wait(self) -> int:
+                order.append("wait")
+                return -9
+
+        await sql_query_helpers._reap(cast(Any, _Worker()))
+
+        assert order == ["read", "read", "wait"]
+
+
 class TestWorkerLimitHitsAreReported:
     """Sentry runs in the parent, so the parent logs what the worker refused."""
 
@@ -2296,6 +2325,7 @@ class TestExecuteQueryInWorker:
         must reach the gate and spawn nothing until the first is released."""
         monkeypatch.setattr(sql_query_helpers, "_WORKERS_PER_LOOP", 1)
         at_gate = asyncio.Event()
+        first_in_exchange = asyncio.Event()
         release_first = asyncio.Event()
 
         class _WatchedSlots(asyncio.Semaphore):
@@ -2324,6 +2354,8 @@ class TestExecuteQueryInWorker:
             nonlocal held
             if not held:
                 held = True
+                # Reached only once the first worker exists and is recorded.
+                first_in_exchange.set()
                 await release_first.wait()
             return answer
 
@@ -2337,6 +2369,7 @@ class TestExecuteQueryInWorker:
             for _ in range(2)
         ]
         try:
+            await asyncio.wait_for(first_in_exchange.wait(), 60)
             for _ in range(100):
                 if at_gate.is_set() or len(workers) == 2:
                     break
@@ -2344,11 +2377,16 @@ class TestExecuteQueryInWorker:
             assert (
                 len(workers) == 1
             ), "the second caller spawned a worker while the first held the slot"
-        finally:
             release_first.set()
-        results = await asyncio.wait_for(asyncio.gather(*tasks), 60)
-        assert len(workers) == 2
-        assert results == [([], [], 0, False)] * 2
+            results = await asyncio.wait_for(asyncio.gather(*tasks), 60)
+            assert len(workers) == 2
+            assert results == [([], [], 0, False)] * 2
+        finally:
+            # The suite shares one event loop, so nothing may outlive the test.
+            release_first.set()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _loopback_url() -> URL:
