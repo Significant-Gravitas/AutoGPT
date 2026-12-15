@@ -17802,6 +17802,20 @@
             "in": "path",
             "required": true,
             "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "const": "full", "type": "string" },
+                { "type": "null" }
+              ],
+              "description": "full: also each workspace's workflow count and, for org admins, its admins",
+              "title": "Detail"
+            },
+            "description": "full: also each workspace's workflow count and, for org admins, its admins"
           }
         ],
         "responses": {
@@ -18262,6 +18276,43 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/used": {
+      "post": {
+        "tags": ["v2", "orgs", "workspaces", "orgs", "workspaces"],
+        "summary": "Record workspace use",
+        "description": "Record that the caller used a team they're an active member of just now.\n404 for anyone else, so a team someone only looks at never joins their\nlist. 403 when organizations are off for the caller, or when the request\nis made in another organization than the path's.",
+        "operationId": "postV2Record workspace use",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -44492,6 +44543,19 @@
         "title": "TaskDecompositionResponse",
         "description": "Response for decompose_goal tool — shows the plan to the user."
       },
+      "TeamAdminResponse": {
+        "properties": {
+          "user_id": { "type": "string", "title": "User Id" },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "email": { "type": "string", "title": "Email" }
+        },
+        "type": "object",
+        "required": ["user_id", "name", "email"],
+        "title": "TeamAdminResponse"
+      },
       "TeamMemberResponse": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -44545,6 +44609,36 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "is_team_admin": {
+            "type": "boolean",
+            "title": "Is Team Admin",
+            "description": "Whether the caller is one of the team's admins.",
+            "default": false
+          },
+          "last_used_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Last Used At",
+            "description": "When the caller last used the team, else when they joined it; null unless they are an active member."
+          },
+          "workflow_count": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Workflow Count",
+            "description": "With detail=full: how many workflows the team has; null for a team whose workflows the caller may not view."
+          },
+          "admins": {
+            "anyOf": [
+              {
+                "items": { "$ref": "#/components/schemas/TeamAdminResponse" },
+                "type": "array"
+              },
+              { "type": "null" }
+            ],
+            "title": "Admins",
+            "description": "With detail=full, for organization owners and admins only."
           }
         },
         "type": "object",
