@@ -194,13 +194,17 @@ DEFAULT_STORE_AGENT_MIN_SCORE = 0.20  # For store agent search (original thresho
 # one; text a tool or a block passes is cut to it.
 MAX_SEARCH_QUERY_LENGTH = 512
 # Query terms ``ts_rank_cd`` ranks a row by; the ``@@`` match still uses every
-# term. Measured on Dev 15 Dec: a whole search over the 500-row candidate cap,
-# every row at the write path's 2,100-character ceiling, ranks in 0.02 s at 20
-# terms against 0.06 s uncapped. Re-measure before raising it — the cost grows
-# superlinearly in the term count and in the row's length.
+# term. Measured on Dev, 2026-12-15: a whole search costs 0.02 s of ranking at
+# 20 terms against 0.06 s by a full 512-character query, over its 500-row
+# candidate cap and the longest rows that index actually holds. Re-measure
+# before raising it; the cost grows superlinearly in terms and in row length.
 MAX_LEXICAL_RANK_TERMS = 20
 # One message for every hit, so Sentry groups them; the detail goes in ``extra``.
 SEARCH_QUERY_TRUNCATED = "Search query longer than the engine's bound; it was cut"
+# Said to a caller whose query was cut, in one place so the wording cannot drift.
+SEARCH_QUERY_CUT_NOTICE = (
+    f"Only the first {MAX_SEARCH_QUERY_LENGTH} characters of the query were searched."
+)
 
 
 async def unified_hybrid_search(
@@ -245,14 +249,15 @@ async def unified_hybrid_search(
         Tuple of (results list, total count)
     """
     # Validate inputs
-    query = bound_search_query(query, user_id=user_id)
+    query, _ = bound_search_query(query, user_id=user_id)
     if not query:
         return [], 0
     # Default the lexical query to the semantic query for backwards-
     # compatibility; callers (e.g. library similarity search) override
     # when ``plainto_tsquery``'s AND semantics over a long natural goal
     # would zero out every match.
-    lexical_query = bound_search_query(lexical_query or query, user_id=user_id) or query
+    lexical_query, _ = bound_search_query(lexical_query or query, user_id=user_id)
+    lexical_query = lexical_query or query
 
     # Lexical matching mode. ``plainto_tsquery`` matches whole words only,
     # which is wrong for search-as-you-type callers (e.g. /search/global):
@@ -538,35 +543,52 @@ async def unified_hybrid_search(
     return results, total
 
 
-def bound_search_query(query: str, *, user_id: str | None = None) -> str:
-    """Strip a query and cut it to ``MAX_SEARCH_QUERY_LENGTH``, reporting a cut.
+def bound_search_query(query: str, *, user_id: str | None = None) -> tuple[str, bool]:
+    """Bound a query a person sent, and report the cut when there was one.
 
-    A caller that can tell its own caller bounds the query itself, so the hit is
-    logged where the user is in reach; the engines call this again as a
-    backstop, where an already-bounded query logs nothing.
+    Returns the bounded query and whether it was cut, so a caller that tells its
+    own caller does not re-derive that. The engines call this again as a
+    backstop, where an already-bounded query reports nothing.
     """
-    query = query.strip()
-    if len(query) <= MAX_SEARCH_QUERY_LENGTH:
-        return query
+    stripped = query.strip()
+    bounded = truncate_search_text(query)
+    if bounded == stripped:
+        return bounded, False
     logger.error(
         SEARCH_QUERY_TRUNCATED,
         extra={
             "limit": "search_query_length",
             "cap": MAX_SEARCH_QUERY_LENGTH,
-            "measured_length": len(query),
+            "measured_length": len(stripped),
             "user_id": user_id,
         },
     )
-    return query[:MAX_SEARCH_QUERY_LENGTH]
+    return bounded, True
+
+
+def truncate_search_text(text: str) -> str:
+    """Strip *text* and cut it to ``MAX_SEARCH_QUERY_LENGTH``, reporting nothing.
+
+    For text the product itself built, where reading the first
+    ``MAX_SEARCH_QUERY_LENGTH`` characters is the design rather than a limit
+    somebody ran into. Anything a person typed goes through
+    ``bound_search_query``, so that a cut reaches Sentry.
+    """
+    return text.strip()[:MAX_SEARCH_QUERY_LENGTH]
 
 
 def lexical_rank_tsquery_sql(text_param: str, prefix_match: bool = False) -> str:
+    # Interpolated verbatim into SQL, so it is a placeholder and never text.
     """SQL for the tsquery ``ts_rank_cd`` scores by: the first
     ``MAX_LEXICAL_RANK_TERMS`` distinct lexemes of *text_param*, AND-ed (as
     ``term:*`` with *prefix_match*); NULL when it has none.
 
     Postgres picks the lexemes, as it does for the ``@@`` match: what reads as
     one word can be several terms there (``a-b``, ``a_b``)."""
+    # In prefix mode the caller's parameter is itself a built tsquery string
+    # (``'ai':* & 'writ':*``), which ``to_tsvector`` below re-parses as text.
+    if not re.fullmatch(r"\$\d+", text_param):
+        raise ValueError(f"text_param must be a SQL placeholder, got {text_param!r}")
     prefix = " || ':*'" if prefix_match else ""
     # Quoted as tsquery input reads a lexeme back: quote and backslash doubled.
     return rf"""(

@@ -1,5 +1,6 @@
 """Tests for hybrid_search_library_agents."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -8,6 +9,7 @@ from backend.api.features.library.search import (
     _extract_lexical_keywords,
     hybrid_search_library_agents,
 )
+from backend.api.features.search.hybrid_search import MAX_SEARCH_QUERY_LENGTH
 
 
 def _patch_search(return_value):
@@ -145,3 +147,21 @@ def test_extract_lexical_keywords_empty_when_only_stopwords():
 # Note: caller-supplied ``min_score`` is now enforced inside the wrapper
 # (so sub-threshold scores can be logged); see
 # ``test_respects_explicit_min_score_override`` above.
+
+
+@pytest.mark.asyncio
+async def test_a_long_goal_reaches_the_engine_already_bounded(
+    caplog: pytest.LogCaptureFixture,
+):
+    """A goal is long by design, so this path cuts it itself and the engine's
+    bound has nothing left to report; an ERROR per goal would bury the cuts
+    that mean a search someone typed was shortened."""
+    patcher, mock_shim = _patch_search(([], 0))
+    with patcher, caplog.at_level(
+        logging.ERROR, logger="backend.api.features.search.hybrid_search"
+    ):
+        await hybrid_search_library_agents(query="goal " * 2_000, user_id="u1")
+
+    sent = mock_shim.unified_hybrid_search.await_args.kwargs["query"]
+    assert len(sent) == MAX_SEARCH_QUERY_LENGTH
+    assert caplog.records == []

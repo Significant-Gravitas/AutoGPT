@@ -92,7 +92,7 @@ async def hybrid_search(
     ``public_search`` ranks by text alone once store search's per-minute
     embedding budget is spent.
     """
-    query = bound_search_query(query)
+    query, _ = bound_search_query(query)
     if not query:
         return [], 0
 

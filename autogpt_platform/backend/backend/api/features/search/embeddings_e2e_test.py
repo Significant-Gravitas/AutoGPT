@@ -706,7 +706,9 @@ async def test_the_rank_tsquery_holds_a_bounded_number_of_terms(
     "text, match_fn, match_text",
     [
         ("AI writing assistant", "plainto_tsquery", "AI writing assistant"),
-        ("ai writ", "to_tsquery", "ai:* & writ:*"),
+        # Production passes the built prefix tsquery as this parameter, which
+        # the rank builder re-parses as text, so the case must do the same.
+        ("ai:* & writ:*", "to_tsquery", "ai:* & writ:*"),
         ("o'neil http://example.com/it's", "plainto_tsquery", None),
     ],
 )
@@ -783,6 +785,9 @@ async def test_the_store_fallback_search_ranks_with_a_quote_in_the_query(server)
         page_size=20,
     )
 
+    # What this proves is that the whole fallback statement parses and runs with
+    # a quote in the parameter; the rank tsquery's own escaping is pinned by the
+    # ``o'neil`` case above, which evaluates it.
     assert isinstance(agents, list)
     assert total >= 0
 

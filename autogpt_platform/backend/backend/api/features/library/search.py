@@ -18,7 +18,10 @@ from typing import Any, cast
 
 from prisma.enums import ContentType
 
-from backend.api.features.search.hybrid_search import UnifiedSearchWeights
+from backend.api.features.search.hybrid_search import (
+    UnifiedSearchWeights,
+    truncate_search_text,
+)
 from backend.data.db_accessors import search
 
 logger = logging.getLogger(__name__)
@@ -168,6 +171,9 @@ async def hybrid_search_library_agents(
     query = (query or "").strip()
     if not query:
         return []
+    # A goal is long by design here, so cutting it is not a limit the user hit;
+    # reporting one per goal would bury the cuts that are.
+    query = truncate_search_text(query)
 
     # Semantic path keeps the full sentence (richer context for the
     # embedding); lexical path uses a stopword-stripped keyword form so

@@ -244,7 +244,8 @@ async def _fallback_store_agent_search(
         return [store_model.StoreAgent.from_db(a) for a in db_agents], total
 
     # Text search using ad-hoc tsvector on StoreAgent view fields
-    params: list[Any] = [bound_search_query(search_query)]
+    bounded_query, _ = bound_search_query(search_query)
+    params: list[Any] = [bounded_query]
     filters = ["sa.is_available = true"]
     param_idx = 2
 

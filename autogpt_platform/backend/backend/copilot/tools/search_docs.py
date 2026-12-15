@@ -6,7 +6,7 @@ from typing import Any
 from prisma.enums import ContentType
 
 from backend.api.features.search.hybrid_search import (
-    MAX_SEARCH_QUERY_LENGTH,
+    SEARCH_QUERY_CUT_NOTICE,
     HybridSearchRow,
     bound_search_query,
 )
@@ -102,17 +102,11 @@ class SearchDocsTool(BaseTool):
             NoResultsResponse: No results found
             ErrorResponse: Error message
         """
-        original_length = len(query.strip())
-        query = bound_search_query(query, user_id=user_id)
+        query, query_was_cut = bound_search_query(query, user_id=user_id)
         session_id = session.session_id if session else None
         # Said in the answer, so the model does not report a result as covering
         # words that never reached the index.
-        cut_notice = (
-            f" Only the first {MAX_SEARCH_QUERY_LENGTH} characters of the query"
-            " were searched."
-            if original_length > MAX_SEARCH_QUERY_LENGTH
-            else ""
-        )
+        cut_notice = f" {SEARCH_QUERY_CUT_NOTICE}" if query_was_cut else ""
 
         if not query:
             return ErrorResponse(

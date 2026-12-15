@@ -13,7 +13,7 @@ from starlette import status
 
 from backend.api.features.library import db as library_db
 from backend.api.features.search.hybrid_search import (
-    MAX_SEARCH_QUERY_LENGTH,
+    SEARCH_QUERY_CUT_NOTICE,
     HybridSearchRow,
     bound_search_query,
     unified_hybrid_search,
@@ -54,7 +54,6 @@ async def search(
     **Rate limit:** 30 requests per minute per user.
     """
     await enforce(search_limiter, auth.user_id, response)
-    bounded_query = bound_search_query(query, user_id=auth.user_id)
 
     requested = content_types or PUBLIC_CONTENT_TYPES
     for content_type in requested:
@@ -70,6 +69,9 @@ async def search(
     # role there must cover it.
     if SearchContentType.LIBRARY_AGENT in requested:
         await assert_resource_role(auth)
+
+    # Below the checks above, so a request they refuse logs no cut.
+    bounded_query, query_was_cut = bound_search_query(query, user_id=auth.user_id)
 
     results, total_count = await unified_hybrid_search(
         query=bounded_query,
@@ -95,11 +97,8 @@ async def search(
         ],
         total_count=total_count,
     )
-    if len(query.strip()) > MAX_SEARCH_QUERY_LENGTH:
-        results_page.notices = [
-            f"Only the first {MAX_SEARCH_QUERY_LENGTH} characters of the query "
-            "were searched."
-        ]
+    if query_was_cut:
+        results_page.notices = [SEARCH_QUERY_CUT_NOTICE]
     return results_page
 
 

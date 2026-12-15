@@ -436,10 +436,6 @@ def _patched_search(
         yield mock_query
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v", "-s"])
-
-
 _LOG = "backend.api.features.search.hybrid_search"
 
 
@@ -454,9 +450,10 @@ def test_bound_search_query_reports_a_cut_without_the_query(
     """A limit a user can hit reaches Sentry, and carries none of their text."""
     query = ("zqsecret" * length)[:length]
     with caplog.at_level(logging.ERROR, logger=_LOG):
-        bounded = bound_search_query(query, user_id="user-1")
+        bounded, was_cut = bound_search_query(query, user_id="user-1")
 
     assert len(bounded) == MAX_SEARCH_QUERY_LENGTH
+    assert was_cut == bool(cuts)
     records = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
     assert len(records) == cuts
     for record in records:
@@ -471,7 +468,10 @@ def test_bound_search_query_reports_a_cut_without_the_query(
 def test_bound_search_query_strips_before_it_cuts():
     """The marketplace fallback sliced the raw text, so a query of 512 spaces
     and a word searched for nothing."""
-    assert bound_search_query(" " * MAX_SEARCH_QUERY_LENGTH + "workflow") == "workflow"
+    assert bound_search_query(" " * MAX_SEARCH_QUERY_LENGTH + "workflow") == (
+        "workflow",
+        False,
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -485,3 +485,7 @@ async def test_unified_hybrid_search_reports_a_query_it_cut(
     cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
     # Once: ``lexical_query`` defaults to the query this already bounded.
     assert [r.user_id for r in cut] == ["user-1"]
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])
