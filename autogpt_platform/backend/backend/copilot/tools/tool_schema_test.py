@@ -353,9 +353,12 @@ from ._test_data import make_session
 # 35891b7b78c (95 tools):
 #     merged tree                                 86,893
 #     + headroom                       +300       87,193
+# Re-measured on that PR merged with dev 69e26b333f2 (95 tools):
+#     merged tree                                 86,928
+#     + headroom                       +300       87,228
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 87_193
+_CHAR_BUDGET = 87_228
 
 
 @pytest.fixture(scope="module")
