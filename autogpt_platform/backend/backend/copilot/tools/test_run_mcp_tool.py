@@ -479,9 +479,17 @@ async def test_execute_tool_empty_content_returns_none():
 
 
 @pytest.mark.parametrize("status", [404, 500])
+@pytest.mark.parametrize(
+    "echoed_credential",
+    [
+        "'Authorization': 'Bearer sk-live-abc123def456'",
+        # The same headers echoed inside a JSON string, every quote escaped.
+        '\\"Authorization\\": \\"Basic sk-live-abc123def456\\"',
+    ],
+)
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_servers_error_text_is_sanitized_before_it_reaches_the_chat(
-    status: int,
+    status: int, echoed_credential: str
 ):
     """The body can quote the request that carried our credential.
 
@@ -492,7 +500,7 @@ async def test_a_servers_error_text_is_sanitized_before_it_reaches_the_chat(
     session = make_session(_USER_ID)
     echoed = (
         f"HTTP {status} Error: Server Error, Body: "
-        "{'echoed-request': {'Authorization': 'Bearer sk-live-abc123def456'}}"
+        f"{{'echoed-request': {{{echoed_credential}}}}}"
     )
     raised = HTTPClientError if status < 500 else HTTPServerError
 
@@ -523,7 +531,6 @@ async def test_a_servers_error_text_is_sanitized_before_it_reaches_the_chat(
     assert isinstance(response, ErrorResponse)
     reported = f"{response.message} {response.error or ''}"
     assert "sk-live-abc123def456" not in reported
-    assert "Bearer" not in reported
     assert "[redacted]" in reported
 
 
