@@ -49,7 +49,7 @@ List the sections of an Asana project: the columns of its board or the headings 
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls [`GET /projects/{project_gid}/sections`](https://developers.asana.com/reference/getsectionsforproject) and returns the sections in the project's order.
+Calls [`GET /projects/{project_gid}/sections`](https://developers.asana.com/reference/getsectionsforproject) and returns the first 200 sections in the project's order.
 <!-- END MANUAL -->
 
 ### Inputs
