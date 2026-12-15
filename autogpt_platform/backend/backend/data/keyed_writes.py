@@ -14,7 +14,10 @@ then does the create check what it checks and write: a check made first could
 refuse the resend of a write that landed, as a count limit it now reaches or a
 file it replaced and already retired would. Two sends at once both miss the
 row, and the second is refused by the key at its insert and answered the same
-way.
+way. A create that checks nothing before its insert, as a run's node outputs
+and activity events, inserts first instead (`inserted_once`), and looks the id
+up only when the insert is refused on it: a first send, nearly every one,
+saves the lookup.
 
 Some writes can't tell a resend from a second request by their key alone: a
 chat message whose id is also the key that drops a browser's second click,
@@ -57,9 +60,31 @@ async def created_once(
         return first
 
 
+async def inserted_once(
+    key: str | None,
+    made: Callable[[], Awaitable[T | None]],
+    make: Callable[[], Awaitable[T]],
+) -> T:
+    """As `created_once`, for a create that checks nothing before its
+    insert, so nothing could refuse its resend there: *make* inserts first,
+    and *made* reads the row only when the insert is refused on the key."""
+    if key is None:
+        return await make()
+    try:
+        return await make()
+    except UniqueViolationError:
+        # This write's earlier send, or another send of it, inserted it.
+        if (first := await made()) is None:
+            raise
+        return first
+
+
 def answering_a_resend() -> bool:
     """Whether the call being answered is its client's resend of a call it
-    sent before: an attempt after its first (`answering_attempt`). Only a
-    call to the database manager says; a function a process calls in process
-    is always a first send."""
+    sent before: an attempt after its first (`answering_attempt`). The
+    attempt holds for everything the call does while it is answered, the
+    writes it makes in process and the tasks it starts included: on a
+    resend, what those find of theirs is the first send's too. Only a call to
+    the database manager says; a function a process calls on its own,
+    outside any call, is a first send."""
     return answering_attempt.get() > 1

@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock
 import pytest
 from prisma.errors import UniqueViolationError
 
-from backend.data.keyed_writes import answering_a_resend, created_once
+from backend.data.keyed_writes import (
+    answering_a_resend,
+    created_once,
+    inserted_once,
+)
 from backend.util.rpc_metrics import answering_attempt
 
 
@@ -60,6 +64,40 @@ async def test_a_conflict_on_something_else_than_the_key_is_raised():
     with pytest.raises(UniqueViolationError):
         await created_once("key-1", made, make)
     assert made.await_count == 2
+
+
+async def test_an_insert_first_create_looks_nothing_up_when_it_writes():
+    made, make = AsyncMock(return_value="first"), AsyncMock(return_value="new")
+
+    assert await inserted_once("key-1", made, make) == "new"
+    made.assert_not_awaited()
+
+
+async def test_an_insert_first_create_refused_on_its_key_answers_with_the_row():
+    """Its earlier send, or another send of it, wrote the key first: the
+    insert is refused on it, and the answer is that row."""
+    made = AsyncMock(return_value="the first send's")
+    make = AsyncMock(side_effect=_unique_violation())
+
+    assert await inserted_once("key-1", made, make) == "the first send's"
+
+
+async def test_an_insert_first_create_refused_on_something_else_is_raised():
+    made = AsyncMock(return_value=None)
+    make = AsyncMock(side_effect=_unique_violation())
+
+    with pytest.raises(UniqueViolationError):
+        await inserted_once("key-1", made, make)
+
+
+async def test_an_insert_first_create_without_a_key_looks_nothing_up():
+    made, make = AsyncMock(return_value="first"), AsyncMock(
+        side_effect=_unique_violation()
+    )
+
+    with pytest.raises(UniqueViolationError):
+        await inserted_once(None, made, make)
+    made.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("attempt", "resend"), [(1, False), (2, True), (5, True)])

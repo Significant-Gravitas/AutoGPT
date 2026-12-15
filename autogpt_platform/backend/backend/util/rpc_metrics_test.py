@@ -263,6 +263,35 @@ async def test_a_server_counts_a_call_sent_again():
 
 
 @pytest.mark.asyncio
+async def test_a_call_without_the_internal_key_is_refused_before_its_attempt_counts():
+    """The internal key is checked before anything reads a call's attempt:
+    a call without it that names a resend is refused, and nothing counts it
+    as one."""
+    service = _MeteredService()
+    before = _sample(
+        "autogpt_rpc_replayed_calls_total", service=service.service_name, method="ping"
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=service.build_fastapi_app()),
+        base_url="http://metered",
+    ) as client:
+        refused = await client.post(
+            "/ping", json={}, headers={CALL_ATTEMPT_HEADER: "2"}
+        )
+
+    assert (
+        refused.status_code,
+        _sample(
+            "autogpt_rpc_replayed_calls_total",
+            service=service.service_name,
+            method="ping",
+        )
+        - before,
+    ) == (401, 0)
+
+
+@pytest.mark.asyncio
 async def test_a_server_answers_each_call_as_the_attempt_it_names():
     """The handler answers as the attempt its call named, which a keyed
     write reads to tell its own resend (`backend.data.keyed_writes`); a call

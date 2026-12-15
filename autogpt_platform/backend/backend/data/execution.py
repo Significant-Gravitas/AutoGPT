@@ -53,7 +53,7 @@ from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
 from backend.data.expert_run_output import reconstruct_run_outputs
-from backend.data.keyed_writes import created_once
+from backend.data.keyed_writes import created_once, inserted_once
 from backend.data.run_visibility import run_access_filters
 from backend.data.sharing.execution_shares import (
     live_execution_share,
@@ -1449,7 +1449,7 @@ async def upsert_execution_output(
 
     *output_id*, minted by the caller once per output, is the row's id: a
     resend of this call, made when its answer was lost, finds the output its
-    first send stored and stores nothing more (`created_once`). Without one,
+    first send stored and stores nothing more (`inserted_once`). Without one,
     each call stores a row.
     """
 
@@ -1475,7 +1475,7 @@ async def upsert_execution_output(
         await AgentNodeExecutionInputOutput.prisma().create(data=data)
         return True
 
-    await created_once(output_id, stored, store)
+    await inserted_once(output_id, stored, store)
 
 
 async def get_execution_outputs_by_node_exec_id(

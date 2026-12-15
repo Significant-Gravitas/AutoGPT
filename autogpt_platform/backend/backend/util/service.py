@@ -706,6 +706,9 @@ class AppService(BaseAppService, ABC):
         remember_request_credentials(app)
         # Last, so it is the outermost middleware: every request but the health
         # checks and /metrics needs the internal key before anything reads it.
+        # `CallsInFlight` trusts a call's `X-Call-Attempt`, which keyed writes
+        # read to tell a resend, only because of this order
+        # (`rpc_metrics_test.py` pins it).
         require_internal_key(app, self.service_name)
         return app
 
