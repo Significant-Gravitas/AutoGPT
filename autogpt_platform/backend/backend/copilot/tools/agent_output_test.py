@@ -437,6 +437,21 @@ async def test_resolve_unknown_store_slug_names_the_workflow():
     )
 
 
+async def test_resolve_unavailable_store_version_names_the_workflow():
+    """A listing whose version is no longer available names no workflow either,
+    so it is the same coded miss, not a failure."""
+    with patch(
+        f"{_MODULE}.fetch_graph_from_store_slug",
+        AsyncMock(side_effect=NotFoundError("version unavailable")),
+    ):
+        agent, miss = await _resolve(_library(), store_slug="alice/digest")
+    assert agent is None
+    assert miss == Miss(
+        message="Workflow 'alice/digest' not found in marketplace",
+        error="agent_not_found",
+    )
+
+
 async def test_resolve_store_workflow_missing_from_library_says_add_it():
     graph = MagicMock()
     graph.id = "graph-7"

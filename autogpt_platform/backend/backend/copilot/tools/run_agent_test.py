@@ -192,10 +192,33 @@ async def test_run_agent_invalid_agent_id(setup_test_data):
     assert isinstance(response.output, str)
     result_data = orjson.loads(response.output)
     assert "message" in result_data
-    # Should get an error about failed setup or not found
-    assert any(
-        phrase in result_data["message"].lower() for phrase in ["not found", "failed"]
+    assert "not found" in result_data["message"].lower()
+    # A slug naming no workflow is an error with the code every tool uses.
+    assert result_data.get("error") == "agent_not_found"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_run_agent_unknown_library_agent_id(setup_test_data):
+    """A library_agent_id naming nothing is agent_not_found, as in
+    view_agent_output."""
+    user = setup_test_data["user"]
+    unknown = str(uuid.uuid4())
+
+    response = await RunAgentTool().execute(
+        user_id=user.id,
+        session_id=str(uuid.uuid4()),
+        tool_call_id=str(uuid.uuid4()),
+        library_agent_id=unknown,
+        inputs={},
+        dry_run=False,
+        session=make_session(user_id=user.id),
     )
+
+    assert isinstance(response.output, str)
+    result_data = orjson.loads(response.output)
+    assert result_data.get("type") == "error"
+    assert result_data.get("error") == "agent_not_found"
+    assert unknown in result_data["message"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -439,6 +462,7 @@ async def test_run_agent_invalid_slug_format(setup_test_data):
     # Should return error
     assert result_data.get("type") == "error"
     assert "username/agent-name" in result_data["message"]
+    assert result_data.get("error") == "missing_identifier"
 
 
 @pytest.mark.asyncio(loop_scope="session")

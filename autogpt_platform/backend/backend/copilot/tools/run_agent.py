@@ -413,6 +413,7 @@ class RunAgentTool(BaseTool):
                     "Please provide either a username_agent_slug "
                     "(format 'username/agent-name') or a library_agent_id"
                 ),
+                error="missing_identifier",
                 session_id=session_id,
             ).from_outside()
 
@@ -453,6 +454,7 @@ class RunAgentTool(BaseTool):
             if has_library_id and library_agent is None:
                 return ErrorResponse(
                     message=f"Library workflow '{params.library_agent_id}' not found",
+                    error="agent_not_found",
                     session_id=session_id,
                 ).from_outside()
             if not graph:
@@ -463,6 +465,7 @@ class RunAgentTool(BaseTool):
                 )
                 return ErrorResponse(
                     message=f"Workflow '{identifier}' not found",
+                    error="agent_not_found",
                     session_id=session_id,
                 ).from_outside()
             scope_error = await require_installed_workflow(

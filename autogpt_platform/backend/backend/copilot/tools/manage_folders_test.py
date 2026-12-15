@@ -160,22 +160,28 @@ async def test_list_folders_by_parent(list_tool, session):
     assert len(result.folders) == 2
 
 
+@pytest.mark.parametrize("parent_id", ["parent-9", ""], ids=["unknown", "empty"])
 @pytest.mark.asyncio
-async def test_listing_a_folder_that_isnt_there_is_an_error(list_tool, session):
-    """Listed, it would read as an empty folder; an unknown id is an error."""
+async def test_listing_a_folder_that_isnt_there_is_an_error(
+    list_tool, session, parent_id
+):
+    """Listed, it would read as an empty folder; an unknown id is an error,
+    and so is an empty one: only leaving it out lists the whole tree."""
     with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
         mock_lib.return_value.get_folder = AsyncMock(
-            side_effect=NotFoundError("Folder #parent-9 not found")
+            side_effect=NotFoundError(f"Folder #{parent_id} not found")
         )
         mock_lib.return_value.list_folders = AsyncMock(return_value=[])
+        mock_lib.return_value.get_folder_tree = AsyncMock(return_value=[])
         result = await list_tool._execute(
-            user_id=_TEST_USER_ID, session=session, parent_id="parent-9"
+            user_id=_TEST_USER_ID, session=session, parent_id=parent_id
         )
 
     assert isinstance(result, ErrorResponse)
     assert result.error == "folder_not_found"
-    assert "parent-9" in result.message
+    assert result.message == f"Folder #{parent_id} not found"
     mock_lib.return_value.list_folders.assert_not_awaited()
+    mock_lib.return_value.get_folder_tree.assert_not_awaited()
 
 
 @pytest.mark.asyncio

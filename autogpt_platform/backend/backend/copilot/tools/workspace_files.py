@@ -193,7 +193,9 @@ async def _resolve_file(
         file_info = await manager.get_file_info(file_id)
         if file_info is None:
             return ErrorResponse(
-                message=f"File not found: {file_id}", session_id=session_id
+                message=f"File not found: {file_id}",
+                error="file_not_found",
+                session_id=session_id,
             )
         return file_id, file_info
 
@@ -201,7 +203,9 @@ async def _resolve_file(
     file_info = await manager.get_file_info_by_path(path)
     if file_info is None:
         return ErrorResponse(
-            message=f"File not found at path: {path}", session_id=session_id
+            message=f"File not found at path: {path}",
+            error="file_not_found",
+            session_id=session_id,
         )
     return file_info.id, file_info
 
@@ -1476,7 +1480,9 @@ class DeleteWorkspaceFileTool(BaseTool):
 
             if not await manager.delete_file(target_file_id):
                 return ErrorResponse(
-                    message=f"File not found: {target_file_id}", session_id=session_id
+                    message=f"File not found: {target_file_id}",
+                    error="file_not_found",
+                    session_id=session_id,
                 )
             return WorkspaceDeleteResponse(
                 file_id=target_file_id,

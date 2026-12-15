@@ -26,6 +26,7 @@ from backend.copilot.tools.workspace_files import (
     WorkspaceWriteResponse,
     WriteWorkspaceFileTool,
     _read_local_tool_result,
+    _resolve_file,
     _resolve_write_content,
 )
 from backend.data.workspace import WorkspaceFile
@@ -1533,3 +1534,48 @@ async def test_workspace_windows_stay_readable_without_another_saved_preview(
             chunks.append(chunk)
             offset += len(chunk)
     assert "".join(chunks) == content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file_id, path",
+    [("file-9", None), (None, "/notes/missing.txt")],
+    ids=["by id", "by path"],
+)
+async def test_a_file_that_isnt_there_is_file_not_found(file_id, path):
+    """A file id or path naming nothing is an error with its code, as an
+    unknown id is in every tool."""
+    manager = AsyncMock()
+    manager.get_file_info = AsyncMock(return_value=None)
+    manager.get_file_info_by_path = AsyncMock(return_value=None)
+
+    result = await _resolve_file(manager, file_id, path, "s1")
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "file_not_found"
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_file_already_gone_is_file_not_found():
+    info = MagicMock(path="/notes/a.txt", size_bytes=3)
+    info.name = "a.txt"
+    manager = AsyncMock()
+    manager.delete_file = AsyncMock(return_value=False)
+    with (
+        patch(
+            "backend.copilot.tools.workspace_files._resolve_file",
+            AsyncMock(return_value=("file-1", info)),
+        ),
+        patch(
+            "backend.copilot.tools.workspace_files.get_workspace_manager",
+            AsyncMock(return_value=manager),
+        ),
+    ):
+        result = await DeleteWorkspaceFileTool()._execute(
+            user_id="user-1",
+            session=MagicMock(session_id="s1", external_caller=False),
+            file_id="file-1",
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "file_not_found"

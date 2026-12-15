@@ -265,9 +265,10 @@ class ListFoldersTool(BaseTool):
         tenant = external_tenant(session)
 
         try:
-            if parent_id:
+            if parent_id is not None:
                 # Raises NotFoundError: listing a folder that isn't there
-                # would otherwise read as an empty one.
+                # would otherwise read as an empty one. An empty id names
+                # none either; only leaving it out lists the whole tree.
                 await library_db().get_folder(parent_id, user_id)
                 folders = await library_db().list_folders(
                     user_id=user_id, parent_id=parent_id, organization_id=tenant

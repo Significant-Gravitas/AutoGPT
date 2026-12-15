@@ -321,7 +321,11 @@ class AgentOutputTool(BaseTool):
         # Priority 2: Store slug (username/agent-name)
         if store_slug and "/" in store_slug:
             username, agent_slug = store_slug.split("/", 1)
-            graph, _ = await fetch_graph_from_store_slug(username, agent_slug)
+            try:
+                graph, _ = await fetch_graph_from_store_slug(username, agent_slug)
+            except NotFoundError:
+                # The listing names a version that is no longer available.
+                graph = None
             if not graph:
                 return None, Miss(
                     message=f"Workflow '{store_slug}' not found in marketplace",
