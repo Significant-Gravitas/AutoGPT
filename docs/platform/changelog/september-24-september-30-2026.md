@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 24 to 30 September 2026: an Expert roster more than twice as big, Clay & Rock avatars and nested folders on the Files page."
+layout:
+  description:
+    visible: false
+---
+
 # A bigger roster, Clay & Rock avatars, folders in your workspace
 
 *September 24 – September 30, 2026*

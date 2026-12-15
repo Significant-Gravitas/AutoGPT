@@ -126,7 +126,7 @@ def gate(redis):
             f"{_GATE}.capture_cost_context",
             AsyncMock(return_value=TrialCostContext(user_id="user-1", trial_id=None)),
         ),
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)),
         patch.object(tree, "is_feature_enabled", AsyncMock(return_value=True)),
         patch(f"{_GATE}.review_store.find_review", store.find_review),
         patch(f"{_GATE}.review_store.open_review", store.open_review),

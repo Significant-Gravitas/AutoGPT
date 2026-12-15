@@ -13,6 +13,7 @@ const ADMIN_LINKS = [
   { text: "Bot Analytics", href: "/admin/bots" },
   { text: "Block Cost Estimates", href: "/admin/block-cost-estimates" },
   { text: "Memory Inspector", href: "/admin/memory" },
+  { text: "OAuth Apps", href: "/admin/oauth-apps" },
   { text: "Admin settings", href: "/admin/settings" },
 ];
 

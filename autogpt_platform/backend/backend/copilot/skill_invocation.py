@@ -38,7 +38,6 @@ from backend.copilot.tools.skills import (
     LoadedSkillPackage,
     ParsedSkill,
     get_default_skill_with_body,
-    is_skills_feature_enabled,
     list_user_skills,
     resolve_skill_scope,
 )
@@ -289,8 +288,6 @@ async def inject_skill_invocation(
     if invocation is None or f"<{SKILL_INVOCATION_TAG}>" in prefix:
         return None
     try:
-        if not await is_skills_feature_enabled(user_id):
-            return None
         found = await resolve_invocable_skill(
             user_id, expert_id, invocation.name, session_id
         )

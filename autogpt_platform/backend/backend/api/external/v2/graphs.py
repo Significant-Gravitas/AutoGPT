@@ -339,8 +339,8 @@ async def set_active_version(
     owned_by_caller(new_active_graph, auth, f"Graph #{graph_id}")
     organization_ids = await _writable_organizations(graph_id, auth)
 
-    # Not `get_graph(version=None)`, which returns the newest version, a draft
-    # included.
+    # Not `get_graph(version=None)`, which falls back to the newest version, a
+    # draft, when none is active.
     versions = await graph_db.get_graph_all_versions(
         graph_id, user_id=auth.user_id, organization_id=auth.organization_id
     )
@@ -488,10 +488,9 @@ async def list_graph_credential_requirements(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Graph #{graph_id} not found"
         )
 
-    requirements = await get_credential_requirements(
-        graph.credentials_input_schema, auth.user_id
+    return await get_credential_requirements(
+        graph.credentials_input_schema, auth.user_id, page
     )
-    return page.slice(requirements)
 
 
 @graphs_router.get(

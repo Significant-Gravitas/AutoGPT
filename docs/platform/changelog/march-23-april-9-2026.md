@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 23 March to 9 April 2026: themed prompt categories in AutoPilot, a live thinking timer and a redesigned onboarding wizard."
+layout:
+  description:
+    visible: false
+---
+
 # Smarter Starts, Faster Feedback
 
 *March 23 – April 9, 2026*

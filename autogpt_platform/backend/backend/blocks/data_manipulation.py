@@ -15,6 +15,7 @@ from backend.data.model import SchemaField
 from backend.util.json import dumps, loads
 from backend.util.mock import MockObject
 from backend.util.prompt import estimate_token_count_str
+from backend.util.type import check_json_value_count
 
 # =============================================================================
 # Dictionary Manipulation Blocks
@@ -193,6 +194,7 @@ class FindInDictionaryBlock(Block):
         key = input_data.key
 
         if isinstance(obj, str):
+            check_json_value_count(obj)
             obj = loads(obj)
 
         if isinstance(obj, dict) and key in obj:
@@ -653,8 +655,7 @@ class RemoveFromListBlock(Block):
             if input_data.index is not None:
                 removed = lst.pop(input_data.index)
             elif input_data.value is not None:
-                lst.remove(input_data.value)
-                removed = input_data.value
+                removed = lst.pop(lst.index(input_data.value))
             else:
                 raise ValueError("No index or value provided for removal")
         except (IndexError, ValueError):

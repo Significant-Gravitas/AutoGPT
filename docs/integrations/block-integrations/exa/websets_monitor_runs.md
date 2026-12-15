@@ -1,7 +1,16 @@
+---
+description: Check the scheduled runs of an Exa Websets monitor, including each run's status and outcome.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Websets Monitor Runs
 <!-- MANUAL: file_description -->
 Blocks for checking the scheduled runs of Exa Websets monitors.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Get Webset Monitor Run
 
