@@ -76,6 +76,7 @@ import backend.api.features.orgs.memory_routes
 import backend.api.features.orgs.plan_status_routes
 import backend.api.features.orgs.routes as org_routes
 import backend.api.features.orgs.team_routes
+import backend.api.features.orgs.team_use_routes
 import backend.api.features.otto.routes
 import backend.api.features.platform_config.routes as platform_config_routes
 import backend.api.features.platform_linking.routes
@@ -710,6 +711,11 @@ app.include_router(
 )
 app.include_router(
     backend.api.features.orgs.team_routes.router,
+    tags=["v2", "orgs", "workspaces"],
+    prefix="/api/orgs/{org_id}/workspaces",
+)
+app.include_router(
+    backend.api.features.orgs.team_use_routes.router,
     tags=["v2", "orgs", "workspaces"],
     prefix="/api/orgs/{org_id}/workspaces",
 )

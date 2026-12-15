@@ -65,6 +65,16 @@ def _organizations_on_for_schedules(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _creators_may_still_schedule(mocker):
+    """A new schedule's creator may still run workflows where it is made,
+    unless a test says otherwise. Without this the check made just before
+    its job is written (`backend.executor.scheduler._require_creator_may_run_it`)
+    asks a DatabaseManager these tests don't run. Its own tests are in
+    ``scheduler_creator_check_test.py``."""
+    mocker.patch("backend.executor.scheduler._require_creator_may_run_it")
+
+
+@pytest.fixture(autouse=True)
 def _default_team_untenanted(mocker):
     """Default the born-tenanted fallback to a no-op for executor tests.
 

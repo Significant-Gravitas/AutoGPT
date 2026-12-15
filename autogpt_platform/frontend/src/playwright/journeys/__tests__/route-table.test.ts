@@ -133,14 +133,20 @@ describe("the route crawl's table", () => {
     expect(unmarked.map(([route]) => route)).toEqual([]);
   });
 
-  it("expects the not-found page at Organization settings while the hosted flags leave organizations off, and the page once a test serves them on", () => {
-    expect(showsNotFound("/settings/organization", hostedFlags)).toBe(true);
-    expect(
-      showsNotFound("/settings/organization", {
-        ...hostedFlags,
-        [FrontendFlag.SHOW_ORG_SETTINGS]: true,
-      }),
-    ).toBe(false);
+  it.each(["/settings/organization", "/teams", "/teams/[teamId]"])(
+    "expects the not-found page at %s while the hosted flags leave organizations off, and the page once a test serves them on",
+    (route) => {
+      expect(showsNotFound(route, hostedFlags)).toBe(true);
+      expect(
+        showsNotFound(route, {
+          ...hostedFlags,
+          [FrontendFlag.SHOW_ORG_SETTINGS]: true,
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it("expects no not-found page at a page for everyone signed in", () => {
     expect(showsNotFound("/settings/profile", hostedFlags)).toBe(false);
   });
 

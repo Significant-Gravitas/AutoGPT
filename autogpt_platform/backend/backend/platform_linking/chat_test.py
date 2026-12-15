@@ -21,9 +21,18 @@ from backend.data.acting_for import (
     acting_for_headers,
 )
 from backend.data.db_accessors import PlatformLinkOwnerGuard
-from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
-from backend.util.testing import DroppedCancel
+from backend.util.exceptions import (
+    DuplicateChatMessageError,
+    NotFoundError,
+    PlatformLinkUnconfirmedError,
+)
+from backend.util.service import EXCEPTION_MAPPING
+from backend.util.testing import DroppedCancel, cancel_left_running
 
+from .chat import (
+    _link_still_owned,
+)
+from .chat import _while_linked as _the_real_while_linked
 from .chat import (
     ensure_chat_session,
     evaluate_turn_gate,
@@ -115,8 +124,60 @@ async def test_a_link_guard_returns_when_its_check_drops_the_cancel(
         await check.in_flight.wait()
         return "done"
 
-    assert await asyncio.wait_for(guard.run(work(), validated=True), 10) == "done"
+    guarded = asyncio.create_task(guard.run(work(), validated=True))
+    try:
+        done, _ = await asyncio.wait([guarded], timeout=10)
+    finally:
+        await cancel_left_running(guarded)
+
+    assert guarded in done
+    assert guarded.result() == "done"
     assert check.dropped
+
+
+@pytest.mark.asyncio
+async def test_a_link_check_with_no_answer_is_its_own_error_across_the_rpc():
+    """The link's check before the work gets no answer, as when the database
+    is out of reach: the work doesn't start, and the caller is told the link
+    couldn't be checked, a `PlatformLinkUnconfirmedError` the RPC carries as
+    itself rather than as a bare `RuntimeError`."""
+    started = False
+
+    async def work() -> None:
+        nonlocal started
+        started = True
+
+    with (
+        patch(
+            "backend.platform_linking.chat._link_still_owned",
+            new=AsyncMock(side_effect=ConnectionError("the database is out of reach")),
+        ),
+        pytest.raises(PlatformLinkUnconfirmedError),
+    ):
+        await _the_real_while_linked("DISCORD", None, "pu1", "owner-1", work())
+
+    assert {
+        "started": started,
+        "carried as": EXCEPTION_MAPPING.get(PlatformLinkUnconfirmedError.__name__),
+    } == {"started": False, "carried as": PlatformLinkUnconfirmedError}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server", ["server-1", None], ids=["server", "dm"])
+async def test_a_closed_accounts_link_is_no_longer_its_owners(server: str | None):
+    """The owner is read as `resolve_owner` reads it: an account that was
+    closed no longer owns its link, so work done for it through the link
+    stops."""
+
+    async def owner(*_args, open_only: bool = False) -> str | None:
+        return None if open_only else "owner-1"
+
+    db = MagicMock(
+        find_server_link_owner=AsyncMock(side_effect=owner),
+        find_user_link_owner=AsyncMock(side_effect=owner),
+    )
+    with patch("backend.platform_linking.chat.platform_linking_db", return_value=db):
+        assert not await _link_still_owned("DISCORD", server, "pu1", "owner-1")
 
 
 def _refused_bot_turns(reason: str) -> float:
@@ -452,7 +513,7 @@ class TestStartChatTurn:
             ),
             patch(
                 "backend.platform_linking.chat._turn_session",
-                new=AsyncMock(return_value=session),
+                new=AsyncMock(return_value=(session, "org-1", "team-1")),
             ),
             patch("backend.platform_linking.chat.background_start_refusal", new=gate),
             patch("backend.platform_linking.chat.append_and_save_message", new=stored),
@@ -507,6 +568,38 @@ class TestStartChatTurn:
         assert handle.denial is None
         dispatched.assert_awaited_once()
         gate.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_turn_the_rollout_refuses_makes_no_session(self):
+        """With no session to go on in, the rollout is asked in the scope a
+        new one would be made in, before it is made: refused, none is made,
+        so no empty chat is left behind."""
+        db_mock = MagicMock(find_user_link_owner=AsyncMock(return_value="owner-1"))
+        created, gate = AsyncMock(), AsyncMock(return_value="off")
+        with (
+            patch(
+                "backend.platform_linking.chat.platform_linking_db",
+                return_value=db_mock,
+            ),
+            patch(
+                "backend.platform_linking.chat._default_scope",
+                new=AsyncMock(return_value=("company-org", "company-team")),
+            ),
+            patch("backend.platform_linking.chat.create_chat_session", new=created),
+            # Answered at once, so a session made before the rollout is asked
+            # fails the assertion below rather than waiting on a database.
+            patch(
+                "backend.platform_linking.chat.resolve_default_chat_route",
+                new=AsyncMock(return_value=("platform", None)),
+            ),
+            patch("backend.platform_linking.chat.background_start_refusal", new=gate),
+        ):
+            handle = await start_chat_turn(_request())
+
+        assert handle.denial is not None
+        assert handle.denial.reason == "organizations_off"
+        gate.assert_awaited_once_with("owner-1", "company-org", "company-team")
+        created.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_happy_path_dispatches_inside_the_held_slot(self, turn_slot):
@@ -1397,6 +1490,36 @@ class TestEnsureChatSession:
             new=AsyncMock(return_value=None),
         ):
             yield
+
+    @pytest.mark.asyncio
+    async def test_a_session_the_rollout_refuses_is_never_made(self):
+        """A message with files asks for its session before they are stored,
+        and the rollout is asked first, in the scope the session would be
+        made in, as the turn will be: refused, the bot gets the denial, and
+        no session is made for files that would never be read."""
+        db = MagicMock(find_user_link_owner=AsyncMock(return_value="owner-1"))
+        created, gate = AsyncMock(), AsyncMock(return_value="off")
+        with (
+            patch("backend.platform_linking.chat.platform_linking_db", return_value=db),
+            patch(
+                "backend.platform_linking.chat._default_scope",
+                new=AsyncMock(return_value=("company-org", "company-team")),
+            ),
+            patch("backend.platform_linking.chat.create_chat_session", new=created),
+            # Answered at once, so a session made before the rollout is asked
+            # fails the assertion below rather than waiting on a database.
+            patch(
+                "backend.platform_linking.chat.resolve_default_chat_route",
+                new=AsyncMock(return_value=("platform", None)),
+            ),
+            patch("backend.platform_linking.chat.background_start_refusal", new=gate),
+        ):
+            result = await ensure_chat_session(Platform.DISCORD, "pu1", None, None)
+
+        assert result.denial is not None
+        assert (result.denial.reason, result.session_id) == ("organizations_off", None)
+        gate.assert_awaited_once_with("owner-1", "company-org", "company-team")
+        created.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_reuses_valid_cached_session(self):

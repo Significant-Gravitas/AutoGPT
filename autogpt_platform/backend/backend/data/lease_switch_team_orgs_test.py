@@ -28,7 +28,6 @@ from backend.copilot.model import ChatSession
 from backend.copilot.tools.run_agent import RunAgentTool
 from backend.data import db_manager, lease_holder
 from backend.data.db import prisma
-from backend.data.lease_mode import is_unheld
 from backend.data.notifications import NotificationScope
 from backend.notifications import alerts, briefing, briefing_runner, notifications
 from backend.notifications import tenancy as notification_tenancy
@@ -52,14 +51,15 @@ def team_org_leases_held(monkeypatch, set_live_leases) -> None:
     set_live_leases(LiveLeaseMode.TEAM_ORGS)
 
 
-@pytest.mark.parametrize(
-    ("team_org_is", "held"), [("workflow", True), ("chat", True), (None, False)]
-)
-async def test_scheduling_a_workflow_holds_its_attachment_lease_in_a_team_org(
-    mocker, team_org_is: str | None, held: bool
+@pytest.mark.parametrize("team_org_is", ["workflow", "chat", None])
+async def test_scheduling_a_workflow_holds_no_attachment_lease_in_any_org(
+    mocker, team_org_is: str | None
 ) -> None:
-    """Otto names the workflow's org and the chat's: the lease is held when
-    either is a team org, and not when both are personal."""
+    """Otto names the workflow's org and the chat's, a team org or both
+    personal: the schedule is made holding no attachment lease across the
+    call to the scheduler. The library attach is checked in its own call,
+    and the scheduler checks the creator's `execute` access just before it
+    writes the job (`executor/scheduler_creator_check_test.py`)."""
     user_id, team_org_id, team_id = await _team_org("schedule")
     personal_org_id, personal_team_id = await get_user_default_team(user_id)
     workflow_org_id = team_org_id if team_org_is == "workflow" else personal_org_id
@@ -99,7 +99,7 @@ async def test_scheduling_a_workflow_holds_its_attachment_lease_in_a_team_org(
         )
 
     scheduler.add_execution_schedule.assert_awaited_once()
-    assert _held(acquire) is held
+    acquire.assert_not_called()
 
 
 @pytest.mark.parametrize("org_kind", ["team", "personal"])
@@ -232,13 +232,8 @@ async def test_a_verdict_holds_no_lease_in_any_org(
 
 
 class _Scheduled(Exception):
-    """The schedule was asked for, with the workflow attached under its lease."""
-
-
-def _held(acquire: MagicMock) -> bool:
-    """Whether the one lease *acquire* was asked for is held."""
-    assert acquire.call_count == 1
-    return not is_unheld(acquire.spy_return)
+    """The schedule was asked for, the workflow already attached: the test
+    stops at the scheduler's call."""
 
 
 async def _account(prefix: str, org_kind: str) -> tuple[str, str, str]:

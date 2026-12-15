@@ -108,6 +108,8 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/join",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/leave",
+    # Orders the member's own teams in their sidebar.
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/used",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/members",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/members",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",

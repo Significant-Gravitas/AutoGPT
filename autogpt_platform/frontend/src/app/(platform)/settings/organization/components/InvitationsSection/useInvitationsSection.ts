@@ -51,7 +51,7 @@ export function useInvitationsSection({ orgId, isAdmin }: Args) {
     },
   });
 
-  const teamsQuery = useGetV2ListWorkspaces(orgId, {
+  const teamsQuery = useGetV2ListWorkspaces(orgId, undefined, {
     query: {
       enabled: isAdmin && Boolean(orgId),
       select: (res) => res.data as TeamResponse[],

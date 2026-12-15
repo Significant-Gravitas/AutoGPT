@@ -178,6 +178,36 @@ async def test_a_second_submit_of_a_queued_message_is_still_dropped(
     } == {"first": key, "second": None, "rows": [(key, 0, "user", "hello")]}
 
 
+async def test_a_saved_message_sent_again_is_refused_unless_a_resend(
+    accounts: Accounts,
+):
+    """The same message, at the same place in the chat, sent again: as a
+    first send of its own it is a second submit, refused on the id; as a
+    resend it is answered with the row its first send saved."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    key = str(uuid.uuid4())
+
+    def send() -> Any:
+        return chat_rows.add_chat_message(
+            session_id=session_id,
+            role="user",
+            sequence=0,
+            content="hello",
+            message_id=key,
+        )
+
+    first = await as_attempt(1, send())
+    with pytest.raises(UniqueViolationError):
+        await as_attempt(1, send())
+    resent = await as_attempt(2, send())
+
+    assert {
+        "answered": (first.id, resent.id),
+        "rows": await _rows(session_id),
+    } == {"answered": (key, key), "rows": [(key, 0, "user", "hello")]}
+
+
 async def test_a_message_resent_while_its_first_send_is_saving_is_saved_once(
     accounts: Accounts,
 ):
@@ -266,8 +296,9 @@ async def test_a_batch_resent_while_its_first_send_is_saving_is_saved_once(
 ):
     """A resend arrives while the first send is still saving: the first
     waits at its insert, behind the author's row held here, and the resend
-    waits behind it. The first saves; the resend, refused, finds every row it
-    sent saved in order and answers with the sequence they start at."""
+    waits for the chat's row, which the first holds. The first saves; the
+    resend, refused, finds every row it sent saved in order and answers with
+    the sequence they start at."""
     me = await accounts.personal()
     session_id = await _chat(me)
     ids = [str(uuid.uuid4()), str(uuid.uuid4())]

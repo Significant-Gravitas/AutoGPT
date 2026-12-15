@@ -923,15 +923,16 @@ async def add_chat_messages_batch(
                         _save_fields_input(**session_fields.model_dump())
                     )
 
-                # Run create_many and session update in parallel within transaction
-                # Both use the same timestamp for consistency
-                await asyncio.gather(
-                    PrismaChatMessage.prisma(tx).create_many(data=messages_data),
-                    PrismaChatSession.prisma(tx).update(
-                        where={"id": session_id},
-                        data=session_data,
-                    ),
+                # The session's row first, then the rows, with the same
+                # timestamp. In this order two saves of one chat at once
+                # queue at the session's row; run together, one could hold
+                # the row the other waits for while waiting for that one's
+                # rows, and the database would end one as a deadlock.
+                await PrismaChatSession.prisma(tx).update(
+                    where={"id": session_id},
+                    data=session_data,
                 )
+                await PrismaChatMessage.prisma(tx).create_many(data=messages_data)
 
             # Return the offset actually used so callers can back-fill
             # in-memory sequences (matters after a retry).

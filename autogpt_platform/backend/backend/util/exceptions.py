@@ -391,6 +391,13 @@ class LinkFlowMismatchError(ValueError):
     """A platform_linking token was used for the wrong flow (server vs user)."""
 
 
+class PlatformLinkUnconfirmedError(NotFoundError):
+    """A check that a chat platform link is still its owner's got no answer,
+    so the work for the link didn't go ahead. No sign the link is gone:
+    trying again may work. A `NotFoundError`, so a caller that turns that
+    into a failed start does so for this too."""
+
+
 class DuplicateChatMessageError(ValueError):
     """The same user message is already in flight for this chat session."""
 
