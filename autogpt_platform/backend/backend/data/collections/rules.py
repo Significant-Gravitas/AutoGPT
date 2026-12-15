@@ -6,18 +6,22 @@ from typing import Any
 from prisma.models import (
     AgentGraphExecution,
     ChatMessage,
+    Collection,
     CollectionRule,
     CollectionRuleFire,
 )
 
 from backend.data.db import execute_raw_with_schema
 
+from .fields import FieldSet, stored_fields
 from .rule_model import NO_CAUSE, RuleCause
 
 # ExecutionTrigger.COLLECTION, written here so the store needn't import the executor.
 RULE_TRIGGER = "collection"
 # ExecutionTrigger.SUBGRAPH: a sub-workflow's run, its parent run in triggerRef.
 SUBGRAPH_TRIGGER = "subgraph"
+# ExecutionTrigger.COPILOT: a workflow Otto started, its chat in triggerRef.
+COPILOT_TRIGGER = "copilot"
 # On an Otto turn's user message, the run that turn runs inside: an AutoPilot step
 # sets it, so the step's collection writes are its run's, as a block's are.
 TURN_RUN_KEY = "graph_run_id"
@@ -46,14 +50,36 @@ async def cause_of_run(tx: Any, user_id: str, run: str | None) -> RuleCause:
     execution = await _top_run(tx, user_id, run)
     if execution is None:
         return NO_CAUSE
-    if execution.triggerSource != RULE_TRIGGER or not execution.triggerRef:
+    starter = await _started_by(tx, user_id, execution)
+    if starter.triggerSource != RULE_TRIGGER or not starter.triggerRef:
         return RuleCause(run_id=execution.id)
     fire = await CollectionRuleFire.prisma(tx).find_first(
-        where={"id": execution.triggerRef, "userId": user_id}
+        where={"id": starter.triggerRef, "userId": user_id}
     )
     if fire is None:
         return RuleCause(run_id=execution.id)
     return RuleCause(rule_id=fire.ruleId, depth=fire.depth, run_id=execution.id)
+
+
+async def pause_on_removed_fields(
+    tx: Any, collection: Collection, removed: list[str]
+) -> None:
+    """Pause each listening rule that watches a removed field or feeds a workflow
+    input from one; *collection* is as it was before the change."""
+    fields = FieldSet(stored_fields(collection.fields))
+    gone = {f.name for name in removed if (f := fields.find(name)) is not None}
+    if not gone:
+        return
+    listening = await CollectionRule.prisma(tx).find_many(
+        where={"collectionId": collection.id, "enabled": True, "pausedReason": None}
+    )
+    for rule in listening:
+        named = [rule.field or "", *(str(v) for v in _as_dict(rule.inputs).values())]
+        # A source is a field's whole name, or a link field and a field it reads.
+        read = [fields.find(n) or fields.find(n.partition(".")[0]) for n in named]
+        hit = next((f.name for f in read if f is not None and f.name in gone), None)
+        if hit is not None:
+            await pause(tx, rule, f"Its field '{hit}' was removed")
 
 
 async def _top_run(tx: Any, user_id: str, run: str) -> AgentGraphExecution | None:
@@ -73,6 +99,22 @@ async def _top_run(tx: Any, user_id: str, run: str) -> AgentGraphExecution | Non
         if parent is None:
             break
         execution = parent
+    return execution
+
+
+async def _started_by(
+    tx: Any, user_id: str, execution: AgentGraphExecution
+) -> AgentGraphExecution:
+    # A workflow Otto starts names only its chat; the run that chat's turn runs
+    # inside is the one whose rule, and depth, it answers to.
+    seen = {execution.id}
+    while execution.triggerSource == COPILOT_TRIGGER and execution.triggerRef:
+        parent = await _run_of_turn(tx, user_id, execution.triggerRef)
+        found = await _top_run(tx, user_id, parent) if parent else None
+        if found is None or found.id in seen:
+            break
+        seen.add(found.id)
+        execution = found
     return execution
 
 
@@ -124,3 +166,7 @@ async def refresh_active(tx: Any, collection_id: str) -> None:
         collection_id,
         client=tx,
     )
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, dict) else {}

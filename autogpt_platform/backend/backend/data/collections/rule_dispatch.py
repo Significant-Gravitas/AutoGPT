@@ -4,11 +4,15 @@ Changes flagged for rules are claimed oldest first, owner by owner in turn, and
 each is matched to its collection's rules once: a ``CollectionRuleFire`` per
 (change, rule) is the
 record that it fired, so a restart or a second pass starts nothing twice. A rule
-over its caps pauses itself, and the changes it skips are not replayed.
+over its caps pauses itself, and the changes it skips are not replayed. A rule
+whose owner no longer has Collections starts nothing, and its changes are not
+replayed either.
 """
 
+import logging
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -21,6 +25,7 @@ from prisma.models import (
 )
 
 from backend.data.db import query_raw_with_schema, transaction
+from backend.util.feature_flag import Flag, is_feature_enabled
 
 from . import history, links, rules
 from .fields import FieldSet, stored_fields
@@ -33,8 +38,11 @@ from .rule_model import (
 )
 from .rule_store import GONE_WORKFLOW
 
+logger = logging.getLogger(__name__)
+
 CLAIM_BATCH = 200
 _COUNTED = ["claimed", "started"]
+UNREADABLE_ROW = "Couldn't read the row's values for the workflow"
 
 
 async def claim_rule_starts(
@@ -70,6 +78,7 @@ async def claim_rule_starts(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                 f"collection-rules:{owner}",
             )
+        allowed = await collections_on(c.userId for c in changes)
         listening = await CollectionRule.prisma(tx).find_many(
             where={
                 "collectionId": {"in": list({c.collectionId for c in changes})},
@@ -85,6 +94,8 @@ async def claim_rule_starts(
         paused: set[str] = set()
         claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
         for change in changes:
+            if not allowed[change.userId]:
+                continue
             for rule in by_collection[change.collectionId]:
                 if rule.id in paused or not matches(rule, change):
                     continue
@@ -92,44 +103,74 @@ async def claim_rule_starts(
                 if found is not None:
                     claimed.append((*found, rule))
     # Read once committed: a link's other row is read outside the transaction.
-    return [
-        start.model_copy(update={"inputs": await _inputs(rule, row)})
-        for start, row, rule in claimed
-    ]
+    return await with_inputs(claimed)
+
+
+async def collections_on(owners: Iterable[str]) -> dict[str, bool]:
+    """Whether each owner has Collections; a rule starts nothing while its
+    owner doesn't. One lookup an owner a pass."""
+    return {
+        owner: await is_feature_enabled(Flag.COLLECTIONS, owner, default=False)
+        for owner in sorted(set(owners))
+    }
+
+
+async def with_inputs(
+    claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]],
+) -> list[RuleStart]:
+    """Each claimed start with its row's values: a row that can't be read fails
+    its own start, with the reason, and the others still start."""
+    starts: list[RuleStart] = []
+    for start, row, rule in claimed:
+        try:
+            inputs = await _inputs(rule, row)
+        except Exception as e:
+            logger.warning(f"Rule {rule.id} couldn't read its inputs: {e!r}")
+            await rule_start_failed(start.fire_id, UNREADABLE_ROW)
+            continue
+        starts.append(start.model_copy(update={"inputs": inputs}))
+    return starts
 
 
 async def rule_started(fire_id: str, run_id: str) -> None:
-    """Record the run on the fire and on the row's history."""
+    """Record the run on the fire and on the row's history; only the call that
+    moves the fire from claimed records it, so a retried call records nothing."""
     async with transaction() as tx:
-        fire = await CollectionRuleFire.prisma(tx).update(
-            where={"id": fire_id}, data={"status": "started", "runId": run_id}
+        moved = await CollectionRuleFire.prisma(tx).update_many(
+            where={"id": fire_id, "status": "claimed"},
+            data={"status": "started", "runId": run_id},
         )
-        if fire is None:
-            return
-        rule = await CollectionRule.prisma(tx).update(
-            where={"id": fire.ruleId},
-            data={"failedStarts": 0},
-            include={"Collection": True},
-        )
-        row = await CollectionRow.prisma(tx).find_first(
-            where={"id": fire.rowId, "userId": fire.userId}
-        )
-        if rule is None or rule.Collection is None or row is None:
-            return
-        workflow = await _workflow_name(tx, rule)
-        await history.rule_ran(
-            tx,
-            row,
-            rule.Collection,
-            rule_writer(rule.id),
-            RuleCause(rule_id=rule.id, depth=fire.depth),
-            RuleRan(
-                rule=rule.name,
-                workflow=workflow,
-                library_agent_id=rule.libraryAgentId,
-                run_id=run_id,
-            ),
-        )
+        fire = await CollectionRuleFire.prisma(tx).find_unique(where={"id": fire_id})
+        if moved and fire is not None:
+            await record_start(tx, fire, run_id)
+
+
+async def record_start(tx: Any, fire: CollectionRuleFire, run_id: str) -> None:
+    """The started run on the row's history, and the rule's failed starts reset."""
+    rule = await CollectionRule.prisma(tx).update(
+        where={"id": fire.ruleId},
+        data={"failedStarts": 0},
+        include={"Collection": True},
+    )
+    row = await CollectionRow.prisma(tx).find_first(
+        where={"id": fire.rowId, "userId": fire.userId}
+    )
+    if rule is None or rule.Collection is None or row is None:
+        return
+    workflow = await _workflow_name(tx, rule)
+    await history.rule_ran(
+        tx,
+        row,
+        rule.Collection,
+        rule_writer(rule.id),
+        RuleCause(rule_id=rule.id, depth=fire.depth),
+        RuleRan(
+            rule=rule.name,
+            workflow=workflow,
+            library_agent_id=rule.libraryAgentId,
+            run_id=run_id,
+        ),
+    )
 
 
 async def rule_start_failed(fire_id: str, reason: str) -> None:
@@ -154,8 +195,19 @@ def matches(rule: CollectionRule, change: CollectionRowChange) -> bool:
         return change.kind == "created"
     if change.kind not in ("changed", "accepted") or rule.Collection is None:
         return False
-    field = FieldSet(stored_fields(rule.Collection.fields)).find(rule.field or "")
-    changed = _as_dict(change.changes).get(field.name) if field else None
+    fields = FieldSet(stored_fields(rule.Collection.fields))
+    field = fields.find(rule.field or "")
+    if field is None:
+        return False
+    # A change queued before its field was renamed names the field as it was.
+    changed = next(
+        (
+            value
+            for name, value in _as_dict(change.changes).items()
+            if (named := fields.find(name)) is not None and named.name == field.name
+        ),
+        None,
+    )
     if not isinstance(changed, dict):
         return False
     return rule.event == "field_changed" or _now_has(changed, rule.value)
@@ -212,6 +264,7 @@ async def _claim(
         graph_version=agent.agentGraphVersion,
         inputs={},
         credentials=_as_dict(rule.credentials),
+        expert_id=rule.expertId,
     )
     return start, row
 

@@ -2398,8 +2398,9 @@ def cleanup_oauth_tokens():
 
 
 def run_collection_rules():
-    """Start the runs collection rules claimed since the last pass."""
-    run_async(start_rule_runs())
+    """Start the runs collection rules claimed since the last pass. Keep
+    max_instances guarding the pass until every start finishes."""
+    run_async(start_rule_runs(), timeout=None)
 
 
 def cleanup_auth_ip_events():

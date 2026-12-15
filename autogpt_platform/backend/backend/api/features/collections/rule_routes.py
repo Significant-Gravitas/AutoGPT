@@ -72,7 +72,7 @@ async def delete_rule(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> Response:
     await _owned(user_id, collection_id)
-    if not await rule_store.delete_rule(user_id, collection_id, rule_id):
+    if not await rule_store.delete_rule(user_id, collection_id, rule_id=rule_id):
         raise NotFoundError(f"Rule #{rule_id} not found")
     return Response(status_code=204)
 
