@@ -164,12 +164,27 @@ class _LimitedTransport:
             status=response.status,
             http_version=response.http_version,
             headers=response.headers,
-            content=_limited_body(response, _host_of(request.url)),
+            content=_LimitedBody(response, _host_of(request.url)),
             trailers=response.trailers,
         )
 
 
-async def _limited_body(
+class _LimitedBody(AsyncIterator[bytes | bytearray | memoryview]):
+    """*response*'s body, cut off at the limits as it is read. Closing it resets
+    *response* even before a first read, which the SDK relies on for a stream."""
+
+    def __init__(self, response: Response, host: str) -> None:
+        self._response = response
+        self._chunks = _limited_chunks(response, host)
+
+    async def __anext__(self) -> bytes | bytearray | memoryview:
+        return await anext(self._chunks)
+
+    async def aclose(self) -> None:
+        await self._response.aclose()
+
+
+async def _limited_chunks(
     response: Response, host: str
 ) -> AsyncIterator[bytes | bytearray | memoryview]:
     content_type = response.headers.get("content-type", "")
@@ -179,35 +194,29 @@ async def _limited_body(
     header = b""
     # Bytes of the current message still to come.
     pending = 0
-    try:
-        async for chunk in response.content:
-            size += len(chunk)
-            if size > limit:
-                raise _over_the_limit("response", limit, size, host)
-            offset = 0
-            while streamed and offset < len(chunk):
-                if pending:
-                    passed = min(pending, len(chunk) - offset)
-                    pending -= passed
-                    offset += passed
-                    continue
-                part = bytes(
-                    chunk[offset : offset + _ENVELOPE_HEADER_SIZE - len(header)]
-                )
-                header += part
-                offset += len(part)
-                if len(header) == _ENVELOPE_HEADER_SIZE:
-                    # A flags byte, then the length: refused before it is buffered.
-                    pending = int.from_bytes(header[1:], "big")
-                    header = b""
-                    if pending > MAX_SANDBOX_MESSAGE_SIZE:
-                        raise _over_the_limit(
-                            "message", MAX_SANDBOX_MESSAGE_SIZE, pending, host
-                        )
-            yield chunk
-    finally:
-        # The SDK relies on a stream it stops reading early being reset.
-        await response.aclose()
+    async for chunk in response.content:
+        size += len(chunk)
+        if size > limit:
+            raise _over_the_limit("response", limit, size, host)
+        offset = 0
+        while streamed and offset < len(chunk):
+            if pending:
+                passed = min(pending, len(chunk) - offset)
+                pending -= passed
+                offset += passed
+                continue
+            part = bytes(chunk[offset : offset + _ENVELOPE_HEADER_SIZE - len(header)])
+            header += part
+            offset += len(part)
+            if len(header) == _ENVELOPE_HEADER_SIZE:
+                # A flags byte, then the length: refused before it is buffered.
+                pending = int.from_bytes(header[1:], "big")
+                header = b""
+                if pending > MAX_SANDBOX_MESSAGE_SIZE:
+                    raise _over_the_limit(
+                        "message", MAX_SANDBOX_MESSAGE_SIZE, pending, host
+                    )
+        yield chunk
 
 
 def _over_the_limit(what: str, limit: int, measured: int, host: str) -> ConnectError:
@@ -237,10 +246,6 @@ def _log_limit_hit(what: str, *, limit: int, measured: int, host: str) -> None:
 def _host_of(url: object) -> str:
     """A detail of the log line, so anything unusable is simply no host."""
     return urlsplit(url).hostname or "" if isinstance(url, str) else ""
-
-
-def _limit_name(limit: int) -> str:
-    return "message" if limit == MAX_SANDBOX_MESSAGE_SIZE else "output"
 
 
 async def _count_api_body(response: httpx.Response) -> None:
@@ -292,3 +297,7 @@ class _CountedBody(httpx.AsyncByteStream):
 
     async def aclose(self) -> None:
         await self._body.aclose()
+
+
+def _limit_name(limit: int) -> str:
+    return "message" if limit == MAX_SANDBOX_MESSAGE_SIZE else "output"

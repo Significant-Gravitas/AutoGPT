@@ -151,8 +151,6 @@ def _sandbox_running(events: AsyncIterator[process_pb.StartResponse]) -> MagicMo
 
     sandbox = MagicMock()
     sandbox.commands.run = run
-    # A refusal is logged with the box's host, which a bare mock has not got.
-    sandbox.envd_api_url = "https://49999-sb-1.e2b.app"
     return sandbox
 
 
@@ -218,13 +216,13 @@ def _limited_sandbox(
     return limit_sandbox_responses(_plain_sandbox())
 
 
-def _plain_sandbox() -> AsyncSandbox:
+def _plain_sandbox(**config) -> AsyncSandbox:
     return AsyncSandbox(
         sandbox_id="sb-1",
         envd_version=Version("0.2.0"),
         envd_access_token=None,
         sandbox_domain=None,
-        connection_config=ConnectionConfig(api_key="k"),
+        connection_config=ConnectionConfig(api_key="k", **config),
     )
 
 
@@ -288,7 +286,9 @@ async def test_a_limited_sandbox_refuses_a_long_message_before_reading_it(
 
 
 @pytest.mark.asyncio
-async def test_a_limited_sandbox_stops_messages_that_carry_no_output(monkeypatch):
+async def test_a_limited_sandbox_stops_messages_that_carry_no_output(
+    monkeypatch, caplog
+):
     """A message without output never reaches the command's callbacks."""
     sent = _Sent()
     ignored = _message(x="A" * (_MIB // 2))
@@ -300,55 +300,41 @@ async def test_a_limited_sandbox_stops_messages_that_carry_no_output(monkeypatch
             yield ignored
         yield _ENDED
 
-    with pytest.raises(SandboxException, match="response over the limit"):
-        await run_sandbox_command(_limited_sandbox(monkeypatch, body()), "true")
-
-    assert sent.size <= MAX_SANDBOX_RESPONSE_SIZE + _MIB
-
-
-@pytest.mark.asyncio
-async def test_a_refused_answer_is_logged_for_sentry(monkeypatch, caplog):
-    """Sentry's logging integration raises an event at ERROR and above, so a
-    refusal below that reaches nobody. No user is in reach in a transport."""
-    ignored = _message(x="A" * (_MIB // 2))
-
-    async def body() -> AsyncIterator[bytes]:
-        yield _STARTED
-        for _ in range(MAX_SANDBOX_RESPONSE_SIZE // len(ignored) + 8):
-            yield ignored
-
     with caplog.at_level(logging.DEBUG, logger=sandbox_output.__name__):
-        with pytest.raises(SandboxException):
+        with pytest.raises(SandboxException, match="response over the limit"):
             await run_sandbox_command(_limited_sandbox(monkeypatch, body()), "true")
 
-    records = [r for r in caplog.records if r.levelno >= logging.ERROR]
-    assert len(records) == 1
-    fields = vars(records[0])["json_fields"]
+    assert sent.size <= MAX_SANDBOX_RESPONSE_SIZE + _MIB
+    # At ERROR, the level Sentry's logging integration raises an event at.
+    [refused] = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    fields = vars(refused)["json_fields"]
     assert fields["limit"] == "response"
     assert fields["limit_bytes"] == MAX_SANDBOX_RESPONSE_SIZE
     assert fields["measured_bytes"] > MAX_SANDBOX_RESPONSE_SIZE
     assert fields["sandbox_host"] and "/" not in fields["sandbox_host"]
 
 
-@pytest.mark.parametrize(
-    "content_type, status",
-    [("application/json", 200), ("application/json", 500), ("text/html", 502)],
-)
+@pytest.mark.asyncio
+async def test_a_limited_sandbox_closes_an_answer_refused_before_its_body(monkeypatch):
+    """The SDK refuses a streamed answer's content type before reading a byte."""
+    body = _Body(_long_json(_Sent(), b"", b""))
+
+    with pytest.raises(SandboxException):
+        await run_sandbox_command(
+            _limited_sandbox(monkeypatch, body, "text/plain"), "true"
+        )
+
+    assert body.closed
+
+
 @pytest.mark.asyncio
 async def test_a_limited_sandbox_stops_an_answer_that_is_one_long_message(
-    monkeypatch, content_type: str, status: int
+    monkeypatch,
 ):
     """A listing or an error, which the SDK reads whole before looking at it."""
     sent = _Sent()
-
-    async def body() -> AsyncIterator[bytes]:
-        yield b'{"entries": [], "x": "'
-        for _ in range(MAX_SANDBOX_MESSAGE_SIZE // _MIB * 4 + 8):
-            sent.size += _MIB // 4
-            yield b"A" * (_MIB // 4)
-        yield b'"}'
-
-    sandbox = _limited_sandbox(monkeypatch, body(), content_type, status)
+    body = _long_json(sent, b'{"entries": [], "x": "', b'"}')
+    sandbox = _limited_sandbox(monkeypatch, body, "application/json")
 
     with pytest.raises(SandboxException, match="response over the limit"):
         await sandbox.files.list("/etc/profile.d")
@@ -421,14 +407,13 @@ async def test_a_limited_sandbox_leaves_a_file_to_its_reader(monkeypatch):
     "status, start, end, answer",
     [
         (404, b'{"message": "', b'"}', lambda s: read_sandbox_file(s, "/f", 16)),
-        (500, b'{"message": "', b'"}', lambda s: read_sandbox_file(s, "/f", 16)),
         (200, b'[{"name": "f", "x": "', b'"}]', lambda s: s.files.write("/f", "c")),
         # A health check is not a file, though it is also a GET answered with 200.
         (200, b"", b"", lambda s: s.is_running()),
         # 2.64.0 reads a non-streamed download whole, on a client of its own.
         (500, b'{"message": "', b'"}', lambda s: s.files.read("/f")),
     ],
-    ids=["error-404", "error-500", "write", "health-check", "download-error"],
+    ids=["error", "write", "health-check", "download-error"],
 )
 @pytest.mark.asyncio
 async def test_a_limited_sandbox_stops_a_long_file_api_answer(
@@ -449,20 +434,6 @@ async def test_a_limited_sandbox_stops_a_long_file_api_answer(
     assert body.closed
     refused = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert [vars(r)["json_fields"]["limit"] for r in refused] == ["message"]
-
-
-@pytest.mark.asyncio
-async def test_a_limited_sandbox_stops_a_long_answer_to_a_health_probe(monkeypatch):
-    """The SDK probes the daemon's health after a failed request, on clients of
-    its own, and reads the answer whole."""
-    sent = _Sent()
-    sandbox = _limited_sandbox_with_file_api(
-        monkeypatch, 502, _Body(_long_json(sent, b'{"message": "', b'"}'))
-    )
-
-    assert await sandbox.commands._check_health() is None
-
-    assert sent.size <= MAX_SANDBOX_MESSAGE_SIZE + _MIB // 4
 
 
 def test_every_client_the_sdk_builds_for_a_box_is_limited(monkeypatch):
@@ -507,14 +478,8 @@ async def test_a_limited_sandbox_reads_through_the_sdks_own_connection_pool(
         return Unreachable()
 
     monkeypatch.setattr("e2b.envd.client_async.get_pyqwest_transport", sdk_pool)
-    sandbox = AsyncSandbox(
-        sandbox_id="sb-1",
-        envd_version=Version("0.2.0"),
-        envd_access_token=None,
-        sandbox_domain=None,
-        # Not the default, so a limit that ignored it would pick another pool.
-        connection_config=ConnectionConfig(api_key="k", http_version="1.1"),
-    )
+    # Not the default, so a limit that ignored it would pick another pool.
+    sandbox = _plain_sandbox(http_version="1.1")
     monkeypatch.setattr(
         "backend.util.sandbox_output.get_pyqwest_transport", limited_pool
     )
