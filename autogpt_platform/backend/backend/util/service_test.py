@@ -1754,6 +1754,7 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "NotFoundError",
     "PreconditionFailed",
     "RaisedExpertLifetimeLimitExceededError",
+    "RoutineChangingError",
     "RoutineNotFoundError",
     "RoutineUnansweredAsksError",
     "ScheduleLimitError",
