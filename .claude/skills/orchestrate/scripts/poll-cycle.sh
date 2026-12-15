@@ -16,6 +16,20 @@ set -euo pipefail
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLASSIFY="$SCRIPTS_DIR/classify-pane.sh"
+NOTIFY="$SCRIPTS_DIR/notify.sh"
+
+# "injection attempt: ..." lines an agent printed (AGENTS.md, "Untrusted GitHub text"),
+# as a JSON array. Skips the rule's own template echoed from the objective, and keeps
+# only plain characters: the text derives from untrusted GitHub content.
+find_injection_reports() {
+  { grep -oE "injection attempt: .*" || true; } \
+    | grep -vF "<where, what>" \
+    | LC_ALL=C tr -cd '[:alnum:] .,:;/#()_@=+\n-' \
+    | cut -c1-200 \
+    | sed 's/[[:space:]]*$//' \
+    | sort -u \
+    | jq -R . | jq -s .
+}
 
 # Cross-platform md5: always outputs just the hex digest
 md5_hash() {
@@ -129,6 +143,21 @@ while IFS= read -r agent; do
       '($existing + $found) | unique' 2>/dev/null || echo "$EXISTING_CPS")
   fi
 
+  # --- Injection-attempt reports ---
+  # Record each new report on the agent and notify once, so it survives recycle-agent.sh
+  # closing the window.
+  EXISTING_INJ=$(echo "$agent" | jq -c '.injection_reports // []')
+  NEW_INJ_JSON="$EXISTING_INJ"
+  if [ -n "$RAW" ]; then
+    FOUND_INJ=$(echo "$RAW" | find_injection_reports 2>/dev/null || echo "[]")
+    NEW_INJ_JSON=$(jq -cn --argjson e "$EXISTING_INJ" --argjson f "$FOUND_INJ" \
+      '($e + $f) | unique' 2>/dev/null || echo "$EXISTING_INJ")
+    jq -rn --argjson e "$EXISTING_INJ" --argjson f "$FOUND_INJ" '($f - $e)[]' 2>/dev/null \
+      | while IFS= read -r REPORT; do
+          [ -n "$REPORT" ] && "$NOTIFY" "[$WINDOW] $REPORT" >&2 || true
+        done
+  fi
+
   # Compute content hash for stuck-detection (only for running agents)
   CURRENT_HASH=""
   if [[ "$PANE_STATE" == "running" ]] && [ -n "$RAW" ]; then
@@ -220,12 +249,14 @@ while IFS= read -r agent; do
     --arg idle_since "$NEW_IDLE_SINCE" \
     --arg revision_count "$NEW_REVISION_COUNT" \
     --argjson checkpoints "$NEW_CHECKPOINTS_JSON" \
+    --argjson injection_reports "$NEW_INJ_JSON" \
     '.state = $state
      | .last_output_hash = (if $hash == "" then .last_output_hash else $hash end)
      | .last_seen_at = $now
      | .idle_since = ($idle_since | tonumber)
      | .revision_count = ($revision_count | tonumber)
-     | .checkpoints = $checkpoints' 2>/dev/null) || {
+     | .checkpoints = $checkpoints
+     | .injection_reports = $injection_reports' 2>/dev/null) || {
     echo "Warning: failed to build updated agent for window $WINDOW — keeping original" >&2
     UPDATED_AGENTS=$(echo "$UPDATED_AGENTS" | jq --argjson a "$agent" '. + [$a]')
     continue
