@@ -574,7 +574,9 @@ async def update_chat_session_title(
     wrong user, or — when only_if_empty — title was already set). With
     only_if_empty, a title already set to this one is True too: a resend of
     this call, made by its client when the answer was lost, finds the title
-    its first send set.
+    its first send set. That holds for any send, not only a resend
+    (`answering_a_resend`): the chat has the title this call asked for, so
+    its caller caching it caches what is stored.
     """
     where: ChatSessionWhereInput = {"id": session_id, "userId": user_id}
     if only_if_empty:
@@ -986,7 +988,14 @@ async def _start_of_saved_batch(
 ) -> int | None:
     """The sequence *messages* start at, when each carries an id and all are
     saved in the session under those ids, one after another in this order,
-    as one send of this batch saves them; otherwise None."""
+    as one send of this batch saves them; otherwise None.
+
+    The ids alone tell the batch, not its sequence, roles or content: its
+    first send may have saved it at a later start than the call's
+    ``start_sequence``, after a sequence collision. That holds because the ids are minted for
+    each save (`backend.copilot.model._save_session_to_db`), so rows under
+    them were saved by a send of this save. A caller that reused ids across
+    saves would have a later save answered as this one's resend."""
     ids = [msg.get("id") for msg in messages]
     if not ids or not all(isinstance(message_id, str) for message_id in ids):
         return None

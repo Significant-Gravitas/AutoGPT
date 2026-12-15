@@ -318,7 +318,12 @@ async def enqueue_background_followup(
     A resend of this call, made by its client when the answer was lost,
     finds the task past "waiting", moved there by its first send. The wake's
     row in the parent chat, under the wake's id, tells it so: the answer is
-    the first send's, "queued" or "delivered", not "closed"."""
+    the first send's, "queued" or "delivered", not "closed".
+
+    This holds for any send, not only a resend (`answering_a_resend`): the
+    wake row is this task's own, so a send that finds it answers with what
+    was done for this follow-up. The caller then dispatches a wake already
+    queued, which is harmless."""
     task = await get_background_task(task_id, user_id)
     if task is None:
         return "closed"

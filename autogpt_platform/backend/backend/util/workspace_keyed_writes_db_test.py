@@ -5,11 +5,11 @@ executor and the block executor use (`WorkspaceManager`).
 The client sends a call again when its answer is lost. A file's record is
 keyed by the file's id, minted before its blob is stored: a resend finds the
 record its first send wrote and answers with it, so the write returns the file
-and keeps its blob, where it used to fail on its own record. A delete has no
-row of its own to find: its resend finds the file already deleted, by its
-first send, and answers with it, so the blob is deleted too, where the resend
-used to answer "not found" and leave it. A first send that finds the file
-gone still answers "not found"."""
+and keeps its blob, rather than failing on its own record. A delete has no row
+of its own to find: its resend finds the file already deleted, by its first
+send, and answers with it, so the blob is deleted too, rather than answering
+"not found" and leaving it. A first send that finds the file gone answers "not
+found"."""
 
 import asyncio
 import hashlib
@@ -223,7 +223,7 @@ async def test_a_first_send_that_finds_the_file_gone_answers_not_found(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
     """Two deletes, each answered: the second, a first send of its own,
-    finds no file and answers not found, as before."""
+    finds no file and answers not found."""
     me = await accounts.personal()
     workspace = await get_or_create_workspace(me.user_id)
     file_id, _ = await _file(me, workspace.id)
@@ -242,12 +242,13 @@ async def test_a_first_send_that_finds_the_file_gone_answers_not_found(
     assert [file.id if file else None for file in answers] == [file_id, None]
 
 
-async def test_a_delete_resent_while_its_first_send_is_deleting_answers_the_file(
+async def test_two_deletes_of_one_file_at_once_both_succeed(
     accounts: Accounts,
 ):
-    """Both wait to delete the file, behind its row held here: the first
-    deletes it, and the resend answers with the file as the first send did,
-    whichever it then finds."""
+    """A delete and its resend at once: both find the file live before either
+    deletes it, since the row held here holds back only their updates, so
+    both delete it and both answer with the file. A resend that finds the
+    file already gone is the lost-answer test's, above."""
     me = await accounts.personal()
     workspace = await get_or_create_workspace(me.user_id)
     file_id, _ = await _file(me, workspace.id)

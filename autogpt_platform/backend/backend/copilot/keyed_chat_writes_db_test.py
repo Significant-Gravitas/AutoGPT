@@ -24,6 +24,7 @@ from prisma.models import ChatMessage as ChatMessageRow
 from prisma.models import ChatSession as ChatSessionRow
 
 from backend.api.request_path.conftest import Account, Accounts
+from backend.copilot import background_task_db as background_tasks
 from backend.copilot import db as chat_rows
 from backend.copilot import model as chat_model
 from backend.copilot import turn_queue
@@ -132,9 +133,9 @@ async def test_a_queued_message_whose_answer_is_lost_queues_its_chat(
 ):
     """The message is saved and its answer lost on the way back. The client
     sends it again: the resend finds the row its first send saved, so the
-    message is queued as sent, its chat flipped to queued. Before, the
-    resend's id collision read as a second submit, and the message waited
-    in a chat left idle, never to run."""
+    message is queued as sent, its chat flipped to queued, rather than its
+    id read as a second submit's, which would leave the message waiting in
+    an idle chat."""
     me = await accounts.personal()
     session_id = await _chat(me)
     key = str(uuid.uuid4())
@@ -322,7 +323,7 @@ async def test_a_second_submit_of_a_saved_batch_is_still_refused(
     accounts: Accounts,
 ):
     """A first send whose ids are already saved is a second submit of the
-    same messages: refused on the id, as before, and nothing more saved."""
+    same messages: refused on the id, and nothing more saved."""
     me = await accounts.personal()
     session_id = await _chat(me)
     ids = [str(uuid.uuid4()), str(uuid.uuid4())]
@@ -362,7 +363,7 @@ async def test_a_new_chat_whose_answer_is_lost_is_made_once(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
     """The chat is made and its answer lost; the resend, under the same id,
-    finds it and answers with it, where it was refused on the id before."""
+    finds it and answers with it, rather than being refused on the id."""
     me = await accounts.personal()
     key = str(uuid.uuid4())
     transport = LosesTheFirstAnswer(_app(), "create_chat_session")
@@ -479,9 +480,15 @@ async def _waiting_follow_up(account: Account) -> tuple[str, str]:
     return task_id, parent
 
 
-async def _follow_up(client: Any, account: Account, task_id: str) -> str:
+async def _follow_up(
+    client: Any, account: Account, task_id: str, *, terminal: bool = False
+) -> str:
     return await client.enqueue_background_followup(
-        task_id=task_id, user_id=account.user_id, message="carry on", metadata={}
+        task_id=task_id,
+        user_id=account.user_id,
+        message="carry on",
+        metadata={},
+        terminal=terminal,
     )
 
 
@@ -491,7 +498,8 @@ async def test_a_follow_up_whose_answer_is_lost_answers_queued(
     """The follow-up is queued into its chat and its answer lost. The resend
     finds the task past waiting, its wake queued in the chat by the first
     send, and answers "queued", as that send did, so its caller dispatches
-    it; before, it answered "closed" and the wake waited for the next sweep."""
+    it, rather than "closed", which would leave the wake for the next
+    sweep."""
     me = await accounts.personal()
     task_id, parent = await _waiting_follow_up(me)
     transport = LosesTheFirstAnswer(_app(), "enqueue_background_followup")
@@ -512,6 +520,51 @@ async def test_a_follow_up_whose_answer_is_lost_answers_queued(
         "wakes": ["carry on"],
         "chat": CHAT_STATUS_QUEUED,
     }
+
+
+async def test_a_last_word_follow_up_whose_answer_is_lost_answers_delivered(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """A terminal follow-up is added to its chat as an assistant row, and its
+    answer lost. The resend finds the task past waiting and that row, and
+    answers "delivered", as the first send did."""
+    me = await accounts.personal()
+    task_id, parent = await _waiting_follow_up(me)
+    transport = LosesTheFirstAnswer(_app(), "enqueue_background_followup")
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        answer = await _follow_up(client, me, task_id, terminal=True)
+
+    assert {
+        "lost": transport.lost,
+        "answer": answer,
+        "rows": [(role, content) for _, _, role, content in await _rows(parent)],
+    } == {
+        "lost": ["enqueue_background_followup"],
+        "answer": "delivered",
+        "rows": [("assistant", "carry on")],
+    }
+
+
+async def test_a_follow_up_whose_task_was_closed_answers_closed(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """A task closed without a wake has nothing to wake: the send and its
+    resend, its answer lost, both answer "closed", and the chat gets no
+    row."""
+    me = await accounts.personal()
+    task_id, parent = await _waiting_follow_up(me)
+    await background_tasks.suppress_background_followup(task_id, me.user_id)
+    transport = LosesTheFirstAnswer(_app(), "enqueue_background_followup")
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        answer = await _follow_up(client, me, task_id)
+
+    assert {
+        "lost": transport.lost,
+        "answer": answer,
+        "rows": await _rows(parent),
+    } == {"lost": ["enqueue_background_followup"], "answer": "closed", "rows": []}
 
 
 async def test_two_sends_of_one_follow_up_at_once_queue_it_once(

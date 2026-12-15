@@ -12,7 +12,7 @@ from typing import Any, Literal, cast
 import prisma.models
 from pydantic import BaseModel, Field
 
-from backend.data.keyed_writes import created_once
+from backend.data.keyed_writes import inserted_once
 from backend.util.json import SafeJson
 
 ActivityEventCategory = Literal["FILE", "INTEGRATION", "RUN", "SCHEDULE"]
@@ -78,7 +78,7 @@ async def create_activity_event(
 
     *event_id*, minted by the emitter once per event, is the row's id: a
     resend of this call, made when its answer was lost, finds the event its
-    first send recorded and answers with it (`created_once`). Without one,
+    first send recorded and answers with it (`inserted_once`). Without one,
     each call records an event."""
 
     async def recorded() -> ActivityEvent | None:
@@ -108,7 +108,7 @@ async def create_activity_event(
         )
         return ActivityEvent.from_db(row)
 
-    return await created_once(event_id, recorded, record)
+    return await inserted_once(event_id, recorded, record)
 
 
 async def list_activity_events(
