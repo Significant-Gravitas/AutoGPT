@@ -11,12 +11,13 @@ import { queryClient } from "@/lib/session";
  */
 export function redirectSystemPath({ path }: { path: string; initial: boolean }) {
   try {
-    const link = parsePromptLink(path);
-    if (!link) return path;
+    const parsed = parsePromptLink(path);
+    if (!parsed) return path;
     // Any app can ask for dictation; only our own action may start the
     // microphone. Without its marker the text still lands, unheard.
-    const fromShortcut = takeDictationMarker();
-    holdPrompt({ ...link, dictate: link.dictate && fromShortcut });
+    const { dictationToken, ...link } = parsed;
+    const dictate = link.dictate && !!dictationToken && takeDictationMarker(dictationToken);
+    holdPrompt({ ...link, dictate });
     // Home checks the expert against a list fetched after the link came in.
     void queryClient.invalidateQueries({ queryKey: expertKeys.list });
     return "/";

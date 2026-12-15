@@ -13,7 +13,7 @@ import { ApiError } from "@/lib/api/client";
 import { expertKeys, listExperts } from "@/lib/api/experts";
 import { getHome, homeKeys } from "@/lib/api/home";
 import { isSessionGone, signOut } from "@/lib/session";
-import { releaseHeldPrompt, useHeldPrompt } from "@/features/promptLink/heldPrompt";
+import { getHeldPrompt, releaseHeldPrompt, useHeldPrompt } from "@/features/promptLink/heldPrompt";
 
 import { areaPrompts } from "./areaPrompts";
 import { recipientFromParam } from "./openHome";
@@ -53,6 +53,7 @@ export function useHomeScreen() {
   // A prompt link (Siri, Shortcuts, any app) picks the recipient and fills
   // the composer once per link; a new key starts the composer afresh with it.
   const linked = useHeldPrompt();
+  const files = useAttachments(null);
   const [appliedLinkID, setAppliedLinkID] = useState<number | null>(null);
   const [draft, setDraft] = useState<{ key: number; text: string; dictate: boolean } | null>(
     null,
@@ -61,6 +62,7 @@ export function useHomeScreen() {
     setAppliedLinkID(linked.id);
     setSelectedID(linked.expertID);
     setDraft({ key: linked.id, text: linked.text, dictate: linked.dictate });
+    files.clear();
     setError(null);
   }
   // Asked once, the first time Home opens after sign-in; Settings changes it later.
@@ -75,8 +77,6 @@ export function useHomeScreen() {
   });
   const home = useQuery({ queryKey: homeKeys.dashboard, queryFn: getHome });
   const experts = useQuery({ queryKey: expertKeys.list, queryFn: listExperts });
-  // No chat exists until the first send, so files upload to the workspace.
-  const files = useAttachments(null);
 
   const suggested = (data ?? []).filter(Boolean).slice(0, 6).map(ottoWording);
   const team = experts.data ?? [];
@@ -158,8 +158,10 @@ export function useHomeScreen() {
       const expertID = await recipientID();
       if (expertID === undefined) return false;
       await startChat(text, expertID ?? undefined, files.readyFiles);
-      files.clear();
-      releaseHeldPrompt();
+      if (getHeldPrompt()?.id === linked?.id) {
+        files.clear();
+        if (linked) releaseHeldPrompt(linked.id);
+      }
       return true;
     } catch (caught) {
       if (isSessionGone(caught)) {

@@ -32,12 +32,16 @@ export function holdPrompt(link: PromptLink) {
 }
 
 /** Once sent, and at sign-out, so it never comes back. */
-export function releaseHeldPrompt() {
-  if (!held) return;
+export function releaseHeldPrompt(id?: number) {
+  if (!held || (id !== undefined && held.id !== id)) return;
   held = null;
   notify();
 }
 
 export function useHeldPrompt() {
-  return useSyncExternalStore(subscribe, () => held);
+  return useSyncExternalStore(subscribe, getHeldPrompt);
+}
+
+export function getHeldPrompt() {
+  return held;
 }

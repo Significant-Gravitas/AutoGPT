@@ -8,6 +8,8 @@ import { listExperts, type Expert } from "@/lib/api/experts";
 
 import { startChat } from "../startChat";
 
+const mockClearAttachments = jest.fn();
+
 jest.mock("expo-router", () => ({
   useLocalSearchParams: () => ({}),
   router: { navigate: jest.fn(), push: jest.fn() },
@@ -42,7 +44,7 @@ jest.mock("@/features/chat/useAttachments", () => ({
     attachments: [],
     readyFiles: [],
     message: null,
-    clear: jest.fn(),
+    clear: mockClearAttachments,
     attach: jest.fn(),
     remove: jest.fn(),
     retry: jest.fn(),
@@ -103,7 +105,7 @@ jest.mock("expo-file-system", () => ({
 }));
 
 function leaveDictationMarker() {
-  mockFiles.set("file:///documents/shortcut-dictation.marker", String(Date.now()));
+  mockFiles.set("file:///documents/shortcut-dictation.marker", `shortcut-token\n${Date.now()}`);
 }
 
 const mina: Expert = {
@@ -172,6 +174,7 @@ test("a link that arrives while Home is open replaces the recipient and the text
   });
   expect(await screen.findByDisplayValue("Second")).toBeOnTheScreen();
   expect(screen.getByText("Talking to Otto")).toBeOnTheScreen();
+  expect(mockClearAttachments).toHaveBeenCalledTimes(2);
   expect(startChat).not.toHaveBeenCalled();
 });
 
@@ -190,7 +193,7 @@ test("an expert who is not on the team leaves the text with Otto and says so", a
 
 test("the Start Dictation action opens an empty composer that is listening", async () => {
   leaveDictationMarker();
-  openLink("autogpt-app://prompt?expert=expert-1&dictate=1");
+  openLink("autogpt-app://prompt?expert=expert-1&dictate=1&dictationToken=shortcut-token");
 
   await renderHome();
 
@@ -200,6 +203,7 @@ test("the Start Dictation action opens an empty composer that is listening", asy
 });
 
 test("dictate=1 from any other app keeps the text but never starts the microphone", async () => {
+  leaveDictationMarker();
   openLink("autogpt-app://prompt?expert=expert-1&text=Hello&dictate=1");
 
   await renderHome();

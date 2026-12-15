@@ -18,23 +18,26 @@ jest.mock("expo-file-system", () => ({
 
 const MARKER = "file:///documents/shortcut-dictation.marker";
 const NOW = 1_800_000_000_000;
+const TOKEN = "shortcut-token";
 
 afterEach(() => mockFiles.clear());
 
 test("a marker the action left moments ago lets dictation start, once", () => {
-  mockFiles.set(MARKER, String(NOW - 2_000));
+  mockFiles.set(MARKER, `${TOKEN}\n${NOW - 2_000}`);
 
-  expect(takeDictationMarker(NOW)).toBe(true);
+  expect(takeDictationMarker("different-token", NOW)).toBe(false);
+  expect(mockFiles.has(MARKER)).toBe(true);
+  expect(takeDictationMarker(TOKEN, NOW)).toBe(true);
   expect(mockFiles.has(MARKER)).toBe(false);
-  expect(takeDictationMarker(NOW)).toBe(false);
+  expect(takeDictationMarker(TOKEN, NOW)).toBe(false);
 });
 
 test("no marker, an old one, or one that isn't a time never starts dictation", () => {
-  expect(takeDictationMarker(NOW)).toBe(false);
+  expect(takeDictationMarker(TOKEN, NOW)).toBe(false);
 
   for (const value of [String(NOW - MARKER_MAX_AGE_MS - 1), String(NOW + 60_000), "soon", ""]) {
-    mockFiles.set(MARKER, value);
-    expect(takeDictationMarker(NOW)).toBe(false);
+    mockFiles.set(MARKER, `${TOKEN}\n${value}`);
+    expect(takeDictationMarker(TOKEN, NOW)).toBe(false);
     expect(mockFiles.has(MARKER)).toBe(false);
   }
 });

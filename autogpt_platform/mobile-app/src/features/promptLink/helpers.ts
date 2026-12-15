@@ -40,15 +40,17 @@ export function capPromptText(text: string) {
 }
 
 /** The prompt a link asks for, or null when the link is not a prompt link. */
-export function parsePromptLink(url: string): PromptLink | null {
+export function parsePromptLink(url: string): (PromptLink & { dictationToken?: string }) | null {
   const match = PROMPT_URL.exec(url.trim());
   if (!match) return null;
   const params = readQuery(match[1] ?? "");
   const expert = params.get("expert")?.trim();
   const dictate = params.get("dictate")?.toLowerCase();
+  const dictationToken = params.get("dictationToken");
   return {
     expertID: expert && expert.toLowerCase() !== OTTO ? expert : null,
     text: capPromptText(params.get("text") ?? ""),
     dictate: dictate === "1" || dictate === "true",
+    ...(dictationToken ? { dictationToken } : {}),
   };
 }
