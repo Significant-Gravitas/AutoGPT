@@ -58,12 +58,14 @@ BackgroundRefusal = Literal["off", "flag_unanswered", "flag_unconfigured"]
 # gate's read failed, and an Otto turn or follow-up was held as refused.
 RefusalReason = Literal[BackgroundRefusal, "unreadable"]
 
-# Nothing alerts on this yet. A refused schedule fires again at its next tick,
-# and a refused one-shot Otto turn or follow-up waits for a later check; a
-# refused memory maintenance pass skips the scope until the next night, a
-# refused dream pass fails, and a refused bot turn is answered with why. A
-# refused webhook delivery is dropped for good, so its count is the one to
-# watch, and "flag_unanswered" is a refusal a reachable PostHog would decide.
+# Nothing alerts on this yet, though memory work whose rollout can't be read
+# is logged as an error. A refused schedule fires again at its next tick, and
+# a refused one-shot Otto turn or follow-up waits for a later check; a memory
+# maintenance or dream pass is asked only as it starts, and a refused one skips
+# the scope until the next night (a dream pass under way isn't asked again),
+# and a refused bot turn is answered with why. A refused webhook delivery is
+# dropped for good, so its count is the one to watch, and "flag_unanswered"
+# is a refusal a reachable PostHog would decide.
 BACKGROUND_STARTS_REFUSED = Counter(
     "autogpt_background_starts_refused",
     "Background starts the organization rollout refused, by what was starting "

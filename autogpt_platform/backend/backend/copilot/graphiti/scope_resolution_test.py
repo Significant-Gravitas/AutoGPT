@@ -74,9 +74,11 @@ async def test_work_the_rollout_refuses_never_starts_and_is_counted(
 
 
 async def test_a_rollout_that_cannot_be_read_skips_the_start_and_is_counted(
-    scope_db, monkeypatch: pytest.MonkeyPatch
+    scope_db, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
-    """Nothing has been spent yet, so the scope waits for its next night."""
+    """Nothing has been spent yet, so the scope waits for its next night.
+    Logged as an error, which Sentry files, so a rollout that stays
+    unreadable, skipping the scope every night, is seen."""
     monkeypatch.setattr(
         scope_resolution,
         "background_start_refusal",
@@ -84,11 +86,20 @@ async def test_a_rollout_that_cannot_be_read_skips_the_start_and_is_counted(
     )
     before = _refused("unreadable")
 
-    async with scope_resolution.memory_scope_access(_SCOPE, starting=True) as allowed:
-        assert allowed is None
+    with caplog.at_level("ERROR", logger=scope_resolution.logger.name):
+        async with scope_resolution.memory_scope_access(
+            _SCOPE, starting=True
+        ) as allowed:
+            assert allowed is None
 
     assert _refused("unreadable") - before == 1
     scope_db.has_live_resource_access.assert_not_awaited()
+    assert [
+        record.getMessage() for record in caplog.records if record.levelname == "ERROR"
+    ] == [
+        "Memory work for ...owner-1 in org-1 skipped tonight: could not read "
+        "whether its owner may start work there"
+    ]
 
 
 @pytest.mark.parametrize("rollout", ["off", "flag_unanswered", "unreadable"])
