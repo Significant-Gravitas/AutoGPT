@@ -16,6 +16,8 @@ from backend.blocks.hubspot._auth import (
     CONTACT_SCOPES,
     DEAL_READ_SCOPES,
     DEAL_SCOPES,
+    TEST_CREDENTIALS,
+    TEST_CREDENTIALS_INPUT,
     HubSpotCredentials,
     HubSpotCredentialsField,
     HubSpotCredentialsInput,
@@ -48,7 +50,21 @@ class HubSpotDealStage(BaseModel):
     is_closed: bool | None
 
 
-class HubSpotDealBlock(Block):
+class _HubSpotDealsAPI:
+    """One mockable entry point for a deal block's HubSpot requests: ``test_mock``
+    replaces ``call_hubspot``, so every request a block makes goes through it."""
+
+    @staticmethod
+    async def call_hubspot(
+        credentials: HubSpotCredentials, method: str, url: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        response = await Requests().request(
+            method, url, headers=_headers(credentials), **kwargs
+        )
+        return response.json()
+
+
+class HubSpotDealBlock(_HubSpotDealsAPI, Block):
     class Input(BlockSchemaInput):
         credentials: HubSpotCredentialsInput = HubSpotCredentialsField(DEAL_SCOPES)
         operation: Literal["create", "update"] = SchemaField(
@@ -78,6 +94,13 @@ class HubSpotDealBlock(Block):
             input_schema=HubSpotDealBlock.Input,
             output_schema=HubSpotDealBlock.Output,
             effect=BlockEffect.EXTERNAL_JUDGED,
+            test_input={
+                "credentials": TEST_CREDENTIALS_INPUT,
+                "deal_data": {"dealname": "Acme renewal", "amount": "5000"},
+            },
+            test_credentials=TEST_CREDENTIALS,
+            test_output=[("deal", {"id": "123"}), ("status", "created")],
+            test_mock={"call_hubspot": lambda *args, **kwargs: {"id": "123"}},
         )
 
     async def run(
@@ -85,23 +108,21 @@ class HubSpotDealBlock(Block):
     ) -> BlockOutput:
         body = {"properties": input_data.deal_data}
         if input_data.operation == "create":
-            response = await Requests().post(
-                DEALS_URL, headers=_headers(credentials), json=body
+            yield "deal", await self.call_hubspot(
+                credentials, "POST", DEALS_URL, json=body
             )
-            yield "deal", response.json()
             yield "status", "created"
             return
 
         if not input_data.deal_id:
             raise ValueError("Set deal_id to the ID of the deal to update")
-        response = await Requests().patch(
-            _deal_url(input_data.deal_id), headers=_headers(credentials), json=body
+        yield "deal", await self.call_hubspot(
+            credentials, "PATCH", _deal_url(input_data.deal_id), json=body
         )
-        yield "deal", response.json()
         yield "status", "updated"
 
 
-class HubSpotGetDealBlock(Block):
+class HubSpotGetDealBlock(_HubSpotDealsAPI, Block):
     class Input(BlockSchemaInput):
         credentials: HubSpotCredentialsInput = HubSpotCredentialsField(DEAL_READ_SCOPES)
         deal_id: str = SchemaField(description="ID of the deal")
@@ -129,32 +150,67 @@ class HubSpotGetDealBlock(Block):
             input_schema=HubSpotGetDealBlock.Input,
             output_schema=HubSpotGetDealBlock.Output,
             effect=BlockEffect.READ,
+            test_input={"credentials": TEST_CREDENTIALS_INPUT, "deal_id": "123"},
+            test_credentials=TEST_CREDENTIALS,
+            test_output=[
+                ("deal", {"id": "123", "properties": {"dealname": "Acme renewal"}}),
+                ("contact_ids", []),
+                ("company_ids", []),
+                ("status", "retrieved"),
+            ],
+            test_mock={
+                "call_hubspot": lambda *args, **kwargs: {
+                    "id": "123",
+                    "properties": {"dealname": "Acme renewal"},
+                }
+            },
         )
 
     async def run(
         self, input_data: Input, *, credentials: HubSpotCredentials, **kwargs
     ) -> BlockOutput:
-        response = await Requests().get(
+        deal = await self.call_hubspot(
+            credentials,
+            "GET",
             _deal_url(input_data.deal_id),
-            headers=_headers(credentials),
             params={
                 "properties": ",".join(input_data.properties),
                 "associations": "contacts,companies",
             },
         )
-        deal = response.json()
         associations = deal.get("associations") or {}
         yield "deal", deal
-        yield "contact_ids", await _associated_ids(
+        yield "contact_ids", await self._associated_ids(
             credentials, input_data.deal_id, associations, "contacts"
         )
-        yield "company_ids", await _associated_ids(
+        yield "company_ids", await self._associated_ids(
             credentials, input_data.deal_id, associations, "companies"
         )
         yield "status", "retrieved"
 
+    async def _associated_ids(
+        self,
+        credentials: HubSpotCredentials,
+        deal_id: str,
+        associations: dict[str, Any],
+        object_type: str,
+    ) -> list[str]:
+        # HubSpot inlines 100 and pages the rest, and lists a record once per
+        # association type, so an ID can repeat.
+        page = associations.get(object_type) or {}
+        results = list(page.get("results", []))
+        while after := ((page.get("paging") or {}).get("next") or {}).get("after"):
+            page = await self.call_hubspot(
+                credentials,
+                "GET",
+                f"{_deal_url(deal_id)}/associations/{object_type}",
+                params={"after": after},
+            )
+            results += page.get("results", [])
+        return list(dict.fromkeys(str(r["id"]) for r in results))
 
-class HubSpotSearchDealsBlock(Block):
+
+class HubSpotSearchDealsBlock(_HubSpotDealsAPI, Block):
     class Input(BlockSchemaInput):
         credentials: HubSpotCredentialsInput = HubSpotCredentialsField(DEAL_READ_SCOPES)
         query: str = SchemaField(
@@ -211,17 +267,29 @@ class HubSpotSearchDealsBlock(Block):
             input_schema=HubSpotSearchDealsBlock.Input,
             output_schema=HubSpotSearchDealsBlock.Output,
             effect=BlockEffect.READ,
+            test_input={"credentials": TEST_CREDENTIALS_INPUT, "query": "acme"},
+            test_credentials=TEST_CREDENTIALS,
+            test_output=[
+                ("deals", [{"id": "1"}]),
+                ("total", 3),
+                ("next_after", "1"),
+                ("status", "retrieved"),
+            ],
+            test_mock={
+                "call_hubspot": lambda *args, **kwargs: {
+                    "total": 3,
+                    "results": [{"id": "1"}],
+                    "paging": {"next": {"after": "1"}},
+                }
+            },
         )
 
     async def run(
         self, input_data: Input, *, credentials: HubSpotCredentials, **kwargs
     ) -> BlockOutput:
-        response = await Requests().post(
-            f"{DEALS_URL}/search",
-            headers=_headers(credentials),
-            json=_search_body(input_data),
+        result = await self.call_hubspot(
+            credentials, "POST", f"{DEALS_URL}/search", json=_search_body(input_data)
         )
-        result = response.json()
         yield "deals", result.get("results", [])
         yield "total", result.get("total", 0)
         yield "next_after", ((result.get("paging") or {}).get("next") or {}).get(
@@ -230,7 +298,7 @@ class HubSpotSearchDealsBlock(Block):
         yield "status", "retrieved"
 
 
-class HubSpotAssociateDealBlock(Block):
+class HubSpotAssociateDealBlock(_HubSpotDealsAPI, Block):
     class Input(BlockSchemaInput):
         credentials: HubSpotCredentialsInput = HubSpotCredentialsField(
             DEAL_SCOPES | CONTACT_SCOPES | COMPANY_SCOPES
@@ -257,6 +325,22 @@ class HubSpotAssociateDealBlock(Block):
             input_schema=HubSpotAssociateDealBlock.Input,
             output_schema=HubSpotAssociateDealBlock.Output,
             effect=BlockEffect.EXTERNAL_JUDGED,
+            test_input={
+                "credentials": TEST_CREDENTIALS_INPUT,
+                "deal_id": "9",
+                "object_id": "42",
+            },
+            test_credentials=TEST_CREDENTIALS,
+            test_output=[
+                ("association", {"status": "COMPLETE", "numErrors": 0}),
+                ("status", "associated"),
+            ],
+            test_mock={
+                "call_hubspot": lambda *args, **kwargs: {
+                    "status": "COMPLETE",
+                    "numErrors": 0,
+                }
+            },
         )
 
     async def run(
@@ -264,12 +348,12 @@ class HubSpotAssociateDealBlock(Block):
     ) -> BlockOutput:
         deal_id = quote(input_data.deal_id, safe="")
         object_id = quote(input_data.object_id, safe="")
-        response = await Requests().put(
+        result = await self.call_hubspot(
+            credentials,
+            "PUT",
             f"{API_URL}/crm/v4/objects/deal/{deal_id}/associations/default/"
             f"{input_data.object_type}/{object_id}",
-            headers=_headers(credentials),
         )
-        result = response.json()
         if result.get("numErrors"):
             raise ValueError(
                 f"HubSpot did not associate the deal: {result.get('errors')}"
@@ -278,7 +362,7 @@ class HubSpotAssociateDealBlock(Block):
         yield "status", "associated"
 
 
-class HubSpotDealPipelinesBlock(Block):
+class HubSpotDealPipelinesBlock(_HubSpotDealsAPI, Block):
     class Input(BlockSchemaInput):
         credentials: HubSpotCredentialsInput = HubSpotCredentialsField(DEAL_READ_SCOPES)
 
@@ -300,15 +384,36 @@ class HubSpotDealPipelinesBlock(Block):
             input_schema=HubSpotDealPipelinesBlock.Input,
             output_schema=HubSpotDealPipelinesBlock.Output,
             effect=BlockEffect.READ,
+            test_input={"credentials": TEST_CREDENTIALS_INPUT},
+            test_credentials=TEST_CREDENTIALS,
+            test_output=[
+                ("pipelines", list),
+                (
+                    "stages",
+                    [
+                        HubSpotDealStage(
+                            pipeline_id="default",
+                            pipeline_label="Sales",
+                            stage_id="won",
+                            stage_label="Closed won",
+                            display_order=0,
+                            probability=1.0,
+                            is_closed=True,
+                        )
+                    ],
+                ),
+                ("status", "retrieved"),
+            ],
+            test_mock={"call_hubspot": lambda *args, **kwargs: _TEST_PIPELINES},
         )
 
     async def run(
         self, input_data: Input, *, credentials: HubSpotCredentials, **kwargs
     ) -> BlockOutput:
-        response = await Requests().get(
-            f"{API_URL}/crm/v3/pipelines/deals", headers=_headers(credentials)
+        response = await self.call_hubspot(
+            credentials, "GET", f"{API_URL}/crm/v3/pipelines/deals"
         )
-        pipelines = response.json().get("results", [])
+        pipelines = response.get("results", [])
         yield "pipelines", pipelines
         yield "stages", [
             _stage(pipeline, stage)
@@ -316,6 +421,24 @@ class HubSpotDealPipelinesBlock(Block):
             for stage in pipeline.get("stages", [])
         ]
         yield "status", "retrieved"
+
+
+_TEST_PIPELINES = {
+    "results": [
+        {
+            "id": "default",
+            "label": "Sales",
+            "stages": [
+                {
+                    "id": "won",
+                    "label": "Closed won",
+                    "displayOrder": 0,
+                    "metadata": {"probability": "1.0", "isClosed": "true"},
+                }
+            ],
+        }
+    ]
+}
 
 
 def _headers(credentials: HubSpotCredentials) -> dict[str, str]:
@@ -328,27 +451,6 @@ def _headers(credentials: HubSpotCredentials) -> dict[str, str]:
 def _deal_url(deal_id: str) -> str:
     # Quoted so an ID can never move the request off the deal's own path.
     return f"{DEALS_URL}/{quote(deal_id, safe='')}"
-
-
-async def _associated_ids(
-    credentials: HubSpotCredentials,
-    deal_id: str,
-    associations: dict[str, Any],
-    object_type: str,
-) -> list[str]:
-    # HubSpot inlines 100 and pages the rest, and lists a record once per
-    # association type, so an ID can repeat.
-    page = associations.get(object_type) or {}
-    results = list(page.get("results", []))
-    while after := ((page.get("paging") or {}).get("next") or {}).get("after"):
-        response = await Requests().get(
-            f"{_deal_url(deal_id)}/associations/{object_type}",
-            headers=_headers(credentials),
-            params={"after": after},
-        )
-        page = response.json()
-        results += page.get("results", [])
-    return list(dict.fromkeys(str(r["id"]) for r in results))
 
 
 def _search_body(input_data: HubSpotSearchDealsBlock.Input) -> dict[str, Any]:

@@ -21,14 +21,15 @@ DEALS = "https://api.hubapi.com/crm/v3/objects/deals"
 
 @pytest.fixture
 def hubspot(mocker: MockerFixture):
-    """Answers one HTTP method of the patched ``Requests`` with ``body``."""
+    """Answers the patched ``Requests().request`` with ``body``, expecting ``method``."""
     requests = mocker.patch("backend.blocks.hubspot.deal.Requests").return_value
 
     def respond(method: str, body: dict[str, Any]) -> AsyncMock:
         response = Mock()
         response.json.return_value = body
-        setattr(requests, method, AsyncMock(return_value=response))
-        return getattr(requests, method)
+        requests.request = AsyncMock(return_value=response)
+        requests.request.expected_method = method.upper()
+        return requests.request
 
     return respond
 
@@ -114,17 +115,8 @@ async def test_get_reads_the_association_pages_past_the_first(hubspot):
     outputs = await _run(HubSpotGetDealBlock(), deal_id="123")
 
     assert outputs["contact_ids"] == ["3", "4"]
-    assert request.await_args.args == (f"{DEALS}/123/associations/contacts",)
+    assert request.await_args.args == ("GET", f"{DEALS}/123/associations/contacts")
     assert request.await_args.kwargs["params"] == {"after": "MTAw"}
-
-
-async def test_get_of_a_deal_with_no_associations_lists_none(hubspot):
-    hubspot("get", {"id": "123", "properties": {}})
-
-    outputs = await _run(HubSpotGetDealBlock(), deal_id="123")
-
-    assert outputs["contact_ids"] == []
-    assert outputs["company_ids"] == []
 
 
 async def test_a_deal_id_cannot_leave_the_deal_path(hubspot):
@@ -309,10 +301,11 @@ async def _run(block: Block, **inputs: Any) -> dict[str, Any]:
 
 
 def _sent(request: AsyncMock) -> tuple[str, dict[str, Any]]:
-    """The one request a block sent, after checking it carried the token."""
+    """The one request a block sent, after checking its method and token."""
     request.assert_awaited_once()
     assert request.await_args is not None
-    url, *_ = request.await_args.args
+    method, url = request.await_args.args
+    assert method == request.expected_method
     kwargs = request.await_args.kwargs
     assert kwargs["headers"]["Authorization"] == "Bearer mock-hubspot-access-token"
     return url, kwargs
