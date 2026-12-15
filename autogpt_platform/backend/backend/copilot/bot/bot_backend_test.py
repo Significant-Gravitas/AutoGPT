@@ -284,14 +284,16 @@ class TestStreamChat:
 
         subscribe, unsubscribe = _subscribed(asyncio.Queue())
         with subscribe, unsubscribe, pytest.raises(BotStreamError) as failed:
-            async for _ in api.stream_chat(
-                platform="discord",
-                platform_user_id="platform-u1",
-                platform_server_id="server-1",
-                message="hi",
-                on_notice=capture,
-            ):
-                pass
+            # Bounded, so a regression fails here rather than hanging.
+            async with asyncio.timeout(10):
+                async for _ in api.stream_chat(
+                    platform="discord",
+                    platform_user_id="platform-u1",
+                    platform_server_id="server-1",
+                    message="hi",
+                    on_notice=capture,
+                ):
+                    pass
 
         assert (failed.value.error_kind, notices) == ("link_check_unanswered", [])
 

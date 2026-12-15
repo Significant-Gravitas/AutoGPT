@@ -24,7 +24,11 @@ from backend.data.sharing.workspace_refs import (
 )
 from backend.platform_linking.models import ChatTurnHandle, TurnDenial
 from backend.util.dropped_cancel import raise_a_dropped_cancel
-from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
+from backend.util.exceptions import (
+    DuplicateChatMessageError,
+    NotFoundError,
+    PlatformLinkUnconfirmedError,
+)
 from backend.util.settings import Settings
 from backend.util.tenancy_urls import copilot_path
 
@@ -421,6 +425,12 @@ class TurnStreamer:
             # error). Track the specific kind, tell the user what kind of
             # failure it was, and do NOT fire reply_sent below.
             self._track_stream_error(ctx, exc.error_kind)
+            await _send_failure(adapter, target_id, ctx, exc)
+            return
+        except PlatformLinkUnconfirmedError as exc:
+            # A NotFoundError too, but the service's link check got no answer:
+            # tracked as the bot's own unanswered check is.
+            self._track_stream_error(ctx, "link_check_unanswered")
             await _send_failure(adapter, target_id, ctx, exc)
             return
         except NotFoundError as exc:

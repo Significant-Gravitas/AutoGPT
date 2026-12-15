@@ -2,7 +2,7 @@
 
 import logging
 from functools import partial
-from typing import Awaitable, TypeVar
+from typing import Awaitable, NamedTuple, TypeVar
 from uuid import uuid4
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
@@ -52,6 +52,7 @@ from backend.data.db_accessors import (
 )
 from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
+from backend.data.scoped_writes import ScopedWriteRefused
 from backend.data.tenancy import ResourceAccess
 from backend.data.user import is_user_banned
 from backend.util.exceptions import (
@@ -305,7 +306,7 @@ async def resolve_chat_owner(request: BotChatRequest) -> str:
     )
 
 
-async def _may(
+async def _has_live_access(
     user_id: str,
     organization_id: str | None,
     team_id: str | None,
@@ -413,7 +414,7 @@ async def upload_workspace_file(
     try:
 
         async def write_upload():
-            if not await _may(owner_user_id, org_id, team_id, "create"):
+            if not await _has_live_access(owner_user_id, org_id, team_id, "create"):
                 raise NotFoundError(
                     "The session for the uploaded files no longer exists."
                 )
@@ -461,23 +462,34 @@ async def upload_workspace_file(
     return WorkspaceUploadResult(filename=request.filename, file_id=stored.id)
 
 
+class _SessionPlace(NamedTuple):
+    """Where a bot conversation goes on: its session, or None when a new one
+    is to be made (`_new_session`), and the organization and team it runs in.
+    Named, so the two ids can't be swapped unnoticed."""
+
+    session: ChatSession | None
+    organization_id: str | None
+    team_id: str | None
+
+
 async def _reusable_session(
     owner_user_id: str,
     session_id: str | None,
     *,
     allow_expert_session: bool = True,
     expert_id: str | None = None,
-) -> tuple[ChatSession | None, str | None, str | None]:
+) -> _SessionPlace:
     """The bot's cached session, when the conversation may go on in it, with
-    the org and team it runs in; or None, with the owner's default team that a
-    new session would be made in (`_new_session`), once the caller knows the
-    work may start there.
+    the org and team it runs in; or no session, with the owner's default team,
+    where the caller makes a new one (`_new_session`) once it knows the work
+    may start there.
 
     The bot caches session IDs across turns and a cached session can be
-    deleted from the web app in between — a new one is made so the
-    conversation self-heals instead of erroring. A session bound to another
-    expert than ``expert_id`` (or one this context may not reach) is replaced,
-    and so is one outside the owner's default team (see ``_session_in_scope``).
+    deleted from the web app in between: none is returned then, so the caller
+    makes a new one and the conversation self-heals instead of erroring. Nor
+    is a session bound to another expert than ``expert_id`` (or one this
+    context may not reach), or one outside the owner's default team (see
+    ``_session_in_scope``).
     """
     org_id, team_id = await _default_scope(owner_user_id)
     session = None
@@ -491,13 +503,15 @@ async def _reusable_session(
         ):
             session = None
     if session is None:
-        return None, org_id, team_id
-    if not await _may(
+        return _SessionPlace(session=None, organization_id=org_id, team_id=team_id)
+    if not await _has_live_access(
         owner_user_id, session.organization_id, session.team_id, "execute"
     ):
         raise NotFoundError("The selected workspace is no longer available.")
     runs_in_org, runs_in_team = await _turn_tenancy(owner_user_id, session)
-    return session, runs_in_org, runs_in_team
+    return _SessionPlace(
+        session=session, organization_id=runs_in_org, team_id=runs_in_team
+    )
 
 
 async def _new_session(
@@ -509,7 +523,7 @@ async def _new_session(
 ) -> ChatSession:
     """A new session for a bot conversation, in the owner's default team
     (`_reusable_session`)."""
-    if not await _may(owner_user_id, org_id, team_id, "create"):
+    if not await _has_live_access(owner_user_id, org_id, team_id, "create"):
         raise NotFoundError("The selected workspace is no longer available.")
     llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
         owner_user_id
@@ -577,7 +591,7 @@ async def ensure_chat_session(
             )
             return EnsureSessionResult(denial=denial)
         await require_turn_expert(owner_user_id, expert_id, platform_server_id)
-        session, organization_id, team_id = await _reusable_session(
+        place = await _reusable_session(
             owner_user_id,
             session_id,
             allow_expert_session=platform_server_id is None,
@@ -585,14 +599,17 @@ async def ensure_chat_session(
         )
         # Asked before a session is made or a file stored, as the turn will
         # be (`start_chat_turn`), so a refused one leaves nothing behind.
-        denial = await _start_refusal(owner_user_id, organization_id, team_id)
+        denial = await _start_refusal(
+            owner_user_id, place.organization_id, place.team_id
+        )
         if denial is not None:
             return EnsureSessionResult(denial=denial)
+        session = place.session
         if session is None:
             session = await _new_session(
                 owner_user_id,
-                organization_id,
-                team_id,
+                place.organization_id,
+                place.team_id,
                 platform.value.lower(),
                 expert_id,
             )
@@ -648,26 +665,29 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
         await require_turn_expert(
             owner_user_id, request.expert_id, request.platform_server_id
         )
-        session, organization_id, team_id = await _turn_session(request, owner_user_id)
-        denial = await _start_refusal(owner_user_id, organization_id, team_id)
+        place = await _turn_session(request, owner_user_id)
+        denial = await _start_refusal(
+            owner_user_id, place.organization_id, place.team_id
+        )
         if denial is not None:
             return ChatTurnHandle(
                 session_id="", turn_id="", user_id=owner_user_id, denial=denial
             )
+        session = place.session
         if session is None:
             # Made only once the turn may start there, so a refused turn
             # leaves no empty chat behind.
             session = await _new_session(
                 owner_user_id,
-                organization_id,
-                team_id,
+                place.organization_id,
+                place.team_id,
                 request.platform.value.lower(),
                 request.expert_id,
             )
         session_id = session.session_id
         model, notice = await resolve_turn_model(owner_user_id, request.model, session)
 
-        if not await _may(
+        if not await _has_live_access(
             owner_user_id, session.organization_id, session.team_id, "execute"
         ):
             raise NotFoundError("The selected workspace is no longer available.")
@@ -683,6 +703,12 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
                     )
             except ConcurrentTurnLimitError as exc:
                 return _busy_handle(owner_user_id, inflight_cap, used=exc.used)
+            except ScopedWriteRefused as refused:
+                # The check above passed, and the access went before the
+                # message was written: answered as that check would have.
+                raise NotFoundError(
+                    "The selected workspace is no longer available."
+                ) from refused
 
         logger.info(
             f"Bot chat turn started: {request.platform.value} "
@@ -706,9 +732,7 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
     )
 
 
-async def _turn_session(
-    request: BotChatRequest, owner_user_id: str
-) -> tuple[ChatSession | None, str | None, str | None]:
+async def _turn_session(request: BotChatRequest, owner_user_id: str) -> _SessionPlace:
     """The session a bot turn runs in, with the org and team it runs in; None
     for the session when a new one is to be made there (`_new_session`)."""
     if not (request.file_ids and request.session_id):
@@ -735,7 +759,9 @@ async def _turn_session(
     ):
         raise NotFoundError("The session for the uploaded files no longer exists.")
     runs_in_org, runs_in_team = await _turn_tenancy(owner_user_id, session)
-    return session, runs_in_org, runs_in_team
+    return _SessionPlace(
+        session=session, organization_id=runs_in_org, team_id=runs_in_team
+    )
 
 
 async def _persist_and_dispatch(
@@ -910,7 +936,7 @@ async def list_user_chats(
 
     async def list_linked_chats() -> ListUserChatsResponse:
         org_id, team_id = await _default_scope(owner_user_id)
-        if not await _may(owner_user_id, org_id, team_id, "view"):
+        if not await _has_live_access(owner_user_id, org_id, team_id, "view"):
             raise NotFoundError("The selected workspace is no longer available.")
         sessions, total = await get_user_sessions(
             owner_user_id,

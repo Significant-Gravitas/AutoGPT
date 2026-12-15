@@ -261,7 +261,11 @@ async def test_a_save_refused_after_a_removal_leaves_the_session_as_it_was(
 
 # The writes a chat's save makes apart from its new messages, each as the
 # save sends it: the chat's fields when there are no new messages, a scope
-# change, and the repairs to a message already saved.
+# change, and the repairs to a message already saved. The executor makes its
+# scope change before the turn names a scope
+# (`processor._normalize_private_expert_session_tenancy`), so in service that
+# one goes unchecked; it is sent scoped here to keep its check, on
+# `SCOPED_WRITES`, working for the day it is made under one.
 _SAVES_APART: dict[str, Any] = {
     "the chat's fields": lambda client, chat_id, org_id: client.update_chat_session(
         session_id=chat_id, successful_agent_runs={"graph-1": 1}
@@ -325,6 +329,52 @@ async def test_each_save_apart_from_the_messages_is_refused_after_a_removal(
         "model": message.model,
         "tool calls": message.toolCalls,
     } == {"runs": {}, "team": team_id, "model": None, "tool calls": None}
+
+
+# What each of those writes changes when it lands.
+_LANDED: dict[str, tuple[str, Any]] = {
+    "the chat's fields": ("runs", {"graph-1": 1}),
+    "a scope change": ("team", None),
+    "a message's stamps": ("model", "model-1"),
+    "a message's tool calls": ("tool calls", [{"id": "call-1", "type": "function"}]),
+}
+
+
+@pytest.mark.parametrize("save", list(_SAVES_APART))
+async def test_each_save_apart_from_the_messages_lands_while_access_is_live(
+    accounts: Accounts,
+    billed_orgs: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    save: str,
+):
+    """The control for the test above: the same write, made while the
+    member is still in the organization, lands, so the chat and message
+    keeping what they had there is the refusal's doing."""
+    member, org_id, team_id, chat_id = await _a_member_with_a_chat(
+        accounts, billed_orgs, 1_000
+    )
+
+    async with database_manager(monkeypatch) as (client, _):
+        with acting_for(member.user_id, org_id, team_id, "execute"):
+            await client.add_chat_messages_batch(
+                session_id=chat_id,
+                messages=[{"role": "assistant", "content": "before"}],
+                start_sequence=0,
+            )
+            await _SAVES_APART[save](client, chat_id, org_id)
+
+    row = await ChatSessionRow.prisma().find_unique_or_raise(where={"id": chat_id})
+    message = await ChatMessage.prisma().find_first_or_raise(
+        where={"sessionId": chat_id}
+    )
+    state = {
+        "runs": row.successfulAgentRuns,
+        "team": row.teamId,
+        "model": message.model,
+        "tool calls": message.toolCalls,
+    }
+    field, landed = _LANDED[save]
+    assert state[field] == landed
 
 
 async def test_three_billed_turns_at_a_dollar_twenty_bill_three_sixty_with_one_resent(

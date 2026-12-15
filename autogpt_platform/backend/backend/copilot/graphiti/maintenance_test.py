@@ -227,24 +227,22 @@ def _refused(reason: str) -> float:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("persisted_scopes")
 @pytest.mark.parametrize(
-    ("rollout", "counted"),
-    [
-        (AsyncMock(return_value="off"), "off"),
-        (
-            AsyncMock(side_effect=RuntimeError("the flag could not be read")),
-            "unreadable",
-        ),
-    ],
+    ("answer", "counted"),
+    [("off", "off"), (RuntimeError("the flag could not be read"), "unreadable")],
     ids=["off", "unreadable"],
 )
 async def test_with_organizations_off_only_the_personal_pass_is_submitted(
-    monkeypatch, rollout: AsyncMock, counted: str
+    monkeypatch, answer: str | Exception, counted: str
 ):
     """A converted account with organizations off, or a rollout that can't
     be read: its own memory is maintained, and no batch is submitted for a
     saved organization's scope, each refusal counted. Nothing failed, so the
     run reports no error."""
-    rollout.reset_mock()
+    rollout = (
+        AsyncMock(side_effect=answer)
+        if isinstance(answer, Exception)
+        else AsyncMock(return_value=answer)
+    )
     monkeypatch.setattr(scope_resolution, "background_start_refusal", rollout)
     monkeypatch.setattr(
         scope_resolution, "owns_memory_scope", AsyncMock(return_value=True)
