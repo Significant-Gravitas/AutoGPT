@@ -168,10 +168,12 @@ async def test_a_plain_member_sees_their_teams_and_the_open_ones_and_no_admins(
     assert teams[company.ops]["is_member"] is False
 
 
-async def test_an_owner_sees_every_team_and_each_teams_admins(
-    api: httpx.AsyncClient, company: Company
+@pytest.mark.parametrize("who", ["owner", "admin"])
+async def test_an_owner_or_admin_sees_every_team_and_each_teams_admins(
+    api: httpx.AsyncClient, company: Company, who: str
 ) -> None:
-    teams = await _teams(api, company, company.owner, detail=True)
+    person = getattr(company, who)
+    teams = await _teams(api, company, person, detail=True)
 
     assert set(teams) == {
         company.general,
@@ -179,8 +181,8 @@ async def test_an_owner_sees_every_team_and_each_teams_admins(
         company.ops,
         company.secret,
     }
-    # A private team the owner isn't in: its admins are named; its
-    # description stays hidden, as it was.
+    # A private team they aren't in: its admins are named; its description
+    # stays hidden, as it was.
     secret = teams[company.secret]
     assert secret["is_member"] is False
     assert secret["description"] is None
@@ -188,7 +190,7 @@ async def test_an_owner_sees_every_team_and_each_teams_admins(
         company.team_admin.user_id
     ]
     assert secret["admins"][0]["email"] == f"{company.team_admin.user_id}@example.com"
-    assert company.owner.user_id in {
+    assert person.user_id in {
         admin["user_id"] for admin in teams[company.general]["admins"]
     }
     assert teams[company.general]["is_team_admin"] is True
@@ -220,6 +222,40 @@ async def test_a_billing_only_member_gets_no_workflow_counts(
     assert all(team["workflow_count"] is None for team in billing.values())
     assert all(team["admins"] is None for team in billing.values())
     assert all(team["workflow_count"] == 0 for team in member.values())
+
+
+@pytest.mark.parametrize(
+    "who, place, maker",
+    [
+        ("owner", "secret", "team_admin"),
+        ("admin", "design", "member"),
+        ("member", "ops", "owner"),
+    ],
+)
+async def test_a_count_follows_the_row_rule_for_someone_looking_from_outside(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    company: Company,
+    who: str,
+    place: str,
+    maker: str,
+) -> None:
+    """Someone who may look at a team they aren't in reads its workflow count,
+    as the row rule lets them: the owner a private team's, an org admin and a
+    plain member an open one's. The library doesn't list them its workflows
+    yet, refusing them the team's ``X-Team-Id``, until view-only team
+    contexts land."""
+    person, team_id = getattr(company, who), getattr(company, place)
+    await accounts.workflow(getattr(company, maker), company.org_id, team_id)
+
+    teams = await _teams(api, company, person, detail=True)
+    library = await api.get(
+        "/api/library/agents", headers=person.headers(company.org_id, team_id)
+    )
+
+    assert teams[team_id]["is_member"] is False
+    assert teams[team_id]["workflow_count"] == 1
+    assert library.status_code == 403, library.text
 
 
 async def test_a_teams_workflow_count_is_the_length_of_its_library_list(
@@ -322,6 +358,23 @@ async def test_using_a_team_is_refused_to_anyone_not_an_active_member(
 
     assert response.status_code == 404, response.text
     assert await _use(company.design, person) is None
+
+
+async def test_using_a_team_from_another_organization_says_to_switch_to_it(
+    api: httpx.AsyncClient, company: Company
+) -> None:
+    """Design's member, asking from their personal organization: 403, saying
+    to switch to the company, and nothing written."""
+    response = await api.post(
+        company.used_url(company.design),
+        headers={**company.member.signed_in(), "X-Org-Id": company.member.org_id},
+    )
+
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == (
+        "Switch to this organization to record team use"
+    )
+    assert await _use(company.design, company.member) is None
 
 
 async def test_a_team_someone_only_looks_at_never_gets_a_use_time(

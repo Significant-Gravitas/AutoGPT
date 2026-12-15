@@ -248,8 +248,11 @@ def decide_in_team(
 
     The one rule for a team's rows: `shared_role_refusal` answers with it,
     and so does the All teams page's workflow count
-    (`team_details.may_view_workflows`), so the count can't disagree with
-    what the library lets them see.
+    (`team_details.may_view_workflows`). The count follows it from outside a
+    team too: its owner and admins get one for every team, and anyone whose
+    role covers workflows for an open one. The library doesn't list a team's
+    workflows to someone outside it yet (it refuses them `X-Team-Id`); it
+    matches the count once view-only team contexts land.
     """
     if not check_org_permission(org_context, OrgAction.VIEW_RESOURCES):
         return ROLE_REFUSES, None
