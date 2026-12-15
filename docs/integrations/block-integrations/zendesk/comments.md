@@ -1,3 +1,10 @@
+---
+description: 'Blocks for adding to a Zendesk ticket''s conversation: a public reply the requester sees, or an internal note only agents see.'
+layout:
+  description:
+    visible: false
+---
+
 # Zendesk Comments
 <!-- MANUAL: file_description -->
 Blocks for adding to a Zendesk ticket's conversation: a public reply the requester sees, or an internal note only agents see. Connect Zendesk with your account's server (yourcompany.zendesk.com), your agent email as the username and an API token as the password; an admin creates tokens in Admin Center under Apps and integrations > APIs > Zendesk API. The login is only ever sent to that server.

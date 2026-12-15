@@ -1,3 +1,10 @@
+---
+description: Blocks for finding, reading, opening and changing tickets in a Zendesk Support account.
+layout:
+  description:
+    visible: false
+---
+
 # Zendesk Tickets
 <!-- MANUAL: file_description -->
 Blocks for finding, reading, opening and changing tickets in a Zendesk Support account. Connect Zendesk with your account's server (yourcompany.zendesk.com), your agent email as the username and an API token as the password; an admin creates tokens in Admin Center under Apps and integrations > APIs > Zendesk API. The login is only ever sent to that server.

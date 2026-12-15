@@ -1,3 +1,10 @@
+---
+description: Blocks for looking up people in a Zendesk account, such as the customer who asked for a ticket.
+layout:
+  description:
+    visible: false
+---
+
 # Zendesk Users
 <!-- MANUAL: file_description -->
 Blocks for looking up people in a Zendesk account, such as the customer who asked for a ticket. Connect Zendesk with your account's server (yourcompany.zendesk.com), your agent email as the username and an API token as the password; an admin creates tokens in Admin Center under Apps and integrations > APIs > Zendesk API. The login is only ever sent to that server.
