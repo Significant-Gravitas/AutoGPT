@@ -251,7 +251,7 @@ Each tool is listed with a title and four hints about what it does, which client
 
 An assistant learns each tool's arguments from the server, so you only need this section to call the tools from your own code. A tool returns one JSON object, sent as text in the first content part of its result. The object's `type` says what kind of answer it is and its `message` describes it in words.
 
-A link to AutoGPT in a result, such as `library_agent_link` or a page the `message` names, is a full link to the platform that opens once you sign in. A workspace file's `download_url` is the Files page, which lists your files when you're signed in, rather than a download link that would work for anyone who has it; sign in first if it shows nothing. It doesn't name the file, so refer to a file in later calls by its `file_id` or `path`.
+A link to AutoGPT in a result, such as `library_agent_link` or a page the `message` names, is a full link to the platform that opens once you sign in. A self-hosted server sends full links only when `FRONTEND_BASE_URL` or `PLATFORM_BASE_URL` is set; without either, results keep the app's paths and `workspace://` references. A workspace file's `download_url` is the Files page, which lists your files when you're signed in, rather than a download link that would work for anyone who has it; sign in first if it shows nothing. It doesn't name the file, so refer to a file in later calls by its `file_id` or `path`.
 
 Running an agent takes three calls:
 
