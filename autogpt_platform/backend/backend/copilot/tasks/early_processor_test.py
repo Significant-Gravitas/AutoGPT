@@ -1,6 +1,7 @@
 """The processor shows every chunk of a turn to the early task start, and
-nothing the start does reaches the turn: a watch that breaks, or a start that
-never ends, leaves the turn's chunks and outcome as they were."""
+nothing the start does reaches the turn: a watch that breaks, a start that
+never ends, or a to-do list's ticks that fail to save, leave the turn's chunks
+and outcome as they were."""
 
 import asyncio
 import json
@@ -8,11 +9,13 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from pytest_mock import MockerFixture
 
 from backend.copilot.executor.processor import CoPilotProcessor
@@ -25,6 +28,7 @@ from backend.copilot.response_model import (
 )
 from backend.copilot.tasks import early
 from backend.copilot.tasks.early import EarlyTaskStart
+from backend.data.expert_task_models import ExpertTask, ExpertTaskStep
 
 _PROC = "backend.copilot.executor.processor"
 
@@ -222,3 +226,81 @@ async def test_a_start_that_never_ends_never_holds_the_turn(mocker: MockerFixtur
         for task in spawned:
             task.cancel()
         await asyncio.gather(*spawned, return_exceptions=True)
+
+
+def _todo(call_id: str, status: str) -> list:
+    todos = {"todos": [{"content": "Find flights", "status": status}]}
+    return [
+        StreamToolInputAvailable(toolCallId=call_id, toolName="TodoWrite", input=todos),
+        StreamToolOutputAvailable(
+            toolCallId=call_id, toolName="TodoWrite", output="Todos updated."
+        ),
+    ]
+
+
+def _open_task() -> ExpertTask:
+    now = datetime(2026, 12, 15, tzinfo=UTC)
+    return ExpertTask(
+        id="task-1",
+        user_id="user-1",
+        expert_id=None,
+        session_id="sess-1",
+        from_session_id=None,
+        start_message_id=None,
+        start_sequence=None,
+        origin_ref="turn:turn-0",
+        title="Plan my trip",
+        status=ExpertTaskStatus.WORKING,
+        origin=ExpertTaskOrigin.TODO_LIST,
+        steps=[ExpertTaskStep(name="Find flights", state="todo")],
+        standing=None,
+        waiting_on=None,
+        result=None,
+        next_step=None,
+        last_sequence=0,
+        skipped_at=None,
+        seen_at=None,
+        finished_at=None,
+        last_turn_at=None,
+        version=1,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+@pytest.mark.asyncio
+async def test_ticks_that_fail_to_save_never_fail_the_turn(
+    mocker: MockerFixture, caplog
+):
+    db = MagicMock()
+    db.list_chat_tasks = AsyncMock(return_value=[_open_task()])
+    db.update_expert_task = AsyncMock(side_effect=RuntimeError("db down"))
+    mocker.patch.object(early, "expert_tasks_db", return_value=db)
+    mocker.patch.object(early, "start_for_signal", AsyncMock(return_value=None))
+    spawned: list[asyncio.Task] = []
+    real_spawn = early.spawn_background_task
+
+    def spawn(coro: Any, *, name: str) -> asyncio.Task:
+        task = real_spawn(coro, name=name)
+        spawned.append(task)
+        return task
+
+    mocker.patch.object(early, "spawn_background_task", side_effect=spawn)
+    events = [
+        *_todo("call-1", "in_progress"),
+        *_todo("call-2", "completed"),
+        StreamTextDelta(id="text-1", delta="Done."),
+    ]
+    stream = _Stream(events)
+    marked: list[dict] = []
+
+    with caplog.at_level(logging.ERROR, logger=early.logger.name):
+        with _turn_runs(stream, marked):
+            await _run(_entry())
+            await asyncio.gather(*spawned)
+
+    assert stream.taken == events
+    [completed] = marked
+    assert (completed["error_message"], completed["error_code"]) == (None, None)
+    assert db.update_expert_task.await_count == 2
+    assert "db down" in caplog.text

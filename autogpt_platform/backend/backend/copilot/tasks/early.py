@@ -17,8 +17,15 @@ starts the task after the turn as before. Only the turn's first signal starts
 a task here, and each handoff or delegation. The delegation tool starts the
 task of the work it sends the same way (``start_given_work_soon``). A task a turn starts is keyed by
 the turn (``signals.turn_ref``) here and in the keeper, so the two never make
-two. The start only creates the task: links, ticks and status stay with the
-keeper, so an approval's link keeps the turn and place it was parked at.
+two. The start creates the task: links and status stay with the keeper, so
+an approval's link keeps the turn and place it was parked at.
+
+Each to-do list the turn streams also ticks the steps of the task the turn
+works on (the one it started, else the chat's newest open task, as the
+keeper ties it), so Home's count follows the chat card's during the reply.
+A tick is the keeper's own merge (``signals.merge_steps``: a step only moves
+forward) with the plain standing line it goes with, one version-checked
+write, and nothing once the keeper has read past the turn's start.
 """
 
 import asyncio
@@ -39,6 +46,7 @@ from backend.copilot.response_model import (
 from backend.copilot.service import strip_user_context_tags
 from backend.copilot.tasks.gating import tasks_enabled, tasks_may_be_on
 from backend.copilot.tasks.given import start_given_work
+from backend.copilot.tasks.level1_events import task_event
 from backend.copilot.tasks.rows import SIGN_IN_TYPES, answered_call
 from backend.copilot.tasks.signals import (
     APPROVAL_TYPE,
@@ -49,11 +57,20 @@ from backend.copilot.tasks.signals import (
     QUESTION_TYPE,
     ROUTINE_TOOL,
     TODO_TOOL,
+    TaskSignal,
     is_typed_by_customer,
+    merge_steps,
     signal_of,
     start_message,
 )
-from backend.copilot.tasks.start import ChatRead, start_for_signal
+from backend.copilot.tasks.start import ChatRead, signal_task, start_for_signal
+from backend.copilot.tasks.words import fallback_standing
+from backend.data.db_accessors import expert_tasks_db
+from backend.data.expert_task_models import (
+    ExpertTask,
+    ExpertTaskChanges,
+    ExpertTaskStep,
+)
 from backend.util.background import spawn_background_task
 
 if TYPE_CHECKING:
@@ -77,6 +94,9 @@ _SIGNAL_TOOLS = frozenset(
 )
 # Work given to another Expert: each starts a task, past the turn's first.
 _GIVEN_AWAY = frozenset({HANDOFF_TOOL, DELEGATE_TOOL})
+# Handed on past the turn's first signal: work given away, and to-do lists,
+# whose ticks are saved on the turn's task.
+_AFTER_START = _GIVEN_AWAY | {TODO_TOOL}
 # Answers that wait on the person, from any tool (a gated call, a sign-in).
 _WAIT_TYPES = (APPROVAL_TYPE, QUESTION_TYPE, *sorted(SIGN_IN_TYPES))
 # Inputs of signal tools kept until their answer streams, newest kept.
@@ -95,6 +115,7 @@ class EarlyTaskStart:
         self._inputs: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
         self._lock = asyncio.Lock()
         self._started = False
+        self._task: ExpertTask | None = None
 
     @classmethod
     def for_turn(
@@ -138,7 +159,7 @@ class EarlyTaskStart:
             return
         kept = self._inputs.pop(chunk.toolCallId, None)
         name = chunk.toolName or (kept[0] if kept else "")
-        if self._started and name not in _GIVEN_AWAY:
+        if self._started and name not in _AFTER_START:
             return
         if not _may_signal(name, chunk.output, chunk.success):
             return
@@ -182,11 +203,16 @@ class EarlyTaskStart:
                 if signal is None:
                     return
                 async with self._lock:
-                    if signal.origin != ExpertTaskOrigin.HANDOFF:
-                        if self._started:
-                            return
+                    if signal.origin == ExpertTaskOrigin.HANDOFF:
+                        await start_for_signal(
+                            self._read, [signal], turn_id=self._turn_id
+                        )
+                        return
+                    if not self._started:
                         self._started = True
-                    await start_for_signal(self._read, [signal], turn_id=self._turn_id)
+                        self._task = await self._start_here(signal)
+                    if signal.origin == ExpertTaskOrigin.TODO_LIST and self._task:
+                        self._task = await self._tick(self._task, signal.steps)
         except TimeoutError:
             logger.warning(
                 f"Early task start gave up after {limit}s (turn "
@@ -194,6 +220,68 @@ class EarlyTaskStart:
             )
         except (Exception, asyncio.CancelledError):
             logger.exception(f"Early task start failed (turn {self._turn_id[:8]})")
+
+    async def _start_here(self, signal: TaskSignal) -> ExpertTask | None:
+        """Start what the turn's first signal starts, and return the task
+        the turn works on: the one it started, else the chat's newest open
+        task (``start.signal_task``)."""
+        session = self._read.session
+        open_tasks = await expert_tasks_db().list_chat_tasks(
+            session.session_id, session.user_id, open_only=True
+        )
+        started = await start_for_signal(
+            self._read, [signal], turn_id=self._turn_id, open_tasks=open_tasks
+        )
+        return started or signal_task(open_tasks)
+
+    async def _tick(self, task: ExpertTask, steps: list[ExpertTaskStep]) -> ExpertTask:
+        """*task* with a to-do list's ticks saved; a lost write is tried once
+        more on the task read again. Left as it is once the keeper has read
+        past the turn's start: the keeper kept the turn then."""
+        db = expert_tasks_db()
+        for _ in range(2):
+            ticked = _ticked(task, steps)
+            if ticked is None or task.last_sequence > self._read.last_sequence:
+                return task
+            done = sum(step.state == "done" for step in ticked)
+            written = await db.update_expert_task(
+                task.id,
+                task.user_id,
+                expected_version=task.version,
+                changes=_tick_changes(task, ticked),
+                events=[
+                    task_event(
+                        "step_changed", self._turn_id, done=done, total=len(ticked)
+                    )
+                ],
+            )
+            if written is not None:
+                return written
+            task = await db.get_expert_task(task.id, task.user_id) or task
+        return task
+
+
+def _ticked(
+    task: ExpertTask, steps: list[ExpertTaskStep]
+) -> list[ExpertTaskStep] | None:
+    """An open *task*'s steps ticked with a to-do list, a step only moving
+    forward; None when nothing moves. A list that streamed no input names
+    no steps and clears none."""
+    if not steps or not task.is_open:
+        return None
+    merged = merge_steps(task.steps, steps)
+    return None if merged == task.steps else merged
+
+
+def _tick_changes(task: ExpertTask, steps: list[ExpertTaskStep]) -> ExpertTaskChanges:
+    """*steps* written on *task* with the plain standing line that goes with
+    them, as level 1 writes it (``level1._set_lines``)."""
+    standing = fallback_standing(steps, task.status, task.waiting_on) or None
+    if standing == task.standing:
+        return ExpertTaskChanges(steps=steps)
+    if standing is None:
+        return ExpertTaskChanges(steps=steps, clear=frozenset({"standing"}))
+    return ExpertTaskChanges(steps=steps, standing=standing)
 
 
 def _may_signal(name: str, output: str | Mapping[str, Any], success: bool) -> bool:

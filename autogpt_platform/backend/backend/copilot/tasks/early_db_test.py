@@ -20,7 +20,12 @@ from backend.copilot.response_model import (
 )
 from backend.copilot.tasks import early, keeper
 from backend.copilot.tasks.approval_links_db_test import _park
-from backend.copilot.tasks.chat_rows_fixtures import save_rows, todo_call, user_row
+from backend.copilot.tasks.chat_rows_fixtures import (
+    save_rows,
+    todo_call,
+    todos,
+    user_row,
+)
 from backend.copilot.tasks.early import EarlyTaskStart
 from backend.copilot.tasks.keeper import keep_tasks_after_turn
 from backend.copilot.tasks.keeper_db_test import _ended, _turn
@@ -94,15 +99,19 @@ async def _watch(chat_id: str, user_id: str) -> EarlyTaskStart:
     return watch
 
 
-def _todo_streamed(watch: EarlyTaskStart) -> None:
+def _todo_streamed(
+    watch: EarlyTaskStart, call_id: str = "call-todo", *items: tuple[str, str]
+) -> None:
     watch.observe(
         StreamToolInputAvailable(
-            toolCallId="call-todo", toolName="TodoWrite", input=_TODOS
+            toolCallId=call_id,
+            toolName="TodoWrite",
+            input=todos(*items) if items else _TODOS,
         )
     )
     watch.observe(
         StreamToolOutputAvailable(
-            toolCallId="call-todo",
+            toolCallId=call_id,
             toolName="TodoWrite",
             output='{"type": "todo_write", "message": "Task list updated."}',
         )
@@ -157,6 +166,124 @@ async def test_the_task_started_in_the_reply_is_the_one_the_keeper_keeps(
     assert kept.steps == [ExpertTaskStep(name="Find flights", state="done")]
     assert kept.status == ExpertTaskStatus.NEEDS_YOU
     assert kept.last_sequence == 4
+
+
+async def test_a_later_to_do_list_in_the_reply_saves_its_ticks_on_the_task(
+    user_id, spawned
+):
+    """Home reads the task's saved steps, so each to-do list the reply streams
+    ticks them, not only the keeper once the reply ends."""
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    watch = await _watch(chat_id, user_id)
+
+    _todo_streamed(watch)
+    _todo_streamed(
+        watch,
+        "call-todo-2",
+        ("Find flights", "completed"),
+        ("Book the hotel", "in_progress"),
+    )
+    await asyncio.gather(*spawned)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert task.steps == [
+        ExpertTaskStep(name="Find flights", state="done"),
+        ExpertTaskStep(name="Book the hotel", state="doing"),
+    ]
+    assert (task.status, task.standing) == (ExpertTaskStatus.WORKING, "Book the hotel")
+    # The turn's own rows are still the keeper's to read.
+    assert task.last_sequence == 0
+    events = await expert_tasks.list_task_events(task.id, user_id)
+    [changed] = [event for event in events if event.kind == "step_changed"]
+    assert (changed.turn_id, changed.data) == ("turn-1", {"done": 1, "total": 2})
+
+
+async def test_a_to_do_list_in_a_later_reply_ticks_the_chats_open_task(
+    user_id, spawned
+):
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    earlier_id = await new_task(
+        task_draft(user_id, chat_id, origin_ref="call-earlier", turn_id="turn-0")
+    )
+    earlier = await expert_tasks.get_expert_task(earlier_id, user_id)
+    assert earlier is not None
+    watch = await _watch(chat_id, user_id)
+
+    _todo_streamed(
+        watch,
+        "call-todo",
+        ("Find flights", "completed"),
+        ("Book the hotel", "in_progress"),
+    )
+    await asyncio.gather(*spawned)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert task.id == earlier.id
+    assert [(step.name, step.state) for step in task.steps] == [
+        ("Find flights", "done"),
+        ("Book the hotel", "doing"),
+    ]
+    assert task.version == earlier.version + 1
+
+
+async def test_a_tick_never_moves_a_step_back_or_clears_the_list(user_id, spawned):
+    """Only what the Expert marked done counts, and a list that streamed no
+    input names no steps: the saved ones stay."""
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    watch = await _watch(chat_id, user_id)
+
+    _todo_streamed(
+        watch,
+        "call-todo",
+        ("Find flights", "completed"),
+        ("Book the hotel", "in_progress"),
+    )
+    _todo_streamed(
+        watch, "call-todo-2", ("Find flights", "pending"), ("Book the hotel", "pending")
+    )
+    watch.observe(
+        StreamToolOutputAvailable(
+            toolCallId="call-todo-3",
+            toolName="TodoWrite",
+            output='{"type": "todo_write", "message": "Task list updated."}',
+        )
+    )
+    await asyncio.gather(*spawned)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert [(step.name, step.state) for step in task.steps] == [
+        ("Find flights", "done"),
+        ("Book the hotel", "doing"),
+    ]
+    events = await expert_tasks.list_task_events(task.id, user_id)
+    assert [event.kind for event in events] == ["created"]
+
+
+async def test_a_tick_after_the_keeper_kept_the_turn_changes_nothing(user_id, spawned):
+    """A tick still on its way when the keeper has read the turn's rows leaves
+    the keeper's record as it is."""
+    chat_id = await new_chat(user_id)
+    await save_rows(chat_id, [user_row(0, _ASK)])
+    watch = await _watch(chat_id, user_id)
+    _todo_streamed(watch)
+    await asyncio.gather(*spawned)
+    await save_rows(
+        chat_id,
+        todo_call(1, "call-todo", ("Find flights", "completed"), ("Hotel", "pending")),
+    )
+    await keep_tasks_after_turn(_turn(user_id, chat_id, ended_at=_ended(2)))
+    [kept] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+
+    _todo_streamed(
+        watch, "call-todo-2", ("Find flights", "completed"), ("Book it", "pending")
+    )
+    await asyncio.gather(*spawned)
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert (task.version, task.steps) == (kept.version, kept.steps)
 
 
 async def test_a_chat_with_an_open_task_starts_nothing_new(user_id, spawned):

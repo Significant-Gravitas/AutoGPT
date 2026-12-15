@@ -120,8 +120,9 @@ async def start_for_signal(
     """Start what *signals* start, and return the task started in this chat.
 
     Shared by the keeper and the start during the reply (``early.py``), which
-    only creates: links, ticks and status stay with the keeper. Work given to
-    another Expert starts its task in the chat it was given to. In this chat
+    creates here and ticks steps on its own: links and status stay with the
+    keeper. Work given to another Expert starts its task in the chat it was
+    given to. In this chat
     a task starts only when none is open (*open_tasks*, read here when not
     given: the keeper ties the signals to the open one) and the chat is not
     a subtask thread."""

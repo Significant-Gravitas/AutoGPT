@@ -62,6 +62,17 @@ def started(mocker: MockerFixture) -> AsyncMock:
     return mocker.patch.object(early, "start_for_signal", AsyncMock(return_value=None))
 
 
+@pytest.fixture(autouse=True)
+def tasks_db(mocker: MockerFixture) -> MagicMock:
+    """The chat's open tasks (none) and the writes a to-do list's ticks make."""
+    db = MagicMock()
+    db.list_chat_tasks = AsyncMock(return_value=[])
+    db.update_expert_task = AsyncMock(return_value=None)
+    db.get_expert_task = AsyncMock(return_value=None)
+    mocker.patch.object(early, "expert_tasks_db", return_value=db)
+    return db
+
+
 def _entry(**changes: Any) -> CoPilotExecutionEntry:
     return CoPilotExecutionEntry.model_validate(
         {
@@ -139,7 +150,7 @@ async def test_a_to_do_list_starts_one_task_from_its_input_keyed_by_the_turn(
 
     started.assert_awaited_once()
     read, [signal] = started.await_args.args
-    assert started.await_args.kwargs == {"turn_id": "turn-1"}
+    assert started.await_args.kwargs == {"turn_id": "turn-1", "open_tasks": []}
     assert signal.origin == ExpertTaskOrigin.TODO_LIST
     assert signal.steps == [
         ExpertTaskStep(name="Find flights", state="doing"),
@@ -336,7 +347,7 @@ async def test_only_the_first_signal_starts_a_task_and_each_handoff_starts_one(
     ]
 
 
-async def test_once_the_task_started_only_a_handoff_is_handed_on(
+async def test_once_the_task_started_only_a_handoff_or_a_to_do_list_is_handed_on(
     spawned, flag, started
 ):
     watch = _watch()
@@ -345,15 +356,18 @@ async def test_once_the_task_started_only_a_handoff_is_handed_on(
     await _settle(spawned)
     before = len(spawned)
 
+    watch.observe(_WAITS["approval"][0])
+    watch.observe(_WAITS["question"][0])
+    assert len(spawned) == before
     watch.observe(_todo_input("call-todo-2"))
     watch.observe(_output("call-todo-2", "TodoWrite", _CLI_TODO_ANSWER))
-    watch.observe(_WAITS["approval"][0])
-    assert len(spawned) == before
+    assert len(spawned) == before + 1
     for chunk in _handoff("call-h", "child-1"):
         watch.observe(chunk)
     await _settle(spawned)
 
-    assert len(spawned) == before + 1
+    assert len(spawned) == before + 2
+    # The later list ticks the turn's task; it starts nothing.
     assert [s.origin_ref for s in _signals(started)] == ["call-todo", "call-h"]
 
 
@@ -390,6 +404,7 @@ async def test_with_tasks_off_no_task_is_read_or_written(
 ):
     mocker.patch.object(early, "tasks_enabled", AsyncMock(return_value=False))
     db = MagicMock()
+    mocker.patch.object(early, "expert_tasks_db", return_value=db)
     mocker.patch.object(start, "expert_tasks_db", return_value=db)
     mocker.patch.object(given, "expert_tasks_db", return_value=db)
     mocker.patch.object(given, "chat_db", return_value=db)
@@ -399,6 +414,8 @@ async def test_with_tasks_off_no_task_is_read_or_written(
     watch.observe(_output("call-todo", "TodoWrite", _CLI_TODO_ANSWER))
     for chunk in _handoff("call-h", "child-1"):
         watch.observe(chunk)
+    watch.observe(_todo_input("call-todo-2"))
+    watch.observe(_output("call-todo-2", "TodoWrite", _CLI_TODO_ANSWER))
     await _settle(spawned)
 
     assert db.mock_calls == []
@@ -589,6 +606,7 @@ async def test_work_given_with_tasks_off_reads_and_writes_no_task(
 ):
     mocker.patch.object(early, "tasks_enabled", AsyncMock(return_value=False))
     db = MagicMock()
+    mocker.patch.object(early, "expert_tasks_db", return_value=db)
     mocker.patch.object(start, "expert_tasks_db", return_value=db)
     mocker.patch.object(given, "expert_tasks_db", return_value=db)
     mocker.patch.object(given, "chat_db", return_value=db)

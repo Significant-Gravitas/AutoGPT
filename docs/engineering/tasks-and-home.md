@@ -26,11 +26,12 @@ Nothing else starts a task. No model judges whether a chat is a task.
   event log. Home, Otto and the expert read the record, never the chat.
 - **The start during the reply.** Watches the turn's stream and creates the
   task the moment a signal shows, off the turn's path, so Home shows the
-  work from the first reply on. It only creates; everything else is the
-  keeper's.
+  work from the first reply on. It creates, and ticks steps as each to-do
+  list streams so Home's count follows the chat card's; everything else is
+  the keeper's.
 - **The task keeper.** Runs once after every expert turn, outside the chat.
   It never blocks or fails a turn. It starts a task the reply did not, ties
-  links, ticks steps and sets status. Level 1 sets status from saved facts
+  links, ticks steps the reply did not and sets status. Level 1 sets status from saved facts
   and must be right on its own. Level 2 (typed questions) and level 3 (a
   small model for wording) can each be switched off.
 - **The expert's view.** The open task record is handed to the expert at the
@@ -164,13 +165,26 @@ where tasks cannot be on), and hands it every chunk beside
   (`rows.answered_call`, `signal_of` with the question open) and calls
   `start.start_for_signal`. Only the turn's first signal starts a task in the
   chat; each handoff and delegation is passed on. Once the first has gone
-  through, `observe` drops every later answer at once but a handoff's or a
-  delegation's. Errors and the limit are
+  through, `observe` drops every later answer at once but a handoff's, a
+  delegation's or a to-do list's. Errors and the limit are
   logged and swallowed: the keeper starts the task after the turn as before.
-- It only creates the task (title, steps, start message, Expert,
+- It creates the task (title, steps, start message, Expert,
   `lastSequence` at the turn's start, so the keeper counts every row of the
-  turn). Links, ticks and status stay with the keeper, so an approval's link
-  keeps the turn and place it was parked at.
+  turn). Links and status stay with the keeper, so an approval's link keeps
+  the turn and place it was parked at.
+- **Ticks during the reply.** Home reads the task's saved steps, so each
+  to-do list the turn streams ticks the task the turn works on: the one its
+  first signal started, else the chat's newest open task (the one the
+  keeper ties the turn to, read once with the first signal). A tick is the
+  keeper's own merge (`signals.merge_steps`: the list's names in its order,
+  a step only moving forward, so only what the Expert marked done counts),
+  with the plain standing line that goes with it, in one version-checked
+  write with a `step_changed` event; a lost write is read again and tried
+  once more. A list that streamed no input, a task already closed, or one
+  whose `lastSequence` is past the turn's start (the keeper has kept the
+  turn) is left as it is. The keeper after the turn then finds the steps
+  already ticked and writes no second `step_changed`. With tasks off nothing
+  is read or written.
 
 **After the turn**, the keeper reads the signals from the rows past the
 chat's reading point (`detect_signals`). Both paths act through
@@ -1953,7 +1967,10 @@ and asks for no tasks.
 - **While someone works** In motion lists the work and no idea is offered,
   though the feed may carry one. Home reads the feed every 15 seconds while
   someone works, every 5 while a task carries an answer in flight, and every
-  minute otherwise.
+  minute otherwise, and again whenever its tab comes back into view. A
+  step's tick is saved as the reply streams it (the start during the
+  reply), so In motion's count and the team row's line agree with the chat
+  card's by the next read.
 - **The team row** shows a working teammate's `line` in place of "Working"
   ("3 approved. Max is on it." while a task of theirs carries an answer),
   on up to two lines; without one it says "Working". A cell truncates a long

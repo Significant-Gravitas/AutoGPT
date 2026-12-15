@@ -381,16 +381,36 @@ test.describe("tasks, flag on", () => {
       await expect(card).toBeInViewport();
     });
 
-    await test.step("J2.3b while the expert works, Home lists the task in motion with its step count, and never says You're clear", async () => {
+    await test.step("J2.3b while the expert works, Home lists the task in motion with the card's step count, and never says You're clear", async () => {
+      const counted = await doneSteps(taskCard(page, taskID));
+      expect(counted, "the card counts the tick the held reply made").toEqual([
+        1, 3,
+      ]);
+      const [done, total] = counted!;
+      // The tick is saved as the reply streams it, not once the reply ends.
+      await expect
+        .poll(
+          async () =>
+            ((await homeFeed(page)).in_motion ?? []).map((task) => [
+              task.id,
+              task.steps_done,
+              task.steps_total,
+            ]),
+          {
+            message: "the feed's In motion count should be the card's",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual([[taskID, done, total]]);
       const feed = await homeFeed(page);
       expect(
-        feed.in_motion?.map((task) => task.id),
-        "the feed lists the task in motion",
-      ).toEqual([taskID]);
+        feed.team.find((member) => member.expert?.id === chat.expert.id)?.line,
+        "the team row says the step the card is on",
+      ).toBe("Write the report");
       const home = await context.newPage();
       try {
         await openTasksHome(home);
-        await expectOneTaskInMotion(home, 3);
+        await expectOneTaskInMotion(home, total, done);
       } finally {
         await home.close();
       }
