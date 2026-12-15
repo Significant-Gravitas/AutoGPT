@@ -181,9 +181,11 @@ def _team_response(
 async def _team_response_after_write(
     client: Prisma, ws: Team, user_id: str | None
 ) -> TeamResponse:
-    """*ws* as *user_id* sees it in their list, for the answer to a write of
-    theirs: their active membership of it, with its use, and its active
-    member count, read by *client*, which can see the write."""
+    """*ws* for the answer to a write by *user_id*: their active membership of
+    it, with its use, and its active member count, read by *client*, which can
+    see the write. As their list shows it, but for its description, never
+    hidden here: their list hides a private team's from someone not in it, and
+    a writer outside a private team is one who manages it."""
     membership = None
     if user_id is not None:
         membership = await client.teammember.find_first(

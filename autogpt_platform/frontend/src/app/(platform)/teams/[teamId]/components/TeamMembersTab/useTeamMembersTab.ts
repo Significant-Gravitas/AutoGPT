@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import {
+  getGetV2GetWorkspaceDetailsQueryKey,
   getGetV2ListWorkspacesQueryKey,
   getV2ListWorkspaces,
   useGetV2ListWorkspaceMembers,
@@ -54,12 +55,20 @@ export function useTeamMembersTab({ orgID, team }: Args) {
     }
     toast({ title: `You left ${team.name}`, variant: "success" });
     setIsLeaveOpen(false);
-    const teams = await getV2ListWorkspaces(orgID);
-    if (teams.status === 200) syncMemberTeams(orgID, teams.data);
-    void queryClient.invalidateQueries({
-      queryKey: getGetV2ListWorkspacesQueryKey(orgID),
-    });
-    router.push("/teams");
+    try {
+      const teams = await getV2ListWorkspaces(orgID);
+      if (teams.status === 200) syncMemberTeams(orgID, teams.data);
+    } catch {
+      // They left all the same; the list catches up on its next read.
+    } finally {
+      void queryClient.invalidateQueries({
+        queryKey: getGetV2ListWorkspacesQueryKey(orgID),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: getGetV2GetWorkspaceDetailsQueryKey(orgID, team.id),
+      });
+      router.push("/teams");
+    }
   }
 
   return {

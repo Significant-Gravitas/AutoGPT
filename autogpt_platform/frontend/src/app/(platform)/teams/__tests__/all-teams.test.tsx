@@ -8,7 +8,12 @@ import {
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import AllTeamsPage from "../page";
 import {
@@ -28,6 +33,9 @@ vi.mock("next/navigation", async (importOriginal) => {
     useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
     usePathname: () => "/teams",
     useSearchParams: () => new URLSearchParams(),
+    notFound: () => {
+      throw new Error("NEXT_NOT_FOUND");
+    },
   };
 });
 
@@ -115,8 +123,10 @@ describe("All teams", () => {
     expect(
       await within(own).findByRole("listitem", { name: "Ops" }),
     ).toBeDefined();
-    expect(useOrgTeamStore.getState().teams.map((each) => each.id)).toContain(
-      OPS.id,
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().teams.map((each) => each.id)).toContain(
+        OPS.id,
+      ),
     );
   });
 });
@@ -126,7 +136,7 @@ describe("All teams outside a company", () => {
     process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
     const asked = listTeams(() => [GENERAL]);
 
-    expect(() => render(<AllTeamsPage />)).toThrow();
+    expect(() => render(<AllTeamsPage />)).toThrow("NEXT_NOT_FOUND");
     expect(asked).toHaveLength(0);
   });
 
@@ -134,7 +144,7 @@ describe("All teams outside a company", () => {
     openCompany(true);
     const asked = listTeams(() => [GENERAL]);
 
-    expect(() => render(<AllTeamsPage />)).toThrow();
+    expect(() => render(<AllTeamsPage />)).toThrow("NEXT_NOT_FOUND");
     expect(asked).toHaveLength(0);
     expect(useOrgTeamStore.getState().activeOrgID).toBe(ORG_ID);
   });
