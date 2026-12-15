@@ -1,9 +1,9 @@
-"""A spend is charged once even when a step after its debit fails.
+"""A spend is charged once even when a database call in it fails once.
 
-The database manager's client retries a call that fails, so a failure after
-the debit is committed must not fail the call. These spend through the
-manager's own app behind that retrying client, against the test database,
-with one database call after the debit failing once.
+A failure after the debit is committed must not fail the call, which would
+tell its caller the spend wasn't made; a statement whose connection was lost
+is asked again, and the resend must not charge twice. These spend through
+the manager's own app behind its retrying client, against the test database.
 """
 
 import asyncio
@@ -27,6 +27,7 @@ from prisma.models import (
 
 from backend.data import credit, org_credit
 from backend.data.credit import UsageTransactionMetadata, UserCredit
+from backend.data.db_errors import DatabaseConnectionError
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.data.model import AutoTopUpConfig
 from backend.data.org_credit import get_org_credits
@@ -66,8 +67,8 @@ async def test_a_team_spend_whose_statement_fails_is_charged_once(
     team_org_id: str, monkeypatch: pytest.MonkeyPatch
 ):
     """The org's debit and its ledger row are one statement, so a send whose
-    statement fails leaves neither, and the client's resend makes both,
-    once."""
+    statement lost its connection leaves neither; the server answers "ask
+    again", and the client's resend makes both, once."""
     # An organization's spend is free where credits are off.
     monkeypatch.setattr(credit.settings.config, "enable_credit", True)
     statement = org_credit.prisma.query_raw
@@ -76,7 +77,14 @@ async def test_a_team_spend_whose_statement_fails_is_charged_once(
     async def fails_the_first_send(query: str, *args: Any) -> Any:
         sent.append(query)
         if len(sent) == 1:
-            raise PrismaError("Server has closed the connection.")
+            raise DatabaseConnectionError(
+                {
+                    "user_facing_error": {
+                        "error_code": "P1017",
+                        "message": "Server has closed the connection.",
+                    }
+                }
+            )
         return await statement(query, *args)
 
     monkeypatch.setattr(org_credit.prisma, "query_raw", fails_the_first_send)

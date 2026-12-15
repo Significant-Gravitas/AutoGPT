@@ -10,7 +10,7 @@ import time
 import typing
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from functools import update_wrapper
 from time import monotonic
 from typing import (
@@ -95,9 +95,16 @@ never opened is tried again: a lease call isn't always safe to repeat."""
 ROUTED_CALL_READ_TIMEOUT_SECONDS = 30.0
 """How long a routed call waits for its answer. Lease calls answer within
 seconds; a replica gone silent fails here rather than at the usual timeout."""
-# How long a call waits, from its first missing-route answer, for a server on the
-# previous release to be replaced mid-rollout; past that the method is likelier misnamed.
-rpc_client_missing_route_wait_seconds = 300
+# How long a retrying client sends a call again, in all, from its first attempt:
+# the five minutes a rollout may take to replace a server that lacks the call's
+# route, and that a lost database connection or held locks may take to clear.
+RPC_CALL_DEADLINE_SECONDS = 300
+# Set on an answer the client may send its call again for
+# (`AppService._handle_internal_http_error`, ``retried``): the server decides
+# which of its errors pass, and the client reads no error class.
+ASK_AGAIN_HEADER = "X-Ask-Again"
+# Set on the error a call ended in when its answer carried `ASK_AGAIN_HEADER`.
+_ASKED_AGAIN = "asked_again"
 
 
 def _validate_no_prisma_objects(obj: Any, path: str = "result") -> None:
@@ -314,7 +321,7 @@ class UnhealthyServiceError(ValueError):
 
 
 class HTTPClientError(Exception):
-    """Exception for HTTP client errors (4xx status codes) that should not be retried."""
+    """An answer of 4xx status whose error the client couldn't rebuild."""
 
     def __init__(self, status_code: int, message: str):
         self.status_code = status_code
@@ -332,15 +339,13 @@ class MissingRouteError(HTTPClientError):
 
 
 class HTTPServerError(Exception):
-    """Exception for HTTP server errors (5xx status codes) that can be retried."""
+    """An answer of 5xx status whose error the client couldn't rebuild. Like
+    any answer, it is sent again only when the server said to ask again
+    (`ASK_AGAIN_HEADER`)."""
 
     def __init__(self, status_code: int, message: str):
         self.status_code = status_code
         super().__init__(f"HTTP {status_code}: {message}")
-
-
-class UnrebuiltServerError(HTTPServerError):
-    """A 5xx a method raised on purpose, whose class could not be rebuilt here."""
 
 
 EXCEPTION_MAPPING = {
@@ -383,8 +388,9 @@ class AppService(BaseAppService, ABC):
     def _handle_internal_http_error(
         status_code: int = 500, log_error: bool = True, retried: bool = False
     ):
-        """``retried`` marks a failure the clients retry: it is logged as a
-        warning without a traceback, so an outage logs no error per attempt."""
+        """``retried`` marks a failure the clients send their call again for:
+        its answer carries `ASK_AGAIN_HEADER`, and it is logged as a warning
+        without a traceback, so an outage logs no error per attempt."""
 
         def handler(request: Request, exc: Exception):
             if isinstance(exc, exceptions.ScopeLocksBusyError) and request is not None:
@@ -439,6 +445,7 @@ class AppService(BaseAppService, ABC):
                     args=exc.args or (str(exc),),
                     extras=extras,
                 ).model_dump(),
+                headers={ASK_AGAIN_HEADER: "1"} if retried else None,
             )
 
         return handler
@@ -516,22 +523,15 @@ class AppService(BaseAppService, ABC):
             exceptions.ConflictError, cls._handle_internal_http_error(409)
         )
         app.add_exception_handler(DataError, cls._handle_internal_http_error(400))
-        # Not the query's fault: its connection was lost, refused or timed out.
-        app.add_exception_handler(
-            DatabaseConnectionError,
-            cls._handle_internal_http_error(503, retried=True),
-        )
+        for passing in ASKED_AGAIN_ERRORS:
+            app.add_exception_handler(
+                passing, cls._handle_internal_http_error(503, retried=True)
+            )
         app.add_exception_handler(
             UniqueViolationError, cls._handle_internal_http_error(400)
         )
         app.add_exception_handler(
             exceptions.MissingConfigError, cls._handle_internal_http_error(503)
-        )
-        # A lock a call outside a request waited out, held by a change: the
-        # call stopped there, and the clients ask again.
-        app.add_exception_handler(
-            exceptions.ScopeLocksBusyError,
-            cls._handle_internal_http_error(503, retried=True),
         )
         # A health check's failure, which logs itself when raised.
         app.add_exception_handler(
@@ -949,18 +949,20 @@ def get_service_client(
         return cast(Callable[..., R], call_sync)
 
     def _maybe_retry(fn: Callable[..., R]) -> Callable[..., R]:
-        """Decorate *fn* with tenacity retry when enabled, each attempt
-        counted and numbered (`_counted`)."""
+        """*fn*, each attempt counted and numbered (`_counted`), and, for a
+        retrying client, sent again as `_sent_again` says, within
+        ``RPC_CALL_DEADLINE_SECONDS`` of its first attempt and
+        ``SCOPE_LOCKS_BUSY_ATTEMPTS`` busy answers."""
         if not request_retry:
             return cast(Callable[..., R], _counted(fn))
         return _numbered_per_call(
             fn,
             lambda: create_retry_decorator(
-                max_attempts=api_comm_retry,
+                max_attempts=None,
                 max_wait=api_comm_max_wait,
                 context="Service communication",
-                retry_if=lambda error: not _raised_on_purpose(type(error)),
-                also_stop=_MissingRouteDeadline() | _ScopeLocksBusyAttempts(),
+                retry_if=_sent_again,
+                also_stop=_CallDeadline() | _ScopeLocksBusyAttempts(),
             ),
         )
 
@@ -1087,77 +1089,82 @@ def get_service_client(
                 self._connection_failure_count = 0
                 return response.json()
             except httpx.HTTPStatusError as e:
-                status_code = e.response.status_code
+                with _marked_if_asked_again(e.response):
+                    self._raise_the_answers_error(e, method_name)
 
-                # Try to parse the error response as RemoteCallError for mapped exceptions
+        def _raise_the_answers_error(
+            self, e: httpx.HTTPStatusError, method_name: str
+        ) -> typing.NoReturn:
+            """Raise what an error answer says: the method's own error, rebuilt
+            where the client has its class, else the answer's status as an
+            error of its own."""
+            status_code = e.response.status_code
+
+            # Try to parse the error response as RemoteCallError for mapped exceptions
+            error_response = None
+            try:
+                error_response = RemoteCallError.model_validate(e.response.json())
+            except Exception:
+                pass
+            # FastAPI's own errors carry ``detail``; only a method's error names a type.
+            if error_response and "type" not in error_response.model_fields_set:
                 error_response = None
+
+            exception_class = (
+                _remote_error_class(error_response) if error_response else None
+            )
+            if error_response and exception_class:
+                args = error_response.args or [str(e)]
+
+                # Prisma DataError subclasses expect a dict `data` arg,
+                # but RPC serialization only preserves the string message
+                # from exc.args.  Wrap it in the expected structure so
+                # the constructor doesn't crash on `.get()`.
+                if issubclass(exception_class, DataError):
+                    msg = str(args[0]) if args else str(e)
+                    raise exception_class({"user_facing_error": {"message": msg}})
+
+                # GraphValidationError carries a structured ``node_errors``
+                # attribute that ``exc.args`` alone doesn't preserve.
+                # If the server included it in ``extras``, thread it
+                # back into the reconstructed exception.
+                #
+                # Identity check (``is``) is deliberate here — unlike the
+                # DataError path above which uses ``issubclass`` to catch
+                # all subclasses, GraphValidationError subclasses should
+                # fall through to the generic ``raise exception_class(*args)``
+                # below rather than silently losing their custom attributes.
+                if exception_class is exceptions.GraphValidationError:
+                    msg = str(args[0]) if args else str(e)
+                    node_errors = (
+                        error_response.extras.node_errors
+                        if error_response.extras
+                        else None
+                    )
+                    raise exception_class(msg, node_errors=node_errors)
+
                 try:
-                    error_response = RemoteCallError.model_validate(e.response.json())
+                    rebuilt = exception_class(*args)
                 except Exception:
-                    pass
-                # FastAPI's own errors carry ``detail``; only a method's error names a type.
-                if error_response and "type" not in error_response.model_fields_set:
-                    error_response = None
-
-                exception_class = (
-                    _remote_error_class(error_response) if error_response else None
-                )
-                if error_response and exception_class:
-                    args = error_response.args or [str(e)]
-
-                    # Prisma DataError subclasses expect a dict `data` arg,
-                    # but RPC serialization only preserves the string message
-                    # from exc.args.  Wrap it in the expected structure so
-                    # the constructor doesn't crash on `.get()`.
-                    if issubclass(exception_class, DataError):
-                        msg = str(args[0]) if args else str(e)
-                        raise exception_class({"user_facing_error": {"message": msg}})
-
-                    # GraphValidationError carries a structured ``node_errors``
-                    # attribute that ``exc.args`` alone doesn't preserve.
-                    # If the server included it in ``extras``, thread it
-                    # back into the reconstructed exception.
-                    #
-                    # Identity check (``is``) is deliberate here — unlike the
-                    # DataError path above which uses ``issubclass`` to catch
-                    # all subclasses, GraphValidationError subclasses should
-                    # fall through to the generic ``raise exception_class(*args)``
-                    # below rather than silently losing their custom attributes.
-                    if exception_class is exceptions.GraphValidationError:
-                        msg = str(args[0]) if args else str(e)
-                        node_errors = (
-                            error_response.extras.node_errors
-                            if error_response.extras
-                            else None
-                        )
-                        raise exception_class(msg, node_errors=node_errors)
-
-                    try:
-                        rebuilt = exception_class(*args)
-                    except Exception:
-                        logger.warning(
-                            f"Cannot rebuild {exception_class.__module__}."
-                            f"{exception_class.__name__} from its args over RPC; "
-                            f"its __init__ must accept exc.args"
-                        )
-                    else:
-                        raise rebuilt
-                    if 500 <= status_code < 600 and _raised_on_purpose(exception_class):
-                        raise UnrebuiltServerError(status_code, str(e))
-
-                # Otherwise categorize by HTTP status code. A 404 without an error
-                # body is FastAPI's own: the server has no such route.
-                if status_code == 404 and error_response is None:
-                    raise MissingRouteError(method_name, self.base_url)
-                if 400 <= status_code < 500:
-                    # Client errors (4xx) - wrap to prevent retries
-                    raise HTTPClientError(status_code, str(e))
-                elif 500 <= status_code < 600:
-                    # Server errors (5xx) - wrap but allow retries
-                    raise HTTPServerError(status_code, str(e))
+                    logger.warning(
+                        f"Cannot rebuild {exception_class.__module__}."
+                        f"{exception_class.__name__} from its args over RPC; "
+                        f"its __init__ must accept exc.args"
+                    )
                 else:
-                    # Other status codes (1xx, 2xx, 3xx) - re-raise original error
-                    raise e
+                    raise rebuilt
+
+            # Otherwise categorize by HTTP status code. A 404 without an error
+            # body is FastAPI's own: the server has no such route.
+            if status_code == 404 and error_response is None:
+                raise MissingRouteError(method_name, self.base_url)
+            if 400 <= status_code < 500:
+                raise HTTPClientError(status_code, str(e))
+            elif 500 <= status_code < 600:
+                raise HTTPServerError(status_code, str(e))
+            else:
+                # Other status codes (1xx, 2xx, 3xx) - re-raise original error
+                raise e
 
         @_maybe_retry
         def _call_method_sync(self, method_name: str, **kwargs: Any) -> Any:
@@ -1340,9 +1347,50 @@ def get_service_client(
     return client
 
 
-# A backend error class not covered here is answered at once, never retried: a new
-# transient one (lost connection, lock, not ready yet) subclasses a base or joins this.
-RETRYABLE_SERVICE_ERRORS: tuple[type[BaseException], ...] = (
+# What a server answers "ask again" (HTTP 503 with `ASK_AGAIN_HEADER`): a
+# condition that passes, so the same call can succeed when sent again: a lost
+# database connection, a lock a call outside a request waited out while a change
+# held it, Redis or a webhook's setup lock out of reach, an expert whose hire
+# couldn't reattach its triggers. Anything else a method raises is its answer,
+# and a new passing condition joins this.
+ASKED_AGAIN_ERRORS: tuple[type[Exception], ...] = (
+    DatabaseConnectionError,
+    exceptions.ScopeLocksBusyError,
+    exceptions.RedisError,
+    exceptions.WebhookSetupUnavailableError,
+    exceptions.ExpertHireUnavailableError,
+)
+
+
+def _sent_again(error: BaseException) -> bool:
+    """Whether a retrying client sends a call that ended in *error* again: its
+    answer was lost, or the request never reached the server or was cut off
+    on the way (`httpx.TransportError`); the server lacks the call's route, as
+    one on the previous release does mid-rollout (`MissingRouteError`); or the
+    server answered to ask again (`ASK_AGAIN_HEADER`). Anything else is the
+    call's answer, a 500 or a 4xx among them, and is never sent again."""
+    return isinstance(error, (httpx.TransportError, MissingRouteError)) or getattr(
+        error, _ASKED_AGAIN, False
+    )
+
+
+@contextmanager
+def _marked_if_asked_again(response: httpx.Response) -> Iterator[None]:
+    """Mark the error raised inside as one the server answered "ask again",
+    when *response* says so, for `_sent_again`."""
+    try:
+        yield
+    except Exception as error:
+        if response.status_code == 503 and response.headers.get(ASK_AGAIN_HEADER):
+            setattr(error, _ASKED_AGAIN, True)
+        raise
+
+
+# What a call can end in when the service didn't answer it as asked: its answer
+# lost, a route the service lacks, a failure on the server, a passing condition
+# there. A caller with another way to its answer, such as the executor's expert
+# check, takes it on these.
+UNANSWERED_CALL_ERRORS: tuple[type[BaseException], ...] = (
     ConnectionError,
     TimeoutError,
     RuntimeError,
@@ -1350,22 +1398,9 @@ RETRYABLE_SERVICE_ERRORS: tuple[type[BaseException], ...] = (
     HTTPServerError,
     MissingRouteError,
     RequestHTTPServerError,
-    DatabaseConnectionError,
     exceptions.DatabaseError,
-    exceptions.ExpertHireUnavailableError,
-    exceptions.RedisError,
-    exceptions.WebhookSetupUnavailableError,
+    *ASKED_AGAIN_ERRORS,
 )
-
-
-def _raised_on_purpose(error_class: type[BaseException]) -> bool:
-    """Whether *error_class* is a service's answer rather than a failure to
-    get one. A refusal (``NotAuthorizedError``) always is, even one that is
-    also of a class a retry can cure, such as a live-access refusal that is a
-    ``RuntimeError`` too: asking again gets the same answer."""
-    return issubclass(
-        error_class, (UnrebuiltServerError, exceptions.NotAuthorizedError)
-    ) or not issubclass(error_class, RETRYABLE_SERVICE_ERRORS)
 
 
 def _remote_error_class(remote: RemoteCallError) -> type[BaseException] | None:
@@ -1404,22 +1439,16 @@ class _ScopeLocksBusyAttempts(stop_base):
         return self.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS
 
 
-class _MissingRouteDeadline(stop_base):
-    """Stops a call's retries, of any error, before an attempt that would start more
-    than ``rpc_client_missing_route_wait_seconds`` after its first missing route."""
+class _CallDeadline(stop_base):
+    """Stops a call's retries, of any error, before an attempt that would start
+    more than ``RPC_CALL_DEADLINE_SECONDS`` after its first. Made for each call,
+    as its first attempt starts (`_numbered_per_call`)."""
 
     def __init__(self) -> None:
-        self.expires_at: float | None = None
+        self.expires_at = monotonic() + RPC_CALL_DEADLINE_SECONDS
 
     def __call__(self, retry_state: RetryCallState) -> bool:
-        now = monotonic()
-        if self.expires_at is None:
-            if not retry_state.outcome or not isinstance(
-                retry_state.outcome.exception(), MissingRouteError
-            ):
-                return False
-            self.expires_at = now + rpc_client_missing_route_wait_seconds
-        return now + retry_state.upcoming_sleep >= self.expires_at
+        return monotonic() + retry_state.upcoming_sleep >= self.expires_at
 
 
 def endpoint_to_sync(

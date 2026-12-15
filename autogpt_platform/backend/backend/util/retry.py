@@ -14,6 +14,7 @@ from tenacity import (
     retry_if_exception,
     retry_if_not_exception_type,
     stop_after_attempt,
+    stop_never,
     wait_exponential_jitter,
 )
 from tenacity.retry import retry_base
@@ -148,7 +149,7 @@ def _create_retry_callback(context: str = ""):
 
 
 def create_retry_decorator(
-    max_attempts: int = 5,
+    max_attempts: int | None = 5,
     exclude_exceptions: tuple[type[BaseException], ...] = (),
     max_wait: float = 30.0,
     context: str = "",
@@ -163,7 +164,8 @@ def create_retry_decorator(
     Uses exponential backoff with jitter by default.
 
     Args:
-        max_attempts: Maximum number of attempts (default: 5)
+        max_attempts: Maximum number of attempts (default: 5); None for no
+            limit, when another stop (also_stop) ends the retries
         exclude_exceptions: Tuple of exception types to not retry on
         max_wait: Maximum wait time in seconds (default: 30)
         context: Optional context string for log messages
@@ -175,7 +177,9 @@ def create_retry_decorator(
     Returns:
         Configured retry decorator
     """
-    stop: stop_base = stop_after_attempt(max_attempts) | _StopOnShutdown()
+    stop: stop_base = (
+        stop_after_attempt(max_attempts) if max_attempts is not None else stop_never
+    ) | _StopOnShutdown()
     if also_stop is not None:
         stop = stop | also_stop
     if wait is None:

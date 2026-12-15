@@ -118,7 +118,7 @@ from backend.util.exceptions import (
 from backend.util.logging import TruncatedLogger, configure_logging
 from backend.util.process import set_service_name
 from backend.util.retry import func_retry
-from backend.util.service import RETRYABLE_SERVICE_ERRORS
+from backend.util.service import UNANSWERED_CALL_ERRORS
 from backend.util.workspace_storage import shutdown_workspace_storage
 
 from .scheduled_turn_alert import ScheduledTurnWatch
@@ -418,10 +418,10 @@ async def _read_private_expert_check(user_id: str, expert_id: str) -> CheckedExp
         raise ExpertSessionUnavailableError(EXPERT_SESSION_MISSING_MESSAGE) from error
     except ExpertPrivateTenancyNotFoundError as error:
         raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE) from error
-    except RETRYABLE_SERVICE_ERRORS as error:
+    except UNANSWERED_CALL_ERRORS as error:
         # A database manager still on the release before check_private_expert
-        # has no such route, or the first read failed with a retryable service
-        # error: use the separate reads that every manager serves.
+        # has no such route, or the first read got no answer of its own: use
+        # the separate reads that every manager serves.
         logger.warning(
             f"Expert #{expert_id} check read separately: {type(error).__name__}"
         )
