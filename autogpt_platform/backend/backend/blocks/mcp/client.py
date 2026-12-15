@@ -36,6 +36,7 @@ from backend.blocks.mcp.protocol import (
     HEADER_PROTOCOL_VERSION,
     HEADER_SESSION_ID,
     LEGACY_PROTOCOL_VERSION,
+    MAX_HEADER_PARAMS,
     META_SERVER_INFO,
     MODERN_PROTOCOL_VERSION,
     RESULT_TYPE_COMPLETE,
@@ -44,6 +45,7 @@ from backend.blocks.mcp.protocol import (
     InvalidHeaderAnnotation,
     MCPProtocolEra,
     MCPServerProtocol,
+    TooManyHeaderParams,
     build_request_meta,
     collect_header_params,
     era_cache,
@@ -893,14 +895,16 @@ class MCPClient:
 
         tools = []
         dropped: list[str] = []
+        over_cap: list[str] = []
         for tool_data in listed:
             name = tool_data.get("name", "")
             input_schema = tool_data.get("inputSchema", {})
             if self.era is MCPProtocolEra.MODERN:
                 try:
                     self._header_params[name] = collect_header_params(input_schema)
-                except InvalidHeaderAnnotation:
-                    dropped.append(name)
+                except InvalidHeaderAnnotation as e:
+                    hit = over_cap if isinstance(e, TooManyHeaderParams) else dropped
+                    hit.append(name)
                     self._header_params.pop(name, None)
                     continue
             tools.append(
@@ -912,10 +916,16 @@ class MCPClient:
                     input_schema=input_schema,
                 )
             )
+        if over_cap:
+            _log_limit_hit(
+                "MAX_HEADER_PARAMS",
+                self._server_host,
+                cap=MAX_HEADER_PARAMS,
+                tools_dropped=len(over_cap),
+            )
         if dropped:
-            # A tool over MAX_HEADER_PARAMS raises the same InvalidHeaderAnnotation
-            # as a malformed one, so this cannot name the cap; at ERROR one
-            # non-conforming server would file a Sentry event on every discovery.
+            # The server's own malformed annotation, not a cap the user hit: at
+            # ERROR one such server would file an event on every discovery.
             logger.warning(
                 "Dropped %d MCP tool(s) from %s with an invalid x-mcp-header, "
                 "first %r",

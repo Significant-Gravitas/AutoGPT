@@ -277,6 +277,14 @@ class InvalidHeaderAnnotation(ValueError):
     """A tool's ``x-mcp-header`` annotations violate the spec."""
 
 
+class TooManyHeaderParams(InvalidHeaderAnnotation):
+    """More annotations than ``MAX_HEADER_PARAMS``.
+
+    A subclass so a caller can tell a cap the user hit from a server's malformed
+    annotation, while both still drop the tool.
+    """
+
+
 def collect_header_params(input_schema: Any) -> list[HeaderParam]:
     """Find every ``x-mcp-header`` annotation reachable through ``properties``.
 
@@ -299,7 +307,7 @@ def collect_header_params(input_schema: Any) -> list[HeaderParam]:
                     "x-mcp-header is not allowed on the root schema"
                 )
             if len(found) == MAX_HEADER_PARAMS:
-                raise InvalidHeaderAnnotation(
+                raise TooManyHeaderParams(
                     f"more than {MAX_HEADER_PARAMS} x-mcp-header annotations"
                 )
             _validate_annotation(annotation, schema, path, seen_names)

@@ -878,6 +878,57 @@ class TestSloppyServerPayloads:
             "listed": MAX_TOOLS_PER_SERVER + 1,
         }
 
+    async def test_a_tool_over_the_annotation_cap_is_logged_as_a_limit_hit(
+        self, caplog
+    ):
+        """The cap is a limit the user hit, so it reports like the other caps.
+
+        A malformed annotation drops a tool too (the test below), and both raise
+        ``InvalidHeaderAnnotation``; only the cap's own subclass separates them.
+        """
+        over_cap = {
+            "type": "object",
+            "properties": {
+                f"p{n}": {"type": "string", "x-mcp-header": f"P{n}"}
+                for n in range(MAX_HEADER_PARAMS + 1)
+            },
+        }
+        transport = _Transport(
+            {
+                "server/discover": [_FakeResponse(200, _rpc_result(DISCOVER_RESULT))],
+                "tools/list": [
+                    _FakeResponse(
+                        200,
+                        _rpc_result(
+                            {
+                                "tools": [
+                                    {"name": "greedy", "inputSchema": over_cap},
+                                    {"name": "good", "inputSchema": {"type": "object"}},
+                                ]
+                            }
+                        ),
+                    )
+                ],
+            }
+        )
+        with caplog.at_level(logging.WARNING, logger="backend.blocks.mcp.client"):
+            tools = await _client(transport).list_tools()
+        assert [t.name for t in tools] == ["good"]
+        ((message, fields),) = _limit_hits(caplog)
+        assert message == "MCP server limit hit"
+        assert fields == {
+            "limit": "MAX_HEADER_PARAMS",
+            "mcp_server_host": "mcp.example.com",
+            "cap": MAX_HEADER_PARAMS,
+            "tools_dropped": 1,
+        }
+        # The cap's own report, not the malformed-annotation warning.
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "backend.blocks.mcp.client" and r.levelno == logging.WARNING
+        ]
+
     async def test_tools_dropped_for_their_annotations_are_logged_once(self, caplog):
         bad = {
             "type": "object",
@@ -913,8 +964,7 @@ class TestSloppyServerPayloads:
             "Dropped 2 MCP tool(s) from mcp.example.com with an invalid "
             "x-mcp-header, first 'bad1'"
         ]
-        # The cap and a malformed annotation are indistinguishable here, so this
-        # names no limit and files no Sentry event.
+        # The server's own bug, under no cap, so it files no Sentry event.
         assert _limit_hits(caplog) == []
 
 
