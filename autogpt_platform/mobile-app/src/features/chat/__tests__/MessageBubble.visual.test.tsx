@@ -129,6 +129,7 @@ it("draws a visual answer as cards, not as a step", async () => {
   expect(screen.getByText("Needs attention")).toBeTruthy();
   expect(screen.getByText("Waiting on legal")).toBeTruthy();
   expect(screen.getByLabelText("Send emails, 3 bounced, Problem")).toBeTruthy();
+  expect(screen.getByText("Problem")).toBeTruthy();
   expect(screen.getAllByText("Pro").length).toBeGreaterThan(0);
   expect(screen.queryByRole("button", { name: /step/ })).toBeNull();
 });

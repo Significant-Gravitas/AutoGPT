@@ -35,6 +35,11 @@ export function WorkflowDiagramBlockView({ block }: Props) {
               ]}
             >
               <Text style={styles.label}>{step.label}</Text>
+              {statusLabel ? (
+                <Text style={[styles.status, status === "error" ? styles.errorText : styles.warningText]}>
+                  {statusLabel}
+                </Text>
+              ) : null}
               {step.detail ? (
                 <Text style={[styles.detail, status === "error" && styles.errorText]}>
                   {step.detail}
@@ -66,6 +71,8 @@ const useStyles = createStyles((colors) => ({
   error: { borderColor: colors.error, backgroundColor: colors.errorSurface },
   label: { ...type.label, color: colors.text },
   detail: { ...type.small, color: colors.textTertiary, marginTop: 2 },
+  status: { ...type.small, fontWeight: "500", marginTop: 2 },
+  warningText: { color: colors.warning },
   errorText: { color: colors.error },
   arrow: { alignItems: "center", paddingVertical: spacing.xs },
 }));
