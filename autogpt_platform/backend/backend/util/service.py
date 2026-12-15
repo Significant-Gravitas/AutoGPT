@@ -120,13 +120,16 @@ RPC_CALL_DEADLINE_SECONDS = 300
 ASK_AGAIN_HEADER = "X-Ask-Again"
 # Set on the error a call ended in when its answer carried `ASK_AGAIN_HEADER`.
 _ASKED_AGAIN = "asked_again"
-# Temporary, while this release rolls out: a server on the release before it
-# answers the conditions in `ASKED_AGAIN_ERRORS` 503 without `ASK_AGAIN_HEADER`,
-# so a client sends a 503 of one of those again without the header too, and
-# services and their callers deploy in any order. Remove it, and its branch in
-# `_marked_if_asked_again`, in the release after this one, when every server
-# sends the header.
+# Temporary, while servers that don't send `ASK_AGAIN_HEADER` are still deployed:
+# such a server answers the conditions in `ASKED_AGAIN_ERRORS` without the
+# header, a lost database connection and held scope locks 503 and the rest
+# (Redis, a webhook's setup lock, an expert's hire) with its catch-all 500. So a
+# client sends a 500 or 503 of one of those again without the header too, and
+# services and their callers deploy in any order. Remove it, its statuses and
+# its branch in `_marked_if_asked_again` once every deployed server sends the
+# header.
 RESEND_UNMARKED_ASK_AGAIN_ERRORS = True
+_UNMARKED_ASK_AGAIN_STATUSES = (500, 503)
 
 
 def _validate_no_prisma_objects(obj: Any, path: str = "result") -> None:
@@ -1414,8 +1417,8 @@ def _sent_again(error: BaseException) -> bool:
     answer was lost, or the request never reached the server or was cut off
     on the way (`httpx.TransportError`); the server lacks the call's route, as
     one on the previous release does mid-rollout (`MissingRouteError`); or the
-    server answered to ask again (`ASK_AGAIN_HEADER`, or, from a server on the
-    previous release, `RESEND_UNMARKED_ASK_AGAIN_ERRORS`). Anything else is the
+    server answered to ask again (`ASK_AGAIN_HEADER`, or, from a server that
+    doesn't send it yet, `RESEND_UNMARKED_ASK_AGAIN_ERRORS`). Anything else is the
     call's answer, a 500 or a 4xx among them, and is never sent again."""
     return isinstance(error, (httpx.TransportError, MissingRouteError)) or getattr(
         error, _ASKED_AGAIN, False
@@ -1426,18 +1429,18 @@ def _sent_again(error: BaseException) -> bool:
 def _marked_if_asked_again(response: httpx.Response) -> Iterator[None]:
     """Mark the error raised inside as one the server answered "ask again",
     when *response* says so, for `_sent_again`: a 503 with `ASK_AGAIN_HEADER`,
-    or, until every server sends that header, a 503 of one of
+    or, until every server sends that header, a 500 or 503 of one of
     `ASKED_AGAIN_ERRORS` without it (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`)."""
     try:
         yield
     except Exception as error:
-        if response.status_code == 503 and (
-            response.headers.get(ASK_AGAIN_HEADER)
-            or (
-                RESEND_UNMARKED_ASK_AGAIN_ERRORS
-                and isinstance(error, ASKED_AGAIN_ERRORS)
-            )
-        ):
+        marked = response.status_code == 503 and response.headers.get(ASK_AGAIN_HEADER)
+        unmarked = (
+            RESEND_UNMARKED_ASK_AGAIN_ERRORS
+            and response.status_code in _UNMARKED_ASK_AGAIN_STATUSES
+            and isinstance(error, ASKED_AGAIN_ERRORS)
+        )
+        if marked or unmarked:
             setattr(error, _ASKED_AGAIN, True)
         raise
 

@@ -1857,11 +1857,28 @@ def test_every_condition_answered_ask_again_is_shown_sent_again():
     )
 
 
-def _as_the_previous_release_answers(
-    answer: Callable[..., httpx.Response],
-) -> Callable[..., httpx.Response]:
-    """*answer* as a server on the release before this one gives it: the same
-    status and body, without "ask again" (`ASK_AGAIN_HEADER`)."""
+# The status a server on the release before this one answers each of those
+# conditions with: 503 for the two it had a handler for, and its catch-all 500
+# for the rest.
+_PREVIOUS_RELEASE_STATUS: dict[type[Exception], int] = {
+    DatabaseConnectionError: 503,
+    ScopeLocksBusyError: 503,
+    shared_errors.RedisError: 500,
+    WebhookSetupUnavailableError: 500,
+    shared_errors.ExpertHireUnavailableError: 500,
+}
+
+
+def test_every_condition_answered_ask_again_has_its_previous_release_status():
+    assert set(_PREVIOUS_RELEASE_STATUS) == set(service_module.ASKED_AGAIN_ERRORS)
+
+
+def _as_the_previous_release_answers(error: Exception) -> Callable[..., httpx.Response]:
+    """*error*'s answer as a server on the release before this one gives it:
+    the same body, the status that release gave the error
+    (`_PREVIOUS_RELEASE_STATUS`), and no "ask again" (`ASK_AGAIN_HEADER`)."""
+    answer = _answer_raised(error)
+    status = _PREVIOUS_RELEASE_STATUS[type(error)]
 
     def previous(*_request: httpx.Request) -> httpx.Response:
         given = answer()
@@ -1870,7 +1887,7 @@ def _as_the_previous_release_answers(
             for name, value in given.headers.items()
             if name.lower() != service_module.ASK_AGAIN_HEADER.lower()
         }
-        return httpx.Response(given.status_code, headers=headers, content=given.content)
+        return httpx.Response(status, headers=headers, content=given.content)
 
     return previous
 
@@ -1883,11 +1900,12 @@ async def test_a_condition_a_previous_release_answered_without_ask_again_is_sent
     fake_clock, error
 ):
     """Mid-rollout, a server on the release before this one answers a
-    condition that passes 503 without "ask again": the client sends the call
+    condition that passes without "ask again", 503 for a lost database
+    connection or held locks and 500 for the rest: the client sends the call
     again all the same (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`), so services and
     their callers deploy in any order."""
-    previous = _as_the_previous_release_answers(_answer_raised(error))
-    assert previous().status_code == 503
+    previous = _as_the_previous_release_answers(error)
+    assert previous().status_code == _PREVIOUS_RELEASE_STATUS[type(error)]
     assert service_module.ASK_AGAIN_HEADER not in previous().headers
 
     answers = [previous, previous, lambda _request: httpx.Response(200, json=7)]
@@ -1896,17 +1914,18 @@ async def test_a_condition_a_previous_release_answered_without_ask_again_is_sent
 
 
 @pytest.mark.asyncio
-async def test_once_the_rollout_is_over_a_503_without_ask_again_is_an_answer(
-    fake_clock, monkeypatch
+@pytest.mark.parametrize(
+    "error", _ASKED_AGAIN_EXAMPLES, ids=lambda error: type(error).__name__
+)
+async def test_once_the_rollout_is_over_an_answer_without_ask_again_is_final(
+    fake_clock, monkeypatch, error
 ):
-    """With the rollout's fallback taken out, a 503 without "ask again" is
-    the call's answer, whatever its error."""
+    """With the rollout's fallback taken out, a 500 or 503 without "ask
+    again" is the call's answer, whatever its error."""
     monkeypatch.setattr(service_module, "RESEND_UNMARKED_ASK_AGAIN_ERRORS", False)
-    previous = _as_the_previous_release_answers(
-        _answer_raised(ScopeLocksBusyError("held"))
-    )
+    previous = _as_the_previous_release_answers(error)
 
-    assert await _attempts_until_raised(previous, ScopeLocksBusyError) == 1
+    assert await _attempts_until_raised(previous, type(error)) == 1
 
 
 @pytest.mark.asyncio
