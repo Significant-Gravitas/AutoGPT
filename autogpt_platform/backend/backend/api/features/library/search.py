@@ -171,14 +171,16 @@ async def hybrid_search_library_agents(
     query = (query or "").strip()
     if not query:
         return []
-    # A goal is long by design here, so cutting it is not a limit the user hit;
-    # reporting one per goal would bury the cuts that are.
-    query = truncate_search_text(query)
+    # Lexical path uses a stopword-stripped keyword form so plainto_tsquery's
+    # AND-of-terms doesn't zero out every match. Taken from the whole goal,
+    # because the words that carry it can sit past the cut below.
+    keywords = _extract_lexical_keywords(query)
 
-    # Semantic path keeps the full sentence (richer context for the
-    # embedding); lexical path uses a stopword-stripped keyword form so
-    # plainto_tsquery's AND-of-terms doesn't zero out every match.
-    lexical_query = _extract_lexical_keywords(query) or query
+    # Semantic path keeps the sentence (richer context for the embedding), cut
+    # to what the engine reads: a goal is long by design, so reporting a cut per
+    # goal would bury the cuts that mean a search someone typed was shortened.
+    query = truncate_search_text(query)
+    lexical_query = keywords or query
 
     # Query at min_score=0 so we can log sub-threshold near-misses for
     # retuning, then filter to ``min_score`` before returning.

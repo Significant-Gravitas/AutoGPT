@@ -165,3 +165,18 @@ async def test_a_long_goal_reaches_the_engine_already_bounded(
     sent = mock_shim.unified_hybrid_search.await_args.kwargs["query"]
     assert len(sent) == MAX_SEARCH_QUERY_LENGTH
     assert caplog.records == []
+
+
+@pytest.mark.asyncio
+async def test_the_goals_keywords_survive_the_cut():
+    """A goal's own words can sit past the engine's character bound, so the
+    keywords are taken before it; otherwise the lexical query is stopwords."""
+    patcher, mock_shim = _patch_search(([], 0))
+    with patcher:
+        await hybrid_search_library_agents(
+            query=("and " * 128) + "youtube summarize video", user_id="u1"
+        )
+
+    kwargs = mock_shim.unified_hybrid_search.await_args.kwargs
+    assert kwargs["lexical_query"] == "youtube summarize video"
+    assert len(kwargs["query"]) == MAX_SEARCH_QUERY_LENGTH
