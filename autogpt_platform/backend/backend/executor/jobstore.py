@@ -40,6 +40,12 @@ def limited_reads(seconds: float) -> Iterator[None]:
         READ_TIMEOUT.reset(token)
 
 
+class UnreadableJobError(Exception):
+    """A job's row exists but its payload cannot be restored. Deliberately not
+    a ``JobLookupError``: ``get_job`` answers None for those, which a caller
+    removing or reconciling a schedule reads as "already gone"."""
+
+
 class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
     """Parks jobs it cannot restore instead of deleting them.
 
@@ -144,11 +150,22 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
                 raise JobLookupError(job_id)
 
     def lookup_job(self, job_id):
-        """Upstream's read of one job, bounded by ``READ_TIMEOUT`` when set."""
+        """Upstream's read of one job, bounded by ``READ_TIMEOUT`` when set,
+        raising ``UnreadableJobError`` for a row it cannot restore, which a
+        caller that answers for one schedule turns into "no such schedule".
+        The restore runs outside the read's transaction, which it does not
+        need."""
         selectable = select(self.jobs_t.c.job_state).where(self.jobs_t.c.id == job_id)
         with _read(self.engine) as connection:
             job_state = connection.execute(selectable).scalar()
-            return self._reconstitute_job(job_state) if job_state else None
+        if not job_state:
+            return None
+        try:
+            return self._reconstitute_job(job_state)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as exc:
+            raise UnreadableJobError(job_id) from exc
 
     @contextmanager
     def _write(self) -> Iterator[Connection]:
