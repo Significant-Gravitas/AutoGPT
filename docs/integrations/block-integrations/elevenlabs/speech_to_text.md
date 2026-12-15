@@ -1,3 +1,10 @@
+---
+description: Blocks that run on ElevenLabs' speech models.
+layout:
+  description:
+    visible: false
+---
+
 # Elevenlabs Speech To Text
 <!-- MANUAL: file_description -->
 Blocks that run on ElevenLabs' speech models.
