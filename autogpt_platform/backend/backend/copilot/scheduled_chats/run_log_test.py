@@ -60,8 +60,15 @@ def test_runs_pair_start_and_end_newest_first():
     assert runs[2].ended_at == NOW - timedelta(days=1)
 
 
+def test_a_long_run_still_reads_as_running_within_a_turns_lifetime():
+    runs = runs_from_events([_start("long", NOW - timedelta(hours=5))], now=NOW)
+
+    assert runs[0].status == "running"
+    assert runs[0].reason is None
+
+
 def test_a_run_that_never_logged_an_end_stops_reading_as_running():
-    runs = runs_from_events([_start("lost", NOW - timedelta(hours=4))], now=NOW)
+    runs = runs_from_events([_start("lost", NOW - timedelta(hours=7))], now=NOW)
 
     assert runs[0].status == "failed"
     assert runs[0].reason == STOPPED_UNSEEN

@@ -17,15 +17,18 @@ import prisma.enums
 import prisma.models
 from pydantic import BaseModel
 
+from backend.copilot.active_turns import MAX_TURN_LIFETIME_SECONDS
 from backend.copilot.scheduled_chats.failure_notices import provider_name
 from backend.copilot.scheduled_chats.outcomes import RunFailure, RunOutcome
 from backend.data.activity_event import ActivityEvent, ActivityEventDraft
 
 RUN_STARTED = "routine.run.started"
 RUN_FINISHED = "routine.run.finished"
-# Longer than any turn runs: a run older than this with no end logged stopped
-# without one (a worker that died, say).
-_RUNNING_AT_MOST = timedelta(hours=3)
+# The platform's bound on one turn, which its credit holds also expire on: a
+# run older than this with no end logged stopped without one (a worker that
+# died, say). The end is logged in the turn's own cleanup, so a run inside it
+# reads as running.
+_RUNNING_AT_MOST = timedelta(seconds=MAX_TURN_LIFETIME_SECONDS)
 STOPPED_UNSEEN = "It stopped before it finished."
 
 RoutineRunStatus = Literal["running", "succeeded", "failed"]
