@@ -1,6 +1,7 @@
 import { LockIcon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 
+import { getTeamHref } from "@/app/(platform)/teams/helpers";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
@@ -9,8 +10,6 @@ import {
   SidebarMenuItem,
 } from "@/components/molecules/Sidebar/Sidebar";
 import type { Team } from "@/services/org-team/store";
-
-import { getTeamPlaceHref } from "../helpers";
 
 interface Props {
   team: Team;
@@ -27,7 +26,7 @@ export function TeamPlaceRow({ team, isActive }: Props) {
         isActive={isActive}
         variant="nav"
       >
-        <Link href={getTeamPlaceHref(team.id)}>
+        <Link href={getTeamHref(team.id)}>
           {/* Not a span: the collapsed rail hides a button's spans, and the
               tile is the row's icon there. */}
           <div className="flex shrink-0">

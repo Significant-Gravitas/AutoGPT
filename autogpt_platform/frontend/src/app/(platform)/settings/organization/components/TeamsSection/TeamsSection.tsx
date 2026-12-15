@@ -1,5 +1,6 @@
 "use client";
 
+import { getTeamHref } from "@/app/(platform)/teams/helpers";
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
@@ -145,11 +146,7 @@ export function TeamsSection({ orgId, orgMembers, currentMember }: Props) {
                     <DropdownMenuContent align="end">
                       {team.is_member ? (
                         <DropdownMenuItem asChild data-testid="team-open-item">
-                          <NextLink
-                            href={`/teams/${encodeURIComponent(team.id)}`}
-                          >
-                            Open
-                          </NextLink>
+                          <NextLink href={getTeamHref(team.id)}>Open</NextLink>
                         </DropdownMenuItem>
                       ) : null}
                       {!team.is_default &&

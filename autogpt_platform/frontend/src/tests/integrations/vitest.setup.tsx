@@ -84,6 +84,8 @@ beforeEach(async () => {
     activeTeamID: null,
     orgs: [],
     teams: [],
+    listedTeamIDs: null,
+    lastSentTeamUse: null,
     isLoaded: true,
     switchCount: 0,
     personalOrgID: null,

@@ -41,17 +41,22 @@ export function useNotInTeam({ orgID, team }: Args) {
       return;
     }
     toast({ title: `You joined ${team.name}`, variant: "success" });
-    const teams = await getV2ListWorkspaces(orgID);
-    if (teams.status === 200) syncMemberTeams(orgID, teams.data);
-    // The page becomes the member's own once the team reads back.
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: getGetV2GetWorkspaceDetailsQueryKey(orgID, team.id),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: getGetV2ListWorkspacesQueryKey(orgID),
-      }),
-    ]);
+    try {
+      const teams = await getV2ListWorkspaces(orgID);
+      if (teams.status === 200) syncMemberTeams(orgID, teams.data);
+    } catch {
+      // They joined all the same; the list catches up on its next read.
+    } finally {
+      // The page becomes the member's own once the team reads back.
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: getGetV2GetWorkspaceDetailsQueryKey(orgID, team.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: getGetV2ListWorkspacesQueryKey(orgID),
+        }),
+      ]);
+    }
   }
 
   return { join, isJoining };
