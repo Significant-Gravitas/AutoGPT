@@ -933,16 +933,20 @@ class GraphModel(Graph, GraphMeta):
         }
 
     def reassign_ids(
-        self, user_id: str, reassign_graph_id: bool = False
+        self,
+        user_id: str,
+        reassign_graph_id: bool = False,
+        new_graph_id: str | None = None,
     ) -> dict[str, str]:
         """
         Reassigns all IDs in the graph to new UUIDs.
         This method can be used before storing a new graph to the database.
         Returns each new node ID mapped to the node ID it replaced.
+        With *reassign_graph_id*, the graph takes *new_graph_id* when given.
         """
         if reassign_graph_id:
             graph_id_map = {
-                self.id: str(uuid.uuid4()),
+                self.id: new_graph_id or str(uuid.uuid4()),
                 **{sub_graph.id: str(uuid.uuid4()) for sub_graph in self.sub_graphs},
             }
         else:
@@ -3233,12 +3237,18 @@ async def create_graph(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
+    save_key: str | None = None,
 ) -> GraphModel:
+    """Save *graph*, numbered after its latest version. *save_key*, when
+    given, is stored on the version saved (not its sub-graphs'): one save of
+    a version, which a second save under the same key is refused as
+    (`UniqueViolationError`)."""
     await _create_graph_with_barriers(
         graph,
         user_id,
         organization_id=organization_id,
         team_id=team_id,
+        save_key=save_key,
     )
 
     # The exact version this call saved: the caller's, or their team's or
@@ -3351,6 +3361,7 @@ async def _create_graph_with_barriers(
     *,
     organization_id: str | None,
     team_id: str | None,
+    save_key: str | None = None,
 ) -> None:
     graph_ids = {entry.id for entry in [graph, *graph.sub_graphs]}
     async with agent_graph_attachment_barriers(graph_ids):
@@ -3361,6 +3372,7 @@ async def _create_graph_with_barriers(
                 user_id,
                 organization_id=organization_id,
                 team_id=team_id,
+                save_key=save_key,
             )
 
 
@@ -3386,6 +3398,7 @@ async def __create_graph(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
+    save_key: str | None = None,
 ):
     graphs = [graph] + graph.sub_graphs
     for g in graphs:
@@ -3474,8 +3487,11 @@ async def __create_graph(
                 # Tenancy dual-write fields
                 organizationId=organization_id,
                 teamId=team_id,
+                # The save that made it, on the version saved, not its
+                # sub-graphs': unique per graph id.
+                saveKey=save_key if index == 0 else None,
             )
-            for graph in graphs
+            for index, graph in enumerate(graphs)
         ]
     )
 

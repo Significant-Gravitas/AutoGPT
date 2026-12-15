@@ -3,10 +3,12 @@
 The executor runs Prisma-less, so writes go through the DatabaseManager
 RPC clients, mirroring cost_tracking. Every helper swallows its own
 failures: recording the work must never disrupt the execution that
-produced it.
+produced it. Each event carries an id minted once, so a client's resend
+after a lost answer records it once.
 """
 
 import logging
+import uuid
 from typing import TYPE_CHECKING, cast
 
 from backend.blocks._base import Block, BlockSchema
@@ -62,6 +64,7 @@ async def log_node_integration_activity(
                     node_exec_id=node_exec.node_exec_id,
                     object_id=node_exec.block_id,
                 ),
+                event_id=str(uuid.uuid4()),
             )
     except Exception:
         logger.warning(
@@ -97,6 +100,7 @@ def handle_run_completed(
                 graph_exec_id=graph_exec.graph_exec_id,
                 data={"graph_id": graph_exec.graph_id},
             ),
+            event_id=str(uuid.uuid4()),
         )
     except LiveResourceAccessRevoked:
         raise

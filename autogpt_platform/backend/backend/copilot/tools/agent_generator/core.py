@@ -651,6 +651,9 @@ async def save_agent_to_library(
     """
     graph = json_to_graph(agent_json)
     db = library_db()
+    # Minted once per save, so a resend after a lost answer finds what this
+    # call saved: the new version, or the new workflow, instead of another.
+    key = str(uuid.uuid4())
     if is_update:
         return await db.update_graph_in_library(
             graph,
@@ -658,6 +661,7 @@ async def save_agent_to_library(
             organization_id=organization_id,
             team_id=team_id,
             move_webhook_presets=move_webhook_presets,
+            save_key=key,
         )
     return await db.create_graph_in_library(
         graph,
@@ -666,6 +670,7 @@ async def save_agent_to_library(
         is_hidden=is_hidden,
         organization_id=organization_id,
         team_id=team_id,
+        new_graph_id=key,
     )
 
 

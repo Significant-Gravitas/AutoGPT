@@ -704,6 +704,9 @@ class TestChatSessionUserIdIsolation:
 
         mock_actions = AsyncMock()
         mock_actions.create = AsyncMock(return_value=session_row)
+        # No chat under the id yet: the create looks it up first, so a resend
+        # finds the chat its first send made.
+        mock_actions.find_first = AsyncMock(return_value=None)
 
         with patch(
             "backend.copilot.db.PrismaChatSession.prisma",

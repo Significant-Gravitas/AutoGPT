@@ -1,4 +1,5 @@
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional, cast
@@ -534,8 +535,10 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
         nodes_input_masks=nodes_input_masks,
     )
 
-    # Store the parameters used in the first call to create_graph_execution
-    first_call_kwargs = mock_edb.create_graph_execution.call_args[1]
+    # Store the parameters used in the first call to create_graph_execution,
+    # apart from the run's id, minted for each run it starts.
+    first_call_kwargs = dict(mock_edb.create_graph_execution.call_args.kwargs)
+    first_run_id = first_call_kwargs.pop("graph_exec_id")
 
     # Verify the create_graph_execution was called with correct parameters
     mock_edb.create_graph_execution.assert_called_once_with(
@@ -556,7 +559,9 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
         trigger_ref=None,
         schedule_id=None,
         webhook_id=None,
+        graph_exec_id=first_run_id,
     )
+    assert uuid.UUID(first_run_id).version == 4
     mock_gdb.get_graph_settings.assert_awaited_once_with(
         user_id=user_id,
         graph_id=graph_id,
@@ -607,10 +612,14 @@ async def test_add_graph_execution_is_repeatable(mocker: MockerFixture):
     )
 
     # Verify that create_graph_execution was called with identical parameters
-    second_call_kwargs = mock_edb.create_graph_execution.call_args[1]
+    second_call_kwargs = dict(mock_edb.create_graph_execution.call_args.kwargs)
+    second_run_id = second_call_kwargs.pop("graph_exec_id")
 
-    # The sanity check: both calls should use identical parameters
+    # The sanity check: both calls should use identical parameters, but for
+    # the id each run is started under: a second run is a second write, not
+    # a resend of the first.
     assert first_call_kwargs == second_call_kwargs
+    assert second_run_id != first_run_id
 
     # Both executions should succeed (though they create different objects)
     assert result1 == mock_graph_exec

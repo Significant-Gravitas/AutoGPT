@@ -310,6 +310,20 @@ async def enqueue_background_followup(
     metadata: dict[str, Any],
     terminal: bool = False,
 ) -> Literal["queued", "busy", "closed", "delivered"]:
+    """Wake the parent chat with the follow-up: queue it as the chat's next
+    turn ("queued"), or, for a terminal one, add it as an assistant row
+    ("delivered"). "busy" while the chat runs a turn; "closed" once the
+    task has nothing to wake.
+
+    A resend of this call, made by its client when the answer was lost,
+    finds the task past "waiting", moved there by its first send. The wake's
+    row in the parent chat, under the wake's id, tells it so: the answer is
+    the first send's, "queued" or "delivered", not "closed".
+
+    This holds for any send, not only a resend (`answering_a_resend`): the
+    wake row is this task's own, so a send that finds it answers with what
+    was done for this follow-up. The caller then dispatches a wake already
+    queued, which is harmless."""
     task = await get_background_task(task_id, user_id)
     if task is None:
         return "closed"
@@ -323,9 +337,11 @@ async def enqueue_background_followup(
             model=BackgroundTask,
             client=tx,
         )
-        if not rows or rows[0].followup_state != "waiting":
+        if not rows:
             return "closed"
         task = rows[0]
+        if task.followup_state != "waiting":
+            return await _answer_already_given(tx, task)
         if task.outcome is None or task.wake_suppressed:
             return "closed"
         if not _matches_scope(parent, task):
@@ -361,6 +377,25 @@ async def enqueue_background_followup(
             client=tx,
         )
         return "queued"
+
+
+async def _answer_already_given(
+    tx: Prisma, task: BackgroundTask
+) -> Literal["queued", "closed", "delivered"]:
+    """What the send that moved *task* past "waiting" answered: "queued"
+    while its wake waits in the parent chat as the next turn, "delivered"
+    once it was added there as the follow-up's last word, and "closed" for
+    a task closed without a wake, or past either."""
+    wake = await ChatMessage.prisma(tx).find_first(
+        where={"id": task.wake_id, "sessionId": task.parent_session_id}
+    )
+    if wake is None:
+        return "closed"
+    if task.followup_state == "queued" and wake.role == "user":
+        return "queued"
+    if task.followup_state == "suppressed" and wake.role == "assistant":
+        return "delivered"
+    return "closed"
 
 
 async def suppress_background_followup(task_id: str, user_id: str) -> None:

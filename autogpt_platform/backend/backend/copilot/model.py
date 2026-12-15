@@ -20,6 +20,7 @@ from openai.types.chat.chat_completion_message_tool_call_param import (
     Function,
 )
 from prisma.enums import APIKeyPermission
+from prisma.errors import UniqueViolationError
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr
@@ -1483,17 +1484,22 @@ async def _save_session_to_db(
         await db.update_chat_session(**update_kwargs)
 
     if new_messages:
+        # Every row is sent with an id, so the batch is keyed: a resend of
+        # the call after a lost answer finds the rows its first send saved
+        # (`add_chat_messages_batch`). A message without one gets one minted
+        # for this save only, not kept on the message: a message object can
+        # be saved again, into this chat after a failed save or into another
+        # chat, and a kept id would be refused there as a second submit.
+        row_ids = [msg.id or str(uuid.uuid4()) for msg in new_messages]
         messages_data = []
-        for msg in new_messages:
+        for msg, row_id in zip(new_messages, row_ids):
             messages_data.append(
                 {
-                    # ``id`` is optional — when the caller supplies one
-                    # (frontend-provided per-click UUID) it becomes the
-                    # Prisma row's PK and a duplicate POST raises
-                    # ``UniqueViolationError`` we catch as the dedup
-                    # signal.  When None, Prisma generates via
-                    # ``@default(uuid())`` (existing behaviour).
-                    "id": msg.id,
+                    # When the caller supplies the id (frontend-provided
+                    # per-click UUID) it becomes the Prisma row's PK and a
+                    # duplicate POST raises ``UniqueViolationError`` we
+                    # catch as the dedup signal.
+                    "id": row_id,
                     "role": msg.role,
                     "content": msg.content,
                     "name": msg.name,
@@ -1799,7 +1805,13 @@ async def create_chat_session(
             as-is: it is a constraint rather than a pick, so the flag does
             not drop it and the expert is not read a second time.
 
+    Returns:
+        The session as the database stores it, which a resend of the write,
+        or a create of the same chat at the same moment, answers with.
+
     Raises:
+        SessionIdConflictError: *session_id* names a chat another create
+            made: another user's, or one with any other setting.
         DatabaseError: If the database write fails. We fail fast to ensure
             callers never receive a non-persisted session that only exists
             in cache (which would be lost when the cache expires).
@@ -1842,17 +1854,24 @@ async def create_chat_session(
             metadata=session.metadata,
             expert_id=expert_id,
         )
-        session.expert_id = persisted.expert_id
     except ExpertNotFoundError:
         # Domain error, not a persistence failure: the expert lost the
         # attribution race. Propagate so callers (scheduler skip path,
         # interactive 404) handle it as fail-closed, not as a 500.
         raise
+    except UniqueViolationError as e:
+        # The insert was refused on the id: a chat this create would not
+        # have made holds it (`backend.copilot.db.create_chat_session`).
+        raise SessionIdConflictError(session.session_id) from e
     except Exception as e:
         logger.error(f"Failed to create session {session.session_id} in database: {e}")
         raise DatabaseError(
             f"Failed to create chat session {session.session_id} in database"
         ) from e
+
+    # The chat as stored, not as this call asked for it: a resend's answer,
+    # or a create's that raced this one, is the chat the first send made.
+    session = ChatSession(**persisted.model_dump(), messages=[])
 
     # Cache the session (best-effort optimization, DB is source of truth)
     try:
@@ -1958,7 +1977,9 @@ async def get_or_create_expert_kickoff_session(
             expert_id=expert_id,
             autopilot_mode=autopilot_mode,
         )
-    except DatabaseError:
+    except (DatabaseError, SessionIdConflictError):
+        # Another browser started this kickoff first, with its own settings,
+        # which the adopted kickoff keeps.
         existing = await get_chat_session(session_id, user_id)
         if existing is not None and existing.expert_id == expert_id:
             return existing
@@ -1994,7 +2015,9 @@ async def get_or_create_client_chat_session(
     Raises:
         SessionIdConflictError: the id belongs to another user's session, or
             to one this create could not have made: another expert, another
-            organization or team, or a builder-bound session.
+            organization or team, or a builder-bound session. A create that
+            races another for the id, and loses, is refused on any setting
+            the two differ in (`create_chat_session`).
     """
     existing = await get_chat_session(session_id, user_id)
     if existing is None:

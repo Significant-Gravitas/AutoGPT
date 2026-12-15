@@ -42,7 +42,7 @@ from tenacity.stop import stop_base
 import backend.util.exceptions as exceptions
 from backend.api.utils.validation_errors import describe_validation_error
 from backend.data import redis_client
-from backend.data.db_errors import DatabaseConnectionError
+from backend.data.db_errors import DatabaseConnectionError, DatabasePoolBusyError
 from backend.monitoring.instrumentation import instrument_fastapi
 from backend.util import tracing
 from backend.util.json import to_dict
@@ -84,6 +84,11 @@ rpc_client_keepalive_expiry_seconds = rpc_server_keepalive_seconds / 2
 # write retrying for the whole budget above, each try holding one of the
 # database manager's slots while it waits.
 SCOPE_LOCKS_BUSY_ATTEMPTS = 3
+# How long the RPC server, told to stop, keeps answering the calls it has
+# before it cuts them: past the 30 s a checked write's transaction may last
+# (`backend.data.db.TRANSACTION_TIMEOUT`), and under the pod's grace period,
+# which also covers the pause before the signal (the infra repo's preStop).
+RPC_GRACEFUL_SHUTDOWN_SECONDS = 45
 ROUTED_CALL_ATTEMPTS = 3
 ROUTED_CALL_RETRY_WAIT_SECONDS = 0.25
 ROUTED_CALL_CONNECT_TIMEOUT_SECONDS = 2.0
@@ -533,6 +538,12 @@ class AppService(BaseAppService, ABC):
             exceptions.ScopeLocksBusyError,
             cls._handle_internal_http_error(503, retried=True),
         )
+        # A change that waited out its bound for its locks: nothing changed,
+        # and the person who made it is told to try again (logged where raised).
+        app.add_exception_handler(
+            exceptions.OrganizationBusyError,
+            cls._handle_internal_http_error(503, log_error=False),
+        )
         # A health check's failure, which logs itself when raised.
         app.add_exception_handler(
             UnhealthyServiceError, cls._handle_internal_http_error(503, log_error=False)
@@ -551,6 +562,7 @@ class AppService(BaseAppService, ABC):
                 host=api_host,
                 port=self.get_port(),
                 timeout_keep_alive=rpc_server_keepalive_seconds,
+                timeout_graceful_shutdown=RPC_GRACEFUL_SHUTDOWN_SECONDS,
                 log_config=None,  # Explicitly None to avoid uvicorn replacing the logger.
                 log_level=self.log_level,
             )
@@ -638,6 +650,14 @@ class AppService(BaseAppService, ABC):
         """A method to check the health of the process."""
         return "OK"
 
+    async def _readiness(self) -> str:
+        """The health check the routes answer: failed from the moment the
+        server is told to stop (`_self_terminate`), so it leaves rotation
+        while it finishes the calls it has."""
+        if self._shutting_down:
+            raise UnhealthyServiceError("Shutting down", log=False)
+        return await self.health_check()
+
     def run(self):
         sentry_init()
         super().run()
@@ -691,9 +711,9 @@ class AppService(BaseAppService, ABC):
                     self._create_fastapi_endpoint(attr),
                     methods=["POST"],
                 )
-        app.add_api_route("/health_check", self.health_check, methods=["POST", "GET"])
+        app.add_api_route("/health_check", self._readiness, methods=["POST", "GET"])
         app.add_api_route(
-            "/health_check_async", self.health_check, methods=["POST", "GET"]
+            "/health_check_async", self._readiness, methods=["POST", "GET"]
         )
         self._register_exception_handlers(app)
         for middleware in self.call_middleware:
@@ -706,6 +726,9 @@ class AppService(BaseAppService, ABC):
         remember_request_credentials(app)
         # Last, so it is the outermost middleware: every request but the health
         # checks and /metrics needs the internal key before anything reads it.
+        # `CallsInFlight` trusts a call's `X-Call-Attempt`, which keyed writes
+        # read to tell a resend, only because of this order
+        # (`rpc_metrics_test.py` pins it).
         require_internal_key(app, self.service_name)
         return app
 
@@ -848,18 +871,19 @@ def get_service_client(
 
     def _routed_retry(fn: Callable[..., R]) -> Callable[..., R]:
         """A routed call's few quick attempts, for a replica it couldn't
-        connect to. A call that may have reached the replica is never sent
-        again, since a lease call isn't always safe to repeat."""
-        return cast(
-            Callable[..., R],
-            create_retry_decorator(
+        connect to, each counted and numbered as any call's are (`_counted`).
+        A call that may have reached the replica is never sent again, since a
+        lease call isn't always safe to repeat."""
+        return _numbered_per_call(
+            fn,
+            lambda: create_retry_decorator(
                 max_attempts=ROUTED_CALL_ATTEMPTS,
                 context="Routed service call",
                 retry_if=lambda error: isinstance(
                     error, (httpx.ConnectError, httpx.ConnectTimeout)
                 ),
                 wait=lambda _state: ROUTED_CALL_RETRY_WAIT_SECONDS,
-            )(fn),
+            ),
         )
 
     def _call_headers() -> dict[str, str]:
@@ -875,19 +899,23 @@ def get_service_client(
     ) -> Callable[..., Any]:
         """*fn*, one attempt of a call, counted by how it ended
         (`rpc_metrics.count_attempt`), its number in `call_attempt` for the
-        header it sends. *attempts* numbers a call's attempts across its
-        retries; without it every call is a first attempt."""
+        header it sends. *fn* takes the method's name first, then anything
+        else it is passed, such as a routed call's address. *attempts*
+        numbers a call's attempts across its retries; without it every call
+        is a first attempt."""
         service = service_client_type.get_service_type().__name__
 
         if inspect.iscoroutinefunction(fn):
 
-            async def attempt_async(self: Any, method_name: str, **kwargs: Any) -> Any:
+            async def attempt_async(
+                self: Any, method_name: str, *args: Any, **kwargs: Any
+            ) -> Any:
                 attempt = next(attempts) if attempts is not None else 1
                 attempt_token = call_attempt.set(attempt)
                 status_token = answer_status.set(None)
                 try:
                     try:
-                        result = await fn(self, method_name, **kwargs)
+                        result = await fn(self, method_name, *args, **kwargs)
                     except BaseException as error:
                         count_attempt(service, method_name, attempt, error)
                         raise
@@ -899,13 +927,13 @@ def get_service_client(
 
             return attempt_async
 
-        def attempt_sync(self: Any, method_name: str, **kwargs: Any) -> Any:
+        def attempt_sync(self: Any, method_name: str, *args: Any, **kwargs: Any) -> Any:
             attempt = next(attempts) if attempts is not None else 1
             attempt_token = call_attempt.set(attempt)
             status_token = answer_status.set(None)
             try:
                 try:
-                    result = fn(self, method_name, **kwargs)
+                    result = fn(self, method_name, *args, **kwargs)
                 except BaseException as error:
                     count_attempt(service, method_name, attempt, error)
                     raise
@@ -917,22 +945,16 @@ def get_service_client(
 
         return attempt_sync
 
-    def _maybe_retry(fn: Callable[..., R]) -> Callable[..., R]:
-        """Decorate *fn* with tenacity retry when enabled, each attempt
-        counted and numbered (`_counted`)."""
-        if not request_retry:
-            return cast(Callable[..., R], _counted(fn))
+    def _numbered_per_call(
+        fn: Callable[..., R],
+        retry: Callable[[], Callable[[Callable[..., Any]], Callable[..., Any]]],
+    ) -> Callable[..., R]:
+        """*fn* retried by the decorator *retry* builds, built afresh for each
+        call: its attempts are numbered from one (`_counted`), and what the
+        retry keeps, such as a deadline, is that call's alone."""
 
         def retrying() -> Callable[..., Any]:
-            # Built per call, so the missing-route deadline is one call's alone,
-            # and its attempts are numbered from one.
-            return create_retry_decorator(
-                max_attempts=api_comm_retry,
-                max_wait=api_comm_max_wait,
-                context="Service communication",
-                retry_if=lambda error: not _raised_on_purpose(type(error)),
-                also_stop=_MissingRouteDeadline() | _ScopeLocksBusyAttempts(),
-            )(_counted(fn, itertools.count(1)))
+            return retry()(_counted(fn, itertools.count(1)))
 
         if inspect.iscoroutinefunction(fn):
 
@@ -945,6 +967,22 @@ def get_service_client(
             return retrying()(*args, **kwargs)
 
         return cast(Callable[..., R], call_sync)
+
+    def _maybe_retry(fn: Callable[..., R]) -> Callable[..., R]:
+        """Decorate *fn* with tenacity retry when enabled, each attempt
+        counted and numbered (`_counted`)."""
+        if not request_retry:
+            return cast(Callable[..., R], _counted(fn))
+        return _numbered_per_call(
+            fn,
+            lambda: create_retry_decorator(
+                max_attempts=api_comm_retry,
+                max_wait=api_comm_max_wait,
+                context="Service communication",
+                retry_if=lambda error: not _raised_on_purpose(type(error)),
+                also_stop=_MissingRouteDeadline() | _ScopeLocksBusyAttempts(),
+            ),
+        )
 
     class DynamicClient:
         def __init__(self) -> None:
@@ -1158,27 +1196,27 @@ def get_service_client(
 
         @_routed_retry
         def _call_routed_sync(
-            self, address: str, method_name: str, **kwargs: Any
+            self, method_name: str, address: str, **kwargs: Any
         ) -> Any:
             return self._handle_call_method_response(
                 method_name=method_name,
                 response=self._routed_sync_client().post(
                     f"http://{address}/{method_name}",
                     json=to_dict(kwargs),
-                    headers=service_client_type.call_headers(),
+                    headers=_call_headers(),
                 ),
             )
 
         @_routed_retry
         async def _call_routed_async(
-            self, address: str, method_name: str, **kwargs: Any
+            self, method_name: str, address: str, **kwargs: Any
         ) -> Any:
             return self._handle_call_method_response(
                 method_name=method_name,
                 response=await self._routed_async_client().post(
                     f"http://{address}/{method_name}",
                     json=to_dict(kwargs),
-                    headers=service_client_type.call_headers(),
+                    headers=_call_headers(),
                 ),
             )
 
@@ -1297,7 +1335,7 @@ def get_service_client(
                     result = await (
                         self._call_method_async(rpc_name, **params)
                         if address is None
-                        else self._call_routed_async(address, rpc_name, **params)
+                        else self._call_routed_async(rpc_name, address, **params)
                     )
                     return self._get_return(expected_return, result)
 
@@ -1311,7 +1349,7 @@ def get_service_client(
                     result = (
                         self._call_method_sync(rpc_name, **params)
                         if address is None
-                        else self._call_routed_sync(address, rpc_name, **params)
+                        else self._call_routed_sync(rpc_name, address, **params)
                     )
                     return self._get_return(expected_return, result)
 
@@ -1373,14 +1411,18 @@ def _loaded_backend_error_class(
 
 class _ScopeLocksBusyAttempts(stop_base):
     """Stops a call's retries once ``SCOPE_LOCKS_BUSY_ATTEMPTS`` of its attempts
-    have ended in `ScopeLocksBusyError`."""
+    have ended busy: on a lock a change held (`ScopeLocksBusyError`), or with
+    no pooled connection free (`DatabasePoolBusyError`). Each such attempt held
+    the server for its whole wait, so asking on and on would keep up the load
+    that made it busy."""
 
     def __init__(self) -> None:
         self.busy = 0
 
     def __call__(self, retry_state: RetryCallState) -> bool:
         if retry_state.outcome is not None and isinstance(
-            retry_state.outcome.exception(), exceptions.ScopeLocksBusyError
+            retry_state.outcome.exception(),
+            (exceptions.ScopeLocksBusyError, DatabasePoolBusyError),
         ):
             self.busy += 1
         return self.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS

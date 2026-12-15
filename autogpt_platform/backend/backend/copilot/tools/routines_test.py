@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -271,6 +272,26 @@ async def test_work_the_owner_dictated_reaches_what_they_reach(experts):
     )
     kwargs = experts.create_routine.await_args.kwargs
     assert kwargs["grants_credentials"] is True
+
+
+async def test_each_routine_create_is_keyed_by_an_id_of_its_own(experts):
+    """Each create is sent with the new routine's id, minted for it: a
+    resend after a lost answer finds the routine that create made."""
+    for _ in range(2):
+        await ScheduleRoutineTool()._execute(
+            "user-1",
+            _session(None),
+            enabled=False,
+            title="Morning triage",
+            prompt="Read overnight tickets.",
+            crons=["H 8 * * 1-5"],
+        )
+
+    keys = [
+        call.kwargs["routine_id"] for call in experts.create_routine.await_args_list
+    ]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
 
 
 async def test_the_owner_can_still_ask_for_one_that_touches_nothing(experts):

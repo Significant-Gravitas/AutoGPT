@@ -11,6 +11,12 @@ dead pooled connection when a query on it fails with P1017, and the next retry
 opens a new one. A backend terminated mid-query takes two retries, because its
 connection's next query gets that P1017.
 
+A query that waited out the connection pool's timeout (P2024) raises
+``DatabasePoolBusyError``, a ``DatabaseConnectionError`` too: nothing ran, and the
+database manager, whose wait for a connection is short
+(`backend.data.db.bound_pool_wait`), answers it as busy, which its clients ask
+again on.
+
 A statement timeout (SQLSTATE 57014) and an operation timeout (P1008) are left
 as they were, on purpose: they mostly mean the database is overloaded, and the
 database manager's client, retrying about a hundred times up to 30 s apart,
@@ -63,6 +69,11 @@ class DatabaseConnectionError(DataError):
     it is retried."""
 
 
+class DatabasePoolBusyError(DatabaseConnectionError):
+    """Every connection in the pool stayed taken for the pool's timeout: the
+    query never ran, so it can run when it is asked again."""
+
+
 class RetryablePrisma(Prisma):
     """A Prisma client whose queries raise ``DatabaseConnectionError`` for the
     errors a retry can cure."""
@@ -94,6 +105,7 @@ class _QueryEngine(AsyncQueryEngine):
                 user_facing["meta"] = {}
             if user_facing.get("error_code") == POOL_TIMEOUT:
                 POOL_TIMEOUTS.inc()
+                raise DatabasePoolBusyError(error)
             if _cured_by_a_retry(user_facing):
                 raise DatabaseConnectionError(error)
         return super()._process_response_data(data=data, response=response)

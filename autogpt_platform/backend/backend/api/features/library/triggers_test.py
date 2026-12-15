@@ -104,8 +104,11 @@ def _patches(*, graph, webhook=..., feedback=None, preset=None, graph_expert=Non
     """Patch triggers.py's collaborators. ``webhook=...`` defaults to a stub
     webhook; pass ``webhook=None`` + ``feedback`` to exercise the rejection.
     ``graph_expert`` is what ``resolve_expert_for_graph`` would return — the
-    setup path must never call it (asserted via the returned mock)."""
+    setup path must never call it (asserted via the returned mock). The
+    preset made defaults to one attached to the webhook registered."""
     new_webhook = MagicMock(id="wh-1") if webhook is ... else webhook
+    if preset is None:
+        preset = MagicMock(webhook_id=getattr(new_webhook, "id", None))
     return (
         patch(f"{_PATH}.get_graph", new=AsyncMock(return_value=graph)),
         patch(f"{_PATH}.make_node_credentials_input_map", return_value={}),

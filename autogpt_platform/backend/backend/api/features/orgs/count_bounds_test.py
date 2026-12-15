@@ -25,6 +25,8 @@ class _Written(Exception):
 def tx(mocker):
     tx = MagicMock()
     tx.execute_raw = AsyncMock()
+    # A change reads its transaction's lock timeout before it bounds it.
+    tx.query_raw = AsyncMock(return_value=[{"t": "0"}])
     tx.orgmember.count = AsyncMock(return_value=0)
     tx.orgmember.create = AsyncMock(side_effect=_Written)
     tx.organization.create = AsyncMock(side_effect=_Written)

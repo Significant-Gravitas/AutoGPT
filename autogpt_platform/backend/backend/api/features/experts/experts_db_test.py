@@ -68,6 +68,7 @@ from backend.copilot.tools.skills import (
     store_user_skill,
 )
 from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skills_path
+from backend.data.checked_writes_test_support import row_held
 from backend.data.db import prisma as db_client
 from backend.data.graph import Graph, GraphSettings, Node
 from backend.data.human_review import get_pending_reviews_for_user
@@ -6297,6 +6298,122 @@ async def test_update_soul_fields_if_current_is_atomic(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_update_soul_fields_if_current_sent_again_answers_applied(
+    server: SpinTestServer, test_user
+):
+    """A resend of the edit, made when its client lost the first send's
+    answer, finds the field moved by that first send to what it sends: the
+    same success, not "someone else changed it", and no second
+    writing-style event. One sending something else is refused."""
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    before = hired.expert.voice_preferences
+
+    def send(voice: str):
+        return experts_db.update_soul_fields_if_current(
+            test_user.id,
+            hired.expert.id,
+            voice_preferences=voice,
+            expected_voice_preferences=before,
+        )
+
+    with patch.object(experts_db, "_emit_writing_style_added") as emitted:
+        first = await send("Warm and concise.")
+        resent = await send("Warm and concise.")
+        other = await send("Something else.")
+
+    assert (first, resent, other) == (True, True, False)
+    emitted.assert_called_once_with(
+        test_user.id, hired.expert.id, before, "Warm and concise."
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_sends_of_one_soul_field_edit_at_once_both_answer_applied(
+    server: SpinTestServer, test_user
+):
+    """Both sends find the original field and wait to change it, behind the
+    expert's row held here: the first changes it, and the second, its
+    compare-and-set now matching nothing, finds the field already what it
+    sends, and answers applied too."""
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    before = hired.expert.voice_preferences
+
+    def send():
+        return experts_db.update_soul_fields_if_current(
+            test_user.id,
+            hired.expert.id,
+            voice_preferences="Warm and concise.",
+            expected_voice_preferences=before,
+        )
+
+    async with row_held("Expert", hired.expert.id) as held:
+        sends = asyncio.gather(send(), send())
+        try:
+            await held.let_go(2)
+        finally:
+            answers = await sends
+
+    fetched = await experts_db.get_expert(test_user.id, hired.expert.id)
+    assert (answers, fetched and fetched.voice_preferences) == (
+        [True, True],
+        "Warm and concise.",
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_update_soul_if_current_sent_again_answers_with_the_soul(
+    server: SpinTestServer, test_user
+):
+    """A resend of the whole-soul edit finds the soul its first send wrote,
+    and answers with the expert as that send did. An edit from the same
+    preview to another soul is refused."""
+    expert_id = await _expert_with_known_soul(test_user.id)
+
+    first = await _apply_next_soul(test_user.id, expert_id)
+    resent = await _apply_next_soul(test_user.id, expert_id)
+    other = await experts_db.update_soul_if_current(
+        test_user.id,
+        expert_id,
+        _NEXT_SOUL.model_copy(update={"identity": "You are someone else."}),
+        expected_name=_CURRENT_SOUL.name,
+        expected_identity=_CURRENT_SOUL.identity,
+        expected_voice_preferences=_CURRENT_SOUL.voice_preferences,
+        expected_boundaries=_CURRENT_SOUL.boundaries,
+    )
+
+    assert [
+        expert and (expert.name, expert.identity) for expert in (first, resent, other)
+    ] == [(_NEXT_SOUL.name, _NEXT_SOUL.identity)] * 2 + [None]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_sends_of_one_soul_edit_at_once_both_answer_with_the_soul(
+    server: SpinTestServer, test_user
+):
+    """Both sends find the original soul and wait to change it, behind the
+    expert's row held here: the first writes the new soul, and the second,
+    its compare-and-set now matching nothing, finds the soul already what it
+    sends, and answers with the expert too."""
+    expert_id = await _expert_with_known_soul(test_user.id)
+
+    async with row_held("Expert", expert_id) as held:
+        sends = asyncio.gather(
+            _apply_next_soul(test_user.id, expert_id),
+            _apply_next_soul(test_user.id, expert_id),
+        )
+        try:
+            await held.let_go(2)
+        finally:
+            answers = await sends
+
+    assert [expert and (expert.name, expert.identity) for expert in answers] == [
+        (_NEXT_SOUL.name, _NEXT_SOUL.identity)
+    ] * 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_update_soul_fields_if_current_scopes_by_owner(
     server: SpinTestServer, test_user, other_user
 ):
@@ -7806,6 +7923,89 @@ async def test_an_expert_can_record_a_routine_it_agreed_in_conversation(
     assert [
         r.id for r in await experts_db.list_routines(test_user.id, hired.expert.id)
     ] == [created.id]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_create_sent_again_records_it_once(
+    server: SpinTestServer, test_user, monkeypatch
+):
+    """A one-shot routine, keyed by the id its caller minted. Its answer is
+    lost, and the client sends it again once its time has passed: the
+    resend finds the routine its first send recorded, before the time is
+    checked, and answers with it. Two sends of another at once, both held at
+    their insert behind the expert's row, record it once too."""
+    template = await _seed_template(name="Once", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    sent_at = datetime.now(timezone.utc)
+
+    def send(routine_id: str):
+        return experts_db.create_routine(
+            test_user.id,
+            hired.expert.id,
+            title="Call the bank",
+            prompt="Remind me to call the bank.",
+            run_at=sent_at + timedelta(minutes=5),
+            routine_id=routine_id,
+        )
+
+    first_key, raced_key = str(uuid.uuid4()), str(uuid.uuid4())
+    first = await send(first_key)
+
+    class _Later(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return sent_at + timedelta(minutes=10)
+
+    with monkeypatch.context() as later:
+        later.setattr(routines, "datetime", _Later)
+        resent = await send(first_key)
+
+    async with row_held("Expert", hired.expert.id) as held:
+        racing = asyncio.gather(send(raced_key), send(raced_key))
+        try:
+            await held.let_go(2)
+        finally:
+            raced = await racing
+
+    rows = await prisma.models.ExpertRoutine.prisma().find_many(
+        where={"expertId": hired.expert.id, "source": "OWNER"}
+    )
+    assert {
+        "answered": [first.id, resent.id, *(routine.id for routine in raced)],
+        "rows": sorted(row.id for row in rows),
+    } == {
+        "answered": [first_key, first_key, raced_key, raced_key],
+        "rows": sorted([first_key, raced_key]),
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_create_sent_again_for_an_expert_since_archived_is_refused(
+    server: SpinTestServer, test_user
+):
+    """The resend is checked as its first send was, before its routine is
+    looked up: once the expert is archived, the resend is refused, not
+    answered with the routine its first send recorded."""
+    template = await _seed_template(name="Gone", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    key = str(uuid.uuid4())
+
+    def send():
+        return experts_db.create_routine(
+            test_user.id,
+            hired.expert.id,
+            title="Morning triage",
+            prompt="Read overnight tickets and rank them.",
+            crons=["H 8 * * 1-5"],
+            routine_id=key,
+        )
+
+    first = await send()
+    await experts_db.archive_expert(test_user.id, hired.expert.id)
+
+    with pytest.raises(routines.RoutineNotFoundError):
+        await send()
+    assert first.id == key
 
 
 @pytest.mark.asyncio(loop_scope="session")
