@@ -125,7 +125,13 @@ function CollectionView() {
         />
       )}
       <FieldsPanel collectionID={collection.id} fields={collection.fields} />
-      <RulesPanel collectionID={collection.id} />
+      <RulesPanel
+        collectionID={collection.id}
+        zone={zone}
+        dateFields={collection.fields
+          .filter((field) => field.type === "date")
+          .map((field) => field.name)}
+      />
       <Dialog
         controlled={{
           isOpen: view.confirmingDelete,

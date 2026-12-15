@@ -659,6 +659,7 @@ async def change_schema(
         locked = await _lock(tx, user_id, collection, create=False)
         if change.rename and name_key(change.rename) != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)
+        await rules.pause_on_removed_fields(tx, locked, change.remove_fields)
         updated = await apply_schema_change(
             tx, locked, change, user_id, outside=writer != OWNER, zone=zone
         )

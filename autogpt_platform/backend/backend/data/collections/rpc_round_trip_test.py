@@ -162,6 +162,7 @@ RULE = CollectionRuleInfo(
                     graph_version=3,
                     inputs={"invoice": "INV-7", "amount": 340.5, "paid": False},
                     credentials={"openai": {"id": "c1", "provider": "openai"}},
+                    expert_id="expert-1",
                 )
             ],
         ),

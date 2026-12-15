@@ -2,20 +2,25 @@
 over a person's edit is held, and every change it makes, with the chat it came from."""
 
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 from prisma.models import CollectionRowChange
 
+from backend.copilot.context import set_turn_unattended
 from backend.copilot.tools import collections_tool
 from backend.copilot.tools._test_data import _ensure_db_connected, make_session
-from backend.data.collections import db
+from backend.copilot.tools.models import ErrorResponse
+from backend.data.collections import db, rule_store
 from backend.data.collections.model import (
     OTTO,
     OWNER,
     FieldSpec,
     FieldType,
     expert_writer,
+    workflow_writer,
 )
+from backend.data.collections.rule_model import RuleSpec, RuleWorkflow
 from backend.data.user import get_or_create_user
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -118,3 +123,64 @@ async def test_a_row_the_tool_deletes_records_the_chat(user_id: str, ledger: str
         where={"collectionId": ledger, "kind": "deleted"}
     )
     assert (deleted.writer, deleted.sessionId) == (OTTO, session.session_id)
+
+
+async def test_a_turn_nobody_watches_cannot_set_a_rule(
+    user_id: str, ledger: str, monkeypatch: pytest.MonkeyPatch
+):
+    """A rule is paid work that runs unattended: it is set where the user can
+    refuse it, as a schedule or a trigger is."""
+    session = make_session(user_id, guide_read=False, library_check=False)
+    monkeypatch.setattr(
+        collections_tool, "rule_workflow", AsyncMock(return_value=CHASE)
+    )
+    rule = {"name": "Chase", "event": "row_added", "workflow": CHASE.library_agent_id}
+    call = {"action": "set_rule", "collection": "Invoices", "rule": rule}
+    tool = collections_tool.CollectionTool()
+
+    set_turn_unattended(session, scheduled=True)
+    try:
+        refused = await tool._execute(user_id, session, **call)
+    finally:
+        set_turn_unattended(session, scheduled=False)
+    assert isinstance(refused, ErrorResponse) and refused.error == "refused"
+    assert await rule_store.list_rules(user_id, ledger) == []
+
+    await tool._execute(user_id, session, **call)
+    assert [r.name for r in await rule_store.list_rules(user_id, ledger)] == ["Chase"]
+
+
+async def test_a_rule_declares_the_names_and_values_the_owner_did_not_give(
+    user_id: str, ledger: str
+):
+    session = make_session(user_id, guide_read=False, library_check=False)
+    # A workflow named "stage" and wrote its value; the owner named "invoice".
+    await db.write_rows(
+        user_id,
+        "Invoices",
+        [{"invoice": "INV-8", "stage": "Chase"}],
+        writer=workflow_writer("graph-intake"),
+    )
+    spec = RuleSpec(
+        name="Chase",
+        event="field_set_to",
+        field="stage",
+        value="Chase",
+        workflow=CHASE.library_agent_id,
+        inputs={"invoice": "invoice", "stage": "stage"},
+    )
+    await rule_store.set_rule(user_id, "Invoices", spec, CHASE)
+
+    listed = await collections_tool.CollectionTool()._execute(
+        user_id, session, action="rules", collection="Invoices"
+    )
+
+    assert listed.outside == (["stage", "stage"], "Chase")
+
+
+CHASE = RuleWorkflow(
+    library_agent_id="workflow-chase",
+    name="Chase invoice",
+    input_names=["invoice", "stage"],
+    required_inputs=[],
+)
