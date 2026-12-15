@@ -19,7 +19,6 @@ from backend.data.execution import (
     exec_channel,
 )
 from backend.data.model import NodeExecutionStats, SchemaField
-from backend.util.retry import func_retry
 
 if TYPE_CHECKING:
     from backend.executor.utils import LogMetadata
@@ -192,13 +191,16 @@ class AgentExecutorBlock(Block):
             )
         )
 
-    @func_retry
     async def _stop(
         self,
         graph_exec_id: str,
         user_id: str,
         logger: "LogMetadata",
     ) -> None:
+        """Stop the run. Tried once: the database manager's client inside
+        sends each of its calls again as far as that is any use
+        (`backend.util.service`), and a retry around them would send every
+        one that many times more."""
         from backend.executor import utils as execution_utils
 
         log_id = f"Graph exec-id: {graph_exec_id}"

@@ -29,7 +29,6 @@ from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.data.scoped_writes import checked_in_call
 from backend.data.scoped_writes_test import AnotherProcess
-from backend.util import service as service_module
 from backend.util.service import HTTPServerError, expose
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -111,8 +110,6 @@ async def test_a_write_through_its_checks_transaction_fails_with_it(
 
     transport = AnotherProcess(_ProbeManager().build_fastapi_app())
     async with served(monkeypatch, _ProbeClient, transport) as client:
-        # One attempt: each one waits out the bound.
-        monkeypatch.setattr(service_module, "api_comm_retry", 1)
         with pytest.raises(HTTPServerError):
             with acting_for(user_id, org_id, team_id, "execute"):
                 await client.rename_through_the_check(user_id, "Renamed")
