@@ -168,7 +168,7 @@ def auth_tx(monkeypatch):
             create=AsyncMock(side_effect=lambda data: SimpleNamespace(**data)),
         ),
         authaccount=SimpleNamespace(
-            find_first=AsyncMock(return_value=None),
+            find_many=AsyncMock(return_value=[]),
             create=AsyncMock(),
             update=AsyncMock(),
         ),
@@ -197,6 +197,7 @@ async def test_new_user_and_credential_are_created_in_one_transaction(auth_tx):
     user_id = await e2e_test_data.TestDataCreator._ensure_auth_user(
         SEED_EMAIL, SEED_PASSWORD
     )
+    auth_tx.authuser.find_unique.assert_awaited_once_with(where={"email": SEED_EMAIL})
     auth_tx.authuser.create.assert_awaited_once()
     account = auth_tx.authaccount.create.await_args.kwargs["data"]
     assert account["userId"] == account["accountId"] == user_id
@@ -221,7 +222,7 @@ async def test_existing_user_without_credential_gets_one(auth_tx):
         == "user-1"
     )
     auth_tx.authuser.create.assert_not_awaited()
-    auth_tx.authaccount.find_first.assert_awaited_once_with(
+    auth_tx.authaccount.find_many.assert_awaited_once_with(
         where={"userId": "user-1", "providerId": "credential"}
     )
     account = auth_tx.authaccount.create.await_args.kwargs["data"]
@@ -240,9 +241,9 @@ async def test_existing_user_without_credential_gets_one(auth_tx):
 )
 async def test_existing_stale_credential_is_reset(auth_tx, stored_password):
     auth_tx.authuser.find_unique.return_value = SimpleNamespace(id="user-1")
-    auth_tx.authaccount.find_first.return_value = SimpleNamespace(
-        id="account-1", password=stored_password
-    )
+    auth_tx.authaccount.find_many.return_value = [
+        SimpleNamespace(id="account-1", password=stored_password)
+    ]
     await e2e_test_data.TestDataCreator._ensure_auth_user(SEED_EMAIL, SEED_PASSWORD)
     auth_tx.authaccount.create.assert_not_awaited()
     update = auth_tx.authaccount.update.await_args.kwargs
@@ -250,12 +251,29 @@ async def test_existing_stale_credential_is_reset(auth_tx, stored_password):
     assert _signs_in(update["data"]["password"])
 
 
+async def test_every_stale_duplicate_credential_is_reset(auth_tx):
+    matching = bcrypt.hashpw(SEED_PASSWORD.encode(), bcrypt.gensalt(4)).decode()
+    auth_tx.authuser.find_unique.return_value = SimpleNamespace(id="user-1")
+    auth_tx.authaccount.find_many.return_value = [
+        SimpleNamespace(id="account-1", password=matching),
+        SimpleNamespace(id="account-2", password=None),
+        SimpleNamespace(id="account-3", password="not-a-bcrypt-hash"),
+    ]
+    await e2e_test_data.TestDataCreator._ensure_auth_user(SEED_EMAIL, SEED_PASSWORD)
+    auth_tx.authaccount.create.assert_not_awaited()
+    updates = [call.kwargs for call in auth_tx.authaccount.update.await_args_list]
+    assert [u["where"] for u in updates] == [{"id": "account-2"}, {"id": "account-3"}]
+    assert all(_signs_in(u["data"]["password"]) for u in updates)
+
+
 async def test_existing_matching_credential_is_left_alone(auth_tx):
     auth_tx.authuser.find_unique.return_value = SimpleNamespace(id="user-1")
-    auth_tx.authaccount.find_first.return_value = SimpleNamespace(
-        id="account-1",
-        password=bcrypt.hashpw(SEED_PASSWORD.encode(), bcrypt.gensalt(4)).decode(),
-    )
+    auth_tx.authaccount.find_many.return_value = [
+        SimpleNamespace(
+            id="account-1",
+            password=bcrypt.hashpw(SEED_PASSWORD.encode(), bcrypt.gensalt(4)).decode(),
+        )
+    ]
     await e2e_test_data.TestDataCreator._ensure_auth_user(SEED_EMAIL, SEED_PASSWORD)
     auth_tx.authuser.create.assert_not_awaited()
     auth_tx.authaccount.create.assert_not_awaited()

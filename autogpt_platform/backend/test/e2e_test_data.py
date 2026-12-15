@@ -308,10 +308,10 @@ class TestDataCreator:
                         "emailVerified": True,
                     }
                 )
-            account = await tx.authaccount.find_first(
+            accounts = await tx.authaccount.find_many(
                 where={"userId": user.id, "providerId": "credential"}
             )
-            if not account:
+            if not accounts:
                 await tx.authaccount.create(
                     data={
                         "id": str(faker.uuid4()),
@@ -321,11 +321,12 @@ class TestDataCreator:
                         "password": _hash_password(password),
                     }
                 )
-            elif not _password_matches(password, account.password):
-                await tx.authaccount.update(
-                    where={"id": account.id},
-                    data={"password": _hash_password(password)},
-                )
+            for account in accounts:
+                if not _password_matches(password, account.password):
+                    await tx.authaccount.update(
+                        where={"id": account.id},
+                        data={"password": _hash_password(password)},
+                    )
         return user.id
 
     async def create_microsoft_sign_in_user(self) -> None:
