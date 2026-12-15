@@ -91,7 +91,17 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install pytest pytest-asyncio pytest-mock hatchling
 
+      # tests/test_install_hint.py runs the runner's pipx with nothing
+      # fetched. From 1.19.3 on pipx wants a newer pip of its own than a
+      # Python comes with, and offline it takes one only from a wheel on the
+      # disk. So the wheel is fetched here, before the tests, and the test is
+      # told where it is.
+      - name: Download a pip wheel for pipx to take offline
+        run: python -m pip download pip --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pip-wheels"
+
       - name: Run pytest
+        env:
+          AUTOGPT_SHIM_TEST_PIP_WHEELS: ${{ runner.temp }}/pip-wheels
         run: python -m pytest tests/ -v
 
   lint:
@@ -176,7 +186,13 @@ jobs:
           python -m pip install -e .
           python -m pip install pytest pytest-asyncio pytest-mock coverage hatchling
 
+      # As in the test job: the pip wheel the pipx test hands to pipx.
+      - name: Download a pip wheel for pipx to take offline
+        run: python -m pip download pip --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pip-wheels"
+
       - name: Run coverage
+        env:
+          AUTOGPT_SHIM_TEST_PIP_WHEELS: ${{ runner.temp }}/pip-wheels
         run: |
           coverage run -m pytest tests/ -v
           coverage report -m
