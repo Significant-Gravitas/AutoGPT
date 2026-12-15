@@ -135,7 +135,9 @@ def render_skill_body(body: str, arguments: str, names: list[str]) -> str:
         nonlocal room
         # Net: what *replaced* takes out of the text pays for what goes in.
         room -= len(value) - len(replaced)
-        if room < 0:
+        # A later substitution can shrink the text too, by at most the body's
+        # own length, so only a wider overrun proves the finished render fails.
+        if room + len(body) < 0:
             raise SkillRenderTooLargeError(MAX_RENDERED_BODY_CHARS - room)
         return value
 
@@ -170,6 +172,8 @@ def render_skill_body(body: str, arguments: str, names: list[str]) -> str:
     if arguments and not received:
         kept = rendered.rstrip()
         rendered = kept + insert(f"\n\nARGUMENTS: {arguments}", rendered[len(kept) :])
+    if room < 0:
+        raise SkillRenderTooLargeError(len(rendered))
     return rendered
 
 

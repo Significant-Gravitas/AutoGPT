@@ -171,6 +171,18 @@ def test_the_bound_counts_the_rendered_text_not_the_tokens_it_replaces():
         render_skill_body(at_the_cap, "A" * 41, [])
 
 
+def test_a_later_placeholder_that_shrinks_the_text_is_not_refused_early():
+    """The refusal is decided on the finished length, so growth past the cap is
+    fine when a later substitution brings it back under."""
+    body = "$ARGUMENTS" * 1_000 + "$missing" * 1_251
+    arguments = "A" * 190
+
+    rendered = render_skill_body(body, arguments, ["a", "missing"])
+
+    assert len(rendered) == 1_000 * len(arguments)
+    assert len(rendered) <= MAX_RENDERED_BODY_CHARS
+
+
 def test_a_long_backslash_run_is_rendered_as_is():
     started = time.thread_time()
     assert render_skill_body("\\" * 50_000, "", []) == "\\" * 50_000
