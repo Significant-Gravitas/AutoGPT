@@ -1051,7 +1051,7 @@
   {
     "name": "mcp_monid",
     "display_name": "Monid",
-    "description": "Find leads, work emails and LinkedIn profiles, research companies, and run thousands of other data tools for search, scraping, social media, maps and markets.",
+    "description": "Find leads and work emails, research people and companies, and run thousands of other data tools for web search, scraping, social media, maps and markets.",
     "mcp_server": {
       "server_url": "https://mcp.monid.ai/v1",
       "documentation_url": "https://monid.ai/docs/guide/quickstart-mcp",
