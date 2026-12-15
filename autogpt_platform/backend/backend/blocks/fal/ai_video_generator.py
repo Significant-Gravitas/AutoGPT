@@ -35,15 +35,15 @@ class FalModel(str, Enum):
         (``RETIRED_FAL_MODELS``)."""
         return _replacement_for(value)
 
-    LTX_2_3_FAST = "fal-ai/ltx-2.3/text-to-video/fast"
+    LTX_2_5_FAST = "lightricks/ltx-2.5/text-to-video/fast"
     VEO3 = "fal-ai/veo3"
 
 
 # Models this block offered that FAL has removed (its queue answers 404 for
 # both), and what a node saved on one runs on: the cheapest model it offers.
 RETIRED_FAL_MODELS: dict[str, FalModel] = {
-    "fal-ai/mochi-v1": FalModel.LTX_2_3_FAST,
-    "fal-ai/luma-dream-machine": FalModel.LTX_2_3_FAST,
+    "fal-ai/mochi-v1": FalModel.LTX_2_5_FAST,
+    "fal-ai/luma-dream-machine": FalModel.LTX_2_5_FAST,
 }
 
 
@@ -57,7 +57,7 @@ class AIVideoGeneratorBlock(Block):
         )
         model: FalModel = SchemaField(
             title="FAL Model",
-            default=FalModel.LTX_2_3_FAST,
+            default=FalModel.LTX_2_5_FAST,
             description="The FAL model to use for video generation.",
         )
         credentials: FalCredentialsInput = FalCredentialsField()
@@ -93,7 +93,7 @@ class AIVideoGeneratorBlock(Block):
             output_schema=self.Output,
             test_input={
                 "prompt": "A dog running in a field.",
-                "model": FalModel.LTX_2_3_FAST,
+                "model": FalModel.LTX_2_5_FAST,
                 "credentials": TEST_CREDENTIALS_INPUT,
             },
             test_credentials=TEST_CREDENTIALS,
@@ -125,9 +125,12 @@ class AIVideoGeneratorBlock(Block):
 
         # Submit generation request
         submit_url = f"{base_url}/{input_data.model.value}"
-        submit_data = {"prompt": input_data.prompt}
-        if input_data.model == FalModel.VEO3:
-            submit_data["generate_audio"] = True  # type: ignore
+        submit_data: dict[str, str | int | bool] = {"prompt": input_data.prompt}
+        if input_data.model == FalModel.LTX_2_5_FAST:
+            # Its own default length is "auto", up to 20 s; a fixed clip fixes the cost.
+            submit_data |= {"duration": 6, "resolution": "1080p"}
+        elif input_data.model == FalModel.VEO3:
+            submit_data["generate_audio"] = True
 
         seen_logs = set()
 
