@@ -26,6 +26,7 @@ from backend.api.features.graph_executions.routes import router as executions_ro
 from backend.api.features.graphs.routes import router as graphs_router
 from backend.api.features.library.routes import router as library_router
 from backend.api.features.orgs.db import resolve_member_tenancy
+from backend.api.features.store import submission_media
 from backend.api.features.store.routes import router as store_router
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.copilot.rate_limit import enforce_payment_paywall
@@ -42,7 +43,8 @@ class World(BaseModel):
     """One shared org with one team. ``team_billing`` is a plain org member who
     only manages the team's billing, ``org_billing`` manages the org's billing
     and is a plain member of the team, as adding them to the org leaves them
-    on its default team."""
+    on its default team. ``admin_billing`` is an org admin who also manages its
+    billing."""
 
     org: str
     team: str
@@ -50,6 +52,7 @@ class World(BaseModel):
     member: str
     team_billing: str
     org_billing: str
+    admin_billing: str
     personal: dict[str, tuple[str, str]]
     owner_graph: str
     owner_run: str
@@ -59,6 +62,10 @@ class World(BaseModel):
     billing_graph: str
     billing_run: str
     billing_preset: str
+    shown_media: str
+    unshown_media: str
+    orphan_media: str
+    outsider_media: str
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -74,6 +81,10 @@ async def world() -> AsyncIterator[World]:
         try:
             if prisma.is_connected():
                 await prisma.agentpreset.delete_many(where={"userId": {"in": users}})
+                # A listing holds its owner against deletion.
+                await prisma.storelisting.delete_many(
+                    where={"owningUserId": {"in": users}}
+                )
                 await prisma.user.delete_many(where={"id": {"in": users}})
                 await prisma.organization.delete_many(where={"id": {"in": orgs}})
         finally:
@@ -83,9 +94,9 @@ async def world() -> AsyncIterator[World]:
 
 async def _build_world(users: list[str], orgs: list[str]) -> World:
     suffix = uuid.uuid4().hex[:8]
-    owner, member, team_billing, org_billing = [
+    owner, member, team_billing, org_billing, admin_billing = [
         await _user(f"{role}-{suffix}", users)
-        for role in ("owner", "member", "teambill", "orgbill")
+        for role in ("owner", "member", "teambill", "orgbill", "adminbill")
     ]
     personal = {uid: await _personal_org(uid, orgs) for uid in users}
     org = await prisma.organization.create(
@@ -98,6 +109,7 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         (member, {}),
         (team_billing, {}),
         (org_billing, {"isBillingManager": True}),
+        (admin_billing, {"isAdmin": True, "isBillingManager": True}),
     ):
         await prisma.orgmember.create(
             data={"orgId": org.id, "userId": uid, "status": "ACTIVE", **flags}
@@ -114,6 +126,38 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
     owner_graph = await _workflow(owner, org.id, team.id)
     member_graph = await _workflow(member, org.id, team.id)
     billing_graph = await _workflow(team_billing, org.id, team.id)
+    await prisma.profile.create(
+        data={
+            "userId": member,
+            "name": "Member",
+            "username": member,
+            "description": "",
+            "links": [],
+        }
+    )
+    # Each submission gets a graph of its own, because a listing holds its graph
+    # against the deletion the workflow tests below make.
+    shown = await _submission(
+        member, await _workflow(member, org.id, team.id), org.id, "shown.png"
+    )
+    unshown = await _submission(
+        member,
+        await _workflow(member, org.id, team.id),
+        personal[member][0],
+        "unshown.png",
+    )
+    outsider = await _user(f"outsider-{suffix}", users)
+    # Every account owns a personal org, so the subject belongs elsewhere, not nowhere.
+    await _personal_org(outsider, orgs)
+    pointed_elsewhere = await _submission(
+        member,
+        await _workflow(member, org.id, team.id),
+        org.id,
+        "elsewhere.png",
+        media_owner=outsider,
+    )
+    # Generated workflow images take this name, not a stored UUID.
+    orphan = f"/store/submissions/media/{member}/images/agent_{member_graph.id}.jpeg"
     world = World(
         org=org.id,
         team=team.id,
@@ -121,6 +165,7 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         member=member,
         team_billing=team_billing,
         org_billing=org_billing,
+        admin_billing=admin_billing,
         personal=personal,
         owner_graph=owner_graph.id,
         owner_run=await _run(owner, owner_graph, org.id, team.id),
@@ -142,6 +187,10 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
                 }
             )
         ).id,
+        shown_media=shown,
+        unshown_media=unshown,
+        orphan_media=orphan,
+        outsider_media=pointed_elsewhere,
     )
     # What team_billing made above they made as a plain member; an admin has
     # since made billing their only role in the team.
@@ -174,6 +223,41 @@ async def _workflow(user_id: str, org_id: str, team_id: str) -> graph_db.GraphMo
     return await graph_db.create_graph(
         graph, user_id, organization_id=org_id, team_id=team_id
     )
+
+
+async def _submission(
+    user_id: str,
+    graph: graph_db.GraphModel,
+    org_id: str,
+    image: str,
+    media_owner: str | None = None,
+) -> str:
+    """A pending submission of ``org_id``'s showing one private image of
+    ``media_owner``'s, the listing owner's unless another is named; returns the
+    path that serves that image."""
+    media_owner = media_owner or user_id
+    listing = await prisma.storelisting.create(
+        data={
+            "slug": graph.id,
+            "agentGraphId": graph.id,
+            "owningUserId": user_id,
+            "owningOrgId": org_id,
+        }
+    )
+    await prisma.storelistingversion.create(
+        data={
+            "storeListingId": listing.id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "name": "Briefing",
+            "subHeading": "Summarises the week",
+            "description": "",
+            "categories": [],
+            "imageUrls": [submission_media.url(media_owner, "images", image)],
+            "submissionStatus": "PENDING",
+        }
+    )
+    return f"/store/submissions/media/{media_owner}/images/{image}"
 
 
 async def _run(
@@ -225,6 +309,19 @@ def other_services(mocker) -> None:
         )
     mocker.patch("backend.api.features.library.db.add_generated_agent_image")
     mocker.patch("backend.api.features.library.db.schedule_library_agent_embedding")
+
+
+@pytest.fixture
+def private_media(mocker) -> None:
+    """The bytes themselves live in a bucket this test does not reach."""
+    mocker.patch.object(
+        submission_media, "metadata", AsyncMock(return_value={"size": 3})
+    )
+
+    async def media_bytes(*_args):
+        yield b"png"
+
+    mocker.patch.object(submission_media, "stream", media_bytes)
 
 
 async def _call(
@@ -497,6 +594,58 @@ async def test_an_org_billing_manager_is_refused_the_orgs_workflows_and_runs(
             response = await _call(api, method, path, w.org_billing, w.org, team, body)
             assert _refused_by_role(response), (method, path, team, response.text)
     assert await prisma.agentgraph.count(where={"userId": w.org_billing}) == 0
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_private_submission_media_needs_a_role_that_covers_workflows(
+    api, world, private_media
+):
+    """As listing the org's submissions does."""
+    w = world
+    for reader, readable in (
+        (w.owner, True),
+        (w.team_billing, True),
+        (w.admin_billing, True),
+        (w.org_billing, False),
+    ):
+        response = await _call(api, "GET", w.shown_media, reader)
+        assert response.status_code == (200 if readable else 404), reader
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_private_submission_media_is_read_through_the_submission_showing_it(
+    api, world, private_media
+):
+    """Qualifying for one of an owner's submissions is not a key to the rest of
+    their uploads: ``unshown_media`` sits on a listing of the same owner's in an
+    organization these readers do not share with them, and ``orphan_media`` is
+    on no listing at all."""
+    w = world
+    paths = (w.shown_media, w.unshown_media, w.orphan_media)
+    for reader, expected in (
+        (w.member, [200, 200, 200]),
+        (w.owner, [200, 404, 404]),
+        (w.admin_billing, [200, 404, 404]),
+    ):
+        # One assertion over the three, so a widening shows which paths it opened.
+        statuses = [
+            (await _call(api, "GET", path, reader)).status_code for path in paths
+        ]
+        assert statuses == expected, reader
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_submission_shows_a_file_only_of_its_organizations_own_members(
+    api, world, private_media
+):
+    """A version naming a path is not by itself a claim on it: ``outsider_media``
+    is a listing of this organization's whose version names a file belonging to
+    someone who does not belong to the organization."""
+    w = world
+    for reader in (w.owner, w.admin_billing, w.member):
+        assert (
+            await _call(api, "GET", w.outsider_media, reader)
+        ).status_code == 404, reader
 
 
 @pytest.mark.asyncio(loop_scope="session")

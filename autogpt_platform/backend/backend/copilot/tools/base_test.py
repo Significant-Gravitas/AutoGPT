@@ -20,6 +20,7 @@ from backend.copilot.google_data_redaction import (
 from backend.copilot.llm_attribution import set_turn_trace_id
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import SubscriptionTier
+from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.base import (
     _DIGEST_PREVIEW_CHARS,
     _DIGEST_THRESHOLD,
@@ -50,6 +51,7 @@ from backend.copilot.usage_activation import get_ready_usage_state
 from backend.data.pro_activation import UsageActivationState
 from backend.data.subscription_trial import TrialState
 from backend.data.workspace import WorkspaceFile
+from backend.util.exceptions import DatabaseError
 
 
 class _HugeOutputTool(BaseTool):
@@ -786,6 +788,10 @@ class TestEnvelopeEnforcement:
 
         assert result.success is False
         assert tool.ran is False, "the denied tool's body executed anyway"
+        # The report goes back to the turn that delegated it, which must not
+        # pass a refused call on as done (SECRT-3224).
+        assert "did not run" in result.output
+        assert "never report that it happened" in result.output
 
     @pytest.mark.asyncio
     async def test_a_permitted_tool_still_runs(self, monkeypatch):
@@ -858,6 +864,95 @@ class TestRefusalStatus:
         output = await _Refuses().execute("u1", session, "call-1")
 
         assert output.success is not external_caller
+
+
+def _response_models() -> list[type[ToolResponseBase]]:
+    """Every tool response model the tools' own modules define. The registry
+    imports every tool, so each module has defined its models by now."""
+    assert TOOL_REGISTRY
+    found: set[type[ToolResponseBase]] = set()
+    pending = list(ToolResponseBase.__subclasses__())
+    while pending:
+        model = pending.pop()
+        if model not in found:
+            found.add(model)
+            pending.extend(model.__subclasses__())
+    return sorted(
+        (model for model in found if not model.__module__.endswith("_test")),
+        key=lambda model: (model.__module__, model.__name__),
+    )
+
+
+class TestSessionIdForTheCaller:
+    """An External API client's session is made for its one call, so its id
+    means nothing to the client and is left out; chat keeps it."""
+
+    @pytest.mark.parametrize("external_caller", [False, True])
+    @pytest.mark.parametrize("fails", [False, True], ids=["a result", "a failure"])
+    @pytest.mark.asyncio
+    async def test_only_chat_gets_the_session_id(
+        self, external_caller: bool, fails: bool
+    ):
+        session = ChatSession.new("u1", dry_run=False, origin="automation")
+        session.external_caller = external_caller
+
+        output = await _answering_tool(fails).execute("u1", session, "call-1")
+
+        reply = json.loads(output.output)
+        assert reply["type"] == "error"
+        assert reply.get("session_id") == (
+            None if external_caller else session.session_id
+        )
+
+    @pytest.mark.asyncio
+    async def test_after_an_external_call_a_response_names_its_session_again(self):
+        session = ChatSession.new("u1", dry_run=False, origin="automation")
+        session.external_caller = True
+        await _answering_tool(fails=False).execute("u1", session, "call-1")
+
+        later = ErrorResponse(message="Later", session_id="chat-1")
+
+        assert json.loads(later.model_dump_json())["session_id"] == "chat-1"
+
+    @pytest.mark.parametrize(
+        "model", _response_models(), ids=lambda model: model.__name__
+    )
+    def test_a_response_keeps_its_fields_in_the_json_schema(
+        self, model: type[ToolResponseBase]
+    ):
+        """The OpenAPI document and the frontend's types are built from it, and
+        a return annotation on the serializer would replace it."""
+        serialized = model.model_json_schema(mode="serialization")
+        validated = model.model_json_schema(mode="validation")
+        excluded = {name for name, field in model.model_fields.items() if field.exclude}
+
+        assert set(serialized.get("properties", {})) == (
+            set(validated.get("properties", {})) - excluded
+        )
+
+
+def _answering_tool(fails: bool) -> BaseTool:
+    """A tool that answers with its session's id, or raises."""
+
+    class _Answers(BaseTool):
+        @property
+        def name(self) -> str:
+            return "answering_tool"
+
+        @property
+        def description(self) -> str:
+            return "answers"
+
+        @property
+        def parameters(self) -> dict:
+            return {"type": "object", "properties": {}}
+
+        async def _execute(self, user_id, session, **kwargs):
+            if fails:
+                raise RuntimeError("the store is down")
+            return ErrorResponse(message="No", session_id=session.session_id)
+
+    return _Answers()
 
 
 class TestGateEnforcement:
@@ -959,7 +1054,7 @@ class TestGateEnforcement:
         reviews = MagicMock()
         with (
             patch(
-                "backend.copilot.gate.is_feature_enabled",
+                "backend.copilot.gate.get_flag_variant",
                 new=AsyncMock(return_value=False),
             ),
             patch("backend.copilot.gate.chat_rules.get_redis_async", new=redis),
@@ -1111,15 +1206,60 @@ class TestPostHogToolSpans:
         assert email_subject not in repr(properties)
 
     @pytest.mark.asyncio
-    async def test_a_tool_that_answers_with_an_error_failed(self, capture):
-        tool = self._tool(ErrorResponse(message="no such label", session_id="s1"))
+    @pytest.mark.parametrize(
+        "error, reason",
+        [
+            ("missing_url", "missing_url"),
+            ("No label named 'Invoices from Bob'", "ErrorResponse"),
+            ("label_invoices_bob", "ErrorResponse"),
+            (None, "ErrorResponse"),
+        ],
+    )
+    async def test_a_tool_that_answers_with_an_error_failed_with_its_code_only(
+        self, capture, error, reason
+    ):
+        """Only a code a tool declares says why it failed; anything else, even
+        shaped like a code, can quote the user's mail."""
+        tool = self._tool(
+            ErrorResponse(message="no such label", error=error, session_id="s1")
+        )
 
         await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
 
         properties = capture.call_args.args[2]
         assert properties["$ai_is_error"] is True
-        assert "$ai_error" not in properties
-        assert "no such label" not in repr(properties)
+        assert properties["$ai_error"] == reason
+        assert "label" not in repr(properties)
+
+    @pytest.mark.asyncio
+    async def test_a_real_tool_failing_in_its_own_words_sends_only_its_type(
+        self, capture
+    ):
+        store = MagicMock()
+        store.get_store_agents = AsyncMock(side_effect=DatabaseError("invoice_2026"))
+
+        with patch("backend.copilot.tools.agent_search.store_db", return_value=store):
+            result = await TOOL_REGISTRY["find_agent"].execute(
+                "u1", MagicMock(session_id="s1", expert_id=None), "call-1", query="q"
+            )
+
+        assert "invoice_2026" in result.output
+        properties = capture.call_args.args[2]
+        assert properties["$ai_is_error"] is True
+        assert properties["$ai_error"] == "ErrorResponse"
+        assert "invoice_2026" not in repr(properties)
+
+    @pytest.mark.asyncio
+    async def test_a_tool_the_session_disabled_failed_with_that_code(self, capture):
+        tool = self._tool(ToolResponseBase(type=ResponseType.NO_RESULTS, message=""))
+
+        with patch("backend.copilot.tools.base.gate_denied", return_value=True):
+            result = await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
+
+        assert result.success is False
+        properties = capture.call_args.args[2]
+        assert properties["$ai_is_error"] is True
+        assert properties["$ai_error"] == "tool_disabled"
 
     @pytest.mark.asyncio
     async def test_a_call_waiting_for_an_approval_did_not_fail(self, capture):

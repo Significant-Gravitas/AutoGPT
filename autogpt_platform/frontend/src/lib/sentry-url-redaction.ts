@@ -1,29 +1,32 @@
+import { REDACTED, redactCredentialPaths } from "@/lib/credential-paths";
 import type { Breadcrumb, Event } from "@sentry/nextjs";
 
 type SentrySpan = NonNullable<Event["spans"]>[number];
 
-// The backend's marker and rule (backend/util/url_redaction.py): every query
-// value is masked and its key kept, and so is every credential path segment.
-export const REDACTED = "[REDACTED]";
-
 /**
- * Mask the credentials in a URL. A fragment is treated like a query, since in
- * the browser it can hold an `access_token=` too.
+ * Mask the credentials in a URL as the backend does
+ * (backend/util/url_redaction.py): every query value is masked and its key
+ * kept, and so is every credential path segment. A fragment is treated like a
+ * query, since in the browser it can hold an `access_token=` too.
  */
 export function redactURL(url: string): string {
   const start = url.search(/[?#]/);
-  if (start < 0) return redactPath(url);
-  return redactPath(url.slice(0, start) + redactQuery(url.slice(start)));
+  if (start < 0) return redactCredentialPaths(url);
+  return redactCredentialPaths(
+    url.slice(0, start) + redactQuery(url.slice(start)),
+  );
 }
 
 /** Mask the credentials in every URL inside a span description or message. */
 export function redactURLsInText(text: string): string {
-  return redactPath(text.replace(QUERY_IN_TEXT, redactQuery));
+  return redactCredentialPaths(text.replace(QUERY_IN_TEXT, redactQueryInText));
 }
 
 /**
  * An event carries its page as `request.url`, the page before it as Referer,
- * and earlier pages and calls in breadcrumbs and spans.
+ * and earlier pages and calls in breadcrumbs and spans. A server error also
+ * names the request's path and query in its `nextjs` context, and any context
+ * can hold a URL or path in one of its values.
  */
 export function redactEventURLs<T extends Event>(event: T): T {
   redactRequestURLs(event.request);
@@ -32,8 +35,33 @@ export function redactEventURLs<T extends Event>(event: T): T {
   event.breadcrumbs?.forEach(redactBreadcrumbURLs);
   const trace = event.contexts?.trace;
   if (trace?.data) redactAttributeURLs(trace.data);
+  const nextjs = event.contexts?.nextjs;
+  if (typeof nextjs?.request_path === "string") {
+    nextjs.request_path = redactURL(nextjs.request_path);
+  }
+  // Any other context can name a page or a call too: the request logger's
+  // `request_failure.path`, an error's own fields.
+  for (const context of Object.values(event.contexts ?? {})) {
+    if (context) redactURLsInValues(context);
+  }
   event.spans?.forEach(redactSpanURLs);
   return event;
+}
+
+const MAX_CONTEXT_DEPTH = 8;
+
+function redactURLsInValues(values: Record<string, unknown>, depth = 0) {
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value === "string") {
+      values[name] = redactURLsInText(value);
+    } else if (
+      typeof value === "object" &&
+      value !== null &&
+      depth < MAX_CONTEXT_DEPTH
+    ) {
+      redactURLsInValues(value as Record<string, unknown>, depth + 1);
+    }
+  }
 }
 
 export function redactSpanURLs<T extends SentrySpan>(span: T): T {
@@ -113,14 +141,6 @@ function redactHeader(name: string, value: string) {
   return ROUTER_STATE_HEADER.test(name) ? REDACTED : redactURL(value);
 }
 
-// The backend's credential routes, matched anywhere (behind /api/proxy too) and
-// zero-width so stacked prefixes all match; /api/invitations/pending is kept.
-const API_CREDENTIAL_SEGMENT =
-  /(?=(\/api\/(?:integrations\/(?:[^/?\s]+\/)?webhooks|platform-linking\/(?:user-)?tokens|public\/shared(?:\/chats)?|invitations(?!\/pending(?:[/?\s"']|$)))\/)([^/?\s]+))/g;
-// Pages whose own path is the token, at the start of a URL or after a space.
-// /link/slack is static, and a route name like /link/[token] holds no token.
-const PAGE_CREDENTIAL_SEGMENT =
-  /(^|\s)((?:[a-z][a-z\d+.-]*:)?\/\/[^/?#\s]*)?(\/(?:link\/(?!slack(?:[/?#\s]|$))|share\/(?!chat\/\[)(?:chat\/)?))(?!\[)[^/?\s]+/gi;
 const QUERY_ATTRIBUTES = new Set([
   "url.query",
   "url.fragment",
@@ -129,26 +149,22 @@ const QUERY_ATTRIBUTES = new Set([
 ]);
 const HEADER_ATTRIBUTE_PREFIX = "http.request.header.";
 const ROUTER_STATE_HEADER = /next[-_]router[-_]state[-_]tree$/i;
-const QUERY_IN_TEXT = /\?\S+/g;
+const QUERY_IN_TEXT = /[?#](?:[^\s"'<>]|["'](?=[\w&=]))+/g;
 const QUERY_VALUE = /=[^&]*/g;
+
+function redactQueryInText(query: string) {
+  const trailing = query.match(/\)+$/)?.[0].length ?? 0;
+  if (trailing === 0) return redactQuery(query);
+
+  let balance = 0;
+  for (const match of query.matchAll(/[()]/g)) {
+    balance += match[0] === "(" ? 1 : -1;
+  }
+  const closingProseParens = Math.min(trailing, Math.max(0, -balance));
+  const end = query.length - closingProseParens;
+  return redactQuery(query.slice(0, end)) + query.slice(end);
+}
 
 function redactQuery(query: string) {
   return query.replace(QUERY_VALUE, `=${REDACTED}`);
-}
-
-// Built from the spans, as the backend does, so overlapping matches merge.
-function redactPath(text: string) {
-  let redacted = "";
-  let done = 0;
-  for (const match of text.matchAll(API_CREDENTIAL_SEGMENT)) {
-    const start = match.index + match[1].length;
-    const end = start + match[2].length;
-    if (end <= done) continue;
-    redacted += text.slice(done, Math.max(start, done)) + REDACTED;
-    done = end;
-  }
-  return (redacted + text.slice(done)).replace(
-    PAGE_CREDENTIAL_SEGMENT,
-    `$1$2$3${REDACTED}`,
-  );
 }

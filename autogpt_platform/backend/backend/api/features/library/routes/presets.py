@@ -5,10 +5,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, st
 
 from backend.api.features.experts import experts_db
 from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data import graph as graph_db
 from backend.data.execution import ExecutionTrigger, GraphExecutionMeta
 from backend.data.model import CredentialsMetaInput
 from backend.data.tenancy import require_role_where_resource_lives
-from backend.executor.utils import add_graph_execution
+from backend.executor.utils import (
+    _enforce_expert_credential_scope,
+    add_graph_execution,
+)
 from backend.util.exceptions import (
     ExpertRunPausedError,
     WebhookRegistrationError,
@@ -121,13 +125,13 @@ async def create_preset(
     # Errors are answered by the global handlers in rest_api.py: NotFoundError
     # → 404, MissingConfigError → 503, any other ValueError → 400.
     if isinstance(preset, models.LibraryAgentPresetCreatable):
-        return await db.create_preset(
-            user_id,
-            preset,
-            expert_id=await experts_db.resolve_expert_for_graph(
-                user_id, preset.graph_id
-            ),
-        )
+        expert_id = await experts_db.resolve_expert_for_graph(user_id, preset.graph_id)
+        if expert_id:
+            # Its runs would be refused for a key the expert was never granted.
+            await _enforce_expert_credential_scope(
+                user_id, expert_id, preset.credentials
+            )
+        return await db.create_preset(user_id, preset, expert_id=expert_id)
     return await db.create_preset_from_graph_execution(user_id, preset)
 
 
@@ -135,11 +139,26 @@ async def create_preset(
 async def setup_trigger(
     params: models.TriggeredPresetSetupRequest = Body(),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.get_request_context
+    ),
 ) -> models.LibraryAgentPreset:
     """
     Sets up a webhook-triggered `LibraryAgentPreset` for a `LibraryAgent`.
     Returns the correspondingly created `LibraryAgentPreset` with `webhook_id` set.
     """
+    # 404s a workflow the request's org does not see. setup_triggered_preset below
+    # resolves it by owner, so what this adds is a refusal for the caller's other orgs.
+    if not await graph_db.get_graph(
+        params.graph_id,
+        params.graph_version,
+        user_id=user_id,
+        organization_id=ctx.org_id,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workflow #{params.graph_id} not found.",
+        )
     try:
         return await setup_triggered_preset(
             user_id=user_id,
