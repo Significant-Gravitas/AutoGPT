@@ -1968,27 +1968,29 @@ async def get_sub_graphs(
 
     Raises `SubGraphsTooLargeError` when they are past what one read may load.
     """
-    [sub_graphs] = await get_sub_graphs_of_each([graph], client=client)
-    if sub_graphs is None:
-        raise SubGraphsTooLargeError(_TOO_LARGE)
-    return sub_graphs
+    by_position = await get_sub_graphs_of_each([graph], client=client)
+    if 0 not in by_position:
+        raise SubGraphsTooLargeError(_too_large())
+    return by_position[0]
 
 
 async def get_sub_graphs_of_each(
     graphs: Sequence[AgentGraph],
     client: Prisma | None = None,
     include: AgentGraphInclude = AGENT_GRAPH_INCLUDE,
-) -> list[list[AgentGraph] | None]:
+) -> dict[int, list[AgentGraph]]:
     """
     Each graph's sub-graphs, recursively, flattened, in the order of `graphs`.
     Fetched breadth-first with one DB query per level of depth for all `graphs`
     together, so a sub-graph they share (e.g. across versions) is fetched once.
 
-    A graph past what one read may load gets `None` in its place, decided before
-    the level that would pass the bound is fetched, and the rest are still
-    returned: each graph is bounded as a read of it alone would be, so one of
-    them being too large never refuses the others. A caller reading one graph
-    uses `get_sub_graphs`, which raises `SubGraphsTooLargeError` for it.
+    Keyed by each graph's position in `graphs`. A graph past what one read may
+    load is ABSENT, decided before the level that would pass the bound is
+    fetched and reported once; the rest are still there, because each graph is
+    bounded as a read of it alone would be. The absence is a missing key, not a
+    `None`, which `GraphModel.from_db` already reads as "not loaded". A caller
+    reading one graph uses `get_sub_graphs`, which raises
+    `SubGraphsTooLargeError` for it.
     """
     agent_block_id = AgentExecutorBlock().id
     budgets = [SubGraphBudget(user_id=g.userId, graph_id=g.id) for g in graphs]
@@ -2019,6 +2021,8 @@ async def get_sub_graphs_of_each(
         ]
         # Counted by name first, so a level past the bound is never measured.
         for i, (budget, level) in enumerate(zip(budgets, levels)):
+            if i in refused:
+                continue
             try:
                 budget.count_names(len(level))
             except SubGraphsTooLargeError:
@@ -2027,6 +2031,8 @@ async def get_sub_graphs_of_each(
         if unsized := {ref for level in levels for ref in level} - sizes.keys():
             sizes.update(await _sub_graph_sizes(unsized, client))
         for i, (budget, level, done) in enumerate(zip(budgets, levels, counted)):
+            if i in refused:
+                continue
             stored = [ref for ref in level if ref in sizes]
             try:
                 budget.take(sizes[ref] for ref in stored)
@@ -2061,10 +2067,11 @@ async def get_sub_graphs_of_each(
             )
             found[i].update({graph.id: graph for graph in frontiers[i]})
 
-    return [
-        None if i in refused else [g for g in sub_graphs.values() if g.id != root.id]
+    return {
+        i: [g for g in sub_graphs.values() if g.id != root.id]
         for i, (root, sub_graphs) in enumerate(zip(graphs, found))
-    ]
+        if i not in refused
+    }
 
 
 async def foreign_sub_graph_refs(graph: AgentGraph) -> list[tuple[str, int]]:
@@ -2124,12 +2131,18 @@ MAX_SUB_GRAPHS = 200
 MAX_SUB_GRAPH_ROWS = 10_000
 # Node inputs and metadata, and link pin names, as stored.
 MAX_SUB_GRAPH_BYTES = 10 * 1024 * 1024
-_TOO_LARGE = (
-    "This workflow's sub-workflows are too large to load together: at most "
-    f"{MAX_SUB_GRAPHS} sub-workflows, {MAX_SUB_GRAPH_ROWS:,} blocks and "
-    f"connections, and {MAX_SUB_GRAPH_BYTES // 2**20} MB of block settings and "
-    "connection names."
-)
+
+
+def _too_large() -> str:
+    """The refusal, built from the limits in force rather than at import."""
+    return (
+        "This workflow's sub-workflows are too large to load together: at most "
+        f"{MAX_SUB_GRAPHS} sub-workflows, {MAX_SUB_GRAPH_ROWS:,} blocks and "
+        f"connections, and {MAX_SUB_GRAPH_BYTES // 2**20} MB of block settings "
+        "and connection names."
+    )
+
+
 _LIMIT_HIT = "A read hit the sub-workflow bound"
 
 # A stored graph version, with the owner a read looks it up for.
@@ -2173,14 +2186,14 @@ class SubGraphBudget(BaseModel):
         logger.error(
             _LIMIT_HIT,
             extra={
-                "user_id": self.user_id,
+                "graph_owner_id": self.user_id,
                 "graph_id": self.graph_id,
                 "limit": limit,
                 "measured": measured,
                 "cap": cap,
             },
         )
-        raise SubGraphsTooLargeError(_TOO_LARGE)
+        raise SubGraphsTooLargeError(_too_large())
 
 
 async def _sub_graph_sizes(
@@ -2452,8 +2465,10 @@ async def get_graph_all_versions(
 
     if include_subgraphs:
         # A version past the bound is left out rather than refusing the history.
-        with_subs = zip(graph_versions, await get_sub_graphs_of_each(graph_versions))
-        wanted = [(graph, subs) for graph, subs in with_subs if subs is not None]
+        loaded = await get_sub_graphs_of_each(graph_versions)
+        wanted = [
+            (graph, loaded[i]) for i, graph in enumerate(graph_versions) if i in loaded
+        ]
     else:
         wanted = [(graph, None) for graph in graph_versions]
     versions = [GraphModel.from_db(graph, sub_graphs=subs) for graph, subs in wanted]
@@ -3105,18 +3120,21 @@ async def __create_graph(
 
     # Measured as a read of each saved graph will measure it, every sub-workflow
     # included, because the save stores those as graphs of their own and a read
-    # of one walks its own tree; raising here rolls the save back, so nothing is
-    # stored that cannot then be read.
+    # of one walks its own tree; raising here rolls the save back. A reference
+    # to a version not stored yet is counted by name but never sized, so this
+    # bounds what the save itself adds rather than guaranteeing every later read.
     refs_only: AgentGraphInclude = {
         "Nodes": {"where": {"agentBlockId": AgentExecutorBlock().id}}
     }
-    if saved := await AgentGraph.prisma(tx).find_many(
+    saved = await AgentGraph.prisma(tx).find_many(
         where={"OR": [{"id": g.id, "version": g.version} for g in graphs]},
         include=refs_only,
-    ):
-        measured = await get_sub_graphs_of_each(saved, tx, refs_only)
-        if any(sub_graphs is None for sub_graphs in measured):
-            raise SubGraphsTooLargeError(_TOO_LARGE)
+    )
+    # Nothing names a sub-workflow, so there is no tree to walk in the write.
+    if with_refs := [graph for graph in saved if graph.Nodes]:
+        measured = await get_sub_graphs_of_each(with_refs, tx, refs_only)
+        if len(measured) != len(with_refs):
+            raise SubGraphsTooLargeError(_too_large())
 
 
 async def graph_owner_id(graph_id: str, tx: Prisma | None = None) -> str | None:

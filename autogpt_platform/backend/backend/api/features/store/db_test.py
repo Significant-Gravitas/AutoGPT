@@ -15,6 +15,7 @@ from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
     PreconditionFailed,
+    SubGraphsTooLargeError,
 )
 
 from . import categories as store_categories
@@ -1586,6 +1587,38 @@ async def test_get_available_graph_never_carries_picked_files(mocker):
     graph = await db.get_available_graph("slv-1", hide_nodes=False)
 
     assert graph.nodes[0].input_default == {"spreadsheet": None, "range": "A1"}
+
+
+@pytest.mark.asyncio
+async def test_get_available_graph_lets_the_sub_workflow_bound_through(mocker):
+    """The global handlers answer this one with the documented 400, so wrapping
+    it as a DatabaseError would answer 500 and log a second event. Only a
+    caller asking for sub-workflows walks them: the copilot's listing read
+    does, the marketplace outline route does not."""
+    graph_row = prisma.models.AgentGraph(
+        id="g-1",
+        version=1,
+        name="Runs others",
+        description="",
+        userId="publisher",
+        isActive=True,
+        createdAt=datetime.now(),
+        visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        Nodes=[],
+    )
+    listing_client = AsyncMock()
+    listing_client.find_first.return_value = mocker.MagicMock(AgentGraph=graph_row)
+    mocker.patch.object(
+        prisma.models.StoreListingVersion, "prisma", return_value=listing_client
+    )
+    mocker.patch.object(
+        db,
+        "get_sub_graphs",
+        AsyncMock(side_effect=SubGraphsTooLargeError("too large")),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await db.get_available_graph("slv-1", hide_nodes=False, include_subgraphs=True)
 
 
 PRIVATE_URL = "https://storage.googleapis.com/media-bucket/users/owner-id/images"

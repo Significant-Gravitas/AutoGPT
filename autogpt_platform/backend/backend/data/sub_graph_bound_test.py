@@ -284,12 +284,66 @@ async def test_a_hit_is_reported_with_its_measurement(
     ]
     assert hit.getMessage() == "A read hit the sub-workflow bound"
     fields = hit.__dict__
-    assert (fields["limit"], fields["user_id"], fields["cap"]) == (
+    assert (fields["limit"], fields["graph_owner_id"], fields["cap"]) == (
         reported,
         DEFAULT_USER_ID,
         value,
     )
     assert fields["measured"] > fields["cap"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_bound_adds_up_across_sub_workflow_levels(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    # A chain passes the bound without any single level doing so, which is what
+    # tells a budget carried through the walk from one reset on each level.
+    bottom = _values(1)
+    middle = _runs(bottom)
+    upper = _runs(middle)
+    async with _saved(bottom, middle, upper, _runs(upper)) as (*_, root):
+        monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 2)
+        with pytest.raises(SubGraphsTooLargeError):
+            await _read(root)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_refused_workflow_is_reported_once_while_the_others_walk_on(
+    server: SpinTestServer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    # A refused workflow keeps its over-limit totals, so re-checking it on each
+    # later level would report it once per level of whatever else is still
+    # being walked, and raise where the walk has already moved on.
+    async with _saved(_values(3), _values(3)) as (left, right):
+        bottom = _values(1)
+        middle = _runs(bottom)
+        async with _saved(bottom, middle, _runs(middle), _runs(left, right)) as (
+            *_,
+            deep_root,
+            wide_root,
+        ):
+            rows = await AgentGraph.prisma().find_many(
+                where={
+                    "OR": [
+                        {"id": wide_root.id, "version": wide_root.version},
+                        {"id": deep_root.id, "version": deep_root.version},
+                    ]
+                },
+                include=graph_db.AGENT_GRAPH_INCLUDE,
+            )
+            rows.sort(key=lambda row: row.id != wide_root.id)
+            # The wide one is over on rows at its first level; the deep one
+            # stays under it for both of the levels it walks.
+            monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", 4)
+            caplog.clear()
+            with caplog.at_level(logging.ERROR, logger=graph_db.__name__):
+                loaded = await graph_db.get_sub_graphs_of_each(rows)
+
+    assert 0 not in loaded
+    assert [graph.id for graph in loaded[1]] == [middle.id, bottom.id]
+    assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1
 
 
 async def _read(graph: Graph):
