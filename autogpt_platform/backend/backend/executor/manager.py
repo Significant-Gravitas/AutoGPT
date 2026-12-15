@@ -743,7 +743,8 @@ async def execute_node(
 
             credentials_meta = input_type(**field_value)
             field_info = credential_fields_info[field_name]
-            if not credentials_fit_field(credentials_meta, field_info):
+            # A simulated step never runs the block, so it never uses the key.
+            if not simulate and not credentials_fit_field(credentials_meta, field_info):
                 raise ValueError(
                     f"Credentials #{credentials_meta.id} in field '{field_name}' are "
                     "not of a provider and type this block takes."

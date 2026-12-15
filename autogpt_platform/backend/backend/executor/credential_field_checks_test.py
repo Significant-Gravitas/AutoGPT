@@ -79,17 +79,22 @@ async def test_creating_a_run_refuses_an_sdk_step_whose_credentials_dont_fit(
         assert errors["node-1"]["credentials"] == CRED_ERR_INVALID_TYPE_MISMATCH
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
 @FIT_CASES
 @pytest.mark.asyncio
 async def test_an_sdk_step_whose_credentials_dont_fit_fails_when_it_runs(
-    cred_id: str, provider: str, cred_type: str, fits: bool
+    cred_id: str, provider: str, cred_type: str, fits: bool, dry_run: bool
 ):
     key = _stored(cred_id, provider, cred_type)
     inputs = {"credentials": {"id": cred_id, "provider": provider, "type": cred_type}}
 
-    run, stats, status = await _execute(AirtableListBasesBlock(), inputs, key)
+    run, stats, status = await _execute(AirtableListBasesBlock(), inputs, key, dry_run)
 
-    if fits:
+    if dry_run:
+        # A dry run simulates every step, and the simulation uses no key.
+        assert status == ExecutionStatus.COMPLETED
+        run.assert_called_once()
+    elif fits:
         run.assert_called_once()
         assert run.call_args.kwargs["credentials"] is key
     else:
@@ -161,10 +166,13 @@ def _defaulted_key_block() -> GithubCommentBlock:
 
 
 async def _execute(
-    block: AnyBlockSchema, inputs: dict, stored: Credentials | None
+    block: AnyBlockSchema,
+    inputs: dict,
+    stored: Credentials | None,
+    dry_run: bool = False,
 ) -> tuple[AsyncMock, NodeExecutionStats, ExecutionStatus]:
     """Run one node through the executor, with the stored credential and the
-    block's ``run`` stubbed."""
+    block's ``run``, or in a dry run its simulation, stubbed."""
 
     async def _run(*_args, **_kwargs):
         yield "done", True
@@ -181,6 +189,7 @@ async def _execute(
         patch("backend.data.graph.get_block", return_value=block),
         patch("backend.executor.utils.get_block", return_value=block),
         patch.object(type(block), "run", run),
+        patch("backend.executor.manager.simulate_block", run),
         patch(
             "backend.executor.manager.async_update_node_execution_status",
             new=AsyncMock(),
@@ -197,7 +206,9 @@ async def _execute(
                 node_id="node-1",
                 block_id=block.id,
                 inputs=dict(inputs),
-                execution_context=ExecutionContext(root_execution_id="graph-exec-1"),
+                execution_context=ExecutionContext(
+                    root_execution_id="graph-exec-1", dry_run=dry_run
+                ),
             ),
             node_exec_progress=NodeExecutionProgress(),
             stats=stats,
