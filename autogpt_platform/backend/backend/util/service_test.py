@@ -1919,6 +1919,9 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "PlatformLinkUnconfirmedError",
     "PreconditionFailed",
     "RaisedExpertLifetimeLimitExceededError",
+    # A removal that couldn't give the membership back: the person who made
+    # it is sent to support, since asking again can't finish it.
+    "RemovalUnfinishedError",
     # A request refused at admission: its caller is told to come back, not
     # retried by the client.
     "RequestSlotUnavailableError",

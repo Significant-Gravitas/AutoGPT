@@ -1,13 +1,15 @@
 """A membership, role, team or organization change waits a bounded time for its
 locks (`backend.data.tenancy.CHANGE_LOCK_TIMEOUT`), once for all of them, then
-answers busy, so the writes Postgres queues behind it never wait long."""
+answers busy, so the writes Postgres queues behind it never wait long. Only
+the time its lock statements wait counts, which the tests count on a clock of
+their own, not the time it spends between them."""
 
 import asyncio
 from datetime import timedelta
+from typing import LiteralString, cast
 from uuid import uuid4
 
 import pytest
-from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prisma import Prisma
 
 from backend.data import tenancy
@@ -36,18 +38,6 @@ async def _until_it_waits_for_a_lock(pid: int) -> None:
             "SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1", pid
         )
         if rows and rows[0]["wait_event_type"] == "Lock":
-            return
-        await asyncio.sleep(0.02)
-
-
-async def _until_blocked_by(pid: int, holder: int, change: asyncio.Task) -> None:
-    """Until the session *pid* waits on a lock *holder* holds, read live from
-    Postgres, or *change* has ended."""
-    while not change.done():
-        rows = await prisma.query_raw(
-            "SELECT $2::int = ANY(pg_blocking_pids($1::int)) AS blocked", pid, holder
-        )
-        if rows and rows[0]["blocked"]:
             return
         await asyncio.sleep(0.02)
 
@@ -146,69 +136,124 @@ async def test_a_change_answers_busy_at_its_bound_and_the_writes_behind_it_go_on
     assert (written, request_still_holds) == ("written", True)
 
 
-async def test_a_change_waits_one_bound_for_all_of_its_locks(
+class _Clock:
+    """Stands in for the clock a change's lock waits are counted on
+    (`tenancy._monotonic`): it moves only when told to."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _Recording:
+    """A transaction a change takes its locks on, through which each lock
+    statement says how long it may wait (its bound, in milliseconds), and
+    takes *each_statement* seconds of *clock*'s time. Anything else goes
+    straight to the transaction."""
+
+    def __init__(self, tx: Prisma, clock: _Clock, each_statement: float) -> None:
+        self.tx = tx
+        self.clock = clock
+        self.each_statement = each_statement
+        self.bounds: list[int] = []
+
+    async def execute_raw(self, query: str, *args: object) -> int:
+        if "set_config('lock_timeout'" in query:
+            self.bounds.append(int(str(args[1])))
+            self.clock.now += self.each_statement
+        return await self.tx.execute_raw(cast(LiteralString, query), *args)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.tx, name)
+
+
+def _recording(tx: Prisma, clock: _Clock, each_statement: float) -> Prisma:
+    return cast(Prisma, _Recording(tx, clock, each_statement))
+
+
+def _bounds(client: Prisma) -> list[int]:
+    return cast(_Recording, client).bounds
+
+
+async def _three_lock_statements(client: Prisma, org: str, team: str, member: str):
+    """A change's locks in three statements: the member's, the organization's,
+    then the team's."""
+    await tenancy.lock_live_org_membership_scope(client, org, member)
+    await tenancy.lock_live_team_scope(client, team)
+
+
+async def test_each_lock_statement_of_a_change_waits_only_what_is_left(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A change takes its locks one statement after another: the member's,
-    the organization's, then the team's, each held here by a request that
-    lets go once the change has waited on it for most of the bound. The
-    statements share one bound, so the change gives up waiting on the second,
-    before it reaches the third; with a bound for each, it would have taken
-    all three, the writes behind it waiting nearly three bounds."""
-    bound = timedelta(seconds=6)
-    monkeypatch.setattr(tenancy, "CHANGE_LOCK_TIMEOUT", bound)
-    org, team, actor = (f"busy-{part}-{uuid4()}" for part in ("org", "team", "actor"))
-    held = [
-        _Held(f"tenancy:org-user:{org}:{actor}"),
-        _Held(f"tenancy:org:{org}"),
-        _Held(f"tenancy:team:{team}"),
-    ]
-    change_pid, started = 0, asyncio.Event()
+    """Each of a change's lock statements waits 3 s of its 5: the second
+    may wait the 2 s left, and the third, with none left, still takes the
+    team's lock, which nobody holds."""
+    clock = _Clock()
+    monkeypatch.setattr(tenancy, "_monotonic", clock)
+    org, team, member = (f"free-{part}-{uuid4()}" for part in ("org", "team", "member"))
 
-    async def change() -> object:
-        nonlocal change_pid
-        async with prisma.tx(timeout=_TRANSACTION) as tx:
-            change_pid = await _pid(tx)
-            started.set()
-            return await tenancy.lock_live_org_or_team_permission_scope(
-                tx,
-                actor,
-                org,
-                team,
-                OrgAction.MANAGE_WORKSPACES,
-                TeamAction.MANAGE_MEMBERS,
-            )
+    async with prisma.tx(timeout=_TRANSACTION) as tx:
+        client = _recording(tx, clock, each_statement=3.0)
+        await _three_lock_statements(client, org, team, member)
 
-    for request in held:
-        await request.start()
-    changing = asyncio.create_task(change())
-    let_go = 0
+    assert _bounds(client) == [5000, 2000, 1]
+
+
+async def test_a_change_with_no_wait_left_answers_busy_at_a_held_lock(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """As above, but a request holds the team's lock: the third statement,
+    with no wait left, tries it once and answers busy, without waiting."""
+    clock = _Clock()
+    monkeypatch.setattr(tenancy, "_monotonic", clock)
+    org, team, member = (f"held-{part}-{uuid4()}" for part in ("org", "team", "member"))
+    held = _Held(f"tenancy:team:{team}")
+    await held.start()
     try:
-        async with asyncio.timeout(120):
-            await started.wait()
-            for request in held:
-                await _until_blocked_by(change_pid, request.pid, changing)
-                await asyncio.sleep(0.6 * bound.total_seconds())
-                if changing.done():
-                    break
-                request.let_go()
-                let_go += 1
-            outcome = (await asyncio.gather(changing, return_exceptions=True))[0]
+        async with prisma.tx(timeout=_TRANSACTION) as tx:
+            client = _recording(tx, clock, each_statement=3.0)
+            with pytest.raises(OrganizationBusyError):
+                await _three_lock_statements(client, org, team, member)
     finally:
-        for request in held:
-            await request.ended()
-        changing.cancel()
-        await asyncio.gather(changing, return_exceptions=True)
+        await held.ended()
 
-    assert (type(outcome).__name__, let_go) == ("OrganizationBusyError", 1)
+    assert _bounds(client) == [5000, 2000, 1]
 
 
-async def test_a_change_that_has_its_locks_keeps_its_transactions_lock_timeout():
+async def test_work_between_a_changes_lock_statements_spends_none_of_its_wait(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A change that takes a minute of work between its lock statements, and
+    waits for no lock, still has its whole wait at its last one: only lock
+    waits count, so a slow change meets no busy answer nobody caused."""
+    clock = _Clock()
+    monkeypatch.setattr(tenancy, "_monotonic", clock)
+    org, team, member = (f"slow-{part}-{uuid4()}" for part in ("org", "team", "member"))
+
+    async with prisma.tx(timeout=_TRANSACTION) as tx:
+        client = _recording(tx, clock, each_statement=0.0)
+        await tenancy.lock_live_org_membership_scope(client, org, member)
+        clock.now += 60
+        await tenancy.lock_live_team_scope(client, team)
+
+    assert _bounds(client) == [5000, 5000, 5000]
+
+
+@pytest.mark.parametrize("members", [1, 3])
+async def test_a_change_that_has_its_locks_keeps_its_transactions_lock_timeout(
+    members: int,
+):
     """The bound is the lock statements' alone: once the change has its locks,
-    its transaction waits for any other lock as it would have."""
+    one person's or several people's in one statement, its transaction waits
+    for any other lock as it would have."""
+    org = f"free-org-{uuid4()}"
     async with prisma.tx(timeout=_TRANSACTION) as tx:
         await tx.query_raw("SELECT set_config('lock_timeout', '7s', true)")
-        await tenancy.lock_live_org_scope(tx, f"free-org-{uuid4()}")
+        await tenancy.lock_live_org_membership_scopes(
+            tx, org, [f"member-{uuid4()}" for _ in range(members)]
+        )
         rows = await tx.query_raw("SELECT current_setting('lock_timeout') AS t")
 
     assert rows[0]["t"] == "7s"

@@ -9,9 +9,8 @@ tests need for Postgres."""
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Coroutine
-from contextlib import asynccontextmanager
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any, Literal, LiteralString
 from unittest.mock import AsyncMock
 
 import prisma.models
@@ -24,7 +23,7 @@ from backend.api.features.orgs import member_removal, team_db
 from backend.data import tenancy
 from backend.data.db import prisma as db_client
 from backend.data.user import get_or_create_user
-from backend.util.exceptions import OrganizationBusyError
+from backend.util.exceptions import REMOVAL_UNFINISHED_MESSAGE, OrganizationBusyError
 
 pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
@@ -107,25 +106,25 @@ class _HeldScope:
 
 
 class _Refusals:
-    """The busy refusals of the changes' lock waits
-    (`tenancy._waiting_at_most_for_a_change`), counted as they happen."""
+    """The busy refusals of the changes' lock statements
+    (`tenancy._take_a_changes_locks`), counted as they happen."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.count = 0
         self.first = asyncio.Event()
-        counted_wait = tenancy._waiting_at_most_for_a_change
+        counted = tenancy._take_a_changes_locks
 
-        @asynccontextmanager
-        async def counting(client: Prisma, scope: str) -> AsyncIterator[None]:
+        async def counting(
+            client: Prisma, lock: LiteralString, keys: list[str]
+        ) -> None:
             try:
-                async with counted_wait(client, scope):
-                    yield
+                await counted(client, lock, keys)
             except OrganizationBusyError:
                 self.count += 1
                 self.first.set()
                 raise
 
-        monkeypatch.setattr(tenancy, "_waiting_at_most_for_a_change", counting)
+        monkeypatch.setattr(tenancy, "_take_a_changes_locks", counting)
 
 
 def _removal(
@@ -157,11 +156,13 @@ async def _remove_while_held(
     monkeypatch: pytest.MonkeyPatch,
     *,
     schedules_left: bool,
+    held_to_the_end: bool = False,
 ) -> tuple[str, str, str, BaseException | None, int]:
     """Remove the member while a request holds the organization's scope from
-    the moment their part is cleared until the first busy refusal after it.
-    Returns the organization, the team, the member, what the removal raised,
-    and how many refusals there were."""
+    the moment their part is cleared until the first busy refusal after it,
+    or, *held_to_the_end*, until the removal has ended. Returns the
+    organization, the team, the member, what the removal raised, and how
+    many refusals there were."""
     # Short, so each refusal comes quickly; a refusal releases the holder.
     monkeypatch.setattr(tenancy, "CHANGE_LOCK_TIMEOUT", timedelta(seconds=1))
     org, team, owner, member = await _shared_organization(people)
@@ -179,8 +180,9 @@ async def _remove_while_held(
     removing = asyncio.create_task(_removal(removal, org, team, owner, member))
     try:
         async with asyncio.timeout(30):
-            await refusals.first.wait()
-            await held.let_go()
+            if not held_to_the_end:
+                await refusals.first.wait()
+                await held.let_go()
             raised = (await asyncio.gather(removing, return_exceptions=True))[0]
     finally:
         await held.let_go()
@@ -224,3 +226,25 @@ async def test_a_failed_removal_whose_undo_meets_a_busy_organization_still_undoe
         refusals >= 1,
         await _membership(removal, org, team, member),
     ) == (repr(ValueError("They own schedules")), True, "ACTIVE")
+
+
+@pytest.mark.parametrize("removal", ["organization", "team"])
+async def test_a_failed_removal_whose_undo_stays_busy_is_left_unfinished(
+    removal: Removal, people: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    """The member's part is cleared, then the removal fails; a request holds
+    the organization's scope for as long as the undo may ask again. The undo
+    gives up: the membership is left suspended, and the removal answers that
+    it didn't finish, sending the person to support, since asking again
+    can't finish a removal from a suspended membership."""
+    monkeypatch.setattr(member_removal, "FINISHING_BUSY_LIMIT", timedelta(seconds=2))
+    org, team, member, raised, refusals = await _remove_while_held(
+        removal, people, monkeypatch, schedules_left=True, held_to_the_end=True
+    )
+
+    assert (
+        type(raised).__name__,
+        str(raised),
+        refusals >= 1,
+        await _membership(removal, org, team, member),
+    ) == ("RemovalUnfinishedError", REMOVAL_UNFINISHED_MESSAGE, True, "SUSPENDED")

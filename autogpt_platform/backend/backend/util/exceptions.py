@@ -457,6 +457,23 @@ class OrganizationBusyError(Exception):
         super().__init__(message)
 
 
+REMOVAL_UNFINISHED_MESSAGE = (
+    "This removal didn't finish. Contact support to restore the membership."
+)
+
+
+class RemovalUnfinishedError(Exception):
+    """A member's removal failed after their part was cleared, and their
+    membership couldn't be given back while the organization stayed busy:
+    it is left suspended (`backend.api.features.orgs.member_removal`). A
+    removal starts only from an active membership, so asking again can't
+    finish it; support can give the membership back (HTTP 500). Its message
+    is written for the person who made the change."""
+
+    def __init__(self, message: str = REMOVAL_UNFINISHED_MESSAGE):
+        super().__init__(message)
+
+
 class ScopeLocksBusyError(DatabaseError):
     """A call outside a request waited too long for a lock its check needs
     (`backend.data.tenancy.OUTSIDE_REQUEST_LOCK_TIMEOUT`): a membership,

@@ -11,8 +11,10 @@ from backend.api.utils import exceptions
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.util.exceptions import (
     ORGANIZATION_BUSY_MESSAGE,
+    REMOVAL_UNFINISHED_MESSAGE,
     MissingConfigError,
     OrganizationBusyError,
+    RemovalUnfinishedError,
 )
 from backend.util.service import UnhealthyServiceError
 
@@ -35,6 +37,10 @@ def _client(**handler_options: bool) -> fastapi.testclient.TestClient:
     @app.get("/busy")
     async def busy() -> None:
         raise OrganizationBusyError()
+
+    @app.get("/unfinished")
+    async def unfinished() -> None:
+        raise RemovalUnfinishedError()
 
     add_exception_handlers(app, **handler_options)
     return fastapi.testclient.TestClient(app, raise_server_exceptions=False)
@@ -111,3 +117,19 @@ def test_a_change_the_organization_was_too_busy_for_says_to_try_again(
         503,
         ORGANIZATION_BUSY_MESSAGE,
     )
+
+
+@pytest.mark.parametrize("server_error_detail", [False, True])
+def test_a_removal_left_unfinished_says_to_contact_support(
+    server_error_detail: bool,
+) -> None:
+    """A removal whose membership couldn't be given back: a 500 whose detail
+    is written for the person who made it, and doesn't invite a retry, which
+    can't finish it."""
+    response = _client(server_error_detail=server_error_detail).get("/unfinished")
+
+    assert (response.status_code, response.json()["detail"]) == (
+        500,
+        REMOVAL_UNFINISHED_MESSAGE,
+    )
+    assert "try again" not in REMOVAL_UNFINISHED_MESSAGE.lower()
