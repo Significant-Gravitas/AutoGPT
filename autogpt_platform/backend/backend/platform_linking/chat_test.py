@@ -1,7 +1,6 @@
 """Tests for chat-turn orchestration — esp. the duplicate-message guard."""
 
 import asyncio
-import contextlib
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -21,13 +20,18 @@ from backend.data.acting_for import (
     acting_for_headers,
 )
 from backend.data.db_accessors import PlatformLinkOwnerGuard
+from backend.data.scoped_writes import ScopedWriteRefused
 from backend.util.exceptions import (
     DuplicateChatMessageError,
     NotFoundError,
     PlatformLinkUnconfirmedError,
 )
 from backend.util.service import EXCEPTION_MAPPING
-from backend.util.testing import DroppedCancel, cancel_left_running
+from backend.util.testing import (
+    DroppedCancel,
+    cancel_left_running,
+    no_local_database,
+)
 
 from .chat import (
     _link_still_owned,
@@ -77,24 +81,6 @@ def _mock_live_tenant_access():
             new=AsyncMock(return_value=("platform", None)),
         ),
     ):
-        yield
-
-
-@contextlib.contextmanager
-def _no_database():
-    """This process's Prisma client as the platform-linking service and the
-    bot have it: never connected (`AppService.lifespan` connects Redis only).
-    Any use of it inside fails the test, so a check made locally, from
-    `backend.data.tenancy`, instead of over RPC can't pass."""
-    from backend.data import db
-
-    def touched(*_args, **_kwargs):
-        raise AssertionError("Prisma was used in a process with no database")
-
-    with contextlib.ExitStack() as stack:
-        for name in ("tx", "query_raw", "execute_raw", "query_first", "_execute"):
-            if hasattr(db.prisma, name):
-                stack.enter_context(patch.object(db.prisma, name, new=touched))
         yield
 
 
@@ -474,7 +460,7 @@ class TestStartChatTurn:
                 "backend.platform_linking.chat.dispatch_turn", new=AsyncMock()
             ) as dispatched,
         ):
-            with _no_database():
+            with no_local_database():
                 handle = await start_chat_turn(_request())
 
         assert handle.session_id == "sess-org"
@@ -612,6 +598,38 @@ class TestStartChatTurn:
         assert handle.denial.reason == "organizations_off"
         gate.assert_awaited_once_with("owner-1", "company-org", "company-team")
         created.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_message_write_the_database_manager_refuses_is_not_found(
+        self, turn_slot
+    ):
+        """The check before the message write passed, and the access went
+        before it: the database manager refuses the write in its own call.
+        The bot hears what the check would have said, and nothing is
+        dispatched."""
+        db_mock = MagicMock(find_user_link_owner=AsyncMock(return_value="owner-1"))
+        session = MagicMock(session_id="sess-new", organization_id=None, team_id=None)
+        dispatched = AsyncMock()
+        with (
+            patch(
+                "backend.platform_linking.chat.platform_linking_db",
+                return_value=db_mock,
+            ),
+            patch(
+                "backend.platform_linking.chat.create_chat_session",
+                new=AsyncMock(return_value=session),
+            ),
+            patch(
+                "backend.platform_linking.chat.append_and_save_message",
+                new=AsyncMock(
+                    side_effect=ScopedWriteRefused("workspace_access_revoked")
+                ),
+            ),
+            patch("backend.platform_linking.chat.dispatch_turn", new=dispatched),
+            pytest.raises(NotFoundError, match="no longer available"),
+        ):
+            await start_chat_turn(_request())
+        dispatched.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_happy_path_dispatches_inside_the_held_slot(self, turn_slot):
@@ -1230,7 +1248,7 @@ class TestListUserChats:
             ),
             patch("backend.platform_linking.chat.get_user_sessions", new=get_sessions),
         ):
-            with _no_database():
+            with no_local_database():
                 listed = await list_user_chats(Platform.DISCORD, "pu1")
         assert listed.total == 0
         assert get_sessions.await_args.kwargs["organization_id"] == "personal-org"
@@ -1301,12 +1319,33 @@ class TestUploadWorkspaceFile:
             return MagicMock(id="file-1")
 
         p1, p2, p3 = self._patches(AsyncMock(side_effect=written))
-        with p1, p2, p3, _no_database():
+        with p1, p2, p3, no_local_database():
             result = await upload_workspace_file(self._req())
         assert (result.file_id, result.error) == ("file-1", None)
         assert [_scope_of(headers) for headers in sent_with] == [
             ("owner-1", "personal-org", "default-team", "create")
         ]
+
+    @pytest.mark.asyncio
+    async def test_an_upload_the_owner_may_no_longer_make_is_refused(self):
+        """The owner's access went before the file was written: refused as
+        a session that no longer exists, and nothing is written."""
+        write = AsyncMock(return_value=MagicMock(id="file-1"))
+        p1, p2, p3 = self._patches(write)
+        with (
+            p1,
+            p2,
+            p3,
+            patch(
+                "backend.platform_linking.chat.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=False)
+                ),
+            ),
+            pytest.raises(NotFoundError, match="no longer exists"),
+        ):
+            await upload_workspace_file(self._req())
+        write.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_success_returns_file_id(self):
@@ -1561,7 +1600,8 @@ class TestEnsureChatSession:
                 new=AsyncMock(return_value=True),
             ),
             patch(
-                "backend.platform_linking.chat._may", new=AsyncMock(return_value=True)
+                "backend.platform_linking.chat._has_live_access",
+                new=AsyncMock(return_value=True),
             ),
             patch(
                 "backend.platform_linking.chat._turn_tenancy",

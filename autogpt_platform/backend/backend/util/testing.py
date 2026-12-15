@@ -6,8 +6,8 @@ import asyncio
 import selectors
 import socket
 from asyncio import open_connection
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
 from functools import cache
 from typing import Any, NoReturn, Self, TypeVar
 from unittest.mock import patch
@@ -70,6 +70,33 @@ async def unreachable_tcp_endpoints(
             break
         await asyncio.sleep(0.5)
     return [f"{name} at {host}:{port}" for name, (host, port) in waiting.items()]
+
+
+# The Prisma client methods every database use goes through.
+_PRISMA_ENTRY_POINTS = ("tx", "query_raw", "execute_raw", "query_first", "_execute")
+
+
+@contextmanager
+def no_local_database() -> Iterator[None]:
+    """This process's Prisma client as the platform-linking service and the
+    bot have it: never connected (`AppService.lifespan` connects Redis only).
+    Any use of it inside fails the test, so a check made locally, from
+    `backend.data.tenancy`, instead of over RPC can't pass. Each method it
+    stands in for must exist: one that Prisma renamed would be left to work,
+    and the test would prove nothing."""
+    from backend.data import db
+
+    def touched(*_args, **_kwargs):
+        raise AssertionError("Prisma was used in a process with no database")
+
+    with ExitStack() as stack:
+        for name in _PRISMA_ENTRY_POINTS:
+            if not hasattr(db.prisma, name):
+                raise AssertionError(
+                    f"Prisma has no {name} to stand in for: update no_local_database"
+                )
+            stack.enter_context(patch.object(db.prisma, name, new=touched))
+        yield
 
 
 class Rendezvous:

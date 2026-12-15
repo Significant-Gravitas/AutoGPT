@@ -52,6 +52,7 @@ from backend.data.db_accessors import (
 )
 from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
+from backend.data.scoped_writes import ScopedWriteRefused
 from backend.data.tenancy import ResourceAccess
 from backend.data.user import is_user_banned
 from backend.util.exceptions import (
@@ -305,7 +306,7 @@ async def resolve_chat_owner(request: BotChatRequest) -> str:
     )
 
 
-async def _may(
+async def _has_live_access(
     user_id: str,
     organization_id: str | None,
     team_id: str | None,
@@ -413,7 +414,7 @@ async def upload_workspace_file(
     try:
 
         async def write_upload():
-            if not await _may(owner_user_id, org_id, team_id, "create"):
+            if not await _has_live_access(owner_user_id, org_id, team_id, "create"):
                 raise NotFoundError(
                     "The session for the uploaded files no longer exists."
                 )
@@ -503,7 +504,7 @@ async def _reusable_session(
             session = None
     if session is None:
         return _SessionPlace(session=None, organization_id=org_id, team_id=team_id)
-    if not await _may(
+    if not await _has_live_access(
         owner_user_id, session.organization_id, session.team_id, "execute"
     ):
         raise NotFoundError("The selected workspace is no longer available.")
@@ -522,7 +523,7 @@ async def _new_session(
 ) -> ChatSession:
     """A new session for a bot conversation, in the owner's default team
     (`_reusable_session`)."""
-    if not await _may(owner_user_id, org_id, team_id, "create"):
+    if not await _has_live_access(owner_user_id, org_id, team_id, "create"):
         raise NotFoundError("The selected workspace is no longer available.")
     llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
         owner_user_id
@@ -686,7 +687,7 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
         session_id = session.session_id
         model, notice = await resolve_turn_model(owner_user_id, request.model, session)
 
-        if not await _may(
+        if not await _has_live_access(
             owner_user_id, session.organization_id, session.team_id, "execute"
         ):
             raise NotFoundError("The selected workspace is no longer available.")
@@ -702,6 +703,12 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
                     )
             except ConcurrentTurnLimitError as exc:
                 return _busy_handle(owner_user_id, inflight_cap, used=exc.used)
+            except ScopedWriteRefused as refused:
+                # The check above passed, and the access went before the
+                # message was written: answered as that check would have.
+                raise NotFoundError(
+                    "The selected workspace is no longer available."
+                ) from refused
 
         logger.info(
             f"Bot chat turn started: {request.platform.value} "
@@ -929,7 +936,7 @@ async def list_user_chats(
 
     async def list_linked_chats() -> ListUserChatsResponse:
         org_id, team_id = await _default_scope(owner_user_id)
-        if not await _may(owner_user_id, org_id, team_id, "view"):
+        if not await _has_live_access(owner_user_id, org_id, team_id, "view"):
             raise NotFoundError("The selected workspace is no longer available.")
         sessions, total = await get_user_sessions(
             owner_user_id,

@@ -15,6 +15,7 @@ from backend.platform_linking.models import (
     WorkspaceUploadResult,
 )
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
+from backend.util.testing import no_local_database
 
 from .adapters.base import (
     ChannelType,
@@ -112,24 +113,6 @@ def _api(*, server_linked: bool = True, user_linked: bool = True) -> MagicMock:
 
     api.stream_chat = _empty_stream
     return api
-
-
-@contextlib.contextmanager
-def _no_database():
-    """This process's Prisma client as the bot has it: never connected
-    (`AppService.lifespan` connects Redis only). Any use of it inside fails
-    the test, so a check made locally, from `backend.data.tenancy`, instead
-    of over RPC can't pass."""
-    from backend.data import db
-
-    def touched(*_args, **_kwargs):
-        raise AssertionError("Prisma was used in a process with no database")
-
-    with contextlib.ExitStack() as stack:
-        for name in ("tx", "query_raw", "execute_raw", "query_first", "_execute"):
-            if hasattr(db.prisma, name):
-                stack.enter_context(patch.object(db.prisma, name, new=touched))
-        yield
 
 
 def _chat_session(title: str | None):
@@ -1074,7 +1057,7 @@ class TestBatching:
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
-            _no_database(),
+            no_local_database(),
         ):
             await handler._stream_batch(
                 [PendingMessage(username="Bently", user_id="u1", text="hi")],
