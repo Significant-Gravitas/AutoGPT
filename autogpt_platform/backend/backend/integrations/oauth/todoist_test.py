@@ -125,11 +125,13 @@ def _credentials() -> OAuth2Credentials:
 
 
 def _mock_todoist(mocker: MockerFixture, token_payload: dict) -> MagicMock:
-    # GET /api/v1/user answers a UserSyncView, with `email` at the top level.
+    def token_endpoint(url: str, **_kwargs) -> MagicMock:
+        payload = token_payload if url == TodoistOAuthHandler.TOKEN_URL else {}
+        return MagicMock(json=MagicMock(return_value=payload))
+
     client = MagicMock(
-        post=AsyncMock(
-            return_value=MagicMock(json=MagicMock(return_value=token_payload))
-        ),
+        post=AsyncMock(side_effect=token_endpoint),
+        # GET /api/v1/user answers a UserSyncView, with `email` at the top level.
         get=AsyncMock(
             return_value=MagicMock(json=MagicMock(return_value={"email": "e@x.io"}))
         ),
