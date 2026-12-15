@@ -99,7 +99,8 @@ async def test_a_removed_members_runs_in_the_org_are_stopped_once_they_are_out(
 
     monkeypatch.setattr(member_runs, "stop_graph_execution", stop)
 
-    response = await _as_owner(owner, org.id).delete(f"/orgs/{org.id}/members/{member}")
+    async with _as_owner(owner, org.id) as client:
+        response = await client.delete(f"/orgs/{org.id}/members/{member}")
 
     assert response.status_code == 204, response.text
     # Seen from outside the removal's transaction: it had committed by then.

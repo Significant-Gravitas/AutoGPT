@@ -1,10 +1,12 @@
 """DB-backed: the IDs of a user's runs in an org, filtered by status."""
 
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 
 import prisma.models
 import pytest
+import pytest_asyncio
 
 from backend.data.execution import ExecutionStatus, get_graph_execution_ids
 
@@ -13,48 +15,51 @@ START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_ids_of_a_users_runs_by_org_and_status(server):
+async def test_ids_of_a_users_runs_by_org_and_status(server, users: list[str]):
     org_id, other_org_id = str(uuid.uuid4()), str(uuid.uuid4())
-    user_id, graph_id = await _user_with_graph()
-    other_user_id, other_graph_id = await _user_with_graph()
+    user_id, graph_id = await _user_with_graph(users)
+    other_user_id, other_graph_id = await _user_with_graph(users)
+
+    queued = await _run(user_id, graph_id, org_id, ExecutionStatus.QUEUED, 1)
+    running = await _run(user_id, graph_id, org_id, ExecutionStatus.RUNNING, 2)
+    hidden = await _run(
+        user_id, graph_id, org_id, ExecutionStatus.RUNNING, 3, deleted=True
+    )
+    await _run(user_id, graph_id, org_id, ExecutionStatus.COMPLETED, 4)
+    elsewhere = await _run(user_id, graph_id, other_org_id, ExecutionStatus.QUEUED, 5)
+    await _run(other_user_id, other_graph_id, org_id, ExecutionStatus.QUEUED, 6)
+
+    visible = await get_graph_execution_ids(
+        user_id=user_id, organization_id=org_id, statuses=UNFINISHED
+    )
+    deleted = await get_graph_execution_ids(
+        user_id=user_id, organization_id=org_id, statuses=UNFINISHED, deleted=True
+    )
+    everywhere = await get_graph_execution_ids(user_id=user_id, statuses=UNFINISHED)
+
+    # Newest first, as `get_graph_executions` lists them.
+    assert visible == [running, queued]
+    assert deleted == [hidden]
+    assert everywhere == [elsewhere, running, queued]
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def users() -> AsyncIterator[list[str]]:
+    """Ids of the users a test makes; deleting one takes its graphs and runs too."""
+    made: list[str] = []
     try:
-        queued = await _run(user_id, graph_id, org_id, ExecutionStatus.QUEUED, 1)
-        running = await _run(user_id, graph_id, org_id, ExecutionStatus.RUNNING, 2)
-        hidden = await _run(
-            user_id, graph_id, org_id, ExecutionStatus.RUNNING, 3, deleted=True
-        )
-        await _run(user_id, graph_id, org_id, ExecutionStatus.COMPLETED, 4)
-        elsewhere = await _run(
-            user_id, graph_id, other_org_id, ExecutionStatus.QUEUED, 5
-        )
-        await _run(other_user_id, other_graph_id, org_id, ExecutionStatus.QUEUED, 6)
-
-        visible = await get_graph_execution_ids(
-            user_id=user_id, organization_id=org_id, statuses=UNFINISHED
-        )
-        deleted = await get_graph_execution_ids(
-            user_id=user_id, organization_id=org_id, statuses=UNFINISHED, deleted=True
-        )
-
-        everywhere = await get_graph_execution_ids(user_id=user_id, statuses=UNFINISHED)
-
-        # Newest first, as `get_graph_executions` lists them.
-        assert visible == [running, queued]
-        assert deleted == [hidden]
-        assert everywhere == [elsewhere, running, queued]
+        yield made
     finally:
-        # Deleting a user deletes their graphs and runs with them.
-        await prisma.models.User.prisma().delete_many(
-            where={"id": {"in": [user_id, other_user_id]}}
-        )
+        await prisma.models.User.prisma().delete_many(where={"id": {"in": made}})
 
 
-async def _user_with_graph() -> tuple[str, str]:
+async def _user_with_graph(users: list[str]) -> tuple[str, str]:
     user_id = str(uuid.uuid4())
     graph_id = str(uuid.uuid4())
     await prisma.models.User.prisma().create(
         data={"id": user_id, "email": f"execution-ids-{user_id}@example.com"}
     )
+    users.append(user_id)
     await prisma.models.AgentGraph.prisma().create(
         data={"id": graph_id, "version": 1, "name": "execution-ids", "userId": user_id}
     )
