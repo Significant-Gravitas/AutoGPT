@@ -151,6 +151,7 @@ async def upload_brain_dump_part(
     if not await storage.claim_recording_slot(
         user_id, recording_id, MAX_OPEN_RECORDINGS
     ):
+        await _release_discarded_take(user_id, recording_id)
         await storage.discard_parts(user_id, recording_id)
         raise _too_many_open_recordings()
     # A discard marks before it releases, and this reads the mark after writing,

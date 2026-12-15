@@ -242,6 +242,8 @@ async def finalize_voice_dump(
         transcriptLang=result.language,
         audioPath=None,
     )
+    # A retry seeing ``transcribing`` left the parts it replayed to this call.
+    await storage.discard_parts(user_id, recording_id)
     if transcript_saved:
         await _delete_recordings([audio_path, earlier_audio_path])
     # The transcript is stored *before* the gate so a rejected dump keeps

@@ -207,11 +207,12 @@ async def claim_recording_slot(user_id: str, recording_id: str, limit: int) -> b
 
 async def discard_parts(user_id: str, recording_id: str) -> None:
     redis = await redis_client.get_redis_async()
+    # A different cluster slot from the buffer keys, so two commands. The slot
+    # goes first: a part written between them claims it back for its buffer.
+    await redis.zrem(_live_recordings_key(user_id), recording_id)
     await redis.delete(
         _parts_key(user_id, recording_id), _sizes_key(user_id, recording_id)
     )
-    # A different slot from the buffer keys, so it cannot join the delete above.
-    await redis.zrem(_live_recordings_key(user_id), recording_id)
 
 
 async def mark_discarded(user_id: str, recording_id: str) -> None:

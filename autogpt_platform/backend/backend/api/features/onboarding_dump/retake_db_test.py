@@ -225,6 +225,42 @@ async def test_a_late_part_landing_after_the_discard_gives_back_what_it_claimed(
     assert response.status == BrainDumpStatus.transcribed
 
 
+async def test_a_resent_part_written_mid_discard_keeps_its_buffer_counted(
+    user_id: str, mocker: MockerFixture
+):
+    """The discard drops the slot before the buffer, so a part that writes and
+    claims between the two can leave a slot with no buffer, never the reverse."""
+    upload, resume = await _late_part_held_before(
+        user_id, mocker, (routes.storage, "append_part"), part_index=1, resent=True
+    )
+    redis = await redis_client.get_redis_async()
+    halfway, finish_discard = asyncio.Event(), asyncio.Event()
+    held_delete, held_zrem = _hold_the_first_to_return(
+        redis.delete, redis.zrem, reached=halfway, resume=finish_discard
+    )
+    mocker.patch.object(redis, "delete", new=held_delete)
+    mocker.patch.object(redis, "zrem", new=held_zrem)
+
+    discard = asyncio.create_task(
+        routes.discard_brain_dump(user_id=user_id, recording_id="rec-voice")
+    )
+    try:
+        await asyncio.wait_for(halfway.wait(), timeout=5)
+        resume.set()
+        status = await _status_of(upload)
+    finally:
+        resume.set()
+        finish_discard.set()
+        await discard
+
+    buffered = await routes.storage.buffered_size(user_id, "rec-voice") > 0
+    live = routes.storage._live_recordings_key(user_id)
+    held = await redis.zscore(live, "rec-voice") is not None
+    await routes.storage.discard_parts(user_id, "rec-voice")
+    assert status == 200
+    assert held or not buffered
+
+
 async def test_a_late_first_part_claiming_the_row_mid_discard_gives_it_back(
     user_id: str, mocker: MockerFixture
 ):

@@ -615,6 +615,23 @@ def test_a_part_past_the_open_recording_ceiling_never_reaches_the_buffer(
     )
 
 
+def test_a_part_refused_after_its_write_gives_back_its_take(
+    storage_mocks: dict[str, AsyncMock],
+    dumps: DumpStore,
+    test_user_id: str,
+):
+    """Its slot went to a discard between the two claims, and another take
+    filled it, so the buffer and the row this part made go too."""
+    storage_mocks["claim_recording_slot"].side_effect = [True, False]
+
+    response = upload_part()
+
+    assert response.status_code == 429
+    storage_mocks["discard_parts"].assert_awaited_once_with(test_user_id, RECORDING_ID)
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.failed
+
+
 def test_part_over_the_per_part_limit_is_rejected():
     response = upload_part(content=b"a" * (MAX_PART_BYTES + 1))
 
