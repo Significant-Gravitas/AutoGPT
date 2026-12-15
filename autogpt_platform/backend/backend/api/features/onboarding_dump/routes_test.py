@@ -556,12 +556,18 @@ def test_parts_upload_then_finalize_completes_with_full_transcript(
 
 
 def test_finalize_retry_is_idempotent_and_does_not_retranscribe(
-    dumps: DumpStore, stt_create: AsyncMock
+    dumps: DumpStore,
+    stt_create: AsyncMock,
+    storage_mocks: dict[str, AsyncMock],
+    test_user_id: str,
 ):
     upload_part()
     assert finalize().status_code == 200
     assert dumps.row is not None
     assert dumps.row.status == BrainDumpStatus.completed
+    # A retry after a lost response replays the take's parts first.
+    upload_part()
+    storage_mocks["discard_parts"].reset_mock()
 
     retry = finalize()
 
@@ -569,6 +575,8 @@ def test_finalize_retry_is_idempotent_and_does_not_retranscribe(
     assert retry.json()["status"] == BrainDumpStatus.completed
     assert retry.json()["transcript_preview"] == TRANSCRIPT
     stt_create.assert_awaited_once()
+    # And gives back the buffer and slot those parts claimed.
+    storage_mocks["discard_parts"].assert_awaited_once_with(test_user_id, RECORDING_ID)
 
 
 def test_virus_detected_rejects_and_marks_the_dump_failed(

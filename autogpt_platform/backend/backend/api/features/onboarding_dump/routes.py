@@ -148,17 +148,18 @@ async def upload_brain_dump_part(
 
     if part_index == 0:
         await db.start_dump(user_id, recording_id, BrainDumpInputMode.voice)
-        # A discard that landed since the check above has already looked for
-        # this take on the row and missed it, so give the row back here.
-        if not resent and await storage.was_discarded(user_id, recording_id):
-            await _release_discarded_take(user_id, recording_id)
-            raise fastapi.HTTPException(
-                status_code=409, detail="This recording was discarded"
-            )
 
     cumulative = await storage.append_part(
         user_id, recording_id, part_index, b"".join(chunks)
     )
+    # A discard marks before it releases, and this reads the mark after writing,
+    # so a discard landing since the check above is seen by one of the two.
+    if not resent and await storage.was_discarded(user_id, recording_id):
+        await _release_discarded_take(user_id, recording_id)
+        await storage.discard_parts(user_id, recording_id)
+        raise fastapi.HTTPException(
+            status_code=409, detail="This recording was discarded"
+        )
     # The check above races: two parts in flight can both read a buffer
     # that is under the cap and both be admitted. This one is
     # authoritative because the size comes back from inside the same
@@ -860,8 +861,8 @@ async def discard_brain_dump(
     moved the row on: the caller would clear a buffer that is still being
     filled. Callers know their own id, so they send it.
     """
-    # Mark before releasing: a late part 0 claims the row and then reads the
-    # mark, so one of the two always sees the other. Both before the buffer goes.
+    # Mark before releasing: a late part writes and then reads the mark, so one
+    # of the two always sees the other. Both before the buffer goes.
     if recording_id:
         try:
             await storage.mark_discarded(user_id, recording_id)

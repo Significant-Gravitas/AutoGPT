@@ -167,6 +167,20 @@ async def assemble_parts(user_id: str, recording_id: str) -> bytes:
     return b"".join(base64.b64decode(value) for _, value in ordered)
 
 
+# One step, so a refused take never sits in the set where another claim counts
+# it: prune, then admit a take already held or one that still fits.
+_CLAIM_SLOT = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+if redis.call('ZSCORE', KEYS[1], ARGV[3])
+    or redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[4]) then
+    redis.call('ZADD', KEYS[1], ARGV[2], ARGV[3])
+    redis.call('EXPIRE', KEYS[1], ARGV[5])
+    return 1
+end
+return 0
+"""
+
+
 async def claim_recording_slot(user_id: str, recording_id: str, limit: int) -> bool:
     """Hold this take in the account's live set, or refuse once ``limit`` are live.
 
@@ -174,19 +188,21 @@ async def claim_recording_slot(user_id: str, recording_id: str, limit: int) -> b
     on its own, and one still uploading re-scores instead of taking a second slot.
     """
     redis = await redis_client.get_redis_async()
-    key = _live_recordings_key(user_id)
     now = datetime.now(timezone.utc).timestamp()
-    async with redis.pipeline(transaction=True) as pipe:
-        pipe.zremrangebyscore(key, "-inf", now - PART_BUFFER_TTL_SECONDS)
-        pipe.zadd(key, {recording_id: now})
-        pipe.expire(key, PART_BUFFER_TTL_SECONDS)
-        pipe.zcard(key)
-        results = await cast(Awaitable[list[Any]], pipe.execute())
-
-    if cast(int, results[-1]) > limit:
-        await redis.zrem(key, recording_id)
-        return False
-    return True
+    admitted = await cast(
+        Awaitable[int],
+        redis.eval(
+            _CLAIM_SLOT,
+            1,
+            _live_recordings_key(user_id),
+            str(now - PART_BUFFER_TTL_SECONDS),
+            str(now),
+            recording_id,
+            str(limit),
+            str(PART_BUFFER_TTL_SECONDS),
+        ),
+    )
+    return admitted == 1
 
 
 async def discard_parts(user_id: str, recording_id: str) -> None:
