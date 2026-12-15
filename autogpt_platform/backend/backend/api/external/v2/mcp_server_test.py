@@ -108,6 +108,20 @@ async def test_the_server_carries_every_opted_in_tool_with_its_scopes():
         assert (tool.meta or {}).get(META_KEY_REQUIRED_SCOPES) == expected
 
 
+async def test_the_instructions_name_only_tools_the_server_exposes():
+    """A client adds them to every chat, so a tool they name that it can't
+    call sends its model looking for one. Every snake_case word in them is
+    read as a tool name, so a renamed, removed or misspelled tool fails here."""
+    server = create_mcp_server()
+    exposed = {t.name for t in await FastMCP.list_tools(server)}
+    instructions = server.instructions or ""
+
+    named = set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", instructions))
+
+    assert {"get_agent_building_guide", "run_agent", "view_agent_output"} <= named
+    assert named <= exposed, f"named but not exposed: {sorted(named - exposed)}"
+
+
 async def test_the_advertised_schema_names_required_arguments_and_nothing_extra():
     registered = {t.name: t for t in await FastMCP.list_tools(create_mcp_server())}
 

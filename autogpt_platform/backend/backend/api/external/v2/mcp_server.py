@@ -187,6 +187,24 @@ WELL_KNOWN_PROTECTED_RESOURCE_PATH = (
     f"/.well-known/oauth-protected-resource{MCP_RESOURCE_PATH}"
 )
 
+# What a client adds to its model's context on connecting, in every chat, so it
+# stays short and points to the building guide rather than holding it.
+# mcp_server_test.py fails on a tool named here that the server doesn't expose.
+SERVER_INSTRUCTIONS = (
+    "AutoGPT runs the user's workflows: graphs of blocks that call models, "
+    "services and each other. Find the user's own workflows with "
+    "find_library_agent, and public ones with find_agent. To build one, read "
+    "get_agent_building_guide first, check the JSON with validate_agent_graph, "
+    "save it with create_agent (edit_agent saves a new version), start it with "
+    "run_agent, and read its results with view_agent_output, calling again "
+    "while the run is still going. Every tool needs the user to have an active "
+    "AutoGPT plan. Runs can cost the user's AutoGPT credits, "
+    "and on a zero balance run_agent refuses to start one now; scheduling one "
+    "still works. Files saved with write_workspace_file go to the user's "
+    "AutoGPT workspace. Some tools need permissions your sign-in or key may "
+    "not grant, so you may not see every tool named here."
+)
+
 
 def create_mcp_server() -> FastMCP:
     """Create the MCP server with all eligible Copilot tools registered."""
@@ -204,10 +222,7 @@ def create_mcp_server() -> FastMCP:
     )
     return _ScopeAwareMCP(
         name="autogpt-platform",
-        instructions=(
-            "AutoGPT Platform MCP Server. "
-            "Use these tools to find, create, run, and manage AI agents."
-        ),
+        instructions=SERVER_INSTRUCTIONS,
         token_verifier=ExternalAPITokenVerifier(),
         auth=AuthSettings(
             issuer_url=oauth_issuer(),
