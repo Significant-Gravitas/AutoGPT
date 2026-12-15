@@ -199,6 +199,21 @@ describe("with NEXT_PUBLIC_COOKIEBOT_CBID", () => {
 
     expect(queryScript(DATAFAST_SRC)).toBeNull();
   });
+
+  // A chat's `sessionId` is masked for PostHog and the Google tag, which send
+  // the URL itself; DataFast's gate reads it as the chat id it is.
+  it.each([
+    ["/copilot?sessionId=chat-1", "", true],
+    ["/home?sessionId=chat-1", "", true],
+    ["/marketplace", "/copilot?sessionId=chat-1", true],
+    ["/copilot?sessionId=chat-1&token=one-time-link-value", "", false],
+  ])("loads DataFast on %s after %s: %s", (path, referrer, loads) => {
+    installCookiebot({ statistics: true });
+    setPage(path, referrer);
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
+
+    expect(queryScript(DATAFAST_SRC) !== null).toBe(loads);
+  });
 });
 
 describe("Google tag IDs", () => {

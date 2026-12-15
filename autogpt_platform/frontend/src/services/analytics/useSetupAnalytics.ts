@@ -1,5 +1,6 @@
 "use client";
 
+import { isCopilotPathname } from "@/app/(platform)/PlatformChrome/helpers";
 import { redactURLSecrets } from "@/lib/url-secrets";
 import { isConsentManagerConfigured } from "@/services/consent/consent";
 import { useConsent } from "@/services/consent/useConsent";
@@ -40,7 +41,23 @@ export function useSetupAnalytics(host: string) {
 }
 
 function pageHoldsCredential() {
-  return [window.location.href, document.referrer].some(
-    (url) => redactURLSecrets(url) !== url,
-  );
+  return [window.location.href, document.referrer].some((url) => {
+    const withoutChatID = withoutChatSessionID(url);
+    return redactURLSecrets(withoutChatID) !== withoutChatID;
+  });
+}
+
+// The chat id in `/home?sessionId=` and `/copilot?sessionId=` is no credential,
+// and masking it as one holds DataFast back on every visit that starts in a chat.
+function withoutChatSessionID(url: string) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  if (parsed.origin !== window.location.origin) return url;
+  if (!isCopilotPathname(parsed.pathname)) return url;
+  parsed.searchParams.delete("sessionId");
+  return parsed.href;
 }
