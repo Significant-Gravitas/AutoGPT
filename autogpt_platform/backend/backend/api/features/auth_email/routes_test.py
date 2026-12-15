@@ -153,10 +153,11 @@ def test_past_300_emails_a_minute_overall_answers_429(send_mock):
 def test_send_limits_keep_addresses_out_of_redis(send_mock, redis_server):
     _post_to("user@example.com")
 
-    keys = [key.decode() for key in redis_server.dbs[0].keys()]
+    keys = sorted(key.decode() for key in redis_server.dbs[0].keys())
 
     assert len(keys) == 2
-    assert not any("example.com" in key for key in keys)
+    assert re.fullmatch(r"rl:auth-email:all:\d+", keys[0])
+    assert re.fullmatch(r"rl:auth-email:to:[0-9a-f]{64}:\d+", keys[1])
 
 
 def test_sends_when_redis_is_unreachable(send_mock, monkeypatch):
