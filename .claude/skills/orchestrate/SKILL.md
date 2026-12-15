@@ -94,7 +94,7 @@ jq --arg w "SESSION:WIN" '.agents |= map(if .window == $w then .state = "recycle
 
 ## State file (`~/.claude/orchestrator-state.json`)
 
-Never committed to git. You maintain this file directly using `jq` + atomic writes (`.tmp` → `mv`).
+Never committed to git. You maintain this file directly using `jq` + atomic writes (`.tmp` → `mv`). The scripts write through `write_state_file` in `scripts/state-file.sh`, which stages each write in a temp file of its own, because several of them run at once; never use the shared `orchestrator-state.json.tmp` path.
 
 ```json
 {
@@ -693,7 +693,7 @@ Add this to agent briefings when there are >20 unresolved threads:
 4. **Auto-dismiss settings dialogs** — if "Enter to confirm" appears, send Down+Enter
 5. **Always `--permission-mode bypassPermissions`** on every spawn
 6. **Escalate after 3 kicks** — mark `escalated`, surface to user
-7. **Atomic state writes** — always write to `.tmp` then `mv`
+7. **Atomic state writes** — always write to a temp file, then `mv`; scripts use `write_state_file` (`scripts/state-file.sh`), never a shared `${STATE_FILE}.tmp`
 8. **Never approve destructive commands** outside the worktree scope — when in doubt, escalate
 9. **Never recycle without verification** — `verify-complete.sh` must pass before recycling
 10. **No TASK.md files** — commit risk; use state file + `gh pr view` for agent context persistence

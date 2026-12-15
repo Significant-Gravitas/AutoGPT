@@ -26,8 +26,10 @@ md5_hash() {
   fi
 }
 
-# Clean up temp file on any exit (avoids stale .tmp if jq write fails)
-trap 'rm -f "${STATE_FILE}.tmp"' EXIT
+# Each state write stages its own temp file and removes it on failure, so there is no
+# shared temp path to clean up on exit (and none to delete from under another script).
+# shellcheck source=state-file.sh
+. "$SCRIPTS_DIR/state-file.sh"
 
 # Ensure state file exists
 if [ ! -f "$STATE_FILE" ]; then
@@ -252,6 +254,6 @@ done <<< "$AGENTS_JSON"
 jq --argjson agents "$UPDATED_AGENTS" \
    --argjson now "$NOW" \
    '.agents = $agents | .last_poll_at = $now' \
-   "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+   "$STATE_FILE" | write_state_file
 
 echo "$ACTIONS"

@@ -27,6 +27,8 @@ chmod +x "$STABLE_SCRIPTS_DIR"/*.sh
 SCRIPTS_DIR="$STABLE_SCRIPTS_DIR"
 
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
+# shellcheck source=state-file.sh
+. "$SCRIPTS_DIR/state-file.sh"
 # Adaptive polling: starts at base interval, backs off up to POLL_IDLE_MAX when
 # no agents need attention, resets on any activity or waiting_approval state.
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
@@ -40,14 +42,14 @@ update_state() {
   local window="$1" field="$2" value="$3"
   jq --arg w "$window" --arg f "$field" --arg v "$value" \
     '.agents |= map(if .window == $w then .[$f] = $v else . end)' \
-    "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+    "$STATE_FILE" | write_state_file
 }
 
 update_state_int() {
   local window="$1" field="$2" value="$3"
   jq --arg w "$window" --arg f "$field" --argjson v "$value" \
     '.agents |= map(if .window == $w then .[$f] = $v else . end)' \
-    "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+    "$STATE_FILE" | write_state_file
 }
 
 agent_field() {
