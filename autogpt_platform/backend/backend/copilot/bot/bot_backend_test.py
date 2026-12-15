@@ -23,7 +23,7 @@ from backend.copilot.tools.models import (
     UserReadiness,
 )
 from backend.copilot.turn_pause import TurnPause
-from backend.data.db_accessors import PlatformLinkOwnerGuard
+from backend.data.db_accessors import PlatformLinkLost, PlatformLinkOwnerGuard
 from backend.platform_linking.models import (
     BotExpert,
     ChatTurnHandle,
@@ -262,6 +262,79 @@ class TestStreamChat:
                 pass
 
         assert notices == []
+
+    @pytest.mark.asyncio
+    async def test_a_notice_whose_check_gets_no_answer_is_a_failure_to_tell(
+        self, api: BotBackend
+    ):
+        """The notice's check gets no answer: no sign the link is gone, so
+        it isn't ended quietly as a lost link would be, but as a failure the
+        user is told of (`BotStreamError`). The notice isn't delivered."""
+        handle = ChatTurnHandle(
+            session_id="sess", turn_id="turn", user_id="u1", notice="Fell back."
+        )
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        api._client.is_platform_link_owner = AsyncMock(
+            side_effect=ConnectionError("the platform-linking service is out of reach")
+        )
+        notices: list[str] = []
+
+        async def capture(notice: str) -> None:
+            notices.append(notice)
+
+        subscribe, unsubscribe = _subscribed(asyncio.Queue())
+        with subscribe, unsubscribe, pytest.raises(BotStreamError) as failed:
+            async for _ in api.stream_chat(
+                platform="discord",
+                platform_user_id="platform-u1",
+                platform_server_id="server-1",
+                message="hi",
+                on_notice=capture,
+            ):
+                pass
+
+        assert (failed.value.error_kind, notices) == ("link_check_unanswered", [])
+
+    @pytest.mark.asyncio
+    async def test_a_loss_found_as_a_chunk_is_handed_over_stops_its_delivery(
+        self, api: BotBackend, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The link's watch finds it lost just as a step hands its chunk over,
+        before the stream takes the chunk up, when there is no delivery yet
+        for the watch to stop. The chunk isn't delivered: the stream ends as
+        for any loss."""
+        handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
+        api._client.start_chat_turn = AsyncMock(return_value=handle)
+        queue: asyncio.Queue = asyncio.Queue()
+        await queue.put((None, StreamTextDelta(id="1", delta="after the loss")))
+        the_real_step = PlatformLinkOwnerGuard.run_step
+
+        async def lost_as_the_step_ends(guard, action, **kwargs):
+            result = await the_real_step(guard, action, **kwargs)
+            # The order fixed: the watch's own checks stop here, and what it
+            # found is that the link is gone, before the stream goes on.
+            watch = guard._heartbeat
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
+            found = asyncio.get_running_loop().create_future()
+            found.set_exception(PlatformLinkLost("platform_link_revoked"))
+            guard._heartbeat = found
+            return result
+
+        monkeypatch.setattr(PlatformLinkOwnerGuard, "run_step", lost_as_the_step_ends)
+        delivered: list[str] = []
+        subscribe, unsubscribe = _subscribed(queue)
+        with subscribe, unsubscribe, pytest.raises(PlatformLinkRevokedError):
+            async with asyncio.timeout(10):
+                async for chunk in api.stream_chat(
+                    platform="discord",
+                    platform_user_id="platform-u1",
+                    platform_server_id="server-1",
+                    message="hi",
+                ):
+                    delivered.append(chunk)
+
+        assert delivered == []
 
     @pytest.mark.asyncio
     @pytest.mark.usefixtures("checked_often")

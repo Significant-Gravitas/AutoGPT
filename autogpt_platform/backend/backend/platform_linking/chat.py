@@ -42,6 +42,7 @@ from backend.copilot.tree import root_envelope
 from backend.copilot.turn_queue import count_inflight_turns
 from backend.data.acting_for import acting_for
 from backend.data.db_accessors import (
+    LiveResourceAccessRevoked,
     PlatformLinkLost,
     PlatformLinkOwnerGuard,
     credit_db,
@@ -53,7 +54,11 @@ from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.data.tenancy import ResourceAccess
 from backend.data.user import is_user_banned
-from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
+from backend.util.exceptions import (
+    DuplicateChatMessageError,
+    NotFoundError,
+    PlatformLinkUnconfirmedError,
+)
 from backend.util.settings import Settings
 from backend.util.workspace import WorkspaceManager
 
@@ -118,7 +123,7 @@ def _unavailable_denial() -> TurnDenial:
 
 def _organizations_off_denial() -> TurnDenial:
     """The organization rollout refused the turn in its chat's scope
-    (`_start_refusal`). Its wording waits on a product call."""
+    (`_start_refusal`)."""
     return TurnDenial(
         reason="organizations_off",
         message=(
@@ -347,7 +352,10 @@ async def _while_linked(
     """*action*, done for a platform link's owner only while the link is still
     theirs: checked before it starts, once a second while it runs, and after
     it ends (`PlatformLinkOwnerGuard`). Nothing is held, so an unlink waits for
-    nothing; the action is stopped within a check of it."""
+    nothing; the action is stopped within a check of it. A link no longer
+    theirs is a `NotFoundError`; a check that got no answer a
+    `PlatformLinkUnconfirmedError`, which the bot is sent as such over the
+    RPC, not as a bare `RuntimeError`."""
     link = PlatformLinkOwnerGuard(
         partial(
             _link_still_owned,
@@ -362,6 +370,10 @@ async def _while_linked(
         return await link.run(action)
     except PlatformLinkLost as lost:
         raise NotFoundError("The platform link is no longer active.") from lost
+    except LiveResourceAccessRevoked as unconfirmed:
+        raise PlatformLinkUnconfirmedError(
+            "The platform link couldn't be checked."
+        ) from unconfirmed
 
 
 async def upload_workspace_file(
@@ -449,18 +461,20 @@ async def upload_workspace_file(
     return WorkspaceUploadResult(filename=request.filename, file_id=stored.id)
 
 
-async def _resolve_or_create_session(
+async def _reusable_session(
     owner_user_id: str,
     session_id: str | None,
-    source_platform: str,
     *,
     allow_expert_session: bool = True,
     expert_id: str | None = None,
-) -> ChatSession:
-    """Reuse the bot's cached session, or start a fresh one.
+) -> tuple[ChatSession | None, str | None, str | None]:
+    """The bot's cached session, when the conversation may go on in it, with
+    the org and team it runs in; or None, with the owner's default team that a
+    new session would be made in (`_new_session`), once the caller knows the
+    work may start there.
 
     The bot caches session IDs across turns and a cached session can be
-    deleted from the web app in between — fall back to a new one so the
+    deleted from the web app in between — a new one is made so the
     conversation self-heals instead of erroring. A session bound to another
     expert than ``expert_id`` (or one this context may not reach) is replaced,
     and so is one outside the owner's default team (see ``_session_in_scope``).
@@ -477,26 +491,40 @@ async def _resolve_or_create_session(
         ):
             session = None
     if session is None:
-        if not await _may(owner_user_id, org_id, team_id, "create"):
-            raise NotFoundError("The selected workspace is no longer available.")
-        llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
-            owner_user_id
-        )
-        session = await create_chat_session(
-            owner_user_id,
-            dry_run=False,
-            organization_id=org_id,
-            team_id=team_id,
-            source_platform=source_platform,
-            llm_auth_provider=llm_auth_provider,
-            llm_credential_id=llm_credential_id,
-            expert_id=expert_id,
-        )
-        if not _session_in_scope(session, org_id, team_id):
-            raise NotFoundError("The selected workspace is no longer available.")
-    elif not await _may(
+        return None, org_id, team_id
+    if not await _may(
         owner_user_id, session.organization_id, session.team_id, "execute"
     ):
+        raise NotFoundError("The selected workspace is no longer available.")
+    runs_in_org, runs_in_team = await _turn_tenancy(owner_user_id, session)
+    return session, runs_in_org, runs_in_team
+
+
+async def _new_session(
+    owner_user_id: str,
+    org_id: str | None,
+    team_id: str | None,
+    source_platform: str,
+    expert_id: str | None,
+) -> ChatSession:
+    """A new session for a bot conversation, in the owner's default team
+    (`_reusable_session`)."""
+    if not await _may(owner_user_id, org_id, team_id, "create"):
+        raise NotFoundError("The selected workspace is no longer available.")
+    llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
+        owner_user_id
+    )
+    session = await create_chat_session(
+        owner_user_id,
+        dry_run=False,
+        organization_id=org_id,
+        team_id=team_id,
+        source_platform=source_platform,
+        llm_auth_provider=llm_auth_provider,
+        llm_credential_id=llm_credential_id,
+        expert_id=expert_id,
+    )
+    if not _session_in_scope(session, org_id, team_id):
         raise NotFoundError("The selected workspace is no longer available.")
     return session
 
@@ -549,13 +577,25 @@ async def ensure_chat_session(
             )
             return EnsureSessionResult(denial=denial)
         await require_turn_expert(owner_user_id, expert_id, platform_server_id)
-        session = await _resolve_or_create_session(
+        session, organization_id, team_id = await _reusable_session(
             owner_user_id,
             session_id,
-            platform.value.lower(),
             allow_expert_session=platform_server_id is None,
             expert_id=expert_id,
         )
+        # Asked before a session is made or a file stored, as the turn will
+        # be (`start_chat_turn`), so a refused one leaves nothing behind.
+        denial = await _start_refusal(owner_user_id, organization_id, team_id)
+        if denial is not None:
+            return EnsureSessionResult(denial=denial)
+        if session is None:
+            session = await _new_session(
+                owner_user_id,
+                organization_id,
+                team_id,
+                platform.value.lower(),
+                expert_id,
+            )
         return EnsureSessionResult(session_id=session.session_id)
 
     return await _while_linked(
@@ -608,11 +648,21 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
         await require_turn_expert(
             owner_user_id, request.expert_id, request.platform_server_id
         )
-        session = await _turn_session(request, owner_user_id)
-        denial = await _start_refusal(owner_user_id, session)
+        session, organization_id, team_id = await _turn_session(request, owner_user_id)
+        denial = await _start_refusal(owner_user_id, organization_id, team_id)
         if denial is not None:
             return ChatTurnHandle(
                 session_id="", turn_id="", user_id=owner_user_id, denial=denial
+            )
+        if session is None:
+            # Made only once the turn may start there, so a refused turn
+            # leaves no empty chat behind.
+            session = await _new_session(
+                owner_user_id,
+                organization_id,
+                team_id,
+                request.platform.value.lower(),
+                request.expert_id,
             )
         session_id = session.session_id
         model, notice = await resolve_turn_model(owner_user_id, request.model, session)
@@ -656,13 +706,15 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
     )
 
 
-async def _turn_session(request: BotChatRequest, owner_user_id: str) -> ChatSession:
-    """The session a bot turn runs in."""
+async def _turn_session(
+    request: BotChatRequest, owner_user_id: str
+) -> tuple[ChatSession | None, str | None, str | None]:
+    """The session a bot turn runs in, with the org and team it runs in; None
+    for the session when a new one is to be made there (`_new_session`)."""
     if not (request.file_ids and request.session_id):
-        return await _resolve_or_create_session(
+        return await _reusable_session(
             owner_user_id,
             request.session_id,
-            request.platform.value.lower(),
             allow_expert_session=request.platform_server_id is None,
             expert_id=request.expert_id,
         )
@@ -682,7 +734,8 @@ async def _turn_session(request: BotChatRequest, owner_user_id: str) -> ChatSess
         )
     ):
         raise NotFoundError("The session for the uploaded files no longer exists.")
-    return session
+    runs_in_org, runs_in_team = await _turn_tenancy(owner_user_id, session)
+    return session, runs_in_org, runs_in_team
 
 
 async def _persist_and_dispatch(
@@ -775,14 +828,16 @@ async def _turn_tenancy(
     return await orgs_db().get_user_default_team(owner_user_id)
 
 
-async def _start_refusal(owner_user_id: str, session: ChatSession) -> TurnDenial | None:
-    """Why a turn may not start in its session's scope, or None when it may.
-    A chat platform's message starts work its owner isn't there for, so it
-    asks what a schedule or a trigger asks (`background_start_refusal`). A
-    bot chat runs in its owner's personal scope, which that always lets
-    through, so this refuses only a session from elsewhere. One that names
-    no organization is its owner's own."""
-    organization_id, team_id = await _turn_tenancy(owner_user_id, session)
+async def _start_refusal(
+    owner_user_id: str, organization_id: str | None, team_id: str | None
+) -> TurnDenial | None:
+    """Why a bot turn may not start in this scope, its session's or the one a
+    new session would be made in, or None when it may. A chat platform's
+    message starts work its owner isn't there for, so it asks what a
+    schedule or a trigger asks (`background_start_refusal`). A bot chat runs
+    in its owner's personal scope, which that always lets through, so this
+    refuses only a session from elsewhere. A scope that names no
+    organization is its owner's own."""
     if organization_id is None:
         return None
     try:
