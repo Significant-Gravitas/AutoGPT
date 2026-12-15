@@ -345,12 +345,14 @@ async def test_a_second_submit_of_a_saved_batch_is_still_refused(
 # ---------- a new chat ----------
 
 
-async def _new_chat(client: Any, account: Account, session_id: str):
+async def _new_chat(
+    client: Any, account: Account, session_id: str, *, team_id: str | None = ""
+):
     return await client.create_chat_session(
         session_id=session_id,
         user_id=account.user_id,
         organization_id=account.org_id,
-        team_id=account.team_id,
+        team_id=account.team_id if team_id == "" else team_id,
     )
 
 
@@ -382,6 +384,26 @@ async def test_a_new_chat_whose_answer_is_lost_is_made_once(
         "answered": key,
         "chats": [key],
     }
+
+
+async def test_a_new_chat_named_without_its_personal_team_is_found_on_resend(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """Created in a personal organization with no team named, the chat is
+    stored in its default team. Its resend, its answer lost, names the same
+    scope and finds it, as the database stores it."""
+    me = await accounts.personal()
+    key = str(uuid.uuid4())
+    transport = LosesTheFirstAnswer(_app(), "create_chat_session")
+
+    async with database_manager(monkeypatch, transport) as (client, _):
+        made = await _new_chat(client, me, key, team_id=None)
+
+    assert {
+        "answers": transport.statuses,
+        "answered": made.session_id,
+        "chats": await _chats(me),
+    } == {"answers": [200, 200], "answered": key, "chats": [key]}
 
 
 async def test_two_sends_of_one_new_chat_at_once_make_it_once(
