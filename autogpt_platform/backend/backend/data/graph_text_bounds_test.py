@@ -124,7 +124,7 @@ async def test_a_save_refuses_more_sub_graphs_than_the_bound():
     graph = _graph(sub_graphs=[_graph() for _ in range(MAX_SUB_GRAPHS_PER_SAVE + 1)])
 
     with pytest.raises(ValueError, match="too many sub-workflows"):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
 
 
 @pytest.mark.asyncio
@@ -133,7 +133,7 @@ async def test_a_save_accepts_sub_graphs_at_the_bound(mocker):
     mocker.patch.object(graph_db, "graph_owner_id", side_effect=_ReachedTheFirstQuery)
 
     with pytest.raises(_ReachedTheFirstQuery):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
 
 
 @pytest.mark.asyncio
@@ -151,7 +151,7 @@ async def test_a_save_over_both_bounds_names_the_first_it_breaks(sub_graphs, ref
     graph = _graph(sub_graphs=subs)
 
     with pytest.raises(ValueError, match=refusal):
-        await _create_graph(None, graph, "user-1")
+        await _create_graph(None, graph, "user-1", organization_id="org-1")
 
 
 def _stored_schedules(mocker) -> list[str | None]:
