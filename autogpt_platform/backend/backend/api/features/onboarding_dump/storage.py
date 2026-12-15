@@ -93,12 +93,6 @@ def _discarded_key(user_id: str, recording_id: str) -> str:
     return _buffer_key(user_id, recording_id, "discarded")
 
 
-def _live_recordings_key(user_id: str) -> str:
-    # Hashtagged on the user alone, so it lands in a different slot from that
-    # user's buffer keys and can never share a command with them.
-    return f"onboarding:braindump:{{{user_id}}}:live"
-
-
 async def _read_parts(user_id: str, recording_id: str) -> dict[str, str]:
     redis = await redis_client.get_redis_async()
     # The shared client runs with ``decode_responses=True``, so values come
@@ -203,6 +197,10 @@ async def claim_recording_slot(user_id: str, recording_id: str, limit: int) -> b
         ),
     )
     return admitted == 1
+
+
+def _live_recordings_key(user_id: str) -> str:
+    return f"onboarding:braindump:{{{user_id}}}:live"
 
 
 async def discard_parts(user_id: str, recording_id: str) -> None:

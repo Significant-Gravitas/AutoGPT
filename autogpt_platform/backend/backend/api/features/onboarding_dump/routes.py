@@ -138,7 +138,7 @@ async def upload_brain_dump_part(
     if not await storage.claim_recording_slot(
         user_id, recording_id, MAX_OPEN_RECORDINGS
     ):
-        raise _too_many_open_recordings()
+        raise _too_many_open_recordings(user_id)
 
     if part_index == 0:
         await db.start_dump(user_id, recording_id, BrainDumpInputMode.voice)
@@ -152,7 +152,7 @@ async def upload_brain_dump_part(
         user_id, recording_id, MAX_OPEN_RECORDINGS
     ):
         await _give_back_take(user_id, recording_id)
-        raise _too_many_open_recordings()
+        raise _too_many_open_recordings(user_id)
     # A discard marks before it releases, and this reads the mark after writing,
     # so a discard landing since the check above is seen by one of the two.
     if not resent and await storage.was_discarded(user_id, recording_id):
@@ -190,7 +190,15 @@ async def _give_back_take(user_id: str, recording_id: str) -> None:
         await storage.discard_parts(user_id, recording_id)
 
 
-def _too_many_open_recordings() -> fastapi.HTTPException:
+def _too_many_open_recordings(user_id: str) -> fastapi.HTTPException:
+    logger.error(
+        "Brain dump part refused past the open-recordings ceiling",
+        extra={
+            "limit": "open_recordings",
+            "cap": MAX_OPEN_RECORDINGS,
+            "user_id": user_id,
+        },
+    )
     return fastapi.HTTPException(
         status_code=429,
         detail=(

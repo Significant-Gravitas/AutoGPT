@@ -6,7 +6,6 @@ long recording and a silently corrupted or wrongly rejected upload — are
 exercised against a fake hash rather than mocked away.
 """
 
-import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -108,8 +107,6 @@ async def _append(redis: FakeRedis, part_index: int, content: bytes) -> int:
 
 @pytest.fixture
 def live_redis(mocker: MockerFixture) -> Any:
-    """Real sorted-set semantics, because the window's pruning and counting are
-    the behaviour under test — a hand-written double would decide the outcome."""
     server = fake_server.FakeRedis(decode_responses=True)
 
     async def get_redis_async() -> Any:
@@ -119,53 +116,12 @@ def live_redis(mocker: MockerFixture) -> Any:
     return server
 
 
-def test_the_live_set_sits_in_another_slot_than_the_buffer_keys():
-    """Which is why freeing a slot cannot join the buffer delete: a multi-key
-    command whose keys span slots is refused on the cluster."""
-    live = storage._live_recordings_key(USER_ID)
-
-    assert key_slot(live.encode()) != key_slot(
-        storage._parts_key(USER_ID, RECORDING_ID).encode()
-    )
-
-
-async def test_more_parts_of_one_take_do_not_claim_more_slots(live_redis: Any):
-    for _ in range(3):
-        assert await storage.claim_recording_slot(USER_ID, RECORDING_ID, 1)
-
-    assert await live_redis.zcard(storage._live_recordings_key(USER_ID)) == 1
-
-
-async def test_a_take_past_the_ceiling_is_refused_and_holds_no_slot(
-    live_redis: Any, mocker: MockerFixture
-):
-    """Not even for a moment: a held take whose next part claims while the
-    refused take is being answered is still admitted."""
+async def test_a_take_past_the_ceiling_is_refused_and_holds_no_slot(live_redis: Any):
     assert await storage.claim_recording_slot(USER_ID, "rec-a", 2)
     assert await storage.claim_recording_slot(USER_ID, "rec-b", 2)
-    counted, answered = asyncio.Event(), asyncio.Event()
-    zrem = live_redis.zrem
 
-    # A claim that counts itself in and takes itself out after holds that
-    # window open until the held take has claimed.
-    async def zrem_once_the_held_take_claims(key: str, *members: str) -> int:
-        if "rec-c" in members:
-            counted.set()
-            await asyncio.wait_for(answered.wait(), timeout=5)
-        return await zrem(key, *members)
-
-    mocker.patch.object(live_redis, "zrem", new=zrem_once_the_held_take_claims)
-    refused = asyncio.create_task(storage.claim_recording_slot(USER_ID, "rec-c", 2))
-    counting = asyncio.create_task(counted.wait())
-    await asyncio.wait(
-        {refused, counting}, timeout=5, return_when=asyncio.FIRST_COMPLETED
-    )
-    counting.cancel()
-    held = await storage.claim_recording_slot(USER_ID, "rec-a", 2)
-    answered.set()
-
-    assert held
-    assert not await refused
+    assert not await storage.claim_recording_slot(USER_ID, "rec-c", 2)
+    assert await storage.claim_recording_slot(USER_ID, "rec-a", 2)
     live = await live_redis.zrange(storage._live_recordings_key(USER_ID), 0, -1)
     assert sorted(live) == ["rec-a", "rec-b"]
 

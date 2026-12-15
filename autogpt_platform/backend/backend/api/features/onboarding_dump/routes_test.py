@@ -5,6 +5,7 @@ mocked at the point of use, so these run without a live stack.
 """
 
 import asyncio
+import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -598,6 +599,7 @@ def test_a_part_past_the_open_recording_ceiling_never_reaches_the_buffer(
     storage_mocks: dict[str, AsyncMock],
     dumps: DumpStore,
     test_user_id: str,
+    caplog: pytest.LogCaptureFixture,
 ):
     """The ceiling is per account, so the refusal lands before both writes."""
     storage_mocks["claim_recording_slot"].return_value = False
@@ -612,6 +614,12 @@ def test_a_part_past_the_open_recording_ceiling_never_reaches_the_buffer(
     # which a literal in place of the constant would otherwise pass.
     storage_mocks["claim_recording_slot"].assert_awaited_once_with(
         test_user_id, RECORDING_ID, MAX_OPEN_RECORDINGS
+    )
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert (record.limit, record.cap, record.user_id) == (
+        "open_recordings",
+        MAX_OPEN_RECORDINGS,
+        test_user_id,
     )
 
 

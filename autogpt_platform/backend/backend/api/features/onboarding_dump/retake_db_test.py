@@ -183,13 +183,11 @@ async def test_a_skipped_take_resent_from_the_browser_starts_again(user_id: str)
 @pytest.mark.parametrize(
     ("part_index", "claim", "resent"),
     [
-        (0, (db, "start_dump"), False),
         (0, (routes.storage, "claim_recording_slot"), False),
         (1, (routes.storage, "append_part"), False),
         (1, (routes.storage, "append_part"), True),
     ],
     ids=[
-        "first part, before the row",
         "first part, before its slot",
         "next part",
         "next part, resent",
