@@ -1,6 +1,7 @@
 import ast
 import inspect
 import json
+import logging
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -14,6 +15,7 @@ from prisma import Prisma
 from backend.api.features.search.embeddings import EMBEDDING_DIM
 from backend.api.features.search.hybrid_search import (
     MAX_SEARCH_QUERY_LENGTH,
+    SEARCH_QUERY_TRUNCATED,
     lexical_rank_tsquery_sql,
 )
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
@@ -800,9 +802,12 @@ async def test_get_store_agents_rejects_nul_before_querying():
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_get_store_agents_reads_a_long_query_up_to_the_search_bound():
-    """Both the hybrid search and its lexical fallback cut the query, and rank
-    rows by a bounded number of its terms."""
+async def test_get_store_agents_reads_a_long_query_up_to_the_search_bound(
+    caplog: pytest.LogCaptureFixture,
+):
+    """Both the hybrid search and its lexical fallback cut the query, rank rows
+    by a bounded number of its terms, and report the cut they made."""
+    caplog.set_level(logging.ERROR, logger="backend.api.features.search.hybrid_search")
     with patch(
         "backend.api.features.store.hybrid_search.query_raw_with_schema",
         AsyncMock(return_value=[]),
@@ -824,6 +829,11 @@ async def test_get_store_agents_reads_a_long_query_up_to_the_search_bound():
     assert len(fallback_text) <= MAX_SEARCH_QUERY_LENGTH
     assert lexical_rank_tsquery_sql("$1") in fallback_sql
     assert fallback_sql.count("plainto_tsquery") == 1  # the @@ match only
+    # One per site: each is handed the caller's own query, not the other's cut.
+    cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
+    # 9,999: the bound strips before it measures, so the trailing space is gone.
+    assert [r.measured_length for r in cut] == [9_999, 9_999]
+    assert {r.cap for r in cut} == {MAX_SEARCH_QUERY_LENGTH}
 
 
 @pytest.mark.asyncio(loop_scope="session")

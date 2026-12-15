@@ -13,7 +13,9 @@ from starlette import status
 
 from backend.api.features.library import db as library_db
 from backend.api.features.search.hybrid_search import (
+    MAX_SEARCH_QUERY_LENGTH,
     HybridSearchRow,
+    bound_search_query,
     unified_hybrid_search,
 )
 
@@ -52,6 +54,7 @@ async def search(
     **Rate limit:** 30 requests per minute per user.
     """
     await enforce(search_limiter, auth.user_id, response)
+    bounded_query = bound_search_query(query, user_id=auth.user_id)
 
     requested = content_types or PUBLIC_CONTENT_TYPES
     for content_type in requested:
@@ -69,7 +72,7 @@ async def search(
         await assert_resource_role(auth)
 
     results, total_count = await unified_hybrid_search(
-        query=query,
+        query=bounded_query,
         content_types=[ContentType(t.value) for t in requested],
         category=category,
         page=page.page,
@@ -78,7 +81,7 @@ async def search(
     )
     results = await _in_tenant_results(results, auth)
 
-    return page.paged(
+    results_page = page.paged(
         [
             MarketplaceSearchResult(
                 content_type=SearchContentType(r["content_type"]),
@@ -92,6 +95,12 @@ async def search(
         ],
         total_count=total_count,
     )
+    if len(query.strip()) > MAX_SEARCH_QUERY_LENGTH:
+        results_page.notices = [
+            f"Only the first {MAX_SEARCH_QUERY_LENGTH} characters of the query "
+            "were searched."
+        ]
+    return results_page
 
 
 async def _in_tenant_results(

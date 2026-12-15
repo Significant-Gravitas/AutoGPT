@@ -21,10 +21,10 @@ from backend.api.features.search.embeddings import (
 )
 from backend.api.features.search.hybrid_search import (
     DEFAULT_STORE_AGENT_MIN_SCORE,
-    MAX_SEARCH_QUERY_LENGTH,
     HybridSearchRow,
     _log_vector_error_diagnostics,
     bm25_rerank,
+    bound_search_query,
     lexical_rank_tsquery_sql,
 )
 from backend.data.db import query_raw_with_schema
@@ -92,7 +92,7 @@ async def hybrid_search(
     ``public_search`` ranks by text alone once store search's per-minute
     embedding budget is spent.
     """
-    query = query.strip()[:MAX_SEARCH_QUERY_LENGTH]
+    query = bound_search_query(query)
     if not query:
         return [], 0
 

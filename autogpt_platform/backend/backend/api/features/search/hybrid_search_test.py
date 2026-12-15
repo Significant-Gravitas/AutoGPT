@@ -2,6 +2,7 @@
 Tests for the generic unified hybrid search engine.
 """
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -16,8 +17,10 @@ from rank_bm25 import BM25Okapi
 from backend.api.features.search import embeddings
 from backend.api.features.search.hybrid_search import (
     MAX_SEARCH_QUERY_LENGTH,
+    SEARCH_QUERY_TRUNCATED,
     HybridSearchRow,
     UnifiedSearchWeights,
+    bound_search_query,
     lexical_rank_tsquery_sql,
     tokenize,
     unified_hybrid_search,
@@ -435,3 +438,44 @@ def _patched_search(
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "-s"])
+
+
+_LOG = "backend.api.features.search.hybrid_search"
+
+
+@pytest.mark.parametrize(
+    ("length", "cuts"),
+    [(MAX_SEARCH_QUERY_LENGTH, 0), (MAX_SEARCH_QUERY_LENGTH + 1, 1)],
+    ids=["at the bound", "over it"],
+)
+def test_bound_search_query_reports_a_cut_without_the_query(
+    length: int, cuts: int, caplog: pytest.LogCaptureFixture
+):
+    """A limit a user can hit reaches Sentry, and carries none of their text."""
+    query = ("zqsecret" * length)[:length]
+    with caplog.at_level(logging.ERROR, logger=_LOG):
+        bounded = bound_search_query(query, user_id="user-1")
+
+    assert len(bounded) == MAX_SEARCH_QUERY_LENGTH
+    records = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
+    assert len(records) == cuts
+    for record in records:
+        assert record.levelno == logging.ERROR
+        assert record.limit == "search_query_length"
+        assert record.cap == MAX_SEARCH_QUERY_LENGTH
+        assert record.measured_length == length
+        assert record.user_id == "user-1"
+        assert "zqsecret" not in str(record.__dict__)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_unified_hybrid_search_reports_a_query_it_cut(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The engine bounds its own input, so a tool or block caller is reported too."""
+    with caplog.at_level(logging.ERROR, logger=_LOG), _patched_search([]):
+        await unified_hybrid_search(query="word " * 2_000, user_id="user-1")
+
+    cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
+    # Once: ``lexical_query`` defaults to the query this already bounded.
+    assert [r.user_id for r in cut] == ["user-1"]

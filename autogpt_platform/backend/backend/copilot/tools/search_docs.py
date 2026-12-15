@@ -5,7 +5,11 @@ from typing import Any
 
 from prisma.enums import ContentType
 
-from backend.api.features.search.hybrid_search import HybridSearchRow
+from backend.api.features.search.hybrid_search import (
+    MAX_SEARCH_QUERY_LENGTH,
+    HybridSearchRow,
+    bound_search_query,
+)
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import search
 from backend.util.docs import make_doc_url
@@ -98,8 +102,17 @@ class SearchDocsTool(BaseTool):
             NoResultsResponse: No results found
             ErrorResponse: Error message
         """
-        query = query.strip()
+        original_length = len(query.strip())
+        query = bound_search_query(query, user_id=user_id)
         session_id = session.session_id if session else None
+        # Said in the answer, so the model does not report a result as covering
+        # words that never reached the index.
+        cut_notice = (
+            f" Only the first {MAX_SEARCH_QUERY_LENGTH} characters of the query"
+            " were searched."
+            if original_length > MAX_SEARCH_QUERY_LENGTH
+            else ""
+        )
 
         if not query:
             return ErrorResponse(
@@ -120,7 +133,7 @@ class SearchDocsTool(BaseTool):
 
             if not results:
                 return NoResultsResponse(
-                    message=f"No documentation found for '{query}'.",
+                    message=f"No documentation found for '{query}'." + cut_notice,
                     suggestions=[
                         "Try different keywords",
                         "Use more general terms",
@@ -155,7 +168,7 @@ class SearchDocsTool(BaseTool):
 
             if not deduplicated:
                 return NoResultsResponse(
-                    message=f"No documentation found for '{query}'.",
+                    message=f"No documentation found for '{query}'." + cut_notice,
                     suggestions=[
                         "Try different keywords",
                         "Use more general terms",
@@ -185,7 +198,8 @@ class SearchDocsTool(BaseTool):
                 )
 
             return DocSearchResultsResponse(
-                message=f"Found {len(doc_results)} relevant documentation sections.",
+                message=f"Found {len(doc_results)} relevant documentation"
+                f" sections.{cut_notice}",
                 results=doc_results,
                 count=len(doc_results),
                 query=query,

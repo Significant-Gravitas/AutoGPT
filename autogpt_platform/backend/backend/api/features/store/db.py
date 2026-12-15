@@ -11,7 +11,7 @@ import prisma.types
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 
 from backend.api.features.search.hybrid_search import (
-    MAX_SEARCH_QUERY_LENGTH,
+    bound_search_query,
     lexical_rank_tsquery_sql,
 )
 from backend.data.account_deletion import is_account_closed
@@ -244,7 +244,7 @@ async def _fallback_store_agent_search(
         return [store_model.StoreAgent.from_db(a) for a in db_agents], total
 
     # Text search using ad-hoc tsvector on StoreAgent view fields
-    params: list[Any] = [search_query[:MAX_SEARCH_QUERY_LENGTH]]
+    params: list[Any] = [bound_search_query(search_query)]
     filters = ["sa.is_available = true"]
     param_idx = 2
 
