@@ -14,7 +14,7 @@ that carries its file, and any other body to it is refused unread.
 
 from starlette import status
 from starlette.responses import Response
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.api.middleware.body_limit import (
     MULTIPART_REQUIRED,
@@ -24,6 +24,7 @@ from backend.api.middleware.body_limit import (
     declared_length,
     is_multipart,
     mark_bounded_inside,
+    report_body_refused,
 )
 from backend.util.settings import Settings
 
@@ -64,8 +65,17 @@ class BodySizeLimitMiddleware:
         limit = max_body_bytes(app_path(scope), is_multipart(scope))
         declared = declared_length(scope)
         if declared is not None and declared > limit:
+            report_body_refused(scope, limit, declared)
             await _too_large(limit)(scope, receive, send)
             return
+        if declared is None and limit == NOT_MULTIPART:
+            # Only the first chunk says whether a body of undeclared length
+            # has one, and the app charges its rate limiter before reading it.
+            first, receive = await _first_chunk(receive)
+            if first:
+                report_body_refused(scope, limit, len(first))
+                await _too_large(limit)(scope, receive, send)
+                return
 
         guard = BodyGuard(scope, receive, send, lambda _: limit, _too_large)
         try:
@@ -74,6 +84,28 @@ class BodySizeLimitMiddleware:
             # Nothing caught the failed read on the way out. The 413 has gone
             # out already, unless the app had started its own response.
             pass
+
+
+async def _first_chunk(receive: Receive) -> tuple[bytes, Receive]:
+    """The body's first bytes, and a receive that replays what was taken."""
+    taken: list[Message] = []
+    body = b""
+    while not body:
+        message = await receive()
+        taken.append(message)
+        if message["type"] != "http.request":
+            break
+        body = message.get("body", b"")
+        if not message.get("more_body", False):
+            break
+    return body, _replaying(taken, receive)
+
+
+def _replaying(taken: list[Message], receive: Receive) -> Receive:
+    async def replaying() -> Message:
+        return taken.pop(0) if taken else await receive()
+
+    return replaying
 
 
 def _too_large(limit: int) -> Response:

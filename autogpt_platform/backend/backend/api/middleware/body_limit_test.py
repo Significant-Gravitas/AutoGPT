@@ -2,6 +2,7 @@
 mounted apps' routes included."""
 
 import json
+import logging
 import re
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -28,6 +29,8 @@ from backend.api.middleware.body_limit import (
 )
 
 MULTIPART = "multipart/form-data; boundary=x"
+# A media type that only starts like the one an upload takes.
+NEARLY_MULTIPART = "multipart/form-datax; boundary=x"
 JSON = "application/json"
 URLENCODED = "application/x-www-form-urlencoded"
 CHUNKED = {"transfer-encoding": "chunked"}
@@ -128,6 +131,51 @@ async def test_an_upload_route_refuses_a_body_that_is_not_multipart_unparsed(
     assert parsed_field.call_count == 0
     # Refused on its declared length, or else on the first chunk read.
     assert sent.received == (len(fields) if framing else 0)
+
+
+def test_an_upload_route_gives_no_allowance_to_a_type_that_only_starts_as_multipart():
+    """``multipart/form-datax`` is not the type an upload takes, so it gets the
+    allowance of a body that is not multipart, not the file-sized one."""
+    route = _routes()["/api/files/upload"]
+    assert route_body_limit(_matched(route, MULTIPART)) == upload_body_limit()
+    assert route_body_limit(_matched(route, NEARLY_MULTIPART)) == NOT_MULTIPART
+
+
+@pytest.mark.parametrize(
+    "path,content_type,body,limit,cap",
+    [
+        (
+            "/api/oauth/token",
+            URLENCODED,
+            b"a&" * TOKEN_REQUEST_BODY_LIMIT,
+            "body_bytes",
+            TOKEN_REQUEST_BODY_LIMIT,
+        ),
+        (
+            "/api/files/upload",
+            URLENCODED,
+            b"a&" * 1024,
+            "multipart_required",
+            NOT_MULTIPART,
+        ),
+    ],
+    ids=["token-body", "upload-not-multipart"],
+)
+async def test_a_limit_a_caller_hits_is_reported(
+    caplog, path: str, content_type: str, body: bytes, limit: str, cap: int
+):
+    """A caller who hits one of these limits must not go unnoticed, and the
+    report carries the size but never the body."""
+    with caplog.at_level(logging.ERROR, logger="backend.api.middleware.body_limit"):
+        with _signed_in():
+            await _post(path, [body], {"content-type": content_type, **VALID_TOKEN})
+
+    hits = [r for r in caplog.records if r.getMessage() == "Request body limit reached"]
+    assert len(hits) == 1
+    assert (hits[0].path, hits[0].method) == (path, "POST")
+    assert (hits[0].limit, hits[0].cap) == (limit, cap)
+    assert hits[0].measured == len(body)
+    assert "aaaa" not in caplog.text
 
 
 async def test_a_mounted_upload_route_refuses_a_body_that_is_not_multipart_unread(

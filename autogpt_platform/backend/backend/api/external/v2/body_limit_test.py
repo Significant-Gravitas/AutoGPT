@@ -27,6 +27,8 @@ from backend.api.middleware.body_limit import MULTIPART_REQUIRED
 
 MiB = 1024 * 1024
 MULTIPART = "multipart/form-data; boundary=x"
+# A media type that only starts like the one an upload takes.
+NEARLY_MULTIPART = "multipart/form-datax; boundary=x"
 URLENCODED = "application/x-www-form-urlencoded"
 
 
@@ -195,20 +197,51 @@ async def test_an_upload_sent_in_chunks_that_is_not_multipart_is_refused_unparse
     assert parsed_field.call_count == 0
 
 
-@pytest.mark.parametrize("path", ["/files/upload", "/marketplace/submissions/media"])
-def test_the_v2_app_refuses_an_upload_that_is_not_multipart_before_the_rate_limiter(
-    path: str, mocker: pytest_mock.MockFixture
+async def test_an_upload_declaring_a_type_that_only_starts_as_multipart_is_refused(
+    mocker: pytest_mock.MockFixture,
 ) -> None:
-    """Ahead of the rate limiter, as a body over the cap is."""
+    """``multipart/form-datax`` is not the type an upload takes, so its body
+    gets the 415 and not the upload allowance's 413."""
+    mocker.patch.object(body_limit.settings.config, "max_file_size_mb", 1)
+    called = []
+
+    async def app(scope, receive, send):
+        called.append(scope)
+
+    sent = await _call(
+        BodySizeLimitMiddleware(app),
+        _scope(
+            "/files/upload",
+            headers=[(b"content-length", str(8 * MiB).encode())],
+            content_type=NEARLY_MULTIPART,
+        ),
+        _chunks(b""),
+    )
+
+    assert not called
+    assert _statuses(sent) == [415]
+    assert _body(sent)["error"]["code"] == "unsupported_media_type"
+
+
+@pytest.mark.parametrize("path", ["/files/upload", "/marketplace/submissions/media"])
+@pytest.mark.parametrize("chunked", [False, True], ids=["declared", "chunked"])
+def test_the_v2_app_refuses_an_upload_that_is_not_multipart_before_the_rate_limiter(
+    path: str, chunked: bool, mocker: pytest_mock.MockFixture
+) -> None:
+    """Ahead of the rate limiter, as a body over the cap is. A body sent in
+    chunks declares no length, so its first chunk is what says it has one."""
     mocker.patch.object(
         global_rate_limit._anonymous_limiter,
         "check",
         side_effect=AssertionError("rate-limited before the body was refused"),
     )
     parsed_field = mocker.spy(FormParser, "on_field_end")
+    body = [b"a&" * 512, b"a&" * 512] if chunked else b"a&" * 1024
 
     response = TestClient(v2_app).post(
-        path, content=b"a&" * 1024, headers={"Content-Type": URLENCODED}
+        path,
+        content=iter(body) if chunked else body,
+        headers={"Content-Type": URLENCODED},
     )
 
     assert response.status_code == 415

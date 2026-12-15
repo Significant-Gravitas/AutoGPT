@@ -6,6 +6,7 @@ route's multipart body may carry a whole file, every other body is held to
 `max_request_body_mb`. An upload route takes a multipart body only.
 """
 
+import logging
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -18,6 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.util.settings import Settings
 
+logger = logging.getLogger(__name__)
 settings = Settings()
 
 MiB = 1024 * 1024
@@ -143,7 +145,7 @@ class BodyGuard:
             self._limit = self._resolve_limit(self._scope)
             declared = declared_length(self._scope)
             if self._limit is not None and (declared or 0) > self._limit:
-                await self._refuse()
+                await self._refuse(declared or 0)
         if self._refused:
             raise RequestBodyTooLarge()
 
@@ -152,7 +154,7 @@ class BodyGuard:
             return message
         self._received += len(message.get("body", b""))
         if self._received > self._limit:
-            await self._refuse()
+            await self._refuse(self._received)
             raise RequestBodyTooLarge()
         return message
 
@@ -164,13 +166,29 @@ class BodyGuard:
             self._response_started = True
         await self._send(message)
 
-    async def _refuse(self) -> None:
+    async def _refuse(self, measured: int) -> None:
         self._refused = True
         if self._response_started or self._answered:
             return
         assert self._limit is not None
+        report_body_refused(self._scope, self._limit, measured)
         self._answered = True
         await self._too_large(self._limit)(self._scope, self._receive, self._send)
+
+
+def report_body_refused(scope: Scope, limit: int, measured: int) -> None:
+    """A caller who hits a body limit must not go unnoticed: ERROR is the only
+    level the backend's Sentry integration turns into an event."""
+    logger.error(
+        "Request body limit reached",
+        extra={
+            "path": scope.get("path", ""),
+            "method": scope.get("method", ""),
+            "limit": "multipart_required" if limit == NOT_MULTIPART else "body_bytes",
+            "measured": measured,
+            "cap": limit,
+        },
+    )
 
 
 def declared_length(scope: Scope) -> int | None:
@@ -184,8 +202,10 @@ def declared_length(scope: Scope) -> int | None:
 
 
 def is_multipart(scope: Scope) -> bool:
-    content_type = Headers(scope=scope).get("content-type", "")
-    return content_type.lower().startswith("multipart/form-data")
+    """Whether the body is multipart. The media type is matched whole: a
+    `multipart/form-datax` body is not one an upload route takes."""
+    media_type = Headers(scope=scope).get("content-type", "").split(";", 1)[0]
+    return media_type.strip().lower() == "multipart/form-data"
 
 
 def _too_large(limit: int) -> Response:
