@@ -42,7 +42,9 @@ async def run_sandbox_command(
     """``sandbox.commands.run`` in the foreground, given up on past the limit
     with ``SandboxOutputLimitError``: a callback that raises ends the SDK's
     reading of the stream. Other keywords go to ``commands.run``."""
-    limit = _OutputLimit(host=_host_of(sandbox.envd_api_url))
+    # The host only names the box in a refusal's log line, and this takes any
+    # object with a ``commands.run``, so it is read without requiring it.
+    limit = _OutputLimit(host=_host_of(getattr(sandbox, "envd_api_url", "")))
     return await sandbox.commands.run(
         command, on_stdout=limit, on_stderr=limit, **kwargs
     )
