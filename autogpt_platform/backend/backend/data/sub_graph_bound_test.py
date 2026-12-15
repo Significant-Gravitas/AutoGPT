@@ -157,6 +157,35 @@ async def test_a_library_batch_leaves_out_only_the_card_past_the_bound(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_draft_naming_a_version_that_is_not_one_still_saves(
+    server: SpinTestServer,
+):
+    # A draft's Agent Executor fields are never schema-checked, so the walk the
+    # save and the read both run has to pass over a reference it cannot use.
+    malformed = Graph(
+        id=str(uuid4()),
+        name="Names a version that is not one",
+        description="",
+        nodes=[
+            Node(
+                id=str(uuid4()),
+                block_id=AgentExecutorBlock().id,
+                input_default={
+                    "user_id": DEFAULT_USER_ID,
+                    "graph_id": str(uuid4()),
+                    "graph_version": {"not": "a version"},
+                    "inputs": {},
+                    "input_schema": {},
+                    "output_schema": {},
+                },
+            )
+        ],
+    )
+    async with _saved(malformed) as (saved,):
+        assert await _read(saved)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "limit, value, reported",
     [("MAX_SUB_GRAPHS", 1, "sub_graphs"), ("MAX_SUB_GRAPH_ROWS", 5, "sub_graph_rows")],

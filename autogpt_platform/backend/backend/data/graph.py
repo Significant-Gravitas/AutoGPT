@@ -2285,18 +2285,21 @@ async def _sub_graph_ids_named_by(graph_id: str) -> set[str]:
 
 
 def _sub_graph_refs(graph: AgentGraph, agent_block_id: str) -> list[tuple[str, int]]:
+    """The graph versions *graph*'s Agent Executor nodes name.
+
+    A draft is saved without checking those nodes' fields, so a reference can
+    hold anything JSON can; one that is not a graph id and version is left out,
+    because a caller reads it as a key.
+    """
     return [
         (graph_id, graph_version)
         for node in graph.Nodes or []
-        if (
-            node.agentBlockId == agent_block_id
-            and (graph_id := cast(str, dict(node.constantInput).get("graph_id")))
-            and (
-                graph_version := cast(
-                    int, dict(node.constantInput).get("graph_version")
-                )
-            )
+        if node.agentBlockId == agent_block_id
+        and isinstance(graph_id := dict(node.constantInput).get("graph_id"), str)
+        and isinstance(
+            graph_version := dict(node.constantInput).get("graph_version"), int
         )
+        and graph_id
     ]
 
 
