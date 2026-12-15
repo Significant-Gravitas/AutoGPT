@@ -7,7 +7,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
 
-import { TeamTile } from "../../../components/TeamTile/TeamTile";
+import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { describeTeamPlace } from "../../helpers";
 import { useTeamPlaceHeader } from "./useTeamPlaceHeader";
 
