@@ -170,11 +170,12 @@ export function useExpertRoutines({ expertID, isOpen, onCompose }: Args) {
   }
 
   return {
-    isLoading: routines.isPending,
+    // Rows wait for the pause list too, so none opens without its pause state.
+    isLoading: routines.isPending || paused.isPending,
     hasFailed,
     retry,
     rows,
-    openRow: rows.find((row) => row.routine.id === openRoutineID) ?? null,
+    openRow: hasFailed ? null : (rows.find((row) => row.routine.id === openRoutineID) ?? null),
     open: setOpenRoutineID,
     close,
     setEnabled,

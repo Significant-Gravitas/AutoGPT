@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 
 import {
   getExpertComputer,
@@ -266,6 +266,26 @@ test("when the pause list won't load, the routines wait for it rather than read 
   await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
 
   expect(await screen.findByRole("switch", { name: "Morning digest" })).toBeChecked();
+});
+
+test("routines can't be opened until the pause list answers, and stay hidden if it fails", async () => {
+  let failPaused: (error: Error) => void = () => {};
+  jest.mocked(listPausedScheduledChats).mockReturnValue(
+    new Promise((_resolve, reject) => {
+      failPaused = reject;
+    }),
+  );
+  await renderTab();
+
+  expect(await screen.findByLabelText("Loading routines")).toBeOnTheScreen();
+  await waitFor(() => expect(listRoutines).toHaveBeenCalled());
+  expect(screen.queryByText("Morning digest")).toBeNull();
+
+  await act(async () => failPaused(new Error("down")));
+
+  expect(await screen.findByText("Some activity didn't load.")).toBeOnTheScreen();
+  expect(screen.queryByText("Morning digest")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
 });
 
 test("a routine's times name the account's zone when the phone is elsewhere", async () => {

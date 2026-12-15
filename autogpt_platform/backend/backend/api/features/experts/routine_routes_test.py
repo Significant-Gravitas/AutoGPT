@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import fastapi
 import fastapi.testclient
+import prisma.models
 import pytest
 import pytest_mock
 from autogpt_libs.auth.dependencies import get_request_context
@@ -151,6 +152,31 @@ def test_delete_that_fails_can_be_tried_again(
     )
     assert second.status_code == 204
     delete.assert_awaited_with(test_user_id, "expert-1", "routine-1")
+
+
+def test_delete_the_scheduler_stops_finishes_when_tried_again(
+    mocker: pytest_mock.MockerFixture,
+):
+    # The real delete runs here: a job the scheduler can't remove keeps the
+    # row, so the routine stays listed and the retry removes both.
+    row = SimpleNamespace(id="routine-1", scheduleIds=["job-1"])
+    mocker.patch(f"{_DB}._owned_routine", AsyncMock(return_value=row))
+    scheduler = mocker.MagicMock(
+        delete_schedule=AsyncMock(side_effect=[ConnectionError("down"), None])
+    )
+    mocker.patch(f"{_DB}.get_scheduler_client", return_value=scheduler)
+    table = mocker.MagicMock(delete_many=AsyncMock(return_value=1))
+    mocker.patch.object(prisma.models.ExpertRoutine, "prisma", return_value=table)
+    mocker.patch(f"{_DB}.forget_routine", AsyncMock())
+
+    first = client.delete("/expert-1/routines/routine-1")
+    table.delete_many.assert_not_awaited()
+    second = client.delete("/expert-1/routines/routine-1")
+
+    assert first.status_code == 503
+    assert second.status_code == 204
+    assert scheduler.delete_schedule.await_count == 2
+    table.delete_many.assert_awaited_once()
 
 
 def test_delete_hides_someone_elses_routine(mocker: pytest_mock.MockerFixture):
