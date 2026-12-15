@@ -1,6 +1,7 @@
 """Tests for SQLQueryBlock: single-statement validation, URL validation,
 error sanitization, SSRF protection, and read/write mode behavior."""
 
+import logging
 from datetime import date, datetime, time
 from decimal import Decimal
 from time import perf_counter
@@ -17,6 +18,8 @@ from backend.blocks.sql_query_helpers import (
     _CONNECT_TIMEOUT_SECONDS,
     _MAX_ERROR_LENGTH,
     _MAX_QUERY_LENGTH,
+    ERROR_TRUNCATED_ALERT,
+    QUERY_TOO_LONG_ALERT,
     DatabaseType,
     _configure_session,
     _execute_query,
@@ -495,6 +498,50 @@ class TestSanitizeError:
 
         assert perf_counter() - started < 5.0
         assert result.endswith("... [truncated]")
+
+
+class TestLimitHitsAreReported:
+    """A limit a user hits is logged at ERROR, the only level Sentry receives."""
+
+    def test_a_refused_query_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+
+        error, _ = _validate_single_statement(
+            "SELECT " + "x" * _MAX_QUERY_LENGTH, user_id="user-1"
+        )
+
+        assert error is not None
+        record = next(r for r in caplog.records if r.message == QUERY_TOO_LONG_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-1"
+        assert fields["limit"] == "sql_query_query_length"
+        assert fields["limit_characters"] == _MAX_QUERY_LENGTH
+        assert fields["measured_characters"] == _MAX_QUERY_LENGTH + 7
+
+    def test_a_cut_error_is_reported(self, caplog: pytest.LogCaptureFixture):
+        caplog.set_level(logging.ERROR)
+
+        _truncate_error("x" * (_MAX_ERROR_LENGTH + 11), user_id="user-2")
+
+        record = next(r for r in caplog.records if r.message == ERROR_TRUNCATED_ALERT)
+        assert record.levelname == "ERROR"
+        fields = record.json_fields
+        assert fields["user_id"] == "user-2"
+        assert fields["limit"] == "sql_query_error_length"
+        assert fields["limit_characters"] == _MAX_ERROR_LENGTH
+        assert fields["measured_characters"] == _MAX_ERROR_LENGTH + 11
+
+    def test_a_query_within_the_limit_is_not_reported(
+        self, caplog: pytest.LogCaptureFixture
+    ):
+        """Only a hit is an event, or every run would page someone."""
+        caplog.set_level(logging.ERROR)
+
+        _validate_single_statement("SELECT 1", user_id="user-3")
+        _truncate_error("short", user_id="user-3")
+
+        assert caplog.records == []
 
 
 # ---------------------------------------------------------------------------

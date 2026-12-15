@@ -1,3 +1,4 @@
+import logging
 import re
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -65,8 +66,15 @@ _CONNECT_TIMEOUT_SECONDS = 10
 # Longest query accepted, in characters; checked before the query is parsed.
 _MAX_QUERY_LENGTH = 100_000
 
-# Longest database error kept, in characters; the rest is cut before scrubbing.
+# Longest database error kept, in characters; the rest is cut after scrubbing.
 _MAX_ERROR_LENGTH = 4_000
+
+# A limit a user hits must not pass unnoticed, and only ERROR reaches Sentry.
+# Plain stdlib logger: TruncatedLogger appends str(extra) to the message text,
+# which would re-fragment Sentry grouping by the sizes below.
+_limit_logger = logging.getLogger(__name__)
+QUERY_TOO_LONG_ALERT = "SQL Query block refused a query over the length limit"
+ERROR_TRUNCATED_ALERT = "SQL Query block cut a database error over the length limit"
 
 # Whole numbers outside the range the JSON serializer (orjson) takes as an int
 # are returned as strings.
@@ -97,6 +105,7 @@ def _sanitize_error(
     username: str = "",
     port: int = 0,
     database: str = "",
+    user_id: str | None = None,
 ) -> str:
     """Remove connection string, credentials, and infrastructure details
     from error messages so they are safe to expose to the LLM.
@@ -164,12 +173,23 @@ def _sanitize_error(
     if database:
         sanitized = re.sub(r"\b" + re.escape(database) + r"\b", "<database>", sanitized)
 
-    return _truncate_error(sanitized)
+    return _truncate_error(sanitized, user_id=user_id)
 
 
-def _truncate_error(error_msg: str) -> str:
+def _truncate_error(error_msg: str, *, user_id: str | None = None) -> str:
     if len(error_msg) <= _MAX_ERROR_LENGTH:
         return error_msg
+    _limit_logger.error(
+        ERROR_TRUNCATED_ALERT,
+        extra={
+            "json_fields": {
+                "user_id": user_id,
+                "limit": "sql_query_error_length",
+                "limit_characters": _MAX_ERROR_LENGTH,
+                "measured_characters": len(error_msg),
+            }
+        },
+    )
     # Cut between words, so the kept text does not end mid-word; with no
     # whitespace to cut on, keep the first characters rather than none.
     whole_words = re.match(r"(?s).*\s", error_msg[: _MAX_ERROR_LENGTH + 1])
@@ -276,6 +296,8 @@ def _validate_query_is_read_only(stmt: sqlparse.sql.Statement) -> str | None:
 
 def _validate_single_statement(
     query: str,
+    *,
+    user_id: str | None = None,
 ) -> tuple[str | None, sqlparse.sql.Statement | None]:
     """Validate that the query contains exactly one non-empty SQL statement.
 
@@ -283,6 +305,17 @@ def _validate_single_statement(
     the query is invalid and parsed_statement will be None.
     """
     if len(query) > _MAX_QUERY_LENGTH:
+        _limit_logger.error(
+            QUERY_TOO_LONG_ALERT,
+            extra={
+                "json_fields": {
+                    "user_id": user_id,
+                    "limit": "sql_query_query_length",
+                    "limit_characters": _MAX_QUERY_LENGTH,
+                    "measured_characters": len(query),
+                }
+            },
+        )
         return f"Query is too long (max {_MAX_QUERY_LENGTH:,} characters).", None
 
     stripped = query.strip().rstrip(";").strip()
