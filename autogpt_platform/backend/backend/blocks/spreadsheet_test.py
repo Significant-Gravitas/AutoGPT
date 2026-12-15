@@ -505,6 +505,40 @@ async def test_a_skip_past_the_end_of_the_sheet_is_not_walked_row_by_row():
     assert elapsed < 10
 
 
+@pytest.mark.asyncio
+async def test_a_page_ends_at_a_row_too_large_to_return(monkeypatch):
+    # Two small rows, then one over the cap, in one page of a hundred.
+    cells: dict[str, object] = {"A1": "id", "B1": "note"}
+    cells["A2"], cells["B2"] = 1, "n"
+    cells["A3"], cells["B3"] = 2, "n"
+    cells["A4"], cells["B4"] = 3, "x" * 2000
+    target = save_workbook("mid.xlsx", cells)
+    monkeypatch.setattr(spreadsheet, "MAX_ROWS_SIZE", 1000)
+    inputs = {"file_input": MediaFileType(target.name)}
+
+    page = await read_outputs(**inputs, max_rows=100)
+
+    assert [row["id"] for row in page["rows"]] == ["1", "2"]
+    assert page["next_skip_rows"] == 2
+    # The next page starts at that row, and is refused for it.
+    with pytest.raises(ValueError, match="too large for this block to read"):
+        await read_rows(**inputs, max_rows=100, skip_rows=2)
+
+
+@pytest.mark.asyncio
+async def test_a_header_too_large_to_name_the_columns_is_refused(monkeypatch):
+    # Every header cell is dropped by skip_columns, so only its own size refuses it.
+    cells: dict[str, object] = {"A1": "id", "A2": 1}
+    for n in range(1, 12):
+        cells[f"{chr(ord('A') + n)}1"] = "x" * 200
+    target = save_workbook("names.xlsx", cells)
+    monkeypatch.setattr(spreadsheet, "MAX_ROWS_NAMES_SIZE", 1000)
+    skip = [str(n) for n in range(1, 12)]
+
+    with pytest.raises(ValueError, match="header is too large"):
+        await read_rows(file_input=MediaFileType(target.name), skip_columns=skip)
+
+
 # Blank lines before the header and between rows count toward skip_rows.
 PAGED_CSV = "\n\nid,name\n" + "".join(
     f"{n},n{n}\n" + ("\n" if n % 5 == 0 else "") for n in range(1, 24)

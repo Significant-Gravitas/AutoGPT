@@ -310,8 +310,11 @@ def _xlsx_csv_lines(
                 values = _row_values(cells, width, first_seen)
                 if number in skipped:
                     continue
-                # The header keeps every cell: its text is what names the columns.
-                if skip_columns and not (input_data.has_header and number == 1):
+                if input_data.has_header and number == 1:
+                    # The header carries every cell, because its text is what names
+                    # the columns, so the names budget bounds the header itself.
+                    _refuse_a_header_over_its_budget(values)
+                elif skip_columns:
                     values = _without_skipped(values, skip_columns)
                 row_characters = sum(
                     len(str(value))
@@ -319,7 +322,11 @@ def _xlsx_csv_lines(
                     if str(i) not in skip_columns
                 )
                 if row_characters > MAX_ROWS_SIZE:
-                    raise RowsTooLarge(
+                    # The rows read so far are a page of their own; the caller gets
+                    # them, and the row too large to return starts the next page.
+                    if chunk:
+                        yield from _rows_as_csv(chunk, input_data)
+                    raise SheetRowTooLarge(
                         "a row of the sheet is too large for this block to read",
                         "MAX_ROWS_SIZE",
                         row_characters,
@@ -370,6 +377,17 @@ def _row_values(
         if isinstance(value, int) and value in (0, 1):
             values[column] = first_seen.setdefault((column, value == 1), value)
     return values + [""] * (width - len(values))
+
+
+def _refuse_a_header_over_its_budget(values: list[Any]) -> None:
+    characters = sum(len(str(value)) for value in values)
+    if characters > MAX_ROWS_NAMES_SIZE:
+        raise SheetRowTooLarge(
+            "the sheet's header is too large for this block to read",
+            "MAX_ROWS_NAMES_SIZE",
+            characters,
+            MAX_ROWS_NAMES_SIZE,
+        )
 
 
 def _without_skipped(values: list[Any], skip_columns: set[str]) -> list[Any]:
@@ -438,48 +456,55 @@ def _collect_rows(
     """
     rows = []
     read = size = names_size = 0
-    for row in reader:
-        if row and len(rows) == max_rows:
-            return rows, read
-        read += 1
-        # csv.reader yields [] for a blank line; don't turn those into {} rows.
-        if not row:
-            continue
-        processed = process_row(row)
-        names = sum(_utf8_size(name) for name in processed)
-        values = sum(_utf8_size(value) for value in processed.values())
-        names_size += names
-        size += ROWS_ITEM_SIZE * (1 + len(processed)) + names + values
-        if size > MAX_ROWS_SIZE or names_size > MAX_ROWS_NAMES_SIZE:
-            over_names = names_size > MAX_ROWS_NAMES_SIZE
-            limit_name = "MAX_ROWS_NAMES_SIZE" if over_names else "MAX_ROWS_SIZE"
-            counted, limit = (
-                (names_size, MAX_ROWS_NAMES_SIZE)
-                if over_names
-                else (size, MAX_ROWS_SIZE)
-            )
-            if not rows:
-                raise RowsTooLarge(
-                    "A row of the spreadsheet is too large for this block to "
-                    "output; skip some of its columns.",
-                    limit_name,
-                    counted,
-                    limit,
+    try:
+        for row in reader:
+            if row and len(rows) == max_rows:
+                return rows, read
+            read += 1
+            # csv.reader yields [] for a blank line; don't turn those into {} rows.
+            if not row:
+                continue
+            processed = process_row(row)
+            names = sum(_utf8_size(name) for name in processed)
+            values = sum(_utf8_size(value) for value in processed.values())
+            names_size += names
+            size += ROWS_ITEM_SIZE * (1 + len(processed)) + names + values
+            if size > MAX_ROWS_SIZE or names_size > MAX_ROWS_NAMES_SIZE:
+                over_names = names_size > MAX_ROWS_NAMES_SIZE
+                limit_name = "MAX_ROWS_NAMES_SIZE" if over_names else "MAX_ROWS_SIZE"
+                counted, limit = (
+                    (names_size, MAX_ROWS_NAMES_SIZE)
+                    if over_names
+                    else (size, MAX_ROWS_SIZE)
                 )
-            if max_rows is None and not PAGE_WITHOUT_MAX_ROWS:
-                raise RowsTooLarge(
-                    "The spreadsheet is too large for this block to output at "
-                    "once. Read it in pages: set max_rows, and pass each read's "
-                    "next_skip_rows as the next read's skip_rows. Or skip some "
-                    "columns.",
-                    limit_name,
-                    counted,
-                    limit,
-                )
-            return rows, read - 1
-        rows.append(processed)
-        if stop_at_cap and len(rows) == max_rows:
-            return rows, read
+                if not rows:
+                    raise RowsTooLarge(
+                        "A row of the spreadsheet is too large for this block to "
+                        "output; skip some of its columns.",
+                        limit_name,
+                        counted,
+                        limit,
+                    )
+                if max_rows is None and not PAGE_WITHOUT_MAX_ROWS:
+                    raise RowsTooLarge(
+                        "The spreadsheet is too large for this block to output at "
+                        "once. Read it in pages: set max_rows, and pass each read's "
+                        "next_skip_rows as the next read's skip_rows. Or skip some "
+                        "columns.",
+                        limit_name,
+                        counted,
+                        limit,
+                    )
+                return rows, read - 1
+            rows.append(processed)
+            if stop_at_cap and len(rows) == max_rows:
+                return rows, read
+    except SheetRowTooLarge:
+        # A row too large to return ends the page it falls in; the caller
+        # gets the rows before it, and the next page starts at it.
+        if not rows or max_rows is None:
+            raise
+        return rows, read
     return rows, None
 
 
@@ -489,6 +514,10 @@ class RowsTooLarge(ValueError):
     def __init__(self, message: str, limit_name: str, counted: int, limit: int):
         super().__init__(message)
         self.limit_name, self.counted, self.limit = limit_name, counted, limit
+
+
+class SheetRowTooLarge(RowsTooLarge):
+    """A sheet's row holds more than one output can, raised while reading it."""
 
 
 def _utf8_size(text: str) -> int:
