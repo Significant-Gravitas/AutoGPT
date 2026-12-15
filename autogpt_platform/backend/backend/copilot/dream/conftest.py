@@ -664,9 +664,9 @@ def stub_dream_session_route(monkeypatch: pytest.MonkeyPatch) -> None:
 
     ``apply._create_dream_session`` resolves the owner's default chat route,
     which reads the user row through the database accessors. Without the
-    test server those fall back to the DatabaseManager RPC client, whose
-    connection retry runs for close to an hour. No dream test asserts on the
-    route, so answer "platform, no credential" up front.
+    test server those fall back to the DatabaseManager RPC client, which
+    sends a call nothing answers again for five minutes. No dream test
+    asserts on the route, so answer "platform, no credential" up front.
     """
 
     async def _platform_route(user_id: str, **kwargs) -> tuple[str, None]:

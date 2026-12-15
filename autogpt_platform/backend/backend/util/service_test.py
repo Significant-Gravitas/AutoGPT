@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import re
 import socket
 import sys
 import threading
@@ -20,6 +21,7 @@ from fastapi.testclient import TestClient
 from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
+from backend.data.db_errors import DatabaseConnectionError
 from backend.data.model import User
 from backend.util import exceptions as shared_errors
 from backend.util import retry as retry_module
@@ -33,8 +35,10 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
+    MissingConfigError,
     NotFoundError,
     OrganizationBusyError,
+    ScopeLocksBusyError,
     WebhookSetupUnavailableError,
 )
 from backend.util.process import AppProcess
@@ -137,7 +141,8 @@ class ServiceTest(AppService):
 
     @expose
     def failing_add(self, a: int, b: int) -> int:
-        """Method that fails 2 times then succeeds - for testing retry logic"""
+        """Fails its first two calls, then adds: a retrying client that sent a
+        method's error again would have its sum on the third attempt."""
         self.fail_count += 1
         if self.fail_count <= 2:
             raise RuntimeError(f"Intended error for testing {self.fail_count}/2")
@@ -208,8 +213,8 @@ def running_service_test(server):
 
     Each start is a cold process launch of several seconds, and none of these
     tests stops or restarts the service. Only
-    ``test_service_with_runtime_error_retries`` calls ``failing_add``, whose
-    fail count lives in this process.
+    ``test_a_method_error_is_its_answer_and_sent_once`` calls ``failing_add``,
+    whose fail count lives in this process.
     """
     with ServiceTest():
         yield
@@ -703,14 +708,14 @@ def test_a_routed_call_that_may_have_reached_its_replica_is_not_sent_again(
     assert elapsed < 10
 
 
-def test_service_with_runtime_error_retries(running_service_test):
-    """Test a real service method that throws RuntimeError and gets retried"""
-    # Get client with retry enabled
+def test_a_method_error_is_its_answer_and_sent_once(running_service_test):
+    """A method's error, answered 500, is the call's answer: the retrying
+    client raises it from the first attempt, where sending the call again
+    would have had it succeed on the third."""
     client = get_service_client(ServiceTestClient, request_retry=True)
 
-    # This should succeed after retries (fails 2 times, succeeds on 3rd try)
-    result = client.failing_add(5, 3)
-    assert result == 8
+    with pytest.raises(RuntimeError, match="Intended error for testing 1/2"):
+        client.failing_add(5, 3)
 
 
 def test_service_no_retry_when_disabled(running_service_test):
@@ -724,7 +729,9 @@ def test_service_no_retry_when_disabled(running_service_test):
 
 
 class TestHTTPErrorRetryBehavior:
-    """Test that HTTP client errors (4xx) are not retried but server errors (5xx) can be."""
+    """A 4xx or 5xx answer whose error the client can't rebuild is raised as
+    one of its own; neither is sent again unless the server said to ask
+    again (`ASK_AGAIN_HEADER`)."""
 
     # Note: These tests access private methods for testing internal behavior
     # Type ignore comments are used to suppress warnings about accessing private methods
@@ -752,8 +759,8 @@ class TestHTTPErrorRetryBehavior:
         assert exc_info.value.status_code == 404
         assert "404" in str(exc_info.value)
 
-    def test_http_server_error_can_be_retried(self):
-        """Test that 5xx errors are wrapped as HTTPServerError and can be retried."""
+    def test_http_server_error_is_wrapped(self):
+        """Test that 5xx errors are wrapped as HTTPServerError."""
         # Create a mock response with 500 status
         mock_response = Mock()
         mock_response.status_code = 500
@@ -1629,10 +1636,11 @@ async def test_a_call_to_a_route_the_old_server_lacks_waits_for_the_new_one(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("call_path", ["sync", "async"])
 @pytest.mark.parametrize("transport_error_at", [None, 100.0])
-async def test_each_call_waits_300_s_from_its_first_missing_route(
+async def test_each_call_is_sent_again_for_300_s_from_its_first_attempt(
     fake_clock, call_path, transport_error_at
 ):
-    """A transport error between the 404s must not restart the wait."""
+    """A route the server lacks is waited for, a transport error between the
+    404s with it: the call has one deadline, counted from its first attempt."""
     attempts: list[float] = []
     transport_errors: list[float] = []
 
@@ -1667,7 +1675,7 @@ async def test_each_call_waits_300_s_from_its_first_missing_route(
 async def test_a_not_found_raised_by_the_method_is_not_retried(
     previous_release, monkeypatch
 ):
-    monkeypatch.setattr(service_module, "rpc_client_missing_route_wait_seconds", 2)
+    monkeypatch.setattr(service_module, "RPC_CALL_DEADLINE_SECONDS", 2)
     client = get_service_client(RolloutServiceClient, request_retry=True)
 
     with pytest.raises(NotFoundError, match="record-1"):
@@ -1779,7 +1787,8 @@ class _RefusedOnPurpose(Exception):
 
 
 class _NotReadyYet(RuntimeError):
-    """A transient condition defined outside the retry list, by its base."""
+    """A condition that may pass, of a class the server doesn't answer "ask
+    again" (`service_module.ASKED_AGAIN_ERRORS`)."""
 
 
 class _RefusedWithFields(Exception):
@@ -1789,28 +1798,354 @@ class _RefusedWithFields(Exception):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "error, expected, attempts_expected",
+    "error, expected",
     [
-        (_RefusedOnPurpose("not yours"), _RefusedOnPurpose, 1),
-        (ExpertLimitExceededError(3), ExpertLimitExceededError, 1),
-        (_RefusedWithFields("skill", "s-1"), HTTPServerError, 1),
-        (DatabaseError("connection reset"), DatabaseError, 3),
-        (WebhookSetupUnavailableError("lock busy"), WebhookSetupUnavailableError, 3),
-        (_NotReadyYet("still processing"), _NotReadyYet, 3),
-        (RuntimeError("engine restarting"), RuntimeError, 3),
+        (_RefusedOnPurpose("not yours"), _RefusedOnPurpose),
+        (ExpertLimitExceededError(3), ExpertLimitExceededError),
+        (_RefusedWithFields("skill", "s-1"), HTTPServerError),
+        (_NotReadyYet("still processing"), _NotReadyYet),
+        (RuntimeError("engine restarting"), RuntimeError),
+        (TimeoutError("query timed out"), TimeoutError),
+        (DatabaseError("connection reset"), DatabaseError),
+        (MissingConfigError("no key set"), MissingConfigError),
+        (OrganizationBusyError(), OrganizationBusyError),
+        (ValueError("bad input"), ValueError),
     ],
 )
-async def test_only_an_error_a_retry_can_cure_is_retried(
-    fake_clock, three_attempts, error, expected, attempts_expected
-):
-    attempts = await _attempts_until_raised(_answer_raised(error), expected)
-    assert attempts == attempts_expected
+async def test_an_answer_is_sent_once_whatever_its_error(fake_clock, error, expected):
+    """A method's error, answered 500, 4xx, or 503 without "ask again", is
+    the call's answer: sending the call again would get it again, or repeat
+    what the method did. The client reads no error class, so not even one
+    that may pass (`RuntimeError`, `TimeoutError`, `DatabaseError`) sends the
+    call again."""
+    assert await _attempts_until_raised(_answer_raised(error), expected) == 1
+
+
+_ASKED_AGAIN_EXAMPLES = [
+    DatabaseConnectionError(
+        {"user_facing_error": {"error_code": "P1017", "message": "connection lost"}}
+    ),
+    ScopeLocksBusyError("held"),
+    shared_errors.RedisError("cache out of reach"),
+    WebhookSetupUnavailableError("setup lock busy"),
+    shared_errors.ExpertHireUnavailableError("e-1"),
+]
 
 
 @pytest.mark.asyncio
-async def test_a_forged_error_class_imports_nothing_and_retries_as_before(
-    fake_clock, three_attempts
+@pytest.mark.parametrize(
+    "error", _ASKED_AGAIN_EXAMPLES, ids=lambda error: type(error).__name__
+)
+async def test_a_condition_that_passes_is_answered_ask_again_and_sent_again(
+    fake_clock, error
 ):
+    """The server answers a condition that passes, such as a lost database
+    connection or a lock a change holds, with a 503 marked "ask again", and
+    the client sends the call again until it is answered."""
+    asked_again = _answer_raised(error)
+    assert asked_again().status_code == 503
+    assert asked_again().headers[service_module.ASK_AGAIN_HEADER] == "1"
+
+    answers = [asked_again, asked_again, lambda _request: httpx.Response(200, json=7)]
+
+    assert await _attempts_until_answered(answers) == 3
+
+
+def test_every_condition_answered_ask_again_is_shown_sent_again():
+    assert {type(error) for error in _ASKED_AGAIN_EXAMPLES} == set(
+        service_module.ASKED_AGAIN_ERRORS
+    )
+
+
+# The status a server on the release before this one answers each of those
+# conditions with: 503 for the two it had a handler for, and its catch-all 500
+# for the rest.
+_PREVIOUS_RELEASE_STATUS: dict[type[Exception], int] = {
+    DatabaseConnectionError: 503,
+    ScopeLocksBusyError: 503,
+    shared_errors.RedisError: 500,
+    WebhookSetupUnavailableError: 500,
+    shared_errors.ExpertHireUnavailableError: 500,
+}
+
+
+def test_every_condition_answered_ask_again_has_its_previous_release_status():
+    assert set(_PREVIOUS_RELEASE_STATUS) == set(service_module.ASKED_AGAIN_ERRORS)
+
+
+def _as_the_previous_release_answers(error: Exception) -> Callable[..., httpx.Response]:
+    """*error*'s answer as a server on the release before this one gives it:
+    the same body, the status that release gave the error
+    (`_PREVIOUS_RELEASE_STATUS`), and no "ask again" (`ASK_AGAIN_HEADER`)."""
+    answer = _answer_raised(error)
+    status = _PREVIOUS_RELEASE_STATUS[type(error)]
+
+    def previous(*_request: httpx.Request) -> httpx.Response:
+        given = answer()
+        headers = {
+            name: value
+            for name, value in given.headers.items()
+            if name.lower() != service_module.ASK_AGAIN_HEADER.lower()
+        }
+        return httpx.Response(status, headers=headers, content=given.content)
+
+    return previous
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", _ASKED_AGAIN_EXAMPLES, ids=lambda error: type(error).__name__
+)
+async def test_a_condition_a_previous_release_answered_without_ask_again_is_sent_again(
+    fake_clock, error
+):
+    """Mid-rollout, a server on the release before this one answers a
+    condition that passes without "ask again", 503 for a lost database
+    connection or held locks and 500 for the rest: the client sends the call
+    again all the same (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`), so services and
+    their callers deploy in any order."""
+    previous = _as_the_previous_release_answers(error)
+    assert previous().status_code == _PREVIOUS_RELEASE_STATUS[type(error)]
+    assert service_module.ASK_AGAIN_HEADER not in previous().headers
+
+    answers = [previous, previous, lambda _request: httpx.Response(200, json=7)]
+
+    assert await _attempts_until_answered(answers) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", _ASKED_AGAIN_EXAMPLES, ids=lambda error: type(error).__name__
+)
+async def test_once_the_rollout_is_over_an_answer_without_ask_again_is_final(
+    fake_clock, monkeypatch, error
+):
+    """With the rollout's fallback taken out, a 500 or 503 without "ask
+    again" is the call's answer, whatever its error."""
+    monkeypatch.setattr(service_module, "RESEND_UNMARKED_ASK_AGAIN_ERRORS", False)
+    previous = _as_the_previous_release_answers(error)
+
+    assert await _attempts_until_raised(previous, type(error)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "lost",
+    [httpx.ConnectError, httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError],
+)
+async def test_a_lost_answer_is_sent_again(fake_clock, lost):
+    """A request that never reached the server, or whose answer never came
+    back, has no answer yet: the client sends it again."""
+
+    def lost_answer(request: httpx.Request) -> httpx.Response:
+        raise lost("no answer", request=request)
+
+    answers = [lost_answer, lost_answer, lambda _request: httpx.Response(200, json=7)]
+
+    assert await _attempts_until_answered(answers) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_call_is_sent_again_until_its_deadline_however_many_attempts(
+    fake_clock, monkeypatch
+):
+    """A condition that doesn't pass fails the call five minutes after its
+    first attempt (`RPC_CALL_DEADLINE_SECONDS`), however many attempts fit in
+    them: the number that bounded a call before (`api_comm_retry`, here five)
+    bounds it no more."""
+    monkeypatch.setattr(service_module, "api_comm_retry", 5)
+    attempts: list[float] = []
+    asked_again = _answer_raised(shared_errors.RedisError("cache out of reach"))
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        attempts.append(fake_clock.now)
+        if fake_clock.now > 1000:  # ends a wait that is never cut off
+            return httpx.Response(200, json=7)
+        return asked_again()
+
+    client = await _rollout_client_answered_by(answer)
+    try:
+        with pytest.raises(shared_errors.RedisError):
+            await asyncio.wait_for(client.lookup(), timeout=30)
+    finally:
+        await client.aclose()
+
+    assert len(attempts) > 5
+    assert 240 <= attempts[-1] - attempts[0] < 300
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_gives_up_is_logged_and_alerted_once_per_method(
+    fake_clock, alerts, caplog
+):
+    """A call that runs out of its five minutes is logged as an error with
+    its service, method, attempts and time taken, and alerted once for its
+    service and method within the alert's rate limit: two calls to one
+    method and one to another make three errors and two alerts."""
+    asked_again = _answer_raised(shared_errors.RedisError("cache out of reach"))
+    client = await _rollout_client_answered_by(lambda _request: asked_again())
+    try:
+        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+            for call in (client.lookup, client.lookup, client.lookup_calls):
+                with pytest.raises(shared_errors.RedisError):
+                    await asyncio.wait_for(call(), timeout=30)
+    finally:
+        await client.aclose()
+
+    reports = [_gave_up_report(record) for record in caplog.records]
+    assert [report["call"] for report in reports if report] == [
+        "RolloutServiceNewRelease.lookup",
+        "RolloutServiceNewRelease.lookup",
+        "RolloutServiceNewRelease.lookup_calls",
+    ]
+    for report in filter(None, reports):
+        assert (report["limit"], report["level"]) == ("deadline", "ERROR")
+        assert int(report["attempts"]) > 5
+        assert 240 <= int(report["seconds"]) < 300
+        assert report["error"] == "RedisError: cache out of reach"
+    assert [alert.splitlines()[0] for alert in alerts] == [
+        "🚨 CRITICAL: Service call gave up: RolloutServiceNewRelease.lookup",
+        "🚨 CRITICAL: Service call gave up: RolloutServiceNewRelease.lookup_calls",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_call_stopped_at_its_busy_limit_is_a_warning_and_an_answer_is_not(
+    fake_clock, alerts, caplog
+):
+    """Busy answers that use up their three tries end the call while its
+    deadline still allowed more: logged as giving up, as a warning, and not
+    alerted, since a few busy answers are one organization's contention. A
+    method's own error is its answer, not a call that gave up."""
+    busy = _answer_raised(ScopeLocksBusyError("held"))
+    a_bug = _answer_raised(RuntimeError("a bug"))
+    client = await _rollout_client_answered_by(
+        lambda request: busy() if request.url.path == "/lookup" else a_bug()
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
+            with pytest.raises(ScopeLocksBusyError):
+                await asyncio.wait_for(client.lookup(), timeout=30)
+            with pytest.raises(RuntimeError, match="a bug"):
+                await asyncio.wait_for(client.lookup_calls(), timeout=30)
+    finally:
+        await client.aclose()
+
+    reports = [r for r in map(_gave_up_report, caplog.records) if r]
+    assert [(r["call"], r["limit"], r["attempts"], r["level"]) for r in reports] == [
+        ("RolloutServiceNewRelease.lookup", "busy limit", "3", "WARNING")
+    ]
+    assert alerts == []
+
+
+def test_tests_post_no_alert_for_a_call_that_gives_up():
+    """Every test runs with the given-up alert replaced and the alerts' rate
+    limit fresh (`backend.conftest.no_given_up_alerts`): a call that gives up
+    in one starts no thread, makes no notification call and leaves no limit
+    for the next."""
+    assert (
+        service_module._send_critical_alert
+        is not retry_module.send_critical_alert_in_background
+    )
+    assert retry_module._alert_rate_limiter == {}
+
+
+def _given_up(
+    error: Exception, *, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> None:
+    """Report a call that gave up at its deadline, made with *args* and
+    *kwargs*, its last error *error* (`service_module._report_given_up`)."""
+    state = Mock(args=args, kwargs=kwargs, attempt_number=9)
+    state.outcome.exception.return_value = error
+    service_module._report_given_up(
+        "RolloutService",
+        service_module._CallDeadline(),
+        service_module._ScopeLocksBusyAttempts(),
+        state,
+    )
+
+
+def test_a_call_that_gave_up_is_named_by_its_method_however_it_was_passed(
+    alerts, caplog
+):
+    """The method's name comes from the call's arguments, given in order or
+    by name."""
+    with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+        _given_up(RuntimeError("down"), args=(object(), "lookup"), kwargs={})
+        _given_up(
+            RuntimeError("down"), args=(object(),), kwargs={"method_name": "lookup"}
+        )
+
+    assert [r["call"] for r in map(_gave_up_report, caplog.records) if r] == [
+        "RolloutService.lookup",
+        "RolloutService.lookup",
+    ]
+
+
+def test_a_given_up_alert_shows_only_the_start_of_its_error(alerts):
+    """The alert names the error's first 100 characters, so a long one can't
+    take it past what the alert channel accepts."""
+    _given_up(shared_errors.RedisError("x" * 500), args=(object(), "lookup"), kwargs={})
+
+    [alert] = alerts
+    assert f"Last error: RedisError: {'x' * 100}\n" in alert
+
+
+@pytest.mark.asyncio
+async def test_retries_stopped_for_shutdown_are_not_reported(
+    fake_clock, alerts, caplog, monkeypatch
+):
+    """A process told to stop ends its calls' retries at once: the call
+    raises its error, and nothing is logged or alerted as giving up."""
+    told_to_stop = threading.Event()
+    told_to_stop.set()
+    monkeypatch.setattr(retry_module, "_shutdown_event", told_to_stop)
+    asked_again = _answer_raised(shared_errors.RedisError("cache out of reach"))
+    sent = 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        return asked_again()
+
+    client = await _rollout_client_answered_by(answer)
+    try:
+        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+            with pytest.raises(shared_errors.RedisError):
+                await asyncio.wait_for(client.lookup(), timeout=30)
+    finally:
+        await client.aclose()
+
+    assert sent == 1
+    assert [r for r in map(_gave_up_report, caplog.records) if r] == []
+    assert alerts == []
+
+
+@pytest.fixture
+def alerts(monkeypatch) -> list[str]:
+    """The critical alerts calls that gave up send, each one's message, with
+    the alerts' rate limit fresh for the test."""
+    sent: list[str] = []
+    monkeypatch.setattr(retry_module, "_alert_rate_limiter", {})
+    monkeypatch.setattr(service_module, "_send_critical_alert", sent.append)
+    return sent
+
+
+def _gave_up_report(record: logging.LogRecord) -> dict[str, str] | None:
+    """The parts of a "gave up" log, its level among them, or None for any
+    other record."""
+    found = re.fullmatch(
+        r"(?P<call>\S+) gave up at its (?P<limit>deadline|busy limit) after "
+        r"(?P<attempts>\d+) attempts in (?P<seconds>\d+) s: (?P<error>.*)",
+        record.getMessage(),
+    )
+    if found is None:
+        return None
+    return {**found.groupdict(), "level": record.levelname}
+
+
+@pytest.mark.asyncio
+async def test_a_forged_error_class_imports_nothing_and_is_sent_once(fake_clock):
     unloaded = "backend.util.service_unloaded_error_test_support"
     assert unloaded not in sys.modules
     forged = {"type": "Refusal", "module": unloaded, "args": ["no"]}
@@ -1819,14 +2154,12 @@ async def test_a_forged_error_class_imports_nothing_and_retries_as_before(
         lambda: httpx.Response(500, json=forged), HTTPServerError
     )
 
-    assert attempts == 3
+    assert attempts == 1
     assert unloaded not in sys.modules
 
 
 @pytest.mark.asyncio
-async def test_a_method_error_answered_404_is_not_a_missing_route(
-    fake_clock, three_attempts
-):
+async def test_a_method_error_answered_404_is_not_a_missing_route(fake_clock):
     unknown = {"type": "Gone", "module": "backend.t803_never_loaded", "args": []}
 
     attempts = await _attempts_until_raised(
@@ -1836,17 +2169,22 @@ async def test_a_method_error_answered_404_is_not_a_missing_route(
     assert attempts == 1
 
 
-@pytest.fixture
-def three_attempts(monkeypatch):
-    monkeypatch.setattr(service_module, "api_comm_retry", 3)
+def _answer_raised(error: Exception) -> Callable[..., httpx.Response]:
+    """The answer, its status, headers and body, that a service's own error
+    handlers (`AppService._register_exception_handlers`) give for *error*,
+    raised by a method; made with or without the request it answers."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
 
+    @app.post("/lookup")
+    def lookup() -> None:
+        raise error
 
-def _answer_raised(error: Exception) -> Callable[[], httpx.Response]:
-    """The answer the real server handler gives for *error*, as a 500."""
-    response = AppService._handle_internal_http_error(500, log_error=False)(
-        cast(Any, None), error
+    with contextlib.closing(TestClient(app, raise_server_exceptions=False)) as raw:
+        answer = raw.post("/lookup")
+    return lambda *_request: httpx.Response(
+        answer.status_code, headers=answer.headers, content=answer.content
     )
-    return lambda: httpx.Response(500, content=bytes(response.body))
 
 
 async def _attempts_until_raised(
@@ -1868,17 +2206,37 @@ async def _attempts_until_raised(
     return attempts
 
 
-# Every class in util/exceptions.py, by how a retrying client treats it; a new
-# class fails the test below until its author decides which it is.
-_RETRIED_SHARED_ERRORS = {
-    "DatabaseError",
+async def _attempts_until_answered(
+    answers: list[Callable[[httpx.Request], httpx.Response]],
+) -> int:
+    """How many attempts a call takes to be answered 7, each answered by the
+    next of *answers*."""
+    attempts = 0
+
+    def count(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return answers[attempts - 1](request)
+
+    client = await _rollout_client_answered_by(count)
+    try:
+        assert await asyncio.wait_for(client.lookup(), timeout=30) == 7
+    finally:
+        await client.aclose()
+    return attempts
+
+
+# Every class in util/exceptions.py, by how its service answers it: "ask
+# again", which a retrying client does, or with the error as the call's answer.
+# A new class fails the test below until its author decides which it is.
+_ASKED_AGAIN_SHARED_ERRORS = {
     "ExpertHireUnavailableError",
     "RedisError",
     # A lock a call outside a request waited out: the change holding it ends.
     "ScopeLocksBusyError",
     "WebhookSetupUnavailableError",
 }
-_ANSWERED_AT_ONCE_SHARED_ERRORS = {
+_ANSWERED_SHARED_ERRORS = {
     "BlockDisabledError",
     "BlockError",
     "BlockExecutionError",
@@ -1887,6 +2245,10 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "BlockUnknownError",
     "ConflictError",
     "CredentialsExpiredError",
+    # A query that failed, a timeout among them: sent again, it could fail
+    # again or repeat what it did. A lost connection is answered "ask again"
+    # (`DatabaseConnectionError`, outside this module).
+    "DatabaseError",
     "DuplicateChatMessageError",
     "EmailUndeliverableError",
     "ExpertLimitExceededError",
@@ -1936,17 +2298,17 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
 }
 
 
-def test_every_shared_error_is_classed_as_retried_or_answered_at_once():
+def test_every_shared_error_is_classed_as_asked_again_or_answered():
     defined = {
         name: cls
         for name, cls in inspect.getmembers(shared_errors, inspect.isclass)
         if issubclass(cls, BaseException) and cls.__module__ == shared_errors.__name__
     }
 
-    assert set(defined) == _RETRIED_SHARED_ERRORS | _ANSWERED_AT_ONCE_SHARED_ERRORS
-    retried = {
+    assert set(defined) == _ASKED_AGAIN_SHARED_ERRORS | _ANSWERED_SHARED_ERRORS
+    asked_again = {
         name
         for name, cls in defined.items()
-        if not service_module._raised_on_purpose(cls)
+        if issubclass(cls, service_module.ASKED_AGAIN_ERRORS)
     }
-    assert retried == _RETRIED_SHARED_ERRORS
+    assert asked_again == _ASKED_AGAIN_SHARED_ERRORS
