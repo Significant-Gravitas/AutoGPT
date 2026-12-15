@@ -858,6 +858,9 @@ class CoPilotProcessor:
                 scheduled_watch = None
                 return
 
+            if scheduled_watch is not None:
+                await scheduled_watch.start()
+
             # Executor picked the turn up — replace the route's "Message
             # received…" status while feature-flag resolution and service
             # setup run.
