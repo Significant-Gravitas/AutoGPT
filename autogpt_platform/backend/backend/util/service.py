@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import itertools
 import logging
 import os
 import signal
@@ -8,6 +9,7 @@ import threading
 import time
 import typing
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from functools import update_wrapper
 from time import monotonic
@@ -49,6 +51,16 @@ from backend.util.process import AppProcess, freeze_startup_heap
 from backend.util.request import HTTPServerError as RequestHTTPServerError
 from backend.util.request_credentials import remember_request_credentials
 from backend.util.retry import conn_retry, create_retry_decorator, stop_retry_loops
+from backend.util.rpc_metrics import (
+    CALL_ATTEMPT_HEADER,
+    CallsInFlight,
+    answer_status,
+    call_attempt,
+    count_attempt,
+    count_busy_answer,
+    report_calls_in_flight_at_shutdown,
+    watch_loop_lag,
+)
 from backend.util.service_auth import internal_auth_headers, require_internal_key
 from backend.util.settings import Config, get_service_name
 
@@ -375,6 +387,12 @@ class AppService(BaseAppService, ABC):
         warning without a traceback, so an outage logs no error per attempt."""
 
         def handler(request: Request, exc: Exception):
+            if isinstance(exc, exceptions.ScopeLocksBusyError) and request is not None:
+                count_busy_answer(
+                    getattr(request.app.state, "service_name", "unknown"),
+                    request.url.path.lstrip("/"),
+                    exc.lock,
+                )
             if log_error:
                 logged = (
                     ValidationFailure.of(exc)
@@ -557,6 +575,9 @@ class AppService(BaseAppService, ABC):
                     f"[{self.service_name}] 🛑 Received {signame} ({signum}) - "
                     "Entering RPC server graceful shutdown"
                 )
+                report_calls_in_flight_at_shutdown(
+                    self.service_name, getattr(self, "_calls_in_flight", [])
+                )
                 self.http_server.handle_exit(signum, frame)  # stop accepting requests
 
                 # NOTE: Actually stopping the process is triggered by:
@@ -638,6 +659,10 @@ class AppService(BaseAppService, ABC):
         """The service's HTTP app: one POST route per exposed method, the
         health checks and metrics, and nothing else."""
         app = FastAPI(lifespan=self._serving_lifespan)
+        # What the error handlers count a busy answer under.
+        app.state.service_name = self.service_name
+        # The calls being handled, by method, for the count made at SIGTERM.
+        self._calls_in_flight: list[str] = []
 
         # Add Prometheus instrumentation to all services
         try:
@@ -673,6 +698,11 @@ class AppService(BaseAppService, ABC):
         self._register_exception_handlers(app)
         for middleware in self.call_middleware:
             app.add_middleware(middleware)
+        app.add_middleware(
+            CallsInFlight,
+            service=self.service_name,
+            in_flight=self._calls_in_flight,
+        )
         remember_request_credentials(app)
         # Last, so it is the outermost middleware: every request but the health
         # checks and /metrics needs the internal key before anything reads it.
@@ -684,7 +714,12 @@ class AppService(BaseAppService, ABC):
         async with self.lifespan(app):
             # After every subclass's startup, so its long-lived state is frozen too.
             freeze_startup_heap()
-            yield
+            loop_lag = asyncio.create_task(watch_loop_lag(self.service_name))
+            try:
+                yield
+            finally:
+                loop_lag.cancel()
+                await asyncio.gather(loop_lag, return_exceptions=True)
 
 
 # --------------------------------------------------
@@ -827,20 +862,77 @@ def get_service_client(
             )(fn),
         )
 
+    def _call_headers() -> dict[str, str]:
+        """A method call's headers: the service's own, and the attempt's
+        number (`rpc_metrics.CALL_ATTEMPT_HEADER`)."""
+        return {
+            **service_client_type.call_headers(),
+            CALL_ATTEMPT_HEADER: str(call_attempt.get()),
+        }
+
+    def _counted(
+        fn: Callable[..., Any], attempts: Iterator[int] | None = None
+    ) -> Callable[..., Any]:
+        """*fn*, one attempt of a call, counted by how it ended
+        (`rpc_metrics.count_attempt`), its number in `call_attempt` for the
+        header it sends. *attempts* numbers a call's attempts across its
+        retries; without it every call is a first attempt."""
+        service = service_client_type.get_service_type().__name__
+
+        if inspect.iscoroutinefunction(fn):
+
+            async def attempt_async(self: Any, method_name: str, **kwargs: Any) -> Any:
+                attempt = next(attempts) if attempts is not None else 1
+                attempt_token = call_attempt.set(attempt)
+                status_token = answer_status.set(None)
+                try:
+                    try:
+                        result = await fn(self, method_name, **kwargs)
+                    except BaseException as error:
+                        count_attempt(service, method_name, attempt, error)
+                        raise
+                    count_attempt(service, method_name, attempt, None)
+                    return result
+                finally:
+                    answer_status.reset(status_token)
+                    call_attempt.reset(attempt_token)
+
+            return attempt_async
+
+        def attempt_sync(self: Any, method_name: str, **kwargs: Any) -> Any:
+            attempt = next(attempts) if attempts is not None else 1
+            attempt_token = call_attempt.set(attempt)
+            status_token = answer_status.set(None)
+            try:
+                try:
+                    result = fn(self, method_name, **kwargs)
+                except BaseException as error:
+                    count_attempt(service, method_name, attempt, error)
+                    raise
+                count_attempt(service, method_name, attempt, None)
+                return result
+            finally:
+                answer_status.reset(status_token)
+                call_attempt.reset(attempt_token)
+
+        return attempt_sync
+
     def _maybe_retry(fn: Callable[..., R]) -> Callable[..., R]:
-        """Decorate *fn* with tenacity retry when enabled."""
+        """Decorate *fn* with tenacity retry when enabled, each attempt
+        counted and numbered (`_counted`)."""
         if not request_retry:
-            return fn
+            return cast(Callable[..., R], _counted(fn))
 
         def retrying() -> Callable[..., Any]:
-            # Built per call, so the missing-route deadline is one call's alone.
+            # Built per call, so the missing-route deadline is one call's alone,
+            # and its attempts are numbered from one.
             return create_retry_decorator(
                 max_attempts=api_comm_retry,
                 max_wait=api_comm_max_wait,
                 context="Service communication",
                 retry_if=lambda error: not _raised_on_purpose(type(error)),
                 also_stop=_MissingRouteDeadline() | _ScopeLocksBusyAttempts(),
-            )(fn)
+            )(_counted(fn, itertools.count(1)))
 
         if inspect.iscoroutinefunction(fn):
 
@@ -970,6 +1062,7 @@ def get_service_client(
         def _handle_call_method_response(
             self, *, response: httpx.Response, method_name: str
         ) -> Any:
+            answer_status.set(response.status_code)
             try:
                 response.raise_for_status()
                 # Reset failure count on successful response
@@ -1056,7 +1149,7 @@ def get_service_client(
                     response=self.sync_client.post(
                         method_name,
                         json=to_dict(kwargs),
-                        headers=service_client_type.call_headers(),
+                        headers=_call_headers(),
                     ),
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
@@ -1097,7 +1190,7 @@ def get_service_client(
                     response=await self.async_client.post(
                         method_name,
                         json=to_dict(kwargs),
-                        headers=service_client_type.call_headers(),
+                        headers=_call_headers(),
                     ),
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
