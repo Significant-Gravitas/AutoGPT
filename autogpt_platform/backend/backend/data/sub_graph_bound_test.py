@@ -158,6 +158,28 @@ async def test_a_library_batch_leaves_out_only_the_card_past_the_bound(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_version_past_the_bound_leaves_the_other_versions_listed(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    # A version stored before this bound existed can be past it, and the
+    # history still has to answer for the versions that are not: each version
+    # is bounded as a read of it alone would be.
+    async with _saved(_values(1), _values(1)) as (left, right):
+        plain = _values(1)
+        async with _saved(plain) as (stored,):
+            heavy = _runs(left, right)
+            heavy.id = stored.id
+            await create_graph(heavy, DEFAULT_USER_ID)
+
+            monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 1)
+            versions = await get_graph_all_versions(
+                stored.id, DEFAULT_USER_ID, include_subgraphs=True
+            )
+
+            assert [version.version for version in versions] == [stored.version]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_save_stores_no_sub_workflow_that_is_itself_past_the_bound(
     server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
 ):

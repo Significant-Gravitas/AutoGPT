@@ -1964,8 +1964,13 @@ def _active_else_newest_order(
 async def get_sub_graphs(
     graph: AgentGraph, client: Prisma | None = None
 ) -> list[AgentGraph]:
-    """All sub-graphs of a given graph, recursively, flattened into a list."""
+    """All sub-graphs of a given graph, recursively, flattened into a list.
+
+    Raises `SubGraphsTooLargeError` when they are past what one read may load.
+    """
     [sub_graphs] = await get_sub_graphs_of_each([graph], client=client)
+    if sub_graphs is None:
+        raise SubGraphsTooLargeError(_TOO_LARGE)
     return sub_graphs
 
 
@@ -1973,18 +1978,21 @@ async def get_sub_graphs_of_each(
     graphs: Sequence[AgentGraph],
     client: Prisma | None = None,
     include: AgentGraphInclude = AGENT_GRAPH_INCLUDE,
-) -> list[list[AgentGraph]]:
+) -> list[list[AgentGraph] | None]:
     """
     Each graph's sub-graphs, recursively, flattened, in the order of `graphs`.
     Fetched breadth-first with one DB query per level of depth for all `graphs`
     together, so a sub-graph they share (e.g. across versions) is fetched once.
 
-    Raises `SubGraphsTooLargeError` before fetching a level that would take a
-    graph past what one read may load. Each graph is bounded as a read of it
-    alone would be, so one of them being too large never refuses the others.
+    A graph past what one read may load gets `None` in its place, decided before
+    the level that would pass the bound is fetched, and the rest are still
+    returned: each graph is bounded as a read of it alone would be, so one of
+    them being too large never refuses the others. A caller reading one graph
+    uses `get_sub_graphs`, which raises `SubGraphsTooLargeError` for it.
     """
     agent_block_id = AgentExecutorBlock().id
     budgets = [SubGraphBudget(user_id=g.userId, graph_id=g.id) for g in graphs]
+    refused: set[int] = set()
     counted: list[set[SubGraphRef]] = [set() for _ in graphs]
     sizes: dict[SubGraphRef, SubGraphSize] = {}
     fetched: dict[SubGraphRef, AgentGraph] = {}
@@ -2010,13 +2018,22 @@ async def get_sub_graphs_of_each(
             for root, frontier, reached, done in zip(graphs, frontiers, found, counted)
         ]
         # Counted by name first, so a level past the bound is never measured.
-        for budget, level in zip(budgets, levels):
-            budget.count_names(len(level))
+        for i, (budget, level) in enumerate(zip(budgets, levels)):
+            try:
+                budget.count_names(len(level))
+            except SubGraphsTooLargeError:
+                refused.add(i)
+                levels[i], frontiers[i] = [], []
         if unsized := {ref for level in levels for ref in level} - sizes.keys():
             sizes.update(await _sub_graph_sizes(unsized, client))
-        for budget, level, done in zip(budgets, levels, counted):
+        for i, (budget, level, done) in enumerate(zip(budgets, levels, counted)):
             stored = [ref for ref in level if ref in sizes]
-            budget.take(sizes[ref] for ref in stored)
+            try:
+                budget.take(sizes[ref] for ref in stored)
+            except SubGraphsTooLargeError:
+                refused.add(i)
+                levels[i], frontiers[i] = [], []
+                continue
             done.update(stored)
 
         named = {ref for level in levels for ref in level if ref in sizes}
@@ -2045,8 +2062,8 @@ async def get_sub_graphs_of_each(
             found[i].update({graph.id: graph for graph in frontiers[i]})
 
     return [
-        [g for g in sub_graphs.values() if g.id != root.id]
-        for root, sub_graphs in zip(graphs, found)
+        None if i in refused else [g for g in sub_graphs.values() if g.id != root.id]
+        for i, (root, sub_graphs) in enumerate(zip(graphs, found))
     ]
 
 
@@ -2189,6 +2206,9 @@ async def _sub_graph_sizes(
     }
 
 
+# A link counts toward the graph of its source node, which holds while no link
+# joins two graphs' nodes; a reference to a row this query does not return (not
+# stored, or another owner's) is counted by name and never sized or walked.
 _SIZES_QUERY = """
 WITH "graphs" AS (
     SELECT g."id", g."version", g."userId"
@@ -2430,15 +2450,13 @@ async def get_graph_all_versions(
     if not graph_versions:
         return []
 
-    sub_graphs = (
-        await get_sub_graphs_of_each(graph_versions)
-        if include_subgraphs
-        else [None] * len(graph_versions)
-    )
-    versions = [
-        GraphModel.from_db(graph, sub_graphs=subs)
-        for graph, subs in zip(graph_versions, sub_graphs)
-    ]
+    if include_subgraphs:
+        # A version past the bound is left out rather than refusing the history.
+        with_subs = zip(graph_versions, await get_sub_graphs_of_each(graph_versions))
+        wanted = [(graph, subs) for graph, subs in with_subs if subs is not None]
+    else:
+        wanted = [(graph, None) for graph in graph_versions]
+    versions = [GraphModel.from_db(graph, sub_graphs=subs) for graph, subs in wanted]
     for version in versions:
         if version.user_id != user_id:
             # A teammate reading the history: only the owner sees the files
@@ -3096,7 +3114,9 @@ async def __create_graph(
         where={"OR": [{"id": g.id, "version": g.version} for g in graphs]},
         include=refs_only,
     ):
-        await get_sub_graphs_of_each(saved, tx, refs_only)
+        measured = await get_sub_graphs_of_each(saved, tx, refs_only)
+        if any(sub_graphs is None for sub_graphs in measured):
+            raise SubGraphsTooLargeError(_TOO_LARGE)
 
 
 async def graph_owner_id(graph_id: str, tx: Prisma | None = None) -> str | None:
