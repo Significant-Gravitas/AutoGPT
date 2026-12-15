@@ -15,6 +15,7 @@ from backend.platform_linking.models import (
     WorkspaceUploadResult,
 )
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
+from backend.util.testing import no_local_database
 
 from .adapters.base import (
     ChannelType,
@@ -112,24 +113,6 @@ def _api(*, server_linked: bool = True, user_linked: bool = True) -> MagicMock:
 
     api.stream_chat = _empty_stream
     return api
-
-
-@contextlib.contextmanager
-def _no_database():
-    """This process's Prisma client as the bot has it: never connected
-    (`AppService.lifespan` connects Redis only). Any use of it inside fails
-    the test, so a check made locally, from `backend.data.tenancy`, instead
-    of over RPC can't pass."""
-    from backend.data import db
-
-    def touched(*_args, **_kwargs):
-        raise AssertionError("Prisma was used in a process with no database")
-
-    with contextlib.ExitStack() as stack:
-        for name in ("tx", "query_raw", "execute_raw", "query_first", "_execute"):
-            if hasattr(db.prisma, name):
-                stack.enter_context(patch.object(db.prisma, name, new=touched))
-        yield
 
 
 def _chat_session(title: str | None):
@@ -1074,7 +1057,7 @@ class TestBatching:
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
-            _no_database(),
+            no_local_database(),
         ):
             await handler._stream_batch(
                 [PendingMessage(username="Bently", user_id="u1", text="hi")],
@@ -1287,13 +1270,15 @@ class TestBatching:
             patch("backend.copilot.bot.turn_stream.sleep", new=AsyncMock()),
             _capture_handler_tasks() as captured,
         ):
-            await handler._stream_batch(
-                [PendingMessage(username="Bently", user_id="u1", text="hi")],
-                _ctx(channel_type="channel", channel_id="parent-1"),
-                adapter,
-                "thread-5",
-            )
-            await asyncio.gather(*captured, return_exceptions=True)
+            # Bounded, so a regression fails here rather than hanging.
+            async with asyncio.timeout(10):
+                await handler._stream_batch(
+                    [PendingMessage(username="Bently", user_id="u1", text="hi")],
+                    _ctx(channel_type="channel", channel_id="parent-1"),
+                    adapter,
+                    "thread-5",
+                )
+                await asyncio.gather(*captured, return_exceptions=True)
 
         assert api.is_platform_link_owner.await_count == 3
         adapter.rename_thread.assert_awaited_once_with("thread-5", "Retried Title")
@@ -1333,12 +1318,13 @@ class TestTheLinkCheckedAsAReplyStarts:
                 new=AsyncMock(),
             ),
         ):
-            await handler._stream_batch(
-                [PendingMessage(username="Bently", user_id="u1", text="hi")],
-                _ctx(),
-                adapter,
-                "target-1",
-            )
+            async with asyncio.timeout(10):
+                await handler._stream_batch(
+                    [PendingMessage(username="Bently", user_id="u1", text="hi")],
+                    _ctx(),
+                    adapter,
+                    "target-1",
+                )
 
         replies = [call.args[1] for call in adapter.send_message.await_args_list]
         assert any("the account link couldn't be checked" in reply for reply in replies)

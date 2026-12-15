@@ -19,7 +19,7 @@ from backend.data.account_erasure.shared_agents import hand_over_in_org
 from backend.util.exceptions import OrganizationBusyError, RemovalUnfinishedError
 
 from . import db as org_db
-from . import team_db
+from . import general_team, team_db
 from .member_runs import stop_member_runs
 
 logger = logging.getLogger(__name__)
@@ -76,12 +76,14 @@ async def remove_team_member(
 ) -> None:
     """Remove a member from a team, and their part of it, as
     `remove_org_member` does for an organization. Refuses to remove the
-    last admin, which would leave the team unmanageable."""
+    last admin, which would leave the team unmanageable, and anyone from the
+    organization's default team, which everyone in it is in
+    (`general_team`)."""
     await _remove_team_membership(
         ws_id,
         user_id,
         org_id,
-        reject_default=False,
+        default_refusal=general_team.removal_refusal,
         requesting_user_id=requesting_user_id or user_id,
         require_manage_permission=requesting_user_id is not None,
         last_admin_message=(
@@ -97,7 +99,7 @@ async def leave_team(ws_id: str, user_id: str, org_id: str | None = None) -> Non
         ws_id,
         user_id,
         org_id,
-        reject_default=True,
+        default_refusal=general_team.leave_refusal,
         requesting_user_id=user_id,
         require_manage_permission=False,
         last_admin_message=(
@@ -112,7 +114,7 @@ async def _remove_team_membership(
     user_id: str,
     org_id: str | None,
     *,
-    reject_default: bool,
+    default_refusal: Callable[[str, bool], str],
     requesting_user_id: str,
     require_manage_permission: bool,
     last_admin_message: str,
@@ -121,7 +123,7 @@ async def _remove_team_membership(
         ws_id,
         user_id,
         org_id,
-        reject_default,
+        default_refusal,
         requesting_user_id,
         require_manage_permission,
         last_admin_message,

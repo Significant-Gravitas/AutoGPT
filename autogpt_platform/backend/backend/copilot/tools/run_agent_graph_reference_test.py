@@ -25,7 +25,16 @@ _PATH = "backend.copilot.tools.run_agent"
     ],
 )
 async def test_graph_reference_resolves_before_installed_gate(installed, miss):
-    session = ChatSession.new("owner", dry_run=False, expert_id="expert-a")
+    # A chat tagged with its organization, as chats are: the run's tenancy is
+    # the chat's own (`chat_tenancy`), read from no database, so the test
+    # needs none.
+    session = ChatSession.new(
+        "owner",
+        dry_run=False,
+        expert_id="expert-a",
+        organization_id="org-1",
+        team_id="team-1",
+    )
     library = MagicMock()
     library.get_library_agent = AsyncMock(**miss)
     # The library entry is in the chat's workspace, the only one it may run.

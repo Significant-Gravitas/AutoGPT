@@ -25,6 +25,7 @@ from backend.executor.utils import is_credential_validation_error_message
 from backend.util.exceptions import (
     ExpertPrivateTenancyNotFoundError,
     GraphValidationError,
+    NotAuthorizedError,
 )
 
 from ._test_data import (
@@ -949,6 +950,78 @@ async def test_run_agent_schedule_credential_race_returns_setup_card(
     # credentials — the important thing is that the card renders instead of
     # a generic error or Builder redirect).
     assert "missing_credentials" in result_data["setup_info"]["user_readiness"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_schedule_the_scheduler_refuses_its_creator_says_why(
+    setup_test_data, caplog
+):
+    """The scheduler's own check of the creator's access refuses the
+    schedule: Otto hears the scheduler's message as it is, not a failure to
+    process the request, and nothing is logged as an error."""
+    user = setup_test_data["user"]
+    store_submission = setup_test_data["store_submission"]
+    refusal = (
+        "You can no longer run workflows in this workspace, so the "
+        "schedule wasn't created."
+    )
+    fake_scheduler = AsyncMock()
+    fake_scheduler.add_execution_schedule.side_effect = NotAuthorizedError(refusal)
+
+    with (
+        patch(
+            "backend.copilot.tools.run_agent.get_scheduler_client",
+            return_value=fake_scheduler,
+        ),
+        caplog.at_level("ERROR", logger="backend.copilot.tools.run_agent"),
+    ):
+        response = await RunAgentTool().execute(
+            user_id=user.id,
+            session_id=str(uuid.uuid4()),
+            tool_call_id=str(uuid.uuid4()),
+            username_agent_slug=f"{user.email.split('@')[0]}/{store_submission.slug}",
+            inputs={"test_input": "value"},
+            schedule_name="My Schedule",
+            cron="0 9 * * *",
+            dry_run=False,
+            session=make_session(user_id=user.id),
+        )
+
+    result = orjson.loads(response.output)
+    assert (result["message"], result.get("error")) == (refusal, "not_authorized")
+    assert [r for r in caplog.records if r.levelname == "ERROR"] == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_schedule_whose_attach_is_refused_is_answered_as_before(
+    setup_test_data,
+):
+    """An attach the database manager refuses in its own call is a
+    NotAuthorizedError too, but its message names only why it was refused:
+    answered as any other failure, not passed on as the scheduler's message
+    is."""
+    from backend.data.scoped_writes import ScopedWriteRefused
+
+    user = setup_test_data["user"]
+    store_submission = setup_test_data["store_submission"]
+    with patch(
+        "backend.copilot.tools.run_agent.get_or_create_library_agent",
+        new=AsyncMock(side_effect=ScopedWriteRefused("workspace_access_revoked")),
+    ):
+        response = await RunAgentTool().execute(
+            user_id=user.id,
+            session_id=str(uuid.uuid4()),
+            tool_call_id=str(uuid.uuid4()),
+            username_agent_slug=f"{user.email.split('@')[0]}/{store_submission.slug}",
+            inputs={"test_input": "value"},
+            schedule_name="My Schedule",
+            cron="0 9 * * *",
+            dry_run=False,
+            session=make_session(user_id=user.id),
+        )
+
+    result = orjson.loads(response.output)
+    assert result["message"].startswith("Failed to process request")
 
 
 @pytest.mark.asyncio(loop_scope="session")

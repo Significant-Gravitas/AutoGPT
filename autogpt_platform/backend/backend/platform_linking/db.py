@@ -17,8 +17,7 @@ from prisma.models import PlatformLink, PlatformLinkToken, PlatformUserLink
 
 from backend.copilot.db import get_chat_session_metadata
 from backend.data import lease_holder
-from backend.data.account_deletion import is_account_closed
-from backend.data.db import transaction
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.lease_holder import (
     LeaseHolder,
     require_held_here,
@@ -191,21 +190,50 @@ async def is_platform_link_lease_active(lease_id: str) -> bool:
 # by AppService's result validator.
 
 
+# A link's owner unless their account is closed, in one query: the bot's
+# link guard asks this once a second for each conversation it streams
+# (`is_platform_link_owner`).
+_OPEN_SERVER_LINK_OWNER = """
+SELECT link."userId" AS user_id
+FROM {schema_prefix}"PlatformLink" link
+WHERE link.platform = $1::{schema_prefix}"PlatformType"
+  AND link."platformServerId" = $2
+  AND NOT EXISTS (
+    SELECT 1 FROM {schema_prefix}"AccountDeletionRequest" closed
+    WHERE closed."userId" = link."userId"
+  )
+"""
+_OPEN_USER_LINK_OWNER = """
+SELECT link."userId" AS user_id
+FROM {schema_prefix}"PlatformUserLink" link
+WHERE link.platform = $1::{schema_prefix}"PlatformType"
+  AND link."platformUserId" = $2
+  AND NOT EXISTS (
+    SELECT 1 FROM {schema_prefix}"AccountDeletionRequest" closed
+    WHERE closed."userId" = link."userId"
+  )
+"""
+
+
 async def find_server_link_owner(
     platform: str, platform_server_id: str, *, open_only: bool = False
 ) -> str | None:
     """The user who linked the server; with *open_only*, None for a closed
-    account, checked in the same call so the bot pays no extra round trip."""
+    account, read in the same query."""
+    if open_only:
+        return await _open_owner(_OPEN_SERVER_LINK_OWNER, platform, platform_server_id)
     link = await PlatformLink.prisma().find_first(
         where={"platform": platform, "platformServerId": platform_server_id}
     )
-    return await _owner(link.userId if link else None, open_only)
+    return link.userId if link else None
 
 
 async def find_user_link_owner(
     platform: str, platform_user_id: str, *, open_only: bool = False
 ) -> str | None:
     """The user who linked the DMs; *open_only* as in find_server_link_owner."""
+    if open_only:
+        return await _open_owner(_OPEN_USER_LINK_OWNER, platform, platform_user_id)
     link = await PlatformUserLink.prisma().find_unique(
         where={
             "platform_platformUserId": {
@@ -214,13 +242,12 @@ async def find_user_link_owner(
             }
         }
     )
-    return await _owner(link.userId if link else None, open_only)
+    return link.userId if link else None
 
 
-async def _owner(user_id: str | None, open_only: bool) -> str | None:
-    if user_id is None or not open_only:
-        return user_id
-    return None if await is_account_closed(user_id) else user_id
+async def _open_owner(query: str, platform: str, platform_id: str) -> str | None:
+    rows = await query_raw_with_schema(query, platform, platform_id)
+    return rows[0]["user_id"] if rows else None
 
 
 async def resolve_server_link(

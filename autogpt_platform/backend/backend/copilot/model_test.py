@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import cast
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -3426,3 +3426,78 @@ async def test_an_inherited_mode_is_stored_as_is_without_the_flag_or_a_lookup(
     assert session.metadata.autopilot_mode == "ask_first"
     flag.assert_not_awaited()
     mock_experts_db.get_autopilot_mode.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_each_save_mints_its_own_ids_for_messages_without_one(
+    mocker: MockerFixture,
+) -> None:
+    """A message with no id of its own is sent under an id minted for that
+    save, never kept on it: saved again after a failed save, it goes under
+    another. A batch's resend is told by its ids alone
+    (`add_chat_messages_batch`), so a later save under the same ids would be
+    answered as the failed one's resend, and save nothing."""
+    session = ChatSession.new(user_id="user-1", dry_run=False)
+    message = ChatMessage(role="user", content="hi")
+    session.messages = [message]
+    db = mocker.MagicMock(
+        get_chat_session_metadata=mocker.AsyncMock(return_value=mocker.MagicMock()),
+        update_chat_session=mocker.AsyncMock(),
+        add_chat_messages_batch=mocker.AsyncMock(
+            side_effect=[RuntimeError("the save failed"), 0]
+        ),
+    )
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+
+    with pytest.raises(RuntimeError, match="the save failed"):
+        await _save_session_to_db(session, 0)
+    await _save_session_to_db(session, 0)
+
+    sent = [
+        call.kwargs["messages"][0]["id"]
+        for call in db.add_chat_messages_batch.await_args_list
+    ]
+    assert len(sent) == 2 and None not in sent
+    assert sent[0] != sent[1]
+    assert message.id is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("refused", ["tool calls", "stamps"])
+async def test_a_refused_back_fill_leaves_its_message_pending(
+    mocker: MockerFixture, refused: str
+) -> None:
+    """A message saved mid-turn gets its tool calls and stamps back-filled
+    by a later save. One the database manager refuses, the workspace's
+    access gone, leaves the message's flag set, so a save once access is back
+    tries again; the other, answered, clears its own."""
+    from backend.data.scoped_writes import ScopedWriteRefused
+
+    session = ChatSession.new(user_id="user-1", dry_run=False)
+    message = ChatMessage(role="assistant", content="hi", sequence=0)
+    message.tool_calls = [{"id": "call-1", "type": "function"}]
+    message.tool_calls_pending_save = True
+    message.stamps_pending_save = True
+    session.messages = [message]
+
+    def answered(write: str) -> Any:
+        if write == refused:
+            return mocker.AsyncMock(
+                side_effect=ScopedWriteRefused("workspace_access_revoked")
+            )
+        return mocker.AsyncMock(return_value=True)
+
+    db = mocker.MagicMock(
+        get_chat_session_metadata=mocker.AsyncMock(return_value=mocker.MagicMock()),
+        update_chat_session=mocker.AsyncMock(),
+        update_chat_message_tool_calls=answered("tool calls"),
+        update_chat_message_stamps=answered("stamps"),
+    )
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+
+    await _save_session_to_db(session, 1)
+
+    assert {
+        "tool calls": message.tool_calls_pending_save,
+        "stamps": message.stamps_pending_save,
+    } == {"tool calls": refused == "tool calls", "stamps": refused == "stamps"}

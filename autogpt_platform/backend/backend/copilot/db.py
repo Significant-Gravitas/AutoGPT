@@ -364,20 +364,21 @@ async def create_chat_session(
     id (`UniqueViolationError`), as before."""
 
     async def made() -> ChatSessionInfo | None:
+        # By id first: a first send, nearly every create, finds nothing and
+        # reads no scope. Only a chat found under the id is compared.
+        chat = await PrismaChatSession.prisma().find_first(
+            where={"id": session_id, "userId": user_id}
+        )
+        if chat is None:
+            return None
         stored_org, stored_team = await canonical_personal_scope(
             organization_id or None, team_id or None
         )
-        chat = await PrismaChatSession.prisma().find_first(
-            where={
-                "id": session_id,
-                "userId": user_id,
-                "organizationId": stored_org,
-                "teamId": stored_team,
-                "expertId": expert_id or None,
-                **({"title": title} if title else {}),
-            }
-        )
-        if chat is None:
+        if (chat.organizationId, chat.teamId, chat.expertId) != (
+            stored_org,
+            stored_team,
+            expert_id or None,
+        ) or (title and chat.title != title):
             return None
         found = ChatSessionInfo.from_db(chat)
         asked = ChatSessionMetadata.model_validate(_stored_metadata(metadata).data)
@@ -399,6 +400,11 @@ async def create_chat_session(
                 title=title,
             )
 
+    # The lookup comes before the access barrier on purpose, on a first
+    # send as on a resend: a chat already under the id with everything this
+    # create writes is its answer, as the routes that open an existing chat
+    # answer it. It writes nothing, and what is done in the chat afterwards
+    # is checked where it is done.
     return await created_once(session_id, made, make)
 
 
@@ -1017,10 +1023,11 @@ async def _start_of_saved_batch(
 
     The ids alone tell the batch, not its sequence, roles or content: its
     first send may have saved it at a later start than the call's
-    ``start_sequence``, after a sequence collision. That holds because the ids are minted for
-    each save (`backend.copilot.model._save_session_to_db`), so rows under
-    them were saved by a send of this save. A caller that reused ids across
-    saves would have a later save answered as this one's resend."""
+    ``start_sequence``, after a sequence collision. That holds because the
+    ids are minted for each save
+    (`backend.copilot.model._save_session_to_db`), so rows under them were
+    saved by a send of this save. A caller that reused ids across saves
+    would have a later save answered as this one's resend."""
     ids = [msg.get("id") for msg in messages]
     if not ids or not all(isinstance(message_id, str) for message_id in ids):
         return None
