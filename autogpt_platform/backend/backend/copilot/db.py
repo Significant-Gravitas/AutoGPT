@@ -30,11 +30,13 @@ from backend.util.json import SafeJson, dumps, sanitize_string
 from backend.util.sql import escape_like
 
 from .duplicate_message_id import is_duplicate_chat_message_id_error
+from .limit_report import cut_to_limit
 from .model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_RUNNING,
     INTERVIEW_STAGES,
     ONBOARDING_INTERVIEW_KIND,
+    PENDING_QUESTION_MAX_LENGTH,
     ChatMessage,
     ChatSessionGroup,
     ChatSessionInfo,
@@ -1238,8 +1240,11 @@ async def set_session_pending_question(
     metadata is otherwise immutable after creation, and a concurrent turn
     must not be able to clobber unrelated flags by round-tripping a stale
     copy of it. Scoped to *user_id* so a caller can never mark another
-    user's session.
+    user's session. *text* is cut to ``PENDING_QUESTION_MAX_LENGTH``.
     """
+    text = cut_to_limit(
+        text, PENDING_QUESTION_MAX_LENGTH, "pending_question_length", user_id
+    )
     await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
         "COALESCE(\"metadata\", '{{}}'::jsonb) || "
