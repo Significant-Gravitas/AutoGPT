@@ -835,6 +835,11 @@ skills:
     required_providers: [google]
     source: platform
 
+  - slug: google-business-profile
+    categories: [marketing, support]
+    required_providers: [google]
+    source: platform
+
   - slug: travel-plan
     categories: [support, operations]
     required_providers: []

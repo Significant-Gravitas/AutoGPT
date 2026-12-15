@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "release_key": "catalogue-coding-cad-experts-2026-11-09",
+  "release_key": "catalogue-google-business-profile-2026-12-14",
   "provenance": {
     "catalogue_repository": "Significant-Gravitas/skills-catalog",
     "baseline_revision": "c0237abc5a3503b1bb62d3422704132176305847",
@@ -10,7 +10,7 @@
       "snapshot_sha256": "2eb38fd457c1706499df20f9146d86f7985a2ecb44cb2197ede799db7c4903ac"
     }
   },
-  "catalog_sha256": "4969ca535fcdf77b244eeed1602b9e152c2fccb088b6d8a8d1b7ab4e381bb40c",
+  "catalog_sha256": "ead58ff53b5ec95220dcefbad95c273d123a3f9858aaa6ada5b989bd9d1d9cd4",
   "packages": [
     {
       "slug": "account-health-and-qbrs",
@@ -2018,6 +2018,17 @@
         {
           "path": "SKILL.md",
           "sha256": "beb54dfb40a58d8f4e81d5f50232290ec25b14dc243d3793792d6edb51ab337d",
+          "executable": false
+        }
+      ]
+    },
+    {
+      "slug": "google-business-profile",
+      "tree_sha256": "d22bb37bb206b3d20bf4a1e8d66db9c876e32ce2fde939c7137cbb33083e87f2",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "8a05ee706eaf05998be0aaccab9997b3aa7ba5160db22129c254cf1c06f92ae2",
           "executable": false
         }
       ]
@@ -6597,11 +6608,12 @@
     },
     {
       "key": "jules",
-      "sha256": "2e942e738ab097b06a05ea4e0cc7a6323ca19f33e6b8c07b26ee7b08502d130c",
+      "sha256": "12aa402dc98b094886804ed27185838594ddff7a4d6057fb2a2a37bef9a867ba",
       "skills": [
         "product-marketing-context",
         "social-media-management",
-        "marketing-copy-editing"
+        "marketing-copy-editing",
+        "google-business-profile"
       ]
     },
     {
@@ -6656,7 +6668,7 @@
     },
     {
       "key": "maria",
-      "sha256": "7c422e6fd99f36dd1a1cb2e9cb87537c49ffa2240f06dc74ba2a6607a10f03f0",
+      "sha256": "6d9e303f7ea0e6e9dedeea10fbf7f72cc1c5e58b405087414a058cecee4c8d32",
       "skills": [
         "seo-content-brief",
         "on-page-seo-audit",
@@ -6665,7 +6677,8 @@
         "marketing-copywriting",
         "marketing-copy-editing",
         "website-seo-audit",
-        "seo-report-generation"
+        "seo-report-generation",
+        "google-business-profile"
       ]
     },
     {
@@ -6722,7 +6735,7 @@
     },
     {
       "key": "maya",
-      "sha256": "9350da5e185acae8855849c713eeaa0380d202e590532cc51fd42951fb5f0ca2",
+      "sha256": "d3734cf93db58a87c3816e28695ab1c3b12eb63cd9756cebf71203e055989c49",
       "skills": [
         "maya-getting-started",
         "messaging-and-tone-matrix",
@@ -6735,7 +6748,8 @@
         "product-marketing-context",
         "marketing-content-strategy",
         "marketing-copywriting",
-        "lifecycle-email-marketing"
+        "lifecycle-email-marketing",
+        "google-business-profile"
       ]
     },
     {
@@ -6853,7 +6867,7 @@
     },
     {
       "key": "robin",
-      "sha256": "0f884fd87eb82848c3b4eab8425fd59faf67a46484fa8311022508f7ecd63f21",
+      "sha256": "d5fd9b9567adccd4dccff445fcab217b41aecf62e721269b1595b28fbdba461d",
       "skills": [
         "robin-getting-started",
         "triage-and-prioritize",
@@ -6893,7 +6907,8 @@
         "knowledge-base-article-writing",
         "product-research-synthesis",
         "software-debugging",
-        "support-ticket-triage"
+        "support-ticket-triage",
+        "google-business-profile"
       ]
     },
     {
