@@ -48,7 +48,7 @@ WINDOW="${SESSION}:${WIN_IDX}"
 # This must happen before the pr_number/steps update below.
 if [ -f "$STATE_FILE" ]; then
   NOW=$(date +%s)
-  jq --arg window "$WINDOW" \
+  write_state_file jq --arg window "$WINDOW" \
      --arg worktree "$WORKTREE_NAME" \
      --arg worktree_path "$WORKTREE_PATH" \
      --arg spare_branch "$SPARE_BRANCH" \
@@ -72,7 +72,7 @@ if [ -f "$STATE_FILE" ]; then
        "idle_since": 0,
        "revision_count": 0,
        "last_rebriefed_at": 0
-     }]' "$STATE_FILE" | write_state_file
+     }]' "$STATE_FILE"
 fi
 
 # Store pr_number + steps in state file if provided (enables verify-complete.sh).
@@ -83,9 +83,9 @@ if [ -n "$PR_NUMBER" ] && [ -f "$STATE_FILE" ]; then
   else
     STEPS_JSON='[]'
   fi
-  jq --arg w "$WINDOW" --arg pr "$PR_NUMBER" --argjson steps "$STEPS_JSON" \
+  write_state_file jq --arg w "$WINDOW" --arg pr "$PR_NUMBER" --argjson steps "$STEPS_JSON" \
     '.agents |= map(if .window == $w then . + {pr_number: $pr, steps: $steps, checkpoints: []} else . end)' \
-    "$STATE_FILE" | write_state_file
+    "$STATE_FILE"
 fi
 
 # Launch claude with a stable session ID so it can always be resumed after a crash:

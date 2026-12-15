@@ -17,7 +17,9 @@ HERE = Path(__file__).resolve().parent
 
 class StateFileTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.tmp = Path(tmpdir.name)
         stub = self.tmp / "tmux"
         stub.write_text("#!/bin/bash\nexit 0\n")
         stub.chmod(0o755)
@@ -67,6 +69,7 @@ class StateFileTest(unittest.TestCase):
             env=self.env,
             cwd=HERE,
         )
+        self.addCleanup(writer.kill)
         time.sleep(0.5)
         poll = self.bash("bash ./poll-cycle.sh")
         self.assertEqual(poll.returncode, 0, poll.stderr)
@@ -93,6 +96,43 @@ class StateFileTest(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.state.read_text(), before)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_empty_and_whitespace_stdin_keeps_the_old_state(self):
+        before = self.state.read_text()
+        for payload in ("", "   \n\t "):
+            with self.subTest(payload=payload):
+                result = self.bash(
+                    'STATE_FILE="$ORCHESTRATOR_STATE_FILE"; . ./state-file.sh; write_state_file',
+                    input=payload,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.state.read_text(), before)
+                self.assertEqual(self.leftovers(), [])
+
+    def test_non_object_json_keeps_the_old_state(self):
+        before = self.state.read_text()
+        for payload in ("[]", "null", "{}{}"):
+            with self.subTest(payload=payload):
+                result = self.bash(
+                    'STATE_FILE="$ORCHESTRATOR_STATE_FILE"; . ./state-file.sh; write_state_file',
+                    input=payload,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.state.read_text(), before)
+                self.assertEqual(self.leftovers(), [])
+
+    def test_partial_output_before_producer_failure_keeps_the_old_state(self):
+        # First JSON object is valid, trailing bytes fail jq with exit 5;
+        # command-mode write_state_file must not commit the valid prefix.
+        malformed = '{"agents":[]}\n{"agents":'
+        self.state.write_text(malformed)
+        result = self.bash(
+            'STATE_FILE="$ORCHESTRATOR_STATE_FILE"; . ./state-file.sh; '
+            'write_state_file jq \'.agents += [{"window": "work:9"}]\' "$ORCHESTRATOR_STATE_FILE"'
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.state.read_text(), malformed)
         self.assertEqual(self.leftovers(), [])
 
 

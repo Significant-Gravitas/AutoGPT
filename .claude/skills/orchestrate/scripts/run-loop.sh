@@ -40,16 +40,16 @@ POLL_CURRENT=$POLL_INTERVAL
 # ---------------------------------------------------------------------------
 update_state() {
   local window="$1" field="$2" value="$3"
-  jq --arg w "$window" --arg f "$field" --arg v "$value" \
+  write_state_file jq --arg w "$window" --arg f "$field" --arg v "$value" \
     '.agents |= map(if .window == $w then .[$f] = $v else . end)' \
-    "$STATE_FILE" | write_state_file
+    "$STATE_FILE"
 }
 
 update_state_int() {
   local window="$1" field="$2" value="$3"
-  jq --arg w "$window" --arg f "$field" --argjson v "$value" \
+  write_state_file jq --arg w "$window" --arg f "$field" --argjson v "$value" \
     '.agents |= map(if .window == $w then .[$f] = $v else . end)' \
-    "$STATE_FILE" | write_state_file
+    "$STATE_FILE"
 }
 
 agent_field() {
