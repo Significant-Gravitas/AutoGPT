@@ -371,6 +371,7 @@ class RunMCPToolTool(BaseTool):
         except (HTTPClientError, HTTPServerError) as e:
             # A 5xx keeps its status and the server's words instead of the generic
             # handler's "try again"; auth statuses are 4xx, so it falls through.
+            detail = sanitize_provider_message(str(e), max_chars=300)
             if isinstance(e, HTTPClientError) and e.status_code in AUTH_STATUS_CODES:
                 credential_rejected = e.status_code in CREDENTIAL_REJECTED_STATUS_CODES
                 # Fire the setup card whether or not a credential row exists.
@@ -404,8 +405,8 @@ class RunMCPToolTool(BaseTool):
                             "permission the account is missing."
                         ),
                         session_id=session_id,
-                        error=f"HTTP {e.status_code}: {str(e)[:300]}",
-                    ).from_outside(str(e)[:300])
+                        error=f"HTTP {e.status_code}: {detail}",
+                    ).from_outside(detail)
                 return await self._build_setup_requirements(
                     server_url,
                     session_id,
@@ -419,8 +420,8 @@ class RunMCPToolTool(BaseTool):
             return ErrorResponse(
                 message=(f"MCP request to {host} failed with HTTP {e.status_code}."),
                 session_id=session_id,
-                error=f"HTTP {e.status_code}: {str(e)[:300]}",
-            ).from_outside(str(e)[:300])
+                error=f"HTTP {e.status_code}: {detail}",
+            ).from_outside(detail)
 
         except MCPClientError as e:
             logger.warning("MCP client error for %s: %s", server_host(server_url), e)
