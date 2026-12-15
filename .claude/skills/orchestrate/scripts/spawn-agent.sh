@@ -29,8 +29,6 @@ PR_NUMBER="${6:-}"
 STEPS=("${@:7}")
 WORKTREE_NAME=$(basename "$WORKTREE_PATH")
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
-# shellcheck source=worker-permissions.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/worker-permissions.sh"
 
 # Generate a stable session ID so this agent's Claude session can always be resumed:
 #   claude --resume $SESSION_ID "${WORKER_CLAUDE_FLAGS[@]}"
@@ -87,6 +85,9 @@ if [ -n "$PR_NUMBER" ] && [ -f "$STATE_FILE" ]; then
     '.agents |= map(if .window == $w then . + {pr_number: $pr, steps: $steps, checkpoints: []} else . end)' \
     "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
 fi
+
+# shellcheck source=worker-permissions.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/worker-permissions.sh"
 
 # Launch claude with a stable session ID so it can always be resumed after a crash, with
 # the worker flags (bypassPermissions plus the deny list) from worker-permissions.sh:

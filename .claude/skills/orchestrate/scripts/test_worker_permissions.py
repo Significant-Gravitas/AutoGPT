@@ -63,9 +63,8 @@ class WorkerFlagsTest(unittest.TestCase):
         (self.tmp / "state.json").write_text(json.dumps({"active": True, "agents": []}))
 
     def launch_line(self):
-        lines = [
-            l for l in self.sent.read_text().splitlines() if re.search(r"\bclaude\b", l)
-        ]
+        # Match the launch command itself: an objective can mention `.claude/` paths.
+        lines = [l for l in self.sent.read_text().splitlines() if "&& claude " in l]
         self.assertEqual(len(lines), 1, lines)
         return lines[0]
 

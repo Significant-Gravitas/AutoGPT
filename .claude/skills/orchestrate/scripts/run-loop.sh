@@ -25,10 +25,10 @@ mkdir -p "$STABLE_SCRIPTS_DIR"
 cp "$_ORIGIN_DIR"/*.sh "$STABLE_SCRIPTS_DIR/"
 chmod +x "$STABLE_SCRIPTS_DIR"/*.sh
 SCRIPTS_DIR="$STABLE_SCRIPTS_DIR"
-
-STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
 # shellcheck source=worker-permissions.sh
 . "$SCRIPTS_DIR/worker-permissions.sh"
+
+STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
 # Adaptive polling: starts at base interval, backs off up to POLL_IDLE_MAX when
 # no agents need attention, resets on any activity or waiting_approval state.
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
