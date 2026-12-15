@@ -1542,6 +1542,8 @@ async def add_store_agent_to_library_as_admin(
 ############ Folder DB Functions #############
 ##############################################
 
+FOLDER_LIMIT_HIT = "Library folder limit reached"
+
 MAX_FOLDER_DEPTH = 32
 MAX_FOLDERS_PER_USER = 1_000
 
@@ -1755,6 +1757,9 @@ async def create_folder(
 
         depths = await _get_folder_depths(user_id)
         if depths.get(parent_id, 0) >= MAX_FOLDER_DEPTH:
+            _log_limit_hit(
+                user_id, "folder_depth", depths.get(parent_id, 0) + 1, MAX_FOLDER_DEPTH
+            )
             raise FolderValidationError(
                 f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
             )
@@ -1763,6 +1768,7 @@ async def create_folder(
         where={"userId": user_id, "isDeleted": False}
     )
     if live_folders >= MAX_FOLDERS_PER_USER:
+        _log_limit_hit(user_id, "folder_count", live_folders, MAX_FOLDERS_PER_USER)
         raise FolderValidationError(
             f"You can have at most {MAX_FOLDERS_PER_USER:,} folders. "
             "Delete the ones you no longer need to make room."
@@ -1944,6 +1950,12 @@ async def move_folder(
         depths = await _get_folder_depths(user_id)
         subtree_height = await _subtree_height(folder_id, user_id)
         if depths.get(target_parent_id, 0) + subtree_height > MAX_FOLDER_DEPTH:
+            _log_limit_hit(
+                user_id,
+                "folder_depth",
+                depths.get(target_parent_id, 0) + subtree_height,
+                MAX_FOLDER_DEPTH,
+            )
             raise FolderValidationError(
                 f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
             )
@@ -1985,6 +1997,15 @@ def _check_folder_write(
                 for error in bounded_validation_errors(e)
             )
         ) from None
+
+
+def _log_limit_hit(user_id: str, limit: str, measured: int, cap: int) -> None:
+    """Report a folder cap the user just hit. ERROR is the only level the backend's
+    Sentry integration turns into an event, and the text is fixed so hits group."""
+    logger.error(
+        FOLDER_LIMIT_HIT,
+        extra={"user_id": user_id, "limit": limit, "measured": measured, "cap": cap},
+    )
 
 
 async def _get_folder_depths(user_id: str) -> dict[str, int]:

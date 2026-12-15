@@ -9,6 +9,7 @@ back deeper than that, whatever the table holds. A user has at most
 ``MAX_FOLDERS_PER_USER`` live folders.
 """
 
+import logging
 import uuid
 
 import prisma.models
@@ -97,7 +98,9 @@ async def test_renaming_onto_a_deleted_sibling_name_is_allowed(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_user_at_the_folder_cap_cannot_create_another(server: SpinTestServer):
+async def test_a_user_at_the_folder_cap_cannot_create_another(
+    server: SpinTestServer, caplog: pytest.LogCaptureFixture
+):
     user_id = await _user()
     await prisma.models.LibraryFolder.prisma().create_many(
         data=[
@@ -106,8 +109,17 @@ async def test_a_user_at_the_folder_cap_cannot_create_another(server: SpinTestSe
         ]
     )
 
-    with pytest.raises(FolderValidationError):
-        await db.create_folder(user_id, "One too many")
+    with caplog.at_level(logging.ERROR, logger=db.__name__):
+        with pytest.raises(FolderValidationError):
+            await db.create_folder(user_id, "One too many")
+
+    hit = _limit_hit(caplog)
+    assert (hit.user_id, hit.limit, hit.measured, hit.cap) == (
+        user_id,
+        "folder_count",
+        db.MAX_FOLDERS_PER_USER,
+        db.MAX_FOLDERS_PER_USER,
+    )
 
     # A deleted folder gives its place back.
     spare = await prisma.models.LibraryFolder.prisma().find_first(
@@ -119,18 +131,31 @@ async def test_a_user_at_the_folder_cap_cannot_create_another(server: SpinTestSe
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_folders_cannot_be_created_deeper_than_the_cap(server: SpinTestServer):
+async def test_folders_cannot_be_created_deeper_than_the_cap(
+    server: SpinTestServer, caplog: pytest.LogCaptureFixture
+):
     user_id = await _user()
     parent_id = None
     for _ in range(db.MAX_FOLDER_DEPTH):
         parent_id = (await db.create_folder(user_id, "Level", parent_id=parent_id)).id
 
-    with pytest.raises(FolderValidationError):
-        await db.create_folder(user_id, "Too deep", parent_id=parent_id)
+    with caplog.at_level(logging.ERROR, logger=db.__name__):
+        with pytest.raises(FolderValidationError):
+            await db.create_folder(user_id, "Too deep", parent_id=parent_id)
+
+    hit = _limit_hit(caplog)
+    assert (hit.user_id, hit.limit, hit.measured, hit.cap) == (
+        user_id,
+        "folder_depth",
+        db.MAX_FOLDER_DEPTH + 1,
+        db.MAX_FOLDER_DEPTH,
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_folders_cannot_be_moved_deeper_than_the_cap(server: SpinTestServer):
+async def test_folders_cannot_be_moved_deeper_than_the_cap(
+    server: SpinTestServer, caplog: pytest.LogCaptureFixture
+):
     user_id = await _user()
     chain: list[str] = []
     for _ in range(db.MAX_FOLDER_DEPTH - 1):
@@ -140,8 +165,17 @@ async def test_folders_cannot_be_moved_deeper_than_the_cap(server: SpinTestServe
     child = await db.create_folder(user_id, "Child", parent_id=other.id)
 
     # The folder itself would fit under the deepest level, but its child would not.
-    with pytest.raises(FolderValidationError):
-        await db.move_folder(other.id, user_id, target_parent_id=chain[-1])
+    with caplog.at_level(logging.ERROR, logger=db.__name__):
+        with pytest.raises(FolderValidationError):
+            await db.move_folder(other.id, user_id, target_parent_id=chain[-1])
+
+    hit = _limit_hit(caplog)
+    assert (hit.user_id, hit.limit, hit.measured, hit.cap) == (
+        user_id,
+        "folder_depth",
+        db.MAX_FOLDER_DEPTH + 1,
+        db.MAX_FOLDER_DEPTH,
+    )
 
     moved = await db.move_folder(child.id, user_id, target_parent_id=chain[-1])
     assert moved.parent_id == chain[-1]
@@ -247,6 +281,13 @@ def _levels(folders: list[library_model.LibraryFolderTree]) -> int:
         (1 + _levels(folder.children) for folder in folders),
         default=0,
     )
+
+
+def _limit_hit(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
+    """The single record a cap hit must leave, so one hit is one Sentry event."""
+    hits = [r for r in caplog.records if r.getMessage() == db.FOLDER_LIMIT_HIT]
+    assert len(hits) == 1, f"expected one limit-hit record, got {len(hits)}"
+    return hits[0]
 
 
 async def _store_chain(user_id: str, depth: int) -> str:
