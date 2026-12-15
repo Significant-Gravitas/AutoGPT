@@ -1,5 +1,6 @@
 "use client";
 
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { Text } from "@/components/atoms/Text/Text";
 import {
@@ -112,15 +113,16 @@ export function FileRow({
               className={NAME_BUTTON_CLASS}
               data-testid="artifacts-card-open"
             >
-              <Text
+              <OverflowText
+                value={file.name}
                 variant="body"
                 weight="medium"
-                as="span"
                 tone="primary"
-                className="truncate"
-              >
-                {file.name}
-              </Text>
+                overflow="middle"
+                // The preview this button opens shows the whole name; a
+                // second tooltip on the name would close it.
+                tooltip={false}
+              />
               <ExpertBadge expertId={file.expert_id} className="shrink-0" />
             </button>
           </TooltipTrigger>

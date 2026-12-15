@@ -27,6 +27,7 @@ from backend.api.external.v1.routes import v1_router
 from backend.api.features.blocks.routes import router as blocks_router
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks._base import AnyBlockSchema
+from backend.blocks.airtable.bases import AirtableListBasesBlock
 from backend.blocks.anysearch.search import AnySearchBlock
 from backend.blocks.code_executor import ExecuteCodeBlock
 from backend.data.auth.base import APIAuthorizationInfo
@@ -80,12 +81,28 @@ def sandboxes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return opened
 
 
+@pytest.fixture
+def airtable_runs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Where ``AirtableListBasesBlock`` marks each run, from the run's own process,
+    with the provider of the credential it was given."""
+    runs = tmp_path / "airtable-runs"
+    runs.touch()
+
+    async def _run(self, input_data, *, credentials, **_kwargs):
+        with open(runs, "a") as marks:
+            marks.write(f"{credentials.provider}\n")
+        yield "bases", []
+
+    monkeypatch.setattr(AirtableListBasesBlock, "run", _run)
+    return runs
+
+
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("route", ROUTES)
 async def test_a_block_that_needs_credentials_runs_on_the_callers_stored_credential(
     route: str, caller: str, spend: AsyncMock, sandboxes: Path
 ):
-    credential = await _store_e2b_key(caller)
+    credential = await _store_key(caller)
 
     response = await _execute(
         route, caller, ExecuteCodeBlock(), _code_input(credential)
@@ -102,7 +119,7 @@ async def test_a_block_that_needs_credentials_runs_on_the_callers_stored_credent
     "credential, refusal",
     [
         ("missing", "needs credentials in field 'credentials'"),
-        ("another user's", "needs credentials in field 'credentials'"),
+        ("another user's", "field 'credentials' are not in your account"),
         ("the platform's", "field 'credentials' are the platform's own"),
         ("a retired platform key's", "Connect your own Ideogram API key"),
     ],
@@ -118,7 +135,7 @@ async def test_a_credential_the_caller_cannot_use_is_refused_before_the_charge(
     if credential == "missing":
         block_input = {"code": "print(1)"}
     elif credential == "another user's":
-        block_input = _code_input(await _store_e2b_key(await _user()))
+        block_input = _code_input(await _store_key(await _user()))
     elif credential == "a retired platform key's":
         block_input = _code_input(
             e2b_credentials.model_copy(
@@ -141,7 +158,7 @@ async def test_a_credential_the_caller_cannot_use_is_refused_before_the_charge(
 async def test_an_expired_stored_key_is_refused_before_the_charge(
     route: str, caller: str, spend: AsyncMock, sandboxes: Path
 ):
-    credential = await _store_e2b_key(caller, expires_at=int(time.time()) - 60)
+    credential = await _store_key(caller, expires_at=int(time.time()) - 60)
 
     response = await _execute(
         route, caller, ExecuteCodeBlock(), _code_input(credential)
@@ -151,6 +168,41 @@ async def test_an_expired_stored_key_is_refused_before_the_charge(
     assert "expired" in response.json()["detail"]
     spend.assert_not_awaited()
     assert sandboxes.read_text() == ""
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    "provider, fits", [("airtable", True), ("github", False)], ids=["own", "other"]
+)
+async def test_a_stored_credential_runs_only_where_its_field_takes_its_provider(
+    route: str,
+    provider: str,
+    fits: bool,
+    caller: str,
+    spend: AsyncMock,
+    airtable_runs: Path,
+):
+    """The Airtable block's field is an untyped CredentialsMetaInput, so only its
+    field info holds a stored credential to Airtable."""
+    credential = await _store_key(caller, provider)
+
+    response = await _execute(
+        route,
+        caller,
+        AirtableListBasesBlock(),
+        {"credentials": _credentials_meta(credential)},
+    )
+
+    if fits:
+        assert response.status_code == 200, response.text
+        spend.assert_awaited_once()
+        assert airtable_runs.read_text() == "airtable\n"
+    else:
+        assert response.status_code == 400, response.text
+        assert "not of the provider and type" in response.json()["detail"]
+        spend.assert_not_awaited()
+        assert airtable_runs.read_text() == ""
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -211,7 +263,7 @@ async def test_a_credential_another_run_holds_answers_409_without_waiting_it_out
     monkeypatch.setattr(
         "backend.executor.block_credentials.DIRECT_CREDENTIALS_WAIT_SECONDS", 0.2
     )
-    credential = await _store_e2b_key(caller)
+    credential = await _store_key(caller)
 
     response = await asyncio.wait_for(
         _execute(route, caller, ExecuteCodeBlock(), _code_input(credential)),
@@ -234,7 +286,7 @@ async def test_a_credential_the_block_refreshes_as_it_runs_is_refused_before_the
 ):
     """A provider-runtime OAuth lease lives in the server's process, so the run's
     process could not keep it."""
-    credential = await _store_e2b_key(caller)
+    credential = await _store_key(caller)
     lease = MagicMock(release=AsyncMock())
     acquire = block_credentials.acquire_block_credentials
 
@@ -261,7 +313,7 @@ async def test_a_credential_the_block_refreshes_as_it_runs_is_refused_before_the
 async def test_an_api_key_that_cannot_build_a_graph_cannot_use_a_stored_credential(
     caller: str, spend: AsyncMock, sandboxes: Path
 ):
-    credential = await _store_e2b_key(caller)
+    credential = await _store_key(caller)
 
     response = await _execute(
         "external",
@@ -326,14 +378,14 @@ async def _user() -> str:
     return user.id
 
 
-async def _store_e2b_key(
-    user_id: str, expires_at: int | None = None
+async def _store_key(
+    user_id: str, provider: str = "e2b", expires_at: int | None = None
 ) -> APIKeyCredentials:
     credential = APIKeyCredentials(
         id=str(uuid.uuid4()),
-        provider="e2b",
-        api_key=SecretStr(f"e2b-{uuid.uuid4().hex}"),
-        title="E2B",
+        provider=provider,
+        api_key=SecretStr(f"{provider}-{uuid.uuid4().hex}"),
+        title="Key",
         expires_at=expires_at,
     )
     await IntegrationCredentialsStore().add_creds(user_id, credential)
@@ -341,14 +393,15 @@ async def _store_e2b_key(
 
 
 def _code_input(credential: APIKeyCredentials) -> dict:
+    return {"code": "print(1)", "credentials": _credentials_meta(credential)}
+
+
+def _credentials_meta(credential: APIKeyCredentials) -> dict:
     return {
-        "code": "print(1)",
-        "credentials": {
-            "id": credential.id,
-            "provider": credential.provider,
-            "type": credential.type,
-            "title": credential.title,
-        },
+        "id": credential.id,
+        "provider": credential.provider,
+        "type": credential.type,
+        "title": credential.title,
     }
 
 
