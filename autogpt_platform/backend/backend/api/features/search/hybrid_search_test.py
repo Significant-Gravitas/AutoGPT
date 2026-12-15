@@ -468,6 +468,12 @@ def test_bound_search_query_reports_a_cut_without_the_query(
         assert "zqsecret" not in str(record.__dict__)
 
 
+def test_bound_search_query_strips_before_it_cuts():
+    """The marketplace fallback sliced the raw text, so a query of 512 spaces
+    and a word searched for nothing."""
+    assert bound_search_query(" " * MAX_SEARCH_QUERY_LENGTH + "workflow") == "workflow"
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_unified_hybrid_search_reports_a_query_it_cut(
     caplog: pytest.LogCaptureFixture,
