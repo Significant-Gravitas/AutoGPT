@@ -56,7 +56,10 @@ PhotoCategory = Literal[
     "TEAMS",
 ]
 # How a JPG and a PNG file start. A link's file name can say anything.
-_PHOTO_SIGNATURES = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG\r\n\x1a\n": "image/png"}
+_PHOTO_SIGNATURES = (
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+)
 
 
 class BusinessPhoto(BaseModel):
@@ -200,6 +203,6 @@ class GoogleBusinessProfileAddPhotoBlock(Block):
 def photo_type(data: bytes) -> str | None:
     """The photo's media type, read from how the file starts."""
     return next(
-        (kind for start, kind in _PHOTO_SIGNATURES.items() if data.startswith(start)),
+        (kind for start, kind in _PHOTO_SIGNATURES if data.startswith(start)),
         None,
     )
