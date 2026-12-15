@@ -28,6 +28,7 @@ WEEKDAYS: tuple[Weekday, ...] = (
 )
 # The latest a special-hours period may close on the morning after it opens.
 _LATEST_NEXT_DAY_CLOSE = 11 * 60 + 59
+_MINUTES_IN_A_DAY = 24 * 60
 _TIME = re.compile(r"^(\d{1,2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m?\.?)?$", re.IGNORECASE)
 
 
@@ -172,6 +173,12 @@ def _check_special_range(day: str, opens: int, closes: int) -> None:
         raise BusinessProfileInputError(
             f"Special hours on {day} can run past midnight only until 11:59 "
             "the next morning."
+        )
+    if opens == 0 and closes == _MINUTES_IN_A_DAY:
+        # Google documents no way to say "open all day" on a special date.
+        raise BusinessProfileInputError(
+            f"Google takes special hours shorter than a full day. For {day} "
+            "open all day, give 00:00 to 23:59."
         )
 
 

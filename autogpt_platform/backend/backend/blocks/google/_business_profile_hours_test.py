@@ -173,6 +173,10 @@ def test_closed_dates_and_late_nights_are_written_as_google_wants():
             SpecialHours(date="2026-12-31", opens="09:00", closes="09:00"),
             "opening and closing times are the same",
         ),
+        (
+            SpecialHours(date="2026-12-31", opens="00:00", closes="24:00"),
+            "shorter than a full day",
+        ),
     ],
 )
 def test_refuses_special_hours_it_cant_place(change: SpecialHours, message: str):
@@ -223,3 +227,14 @@ def test_reads_back_what_google_stores():
     assert special_hours_from_periods(
         [_special(25, closed=True), {"closed": True}]
     ) == [SpecialHours(date="2026-12-25", closed=True)]
+
+
+def test_a_date_open_all_day_ends_a_minute_before_midnight():
+    [period] = merge_special_hours(
+        [], [SpecialHours(date="2026-12-31", opens="00:00", closes="23:59")], remove=[]
+    )
+    assert (period["openTime"], period["closeTime"], period["endDate"]["day"]) == (
+        {"hours": 0, "minutes": 0},
+        {"hours": 23, "minutes": 59},
+        31,
+    )
