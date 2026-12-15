@@ -1,5 +1,6 @@
 """Client for the Asana REST API (https://developers.asana.com/reference)."""
 
+import re
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
@@ -20,6 +21,7 @@ TASK_FIELDS = (
 )
 
 Item = TypeVar("Item", bound=BaseModel)
+_GID = re.compile(r"[0-9]+")
 
 
 class AsanaError(HTTPClientError):
@@ -102,7 +104,7 @@ class AsanaClient:
     async def list_users(self, workspace_id: str, limit: int) -> list[AsanaUser]:
         # This endpoint documents no page size; it returns up to 2,000 users.
         return await self._list(
-            f"/workspaces/{workspace_id}/users",
+            f"/workspaces/{_gid(workspace_id)}/users",
             AsanaUser,
             limit,
             {"opt_fields": "name,email"},
@@ -116,12 +118,12 @@ class AsanaClient:
         if not include_archived:
             params["archived"] = "false"
         return await self._list(
-            f"/workspaces/{workspace_id}/projects", AsanaProject, limit, params
+            f"/workspaces/{_gid(workspace_id)}/projects", AsanaProject, limit, params
         )
 
     async def list_sections(self, project_id: str, limit: int) -> list[AsanaSection]:
         return await self._list(
-            f"/projects/{project_id}/sections",
+            f"/projects/{_gid(project_id)}/sections",
             AsanaSection,
             limit,
             {"opt_fields": "name"},
@@ -137,14 +139,21 @@ class AsanaClient:
         include_completed: bool,
         limit: int,
     ) -> list[AsanaTask]:
+        if assignee and (section_id or project_id):
+            # A section's or project's task list has no assignee filter.
+            raise ValueError(
+                "List Tasks reads a section, a project or a person's tasks, one at a "
+                "time. Leave out the assignee, or use Search Tasks to find a person's "
+                "tasks in a project."
+            )
         params = {"opt_fields": TASK_FIELDS}
         if not include_completed:
             # "Incomplete, or completed since now" leaves only the open tasks.
             params["completed_since"] = datetime.now(UTC).isoformat()
         if section_id:
-            path = f"/sections/{section_id}/tasks"
+            path = f"/sections/{_gid(section_id)}/tasks"
         elif project_id:
-            path = f"/projects/{project_id}/tasks"
+            path = f"/projects/{_gid(project_id)}/tasks"
         else:
             path = "/tasks"
             params |= {"assignee": assignee, "workspace": workspace_id}
@@ -156,19 +165,22 @@ class AsanaClient:
         """Asana's task search, which only premium workspaces may call."""
         body = await self._request(
             "GET",
-            f"/workspaces/{workspace_id}/tasks/search",
+            f"/workspaces/{_gid(workspace_id)}/tasks/search",
             params={**filters, "opt_fields": TASK_FIELDS, "limit": str(limit)},
         )
         return _items(body, AsanaTask)
 
     async def list_subtasks(self, task_id: str, limit: int) -> list[AsanaTask]:
         return await self._list(
-            f"/tasks/{task_id}/subtasks", AsanaTask, limit, {"opt_fields": TASK_FIELDS}
+            f"/tasks/{_gid(task_id)}/subtasks",
+            AsanaTask,
+            limit,
+            {"opt_fields": TASK_FIELDS},
         )
 
     async def get_task(self, task_id: str) -> AsanaTask:
         body = await self._request(
-            "GET", f"/tasks/{task_id}", params={"opt_fields": TASK_FIELDS}
+            "GET", f"/tasks/{_gid(task_id)}", params={"opt_fields": TASK_FIELDS}
         )
         return _item(body, AsanaTask)
 
@@ -185,7 +197,7 @@ class AsanaClient:
     async def create_subtask(self, parent_id: str, fields: dict[str, Any]) -> AsanaTask:
         body = await self._request(
             "POST",
-            f"/tasks/{parent_id}/subtasks",
+            f"/tasks/{_gid(parent_id)}/subtasks",
             params={"opt_fields": TASK_FIELDS},
             data=fields,
             once=True,
@@ -196,7 +208,7 @@ class AsanaClient:
         # Retried: setting the same fields twice leaves the same task.
         body = await self._request(
             "PUT",
-            f"/tasks/{task_id}",
+            f"/tasks/{_gid(task_id)}",
             params={"opt_fields": TASK_FIELDS},
             data=fields,
         )
@@ -205,7 +217,7 @@ class AsanaClient:
     async def add_comment(self, task_id: str, text: str) -> AsanaComment:
         body = await self._request(
             "POST",
-            f"/tasks/{task_id}/stories",
+            f"/tasks/{_gid(task_id)}/stories",
             params={"opt_fields": "text,created_at,created_by.name"},
             data={"text": text},
             once=True,
@@ -215,7 +227,7 @@ class AsanaClient:
     async def add_task_to_section(self, section_id: str, task_id: str) -> None:
         # Retried: a second add leaves the task in the same section.
         await self._request(
-            "POST", f"/sections/{section_id}/addTask", data={"task": task_id}
+            "POST", f"/sections/{_gid(section_id)}/addTask", data={"task": task_id}
         )
 
     async def _list(
@@ -264,6 +276,13 @@ class AsanaClient:
         if response.status >= 500:
             raise HTTPServerError(message, response.status)
         raise AsanaError(message, response.status)
+
+
+def _gid(value: str) -> str:
+    """An ID from block input, checked before it goes into a URL path."""
+    if not _GID.fullmatch(value):
+        raise ValueError(f"Asana IDs are digits only, so {value[:40]!r} is not one.")
+    return value
 
 
 def _item(body: Any, model: type[Item]) -> Item:

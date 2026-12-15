@@ -92,7 +92,7 @@ async def test_only_reads_and_repeatable_writes_are_retried():
 
     await client.get_task("1")
     await client.update_task("1", {"completed": True})
-    await client.add_task_to_section("s1", "1")
+    await client.add_task_to_section("301", "1")
     await client.create_task({"name": "x", "workspace": "w"})
     await client.create_subtask("1", {"name": "y"})
     await client.add_comment("1", "done")
@@ -118,7 +118,7 @@ async def test_a_list_follows_next_page_until_it_has_enough():
         ),
     )
 
-    projects = await client.list_projects("w1", include_archived=False, limit=120)
+    projects = await client.list_projects("401", include_archived=False, limit=120)
 
     assert len(projects) == 120
     first, second = (call.kwargs["params"] for call in request.await_args_list)
@@ -131,7 +131,7 @@ async def test_listing_users_sends_no_page_size():
     """The workspace-users endpoint documents no ``limit``."""
     client, request = _client(_response(200, {"data": [{"gid": "u1", "name": "R"}]}))
 
-    await client.list_users("w1", 50)
+    await client.list_users("401", 50)
 
     assert "limit" not in request.await_args.kwargs["params"]
 
@@ -139,12 +139,12 @@ async def test_listing_users_sends_no_page_size():
 @pytest.mark.parametrize(
     "where, path, extra",
     [
-        ({"section_id": "s1", "project_id": "p1"}, "/sections/s1/tasks", {}),
-        ({"project_id": "p1"}, "/projects/p1/tasks", {}),
+        ({"section_id": "301", "project_id": "201"}, "/sections/301/tasks", {}),
+        ({"project_id": "201"}, "/projects/201/tasks", {}),
         (
-            {"assignee": "me", "workspace_id": "w1"},
+            {"assignee": "me", "workspace_id": "401"},
             "/tasks",
-            {"assignee": "me", "workspace": "w1"},
+            {"assignee": "me", "workspace": "401"},
         ),
     ],
     ids=["section", "project", "assignee"],
@@ -164,17 +164,55 @@ async def test_list_tasks_reads_the_narrowest_place_given(where, path, extra):
 async def test_list_tasks_includes_completed_ones_only_when_asked():
     client, request = _client(_response(200, {"data": []}))
 
-    await client.list_tasks(project_id="p1", include_completed=True, limit=10)
+    await client.list_tasks(project_id="201", include_completed=True, limit=10)
 
     assert "completed_since" not in request.await_args.kwargs["params"]
+
+
+@pytest.mark.parametrize(
+    "call, says",
+    [
+        (lambda c: c.get_task("../users/me"), "digits only"),
+        (lambda c: c.add_comment("12 34", "Done"), "digits only"),
+        (lambda c: c.list_sections("201?limit=1", 10), "digits only"),
+        (
+            lambda c: c.list_tasks(
+                project_id="201",
+                assignee="me",
+                workspace_id="401",
+                include_completed=False,
+                limit=10,
+            ),
+            "Search Tasks",
+        ),
+        (
+            lambda c: c.list_tasks(
+                section_id="301",
+                assignee="me",
+                workspace_id="401",
+                include_completed=False,
+                limit=10,
+            ),
+            "Search Tasks",
+        ),
+    ],
+    ids=["traversal", "space", "query", "project-and-person", "section-and-person"],
+)
+async def test_input_asana_cannot_take_is_refused_before_any_request(call, says):
+    client, request = _client()
+
+    with pytest.raises(ValueError, match=says):
+        await call(client)
+
+    request.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
     "call",
     [
         lambda c: c.get_task("1"),
-        lambda c: c.list_sections("p1", 10),
-        lambda c: c.search_tasks("w1", {}, 10),
+        lambda c: c.list_sections("201", 10),
+        lambda c: c.search_tasks("401", {}, 10),
     ],
     ids=["one", "page", "search"],
 )
@@ -200,7 +238,7 @@ async def test_search_on_a_free_plan_says_it_needs_a_paid_one():
     )
 
     with pytest.raises(AsanaError, match="paid Asana plan"):
-        await client.search_tasks("w1", {"text": "venue"}, 20)
+        await client.search_tasks("401", {"text": "venue"}, 20)
 
 
 async def test_a_bad_request_keeps_asanas_reason():
@@ -227,24 +265,24 @@ def _create_input(**fields) -> AsanaCreateTaskBlock.Input:
 
 def test_a_new_task_goes_into_its_project_or_else_its_workspace():
     in_project = create_task_fields(
-        _create_input(project_id="p1", due_on=date(2026, 12, 4), assignee="me")
+        _create_input(project_id="201", due_on=date(2026, 12, 4), assignee="me")
     )
-    in_workspace = create_task_fields(_create_input(workspace_id="w1"))
+    in_workspace = create_task_fields(_create_input(workspace_id="401"))
 
     assert in_project == {
         "name": "Chase the quote",
-        "projects": ["p1"],
+        "projects": ["201"],
         "assignee": "me",
         "due_on": "2026-12-04",
     }
-    assert in_workspace == {"name": "Chase the quote", "workspace": "w1"}
+    assert in_workspace == {"name": "Chase the quote", "workspace": "401"}
 
 
 @pytest.mark.parametrize(
     "fields, reason",
     [
         ({}, "project ID or a workspace ID"),
-        ({"workspace_id": "w1", "section_id": "s1"}, "belongs to a project"),
+        ({"workspace_id": "401", "section_id": "301"}, "belongs to a project"),
     ],
     ids=["nowhere", "section-without-project"],
 )
@@ -274,7 +312,7 @@ async def test_a_new_task_with_a_section_is_moved_into_it(move_reply, error_star
             [
                 output
                 async for output in block.run(
-                    _create_input(project_id="p1", section_id="s1"),
+                    _create_input(project_id="201", section_id="301"),
                     credentials=TEST_CREDENTIALS,
                 )
             ]
@@ -284,7 +322,7 @@ async def test_a_new_task_with_a_section_is_moved_into_it(move_reply, error_star
     assert ("error" in outputs) == (error_start is not None)
     assert outputs.get("error", "").startswith(error_start or "")
     move = request.await_args_list[1]
-    assert move.args == ("POST", f"{API}/sections/s1/addTask")
+    assert move.args == ("POST", f"{API}/sections/301/addTask")
     assert move.kwargs["json"] == {"data": {"task": "t1"}}
 
 
@@ -322,15 +360,15 @@ def test_an_update_that_says_nothing_or_contradicts_itself_is_refused(fields):
     "fields, scope",
     [
         ({}, {}),
-        ({"project_id": "p1"}, {"projects.any": "p1"}),
-        ({"project_id": "p1", "section_id": "s1"}, {"sections.any": "s1"}),
+        ({"project_id": "201"}, {"projects.any": "201"}),
+        ({"project_id": "201", "section_id": "301"}, {"sections.any": "301"}),
     ],
     ids=["workspace", "project", "section-without-its-project"],
 )
 def test_search_sends_only_the_filters_given(fields, scope):
     data = AsanaSearchTasksBlock.Input(
         credentials=TEST_CREDENTIALS_INPUT,
-        workspace_id="w1",
+        workspace_id="401",
         text="venue",
         assignee="me",
         **fields,
