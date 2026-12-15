@@ -7,6 +7,7 @@ from backend.blocks.fal.ai_video_generator import AIVideoGeneratorBlock, FalMode
 from backend.data.execution import ExecutionContext
 from backend.data.graph import Node
 from backend.executor.utils import validate_exec
+from backend.util.file import remove_staged_copies_on_exit
 
 # FAL removed both; its queue answers 404 for each.
 MOCHI = "fal-ai/mochi-v1"
@@ -43,7 +44,10 @@ async def test_a_node_saved_on_a_retired_model_runs_on_ltx_2_5_fast(saved_model:
     queued, error = validate_exec(
         Node(block_id=block.id, input_default=data), {}, resolve_input=False
     )
-    with patch("backend.blocks.fal.ai_video_generator.Requests", return_value=fal):
+    with (
+        remove_staged_copies_on_exit(),
+        patch("backend.blocks.fal.ai_video_generator.Requests", return_value=fal),
+    ):
         outputs = [
             output
             async for output in block.execute(
