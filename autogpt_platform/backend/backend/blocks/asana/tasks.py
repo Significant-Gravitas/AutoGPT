@@ -110,7 +110,7 @@ class AsanaCreateTaskBlock(Block):
             await client.add_task_to_section(section_id, task.gid)
         # The task exists by now, so any failure must still hand back its ID.
         except Exception as e:
-            return task, str(e)
+            return task, str(e) or type(e).__name__
         return task, ""
 
     async def run(

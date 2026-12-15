@@ -254,14 +254,18 @@ def test_a_task_with_nowhere_to_go_is_refused(fields, reason):
 
 
 @pytest.mark.parametrize(
-    "move_status, error_start",
-    [(200, None), (404, "Created task t1 (")],
-    ids=["moved", "move-refused-keeps-the-task"],
+    "move_reply, error_start",
+    [
+        (_response(200, {"data": {}}), None),
+        (_response(404, {"data": {}}), "Created task t1 ("),
+        (TimeoutError(), "Created task t1 ("),
+    ],
+    ids=["moved", "move-refused-keeps-the-task", "move-timed-out"],
 )
-async def test_a_new_task_with_a_section_is_moved_into_it(move_status, error_start):
+async def test_a_new_task_with_a_section_is_moved_into_it(move_reply, error_start):
     client, request = _client(
         _response(201, {"data": {"gid": "t1", "name": "Chase the quote"}}),
-        _response(move_status, {"data": {}}),
+        move_reply,
     )
     block = AsanaCreateTaskBlock()
 
