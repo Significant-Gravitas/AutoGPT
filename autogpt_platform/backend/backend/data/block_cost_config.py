@@ -675,13 +675,14 @@ def _video_narration_costs() -> list[BlockCost]:
 
 
 def _transcribe_speech_costs() -> list[BlockCost]:
-    # ElevenLabs Scribe: $0.20 per audio hour; the block emits provider_cost from
-    # the duration Scribe reports. 150 cr/$ → $0.30 an hour, at least 1 cr a run.
+    # ElevenLabs Scribe, $0.20 per audio hour at 150 cr/$: $0.30 an hour, at least 1 cr.
+    # The length is known only once Scribe answers, so a run holds one hour first.
     return [
         BlockCost(
             cost_amount=150,
             cost_type=BlockCostType.COST_USD,
             cost_filter={"credentials": _cred_filter(elevenlabs_credentials)},
+            max_cost=30,
         )
     ]
 

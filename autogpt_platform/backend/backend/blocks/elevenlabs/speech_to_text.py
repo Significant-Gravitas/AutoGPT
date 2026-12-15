@@ -24,6 +24,7 @@ from backend.blocks.elevenlabs._auth import (
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import CredentialsField, NodeExecutionStats, SchemaField
+from backend.integrations.credentials_store import is_system_credential
 from backend.util.exceptions import BlockExecutionError
 from backend.util.file import MediaFileType, get_exec_file_path, store_media_file
 from backend.util.request import HTTPClientError, Requests
@@ -178,6 +179,11 @@ class TranscribeSpeechBlock(Block):
         except HTTPClientError as e:
             if e.status_code not in USER_FIXABLE_STATUSES:
                 raise
+            if is_system_credential(credentials.id):
+                # Not a ValueError, so the executor sends it to Sentry; no quota shown.
+                raise RuntimeError(
+                    f"ElevenLabs refused the platform's API key (HTTP {e.status_code})"
+                ) from e
             raise BlockExecutionError(
                 message=f"{USER_FIXABLE_STATUSES[e.status_code]}: {e}",
                 block_name=self.name,
@@ -222,8 +228,7 @@ class TranscribeSpeechBlock(Block):
         if max_speakers:
             form["num_speakers"] = str(max_speakers)
         content_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
-        # One attempt: a retry would re-send the BytesIO from where the first read left it.
-        response = await Requests(retry_max_attempts=1).post(
+        response = await Requests().post(
             SCRIBE_URL,
             headers={"xi-api-key": credentials.api_key.get_secret_value()},
             data=form,

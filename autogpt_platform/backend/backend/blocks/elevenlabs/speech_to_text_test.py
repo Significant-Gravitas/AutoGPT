@@ -6,7 +6,11 @@ from uuid import uuid4
 
 import pytest
 
-from backend.blocks.elevenlabs._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
+from backend.blocks.elevenlabs._auth import (
+    TEST_CREDENTIALS,
+    TEST_CREDENTIALS_INPUT,
+    ElevenLabsCredentials,
+)
 from backend.blocks.elevenlabs.speech_to_text import (
     SCRIBE_MODEL,
     SCRIBE_URL,
@@ -15,7 +19,7 @@ from backend.blocks.elevenlabs.speech_to_text import (
 )
 from backend.data.execution import ExecutionContext, NodeExecutionEntry
 from backend.data.model import NodeExecutionStats
-from backend.executor.billing import charge_reconciled_usage
+from backend.executor.billing import charge_reconciled_usage, usage_hold
 from backend.executor.utils import block_usage_cost
 from backend.integrations.credentials_store import elevenlabs_credentials
 from backend.util.exceptions import BlockExecutionError
@@ -98,10 +102,11 @@ async def test_a_recording_comes_back_split_by_speaker(options, sent_options):
         (3600.0, 60.0, 30),  # $0.20 an hour at 150 cr/$, from the reported length
         (None, 3600.0, 30),  # no duration reported: bill up to the last word
         (4.2, 3.4, 1),  # a short clip still costs the 1-credit minimum
+        (7200.0, 60.0, 60),  # past the hour held: settles the second hour
     ],
-    ids=["one-hour", "duration-missing", "short-clip"],
+    ids=["one-hour", "duration-missing", "short-clip", "two-hours"],
 )
-async def test_a_platform_key_run_is_charged_for_the_audio_scribe_reports(
+async def test_a_platform_key_run_holds_an_hour_and_settles_to_the_audio_scribe_reports(
     reported_seconds, last_word_end, credits
 ):
     payload = {
@@ -111,6 +116,7 @@ async def test_a_platform_key_run_is_charged_for_the_audio_scribe_reports(
     }
     inputs = {"credentials": PLATFORM_KEY_INPUT}
     block = TranscribeSpeechBlock()
+    held = usage_hold(block, inputs)
     await _run(payload, inputs, block)
 
     db_client = MagicMock()
@@ -124,25 +130,33 @@ async def test_a_platform_key_run_is_charged_for_the_audio_scribe_reports(
         patch("backend.executor.billing.handle_low_balance"),
     ):
         delta, _ = await charge_reconciled_usage(
-            _node_exec(block.id, inputs), block.execution_stats, pre_flight_charge=0
+            _node_exec(block.id, inputs), block.execution_stats, pre_flight_charge=held
         )
 
-    assert delta == credits
-    assert db_client.spend_credits.await_args.kwargs["cost"] == credits
+    assert (held, held + delta) == (30, credits)
 
 
 @pytest.mark.parametrize(
-    "status, raised",
-    [(401, BlockExecutionError), (429, BlockExecutionError), (400, HTTPClientError)],
-    ids=["rejected-key", "rate-limited", "other-client-error"],
+    "status, credentials, raised, quotes_elevenlabs",
+    [
+        (401, TEST_CREDENTIALS, BlockExecutionError, True),
+        (429, TEST_CREDENTIALS, BlockExecutionError, True),
+        (400, TEST_CREDENTIALS, HTTPClientError, True),
+        (429, elevenlabs_credentials, RuntimeError, False),
+    ],
+    ids=["rejected-key", "rate-limited", "other-client-error", "platform-key"],
 )
-async def test_only_a_rejected_key_or_a_rate_limit_is_the_users_to_fix(status, raised):
-    with pytest.raises(raised):
+async def test_only_a_rejected_own_key_or_a_rate_limit_is_the_users_to_fix(
+    status, credentials, raised, quotes_elevenlabs
+):
+    with pytest.raises(raised) as caught:
         await _run(
             A_THEN_B_THEN_A,
             {"credentials": PLATFORM_KEY_INPUT},
-            error=HTTPClientError(f"HTTP {status} Error", status),
+            error=HTTPClientError(f"HTTP {status} Error, Body: quota used", status),
+            credentials=credentials,
         )
+    assert ("quota used" in str(caught.value)) == quotes_elevenlabs
 
 
 def test_a_run_on_the_users_own_key_is_not_charged():
@@ -159,6 +173,7 @@ async def _run(
     inputs: dict,
     block: TranscribeSpeechBlock | None = None,
     error: Exception | None = None,
+    credentials: ElevenLabsCredentials = TEST_CREDENTIALS,
 ) -> tuple[dict, AsyncMock]:
     block = block or TranscribeSpeechBlock()
     response = MagicMock()
@@ -178,7 +193,7 @@ async def _run(
                 TranscribeSpeechBlock.Input.model_validate(
                     {"audio": "workspace://meeting", **inputs}
                 ),
-                credentials=TEST_CREDENTIALS,
+                credentials=credentials,
                 execution_context=ExecutionContext(user_id="user-a"),
             )
         }
