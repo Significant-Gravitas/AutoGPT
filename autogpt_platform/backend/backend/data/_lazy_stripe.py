@@ -1,11 +1,9 @@
 """Lazy proxy for the ``stripe`` SDK.
 
-Importing billing modules across the backend previously loaded ``stripe`` (~82 MiB)
-at startup in 7 of 10 services, including services that rarely or never talk to
-Stripe. Modules import ``stripe`` from here at runtime (keeping ``import stripe``
-under ``TYPE_CHECKING`` for static type checkers), deferring the SDK import
-until first attribute access while preserving ``patch``/``monkeypatch``
-compatibility on ``<module>.stripe.*``.
+Modules import ``stripe`` from here at runtime (keeping ``import stripe`` under
+``TYPE_CHECKING`` for static type checkers), deferring the SDK import until
+first attribute access while preserving ``patch``/``monkeypatch`` compatibility
+on ``<module>.stripe.*``.
 """
 
 from __future__ import annotations
@@ -24,24 +22,32 @@ class _LazyStripeProxy:
         object.__setattr__(self, "_module", None)
         object.__setattr__(self, "_initializers", [])
         object.__setattr__(self, "_initialized", False)
+        object.__setattr__(self, "_initializing", False)
 
     def _load(self) -> ModuleType:
-        mod: ModuleType | None = object.__getattribute__(self, "_module")
-        if mod is not None and object.__getattribute__(self, "_initialized"):
-            return mod
+        if object.__getattribute__(self, "_initialized"):
+            mod: ModuleType | None = object.__getattribute__(self, "_module")
+            if mod is not None:
+                return mod
         lock: threading.RLock = object.__getattribute__(self, "_lock")
         with lock:
             mod = object.__getattribute__(self, "_module")
             if mod is None:
                 mod = importlib.import_module("stripe")
                 object.__setattr__(self, "_module", mod)
-            if not object.__getattribute__(self, "_initialized"):
-                object.__setattr__(self, "_initialized", True)
-                initializers: list[Callable[[ModuleType], None]] = (
-                    object.__getattribute__(self, "_initializers")
-                )
-                for fn in initializers:
-                    fn(mod)
+            if not object.__getattribute__(
+                self, "_initialized"
+            ) and not object.__getattribute__(self, "_initializing"):
+                object.__setattr__(self, "_initializing", True)
+                try:
+                    initializers: list[Callable[[ModuleType], None]] = (
+                        object.__getattribute__(self, "_initializers")
+                    )
+                    for fn in list(initializers):
+                        fn(mod)
+                    object.__setattr__(self, "_initialized", True)
+                finally:
+                    object.__setattr__(self, "_initializing", False)
             return mod
 
     def __getattr__(self, name: str) -> Any:
@@ -74,5 +80,13 @@ def register_stripe_initializer(fn: Callable[[ModuleType], None]) -> None:
         initializers.append(fn)
         if (existing := sys.modules.get("stripe")) is not None:
             object.__setattr__(stripe, "_module", existing)
-            object.__setattr__(stripe, "_initialized", True)
-            fn(existing)
+            if object.__getattribute__(stripe, "_initialized"):
+                fn(existing)
+            elif not object.__getattribute__(stripe, "_initializing"):
+                object.__setattr__(stripe, "_initializing", True)
+                try:
+                    for pending in list(initializers):
+                        pending(existing)
+                    object.__setattr__(stripe, "_initialized", True)
+                finally:
+                    object.__setattr__(stripe, "_initializing", False)

@@ -27,7 +27,7 @@ import pydantic
 import sentry_sdk
 from starlette.responses import JSONResponse
 
-from backend.blocks import get_blocks
+from backend.blocks import LazyBlockRegistry, get_blocks
 from backend.data.block import BlockOutput, CompletedBlockOutput
 from backend.data.llm_registry import load_catalog
 from backend.integrations.managed_providers import register_all
@@ -63,7 +63,9 @@ _Runs = dict[int, tuple[float, signal.Signals]]
 
 def load_blocks() -> None:
     """Load the registry and freeze the heap, so forks share it unchanged."""
-    get_blocks()
+    blocks = get_blocks()
+    if isinstance(blocks, LazyBlockRegistry):
+        blocks.materialize()
     gc.collect()
     gc.freeze()
 

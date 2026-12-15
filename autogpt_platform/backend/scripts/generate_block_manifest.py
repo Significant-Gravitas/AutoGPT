@@ -7,9 +7,8 @@ provider requirements — plus the sorted list of lightweight modules that
 register SDK providers in ``AutoRegistry``.
 
 At runtime, ``backend.blocks.load_all_blocks()`` reads this manifest to return
-a ``LazyBlockRegistry`` that loads only the lightweight provider-config modules
-up front and imports individual block modules on demand, saving ~130-215 MiB
-per block-loading service.
+a ``LazyBlockRegistry`` that loads only the SDK provider config modules up
+front and imports individual block modules on demand.
 """
 
 from __future__ import annotations
@@ -22,7 +21,12 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from backend.blocks import MANIFEST_PATH, MANIFEST_VERSION, _discover_all_blocks
+from backend.blocks import (
+    MANIFEST_PATH,
+    MANIFEST_VERSION,
+    _discover_all_blocks,
+    compute_blocks_source_fingerprint,
+)
 from backend.sdk.registry import AutoRegistry
 
 _PROVIDER_MARKERS = (
@@ -120,6 +124,7 @@ def build_manifest() -> dict[str, Any]:
 
     return {
         "version": MANIFEST_VERSION,
+        "sources_fingerprint": compute_blocks_source_fingerprint(blocks_root),
         "provider_modules": sorted(provider_modules),
         "blocks": blocks_payload,
     }
@@ -136,6 +141,7 @@ def write_manifest(target: Path = MANIFEST_PATH) -> dict[str, Any]:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, target)
     except BaseException:
         if os.path.exists(tmp_name):
