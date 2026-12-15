@@ -15,13 +15,13 @@ from backend.data.execution import (
 async def test_only_a_runs_unfinished_live_children_are_listed(server):
     user_id = str(uuid.uuid4())
     graph_id = str(uuid.uuid4())
-    await prisma.models.User.prisma().create(
-        data={"id": user_id, "email": f"child-ids-{user_id}@example.com"}
-    )
-    await prisma.models.AgentGraph.prisma().create(
-        data={"id": graph_id, "version": 1, "name": "child-ids", "userId": user_id}
-    )
     try:
+        await prisma.models.User.prisma().create(
+            data={"id": user_id, "email": f"child-ids-{user_id}@example.com"}
+        )
+        await prisma.models.AgentGraph.prisma().create(
+            data={"id": graph_id, "version": 1, "name": "child-ids", "userId": user_id}
+        )
         parent = await _run(user_id, graph_id, ExecutionStatus.RUNNING)
         other_parent = await _run(user_id, graph_id, ExecutionStatus.RUNNING)
         unfinished = [
