@@ -20,6 +20,16 @@ const WEB_URL_RE = /^https?:\/\//i;
 
 type SafeStyles = ReturnType<typeof buildSafeStyles>;
 
+const IMAGE_KEY = "image:";
+
+function keyedByPlace(nodes: ReactNode[]) {
+  return nodes.map((node, index) => {
+    if (!isValidElement(node)) return node;
+    const imageKey = node.key?.startsWith(IMAGE_KEY) ? `:${node.key}` : "";
+    return cloneElement(node, { key: `${index}${imageKey}` });
+  });
+}
+
 /**
  * Replies may carry text planted by a web page, so an image from another site
  * waits for a tap before it loads (its URL could carry data out), and only web
@@ -29,7 +39,6 @@ class SafeRenderer extends Renderer {
   private readonly safeStyles: SafeStyles;
   private readonly imagesSeen = new Map<string, number>();
   private nodeCount = 0;
-  private readonly containersSeen = new Map<string, number>();
 
   constructor(safeStyles: SafeStyles) {
     super();
@@ -37,17 +46,16 @@ class SafeRenderer extends Renderer {
   }
 
   /**
-   * Call before each parse. The library keys every node with a counter that
+   * Call before each parse. The library keys every node from a counter that
    * never resets, so each streamed update would remount a block's nested
-   * nodes, closing an image's viewer and undoing its tap to show. Keys now
-   * restart with each parse: each kind of container counts on its own, so
-   * text or items streaming in after it leave its key alone, and an image is
-   * keyed by its address and how many times that address came before it.
+   * nodes, closing an image's viewer and undoing its tap to show. Here a
+   * container's children are keyed by their place in it, which text or items
+   * arriving later leave alone, and an image also by its address and how
+   * many times that address came before it, so a new address starts over.
    */
   startParse() {
     this.imagesSeen.clear();
     this.nodeCount = 0;
-    this.containersSeen.clear();
   }
 
   override getKey(): string {
@@ -55,15 +63,15 @@ class SafeRenderer extends Renderer {
   }
 
   override paragraph(children: ReactNode[], styles?: ViewStyle): ReactNode {
-    return this.keyedContainer("paragraph", super.paragraph(children, styles));
+    return super.paragraph(keyedByPlace(children), styles);
   }
 
   override blockquote(children: ReactNode[], styles?: ViewStyle): ReactNode {
-    return this.keyedContainer("quote", super.blockquote(children, styles));
+    return super.blockquote(keyedByPlace(children), styles);
   }
 
   override listItem(children: ReactNode[], styles?: ViewStyle): ReactNode {
-    return this.keyedContainer("item", super.listItem(children, styles));
+    return super.listItem(keyedByPlace(children), styles);
   }
 
   override list(
@@ -73,14 +81,7 @@ class SafeRenderer extends Renderer {
     textStyle?: TextStyle,
     startIndex?: number,
   ): ReactNode {
-    return this.keyedContainer("list", super.list(ordered, li, listStyle, textStyle, startIndex));
-  }
-
-  private keyedContainer(kind: string, node: ReactNode): ReactNode {
-    if (!isValidElement(node)) return node;
-    const seen = this.containersSeen.get(kind) ?? 0;
-    this.containersSeen.set(kind, seen + 1);
-    return cloneElement(node, { key: `${kind}-${seen}` });
+    return super.list(ordered, keyedByPlace(li), listStyle, textStyle, startIndex);
   }
 
   override link(
@@ -103,7 +104,7 @@ class SafeRenderer extends Renderer {
     if (source) {
       const seen = this.imagesSeen.get(uri) ?? 0;
       this.imagesSeen.set(uri, seen + 1);
-      return <ChatImage key={`image:${seen}:${uri}`} source={source} label={label ?? ""} />;
+      return <ChatImage key={`${IMAGE_KEY}${seen}:${uri}`} source={source} label={label ?? ""} />;
     }
     if (!label) return null;
     return (
