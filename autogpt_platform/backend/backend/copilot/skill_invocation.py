@@ -66,6 +66,11 @@ MAX_RENDERED_BODY_CHARS = 200_000
 class SkillRenderTooLargeError(ValueError):
     """Filling in the arguments would pass ``MAX_RENDERED_BODY_CHARS``."""
 
+    def __init__(self, chars: int) -> None:
+        super().__init__(f"the render claimed {chars} characters")
+        # What the render had claimed of the budget when it ran out.
+        self.chars = chars
+
 
 class SkillInvocation(BaseModel):
     """A message that asks to run a skill by name."""
@@ -130,7 +135,7 @@ def render_skill_body(body: str, arguments: str, names: list[str]) -> str:
         nonlocal room
         room -= len(value)
         if room < 0:
-            raise SkillRenderTooLargeError
+            raise SkillRenderTooLargeError(MAX_RENDERED_BODY_CHARS - room)
         return value
 
     def substitute(match: re.Match[str]) -> str:
@@ -301,8 +306,8 @@ async def inject_skill_invocation(
 
     Returns the new message, or None when there is nothing to expand. A failed lookup
     leaves the message unchanged; persistence failures raise before sending. A
-    skill too long once its arguments are filled in is replaced by a note
-    asking the model to tell the user.
+    skill too long once its arguments are filled in is logged and replaced by
+    a note asking the model to tell the user.
     """
     if not user_id:
         return None
@@ -324,7 +329,15 @@ async def inject_skill_invocation(
         return None
     try:
         rendered = render_invocation(found, invocation)
-    except SkillRenderTooLargeError:
+    except SkillRenderTooLargeError as exc:
+        # ERROR so Sentry raises an event for it; not logger.exception, whose
+        # frame locals would carry the user's arguments to Sentry.
+        logger.error(
+            f"[skills] /{invocation.name} not expanded: rendering skill "
+            f"'{found.skill.name}' claimed {exc.chars:,} characters against a "
+            f"cap of {MAX_RENDERED_BODY_CHARS:,} "
+            f"(user_id={user_id} session_id={session_id})"
+        )
         rendered = (
             f"The user ran /{invocation.name}, but the '{found.skill.name}' skill "
             f"with these arguments filled in would be longer than "

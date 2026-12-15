@@ -1,3 +1,4 @@
+import logging
 import time
 from typing import Any
 from unittest.mock import AsyncMock
@@ -357,6 +358,38 @@ async def test_a_skill_too_long_with_its_arguments_asks_to_shorten_them(
     persist = si.persist_current_user_message
     assert isinstance(persist, AsyncMock)
     persist.assert_awaited_once()
+
+
+async def test_a_skill_too_long_to_render_is_logged_as_an_error(
+    owned: dict[str, ParsedSkill],
+    caplog: pytest.LogCaptureFixture,
+):
+    """ERROR, because Sentry's logging integration raises an event there."""
+    owned["repeat"] = _skill(name="repeat", body="$0" * 1000)
+    arguments = "A" * 63_992
+
+    with caplog.at_level(logging.ERROR, logger=si.logger.name):
+        message = await inject_skill_invocation(
+            f"/repeat {arguments}", "session-9", [], user_id="user-7", expert_id=None
+        )
+
+    assert message is not None
+    errors = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.ERROR and record.name == si.logger.name
+    ]
+    assert len(errors) == 1
+    logged = errors[0].getMessage()
+    assert "/repeat" in logged
+    assert "user_id=user-7" in logged
+    assert "session_id=session-9" in logged
+    assert f"cap of {MAX_RENDERED_BODY_CHARS:,}" in logged
+    # Only the size of the user's text, never the text, and no exception: its
+    # frame locals would carry the arguments to Sentry.
+    assert arguments not in logged
+    assert "AAAA" not in logged
+    assert errors[0].exc_info is None
 
 
 @pytest.mark.parametrize(
