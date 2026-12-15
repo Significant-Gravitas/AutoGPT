@@ -21,13 +21,14 @@ from prisma.types import TeamMemberUpdateInput
 from pytest_mock import MockerFixture
 
 from backend.api.features.orgs import db as org_db
-from backend.api.features.orgs import general_team
+from backend.api.features.orgs import general_team, member_removal
 from backend.api.request_path.conftest import (
     Account,
     Accounts,
     held_shared,
     waiting_on,
 )
+from backend.data import tenancy
 from backend.data.db import prisma
 from backend.util.exceptions import ConflictError
 
@@ -668,13 +669,16 @@ async def test_converting_puts_everyone_in_general_with_their_organization_role(
 
 
 async def test_converting_takes_everyones_locks_before_it_writes_the_organization(
-    accounts: Accounts,
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Waiting for a member's org-user lock, held as by a live check, the
     conversion hasn't written the organization yet. It takes every member's
     lock, then the org's and its default team's, before it writes anything,
     in the order the app's membership changes take them, so a check or a
-    membership change never waits on it in turn."""
+    membership change never waits on it in turn. A change waits 5 s at most
+    for its locks (`tenancy.CHANGE_LOCK_TIMEOUT`), which a slow runner could
+    use up mid-test, so the conversion waits here as long as the test needs."""
+    monkeypatch.setattr(tenancy, "CHANGE_LOCK_TIMEOUT", timedelta(seconds=30))
     owner = await accounts.personal()
     guest = await _in_org(accounts, owner.org_id)
     guest_lock = f"tenancy:org-user:{owner.org_id}:{guest.user_id}"
@@ -882,6 +886,40 @@ async def test_nobody_leaves_general_on_its_own(
     assert await _is_member(general, member.user_id)
     assert left.status_code == 204, left.text
     assert not await _is_member(other, member.user_id)
+
+
+@pytest.mark.parametrize("removal", ["remove", "leave"])
+async def test_a_refusal_on_general_comes_before_the_removal_starts(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    organizations_on: None,
+    no_schedules: None,
+    mocker: MockerFixture,
+    removal: str,
+) -> None:
+    """Removing someone from General, or leaving it, is refused by the step
+    that starts a removal, before it suspends the membership: nothing is
+    finished, given back, or asked for again while the organization is busy
+    (`member_removal`)."""
+    owner, member, org_id, general, _ = await _company(accounts)
+    finish = mocker.patch.object(
+        member_removal.team_db, "finalize_team_member_removal", AsyncMock()
+    )
+    give_back = mocker.patch.object(
+        member_removal.team_db, "restore_team_member", AsyncMock()
+    )
+    team = f"/api/orgs/{org_id}/workspaces/{general}"
+
+    if removal == "remove":
+        refused = await api.delete(
+            f"{team}/members/{member.user_id}", headers=_in(owner, org_id)
+        )
+    else:
+        refused = await api.post(f"{team}/leave", headers=_in(member, org_id))
+
+    assert refused.status_code == 400
+    assert (finish.await_count, give_back.await_count) == (0, 0)
+    assert await _roles(general, member.user_id) == ("ACTIVE", False, False)
 
 
 async def test_generals_roles_follow_the_organization(
