@@ -16,6 +16,8 @@ difference between a literal "N/A" cell and a genuinely empty one explicit.
 
 import datetime
 import io
+import logging
+import shutil
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -40,6 +42,13 @@ SHEET1_ROWS = [
     [3, "n/a", 7, "NaN"],
     [4, "None", 5, "nan"],
 ]
+
+
+@pytest.fixture(autouse=True)
+def clear_exec_files():
+    """Remove what a test wrote into the block's execution directory."""
+    yield
+    shutil.rmtree(Path(get_exec_file_path(GRAPH_EXEC_ID, "")), ignore_errors=True)
 
 
 @pytest.fixture
@@ -401,6 +410,33 @@ async def test_skip_columns_without_header_uses_the_same_indices():
     assert rows == [{"1": "2"}]
 
 
+@pytest.mark.asyncio
+async def test_a_skipped_excel_column_is_not_counted_against_the_output_limits(
+    monkeypatch,
+):
+    # The cap stands in for a sheet whose skipped column alone is 100 MB.
+    target = save_workbook(
+        "skipped.xlsx", {"A1": "id", "B1": "note", "A2": 1, "B2": "x" * 400}
+    )
+    monkeypatch.setattr(spreadsheet, "MAX_ROWS_SIZE", 300)
+
+    rows = await read_rows(file_input=MediaFileType(target.name), skip_columns=["1"])
+
+    assert rows == [{"id": "1"}]
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_excel_column_still_names_the_columns_after_it():
+    # The skipped header cell holds the name the repeat of "a" is given.
+    target = save_workbook(
+        "names.xlsx", {"A1": "a", "B1": "a_2", "C1": "a", "A2": 1, "B2": 2, "C2": 3}
+    )
+
+    rows = await read_rows(file_input=MediaFileType(target.name), skip_columns=["1"])
+
+    assert rows == [{"a": "1", "a_3": "3"}]
+
+
 # Blank lines before the header and between rows count toward skip_rows.
 PAGED_CSV = "\n\nid,name\n" + "".join(
     f"{n},n{n}\n" + ("\n" if n % 5 == 0 else "") for n in range(1, 24)
@@ -444,6 +480,23 @@ async def test_a_read_too_large_to_output_at_once_is_refused_unless_paged(
     pages = await read_in_pages(100, contents=contents)
     assert [len(page) for page in pages] == [3, 3, 3, 1]
     assert [row for page in pages for row in page] == whole
+
+
+@pytest.mark.asyncio
+async def test_a_refused_read_is_reported_with_its_sizes(monkeypatch, caplog):
+    contents = "a,b\n" + "".join(f"{n},secret{n}\n" for n in range(10))
+    monkeypatch.setattr(spreadsheet, "MAX_ROWS_SIZE", 3 * 212)
+
+    with caplog.at_level(logging.ERROR, logger=spreadsheet.__name__):
+        with pytest.raises(ValueError, match="too large for this block to output"):
+            await read_rows(contents=contents)
+
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert record.getMessage() == "Read Spreadsheet refused a read over an output limit"
+    assert (record.user_id, record.limit) == ("test-user", "MAX_ROWS_SIZE")
+    assert record.counted > record.cap == 3 * 212
+    # The sizes are reported, never the spreadsheet's own values.
+    assert "secret" not in str(record.__dict__)
 
 
 @pytest.mark.asyncio

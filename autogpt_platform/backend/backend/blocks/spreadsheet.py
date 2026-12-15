@@ -1,6 +1,7 @@
 import asyncio
 import csv
 import io
+import logging
 from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -19,6 +20,8 @@ from backend.data.model import ContributorDetails, SchemaField
 from backend.util.file import get_exec_file_path, store_media_file
 from backend.util.file_content_parser import check_xlsx_unpacked_size, xlsx_sheet_shape
 from backend.util.type import MediaFileType
+
+logger = logging.getLogger(__name__)
 
 # What the rows output may hold: the UTF-8 bytes of its names and values plus
 # ROWS_ITEM_SIZE per row and per cell, and the UTF-8 bytes of the names it holds.
@@ -153,9 +156,21 @@ class ReadSpreadsheetBlock(Block):
         elif not input_data.contents:
             raise ValueError("Either 'contents' or 'file_input' must be provided")
 
-        rows, next_skip_rows = await asyncio.to_thread(
-            _read_rows, input_data, file_path
-        )
+        try:
+            rows, next_skip_rows = await asyncio.to_thread(
+                _read_rows, input_data, file_path
+            )
+        except RowsTooLarge as refusal:
+            logger.error(
+                "Read Spreadsheet refused a read over an output limit",
+                extra={
+                    "user_id": execution_context.user_id,
+                    "limit": refusal.limit_name,
+                    "counted": refusal.counted,
+                    "cap": refusal.limit,
+                },
+            )
+            raise
 
         if input_data.produce_singular_result:
             for processed_row in rows:
@@ -265,6 +280,7 @@ def _xlsx_csv_lines(
             )
             per_chunk = max(1, XLSX_CHUNK_CELLS // max(width, 1))
             first_seen: dict[tuple[int, bool], Any] = {}
+            skip_columns = set(input_data.skip_columns)
             chunk: list[list[Any]] = []
             characters = 0
             for number, cells in enumerate(sheet.iter_rows(max_row=last_row), 1):
@@ -272,10 +288,16 @@ def _xlsx_csv_lines(
                 values = _row_values(cells, width, first_seen)
                 if number in skipped:
                     continue
+                # The header keeps every cell: its text is what names the columns.
+                if skip_columns and not (input_data.has_header and number == 1):
+                    values = _without_skipped(values, skip_columns)
                 row_characters = sum(len(str(value)) for value in values)
                 if row_characters > MAX_ROWS_SIZE:
-                    raise ValueError(
-                        "a row of the sheet is too large for this block to read"
+                    raise RowsTooLarge(
+                        "a row of the sheet is too large for this block to read",
+                        "MAX_ROWS_SIZE",
+                        row_characters,
+                        MAX_ROWS_SIZE,
                     )
                 chunk.append(values)
                 characters += row_characters
@@ -286,6 +308,8 @@ def _xlsx_csv_lines(
                 yield from _rows_as_csv(chunk, input_data)
         finally:
             workbook.close()
+    except RowsTooLarge:
+        raise
     except Exception as e:
         raise ValueError(f"Unable to read Excel file: {e}") from e
 
@@ -316,6 +340,12 @@ def _row_values(
         if isinstance(value, int) and value in (0, 1):
             values[column] = first_seen.setdefault((column, value == 1), value)
     return values + [""] * (width - len(values))
+
+
+def _without_skipped(values: list[Any], skip_columns: set[str]) -> list[Any]:
+    """The row with the values skip_columns drops blanked, keeping their
+    positions, so the output limits measure the columns the read keeps."""
+    return ["" if str(i) in skip_columns else value for i, value in enumerate(values)]
 
 
 def _rows_as_csv(
@@ -386,21 +416,42 @@ def _collect_rows(
         names_size += names
         size += ROWS_ITEM_SIZE * (1 + len(processed)) + names + values
         if size > MAX_ROWS_SIZE or names_size > MAX_ROWS_NAMES_SIZE:
+            over_names = names_size > MAX_ROWS_NAMES_SIZE
+            limit_name = "MAX_ROWS_NAMES_SIZE" if over_names else "MAX_ROWS_SIZE"
+            counted, limit = (
+                (names_size, MAX_ROWS_NAMES_SIZE)
+                if over_names
+                else (size, MAX_ROWS_SIZE)
+            )
             if not rows:
-                raise ValueError(
+                raise RowsTooLarge(
                     "A row of the spreadsheet is too large for this block to "
-                    "output; skip some of its columns."
+                    "output; skip some of its columns.",
+                    limit_name,
+                    counted,
+                    limit,
                 )
             if max_rows is None and not PAGE_WITHOUT_MAX_ROWS:
-                raise ValueError(
+                raise RowsTooLarge(
                     "The spreadsheet is too large for this block to output at "
                     "once. Read it in pages: set max_rows, and pass each read's "
                     "next_skip_rows as the next read's skip_rows. Or skip some "
-                    "columns."
+                    "columns.",
+                    limit_name,
+                    counted,
+                    limit,
                 )
             return rows, read - 1
         rows.append(processed)
     return rows, None
+
+
+class RowsTooLarge(ValueError):
+    """A read is past one of the limits on what the rows output may hold."""
+
+    def __init__(self, message: str, limit_name: str, counted: int, limit: int):
+        super().__init__(message)
+        self.limit_name, self.counted, self.limit = limit_name, counted, limit
 
 
 def _utf8_size(text: str) -> int:
