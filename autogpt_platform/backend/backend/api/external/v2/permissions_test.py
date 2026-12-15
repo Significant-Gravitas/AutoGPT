@@ -392,11 +392,17 @@ async def search_with(
         new_callable=mock.AsyncMock,
         return_value=None,
     )
-    # Every library agent a row names is the caller's, in this organization.
+    # Every library agent and file a row names is the caller's, in this
+    # organization.
     mocker.patch(
-        "backend.api.external.v2.search.library_db.get_library_agent_organizations",
+        "backend.api.external.v2.search.library_db.get_library_agent_scopes",
         new_callable=mock.AsyncMock,
-        side_effect=lambda _user, ids: {i: ORG_ID for i in ids},
+        side_effect=lambda _user, ids: {i: (ORG_ID, None) for i in ids},
+    )
+    mocker.patch(
+        "backend.api.external.v2.search.get_workspace_file_scopes",
+        new_callable=mock.AsyncMock,
+        side_effect=lambda _user, ids: {i: (ORG_ID, None) for i in ids},
     )
     return await search(
         response=fastapi.Response(),

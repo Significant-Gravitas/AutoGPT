@@ -2524,13 +2524,17 @@ async def get_graph_all_versions(
 
 
 async def get_active_graph_version(
-    graph_id: str, user_id: str, organization_id: str | None = None
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> int | None:
     """The version marked active, or None. `get_graph(version=None)` falls back
-    to the newest version when none is active."""
+    to the newest version when none is active. ``team_id`` holds the lookup to
+    that team, as in `get_graph_all_versions`."""
     graph = await AgentGraph.prisma().find_first(
         where={
-            **await _graph_versions_where(graph_id, user_id, None, organization_id),
+            **await _graph_versions_where(graph_id, user_id, team_id, organization_id),
             "isActive": True,
         },
     )
@@ -2538,10 +2542,13 @@ async def get_active_graph_version(
 
 
 async def count_graph_versions(
-    graph_id: str, user_id: str, organization_id: str | None = None
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> int:
     return await AgentGraph.prisma().count(
-        where=await _graph_versions_where(graph_id, user_id, None, organization_id)
+        where=await _graph_versions_where(graph_id, user_id, team_id, organization_id)
     )
 
 

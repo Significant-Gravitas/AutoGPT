@@ -457,6 +457,26 @@ async def get_workspace_file(
     return WorkspaceFile.from_db(file) if file else None
 
 
+async def get_workspace_file_scopes(
+    user_id: str, file_ids: list[str]
+) -> dict[str, tuple[str | None, str | None]]:
+    """The organization and team of each of the user's live files among these
+    ids.
+
+    Deleted files and ids that aren't in the user's workspace are left out.
+    """
+    if not file_ids:
+        return {}
+    files = await UserWorkspaceFile.prisma().find_many(
+        where={
+            "id": {"in": file_ids},
+            "isDeleted": False,
+            "Workspace": {"is": {"userId": user_id}},
+        }
+    )
+    return {file.id: (file.organizationId, file.teamId) for file in files}
+
+
 async def get_workspace_file_by_path(
     workspace_id: str,
     path: str,

@@ -209,7 +209,9 @@ curl -s "$AUTOGPT_API_URL/library/agents" \
 
 Keys created on the API keys page act organization-wide until a request sends `X-Team-Id`. A key can also be restricted to a single team when it is created. A restricted key acts in its team on every request and rejects an `X-Team-Id` naming any other team with `403`; `GET /me` shows the team.
 
-A team decides where what a request creates lives and whose balance its runs are billed to. It doesn't narrow what the request can read: a key acting in a team still sees everything in the organization that you can see in the app.
+A restricted key also reaches only its team's agents, graphs, runs, presets, folders and schedules, as the app shows them with that team selected: a graph in the team's library or shared with the team counts as the team's. Anything in another of the organization's teams, or at the organization's home outside any team, answers `404`, as if it did not exist, and lists and search leave it out.
+
+For a key that isn't restricted, a team decides where what a request creates lives and whose balance its runs are billed to. It doesn't narrow what the request can read: a key acting in a team that way still sees everything in the organization that you can see in the app.
 
 OAuth access tokens act in your personal organization. There is no way yet to choose another organization when you approve an app.
 

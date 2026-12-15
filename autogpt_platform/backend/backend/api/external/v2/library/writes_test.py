@@ -42,7 +42,7 @@ def folders(mocker: pytest_mock.MockFixture) -> dict[str, AsyncMock]:
     mocker.patch(
         "backend.api.features.library.db.get_folder",
         new_callable=AsyncMock,
-        side_effect=lambda folder_id, user_id: by_id[folder_id],
+        side_effect=lambda folder_id, user_id, **_scope: by_id[folder_id],
     )
     mocker.patch("backend.api.external.v2.library.folders.LibraryFolder.from_internal")
     mocker.patch("backend.api.external.v2.library.agents.LibraryAgent.from_internal")

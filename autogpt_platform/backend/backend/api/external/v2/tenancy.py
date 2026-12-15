@@ -12,12 +12,20 @@ A key that is not pinned to a team may select one per request with `X-Team-Id`,
 matching the header the internal API uses. Without it, a key minted in a shared
 org runs at org-home, which is what the web app does when no team is selected.
 
+A key pinned to a team reaches only that team's rows, as the web app shows them
+with that team selected: not the org's home, its other teams or untagged rows.
+Every handler holds it there through the one rule in `reaches`, used by
+`in_tenant` for a row read by id and `within_tenant` for a listing, and passes
+`TenantContext.team_id_restriction` to its queries so pages and counts agree.
+`backend/util/architecture_v2_team_scope_test.py` fails on a route that does
+neither.
+
 Handlers depend on `require_permission`/`require_auth` from this module rather
 than from `..middleware`, so no v2 endpoint can reach the database without a
 membership-verified tenant.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Literal, Optional, Protocol, TypeVar
 
 from autogpt_libs.auth.dependencies import TEAM_HEADER_NAME
@@ -52,6 +60,10 @@ class TenantContext(BaseModel):
     type: Literal["oauth", "api_key"]
     organization_id: str
     team_id: Optional[str] = None
+    # The team the credential is pinned to, when it is: the only team whose
+    # rows it reaches (`reaches`). Equal to `team_id` then; None for a
+    # credential that isn't pinned, whatever team the request selects.
+    team_id_restriction: Optional[str] = None
 
 
 async def require_auth(
@@ -216,6 +228,12 @@ async def resolve_tenant(
 ) -> TenantContext:
     """Resolve the org and team this request acts in, verifying membership."""
     organization_id, team_id = await resolve_credential_tenancy(auth)
+    if auth.team_id_restriction and team_id != auth.team_id_restriction:
+        # A pinned credential resolves to its own team; anything else would
+        # leave its reads unrestricted, so it is refused instead.
+        raise NotAuthorizedError(
+            f"These credentials are restricted to team {auth.team_id_restriction}"
+        )
 
     if requested_team := (requested_team or "").strip():
         if auth.team_id_restriction and requested_team != auth.team_id_restriction:
@@ -231,30 +249,77 @@ async def resolve_tenant(
         type=auth.type,
         organization_id=organization_id,
         team_id=team_id,
+        team_id_restriction=auth.team_id_restriction or None,
     )
 
 
 class TenantedRow(Protocol):
-    """Any resource row that records which organization it belongs to."""
+    """Any resource row that records the organization and team it belongs to."""
 
-    organization_id: Optional[str]
+    @property
+    def organization_id(self) -> Optional[str]: ...
+
+    @property
+    def team_id(self) -> Optional[str]: ...
+
+
+def reaches(
+    auth: TenantContext, organization_id: Optional[str], team_id: Optional[str]
+) -> bool:
+    """Whether the credential reaches a row tagged with this organization and team.
+
+    Never a row in another organization. Untagged rows (created before org
+    tagging) stay visible to their owner, as everywhere else, except to a
+    credential pinned to a team: that reaches only its team's rows, as the web
+    app shows them with that team selected, so not the organization's home,
+    another team's or untagged ones.
+    """
+    # Schedules store an untagged organization as "".
+    organization_id = organization_id or None
+    if auth.team_id_restriction is not None:
+        return (organization_id, team_id) == (
+            auth.organization_id,
+            auth.team_id_restriction,
+        )
+    return organization_id in (None, auth.organization_id)
 
 
 def in_tenant(resource: Optional[T], auth: TenantContext, what: str) -> T:
-    """Return the resource, or 404 if it is missing or in another organization.
+    """Return the resource, or 404 if it is missing or out of the credential's
+    reach (`reaches`).
 
     Resolving the tenant is not enough on its own: the by-id lookups underneath
     v2 match on user id, so a key minted in one org would otherwise reach the
-    same user's rows in another. 404 rather than 403 — whether a resource
-    exists elsewhere is not this credential's business. Untagged rows (created
-    before org tagging) stay visible to their owner, as everywhere else.
+    same user's rows in another, and a key pinned to a team the same user's
+    rows in the org's other teams. 404 rather than 403 — whether a resource
+    exists elsewhere is not this credential's business.
     """
-    if resource is None or (
-        resource.organization_id is not None
-        and resource.organization_id != auth.organization_id
+    if resource is None or not reaches(
+        auth, resource.organization_id, resource.team_id
     ):
         raise NotFoundError(f"{what} not found")
     return resource
+
+
+def within_tenant(resources: Iterable[T], auth: TenantContext) -> list[T]:
+    """The resources among these the credential reaches (`reaches`), for a
+    listing.
+
+    A listing also passes `TenantContext.team_id_restriction` to its query, so
+    its pages and counts hold only those rows; this keeps a row the query let
+    through anyway out of the response.
+    """
+    return [r for r in resources if reaches(auth, r.organization_id, r.team_id)]
+
+
+def pinned_scope(auth: TenantContext) -> tuple[Optional[str], Optional[str]]:
+    """The organization and team a lookup by id narrows to: the credential's,
+    for one pinned to a team, so it finds that team's row among the user's
+    others; else (None, None), which leaves the lookup as it was. `in_tenant`
+    judges the row it finds either way."""
+    if auth.team_id_restriction is None:
+        return None, None
+    return auth.organization_id, auth.team_id_restriction
 
 
 class OwnedRow(Protocol):
