@@ -9,6 +9,7 @@ import prisma.enums
 import prisma.errors
 import prisma.models
 import prisma.types
+import pydantic
 from starlette.datastructures import Headers
 
 import backend.api.features.experts.scheduling as expert_scheduling
@@ -25,6 +26,7 @@ from backend.api.features.orgs.db import resolve_member_tenancy
 from backend.api.features.store.store_listing_versions import (
     installable_store_version_where,
 )
+from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.data.db import get_database_schema, transaction
 from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
@@ -56,7 +58,11 @@ from backend.util.models import Pagination
 from backend.util.product_analytics import track_listing_added_to_library
 from backend.util.settings import Config
 from backend.util.sql import escape_like
-from backend.util.text_limits import MAX_INSTRUCTIONS_LENGTH, MAX_LONG_NAME_LENGTH
+from backend.util.text_limits import (
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_LONG_NAME_LENGTH,
+    MAX_NAME_LENGTH,
+)
 from backend.util.url_redaction import mask_credential
 
 from . import model as library_model
@@ -467,6 +473,31 @@ async def get_library_agent_organizations(
         where={"id": {"in": library_agent_ids}, "userId": user_id, "isDeleted": False}
     )
     return {row.id: row.organizationId for row in rows}
+
+
+async def get_library_agent_organizations_by_any_id(
+    user_id: str, agent_ids: list[str]
+) -> dict[str, list[str | None]]:
+    """The organization of every live library entry of the user's that each id
+    names, as the entry's own id or as its graph's, in one read of the tags.
+
+    Ids that name none are left out.
+    """
+    if not agent_ids:
+        return {}
+    rows = await prisma.models.LibraryAgent.prisma().find_many(
+        where={
+            "userId": user_id,
+            "isDeleted": False,
+            "OR": [{"id": {"in": agent_ids}}, {"agentGraphId": {"in": agent_ids}}],
+        }
+    )
+    wanted = set(agent_ids)
+    organizations: dict[str, list[str | None]] = {}
+    for row in rows:
+        for agent_id in wanted.intersection((row.id, row.agentGraphId)):
+            organizations.setdefault(agent_id, []).append(row.organizationId)
+    return organizations
 
 
 async def get_library_agent_id_by_graph_id(user_id: str, graph_id: str) -> str | None:
@@ -1797,6 +1828,13 @@ async def create_folder(
         FolderAlreadyExistsError: If a folder with this name already exists.
         NotFoundError: If the parent folder doesn't exist.
     """
+    _check_folder_write(
+        library_model.FolderCreateRequest,
+        name=name,
+        icon=icon,
+        color=color,
+        parent_id=parent_id,
+    )
     logger.debug(f"Creating folder '{name}' for user #{user_id}")
 
     # Authorization: FK only checks existence, not ownership.
@@ -1838,7 +1876,8 @@ async def create_folder_with_unique_name(
     color: Optional[str] = None,
 ) -> library_model.LibraryFolder:
     """
-    Creates a folder, appending (2), (3), etc. if name exists.
+    Creates a folder, appending (2), (3), etc. if name exists, and shortening
+    the name so the suffix stays within the name limit.
 
     Args:
         user_id: The ID of the user.
@@ -1851,7 +1890,11 @@ async def create_folder_with_unique_name(
         The created LibraryFolder.
     """
     for i in itertools.count():
-        name = base_name if i == 0 else f"{base_name} ({i + 1})"
+        if i == 0:
+            name = base_name
+        else:
+            suffix = f" ({i + 1})"
+            name = base_name[: MAX_NAME_LENGTH - len(suffix)] + suffix
         try:
             return await create_folder(
                 user_id=user_id,
@@ -1890,6 +1933,9 @@ async def update_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
+    _check_folder_write(
+        library_model.FolderUpdateRequest, name=name, icon=icon, color=color
+    )
     logger.debug(f"Updating folder #{folder_id} for user #{user_id}")
 
     # Authorization: update uses where={"id": ...} without userId,
@@ -1949,6 +1995,9 @@ async def move_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
+    _check_folder_write(
+        library_model.FolderMoveRequest, target_parent_id=target_parent_id
+    )
     logger.debug(f"Moving folder #{folder_id} to parent #{target_parent_id}")
 
     # Authorization: update uses where={"id": ...} without userId,
@@ -1986,6 +2035,22 @@ async def move_folder(
         agent_count=len(folder.LibraryAgents) if folder.LibraryAgents else 0,
         subfolder_count=len(folder.Children) if folder.Children else 0,
     )
+
+
+def _check_folder_write(
+    model: type[pydantic.BaseModel], **supplied: Optional[str]
+) -> None:
+    """Hold a folder write to its own request model's rules, whichever caller
+    makes it, so a field added to that model is checked here too."""
+    try:
+        model(**supplied)
+    except pydantic.ValidationError as e:
+        raise FolderValidationError(
+            "; ".join(
+                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+                for error in bounded_validation_errors(e)
+            )
+        ) from None
 
 
 async def _is_descendant_of(
@@ -2123,45 +2188,6 @@ async def _get_descendant_folder_ids(
         stack.extend(children_map.get(current, []))
 
     return result
-
-
-async def move_agent_to_folder(
-    library_agent_id: str,
-    folder_id: Optional[str],
-    user_id: str,
-) -> library_model.LibraryAgent:
-    """
-    Moves a library agent to a folder.
-
-    Args:
-        library_agent_id: The ID of the library agent.
-        folder_id: The target folder ID (None for root).
-        user_id: The ID of the user.
-
-    Returns:
-        The updated LibraryAgent.
-
-    Raises:
-        NotFoundError: If the agent or folder doesn't exist.
-        DatabaseError: If there's a database error.
-    """
-    logger.debug(f"Moving agent #{library_agent_id} to folder #{folder_id}")
-
-    # Authorization: verify agent belongs to user before updating.
-    # update() uses where={"id": ...} without userId, so check ownership first.
-    await get_library_agent(library_agent_id, user_id)
-
-    # Authorization: folderId is set directly, FK only checks existence
-    # not ownership, so verify the folder belongs to the user.
-    if folder_id:
-        await get_folder(folder_id, user_id)
-
-    await prisma.models.LibraryAgent.prisma().update(
-        where={"id": library_agent_id},
-        data={"folderId": folder_id},
-    )
-
-    return await get_library_agent(library_agent_id, user_id)
 
 
 async def bulk_move_agents_to_folder(

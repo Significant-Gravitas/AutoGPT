@@ -6,6 +6,7 @@ import {
 } from "./admin-role";
 import { type Expert, waitForSetup } from "./experts";
 import { expect, test as journeyTest } from "./fixtures";
+import { knownBugSeen } from "./intermittent-bugs";
 import {
   isLocalStack,
   type JourneyUser,
@@ -38,7 +39,6 @@ import {
   accessOf,
   DYNAMIC_ROUTES,
   hasKnownBug,
-  INTERMITTENT_BUGS,
   isDynamic,
   KNOWN_BUGS,
   type KnownBug,
@@ -51,13 +51,14 @@ import {
 
 // Every page in the app loads cleanly for the person allowed to see it: the
 // server answers it, it ends up where it should, its content shows, no error
-// UI does, and the journey guard sees no failed API call, page error or
-// console.error. At phone width it then fits the screen and shows each of its
-// controls whole (phone-layout.ts). The pages come from src/app
-// (route-table.ts), so a new one is crawled as soon as it exists. Each test
-// reports every page that failed and why, and notes each page it ran out of
-// time for. The full-stack legs' check of the Next.js server log then covers
-// every page too.
+// UI does, its tab has its title once the load has settled (tab-title.ts),
+// and the journey guard sees no failed API call, page error or
+// console.error. At phone width, once it has stopped moving, it then fits the
+// screen and shows each of its controls whole (phone-layout.ts). The pages
+// come from src/app (route-table.ts), so a new one is crawled as soon as it
+// exists. Each test reports every page that failed and why, and notes each
+// page it ran out of time for. The full-stack legs' check of the Next.js
+// server log then covers every page too.
 
 // Pages per test. Two load at a time, in 3 to 12 s each on a CI runner
 // that four workers share with the stack.
@@ -261,6 +262,7 @@ test.describe("route crawl journey", () => {
             route: "/library/agents/[id]",
             path: `/library/agents/${workflow.libraryAgentID}`,
             shows: workflow.name,
+            title: `${workflow.name} - Library - AutoGPT Platform`,
           },
           expert
             ? {
@@ -436,13 +438,11 @@ test.describe("route crawl journey", () => {
           return;
         }
         const problems = results.flatMap((result) => result.problems);
-        // The page's other known bugs have pins of their own, or none can.
-        const others = [
-          ...KNOWN_BUGS.filter(
-            (other) => other.route === route && other !== bug,
-          ),
-          ...INTERMITTENT_BUGS,
-        ];
+        // The page's other known bugs have pins of their own. An intermittent
+        // one was noted with its visit, where it happened (sortVisitProblems).
+        const others = KNOWN_BUGS.filter(
+          (other) => other.route === route && other !== bug,
+        );
         const unrelated = problems.filter(
           (problem) =>
             !bug.problem.test(problem) &&
@@ -675,27 +675,24 @@ async function expectAllClean(results: VisitResult[]) {
 }
 
 // Known bugs a test notes on its pages rather than fail on: one that other
-// pages show too, depending on what they list, which its own test pins; one
-// on a pinned page that a test opens, as the person it's pinned for, for
-// another reason, such as its clock; and one that shows only now and then,
-// which no test can pin.
+// pages show too, depending on what they list, which its own test pins; and
+// one on a pinned page that a test opens, as the person it's pinned for, for
+// another reason, such as its clock. One that shows only now and then, which
+// no test can pin, was noted with its visit, against the page it happened on
+// (sortVisitProblems).
 function noteKnownBugs(result: VisitResult): VisitResult {
-  const noted = [
-    ...KNOWN_BUGS.filter(
-      (bug) =>
-        bug.showsElsewhere ||
-        (bug.route === result.visit.route &&
-          bug.who === result.visit.session.who),
-    ),
-    ...INTERMITTENT_BUGS,
-  ];
+  const noted = KNOWN_BUGS.filter(
+    (bug) =>
+      bug.showsElsewhere ||
+      (bug.route === result.visit.route &&
+        bug.who === result.visit.session.who),
+  );
   const problems = result.problems.filter((problem) => {
     const bug = noted.find((known) => known.problem.test(problem));
     if (!bug) return true;
-    annotate(
-      "known bug seen",
-      `#${bug.issue} on ${result.visit.path}: ${problem}`,
-    );
+    test
+      .info()
+      .annotations.push(knownBugSeen(bug.issue, result.visit.path, problem));
     return false;
   });
   return { ...result, problems };

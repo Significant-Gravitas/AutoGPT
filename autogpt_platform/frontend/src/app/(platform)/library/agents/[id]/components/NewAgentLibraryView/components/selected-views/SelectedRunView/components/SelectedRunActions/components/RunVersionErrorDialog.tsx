@@ -2,8 +2,8 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
+import type { DeletedKey } from "../../../../shared/deleted-keys";
 import {
-  DeletedKey,
   describeDeletedKeys,
   getRunVersionErrorNotice,
   RERUN_FORM_TITLE,

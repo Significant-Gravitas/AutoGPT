@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { SDK_KEY_SUFFIX, UNKNOWN_KEY_PREFIX } from "../helpers";
+import { SDK_KEY_SUFFIX } from "../../../../shared/deleted-keys";
+import { UNKNOWN_KEY_PREFIX } from "../helpers";
 
 // Rerun reads two of the backend's conventions. These fail when the backend
 // changes one, instead of Rerun quietly no longer recognising it.

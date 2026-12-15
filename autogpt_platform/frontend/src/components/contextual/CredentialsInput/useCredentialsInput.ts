@@ -37,6 +37,9 @@ type Params = {
   schema: BlockIOCredentialsSubSchema;
   selectedCredential?: CredentialsMetaInput;
   onSelectCredential: (newValue?: CredentialsMetaInput) => void;
+  /** Called instead of onSelectCredential for a change the input makes by
+   *  itself, as when it lets go of a key it can't offer or picks its only key. */
+  onAutoSelectCredential?: (newValue?: CredentialsMetaInput) => void;
   siblingInputs?: Record<string, any>;
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
@@ -48,12 +51,14 @@ export function useCredentialsInput({
   schema,
   selectedCredential,
   onSelectCredential,
+  onAutoSelectCredential,
   siblingInputs,
   onLoaded,
   readOnly = false,
   isOptional = false,
   autoSelect = true,
 }: Params) {
+  const selectByItself = onAutoSelectCredential ?? onSelectCredential;
   const [isAPICredentialsModalOpen, setAPICredentialsModalOpen] =
     useState(false);
   const [
@@ -131,7 +136,7 @@ export function useCredentialsInput({
       selectedCredential &&
       selectedCredential.provider !== credentials.provider
     ) {
-      onSelectCredential(undefined);
+      selectByItself(undefined);
       hasAttemptedAutoSelect.current = false;
       return;
     }
@@ -174,7 +179,7 @@ export function useCredentialsInput({
     }
     if (replacement) {
       hasAttemptedAutoSelect.current = true;
-      onSelectCredential({
+      selectByItself({
         id: replacement.id,
         type: replacement.type,
         provider: credentials.provider,
@@ -182,13 +187,13 @@ export function useCredentialsInput({
       });
       return;
     }
-    onSelectCredential(undefined);
+    selectByItself(undefined);
     hasAttemptedAutoSelect.current = false;
   }, [
     credentialToDelete?.id,
     credentials,
     isDeletingCredential,
-    onSelectCredential,
+    selectByItself,
     readOnly,
     schema.refuses_platform_credentials,
     selectedCredential,
@@ -234,7 +239,7 @@ export function useCredentialsInput({
       if (savedCreds.length > 1) return;
 
       const cred = savedCreds[0];
-      onSelectCredential({
+      selectByItself({
         id: cred.id,
         type: cred.type,
         provider: credentials.provider,
@@ -247,7 +252,7 @@ export function useCredentialsInput({
       readOnly,
       autoSelect,
       isOptional,
-      onSelectCredential,
+      selectByItself,
       schema.refuses_platform_credentials,
     ],
   );

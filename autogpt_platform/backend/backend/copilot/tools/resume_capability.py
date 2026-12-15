@@ -26,6 +26,7 @@ from backend.copilot.constants import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
+from backend.copilot.tool_display import emit_tool_display_name
 from backend.data.db_accessors import review_db
 from backend.util.json import same_json
 
@@ -209,6 +210,8 @@ async def _resume_mcp(
             review_id=new_id,
             input_data=fresh.model_dump(),
         ).from_outside()
+    # Named as run_capability names an MCP call: "<host>: <tool>".
+    emit_tool_display_name(f"{server_host(payload.server_url)}: {payload.tool}")
     return await run_claimed(
         review_id,
         user_id,
@@ -236,7 +239,7 @@ async def _rerun_block(
     block = get_block(block_id)
     if block is not None and block.disabled:
         return await refuse_disabled_block(
-            block_id, review_id, user_id, session.session_id
+            block, review_id, user_id, session.session_id
         )
     # Before the claim, as on the plain resume: a refusal keeps the approval,
     # and a parallel resume never finds it held by a run that won't happen.
