@@ -2,7 +2,7 @@ import { withRoleAccess } from "@/lib/withRoleAccess";
 import { Suspense } from "react";
 import { AdminAgentsDataTable } from "./components/AdminAgentsDataTable";
 import { AdminSkillSubmissions } from "./components/AdminSkillSubmissions";
-import { parseAdminMarketplaceSearchParams } from "./parseSearchParams";
+import { parseAdminMarketplaceSearchParams } from "./helpers";
 
 type MarketplaceAdminPageSearchParams = {
   page?: string;

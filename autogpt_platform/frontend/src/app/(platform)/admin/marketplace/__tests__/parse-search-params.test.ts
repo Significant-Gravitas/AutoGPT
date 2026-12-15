@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseAdminMarketplaceSearchParams } from "../parseSearchParams";
+import { parseAdminMarketplaceSearchParams } from "../helpers";
 
 describe("parseAdminMarketplaceSearchParams", () => {
   it("defaults to page 1 and all statuses when params are absent", () => {
