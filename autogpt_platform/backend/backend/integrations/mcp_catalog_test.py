@@ -120,8 +120,11 @@ def test_monid_signs_in_with_oauth_and_takes_the_scopes_its_resource_lists():
     # Monid documents only browser sign-in for its MCP server.
     assert entry.mcp_server.auth_methods == ["oauth"]
     # Its resource lists the scopes to ask for, offline_access among them, so
-    # pin nothing: a pinned list would go stale when Monid changes them.
+    # pin nothing: a pinned list would go stale when Monid changes them. Ask
+    # for those only, not every scope its authorization server advertises,
+    # which adds public_metadata and private_metadata.
     assert entry.mcp_server.oauth_scopes is None
+    assert entry.mcp_server.oauth_request_all_scopes is False
     assert entry.mcp_server.provider is None
 
 
