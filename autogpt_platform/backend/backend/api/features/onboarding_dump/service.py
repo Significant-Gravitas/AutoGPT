@@ -243,7 +243,11 @@ async def finalize_voice_dump(
         audioPath=None,
     )
     # A retry seeing ``transcribing`` left the parts it replayed to this call.
-    await storage.discard_parts(user_id, recording_id)
+    # Best effort: the transcript is stored, and a slot this misses expires.
+    try:
+        await storage.discard_parts(user_id, recording_id)
+    except Exception as e:
+        logger.warning(f"Brain dump replayed parts kept for user {user_id}: {e}")
     if transcript_saved:
         await _delete_recordings([audio_path, earlier_audio_path])
     # The transcript is stored *before* the gate so a rejected dump keeps

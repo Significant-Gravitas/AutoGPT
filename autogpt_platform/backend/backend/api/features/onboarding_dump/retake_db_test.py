@@ -246,10 +246,9 @@ async def test_a_resent_part_written_mid_discard_keeps_its_buffer_counted(
     )
     try:
         await asyncio.wait_for(halfway.wait(), timeout=5)
-        resume.set()
-        status = await _status_of(upload)
     finally:
         resume.set()
+        status = await _status_of(upload)
         finish_discard.set()
         await discard
 

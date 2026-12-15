@@ -703,16 +703,38 @@ async def test_a_finalize_retry_leaves_replayed_parts_to_the_running_finalize(
     try:
         await asyncio.wait_for(reached.wait(), timeout=5)
         dropped = storage_mocks["discard_parts"].await_count
-        retry = await service.finalize_voice_dump(
-            USER_ID, RECORDING_ID, 12.0, None, BackgroundTasks()
+        retry = await asyncio.wait_for(
+            service.finalize_voice_dump(
+                USER_ID, RECORDING_ID, 12.0, None, BackgroundTasks()
+            ),
+            timeout=60,
         )
         assert storage_mocks["discard_parts"].await_count == dropped
     finally:
+        # Cancelled if it never reached the hold, where releasing it would not.
+        if not reached.is_set():
+            first.cancel()
         resume.set()
-        await first
+        await asyncio.wait({first}, timeout=60)
 
+    first.result()
     assert retry.status == BrainDumpStatus.transcribing
     assert storage_mocks["discard_parts"].await_count > dropped
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cleanup_after_the_transcript_still_runs_the_pipeline(
+    dumps: DumpStore, storage_mocks: dict[str, AsyncMock]
+):
+    """The transcript is stored by then, and a retry would only report it."""
+    await start_voice_take(dumps)
+    storage_mocks["discard_parts"].side_effect = [None, ConnectionError("redis")]
+
+    response = await finalize_voice()
+
+    assert response.status == BrainDumpStatus.transcribed
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
 
 
 @pytest.mark.asyncio

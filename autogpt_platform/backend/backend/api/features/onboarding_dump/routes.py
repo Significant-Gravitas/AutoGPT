@@ -151,14 +151,12 @@ async def upload_brain_dump_part(
     if not await storage.claim_recording_slot(
         user_id, recording_id, MAX_OPEN_RECORDINGS
     ):
-        await _release_discarded_take(user_id, recording_id)
-        await storage.discard_parts(user_id, recording_id)
+        await _give_back_take(user_id, recording_id)
         raise _too_many_open_recordings()
     # A discard marks before it releases, and this reads the mark after writing,
     # so a discard landing since the check above is seen by one of the two.
     if not resent and await storage.was_discarded(user_id, recording_id):
-        await _release_discarded_take(user_id, recording_id)
-        await storage.discard_parts(user_id, recording_id)
+        await _give_back_take(user_id, recording_id)
         raise fastapi.HTTPException(
             status_code=409, detail="This recording was discarded"
         )
@@ -182,6 +180,14 @@ async def upload_brain_dump_part(
         received_bytes=total,
         total_bytes=cumulative,
     )
+
+
+async def _give_back_take(user_id: str, recording_id: str) -> None:
+    """Release a take's row, buffer and slot; the buffer goes even if the row fails."""
+    try:
+        await _release_discarded_take(user_id, recording_id)
+    finally:
+        await storage.discard_parts(user_id, recording_id)
 
 
 def _too_many_open_recordings() -> fastapi.HTTPException:

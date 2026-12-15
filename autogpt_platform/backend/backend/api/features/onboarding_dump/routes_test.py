@@ -632,6 +632,21 @@ def test_a_part_refused_after_its_write_gives_back_its_take(
     assert dumps.row.status == BrainDumpStatus.failed
 
 
+def test_a_take_given_back_drops_its_buffer_even_when_the_row_release_fails(
+    storage_mocks: dict[str, AsyncMock], test_user_id: str, mocker: MockerFixture
+):
+    storage_mocks["claim_recording_slot"].side_effect = [True, False]
+    mocker.patch(
+        "backend.api.features.onboarding_dump.db.claim_transition",
+        new=AsyncMock(side_effect=RuntimeError("database down")),
+    )
+
+    with pytest.raises(RuntimeError):
+        upload_part()
+
+    storage_mocks["discard_parts"].assert_awaited_once_with(test_user_id, RECORDING_ID)
+
+
 def test_part_over_the_per_part_limit_is_rejected():
     response = upload_part(content=b"a" * (MAX_PART_BYTES + 1))
 
