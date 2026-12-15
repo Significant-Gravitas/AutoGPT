@@ -41,7 +41,6 @@ from pydantic_core import (
     ValidationError,
     core_schema,
 )
-from typing_extensions import TypedDict
 
 from backend.data.credential_scope import ServerTarget, scope_rule
 from backend.data.onboarding_steps import OnboardingStep
@@ -624,13 +623,6 @@ class UserMetadata(BaseModel):
     """⚠️ Deprecated; use `UserIntegrations.oauth_states` instead"""
 
 
-class UserMetadataRaw(TypedDict, total=False):
-    integration_credentials: list[dict]
-    """⚠️ Deprecated; use `UserIntegrations.credentials` instead"""
-    integration_oauth_states: list[dict]
-    """⚠️ Deprecated; use `UserIntegrations.oauth_states` instead"""
-
-
 class UserIntegrations(BaseModel):
     class ManagedCredentials(BaseModel):
         """Integration credentials managed by us, rather than by the user"""
@@ -829,12 +821,9 @@ class CredentialsFieldInfo(BaseModel, Generic[CP, CT]):
                 if field.required_scopes:
                     all_scopes.update(field.required_scopes)
 
-            # Combine discriminator_values from all fields in the group (removing duplicates)
-            all_discriminator_values = []
+            all_discriminator_values = set()
             for _, field in group:
-                for value in field.discriminator_values:
-                    if value not in all_discriminator_values:
-                        all_discriminator_values.append(value)
+                all_discriminator_values.update(field.discriminator_values)
 
             all_credential_free_values = set()
             for _, field in group:
@@ -862,7 +851,7 @@ class CredentialsFieldInfo(BaseModel, Generic[CP, CT]):
                     discriminator=combined.discriminator,
                     discriminator_mapping=combined.discriminator_mapping,
                     discriminator_type_mapping=combined.discriminator_type_mapping,
-                    discriminator_values=set(all_discriminator_values),
+                    discriminator_values=all_discriminator_values,
                     credential_free_discriminator_values=all_credential_free_values,
                     is_auto_credential=combined.is_auto_credential,
                     credential_reference_only=all(
@@ -1214,24 +1203,6 @@ class GraphExecutionStats(BaseModel):
         default=False,
         description="Whether this execution was a dry-run simulation",
     )
-
-
-class UserExecutionSummaryStats(BaseModel):
-    """Summary of user statistics for a specific user."""
-
-    model_config = ConfigDict(
-        extra="allow",
-        arbitrary_types_allowed=True,
-    )
-
-    total_credits_used: float = Field(default=0)
-    total_executions: int = Field(default=0)
-    successful_runs: int = Field(default=0)
-    failed_runs: int = Field(default=0)
-    most_used_agent: str = Field(default="")
-    total_execution_time: float = Field(default=0)
-    average_execution_time: float = Field(default=0)
-    cost_breakdown: dict[str, float] = Field(default_factory=dict)
 
 
 class UserOnboarding(BaseModel):

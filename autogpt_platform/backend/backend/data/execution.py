@@ -1011,6 +1011,29 @@ async def get_graph_execution(
     )
 
 
+async def get_unfinished_child_graph_execution_ids(parent_exec_id: str) -> list[str]:
+    """The IDs of a run's child runs that have not finished, running ones
+    first, reading the `id` column alone."""
+    rows = await query_raw_with_schema(
+        """
+        SELECT "id"
+        FROM {schema_prefix}"AgentGraphExecution"
+        WHERE "parentGraphExecutionId" = $1
+          AND "isDeleted" = false
+          AND "executionStatus"::text = ANY($2::text[])
+        ORDER BY "executionStatus"::text = 'RUNNING' DESC
+        """,
+        parent_exec_id,
+        [
+            ExecutionStatus.QUEUED.value,
+            ExecutionStatus.INCOMPLETE.value,
+            ExecutionStatus.RUNNING.value,
+            ExecutionStatus.REVIEW.value,
+        ],
+    )
+    return [row["id"] for row in rows]
+
+
 async def get_child_graph_executions(
     parent_exec_id: str,
 ) -> list[GraphExecutionMeta]:
@@ -1206,7 +1229,7 @@ async def upsert_execution_input(
     existing_execution = (
         await AgentNodeExecution.prisma().find_unique(
             where={"id": waiting[0]["id"]},
-            include={"Input": True, "GraphExecution": True},
+            include={"Input": {"order_by": {"time": "asc"}}, "GraphExecution": True},
         )
         if waiting
         else None
@@ -1729,6 +1752,22 @@ async def get_node_executions(
     return res
 
 
+async def get_node_ids_by_node_exec_id(
+    graph_exec_id: str, node_exec_ids: list[str]
+) -> dict[str, str]:
+    """⚠️ No `user_id` check: DO NOT USE without check in user-facing endpoints.
+
+    Maps each of `node_exec_ids` that belongs to the run to its node id,
+    reading only those rows and nothing joined to them.
+    """
+    if not node_exec_ids:
+        return {}
+    executions = await AgentNodeExecution.prisma().find_many(
+        where={"id": {"in": node_exec_ids}, "agentGraphExecutionId": graph_exec_id},
+    )
+    return {execution.id: execution.agentNodeId for execution in executions}
+
+
 async def get_latest_node_execution(
     node_id: str, graph_eid: str
 ) -> NodeExecutionResult | None:
@@ -1920,17 +1959,21 @@ class RedisExecutionEventBus(RedisEventBus[ExecutionEvent]):
         graph_exec_id: str,
     ):
         """Truncate oversized payloads, then publish to per-exec + per-graph channels."""
-        limit = config.max_message_size_limit // 2
-        if isinstance(event, GraphExecutionEvent):
-            event.inputs = truncate(event.inputs, limit)
-            event.outputs = truncate(event.outputs, limit)
-        elif isinstance(event, NodeExecutionEvent):
-            event.input_data = truncate(event.input_data, limit)
-            event.output_data = truncate(event.output_data, limit)
+        _truncate_payloads(event)
 
         # Publisher fans out: per-exec and per-graph watchers.
         super().publish_event(event, exec_channel(user_id, graph_id, graph_exec_id))
         super().publish_event(event, graph_all_channel(user_id, graph_id))
+
+
+def _truncate_payloads(event: ExecutionEvent) -> None:
+    limit = config.max_message_size_limit // 2
+    if isinstance(event, GraphExecutionEvent):
+        event.inputs = truncate(event.inputs, limit)
+        event.outputs = truncate(event.outputs, limit)
+    elif isinstance(event, NodeExecutionEvent):
+        event.input_data = truncate(event.input_data, limit)
+        event.output_data = truncate(event.output_data, limit)
 
 
 class AsyncRedisExecutionEventBus(AsyncRedisEventBus[ExecutionEvent]):
@@ -1968,13 +2011,8 @@ class AsyncRedisExecutionEventBus(AsyncRedisEventBus[ExecutionEvent]):
         graph_exec_id: str,
     ):
         """Truncate oversized payloads, then publish to per-exec + per-graph channels."""
-        limit = config.max_message_size_limit // 2
-        if isinstance(event, GraphExecutionEvent):
-            event.inputs = truncate(event.inputs, limit)
-            event.outputs = truncate(event.outputs, limit)
-        elif isinstance(event, NodeExecutionEvent):
-            event.input_data = truncate(event.input_data, limit)
-            event.output_data = truncate(event.output_data, limit)
+        # Cutting a large payload is CPU-bound, so it runs off the event loop.
+        await asyncio.to_thread(_truncate_payloads, event)
 
         await super().publish_event(
             event, exec_channel(user_id, graph_id, graph_exec_id)

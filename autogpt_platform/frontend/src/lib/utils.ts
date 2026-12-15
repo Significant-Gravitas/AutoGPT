@@ -104,6 +104,7 @@ const exceptionMap: Record<string, string> = {
   "Tik Tok": "TikTok",
   "All Quiet": "AllQuiet",
   "Any Search": "AnySearch",
+  "Hey Gen": "HeyGen",
 };
 
 const applyExceptions = (str: string): string => {
@@ -141,13 +142,18 @@ export function agentGraphExportFilename(
   ) as { name?: unknown; version?: unknown };
   const rawName = typeof name === "string" && name.trim() ? name : fallbackName;
   const safeName =
-    rawName
-      .trim()
-      .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")
-      .replace(/[_ ]+$/, "") || "agent";
+    trimTrailingSeparators(
+      rawName.trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, "_"),
+    ) || "agent";
   return typeof version === "number"
     ? `${safeName}_v${version}.json`
     : `${safeName}.json`;
+}
+
+function trimTrailingSeparators(name: string): string {
+  let end = name.length;
+  while (end > 0 && (name[end - 1] === "_" || name[end - 1] === " ")) end--;
+  return name.slice(0, end);
 }
 
 export function setNestedProperty(obj: any, path: string, value: any) {

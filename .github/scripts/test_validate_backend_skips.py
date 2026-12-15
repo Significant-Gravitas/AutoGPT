@@ -242,6 +242,9 @@ class AggregateSkipTests(unittest.TestCase):
                 self.assertEqual(self.run_validator()[0], 1)
 
 
+_JOB_RESULTS = ("failure", "cancelled", "skipped", "success")
+
+
 class WorkflowSkipPolicyTests(unittest.TestCase):
     def setUp(self):
         self.github = Path(__file__).resolve().parents[1]
@@ -260,7 +263,7 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
     def test_aggregate_job_uses_unmerged_artifacts_from_every_matrix_shard(self):
         jobs = self.workflow["jobs"]
         aggregate = jobs["validate-skip-policy"]
-        self.assertEqual(aggregate["needs"], "test")
+        self.assertCountEqual(aggregate["needs"], ["static", "test"])
         self.assertEqual(aggregate["if"], "${{ always() }}")
         self.assertEqual(aggregate["runs-on"], "ubuntu-latest")
         download = next(
@@ -290,13 +293,20 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
         self.assertEqual(
             validate["env"]["SHARD_JOB_RESULT"], "${{ needs.test.result }}"
         )
+        self.assertEqual(
+            validate["env"]["STATIC_JOB_RESULT"], "${{ needs.static.result }}"
+        )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             python = root / "python3"
             python.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > invocation\n')
             python.chmod(0o755)
-            for result in ("failure", "cancelled", "skipped", "success"):
-                with self.subTest(result=result):
+            for shards, static in (
+                *((result, "success") for result in _JOB_RESULTS),
+                *(("success", result) for result in _JOB_RESULTS),
+            ):
+                result = "success" if shards == static == "success" else "failure"
+                with self.subTest(shards=shards, static=static):
                     invocation = root / "invocation"
                     invocation.unlink(missing_ok=True)
                     run = subprocess.run(
@@ -305,7 +315,8 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
                         env={
                             **os.environ,
                             "PATH": f"{root}:{os.environ['PATH']}",
-                            "SHARD_JOB_RESULT": result,
+                            "SHARD_JOB_RESULT": shards,
+                            "STATIC_JOB_RESULT": static,
                         },
                         capture_output=True,
                         text=True,
@@ -321,6 +332,17 @@ class WorkflowSkipPolicyTests(unittest.TestCase):
                         self.assertNotEqual(run.returncode, 0)
                         self.assertIn("reports may be incomplete", run.stderr)
                         self.assertFalse(invocation.exists())
+
+    def test_static_job_runs_the_source_checks_once_without_coverage_or_skips(self):
+        job = self.workflow["jobs"]["static"]
+        self.assertNotIn("strategy", job)
+        runs = [step["run"] for step in job["steps"] if "run" in step]
+        check = next(run for run in runs if "backend_test_shard.py static" in run)
+        self.assertNotIn("--cov", check)
+        self.assertIn("--junitxml=junit-static.xml", check)
+        validate = next(run for run in runs if "validate_junit.py" in run)
+        self.assertIn("--require-no-skips", validate)
+        self.assertIn("junit-static.xml", validate)
 
     def test_every_secret_gated_variable_reaches_the_test_job_as_a_secret(self):
         policy = load_skip_policy(self.github / "scripts/backend-allowed-skips.json")

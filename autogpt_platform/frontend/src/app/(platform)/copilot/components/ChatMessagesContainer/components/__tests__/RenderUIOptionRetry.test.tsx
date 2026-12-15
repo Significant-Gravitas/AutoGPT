@@ -11,7 +11,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CopilotAuthError } from "../../../../helpers";
 import { QueueFollowUpFullError } from "../../../../helpers/queueFollowUpMessage";
 import { SendInFlightError } from "../../../../stream/turnRuntime";
-import output from "../../../../tools/RenderUI/__tests__/renderUIOutput.json";
+import output from "../../../RenderUI/__tests__/renderUIOutput.json";
 import { CopilotChatActionsProvider } from "../../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import type { MessagePart } from "../../helpers";
 import { ChainMessageParts } from "../ChainMessageParts";

@@ -12,6 +12,10 @@ runs on a Python.
 the build's loader did to this process's environment for the bundled
 libraries' sake, which everything the shim starts would otherwise inherit:
 a person's command, cua-driver and the apps it opens.
+
+A build made for a release also says which one (`release`): the package's
+version doesn't change from one weekly release to the next, so the tag is
+what tells two installs apart.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import MutableMapping, Sequence
@@ -47,6 +52,23 @@ SCRIPTS: dict[str, tuple[str, str, int]] = {
 # need for are in it, computer use's driver among them, and what the
 # programs it starts would inherit.
 SELF_CHECK = "self-check"
+# What a build is asked next, in a home folder that holds a cua-driver of
+# the person's own (scripts/check_standalone.py): to start the driver as
+# the daemon starts it, and say what it gave it to keep its own state in.
+DRIVER_START = "driver-start"
+
+# The file a build made for a release keeps that release's tag in, beside
+# the packages (RELEASE_FILE in scripts/build_standalone.py writes it). One
+# line of text; a build made by CI or by a developer has no such file.
+RELEASE_FILE = "autogpt-shim-release.txt"
+# A tag as the build script records one. Anything else in the file is not
+# a tag, and is not printed.
+_RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
+
+# The tray program's file in a build, beside `autogpt-shim` (tray/). It is a
+# windowed program, with no command line of the shim's: for a command it
+# starts the shim beside it.
+TRAY_NAME = "autogpt-tray"
 
 # Kept for as long as the process runs (_keep_bundled_libraries_findable).
 _dll_directories: list[Any] = []
@@ -58,12 +80,70 @@ def is_packaged() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def release() -> str | None:
+    """The tag of the release this build was made for, or None: an install
+    that runs on a Python, and a build made without a release, have none.
+
+    It is for a person to read, in `--version` and `doctor`. Nothing is
+    decided by it and it is not sent to the platform."""
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not is_packaged() or not bundle:
+        return None
+    try:
+        with open(os.path.join(bundle, RELEASE_FILE), encoding="ascii") as file:
+            recorded = file.readline(256).strip()
+    except (OSError, ValueError):
+        return None
+    return recorded if _RELEASE_TAG.fullmatch(recorded) else None
+
+
+def version_line(version: str) -> str:
+    """What `--version` prints after the program's name: the version and,
+    in a build made for a release, that release's tag after it."""
+    made_for = release()
+    return f"{version} ({made_for})" if made_for else version
+
+
+# What follows the Python in the command that starts a shim that is not
+# packaged (shim_command). Whatever reads such a command back, to find
+# where the shim's own arguments begin, goes by this
+# (install.autostart_arguments).
+AS_A_MODULE = ("-m", "autogpt_local_executor")
+
+
 def shim_command() -> list[str]:
     """The command that starts this shim again, for its arguments to
     follow."""
     if is_packaged():
-        return [sys.executable]
-    return [sys.executable, "-m", "autogpt_local_executor"]
+        return [_beside("autogpt-shim") if _is_the_tray() else sys.executable]
+    return [sys.executable, *AS_A_MODULE]
+
+
+def tray_command() -> list[str]:
+    """The command that starts the tray program, for its arguments to
+    follow: what an entry that starts it at login names."""
+    if is_packaged():
+        return [sys.executable if _is_the_tray() else _beside(TRAY_NAME)]
+    return [sys.executable, "-m", "autogpt_local_executor.tray"]
+
+
+def _is_the_tray() -> bool:
+    """Whether this process is the build's tray program."""
+    name = os.path.splitext(os.path.basename(sys.executable))[0]
+    return is_packaged() and name.lower() == TRAY_NAME
+
+
+def _beside(name: str) -> str:
+    """The build's program `name`, in the folder this one is in."""
+    folder, this = os.path.split(sys.executable)
+    return os.path.join(folder, name + os.path.splitext(this)[1])
+
+
+def installed_in() -> str:
+    """The folder an app's installer put this build into: the one above
+    the folder its programs are in. On Windows, Setup installs the build
+    as that folder's `current`, beside its updater."""
+    return os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))
 
 
 def script(name: str) -> str:
@@ -83,7 +163,7 @@ def script_command(name: str) -> list[str]:
     and the working folder off the script's path. A packaged shim reads
     none of those to begin with."""
     if is_packaged():
-        return [sys.executable, HELPER_OPTION, name]
+        return [*shim_command(), HELPER_OPTION, name]
     return [sys.executable, "-I", "-c", script(name)]
 
 
@@ -93,6 +173,8 @@ def run_helper(name: str, arguments: Sequence[str]) -> int:
     error it raises ends the process as it would there."""
     if name == SELF_CHECK:
         return _self_check()
+    if name == DRIVER_START:
+        return _driver_start()
     if name not in SCRIPTS:
         print(f"autogpt-shim: no helper is named {name!r}", file=sys.stderr)
         return 2
@@ -216,6 +298,7 @@ def _self_check() -> int:
     from ._version import __version__
 
     report["version"] = __version__
+    report["release"] = release()
     report["python"] = sys.version.split()[0]
     report["openssl"] = ssl.OPENSSL_VERSION
     # The client reads the certificate bundle as it is made.
@@ -308,6 +391,44 @@ def _driver() -> dict[str, Any]:
     return found
 
 
+def _driver_start() -> int:
+    """Start cua-driver as the daemon starts it (the bridge: `mcp --direct`
+    with the shim's policy, in the environment the shim gives it), list its
+    tools and stop it. Print what came of that, as JSON: the folders the
+    driver was given for what it keeps, and its version and how many tools
+    it offers, or why it didn't start. The exit code says which: 0 for a
+    driver that started, 1 for one that didn't.
+
+    scripts/check_standalone.py runs this in a home folder that holds a
+    cua-driver of the person's own, and holds that one's folder to what it
+    was. The environment is restored first, as it is before the daemon's
+    own start (main)."""
+    restore_environment_for_children()
+    import asyncio
+
+    from .computer_use import CuaDriverBridge, DriverUnavailable, offered_tools
+    from .computer_use.driver import driver_state_settings
+
+    async def start() -> dict[str, Any]:
+        bridge = CuaDriverBridge(tools=offered_tools(enable_clipboard=False))
+        try:
+            snapshot = await bridge.snapshot()
+        except DriverUnavailable as exc:
+            return {"failed": exc.message}
+        finally:
+            await bridge.close()
+        return {
+            "version": snapshot.info.version,
+            "runtime": snapshot.info.runtime,
+            "tools": len(snapshot.tools),
+        }
+
+    started = asyncio.run(start())
+    report = {"folders": driver_state_settings(), "started": started}
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 1 if "failed" in started else 0
+
+
 def _keychain_look() -> str:
     """What the look for a keychain from a new process answers (audit.py),
     run as the shim runs it: `up`, `none`, or what went wrong."""
@@ -354,14 +475,21 @@ def _macos_frameworks() -> list[str]:
 
 
 __all__ = [
+    "DRIVER_START",
     "HELPER_OPTION",
+    "RELEASE_FILE",
     "SCRIPTS",
     "SELF_CHECK",
+    "TRAY_NAME",
+    "installed_in",
     "is_packaged",
     "main",
+    "release",
     "restore_environment_for_children",
     "run_helper",
     "script",
     "script_command",
     "shim_command",
+    "tray_command",
+    "version_line",
 ]

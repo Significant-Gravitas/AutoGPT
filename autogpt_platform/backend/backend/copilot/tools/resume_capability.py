@@ -239,7 +239,7 @@ async def _rerun_block(
     block = get_block(block_id)
     if block is not None and block.disabled:
         return await refuse_disabled_block(
-            block_id, review_id, user_id, session.session_id
+            block, review_id, user_id, session.session_id
         )
     # Before the claim, as on the plain resume: a refusal keeps the approval,
     # and a parallel resume never finds it held by a run that won't happen.

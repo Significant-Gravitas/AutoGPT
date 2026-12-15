@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { downloadFilesAsZip } from "./helpers";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import {
@@ -150,6 +150,38 @@ describe("isInternalToolOutput", () => {
 });
 
 describe("downloadFilesAsZip", () => {
+  test("saves available files and reports unavailable files by name", async () => {
+    const saved: string[] = [];
+    const fetchImpl = async (url: string) =>
+      url.includes("unavailable")
+        ? new Response(null, { status: 404 })
+        : new Response(new Blob(["first file"]));
+
+    await expect(
+      downloadFilesAsZip(
+        [
+          { id: "available", name: "first.txt" },
+          { id: "unavailable", name: "second.txt" },
+        ],
+        { fetchImpl, save: (_, filename) => saved.push(filename) },
+      ),
+    ).resolves.toEqual(["second.txt"]);
+    expect(saved).toEqual(["workspace-files.zip"]);
+  });
+
+  test("does not save an archive if every file fails", async () => {
+    const save = vi.fn();
+    await expect(
+      downloadFilesAsZip([{ id: "missing", name: "missing.txt" }], {
+        fetchImpl: async () => {
+          throw new Error("Network failure");
+        },
+        save,
+      }),
+    ).rejects.toThrow("No files could be downloaded.");
+    expect(save).not.toHaveBeenCalled();
+  });
+
   test("fetches each file and produces a zip blob via the sink", async () => {
     const fetched: string[] = [];
     const fetchImpl = async (url: string) => {
