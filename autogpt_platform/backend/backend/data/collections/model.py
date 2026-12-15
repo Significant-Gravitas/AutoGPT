@@ -112,11 +112,6 @@ def workflow_writer(graph_id: str) -> Writer:
     return f"workflow:{graph_id}"
 
 
-def graph_of(writer: Writer) -> str | None:
-    """The workflow a workflow writer names."""
-    return writer.removeprefix("workflow:") if writer.startswith("workflow:") else None
-
-
 def expert_writer(expert_id: str) -> Writer:
     return f"expert:{expert_id}"
 
