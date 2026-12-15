@@ -167,6 +167,45 @@ async def test_a_removal_cancelled_again_while_giving_back_waits_for_it(
 
 
 @pytest.mark.asyncio
+async def test_an_undo_that_fails_after_a_second_cancel_is_reported_once(
+    monkeypatch: pytest.MonkeyPatch, errors: list[logging.LogRecord]
+):
+    """Cancelled again while giving the membership back, and the undo then
+    fails: the failure is logged once, as the membership left suspended, and
+    read from the undo's task, so asyncio doesn't report it again, as a task
+    exception never retrieved, once the task is collected."""
+    clearing = _Clearing()
+    monkeypatch.setattr(member_removal, "_clear_their_part", clearing)
+    giving_back, finish = asyncio.Event(), asyncio.Event()
+    undo: list[asyncio.Task[object]] = []
+
+    async def restore(*_args: object) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        undo.append(task)
+        giving_back.set()
+        await finish.wait()
+        raise RuntimeError("undo failed")
+
+    _restores(monkeypatch, AsyncMock(side_effect=restore))
+
+    removing = await _cancelled_while_clearing("organization", clearing)
+    await giving_back.wait()
+    removing.cancel()
+    await asyncio.sleep(0)
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await removing
+
+    [task] = undo
+    # What asyncio reports once the task is collected, unless something read
+    # its exception (`Future.exception`): checked here, since the task lives
+    # on with the removal's traceback past any collection the test can force.
+    assert (task.done(), task._log_traceback) == (True, False)
+    assert ["left suspended" in record.getMessage() for record in errors] == [True]
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_removal_whose_undo_stays_busy_is_still_cancelled(
     monkeypatch: pytest.MonkeyPatch, errors: list[logging.LogRecord]
 ):

@@ -64,7 +64,6 @@ async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) 
             functools.partial(_left_suspended, org_id, user_id),
         )
         raise
-    await org_db.revoke_member_keys(org_id, user_id)
 
 
 async def remove_team_member(
@@ -189,6 +188,10 @@ async def _give_back(
     except BaseException as failure:
         if not giving_back.done():
             await asyncio.wait({giving_back})
+            if not giving_back.cancelled():
+                # Read, so a failure it logged already (*left_suspended*)
+                # isn't reported again as never retrieved.
+                giving_back.exception()
             raise
         if isinstance(cause, asyncio.CancelledError):
             return
