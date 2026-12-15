@@ -9,13 +9,14 @@ Mirrors the Library folder implementation.
 
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Optional, cast
 
 import pydantic
 from prisma import Prisma
 from prisma.errors import UniqueViolationError
 from prisma.models import UserWorkspaceFile, UserWorkspaceFolder
 from prisma.types import (
+    UserWorkspaceFileUpdateManyMutationInput,
     UserWorkspaceFileWhereInput,
     UserWorkspaceFolderCreateInput,
     UserWorkspaceFolderUpdateManyMutationInput,
@@ -292,7 +293,10 @@ async def apply_folder_update(
 
         data: UserWorkspaceFolderUpdateManyMutationInput = {}
         if moving:
-            data["parentId"] = destination
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data = cast(
+                UserWorkspaceFolderUpdateManyMutationInput, {"parentId": destination}
+            )
         if name is not None:
             data["name"] = name
         if icon is not None:
@@ -372,7 +376,8 @@ async def delete_folder(folder_id: str, workspace_id: str) -> None:
 
         await UserWorkspaceFile.prisma(tx).update_many(
             where={"folderId": {"in": doomed}, "workspaceId": workspace_id},
-            data={"folderId": None},
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data=cast(UserWorkspaceFileUpdateManyMutationInput, {"folderId": None}),
         )
         # update_many with an isDeleted guard so a concurrent delete that slips
         # past the ownership check above is a no-op rather than re-deleting a
@@ -474,7 +479,10 @@ async def bulk_move_files_to_folder(
     async with transaction() as tx:
         await UserWorkspaceFile.prisma(tx).update_many(
             where=scope,
-            data={"folderId": folder_id},
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data=cast(
+                UserWorkspaceFileUpdateManyMutationInput, {"folderId": folder_id}
+            ),
         )
         files = await UserWorkspaceFile.prisma(tx).find_many(where=scope)
     return [WorkspaceFile.from_db(f) for f in files]

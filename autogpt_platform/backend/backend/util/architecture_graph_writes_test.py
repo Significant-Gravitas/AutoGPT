@@ -57,7 +57,7 @@ def test_agent_graph_rows_are_created_only_by_the_graph_module():
 def _agent_graph_row_writes(tree: ast.AST) -> Iterable[tuple[int, str]]:
     """Every write that creates an AgentGraph row or sets its ID or owner,
     through Prisma, a nested create on another model, or raw SQL. An update
-    whose data is not a literal counts."""
+    whose data is not a literal, or a ``cast`` of one, counts."""
     for node in ast.walk(tree):
         if isinstance(node, (ast.Dict, ast.Call)) and _creates_agent_graph_through(
             node
@@ -101,13 +101,24 @@ def _fields(node: ast.expr) -> list[tuple[str | None, ast.expr]]:
 
 
 def _may_set_ownership(call: ast.Call) -> bool:
-    data = next((k.value for k in call.keywords if k.arg == "data"), None)
+    data = _uncast(next((k.value for k in call.keywords if k.arg == "data"), None))
     if not isinstance(data, ast.Dict):
         return True
     return any(
         not isinstance(key, ast.Constant) or key.value in _OWNERSHIP_FIELDS
         for key in data.keys
     )
+
+
+def _uncast(node: ast.expr | None) -> ast.expr | None:
+    """The value of ``cast(T, value)``, which writes exactly what ``value`` holds."""
+    if (
+        isinstance(node, ast.Call)
+        and len(node.args) == 2
+        and _receiver_names(node.func) in ({"cast"}, {"typing", "cast"})
+    ):
+        return node.args[1]
+    return node
 
 
 def _is_raw_agent_graph_write(sql: str) -> bool:

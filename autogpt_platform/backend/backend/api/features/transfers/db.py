@@ -2,12 +2,14 @@
 
 import logging
 from datetime import UTC, datetime
-from typing import NoReturn
+from typing import NoReturn, cast
 
 from prisma import Prisma
 from prisma.enums import TransferStatus
 from prisma.models import TransferRequest
 from prisma.types import (
+    AgentGraphUpdateManyMutationInput,
+    StoreListingUpdateManyMutationInput,
     TransferRequestUpdateManyMutationInput,
     TransferRequestWhereInput,
 )
@@ -356,13 +358,20 @@ async def _move_resource(
         # invisible to all target-org members.
         return await db.agentgraph.update_many(
             where={"id": resource_id, "organizationId": source_org_id},
-            data={"organizationId": target_org_id, "teamId": None},
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data=cast(
+                AgentGraphUpdateManyMutationInput,
+                {"organizationId": target_org_id, "teamId": None},
+            ),
         )
 
     elif resource_type == "StoreListing":
         return await db.storelisting.update_many(
             where={"id": resource_id, "owningOrgId": source_org_id},
-            data={"owningOrgId": target_org_id},
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data=cast(
+                StoreListingUpdateManyMutationInput, {"owningOrgId": target_org_id}
+            ),
         )
 
     return 0

@@ -2814,7 +2814,8 @@ async def assign_pod(user_id: str, expert_id: str, pod_id: str | None) -> Expert
                 "isTemplate": False,
                 "isArchived": False,
             },
-            data={"podId": pod_id},
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data=cast(prisma.types.ExpertUpdateManyMutationInput, {"podId": pod_id}),
         )
     except prisma.errors.ForeignKeyViolationError:
         # Clearing the FK cannot violate it, so pod_id is set here: the pod was
