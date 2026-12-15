@@ -9,6 +9,13 @@ import {
 
 const CHATGPT_PROVIDER = "codex";
 
+// A subscription the user brings, named so they know which connect was
+// refused. Anything not listed is a plain service.
+const NAMED_CONNECT_TITLES: Record<string, string> = {
+  microsoft_365_copilot:
+    "Connecting Microsoft 365 Copilot needs an active plan",
+};
+
 export const PAYWALL_TOAST_DURATION_MS = 15_000;
 
 /** The backend answers 402 when the account has no plan (or its trial
@@ -34,12 +41,14 @@ export function toastIfPlanRequired(error: unknown, title: string) {
 }
 
 /** The plan toast for a refused connect. ChatGPT needs Max or higher, so
- *  "needs an active plan" would tell a paying user they have no plan. */
+ *  "needs an active plan" would tell a paying user they have no plan; a
+ *  named subscription says which one was refused. */
 export function toastIfConnectPlanRequired(error: unknown, provider: string) {
   if (provider !== CHATGPT_PROVIDER) {
     return toastIfPlanRequired(
       error,
-      "Connecting a service needs an active plan",
+      NAMED_CONNECT_TITLES[provider] ??
+        "Connecting a service needs an active plan",
     );
   }
   if (!isPaywallError(error)) return false;
