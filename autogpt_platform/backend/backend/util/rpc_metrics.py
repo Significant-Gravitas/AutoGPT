@@ -1,6 +1,6 @@
 """What the RPC layer counts, so the hiccups that make a call fail or lose its
-answer are measured before they are fixed. Nothing here changes how a call
-behaves.
+answer are measured before they are fixed, and which attempt of a call a
+server is answering.
 
 - Every client attempt, by method, whether it was the first or a retry, and
   how it ended (`count_attempt`). Each carries its number in
@@ -8,7 +8,10 @@ behaves.
 - On the server: the calls sent again (an attempt after the first), the calls
   in flight now and when the server is told to stop (`CallsInFlight`), the
   calls answered busy by the lock that was busy (`count_busy_answer`), and
-  how late its event loop runs (`watch_loop_lag`).
+  how late its event loop runs (`watch_loop_lag`). While it answers a call,
+  the attempt the call is (`answering_attempt`): a write keyed by its caller
+  reads it to tell its own resend from a second request
+  (`backend.data.keyed_writes`).
 - The database connection pool's timeouts are counted where the query engine
   answers (`backend.data.db_errors`)."""
 
@@ -29,6 +32,11 @@ CALL_ATTEMPT_HEADER = "X-Call-Attempt"
 call_attempt: ContextVar[int] = ContextVar("rpc_call_attempt", default=1)
 # The HTTP status of the answer the attempt got; None while it has none.
 answer_status: ContextVar[int | None] = ContextVar("rpc_answer_status", default=None)
+# On a server, the attempt the call it is answering is, from the call's
+# `CALL_ATTEMPT_HEADER`: 1 for a first send, and for a call that names none or
+# isn't a call at all, such as a function a process with its own database
+# calls in process.
+answering_attempt: ContextVar[int] = ContextVar("rpc_answering_attempt", default=1)
 
 # Routes that aren't calls: a health check or a metrics scrape.
 _NOT_CALLS = frozenset({"health_check", "health_check_async", "metrics"})
@@ -103,7 +111,8 @@ class CallsInFlight:
     """ASGI middleware counting a server's calls: those sent again
     (`CALL_ATTEMPT_HEADER` past 1), and those in flight, kept by method in
     *in_flight* for the count made when the server is told to stop
-    (`report_calls_in_flight_at_shutdown`)."""
+    (`report_calls_in_flight_at_shutdown`). Each call is answered with its
+    attempt in `answering_attempt`."""
 
     def __init__(self, app: ASGIApp, service: str, in_flight: list[str]) -> None:
         self.app = app
@@ -115,13 +124,16 @@ class CallsInFlight:
         if not method or method in _NOT_CALLS:
             await self.app(scope, receive, send)
             return
-        if _attempt_of(scope) > 1:
+        attempt = _attempt_of(scope)
+        if attempt > 1:
             REPLAYED_CALLS.labels(self.service, method).inc()
         self.in_flight.append(method)
         CALLS_IN_FLIGHT.labels(self.service).inc()
+        answering = answering_attempt.set(attempt)
         try:
             await self.app(scope, receive, send)
         finally:
+            answering_attempt.reset(answering)
             self.in_flight.remove(method)
             CALLS_IN_FLIGHT.labels(self.service).dec()
 

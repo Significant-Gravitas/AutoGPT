@@ -18,6 +18,7 @@ from prisma.models import UserWorkspace, UserWorkspaceFile
 from prisma.types import UserWorkspaceFileWhereInput
 
 from backend.data.db import transaction
+from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.skill_capacity import skill_owner_folder
 from backend.data.workspace_scope import (
     SHARED_ROOTS,
@@ -220,6 +221,13 @@ async def create_workspace_file(
             soft-deleted in the same transaction, so a refused write keeps it,
             and only while it is still at ``path``
 
+    ``file_id``, minted by the caller once per file it writes, is the row's
+    id: a resend of this call, made when its answer was lost, finds the row
+    its first send wrote, in the same workspace at the same path and storage
+    path, and answers with it (`created_once`). That is looked up before the
+    quota and the file it replaces, which the first send already counted and
+    retired, could refuse the resend.
+
     Returns:
         Created WorkspaceFile instance
     """
@@ -227,68 +235,87 @@ async def create_workspace_file(
     if not path.startswith("/"):
         path = f"/{path}"
 
-    # Only rows in the scope the file lands in hold its path, so only they
-    # are replaced; every other live file still counts toward the quota.
-    scope = _workspace_scope_where(
-        organization_id, team_id, user_global_config=user_global_config
-    )
-    async with transaction() as tx:
-        await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        await require_storage_room(
-            tx,
-            workspace_id,
-            size_bytes,
-            storage_limit_bytes,
-            replacing=[path],
-            replacing_scope=scope,
-        )
-        if replacing_file_id is not None:
-            retired = await tx.userworkspacefile.update_many(
-                where={
-                    "id": replacing_file_id,
-                    "workspaceId": workspace_id,
-                    "path": path,
-                    "isDeleted": False,
-                    **scope,
-                },
-                data={"isDeleted": True, "deletedAt": datetime.now(timezone.utc)},
-            )
-            if not retired:
-                # It left the path after the count: count again as the path is now.
-                await require_storage_room(
-                    tx,
-                    workspace_id,
-                    size_bytes,
-                    storage_limit_bytes,
-                    replacing=[path],
-                    replacing_scope=scope,
-                )
-        file = await tx.userworkspacefile.create(
-            data={
+    async def written() -> WorkspaceFile | None:
+        # By key, path and storage path only, with no scope and deleted rows
+        # included: the key is a UUID4 the server mints for each file, so a
+        # row under it is this write's. A file id a caller chose would need
+        # the scope and ``isDeleted`` filters here.
+        row = await UserWorkspaceFile.prisma().find_first(
+            where={
                 "id": file_id,
                 "workspaceId": workspace_id,
-                "name": name,
                 "path": path,
                 "storagePath": storage_path,
-                "mimeType": mime_type,
-                "sizeBytes": size_bytes,
-                "checksum": checksum,
-                "metadata": SafeJson(metadata or {}),
-                "organizationId": organization_id,
-                "teamId": team_id,
-                "sessionId": session_id,
-                "executionId": execution_id,
-                "scopeResolved": True,
-                "isUserGlobalConfig": user_global_config,
-                "isInternal": is_internal,
             }
         )
+        return WorkspaceFile.from_db(row) if row else None
 
-    logger.info(
-        f"Created workspace file {file.id} at path {path} "
-        f"in workspace {workspace_id}"
-    )
-    return WorkspaceFile.from_db(file)
+    async def write() -> WorkspaceFile:
+        # Only rows in the scope the file lands in hold its path, so only they
+        # are replaced; every other live file still counts toward the quota.
+        scope = _workspace_scope_where(
+            organization_id, team_id, user_global_config=user_global_config
+        )
+        async with transaction() as tx:
+            await tx.execute_raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            await require_storage_room(
+                tx,
+                workspace_id,
+                size_bytes,
+                storage_limit_bytes,
+                replacing=[path],
+                replacing_scope=scope,
+            )
+            if replacing_file_id is not None:
+                retired = await tx.userworkspacefile.update_many(
+                    where={
+                        "id": replacing_file_id,
+                        "workspaceId": workspace_id,
+                        "path": path,
+                        "isDeleted": False,
+                        **scope,
+                    },
+                    data={"isDeleted": True, "deletedAt": datetime.now(timezone.utc)},
+                )
+                if not retired:
+                    # It left the path after the count: count again as the
+                    # path is now.
+                    await require_storage_room(
+                        tx,
+                        workspace_id,
+                        size_bytes,
+                        storage_limit_bytes,
+                        replacing=[path],
+                        replacing_scope=scope,
+                    )
+            file = await tx.userworkspacefile.create(
+                data={
+                    "id": file_id,
+                    "workspaceId": workspace_id,
+                    "name": name,
+                    "path": path,
+                    "storagePath": storage_path,
+                    "mimeType": mime_type,
+                    "sizeBytes": size_bytes,
+                    "checksum": checksum,
+                    "metadata": SafeJson(metadata or {}),
+                    "organizationId": organization_id,
+                    "teamId": team_id,
+                    "sessionId": session_id,
+                    "executionId": execution_id,
+                    "scopeResolved": True,
+                    "isUserGlobalConfig": user_global_config,
+                    "isInternal": is_internal,
+                }
+            )
+
+        logger.info(
+            f"Created workspace file {file.id} at path {path} "
+            f"in workspace {workspace_id}"
+        )
+        return WorkspaceFile.from_db(file)
+
+    return await created_once(file_id, written, write)
 
 
 async def require_storage_room(
@@ -784,6 +811,11 @@ async def soft_delete_workspace_file(
         file_id: The file ID
         workspace_id: Workspace ID for scoping (required)
 
+    A resend of this call (`answering_a_resend`), made by its client when the
+    answer was lost, finds the file already deleted, by its first send: it
+    answers with the deleted row as that send did, so its caller still
+    deletes the blob. A first send that finds the file gone answers None.
+
     Returns:
         Updated WorkspaceFile instance or None if not found
     """
@@ -796,7 +828,21 @@ async def soft_delete_workspace_file(
         user_global_config=user_global_config,
     )
     if file is None:
-        return None
+        if not answering_a_resend():
+            return None
+        deleted = await UserWorkspaceFile.prisma().find_first(
+            where={
+                "id": file_id,
+                "isDeleted": True,
+                "workspaceId": workspace_id,
+                **_workspace_scope_where(
+                    organization_id,
+                    team_id,
+                    user_global_config=user_global_config,
+                ),
+            }
+        )
+        return WorkspaceFile.from_db(deleted) if deleted else None
 
     updated = await UserWorkspaceFile.prisma().update(
         where={"id": file_id},

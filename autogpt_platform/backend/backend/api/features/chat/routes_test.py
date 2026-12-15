@@ -38,6 +38,7 @@ from backend.copilot.model import (
     AutopilotMode,
     ChatSession,
     ChatSessionGroup,
+    ChatSessionInfo,
     SessionIdConflictError,
 )
 from backend.copilot.offers import EntitlementUnavailable
@@ -2935,11 +2936,11 @@ async def test_a_cloud_chat_that_won_the_id_survives_the_local_cleanup(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
     """A Cloud create for the same id takes no Local PC lock. If it inserts
-    first, this create's insert fails, and the cleanup must leave the Cloud
-    chat that won alone."""
+    first, this create is refused on the id (`SessionIdConflictError`, the
+    route's 409), and the cleanup must leave the Cloud chat that won alone."""
 
     async def insert_after_the_cloud_create(user_id, *, session_id, **_):
-        raise RuntimeError("Unique constraint failed on the fields: (`id`)")
+        raise SessionIdConflictError(session_id)
 
     detach, delete = _patch_failing_local_activation(
         mocker, create=insert_after_the_cloud_create
@@ -2952,7 +2953,7 @@ async def test_a_cloud_chat_that_won_the_id_survives_the_local_cleanup(
         ),
     )
 
-    with pytest.raises(RuntimeError, match="Unique constraint"):
+    with pytest.raises(SessionIdConflictError):
         await chat_routes._create_local_chat_session(
             user_id="user-1",
             organization_id="org-1",
@@ -7477,7 +7478,17 @@ def test_create_session_replay_keeps_the_mode_it_was_created_with(
     async def _persist(**kwargs):
         if kwargs["session_id"] in store:
             raise DatabaseError("duplicate session id")
-        return SimpleNamespace(expert_id=kwargs["expert_id"])
+        return ChatSessionInfo(
+            session_id=kwargs["session_id"],
+            user_id=kwargs["user_id"],
+            usage=[],
+            started_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+            metadata=kwargs["metadata"],
+            organization_id=kwargs["organization_id"],
+            team_id=kwargs["team_id"],
+            expert_id=kwargs["expert_id"],
+        )
 
     mock_experts_db = MagicMock()
     mock_experts_db.resolve_private_expert_tenancy = AsyncMock(
