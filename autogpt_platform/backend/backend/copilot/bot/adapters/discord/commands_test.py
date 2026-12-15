@@ -4,13 +4,14 @@ Targets the ``_handle_*`` functions directly — sidesteps ``CommandTree``
 registration since it requires a live ``discord.Client``.
 """
 
+import re
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 
-from backend.util.exceptions import LinkAlreadyExistsError
+from backend.util.exceptions import LinkAlreadyExistsError, PlatformLinkUnconfirmedError
 
 from ...bot_backend import ChatSummary, LinkTokenResult
 from .commands import (
@@ -372,6 +373,22 @@ class TestHandleResume:
         interaction.response.defer.assert_awaited_once()
         sent = interaction.followup.send.await_args
         assert "linked" in sent.args[0].lower()
+
+    @pytest.mark.asyncio
+    async def test_an_unanswered_link_check_says_to_try_again(self):
+        """The link check got no answer: the user is told to try again, not
+        that their DMs aren't linked."""
+        interaction = _interaction(guild=False)
+        api = MagicMock()
+        api.list_user_chats = AsyncMock(
+            side_effect=PlatformLinkUnconfirmedError("no answer")
+        )
+        await _handle_resume(interaction, api)
+
+        reply = interaction.followup.send.await_args.args[0]
+        assert "the account link couldn't be checked. Try again" in reply
+        assert "aren't linked" not in reply
+        assert re.search(r"\(ref [0-9a-f]{8}\)$", reply)
 
     @pytest.mark.asyncio
     async def test_resume_to_session_sets_the_dm_session_cache(self):
