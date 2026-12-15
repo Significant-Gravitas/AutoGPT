@@ -14,7 +14,7 @@ import {
 
 import { CollapsibleNavGroup } from "../CollapsibleNavGroup/CollapsibleNavGroup";
 import { TeamPlaceRow } from "./components/TeamPlaceRow";
-import { ALL_TEAMS_HREF, ALL_TEAMS_ROW } from "./helpers";
+import { ALL_TEAMS_HREF, ALL_TEAMS_ROW, getAllTeamsLabel } from "./helpers";
 import { useTeamPlacesNav } from "./useTeamPlacesNav";
 
 interface Props {
@@ -48,7 +48,10 @@ export function TeamPlacesNav({ itemVariants }: Props) {
               isActive={activeRow === ALL_TEAMS_ROW}
               variant="nav"
             >
-              <Link href={ALL_TEAMS_HREF}>
+              <Link
+                href={ALL_TEAMS_HREF}
+                aria-label={getAllTeamsLabel(teamCount)}
+              >
                 <Icon
                   icon={Building03Icon}
                   tone="emphasis-soft"

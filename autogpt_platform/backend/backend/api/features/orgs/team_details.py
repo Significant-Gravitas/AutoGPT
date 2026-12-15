@@ -45,8 +45,9 @@ def may_view_workflows(
     viewer: RequestContext, team: Team, membership: TeamMember | None
 ) -> bool:
     """Whether *viewer* may see *team*'s workflows: the row rule's answer to a
-    view (`ownership.decide_in_team`), so the count shows only where the
-    library would list them."""
+    view (`ownership.decide_in_team`). That counts a team for someone who may
+    look at it from outside, to whom the library doesn't list its workflows
+    yet; the library matches the count once view-only team contexts land."""
     refusal, _ = ownership.decide_in_team(
         viewer, team, membership, ownership.SharedAction.VIEW
     )
