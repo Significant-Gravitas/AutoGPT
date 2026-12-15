@@ -271,7 +271,7 @@ When you continue with a sign-in provider such as Google or Microsoft, and an ac
 
 ### Account emails in total
 
-Every email the Platform sends to sign you in or about your account (verification, set-password, password reset, email change, sign-in codes, and the note that a sign-in method was added) also counts toward two limits, whichever page or action asked for it:
+Every email the Platform sends to sign you in or to confirm a change to your sign-in (verification, set-password, password reset, email change, sign-in codes, and the note that a sign-in method was added) also counts toward two limits, whichever page or action asked for it:
 
 | Limit               | Counted per       |
 | ------------------- | ----------------- |

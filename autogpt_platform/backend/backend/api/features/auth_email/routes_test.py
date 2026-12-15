@@ -128,6 +128,17 @@ def test_past_20_emails_an_hour_to_one_address_answers_429(send_mock):
     assert _post_to("other@example.com").status_code == 204
 
 
+def test_spellings_that_reach_one_inbox_share_its_limit(send_mock):
+    spellings = ["user+a@gmail.com", "u.ser+b@gmail.com", "User@Gmail.com"]
+    sent = [_post_to(spellings[i % 3]).status_code for i in range(20)]
+
+    refused = _post_to("us.er+c@gmail.com")
+
+    assert sent == [204] * 20
+    assert refused.status_code == 429
+    assert _post_to("user2@gmail.com").status_code == 204
+
+
 def test_past_300_emails_a_minute_overall_answers_429(send_mock):
     sent = [_post_to(f"user{i}@example.com").status_code for i in range(300)]
 

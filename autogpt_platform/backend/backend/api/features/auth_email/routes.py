@@ -216,9 +216,19 @@ async def check_auth_email_ban_record(
     return AuthEmailBanRecordResponse(banned=await is_banned_address(request.email))
 
 
+_DOTLESS_MAIL_DOMAINS = {"gmail.com", "googlemail.com"}
+
+
 def _recipient_key(address: str) -> str:
-    """A hash of the address, so no address lands in Redis keys or logs."""
-    return hashlib.sha256(address.strip().lower().encode()).hexdigest()
+    """A hash of the mailbox an address delivers to, so no address lands in
+    Redis keys or logs. A `+tag` (and, on Gmail, a dot) still reaches the same
+    inbox, so those spellings share one count; merging two real addresses only
+    makes the cap stricter for them."""
+    local, _, domain = address.strip().lower().rpartition("@")
+    local = local.split("+", 1)[0]
+    if domain in _DOTLESS_MAIL_DOMAINS:
+        local = local.replace(".", "")
+    return hashlib.sha256(f"{local}@{domain}".encode()).hexdigest()
 
 
 def _url_origin_allowed(url: str) -> bool:
