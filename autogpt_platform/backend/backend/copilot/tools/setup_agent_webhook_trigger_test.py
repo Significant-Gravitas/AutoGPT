@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -247,6 +248,10 @@ async def test_manual_webhook_no_creds_proceeds(tool, session):
     assert result.webhook_url not in result.message
     setup_mock.assert_awaited_once()
     assert setup_mock.await_args.kwargs["expert_id"] is None
+    # Keyed by an id minted for it: a resend after a lost answer finds the
+    # preset this setup made, before a second webhook is registered.
+    preset_id = setup_mock.await_args.kwargs["preset_id"]
+    assert uuid.UUID(preset_id).version == 4
 
 
 @pytest.mark.asyncio

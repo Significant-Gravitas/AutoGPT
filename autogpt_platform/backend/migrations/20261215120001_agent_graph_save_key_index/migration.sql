@@ -1,0 +1,17 @@
+-- CreateIndex
+-- One version per save of a graph: two sends of one save that both miss the
+-- version insert it once, and the second is refused on this index and finds
+-- the first. NULLs are distinct, so versions saved without a key are free.
+--
+-- Built CONCURRENTLY, so workflows are saved during the build; a plain
+-- CREATE INDEX would hold a SHARE lock and block every save for the whole
+-- scan. Postgres refuses CONCURRENTLY inside a transaction block, so this is
+-- the only statement in the file: Prisma sends a migration's statements
+-- together, and a second one would put both in an implicit transaction.
+--
+-- A concurrent build that is interrupted leaves an INVALID index of this
+-- name, which IF NOT EXISTS then skips. To recover: DROP INDEX CONCURRENTLY
+-- "AgentGraph_id_saveKey_key", mark this migration rolled back (prisma
+-- migrate resolve --rolled-back 20261215120001_agent_graph_save_key_index)
+-- and deploy again.
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "AgentGraph_id_saveKey_key" ON "AgentGraph"("id", "saveKey");

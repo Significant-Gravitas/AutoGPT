@@ -2050,6 +2050,10 @@ async def test_maybe_save_preset_creates_with_default_name():
     assert mock_lib_db.create_preset.await_args.kwargs["expert_id"] == "expert-1"
     assert mock_lib_db.create_preset.await_args.kwargs["organization_id"] == "org-1"
     assert mock_lib_db.create_preset.await_args.kwargs["team_id"] == "team-1"
+    # Keyed by an id minted for it: a resend after a lost answer finds the
+    # preset this save made.
+    preset_id = mock_lib_db.create_preset.await_args.kwargs["preset_id"]
+    assert uuid.UUID(preset_id).version == 4
 
 
 def _completed_run_mocks(

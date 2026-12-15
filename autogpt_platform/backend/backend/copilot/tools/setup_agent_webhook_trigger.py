@@ -14,6 +14,7 @@ Credential handling splits into two classes:
 """
 
 import logging
+import uuid
 from typing import Any
 
 from prisma.enums import APIKeyPermission
@@ -279,6 +280,9 @@ class SetupAgentWebhookTriggerTool(BaseTool):
                 expert_id=session.expert_id,
                 organization_id=session.organization_id,
                 team_id=session.team_id,
+                # Minted once, so a resend after a lost answer finds the
+                # preset this call made, before a second webhook is set up.
+                preset_id=str(uuid.uuid4()),
             )
         except (MissingConfigError, ValueError, WebhookRegistrationError) as e:
             return ErrorResponse(

@@ -1330,6 +1330,11 @@ model AgentGraph {
   forkedFrom        AgentGraph?  @relation("AgentGraphForks", fields: [forkedFromId, forkedFromVersion], references: [id, version])
   forks             AgentGraph[] @relation("AgentGraphForks")
 
+  // The save that made this version: a key its caller mints once per save, so
+  // a save sent again after its answer was lost finds the version it made
+  // instead of adding another. Null on versions saved without one.
+  saveKey String?
+
   Nodes      AgentNode[]
   Executions AgentGraphExecution[]
 
@@ -1345,6 +1350,7 @@ model AgentGraph {
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
   @@id(name: "graphVersionId", [id, version])
+  @@unique([id, saveKey])
   @@index([userId, isActive, id, version])
   @@index([forkedFromId, forkedFromVersion])
   @@index([teamId, isActive, id, version])

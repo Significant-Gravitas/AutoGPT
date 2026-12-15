@@ -37,6 +37,7 @@ from backend.data.execution import get_graph_execution
 from backend.data.expert_attribution import resolve_attributable_expert
 from backend.data.grants import grant_covers_version, resolve_graph_grants
 from backend.data.graph import GraphSettings
+from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.includes import (
     AGENT_PRESET_INCLUDE,
     LIBRARY_FOLDER_INCLUDE,
@@ -1427,6 +1428,7 @@ async def create_graph_in_library(
     is_hidden: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
+    new_graph_id: str | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
     """Without ``organization_id`` the graph goes, with its library entry, to
     the user's default team, where ``create_library_agent`` puts the entry: an
@@ -1434,25 +1436,80 @@ async def create_graph_in_library(
 
     The graph is built and its credentials checked, refreshing a token that
     has expired, before its database writes and outside their barrier
-    (`checked_writes`): only those writes run under the scope's locks."""
+    (`checked_writes`): only those writes run under the scope's locks.
+
+    *new_graph_id*, minted by the caller once per workflow, is the new
+    workflow's id: a resend of this call, made when its answer was lost,
+    finds version 1 of it, saved by the caller, and answers with it and its
+    library entry rather than saving a second workflow. The entry is an
+    upsert, so a first send that ended between the two is finished by the
+    resend. That is looked up before the graph is built, so a resend checks
+    no credential and refreshes no token."""
     if organization_id is None:
         organization_id, team_id = await orgs_db.get_user_default_team(user_id)
+    if made := await _workflow_made(new_graph_id, user_id, organization_id, team_id):
+        async with checked_writes(user_id, organization_id, team_id, "create"):
+            return made, await _library_entry_of_new_graph(
+                made, user_id, folder_id, is_hidden, organization_id, team_id
+            )
     await refuse_without_access(user_id, organization_id, team_id, "create")
-    graph_model = await _new_graph_model(graph, user_id)
+    graph_model = await _new_graph_model(graph, user_id, new_graph_id)
     async with checked_writes(user_id, organization_id, team_id, "create"):
-        return await _create_graph_in_library_locked(
-            graph_model,
-            user_id,
-            folder_id,
-            is_hidden,
-            organization_id,
-            team_id,
-        )
+        try:
+            return await _create_graph_in_library_locked(
+                graph_model,
+                user_id,
+                folder_id,
+                is_hidden,
+                organization_id,
+                team_id,
+                # Its version 1's save key too: a send that missed the
+                # lookup and finds version 1 saved since numbers its own
+                # version 2, which the key then refuses.
+                save_key=new_graph_id,
+            )
+        except prisma.errors.UniqueViolationError:
+            # Another send of this workflow saved it first.
+            made = await _workflow_made(new_graph_id, user_id, organization_id, team_id)
+            if made is None:
+                raise
+            return made, await _library_entry_of_new_graph(
+                made, user_id, folder_id, is_hidden, organization_id, team_id
+            )
 
 
-async def _new_graph_model(graph: graph_db.Graph, user_id: str) -> graph_db.GraphModel:
-    """The new graph a create saves, version 1, with ids of its own, and its
-    credentials checked.
+async def _workflow_made(
+    graph_id: str | None,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> graph_db.GraphModel | None:
+    """Version 1 of *graph_id*, saved by *user_id* in the organization and
+    team: what a send of a create keyed by it made. None for no key."""
+    if graph_id is None:
+        return None
+    organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
+    saved = await prisma.models.AgentGraph.prisma().find_first(
+        where={
+            "id": graph_id,
+            "version": 1,
+            "createdByUserId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        }
+    )
+    if saved is None:
+        return None
+    return await graph_db.get_graph(
+        graph_id, 1, user_id=user_id, skip_access_check=True
+    )
+
+
+async def _new_graph_model(
+    graph: graph_db.Graph, user_id: str, new_graph_id: str | None = None
+) -> graph_db.GraphModel:
+    """The new graph a create saves, version 1, with ids of its own, its own
+    id *new_graph_id* when given, and its credentials checked.
 
     A graph ID belonging to somebody else makes the new graph a copy of
     theirs, such as one Otto saves from the JSON of their workflow: the
@@ -1471,7 +1528,9 @@ async def _new_graph_model(graph: graph_db.Graph, user_id: str) -> graph_db.Grap
         )
     graph.version = 1
     graph_model = graph_db.make_graph_model(graph, user_id)
-    graph_model.reassign_ids(user_id=user_id, reassign_graph_id=True)
+    graph_model.reassign_ids(
+        user_id=user_id, reassign_graph_id=True, new_graph_id=new_graph_id
+    )
     return await _with_credentials_checked(graph_model, user_id)
 
 
@@ -1494,18 +1553,38 @@ async def _create_graph_in_library_locked(
     is_hidden: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
+    save_key: str | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
-    """Save *graph_model* and add it to the user's library.
+    """Save *graph_model*, under *save_key* when given, and add it to the
+    user's library.
 
     ``organization_id``/``team_id`` tag both the graph and its library entry,
     which the user must be able to create resources in.
     """
     created_graph = await graph_db.create_graph(
-        graph_model, user_id, organization_id=organization_id, team_id=team_id
+        graph_model,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        save_key=save_key,
+    )
+    return created_graph, await _library_entry_of_new_graph(
+        created_graph, user_id, folder_id, is_hidden, organization_id, team_id
     )
 
+
+async def _library_entry_of_new_graph(
+    graph: graph_db.GraphModel,
+    user_id: str,
+    folder_id: str | None,
+    is_hidden: bool,
+    organization_id: str | None,
+    team_id: str | None,
+) -> library_model.LibraryAgent:
+    """The library entry of a graph just saved, made or found as it is
+    (`create_library_agent` is an upsert)."""
     library_agents = await create_library_agent(
-        graph=created_graph,
+        graph=graph,
         user_id=user_id,
         sensitive_action_safe_mode=True,
         create_library_agents_for_sub_graphs=False,
@@ -1514,8 +1593,7 @@ async def _create_graph_in_library_locked(
         organization_id=organization_id,
         team_id=team_id,
     )
-
-    return created_graph, library_agents[0]
+    return library_agents[0]
 
 
 async def update_graph_in_library(
@@ -1524,6 +1602,7 @@ async def update_graph_in_library(
     organization_id: str | None = None,
     team_id: str | None = None,
     move_webhook_presets: bool = True,
+    save_key: str | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
     """Create a new version of an existing graph and update the library entry.
 
@@ -1543,6 +1622,15 @@ async def update_graph_in_library(
     them: in a checked call, once the call's check has let go; anywhere else,
     at once (`after_the_check`). In a checked call, only the database writes
     run under the scope's locks.
+
+    *save_key*, minted by the caller once per save, is stored on the version
+    saved (``AgentGraph.saveKey``, unique per graph): a resend of this call,
+    made when its answer was lost, finds that version and answers with it,
+    finishing the library entry and the version's activation where the first
+    send didn't get that far, rather than adding a second version. The
+    version's number can't be the key: a clash on it is also what someone
+    else's save looks like. A save of somebody else's graph, a copy, is a
+    new workflow, keyed by the same *save_key* as its id.
     """
     if await graph_db.is_others_graph(graph.id, user_id):
         return await fork_graph_in_library(
@@ -1551,21 +1639,57 @@ async def update_graph_in_library(
             forked_from_version=graph.version,
             organization_id=organization_id,
             team_id=team_id,
+            new_graph_id=save_key,
         )
 
-    await refuse_without_access(user_id, organization_id, team_id, "create")
-    graph_model = graph_db.make_graph_model(graph, user_id)
-    graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
-    graph_model = await _with_credentials_checked(graph_model, user_id)
+    if saved := await _version_saved_under(graph.id, save_key, user_id):
+        graph_model = saved
+    else:
+        await refuse_without_access(user_id, organization_id, team_id, "create")
+        graph_model = graph_db.make_graph_model(graph, user_id)
+        graph_model.reassign_ids(user_id=user_id, reassign_graph_id=False)
+        graph_model = await _with_credentials_checked(graph_model, user_id)
     async with checked_writes(user_id, organization_id, team_id, "create"):
         async with agent_graph_attachment_barrier(graph.id):
-            return await _update_graph_in_library_locked(
-                graph_model,
-                user_id,
-                organization_id,
-                team_id,
-                move_webhook_presets=move_webhook_presets,
-            )
+            try:
+                return await _update_graph_in_library_locked(
+                    graph_model,
+                    user_id,
+                    organization_id,
+                    team_id,
+                    move_webhook_presets=move_webhook_presets,
+                    save_key=save_key,
+                )
+            except prisma.errors.UniqueViolationError:
+                # Another send of this save stored the version first: this
+                # one finds it, and finishes what that one may not have.
+                if await _version_saved_under(graph.id, save_key, user_id) is None:
+                    raise
+                return await _update_graph_in_library_locked(
+                    graph_model,
+                    user_id,
+                    organization_id,
+                    team_id,
+                    move_webhook_presets=move_webhook_presets,
+                    save_key=save_key,
+                )
+
+
+async def _version_saved_under(
+    graph_id: str, save_key: str | None, user_id: str
+) -> graph_db.GraphModel | None:
+    """The version of *graph_id* that *user_id* saved under *save_key*: what a
+    send of a save keyed by it made. None for no key."""
+    if save_key is None:
+        return None
+    saved = await prisma.models.AgentGraph.prisma().find_first(
+        where={"id": graph_id, "saveKey": save_key, "createdByUserId": user_id}
+    )
+    if saved is None:
+        return None
+    return await graph_db.get_graph(
+        graph_id, saved.version, user_id=user_id, skip_access_check=True
+    )
 
 
 async def _update_graph_in_library_locked(
@@ -1574,7 +1698,12 @@ async def _update_graph_in_library_locked(
     organization_id: str | None = None,
     team_id: str | None = None,
     move_webhook_presets: bool = True,
+    save_key: str | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
+    """Save *graph_model* as the graph's next version, under *save_key*, and
+    point the library entry at it. A version already saved under the key is
+    the one a send of this save made: it is pointed at, and activated, as
+    it would have been, and nothing more is saved."""
     organization_ids = (
         await writable_organization_ids(user_id, organization_id)
         if organization_id is not None
@@ -1606,16 +1735,19 @@ async def _update_graph_in_library_locked(
     if target_library_agent is None:
         raise NotFoundError(f"Library agent not found for graph {graph_model.id}")
 
-    _numbered(
-        graph_model,
-        max(v.version for v in existing_versions) + 1 if existing_versions else 1,
-    )
-    created_graph = await graph_db.create_graph(
-        graph_model,
-        user_id,
-        organization_id=organization_id,
-        team_id=team_id,
-    )
+    created_graph = await _version_saved_under(graph_model.id, save_key, user_id)
+    if created_graph is None:
+        _numbered(
+            graph_model,
+            max(v.version for v in existing_versions) + 1 if existing_versions else 1,
+        )
+        created_graph = await graph_db.create_graph(
+            graph_model,
+            user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            save_key=save_key,
+        )
 
     library_agent = await update_agent_version_in_library(
         user_id,
@@ -1635,7 +1767,11 @@ async def _update_graph_in_library_locked(
             organization_id=organization_id,
             team_id=team_id,
         )
-        if current_active_version:
+        # A resend finds its own version already active, replacing nothing.
+        if (
+            current_active_version
+            and current_active_version.version != created_graph.version
+        ):
             replaced = current_active_version
 
             async def deactivate_the_replaced_version() -> None:
@@ -1693,10 +1829,11 @@ async def fork_graph_in_library(
     forked_from_version: int,
     organization_id: str | None = None,
     team_id: str | None = None,
+    new_graph_id: str | None = None,
 ) -> tuple[graph_db.GraphModel, library_model.LibraryAgent]:
     """Save *graph* as a new graph in the user's library, forked from version
     *forked_from_version* of the graph ID it carries, which belongs to
-    somebody else.
+    somebody else, under *new_graph_id* when given (`create_graph_in_library`).
 
     Sub-graph nodes it inherited that name one of the user's own graphs are
     blanked; ones the user added are kept (see `create_graph_in_library`).
@@ -1716,7 +1853,11 @@ async def fork_graph_in_library(
     )
     graph.name = graph_db.fork_name(graph.name)
     return await create_graph_in_library(
-        graph, user_id, organization_id=organization_id, team_id=team_id
+        graph,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        new_graph_id=new_graph_id,
     )
 
 
@@ -2717,6 +2858,7 @@ async def create_folder(
     color: Optional[str] = None,
     organization_id: str | None = None,
     team_id: str | None = None,
+    folder_id: str | None = None,
 ) -> library_model.LibraryFolder:
     """
     Creates a new folder for the user.
@@ -2729,6 +2871,10 @@ async def create_folder(
         color: Optional hex color code.
         organization_id: Active org to tag the folder with (None = untagged).
         team_id: Active team to tag the folder with (None = org-home / untagged).
+        folder_id: The new folder's id, minted by the caller once per folder:
+            a resend of this call, made when its answer was lost, finds the
+            folder its first send made and answers with it (`created_once`),
+            where its name would read as already taken.
 
     Returns:
         The created LibraryFolder.
@@ -2737,6 +2883,42 @@ async def create_folder(
         FolderAlreadyExistsError: If a folder with this name already exists.
         NotFoundError: If the parent folder doesn't exist.
     """
+
+    async def made() -> library_model.LibraryFolder | None:
+        folder = await prisma.models.LibraryFolder.prisma().find_first(
+            where={
+                "id": folder_id,
+                "userId": user_id,
+                "name": name,
+                "organizationId": organization_id,
+                "teamId": team_id,
+            }
+        )
+        return library_model.LibraryFolder.from_db(folder) if folder else None
+
+    async def make() -> library_model.LibraryFolder:
+        return await _create_folder(
+            user_id, name, parent_id, icon, color, organization_id, team_id, folder_id
+        )
+
+    try:
+        return await created_once(folder_id, made, make)
+    except prisma.errors.UniqueViolationError:
+        raise FolderAlreadyExistsError(
+            "A folder with this name already exists in this location"
+        )
+
+
+async def _create_folder(
+    user_id: str,
+    name: str,
+    parent_id: Optional[str],
+    icon: Optional[str],
+    color: Optional[str],
+    organization_id: str | None,
+    team_id: str | None,
+    folder_id: str | None,
+) -> library_model.LibraryFolder:
     _check_folder_write(
         library_model.FolderCreateRequest,
         name=name,
@@ -2765,6 +2947,8 @@ async def create_folder(
         "name": name,
         "User": {"connect": {"id": user_id}},
     }
+    if folder_id is not None:
+        create_data["id"] = folder_id
     if icon is not None:
         create_data["icon"] = icon
     if color is not None:
@@ -2776,13 +2960,8 @@ async def create_folder(
     if team_id is not None:
         create_data["Team"] = {"connect": {"id": team_id}}
 
-    try:
-        folder = await prisma.models.LibraryFolder.prisma().create(data=create_data)
-    except prisma.errors.UniqueViolationError:
-        raise FolderAlreadyExistsError(
-            "A folder with this name already exists in this location"
-        )
-
+    # A unique violation, a name already taken here, is answered by the caller.
+    folder = await prisma.models.LibraryFolder.prisma().create(data=create_data)
     return library_model.LibraryFolder.from_db(folder)
 
 
@@ -3073,6 +3252,10 @@ async def delete_folder(
         user_id: The ID of the user.
         soft_delete: If True, soft-deletes; otherwise hard-deletes.
 
+    A resend of this call (`answering_a_resend`), made by its client when the
+    answer was lost, finds the folder already deleted, by its first send, and
+    answers as that send did: deleted.
+
     Raises:
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
@@ -3080,7 +3263,12 @@ async def delete_folder(
     logger.debug(f"Deleting folder #{folder_id} for user #{user_id}")
 
     # Authorization: verify folder exists and belongs to user.
-    await get_folder(folder_id, user_id, organization_id, team_id_restriction)
+    try:
+        await get_folder(folder_id, user_id, organization_id, team_id_restriction)
+    except NotFoundError:
+        if answering_a_resend():
+            return
+        raise
 
     # Collect all folder IDs (target + descendants) — single query, in-memory walk
     descendant_ids = await _get_descendant_folder_ids(
@@ -3597,22 +3785,56 @@ async def create_preset(
     organization_id: str | None = None,
     team_id: str | None = None,
     enforce_scope: bool = False,
+    preset_id: str | None = None,
 ) -> library_model.LibraryAgentPreset:
-    async with live_resource_access_barrier(
-        user_id, organization_id, team_id, "create"
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Resource scope is inactive")
-        async with agent_graph_attachment_barrier(preset.graph_id):
-            return await _create_preset_locked(
-                user_id,
-                preset,
-                webhook_id=webhook_id,
-                expert_id=expert_id,
-                organization_id=organization_id,
-                team_id=team_id,
-                enforce_scope=enforce_scope,
-            )
+    """Create a preset (`_create_preset_locked`).
+
+    *preset_id*, minted by the caller once per preset, is the new preset's
+    id: a resend of this call, made when its answer was lost, finds the
+    preset its first send made and answers with it (`created_once`), looked
+    up before the count of presets, which the first one now adds to."""
+
+    async def made() -> library_model.LibraryAgentPreset | None:
+        return await preset_made(user_id, preset_id, preset.graph_id)
+
+    async def make() -> library_model.LibraryAgentPreset:
+        async with live_resource_access_barrier(
+            user_id, organization_id, team_id, "create"
+        ) as allowed:
+            if not allowed:
+                raise NotAuthorizedError("Resource scope is inactive")
+            async with agent_graph_attachment_barrier(preset.graph_id):
+                return await _create_preset_locked(
+                    user_id,
+                    preset,
+                    webhook_id=webhook_id,
+                    expert_id=expert_id,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                    enforce_scope=enforce_scope,
+                    preset_id=preset_id,
+                )
+
+    return await created_once(preset_id, made, make)
+
+
+async def preset_made(
+    user_id: str, preset_id: str | None, graph_id: str
+) -> library_model.LibraryAgentPreset | None:
+    """The preset a send of a create keyed *preset_id* made: *user_id*'s, of
+    the workflow *graph_id*, and not deleted since; None for no key."""
+    if preset_id is None:
+        return None
+    made = await prisma.models.AgentPreset.prisma().find_first(
+        where={
+            "id": preset_id,
+            "userId": user_id,
+            "agentGraphId": graph_id,
+            "isDeleted": False,
+        },
+        include=AGENT_PRESET_INCLUDE,
+    )
+    return library_model.LibraryAgentPreset.from_db(made) if made else None
 
 
 async def _create_preset_locked(
@@ -3624,9 +3846,10 @@ async def _create_preset_locked(
     organization_id: str | None = None,
     team_id: str | None = None,
     enforce_scope: bool = False,
+    preset_id: str | None = None,
 ) -> library_model.LibraryAgentPreset:
     """
-    Creates a new AgentPreset for a user.
+    Creates a new AgentPreset for a user, under *preset_id* when given.
 
     Args:
         user_id: The ID of the user creating the preset.
@@ -3744,6 +3967,8 @@ async def _create_preset_locked(
             "create": preset_input_rows({**preset.inputs, **preset.credentials}),
         },
     )
+    if preset_id is not None:
+        create_input["id"] = preset_id
     if organization_id:
         create_input["organizationId"] = organization_id
     if team_id:

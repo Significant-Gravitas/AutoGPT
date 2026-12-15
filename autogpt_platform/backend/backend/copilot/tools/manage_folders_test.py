@@ -1,5 +1,6 @@
 """Tests for folder management copilot tools."""
 
+import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -117,6 +118,27 @@ async def test_create_folder_success(create_tool, session):
     assert isinstance(result, FolderCreatedResponse)
     assert result.folder.name == "New Folder"
     assert "New Folder" in result.message
+
+
+@pytest.mark.asyncio
+async def test_each_folder_create_is_keyed_by_an_id_of_its_own(create_tool, session):
+    """Each create is sent with the new folder's id, minted for it: a resend
+    after a lost answer finds the folder that create made."""
+    with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
+        mock_lib.return_value.create_folder = AsyncMock(
+            return_value=_make_folder(name="New Folder")
+        )
+        for _ in range(2):
+            await create_tool._execute(
+                user_id=_TEST_USER_ID, session=session, name="New Folder"
+            )
+
+    keys = [
+        call.kwargs["folder_id"]
+        for call in mock_lib.return_value.create_folder.await_args_list
+    ]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
 
 
 @pytest.mark.asyncio

@@ -2265,9 +2265,19 @@ async def update_soul_if_current(
     committed, so a read-back that comes up empty must not be reported as a
     refusal. Archived rows are included for that reason, and a row that is
     gone outright raises rather than returning ``None``.
+
+    A soul that no longer matches the preview but already holds what is sent
+    is the same success: a resend of this call, made by its client when the
+    answer was lost, finds the soul its first send wrote (`_holds_soul`).
     """
     if await _owned_active_expert(user_id, expert_id) is None:
         return None
+    sent: prisma.types.ExpertUpdateManyMutationInput = {
+        "name": soul.name,
+        "identity": soul.identity,
+        "voicePreferences": soul.voice_preferences,
+        "boundaries": soul.boundaries,
+    }
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
@@ -2280,14 +2290,9 @@ async def update_soul_if_current(
             "voicePreferences": expected_voice_preferences,
             "boundaries": expected_boundaries,
         },
-        data={
-            "name": soul.name,
-            "identity": soul.identity,
-            "voicePreferences": soul.voice_preferences,
-            "boundaries": soul.boundaries,
-        },
+        data=sent,
     )
-    if updated == 0:
+    if updated == 0 and not await _holds_soul(user_id, expert_id, sent):
         return None
     expert = await get_expert(user_id, expert_id, include_archived=True)
     if expert is None:
@@ -2371,7 +2376,12 @@ async def update_soul_fields_if_current(
     expected_voice_preferences: str | None = None,
     expected_boundaries: str | None = None,
 ) -> bool:
-    """Atomically patch Soul fields only when their previewed values still match."""
+    """Atomically patch Soul fields only when their previewed values still match.
+
+    Fields that no longer match the preview but already hold what is sent are
+    the same success: a resend of this call, made by its client when the
+    answer was lost, finds the fields its first send wrote (`_holds_soul`).
+    """
     data = _soul_field_update_data(
         identity=identity,
         voice_preferences=voice_preferences,
@@ -2402,12 +2412,31 @@ async def update_soul_fields_if_current(
         data=data,
     )
     if updated != 1:
-        return False
+        # The first send emitted the event, so a resend emits none.
+        return await _holds_soul(user_id, expert_id, data)
     if voice_preferences is not None:
         _emit_writing_style_added(
             user_id, expert_id, expected_voice_preferences, voice_preferences
         )
     return True
+
+
+async def _holds_soul(
+    user_id: str, expert_id: str, fields: prisma.types.ExpertUpdateManyMutationInput
+) -> bool:
+    """Whether the expert, still *user_id*'s and live, already holds *fields*:
+    what a compare-and-set of them that found it changed meets when the
+    change is its own first send's."""
+    held = await prisma.models.Expert.prisma().find_first(
+        where={
+            "id": expert_id,
+            "ownerUserId": user_id,
+            "isTemplate": False,
+            "isArchived": False,
+            **cast(prisma.types.ExpertWhereInput, fields),
+        }
+    )
+    return held is not None
 
 
 def _emit_writing_style_added(

@@ -1,5 +1,6 @@
 """Folder management tools for the copilot."""
 
+import uuid
 from typing import Any
 
 from prisma.enums import APIKeyPermission
@@ -166,6 +167,9 @@ class CreateFolderTool(BaseTool):
                 color=color,
                 organization_id=session.organization_id,
                 team_id=session.team_id,
+                # Minted once, so a resend after a lost answer finds the
+                # folder this call made.
+                folder_id=str(uuid.uuid4()),
             )
         except Exception as e:
             return ErrorResponse(

@@ -53,6 +53,7 @@ from backend.api.features.experts.routine_scope import (
 from backend.copilot.credential_selection import CredentialPin, CredentialPins
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.scheduled_chats.forget import forget_routine
+from backend.data.keyed_writes import created_once
 from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
@@ -411,6 +412,61 @@ async def create_routine(
     grants_credentials: bool = True,
     credential_pins: CredentialPins | None = None,
     organization_id: str | None = None,
+    routine_id: str | None = None,
+) -> ExpertRoutine:
+    """Record standing work worked out with the owner in conversation
+    (`_create_routine`).
+
+    *routine_id*, minted by the caller once per routine, is the new routine's
+    id: a resend of this call, made when its answer was lost, finds the
+    routine its first send made and answers with it (`created_once`), looked
+    up before a time that has passed since, or the cron count, could refuse
+    it."""
+
+    async def made() -> ExpertRoutine | None:
+        owner: prisma.types.ExpertRoutineWhereInput = (
+            {"userId": user_id, "expertId": None}
+            if expert_id is None
+            else {"expertId": expert_id, "Expert": {"is": {"ownerUserId": user_id}}}
+        )
+        row = await prisma.models.ExpertRoutine.prisma().find_first(
+            where={"id": routine_id, "title": title.strip(), **owner}
+        )
+        return await to_model(row) if row else None
+
+    async def make() -> ExpertRoutine:
+        return await _create_routine(
+            user_id,
+            expert_id,
+            title=title,
+            prompt=prompt,
+            crons=crons,
+            run_at=run_at,
+            session_mode=session_mode,
+            session_id=session_id,
+            grants_credentials=grants_credentials,
+            credential_pins=credential_pins,
+            organization_id=organization_id,
+            routine_id=routine_id,
+        )
+
+    return await created_once(routine_id, made, make)
+
+
+async def _create_routine(
+    user_id: str,
+    expert_id: str | None,
+    *,
+    title: str,
+    prompt: str,
+    crons: list[str] | None,
+    run_at: datetime | None,
+    session_mode: str | None,
+    session_id: str | None,
+    grants_credentials: bool,
+    credential_pins: CredentialPins | None,
+    organization_id: str | None,
+    routine_id: str | None,
 ) -> ExpertRoutine:
     """Record standing work worked out with the owner in conversation.
 
@@ -457,6 +513,8 @@ async def create_routine(
     }
     if credential_pins:
         data["credentialPins"] = _pins_json(credential_pins)
+    if routine_id is not None:
+        data["id"] = routine_id
     if expert_id is None:
         data["userId"] = user_id
         data["organizationId"] = saved_org

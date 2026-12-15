@@ -1,6 +1,7 @@
 """Unified tool for agent operations with automatic state detection."""
 
 import logging
+import uuid
 from contextvars import ContextVar
 from typing import Any
 
@@ -1080,6 +1081,9 @@ class RunAgentTool(BaseTool):
             organization_id=session.organization_id,
             team_id=session.team_id,
             enforce_scope=True,
+            # Minted once, so a resend after a lost answer finds the preset
+            # this call made.
+            preset_id=str(uuid.uuid4()),
         )
         return created.id
 
