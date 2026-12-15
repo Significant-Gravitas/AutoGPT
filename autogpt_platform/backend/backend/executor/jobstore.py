@@ -158,12 +158,13 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
         except (KeyboardInterrupt, SystemExit):
             raise
         except BaseException:
-            if job_id not in self._parked_ids:
-                self._logger.error(
-                    f'Unable to restore job "{job_id}" on lookup -- answering as '
-                    "absent. The row is kept; a listing parks it.",
-                    exc_info=True,
-                )
+            # The report ``_stored_job``'s caught raise used to make, which its
+            # caller no longer gets now that this answers "absent" instead.
+            self._logger.warning(
+                f"Stored job {job_id} unreadable, answering as absent; the row "
+                "is kept and a listing parks it",
+                exc_info=True,
+            )
             return None
 
     @contextmanager
