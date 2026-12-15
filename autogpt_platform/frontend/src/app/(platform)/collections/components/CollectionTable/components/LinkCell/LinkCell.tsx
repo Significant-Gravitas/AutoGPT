@@ -32,6 +32,7 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
           key={ref.id}
           linked={ref}
           target={column.target}
+          disabled={cell.isWriting}
           onRemove={readOnly ? undefined : () => cell.remove(ref.id)}
         />
       ))}
@@ -74,6 +75,7 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
                         variant="ghost"
                         shape="sharp"
                         className="w-full justify-start"
+                        disabled={cell.isWriting}
                         onClick={() => cell.choose(option.id)}
                       >
                         {option.title}
@@ -97,10 +99,12 @@ export function LinkCell({ column, row, label, readOnly, onSave }: Props) {
 export function LinkChip({
   linked,
   target,
+  disabled,
   onRemove,
 }: {
   linked: LinkRef;
   target: string | null | undefined;
+  disabled?: boolean;
   onRemove?: () => void;
 }) {
   return (
@@ -118,6 +122,7 @@ export function LinkChip({
           variant="ghost"
           aria-label={`Remove ${linked.title}`}
           withTooltip={false}
+          disabled={disabled}
           onClick={onRemove}
         >
           <Icon icon={Cancel01Icon} size={12} />
