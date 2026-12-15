@@ -389,9 +389,9 @@ async def test_leaving_a_team_deletes_its_use_and_rejoining_starts_from_joining(
 async def test_a_write_answers_with_the_team_as_the_writers_list_shows_it(
     api: httpx.AsyncClient, company: Company
 ) -> None:
-    """Creating, joining and renaming a team each answer with it as the list
-    then shows it to whoever wrote: the creator as its admin, and each
-    person's time, here when they joined."""
+    """Creating, joining and renaming a team, and saving it with nothing to
+    change, each answer with it as the list then shows it to whoever wrote:
+    the creator as its admin, and each person's time, here when they joined."""
     owner, member = company.owner, company.member
 
     created = await api.post(
@@ -418,6 +418,12 @@ async def test_a_write_answers_with_the_team_as_the_writers_list_shows_it(
     assert renamed.status_code == 200, renamed.text
     assert renamed.json()["name"] == "Launch week"
     assert renamed.json() == (await _teams(api, company, owner))[launch]
+
+    unchanged = await api.patch(
+        f"{company.teams_url()}/{launch}", json={}, headers=company.as_(owner)
+    )
+    assert unchanged.status_code == 200, unchanged.text
+    assert unchanged.json() == (await _teams(api, company, owner))[launch]
 
 
 # --- Locks ------------------------------------------------------------------
