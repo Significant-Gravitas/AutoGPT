@@ -93,7 +93,9 @@ OUTSIDE_REQUEST_LOCK_TIMEOUT = timedelta(seconds=10)
 # exclusive side of its locks before it answers busy (`OrganizationBusyError`).
 # Writes in the organization take the shared side, and Postgres queues each new
 # one behind a change that waits: a change that waited longer would stop them
-# all for as long, each failing after its own lock timeout.
+# all for as long, each failing after its own lock timeout. A step that ends or
+# undoes a change already partly committed asks again instead of answering busy
+# (`backend.api.features.orgs.member_removal._until_not_busy`).
 CHANGE_LOCK_TIMEOUT = timedelta(seconds=5)
 LIVE_TRANSACTION_LEASE_CLASS_LIMIT = 3
 LIVE_TRANSACTION_LEASE_POOL_LIMIT = LIVE_TRANSACTION_LEASE_CLASS_LIMIT * 3 + 3
