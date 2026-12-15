@@ -9,6 +9,12 @@ those checks check nothing, so they stay RPC-only.
 
 The one exception is `platform_linking/db.py`: the database manager serves it
 (`backend.data.db_accessors.platform_linking_db`).
+
+It checks direct imports only: an import of Prisma or `backend.data.db`, or of
+anything but a type from `backend.data.tenancy`. A module that reads the
+database through another module would pass, so a new import there is read
+with that in mind. `copilot/bot/` code also runs in the API process, which
+has a database; the rule holds for it all the same.
 """
 
 import ast

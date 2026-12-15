@@ -26,6 +26,7 @@ from prisma.errors import UniqueViolationError
 from prisma.models import Organization
 
 from backend.data.db import prisma, transaction
+from backend.data.team_names import PERSONAL_DEFAULT_TEAM_NAME
 from backend.util.json import SafeJson
 
 if TYPE_CHECKING:
@@ -183,7 +184,7 @@ async def create_personal_org(
 
         workspace = await tx.team.create(
             data={
-                "name": "Default",
+                "name": PERSONAL_DEFAULT_TEAM_NAME,
                 "orgId": org.id,
                 "isDefault": True,
                 "joinPolicy": "OPEN",
@@ -541,7 +542,7 @@ async def _create_backfill_org(row: dict) -> None:
         # Create default Team
         workspace = await tx.team.create(
             data={
-                "name": "Default",
+                "name": PERSONAL_DEFAULT_TEAM_NAME,
                 "Org": {"connect": {"id": org.id}},
                 "isDefault": True,
                 "joinPolicy": "OPEN",

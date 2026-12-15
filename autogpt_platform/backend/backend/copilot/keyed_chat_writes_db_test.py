@@ -16,6 +16,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -344,6 +345,40 @@ async def test_a_second_submit_of_a_saved_batch_is_still_refused(
     assert len(await _rows(session_id)) == 2
 
 
+async def test_a_resent_batch_whose_first_send_landed_later_finds_it_there(
+    accounts: Accounts,
+):
+    """The batch's first send found its start taken by a row another save
+    put there, and saved it after that row. The resend, under the same ids
+    and asking for the start the first send asked for, finds the batch where
+    it landed and answers with that start, adding nothing."""
+    me = await accounts.personal()
+    session_id = await _chat(me)
+    await chat_rows.add_chat_messages_batch(
+        session_id=session_id,
+        messages=[{"id": str(uuid.uuid4()), "role": "user", "content": "first"}],
+        start_sequence=0,
+    )
+    ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    landed = await chat_rows.add_chat_messages_batch(
+        session_id=session_id, messages=_batch(me, ids), start_sequence=0
+    )
+    rows = await _rows(session_id)
+
+    resent = await as_attempt(
+        2,
+        chat_rows.add_chat_messages_batch(
+            session_id=session_id, messages=_batch(me, ids), start_sequence=0
+        ),
+    )
+
+    assert {
+        "landed": landed,
+        "resent": resent,
+        "rows": await _rows(session_id),
+    } == {"landed": 1, "resent": 1, "rows": rows}
+
+
 @pytest.mark.parametrize("saved", ["part of it", "in another order"])
 async def test_a_resent_batch_its_ids_hold_otherwise_is_refused(
     accounts: Accounts, saved: str
@@ -436,6 +471,33 @@ async def test_a_new_chat_named_without_its_personal_team_is_found_on_resend(
     } == {"answers": [200, 200], "answered": key, "chats": [key]}
 
 
+async def test_a_first_send_of_a_new_chat_reads_no_scope(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+):
+    """A create looks its id up before it checks and writes, but reads the
+    scope it names only to compare a chat found under the id: a first send,
+    which finds none, reads no scope. Its resend, which finds the chat,
+    does."""
+    me = await accounts.personal()
+    key = str(uuid.uuid4())
+    read = AsyncMock(side_effect=chat_rows.canonical_personal_scope)
+    monkeypatch.setattr(chat_rows, "canonical_personal_scope", read)
+
+    async def create():
+        return await chat_rows.create_chat_session(
+            key, me.user_id, organization_id=me.org_id, team_id=me.team_id
+        )
+
+    first = await create()
+    reads_by_the_first_send = read.await_count
+    again = await as_attempt(2, create())
+
+    assert {
+        "answered": [first.session_id, again.session_id],
+        "lookup's scope reads": [reads_by_the_first_send, read.await_count],
+    } == {"answered": [key, key], "lookup's scope reads": [0, 1]}
+
+
 async def test_two_sends_of_one_new_chat_at_once_make_it_once(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch
 ):
@@ -443,14 +505,9 @@ async def test_two_sends_of_one_new_chat_at_once_make_it_once(
     key = str(uuid.uuid4())
 
     async with database_manager(monkeypatch) as (client, _):
-        async with row_held("User", me.user_id) as held:
-            sends = asyncio.gather(
-                _new_chat(client, me, key), _new_chat(client, me, key)
-            )
-            try:
-                await held.let_go(2)
-            finally:
-                answers = await sends
+        answers = await _at_once(
+            me, _new_chat(client, me, key), _new_chat(client, me, key)
+        )
 
     assert {
         "answered": [chat.session_id for chat in answers],
@@ -478,14 +535,7 @@ async def test_two_creates_of_one_chat_in_two_teams_at_once_refuse_one(
             team_id=team_id,
         )
 
-    async with row_held("User", me.user_id) as held:
-        sends = asyncio.gather(
-            create(me.team_id), create(other_team), return_exceptions=True
-        )
-        try:
-            await held.let_go(2)
-        finally:
-            outcomes = await sends
+    outcomes = await _at_once(me, create(me.team_id), create(other_team))
 
     stored = await ChatSessionRow.prisma().find_unique(where={"id": key})
     read = await get_chat_session(key, me.user_id)

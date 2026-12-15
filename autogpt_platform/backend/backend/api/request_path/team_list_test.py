@@ -9,8 +9,7 @@ admins, its admins.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -21,10 +20,9 @@ from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from backend.api.request_path.conftest import (
-    LOCK_HOLD,
-    LOCK_WAIT,
     Account,
     Accounts,
+    held_shared,
     waiting_on,
 )
 from backend.data.db import prisma
@@ -442,9 +440,9 @@ async def test_leaving_a_team_deletes_its_use_and_rejoining_starts_from_joining(
 async def test_a_write_answers_with_the_team_as_the_writers_list_shows_it(
     api: httpx.AsyncClient, company: Company
 ) -> None:
-    """Creating, joining and renaming a team each answer with it as the list
-    then shows it to whoever wrote: the creator as its admin, and each
-    person's time, here when they joined."""
+    """Creating, joining and renaming a team, and saving it with nothing to
+    change, each answer with it as the list then shows it to whoever wrote:
+    the creator as its admin, and each person's time, here when they joined."""
     owner, member = company.owner, company.member
 
     created = await api.post(
@@ -472,6 +470,12 @@ async def test_a_write_answers_with_the_team_as_the_writers_list_shows_it(
     assert renamed.json()["name"] == "Launch week"
     assert renamed.json() == (await _teams(api, company, owner))[launch]
 
+    unchanged = await api.patch(
+        f"{company.teams_url()}/{launch}", json={}, headers=company.as_(owner)
+    )
+    assert unchanged.status_code == 200, unchanged.text
+    assert unchanged.json() == (await _teams(api, company, owner))[launch]
+
 
 # --- Locks ------------------------------------------------------------------
 
@@ -487,7 +491,7 @@ async def test_recording_a_use_does_not_wait_for_the_companys_lock(
     membership = {
         "teamId_userId": {"teamId": company.design, "userId": company.member.user_id}
     }
-    async with _held_shared(org_lock) as commit:
+    async with held_shared(org_lock) as commit:
         use = asyncio.create_task(
             api.post(
                 company.used_url(company.design), headers=company.as_(company.member)
@@ -529,34 +533,6 @@ async def test_the_membership_trigger_still_locks_on_every_update(
     assert len(rows) == 1, rows
     assert "BEFORE INSERT OR DELETE OR UPDATE ON" in rows[0]["definition"]
     assert "UPDATE OF" not in rows[0]["definition"]
-
-
-@asynccontextmanager
-async def _held_shared(key: str) -> AsyncIterator[Callable[[], Awaitable[None]]]:
-    """Hold the shared side of *key* in a transaction of its own, as an open
-    live check does, until the yielded call commits it."""
-    held, release = asyncio.Event(), asyncio.Event()
-
-    async def hold() -> None:
-        async with prisma.tx(timeout=LOCK_HOLD) as tx:
-            await tx.execute_raw(
-                "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", key
-            )
-            held.set()
-            await release.wait()
-
-    holding = asyncio.create_task(hold())
-
-    async def commit() -> None:
-        release.set()
-        await holding
-
-    try:
-        async with asyncio.timeout(LOCK_WAIT):
-            await held.wait()
-        yield commit
-    finally:
-        await commit()
 
 
 async def _waits(change: asyncio.Task, keys: list[str]) -> bool:
