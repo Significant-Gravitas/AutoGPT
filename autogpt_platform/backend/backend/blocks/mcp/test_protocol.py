@@ -803,17 +803,20 @@ class TestSloppyServerPayloads:
                 "tools/call": [_FakeResponse(200, _rpc_result({"content": [1, 2, 3]}))],
             }
         )
-        with caplog.at_level(logging.ERROR, logger="backend.blocks.mcp.client"):
+        with caplog.at_level(logging.WARNING, logger="backend.blocks.mcp.client"):
             result = await _client(transport).call_tool("echo", {})
         assert len(result.content) == 3
-        ((message, fields),) = _limit_hits(caplog)
-        assert message == "MCP server limit hit"
-        assert fields == {
-            "limit": "mcp_content_item_type",
-            "mcp_server_host": "mcp.example.com",
-            "replaced": 3,
-            "items": 3,
-        }
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "backend.blocks.mcp.client" and r.levelno == logging.WARNING
+        ] == [
+            "MCP server mcp.example.com returned 3 content item(s) that are not "
+            "objects; treating them as text"
+        ]
+        # Repaired per call with nothing lost, so it is not a limit hit and files
+        # no Sentry event.
+        assert _limit_hits(caplog) == []
 
     @pytest.mark.parametrize(
         ("items", "refused"),
@@ -899,17 +902,20 @@ class TestSloppyServerPayloads:
                 ],
             }
         )
-        with caplog.at_level(logging.ERROR, logger="backend.blocks.mcp.client"):
+        with caplog.at_level(logging.WARNING, logger="backend.blocks.mcp.client"):
             tools = await _client(transport).list_tools()
         assert [t.name for t in tools] == ["good"]
-        ((message, fields),) = _limit_hits(caplog)
-        assert message == "MCP server limit hit"
-        assert fields == {
-            "limit": "mcp_header_annotations",
-            "mcp_server_host": "mcp.example.com",
-            "dropped": 2,
-            "first_dropped": "bad1",
-        }
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "backend.blocks.mcp.client" and r.levelno == logging.WARNING
+        ] == [
+            "Dropped 2 MCP tool(s) from mcp.example.com with an invalid "
+            "x-mcp-header, first 'bad1'"
+        ]
+        # The cap and a malformed annotation are indistinguishable here, so this
+        # names no limit and files no Sentry event.
+        assert _limit_hits(caplog) == []
 
 
 class TestHttpRetries:
@@ -1015,6 +1021,33 @@ class TestReplySize:
             with pytest.raises(MCPClientError, match="too large"):
                 await client._send_notification("notifications/initialized")
 
+    async def test_an_oversized_notification_reply_logs_the_hit_and_keeps_status(
+        self, caplog
+    ):
+        """The notification sender reports a hit the way ``_post`` does.
+
+        It raised a bare ``MCPClientError`` and logged nothing, so a handshake
+        refused for its size was the one cap hit that passed unnoticed.
+        """
+        client = MCPClient(SERVER_URL)
+        with patch("backend.blocks.mcp.client.Requests") as MockRequests:
+            MockRequests.return_value.post = AsyncMock(
+                side_effect=ResponseTooLargeError(MAX_REPLY_BYTES, 401)
+            )
+            with caplog.at_level(logging.ERROR, logger="backend.blocks.mcp.client"):
+                with pytest.raises(HTTPClientError) as raised:
+                    await client._send_notification("notifications/initialized")
+        assert raised.value.status_code == 401
+        ((message, fields),) = _limit_hits(caplog)
+        assert message == "MCP server limit hit"
+        assert fields == {
+            "limit": "MAX_REPLY_BYTES",
+            "mcp_server_host": "mcp.example.com",
+            "cap_bytes": MAX_REPLY_BYTES,
+            "method": "notifications/initialized",
+            "status": 401,
+        }
+
     async def test_an_oversized_tool_list_reaches_the_caller_as_a_client_error(self):
         client = MCPClient(SERVER_URL)
         with patch("backend.blocks.mcp.client.Requests") as MockRequests:
@@ -1034,8 +1067,13 @@ class TestReplySize:
             node
             for node in ast.walk(ast.parse(source))
             if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "Requests"
+            and (
+                (isinstance(node.func, ast.Name) and node.func.id == "Requests")
+                or (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "Requests"
+                )
+            )
         ]
         assert calls
         assert all(

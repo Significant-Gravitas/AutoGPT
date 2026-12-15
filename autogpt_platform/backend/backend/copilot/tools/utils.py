@@ -800,7 +800,9 @@ _AUTH_HEADER_RE = re.compile(
 _SECRET_PARAM_RE = re.compile(
     rf"(?i){_Q}\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token"
     rf"|client[_-]?secret|token|secret|password)\b{_Q}\s*[=:]\s*"
-    rf"{_Q}(?:\"[^\"]*\"|'[^']*'|\S+)"
+    # The escape goes inside each quoted branch: before them it eats the opening
+    # quote, and the bare \S+ left behind stops a multi-word value at its space.
+    rf"(?:\\?\"[^\"]*\"|\\?'[^']*'|{_Q}\S+)"
 )
 
 

@@ -369,8 +369,8 @@ class RunMCPToolTool(BaseTool):
                 )
 
         except (HTTPClientError, HTTPServerError) as e:
-            # A 5xx keeps its status and the server's words instead of the generic
-            # handler's "try again"; auth statuses are 4xx, so it falls through.
+            # 5xx is reported by status with the server's sanitized text; auth
+            # statuses are 4xx only, so a 5xx falls through to that report.
             detail = sanitize_provider_message(str(e), max_chars=300)
             if isinstance(e, HTTPClientError) and e.status_code in AUTH_STATUS_CODES:
                 credential_rejected = e.status_code in CREDENTIAL_REJECTED_STATUS_CODES
@@ -424,11 +424,14 @@ class RunMCPToolTool(BaseTool):
             ).from_outside(detail)
 
         except MCPClientError as e:
-            logger.warning("MCP client error for %s: %s", server_host(server_url), e)
+            detail = sanitize_provider_message(str(e), max_chars=300)
+            logger.warning(
+                "MCP client error for %s: %s", server_host(server_url), detail
+            )
             return ErrorResponse(
-                message=str(e),
+                message=detail,
                 session_id=session_id,
-            ).from_outside(str(e))
+            ).from_outside(detail)
 
         except Exception:
             logger.error(

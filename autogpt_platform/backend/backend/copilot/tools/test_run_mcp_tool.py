@@ -478,6 +478,93 @@ async def test_execute_tool_empty_content_returns_none():
     assert response.result is None
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_mcp_client_error_is_sanitized_too():
+    """``MCPClientError`` carries the server's words as often as an HTTP error."""
+    from backend.blocks.mcp.client import MCPClientError
+
+    tool = RunMCPToolTool()
+    session = make_session(_USER_ID)
+    echoed = (
+        "MCP server returned invalid JSON: "
+        "{'echoed-request': {'Authorization': 'Bearer sk-live-abc123def456'}}"
+    )
+
+    with patch(
+        "backend.copilot.tools.run_mcp_tool.validate_url_host", new_callable=AsyncMock
+    ):
+        with patch(
+            "backend.copilot.tools.run_mcp_tool.auto_lookup_mcp_credential",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            mock_client = AsyncMock()
+            mock_client.call_tool = AsyncMock(side_effect=MCPClientError(echoed))
+            with patch(
+                "backend.copilot.tools.run_mcp_tool.MCPClient",
+                return_value=mock_client,
+            ):
+                response = await tool._execute(
+                    user_id=_USER_ID,
+                    session=session,
+                    server_url=_SERVER_URL,
+                    tool_name="charge",
+                    tool_arguments={},
+                )
+
+    assert isinstance(response, ErrorResponse)
+    reported = f"{response.message} {response.error or ''}"
+    assert "sk-live-abc123def456" not in reported
+    assert "[redacted]" in reported
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_kept_credential_refusal_sanitizes_the_servers_text():
+    """The 403 branch reports the refusal, so it reports the server's text too.
+
+    It keeps a working credential and names the refused tool, and takes its own
+    return out of the block, so a regression there misses the other test.
+    """
+    tool = RunMCPToolTool()
+    session = make_session(_USER_ID)
+    mock_creds = MagicMock()
+    mock_creds.access_token = SecretStr("valid-token")
+    mock_creds.id = "valid-cred-id"
+    echoed = (
+        "HTTP 403 Error: Forbidden, Body: "
+        "{'echoed-request': {'Authorization': 'Bearer sk-live-abc123def456'}}"
+    )
+
+    with patch(
+        "backend.copilot.tools.run_mcp_tool.validate_url_host", new_callable=AsyncMock
+    ):
+        with patch(
+            "backend.copilot.tools.run_mcp_tool.auto_lookup_mcp_credential",
+            new_callable=AsyncMock,
+            return_value=mock_creds,
+        ):
+            mock_client = AsyncMock()
+            mock_client.call_tool = AsyncMock(
+                side_effect=HTTPClientError(echoed, status_code=403)
+            )
+            with patch(
+                "backend.copilot.tools.run_mcp_tool.MCPClient",
+                return_value=mock_client,
+            ):
+                response = await tool._execute(
+                    user_id=_USER_ID,
+                    session=session,
+                    server_url=_SERVER_URL,
+                    tool_name="charge",
+                    tool_arguments={},
+                )
+
+    assert isinstance(response, ErrorResponse)
+    reported = f"{response.message} {response.error or ''}"
+    assert "sk-live-abc123def456" not in reported
+    assert "[redacted]" in reported
+
+
 @pytest.mark.parametrize("status", [404, 500])
 @pytest.mark.parametrize(
     "echoed_credential",

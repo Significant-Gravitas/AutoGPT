@@ -316,22 +316,9 @@ class MCPClient:
                 self.server_url, json=payload, allow_redirects=self.follow_redirects
             )
         except ResponseTooLargeError as e:
-            message = f"MCP server reply is too large: {e}"
-            if is_tool_call:
-                message += _MAY_HAVE_RUN
-            _log_limit_hit(
-                "MAX_TOOL_RESULT_BYTES" if is_tool_call else "MAX_REPLY_BYTES",
-                self._server_host,
-                cap_bytes=e.limit,
-                method=payload.get("method"),
-                status=e.status_code,
-            )
-            # An oversized body doesn't unsay the status: a credential probe
-            # reads it to tell a refusal from a call that merely failed.
-            if e.status_code is not None and e.status_code >= 400:
-                refused = HTTPClientError if e.status_code < 500 else HTTPServerError
-                raise refused(message, e.status_code) from e
-            raise MCPClientError(message) from e
+            raise _oversized_reply_error(
+                e, self._server_host, payload.get("method"), is_tool_call
+            ) from e
 
     def _decode_reply(self, response: Response, *, strict: bool) -> _Reply:
         """Decode a reply body as JSON or SSE.
@@ -415,7 +402,9 @@ class MCPClient:
                 allow_redirects=self.follow_redirects,
             )
         except ResponseTooLargeError as e:
-            raise MCPClientError(f"MCP server reply is too large: {e}") from e
+            raise _oversized_reply_error(
+                e, self._server_host, notification.get("method"), False
+            ) from e
 
     async def _legacy_initialize(self) -> dict[str, Any]:
         result = await self._send_legacy(
@@ -924,11 +913,15 @@ class MCPClient:
                 )
             )
         if dropped:
-            _log_limit_hit(
-                "mcp_header_annotations",
+            # A tool over MAX_HEADER_PARAMS raises the same InvalidHeaderAnnotation
+            # as a malformed one, so this cannot name the cap; at ERROR one
+            # non-conforming server would file a Sentry event on every discovery.
+            logger.warning(
+                "Dropped %d MCP tool(s) from %s with an invalid x-mcp-header, "
+                "first %r",
+                len(dropped),
                 self._server_host,
-                dropped=len(dropped),
-                first_dropped=str(dropped[0])[:100],
+                str(dropped[0])[:100],
             )
         return tools
 
@@ -961,11 +954,14 @@ class MCPClient:
                 wrapped += 1
                 blocks.append({"type": "text", "text": str(item)})
         if wrapped:
-            _log_limit_hit(
-                "mcp_content_item_type",
+            # A server's own malformed items, repaired per call with nothing lost:
+            # no cap, so not a limit hit, and at ERROR one such server would file a
+            # Sentry event on every call from every user.
+            logger.warning(
+                "MCP server %s returned %d content item(s) that are not objects; "
+                "treating them as text",
                 self._server_host,
-                replaced=wrapped,
-                items=len(raw),
+                wrapped,
             )
         return blocks
 
@@ -1048,6 +1044,28 @@ class MCPClient:
             structured_content=result.get("structuredContent"),
             is_error=bool(result.get("isError", False)),
         )
+
+
+def _oversized_reply_error(
+    e: ResponseTooLargeError, host: str, method: str | None, is_tool_call: bool
+) -> Exception:
+    """Log the hit and build the error, so both senders report one alike."""
+    message = f"MCP server reply is too large: {e}"
+    if is_tool_call:
+        message += _MAY_HAVE_RUN
+    _log_limit_hit(
+        "MAX_TOOL_RESULT_BYTES" if is_tool_call else "MAX_REPLY_BYTES",
+        host,
+        cap_bytes=e.limit,
+        method=method,
+        status=e.status_code,
+    )
+    # An oversized body doesn't unsay the status: a credential probe reads it
+    # to tell a refusal from a call that merely failed.
+    if e.status_code is not None and e.status_code >= 400:
+        refused = HTTPClientError if e.status_code < 500 else HTTPServerError
+        return refused(message, e.status_code)
+    return MCPClientError(message)
 
 
 def _log_limit_hit(limit: str, host: str, **fields: Any) -> None:
