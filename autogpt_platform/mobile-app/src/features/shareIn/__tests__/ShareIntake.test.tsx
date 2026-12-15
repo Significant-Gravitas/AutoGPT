@@ -31,7 +31,10 @@ jest.mock("@/components/ExpertAvatar", () => ({ ExpertAvatar: () => null }));
 jest.mock("@/features/home/startChat", () => ({ startChat: jest.fn(async () => undefined) }));
 jest.mock("@/features/home/openHome", () => ({ openHome: jest.fn() }));
 jest.mock("../uploadShared", () => ({ uploadShared: jest.fn() }));
-jest.mock("../sharedCopies", () => ({ discardSharedCopies: jest.fn() }));
+jest.mock("../sharedCopies", () => ({
+  discardSharedCopies: jest.fn(),
+  shareCopyFolders: () => ["file:///group/"],
+}));
 
 const expert: Expert = {
   id: "expert-1",

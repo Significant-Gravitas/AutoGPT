@@ -16,9 +16,15 @@ export interface SharedContent {
 export const SEND_FAILED_MESSAGE = "Couldn't send it. Try again.";
 export const NOTHING_TO_SEND_MESSAGE = "There's nothing here AutoGPT can send.";
 
-export function sharedContent(intent: ShareIntent): SharedContent {
+/**
+ * `copyFolders` are where the share copies what it was handed (the App Group
+ * on iOS, the cache on Android). Any app can send Android a file address, so a
+ * file is read only when it is such a copy or sits in the phone's shared
+ * storage, never elsewhere in the app's own data.
+ */
+export function sharedContent(intent: ShareIntent, copyFolders: string[]): SharedContent {
   const files = (intent.files ?? []).flatMap((file) =>
-    file.path ? [toPickedFile(file)] : [],
+    file.path && mayRead(file.path, copyFolders) ? [toPickedFile(file)] : [],
   );
   if (files.length > 0) return { text: null, files };
   const body = intent.text?.trim() || intent.webUrl?.trim() || null;
@@ -60,14 +66,45 @@ export function isShareLink(path: string) {
 }
 
 /**
- * True for a copy the share made in a folder the app owns (the App Group's on
- * iOS, the cache on Android). Anything else is the person's own file, which
- * must never be deleted.
+ * True for a copy the share made: a file directly inside one of `roots`, the
+ * way the share module names its copies. Anything else is the person's own
+ * file or the app's own data, which must never be deleted.
  */
 export function isOwnCopy(uri: string, roots: string[]) {
-  if (uri.includes("/../")) return false;
-  return roots.some((root) => {
-    const folder = root.endsWith("/") ? root : `${root}/`;
-    return uri.startsWith(folder);
-  });
+  const path = plainPath(uri);
+  if (!path) return false;
+  const cut = path.lastIndexOf("/");
+  const folder = path.slice(0, cut);
+  const name = path.slice(cut + 1);
+  return (
+    name !== "" &&
+    roots.some((root) => {
+      const rootPath = plainPath(root);
+      return rootPath !== null && rootPath.replace(/\/+$/, "") === folder;
+    })
+  );
+}
+
+function mayRead(uri: string, copyFolders: string[]) {
+  if (isOwnCopy(uri, copyFolders)) return true;
+  const path = plainPath(uri);
+  return path !== null && /^\/(storage|sdcard)\//.test(path);
+}
+
+/**
+ * The path a file address names, or null when it is not a plain absolute path:
+ * percent-escapes are decoded first, so `%2e%2e` counts as `..`.
+ */
+function plainPath(uri: string) {
+  const raw = uri.startsWith("file://") ? uri.slice("file://".length) : uri;
+  let path: string;
+  try {
+    path = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  if (!path.startsWith("/") || path.includes("\\") || path.includes("//")) return null;
+  if (Array.from(path).some((char) => char.charCodeAt(0) < 0x20)) return null;
+  const segments = path.split("/");
+  return segments.some((segment) => segment === "." || segment === "..") ? null : path;
 }

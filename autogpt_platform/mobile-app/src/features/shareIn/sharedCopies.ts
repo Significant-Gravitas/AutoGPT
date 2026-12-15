@@ -6,7 +6,7 @@ import { isOwnCopy } from "./helpers";
 
 /** Deletes the copies a share left in the app's own folders once it is sent or dropped. */
 export function discardSharedCopies(files: PickedFile[]) {
-  const roots = ownFolders();
+  const roots = shareCopyFolders();
   for (const file of files) {
     if (!isOwnCopy(file.uri, roots)) continue;
     try {
@@ -17,7 +17,8 @@ export function discardSharedCopies(files: PickedFile[]) {
   }
 }
 
-function ownFolders() {
+/** Where the share module puts its copies: the cache on Android, the App Group on iOS. */
+export function shareCopyFolders() {
   const roots = [Paths.cache.uri];
   try {
     for (const folder of Object.values(Paths.appleSharedContainers)) {
