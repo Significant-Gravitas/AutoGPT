@@ -30,10 +30,6 @@ from .model import (
 )
 from .titles import collections_by_id, title_field, titles_by_id
 
-# Rows below a deleted one, and ancestors above a new owner, are walked at most
-# this deep; an ownership cycle is refused before it can form.
-MAX_DEPTH = 50
-
 
 async def link_field(
     tx: Any, user_id: str, spec: FieldSpec, *, self_id: str, self_name: str

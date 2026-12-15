@@ -2,6 +2,7 @@ import { useListCollectionRowRelated } from "@/app/api/__generated__/endpoints/c
 import type { RelatedRows } from "@/app/api/__generated__/models/relatedRows";
 import { okData } from "@/app/api/helpers";
 import { Button } from "@/components/atoms/Button/Button";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { fieldValue, type TableRow } from "../../CollectionTable/helpers";
@@ -54,7 +55,9 @@ export function RelatedList({
           Add
         </Button>
       </div>
-      {rows.isError ? (
+      {rows.isLoading ? (
+        <Skeleton className="h-5 w-40" />
+      ) : rows.isError ? (
         <ErrorCard
           context={`the ${related.collection_name} rows linking here`}
           onRetry={() => void rows.refetch()}

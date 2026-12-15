@@ -566,6 +566,41 @@ test("a failed lookup of the rows linking here says so and can be retried", asyn
   ).toBeDefined();
 });
 
+test("the rows linking here show a placeholder while they load", async () => {
+  serve([]);
+  let release = () => {};
+  const asked = new Promise<void>((started) => {
+    server.use(
+      http.get(`${API}/invoices/rows/r1/related`, async () => {
+        started();
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json({
+          rows: [line("l1", "Customs fee")],
+          total: 1,
+        });
+      }),
+    );
+  });
+  const panel = within(await openInvoice());
+
+  try {
+    await asked;
+    const section = await panel.findByRole("region", {
+      name: "Invoice lines linking here",
+    });
+    expect(section.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+    expect(within(section).queryAllByRole("listitem")).toHaveLength(0);
+  } finally {
+    release();
+  }
+
+  expect(
+    await panel.findByRole("button", { name: "Customs fee" }),
+  ).toBeDefined();
+});
+
 test("a note that fails to delete says the delete failed", async () => {
   serve([]);
   server.use(

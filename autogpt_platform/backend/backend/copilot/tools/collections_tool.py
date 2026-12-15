@@ -1,5 +1,6 @@
 """CollectionTool - Otto and experts read and write the user's collections."""
 
+from collections.abc import Iterable
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -30,6 +31,7 @@ from backend.data.collections.model import (
     expert_writer,
 )
 from backend.data.collections.schema import SchemaChange
+from backend.data.collections.titles import UNTITLED, title_text
 from backend.data.db_accessors import collections_db
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
@@ -313,11 +315,16 @@ async def _describe_row(
     )
     if detail is None:
         raise NotFoundError("No such row")
+    collection = await _collection(user_id, args)
+    linking = [
+        await collections_db().get_collection(user_id, cid)
+        for cid in dict.fromkeys(r.collection_id for r in detail.related)
+    ]
     return CollectionsResponse(
         message=f"The row, {len(detail.notes)} notes and its newest changes.",
         session_id=session_id,
         row=detail,
-    ).from_outside(*_detail_outside(detail))
+    ).from_outside(*_detail_outside(detail, collection, [c for c in linking if c]))
 
 
 async def _add_note(
@@ -510,28 +517,107 @@ def _rows_response(
     ).from_outside(*_outside(rows, sent or []), *_outside_names(collection))
 
 
-def _detail_outside(detail: RowDetail) -> list[Any]:
-    """The row as a read declares it, the notes others wrote, and its history
-    but for fields only the owner ever wrote: an owner's accept records a
-    workflow's value under the owner, so the record's writer can't tell."""
-    typed = set(detail.row.typed_fields)
-    owner_text = {str(v) for f, v in detail.row.values.items() if f in typed}
-    for change in detail.history:
-        for name, c in change.changes.items():
-            if name in typed:
-                owner_text |= {str(v) for v in (c.old, c.new) if v is not None}
+def _detail_outside(
+    detail: RowDetail, collection: CollectionInfo, linking: list[CollectionInfo]
+) -> list[Any]:
+    """The row as a read declares it, the notes others wrote, its history but
+    what only the owner wrote, and the names the owner didn't give."""
     parts: list[Any] = [*_outside([detail.row], [])]
     parts += [note.body for note in detail.notes if note.author != OWNER]
+    return parts + _history_outside(detail) + _detail_names(detail, collection, linking)
+
+
+def _history_outside(detail: RowDetail) -> list[Any]:
+    """A row's history but for fields only the owner ever wrote, and the titles
+    those gave it. Typed alone can't tell: a field removed and added again keeps
+    the old one's records, and a link's are other rows' titles."""
+    typed = set(detail.row.typed_fields)
+    mine = {
+        name
+        for name in typed
+        if all(
+            change.writer == OWNER
+            and change.kind in ("created", "changed")
+            and change.changes[name].stored is None
+            for change in detail.history
+            if name in change.changes
+        )
+    }
+    owner_text = {UNTITLED} | _texts(
+        v for f, v in detail.row.values.items() if f in typed
+    )
+    owner_text |= _texts(
+        v
+        for change in detail.history
+        for name, c in change.changes.items()
+        if name in mine
+        for v in (c.old, c.new)
+    )
+    parts: list[Any] = []
     for change in detail.history:
         if change.row_title not in owner_text:
             parts.append(change.row_title)
         parts += [
             v
             for name, c in change.changes.items()
-            if name not in typed
+            if name not in mine
             for v in (c.old, c.new)
         ]
     return parts
+
+
+def _texts(values: Iterable[Any]) -> set[str]:
+    """Each value as text and as the title a history record stores for it."""
+    return {
+        text
+        for v in values
+        if v is not None
+        for text in (str(v), title_text(v))
+        if text
+    }
+
+
+def _detail_names(
+    detail: RowDetail, collection: CollectionInfo, linking: list[CollectionInfo]
+) -> list[Any]:
+    """The field and collection names in a row's detail the owner didn't give;
+    one no field of theirs has now, as a removed field's, counts."""
+    row = detail.row
+    shown = [
+        *row.values,
+        *row.pending,
+        *row.pending_from,
+        *row.links,
+        *row.manual_fields,
+        *row.typed_fields,
+        *(name for change in detail.history for name in change.changes),
+    ]
+    owners = _owner_names(collection)
+    named = {name for name in shown if name not in owners}
+    by_id = {c.id: c for c in linking}
+    for related in detail.related:
+        other = by_id.get(related.collection_id)
+        if other is None or other.named_from_outside:
+            named.add(related.collection_name)
+        owners = _owner_names(other)
+        named |= {
+            name
+            for name in (related.field, related.title_field)
+            if name and name not in owners
+        }
+    return [sorted(named)] if named else []
+
+
+def _owner_names(collection: CollectionInfo | None) -> set[str]:
+    """The names, earlier ones included, of the fields the owner named."""
+    if collection is None:
+        return set()
+    return {
+        name
+        for f in collection.fields
+        if not f.named_from_outside
+        for name in (f.name, *f.aliases)
+    }
 
 
 def _outside(rows: list[CollectionRowRecord], sent: list[Any]) -> list[Any]:
