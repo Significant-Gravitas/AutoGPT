@@ -10,7 +10,20 @@ from mcp.server.fastmcp.exceptions import ToolError
 from backend.api.external.v2 import mcp_calls
 from backend.copilot.limit_tracking import LimitReading
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
+from backend.copilot.tools import TOOL_REGISTRY
 from backend.util import posthog_client
+
+
+def test_no_server_argument_shares_a_name_with_its_tools_own():
+    """The server takes its own arguments off a call before the tool runs, so
+    one the tool also took would never reach it."""
+    clashes = sorted(
+        f"{name}.{argument}"
+        for name, arguments in mcp_calls.SERVER_ARGUMENTS.items()
+        for argument in arguments
+        if argument in TOOL_REGISTRY[name].parameters.get("properties", {})
+    )
+    assert not clashes, clashes
 
 
 @pytest.fixture

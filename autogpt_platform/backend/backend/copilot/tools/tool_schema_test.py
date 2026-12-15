@@ -353,14 +353,20 @@ from ._test_data import make_session
 # 35891b7b78c (95 tools):
 #     merged tree                                 86,893
 #     + headroom                       +300       87,193
+# Re-measured on that PR merged with dev 69e26b333f2 (95 tools):
+#     merged tree                                 86,928
+#     + headroom                       +300       87,228
 # Raised for collections (SECRT-3756), stacked on design_page; only sessions
 # with the collections flag on declare it. Measured on that branch merged with
 # SECRT-3755 at 9d342a64481 (96 tools):
 #     merged tree                                 88,528
 #     + headroom                       +300       88,828
+# Re-measured on that branch merged with dev 69e26b333f2 (96 tools):
+#     merged tree                                 88,563
+#     + headroom                       +300       88,863
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 88_828
+_CHAR_BUDGET = 88_863
 
 
 @pytest.fixture(scope="module")
