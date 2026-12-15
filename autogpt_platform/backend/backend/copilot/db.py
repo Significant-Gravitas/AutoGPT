@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from backend.data import db
 from backend.data.expert_attribution import resolve_attributable_expert
 from backend.data.keyed_writes import answering_a_resend, created_once
+from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import live_resource_access_barrier
 from backend.util.exceptions import (
     ExpertNotFoundError,
@@ -356,17 +357,21 @@ async def create_chat_session(
     resend of this call, made when its answer was lost, finds the chat its
     first send made and answers with it (`created_once`), where it would
     otherwise be refused on the id. Only a chat in the scope this call names
-    is its own: a chat under the id in another organization, team or expert
-    was made by another create, which this one is refused against on the id,
-    as before."""
+    is its own, the scope as the database stores it (a personal organization
+    named without a team is its default team): a chat under the id in another
+    organization, team or expert was made by another create, which this one
+    is refused against on the id, as before."""
 
     async def made() -> ChatSessionInfo | None:
+        stored_org, stored_team = await canonical_personal_scope(
+            organization_id or None, team_id or None
+        )
         chat = await PrismaChatSession.prisma().find_first(
             where={
                 "id": session_id,
                 "userId": user_id,
-                "organizationId": organization_id or None,
-                "teamId": team_id or None,
+                "organizationId": stored_org,
+                "teamId": stored_team,
                 "expertId": expert_id or None,
             }
         )
