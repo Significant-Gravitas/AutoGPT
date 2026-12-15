@@ -5,6 +5,24 @@
 # (AGENTS.md, "Untrusted GitHub text") and notifies each new one once.
 
 INJ_NOTIFY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/notify.sh"
+INJ_LOG_DIR="${ORCHESTRATOR_REPORTS_DIR:-$HOME/.claude/orchestrator-reports}"
+
+# injection_report_log SESSION_ID → the agent's report log path; empty for an id that
+# isn't a plain UUID-like token, so a state-file value can't point outside the log dir.
+injection_report_log() {
+  [[ "${1:-}" =~ ^[A-Za-z0-9-]+$ ]] && echo "$INJ_LOG_DIR/$1.log"
+  true
+}
+
+# agent_report_text AGENT_JSON PANE_TEXT → the pane text followed by the agent's report
+# log, the durable record for reports that scrolled out of the captured pane history.
+agent_report_text() {
+  local log
+  log=$(injection_report_log "$(echo "$1" | jq -r '.session_id // ""')")
+  printf '%s\n' "$2"
+  [ -n "$log" ] && [ -f "$log" ] && cat "$log"
+  true
+}
 
 # Pane text on stdin → JSON array of reports; always succeeds, "[]" when none.
 # Skips the rule's own template echoed from the objective, and keeps only plain

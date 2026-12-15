@@ -25,14 +25,24 @@ SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=injection-reports.sh
 . "$SCRIPTS_DIR/injection-reports.sh"
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
-KNOWN=$(jq -c --arg w "$WINDOW" '[.agents[] | select(.window == $w) | .injection_reports // []] | add // []' \
-  "$STATE_FILE" 2>/dev/null || echo "[]")
-FOUND=$(tmux capture-pane -t "$WINDOW" -p -S -500 2>/dev/null | find_injection_reports || echo "[]")
+AGENT=$(jq -c --arg w "$WINDOW" 'first(.agents[] | select(.window == $w)) // {}' "$STATE_FILE" 2>/dev/null || echo "{}")
+[ -n "$AGENT" ] || AGENT="{}"
+KNOWN=$(echo "$AGENT" | jq -c '.injection_reports // []')
+PANE=$(tmux capture-pane -t "$WINDOW" -p -J -S -500 2>/dev/null || echo "")
+FOUND=$(agent_report_text "$AGENT" "$PANE" | find_injection_reports || echo "[]")
 notify_new_injection_reports "$WINDOW" "$KNOWN" "$FOUND"
 if [ -f "$STATE_FILE" ] && [ "$FOUND" != "[]" ]; then
-  jq --arg w "$WINDOW" --argjson r "$(merge_injection_reports "$KNOWN" "$FOUND")" \
-    '(.agents[] | select(.window == $w) | .injection_reports) = $r' \
-    "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+  # Own temp file: poll-cycle.sh may run at the same time, and its EXIT trap removes
+  # ${STATE_FILE}.tmp. A failed write is reported, never fatal: the recycle goes on.
+  STATE_TMP=$(mktemp "${STATE_FILE}.recycle.XXXXXX")
+  if jq --arg w "$WINDOW" --argjson r "$(merge_injection_reports "$KNOWN" "$FOUND")" \
+       '(.agents[] | select(.window == $w) | .injection_reports) = $r' \
+       "$STATE_FILE" > "$STATE_TMP" && mv "$STATE_TMP" "$STATE_FILE"; then
+    :
+  else
+    echo "[recycle-agent] WARNING: could not record injection reports for $WINDOW" >&2
+    rm -f "$STATE_TMP"
+  fi
 fi
 
 # Kill the tmux window (ignore error — may already be gone)
