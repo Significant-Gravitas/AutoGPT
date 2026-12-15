@@ -11,7 +11,7 @@ without joining the team.
 import asyncio
 import contextlib
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -26,6 +26,7 @@ from backend.api.features.integrations import shared_credentials_routes as route
 from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import member_removal, team_db
 from backend.data import shared_credential_access as access
+from backend.data import tenancy
 from backend.data.account_erasure.database import delete_rows
 from backend.data.account_erasure.marketplace import delete_marketplace
 from backend.data.account_erasure.preflight import load_subject
@@ -428,6 +429,10 @@ async def test_no_connection_outlives_a_team_deleted_mid_change(
         return owner_type
 
     mocker.patch.object(access, "_require_manager", check_then_wait)
+    # The change holds the team's lock for its whole 5 s wait, as long as a
+    # change waits for its locks before answering busy: the deletion waits
+    # here as long as it needs to (`tenancy.CHANGE_LOCK_TIMEOUT`).
+    mocker.patch.object(tenancy, "CHANGE_LOCK_TIMEOUT", timedelta(seconds=30))
 
     async def delete_the_team():
         await asyncio.wait_for(checked.wait(), timeout=10)

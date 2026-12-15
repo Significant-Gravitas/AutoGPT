@@ -441,6 +441,39 @@ class RequestSlotUnavailableError(Exception):
     asking again shortly is safe (HTTP 503)."""
 
 
+ORGANIZATION_BUSY_MESSAGE = (
+    "This organization is busy right now. Try again in a moment."
+)
+
+
+class OrganizationBusyError(Exception):
+    """A membership, role, team or organization change waited out its bound
+    for the locks it takes (`backend.data.tenancy.CHANGE_LOCK_TIMEOUT`):
+    writes in the organization were holding them. Nothing was changed, its
+    transaction is rolled back, so asking again shortly is safe (HTTP 503).
+    Its message is written for the person who made the change."""
+
+    def __init__(self, message: str = ORGANIZATION_BUSY_MESSAGE):
+        super().__init__(message)
+
+
+REMOVAL_UNFINISHED_MESSAGE = (
+    "This removal didn't finish. Contact support to restore the membership."
+)
+
+
+class RemovalUnfinishedError(Exception):
+    """A member's removal failed after their part was cleared, and their
+    membership couldn't be given back while the organization stayed busy:
+    it is left suspended (`backend.api.features.orgs.member_removal`). A
+    removal starts only from an active membership, so asking again can't
+    finish it; support can give the membership back (HTTP 500). Its message
+    is written for the person who made the change."""
+
+    def __init__(self, message: str = REMOVAL_UNFINISHED_MESSAGE):
+        super().__init__(message)
+
+
 class ScopeLocksBusyError(DatabaseError):
     """A call outside a request waited too long for a lock its check needs
     (`backend.data.tenancy.OUTSIDE_REQUEST_LOCK_TIMEOUT`): a membership,

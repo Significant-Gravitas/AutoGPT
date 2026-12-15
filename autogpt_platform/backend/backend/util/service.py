@@ -42,7 +42,7 @@ from tenacity.stop import stop_base
 import backend.util.exceptions as exceptions
 from backend.api.utils.validation_errors import describe_validation_error
 from backend.data import redis_client
-from backend.data.db_errors import DatabaseConnectionError
+from backend.data.db_errors import DatabaseConnectionError, DatabasePoolBusyError
 from backend.monitoring.instrumentation import instrument_fastapi
 from backend.util import tracing
 from backend.util.json import to_dict
@@ -84,6 +84,11 @@ rpc_client_keepalive_expiry_seconds = rpc_server_keepalive_seconds / 2
 # write retrying for the whole budget above, each try holding one of the
 # database manager's slots while it waits.
 SCOPE_LOCKS_BUSY_ATTEMPTS = 3
+# How long the RPC server, told to stop, keeps answering the calls it has
+# before it cuts them: past the 30 s a checked write's transaction may last
+# (`backend.data.db.TRANSACTION_TIMEOUT`), and under the pod's grace period,
+# which also covers the pause before the signal (the infra repo's preStop).
+RPC_GRACEFUL_SHUTDOWN_SECONDS = 45
 ROUTED_CALL_ATTEMPTS = 3
 ROUTED_CALL_RETRY_WAIT_SECONDS = 0.25
 ROUTED_CALL_CONNECT_TIMEOUT_SECONDS = 2.0
@@ -533,6 +538,13 @@ class AppService(BaseAppService, ABC):
         app.add_exception_handler(
             exceptions.MissingConfigError, cls._handle_internal_http_error(503)
         )
+        # A change that waited out its bound for its locks: nothing changed,
+        # and the person who made it is told to try again (logged where raised).
+        # An answer, not "ask again": the client doesn't send it again.
+        app.add_exception_handler(
+            exceptions.OrganizationBusyError,
+            cls._handle_internal_http_error(503, log_error=False),
+        )
         # A health check's failure, which logs itself when raised.
         app.add_exception_handler(
             UnhealthyServiceError, cls._handle_internal_http_error(503, log_error=False)
@@ -551,6 +563,7 @@ class AppService(BaseAppService, ABC):
                 host=api_host,
                 port=self.get_port(),
                 timeout_keep_alive=rpc_server_keepalive_seconds,
+                timeout_graceful_shutdown=RPC_GRACEFUL_SHUTDOWN_SECONDS,
                 log_config=None,  # Explicitly None to avoid uvicorn replacing the logger.
                 log_level=self.log_level,
             )
@@ -638,6 +651,14 @@ class AppService(BaseAppService, ABC):
         """A method to check the health of the process."""
         return "OK"
 
+    async def _readiness(self) -> str:
+        """The health check the routes answer: failed from the moment the
+        server is told to stop (`_self_terminate`), so it leaves rotation
+        while it finishes the calls it has."""
+        if self._shutting_down:
+            raise UnhealthyServiceError("Shutting down", log=False)
+        return await self.health_check()
+
     def run(self):
         sentry_init()
         super().run()
@@ -691,9 +712,9 @@ class AppService(BaseAppService, ABC):
                     self._create_fastapi_endpoint(attr),
                     methods=["POST"],
                 )
-        app.add_api_route("/health_check", self.health_check, methods=["POST", "GET"])
+        app.add_api_route("/health_check", self._readiness, methods=["POST", "GET"])
         app.add_api_route(
-            "/health_check_async", self.health_check, methods=["POST", "GET"]
+            "/health_check_async", self._readiness, methods=["POST", "GET"]
         )
         self._register_exception_handlers(app)
         for middleware in self.call_middleware:
@@ -1426,14 +1447,18 @@ def _loaded_backend_error_class(
 
 class _ScopeLocksBusyAttempts(stop_base):
     """Stops a call's retries once ``SCOPE_LOCKS_BUSY_ATTEMPTS`` of its attempts
-    have ended in `ScopeLocksBusyError`."""
+    have ended busy: on a lock a change held (`ScopeLocksBusyError`), or with
+    no pooled connection free (`DatabasePoolBusyError`). Each such attempt held
+    the server for its whole wait, so asking on and on would keep up the load
+    that made it busy."""
 
     def __init__(self) -> None:
         self.busy = 0
 
     def __call__(self, retry_state: RetryCallState) -> bool:
         if retry_state.outcome is not None and isinstance(
-            retry_state.outcome.exception(), exceptions.ScopeLocksBusyError
+            retry_state.outcome.exception(),
+            (exceptions.ScopeLocksBusyError, DatabasePoolBusyError),
         ):
             self.busy += 1
         return self.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS

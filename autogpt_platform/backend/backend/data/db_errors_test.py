@@ -17,7 +17,7 @@ import pytest
 from prisma.errors import DataError, PrismaError, RawQueryError, UniqueViolationError
 
 from backend.data import db
-from backend.data.db_errors import DatabaseConnectionError
+from backend.data.db_errors import DatabaseConnectionError, DatabasePoolBusyError
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.util import retry as retry_module
 from backend.util import service as service_module
@@ -93,6 +93,12 @@ QUOTES_TERMINATED = _query_failed(
     "22023", f'time zone "{_LOOKS_TERMINATED}" not recognized', "ERROR"
 )
 DUPLICATE = _engine_error("P2002", "Unique constraint failed on the fields: (`id`)")
+POOL_WAITED_OUT = _engine_error(
+    "P2024",
+    "Timed out fetching a new connection from the connection pool. "
+    "(Current connection pool timeout: 10, connection limit: 5)",
+    {"connection_limit": 5, "timeout": 10},
+)
 NO_ROW = {"data": {"result": None}}
 
 
@@ -162,6 +168,8 @@ NO_ROW = {"data": {"result": None}}
             id="statement-timeout-raw",
         ),
         pytest.param(DUPLICATE, UniqueViolationError, id="P2002-null-meta"),
+        # No connection came free: the query never ran.
+        pytest.param(POOL_WAITED_OUT, DatabasePoolBusyError, id="P2024"),
     ],
 )
 async def test_a_query_raises_what_the_engine_answered(answer, raised):
@@ -190,6 +198,9 @@ async def test_an_answer_without_errors_is_returned_as_before():
         # dead pooled connection back (P1017), and the next one a new connection.
         pytest.param([TERMINATED_RAW, CLOSED], id="backend-terminated-raw"),
         pytest.param([TERMINATED_IN_GERMAN, CLOSED], id="backend-terminated-german"),
+        # Not dropped, but never run: the pool had no connection free for it,
+        # and the manager answers it as busy.
+        pytest.param([POOL_WAITED_OUT], id="P2024"),
     ],
 )
 async def test_the_database_manager_client_retries_a_query_the_database_dropped(
@@ -208,6 +219,24 @@ async def test_the_database_manager_client_retries_a_query_the_database_dropped(
     failures = [r for r in service_logs if "failed" in r.getMessage()]
     assert [r.levelno for r in failures] == [logging.WARNING] * len(dropped)
     assert all(r.exc_info is None for r in failures)
+
+
+async def test_the_database_manager_client_stops_asking_a_busy_pool_after_a_few_tries(
+    monkeypatch, no_retry_wait
+):
+    """Each try that finds no pooled connection held the manager for the
+    pool's whole wait: the client asks again only a few times
+    (`SCOPE_LOCKS_BUSY_ATTEMPTS`), as for a busy lock, and then raises."""
+    busy_pool = [POOL_WAITED_OUT] * (service_module.SCOPE_LOCKS_BUSY_ATTEMPTS + 2)
+
+    async with _database_manager_answering(monkeypatch, *busy_pool, NO_ROW) as (
+        client,
+        statuses,
+    ):
+        with pytest.raises(DatabasePoolBusyError):
+            await client.is_auth_session_active("session-1", "user-1")
+
+    assert statuses == [503] * service_module.SCOPE_LOCKS_BUSY_ATTEMPTS
 
 
 @pytest.mark.parametrize(

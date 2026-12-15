@@ -15,6 +15,7 @@ import pytest
 from prometheus_client import REGISTRY
 
 from backend.data import db_errors
+from backend.data.db import TRANSACTION_TIMEOUT
 from backend.util import retry as retry_module
 from backend.util import service as service_module
 from backend.util.exceptions import ScopeLocksBusyError
@@ -351,6 +352,61 @@ async def test_the_calls_in_flight_are_counted_when_the_server_is_told_to_stop()
         "left in flight": [],
         "gauge after": 0,
     }
+
+
+@pytest.mark.asyncio
+async def test_a_server_told_to_stop_fails_its_health_check(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Told to stop, the server's health check fails at once, so it leaves
+    rotation while it finishes the calls it has."""
+    monkeypatch.setattr(
+        service_module, "report_calls_in_flight_at_shutdown", lambda *_args: None
+    )
+    monkeypatch.setattr(service_module, "stop_retry_loops", lambda: None)
+    service = _MeteredService()
+    service.http_server = MagicMock()
+
+    async with _served(service) as client:
+        before = await client.get("/health_check")
+        service._self_terminate(signal.SIGTERM, None)
+        after = await client.get("/health_check")
+        after_async = await client.get("/health_check_async")
+
+    assert [before.status_code, after.status_code, after_async.status_code] == [
+        200,
+        503,
+        503,
+    ]
+
+
+def test_the_server_drains_its_calls_for_a_bounded_time(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Told to stop, the server answers the calls it has for at most the
+    drain's bound, which outlasts a checked write's transaction."""
+    configs: list[dict[str, Any]] = []
+
+    def config(*_args: Any, **kwargs: Any) -> MagicMock:
+        configs.append(kwargs)
+        return MagicMock()
+
+    monkeypatch.setattr(service_module.uvicorn, "Config", config)
+    monkeypatch.setattr(service_module.uvicorn, "Server", MagicMock())
+    service = _MeteredService()
+    monkeypatch.setattr(service, "run_and_wait", lambda _serving: None)
+    monkeypatch.setattr(service, "cleanup", lambda: None)
+    service.fastapi_app = MagicMock()
+
+    service._AppService__start_fastapi()  # type: ignore[attr-defined]
+
+    assert [c["timeout_graceful_shutdown"] for c in configs] == [
+        service_module.RPC_GRACEFUL_SHUTDOWN_SECONDS
+    ]
+    assert (
+        service_module.RPC_GRACEFUL_SHUTDOWN_SECONDS
+        > TRANSACTION_TIMEOUT.total_seconds()
+    )
 
 
 def test_sigterm_reports_the_calls_still_in_flight(monkeypatch: pytest.MonkeyPatch):
