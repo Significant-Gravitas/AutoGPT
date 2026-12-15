@@ -8003,7 +8003,7 @@ async def test_a_routine_create_sent_again_for_an_expert_since_archived_is_refus
     first = await send()
     await experts_db.archive_expert(test_user.id, hired.expert.id)
 
-    with pytest.raises(RoutineNotFoundError):
+    with pytest.raises(routines.RoutineNotFoundError):
         await send()
     assert first.id == key
 
