@@ -73,6 +73,15 @@ async def _timed(coro):
     return result, time.monotonic() - started
 
 
+@pytest.fixture(autouse=True)
+def no_image_or_embedding_work(mocker: MockerFixture):
+    """Creating a library agent starts an unawaited image generation task and an
+    embedding refresh. Neither is what this file reads, and the task would run on
+    past the test that started it."""
+    mocker.patch.object(library_db, "add_generated_agent_image")
+    mocker.patch.object(library_db, "schedule_library_agent_embedding")
+
+
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("mode", ["healthy", "hangs", "errors"])
 async def test_library_and_home_reads_do_not_wait_on_the_scheduler(
@@ -295,7 +304,7 @@ async def test_batch_read_clears_picked_files_in_a_sub_agent_the_reader_does_not
     [agent] = await library_db.create_library_agent(
         caller, reader.id, create_library_agents_for_sub_graphs=False
     )
-    built = mocker.spy(graph_db, "graph_model_sharing_sub_graphs")
+    built = mocker.spy(graph_db, "graph_model_reusing_sub_graph_models")
 
     await _get_many.get_library_agents_by_ids([agent.id], reader.id)
 

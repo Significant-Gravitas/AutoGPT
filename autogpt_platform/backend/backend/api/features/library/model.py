@@ -378,7 +378,7 @@ class LibraryAgent(pydantic.BaseModel):
         """
         Factory method that constructs a LibraryAgent from a Prisma LibraryAgent
         model instance. A caller reading several agents passes `graph`, built by
-        `graph_model_sharing_sub_graphs`, instead of `sub_graphs`.
+        `graph_model_reusing_sub_graph_models`, instead of `sub_graphs`.
         """
         if not agent.AgentGraph:
             raise ValueError("Associated Agent record is required.")
@@ -392,6 +392,13 @@ class LibraryAgent(pydantic.BaseModel):
                 # marketplace): its input defaults mustn't carry the owner's
                 # picked files or the credentials embedded in them.
                 graph.clear_auto_credentials()
+        elif (graph.id, graph.version) != (
+            agent.agentGraphId,
+            agent.agentGraphVersion,
+        ):
+            # Every field below is read off `graph`, so the wrong one would
+            # describe another workflow under this agent's name.
+            raise ValueError("The graph passed is not this library agent's graph")
 
         created_at = agent.createdAt
 

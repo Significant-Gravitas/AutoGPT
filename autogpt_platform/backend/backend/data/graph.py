@@ -342,7 +342,7 @@ class BaseGraph(GraphBaseMeta):
 
     nodes: list[Node] = Field(default_factory=list)
     links: list[Link] = Field(default_factory=list)
-    # Set on a sub-graph model several graphs share (`graph_model_sharing_sub_graphs`).
+    # Set on a sub-graph model several graphs share (`graph_model_reusing_sub_graph_models`).
     _shared_memo: _SharedSubGraphMemo | None = PrivateAttr(default=None)
 
     @computed_field
@@ -2153,24 +2153,24 @@ async def _sub_graph_ids_named_by(graph_id: str) -> set[str]:
     }
 
 
-def graph_model_sharing_sub_graphs(
+def graph_model_reusing_sub_graph_models(
     graph: AgentGraph,
     sub_graphs: Sequence[AgentGraph],
-    shared_sub_graphs: dict[tuple[str, int, str], GraphModel],
+    converted_sub_graphs: dict[tuple[str, int, str], GraphModel],
     user_id: str,
 ) -> GraphModel:
     """One of several graphs read together, with its *sub_graphs*, as *user_id*
     sees it. Each sub-graph is converted once for all of them: pass every call
-    the same, initially empty, *shared_sub_graphs*. A shared model must not be
-    edited."""
+    the same, initially empty, *converted_sub_graphs*. A model it hands back to
+    more than one caller must not be edited."""
     model = _graph_model_seen_by(graph, user_id)
     for sub_graph in sub_graphs:
         key = (sub_graph.id, sub_graph.version, sub_graph.userId)
-        if key not in shared_sub_graphs:
+        if key not in converted_sub_graphs:
             shared = _graph_model_seen_by(sub_graph, user_id)
             shared._shared_memo = _SharedSubGraphMemo()
-            shared_sub_graphs[key] = shared
-        model.sub_graphs.append(shared_sub_graphs[key])
+            converted_sub_graphs[key] = shared
+        model.sub_graphs.append(converted_sub_graphs[key])
     return model
 
 
@@ -2312,9 +2312,9 @@ async def get_graph_all_versions(
     if not include_subgraphs:
         return [_graph_model_seen_by(graph, user_id) for graph in graph_versions]
     # Versions often name the same sub-graph; each is converted once for all.
-    shared_sub_graphs: dict[tuple[str, int, str], GraphModel] = {}
+    converted_sub_graphs: dict[tuple[str, int, str], GraphModel] = {}
     return [
-        graph_model_sharing_sub_graphs(graph, subs, shared_sub_graphs, user_id)
+        graph_model_reusing_sub_graph_models(graph, subs, converted_sub_graphs, user_id)
         for graph, subs in zip(
             graph_versions, await get_sub_graphs_of_each(graph_versions)
         )
