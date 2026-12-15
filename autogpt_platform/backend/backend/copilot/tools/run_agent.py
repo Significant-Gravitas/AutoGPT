@@ -30,6 +30,7 @@ from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tracking import track_chat_outcome
 from backend.copilot.tree import charge_credits
 from backend.data.db_accessors import (
+    LiveResourceAccessRevoked,
     execution_db,
     graph_db,
     library_db,
@@ -55,6 +56,7 @@ from backend.util.exceptions import (
     GraphValidationError,
     InvalidInputError,
     MissingConfigError,
+    NotAuthorizedError,
     NotFoundError,
     UserPaywalledError,
 )
@@ -1544,11 +1546,12 @@ class RunAgentTool(BaseTool):
                 emit_tool_display_name(library_agent.name)
                 return library_agent, result, False
 
-            # Nothing is held across the scheduler call. The library attach is
-            # checked in its own call, under the workflow's attachment lock
-            # (`create_library_agent`, on `SCOPED_WRITES`), and the scheduler
-            # checks the access once more just before it writes the job
-            # (`add_graph_execution_schedule`).
+            # Nothing is held across the scheduler call. A new library entry
+            # is checked in its own call, under the workflow's attachment lock
+            # (`create_library_agent`, on `SCOPED_WRITES`); a reused one writes
+            # nothing, so on that path the scheduler's checks are the gate: its
+            # validation, and its check of the creator's access just before it
+            # writes the job (`add_graph_execution_schedule`).
             library_agent, result, duplicate = await attach_and_schedule()
             if duplicate:
                 return ExecutionStartedResponse(
@@ -1587,6 +1590,18 @@ class RunAgentTool(BaseTool):
             # replacement, so it goes to the user as it is.
             return ErrorResponse(
                 message=str(e), error="step_disabled", session_id=session_id
+            ).from_outside()
+        except NotAuthorizedError as e:
+            if isinstance(e, LiveResourceAccessRevoked):
+                # A write refused in its own call names only why: answered
+                # as any other failure.
+                raise
+            # The scheduler's check of the creator's access refused the
+            # schedule. Its message is written for the person, so it goes to
+            # them as it is, not as a failure to look into.
+            logger.info("Schedule refused: %s", e)
+            return ErrorResponse(
+                message=str(e), error="not_authorized", session_id=session_id
             ).from_outside()
 
         # Convert next_run_time to user timezone for display

@@ -281,7 +281,7 @@ async def _handle_guarded(
                 )
                 await fail_pass(scoped, pass_error(phase, "refused"))
                 return
-            await _handle_under_guard(allowed, bp, input_bundle, phase, rows)
+            await _handle_under_guard(allowed, scoped, input_bundle, phase, rows)
     except Exception:
         logger.exception(
             "Dream batch handler crashed for pass=%s phase=%s", bp.pass_id, phase

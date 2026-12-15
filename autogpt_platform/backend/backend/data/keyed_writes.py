@@ -23,7 +23,22 @@ Some writes can't tell a resend from a second request by their key alone: a
 chat message whose id is also the key that drops a browser's second click,
 and a delete, which a resend finds already done. Those ask whether the call
 they answer is a resend (`answering_a_resend`): on a resend, "already there"
-and "already gone" are the call's own first send, and answer as it did."""
+and "already gone" are the call's own first send, and answer as it did.
+
+What a caller and a write rely on, in one place:
+
+- A key is minted once for the one write it means, before its first send,
+  and sent with every resend; never reused for another write. A save mints
+  its messages' ids for that save only
+  (`backend.copilot.model._save_session_to_db`).
+- A create looks its key up before it checks and writes (`created_once`),
+  unless it checks nothing first (`inserted_once`).
+- Work a call starts and leaves running once answered starts as a first send
+  (`backend.data.db_accessors.context_without_live_leases`); started any
+  other way, it keeps the call's attempt.
+- Attempt 2 can be a first send, when the first attempt never connected
+  (`answering_a_resend`): a row found under the key is then taken for the
+  call's own."""
 
 from collections.abc import Awaitable, Callable
 from typing import TypeVar

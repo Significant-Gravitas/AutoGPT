@@ -13,6 +13,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from typing import LiteralString
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -73,13 +74,31 @@ async def held_exclusively(
     """Hold the exclusive side of *key* in a transaction of its own, as a
     membership change, or a workflow's run being deleted, does, until the
     yielded call commits it."""
+    async with _held(
+        key, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+    ) as commit:
+        yield commit
+
+
+@asynccontextmanager
+async def held_shared(key: str) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+    """Hold the shared side of *key* in a transaction of its own, as an open
+    live check does, until the yielded call commits it."""
+    async with _held(
+        key, "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    ) as commit:
+        yield commit
+
+
+@asynccontextmanager
+async def _held(
+    key: str, take: LiteralString
+) -> AsyncIterator[Callable[[], Awaitable[None]]]:
     held, release = asyncio.Event(), asyncio.Event()
 
     async def hold() -> None:
         async with prisma.tx(timeout=LOCK_HOLD) as tx:
-            await tx.execute_raw(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key
-            )
+            await tx.execute_raw(take, key)
             held.set()
             await release.wait()
 
