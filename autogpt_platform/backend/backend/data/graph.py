@@ -67,7 +67,11 @@ from backend.util.json import SafeJson, dumps
 from backend.util.models import Pagination
 from backend.util.request import parse_url
 from backend.util.text import split_camelcase
-from backend.util.text_limits import MAX_GRAPH_NAME_LENGTH, MAX_INSTRUCTIONS_LENGTH
+from backend.util.text_limits import (
+    MAX_GRAPH_NAME_LENGTH,
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_LIST_ENTRIES,
+)
 
 from .block import BlockInput
 from .db import BaseDbModel, execute_raw_with_schema, query_raw_with_schema, transaction
@@ -318,6 +322,9 @@ GRAPH_TEXT_MAX_LENGTHS = {
     "description": MAX_INSTRUCTIONS_LENGTH,
     "instructions": MAX_INSTRUCTIONS_LENGTH,
 }
+
+# Each sub-graph a save carries is written, and gets a library entry, on its own.
+MAX_SUB_GRAPHS_PER_SAVE = MAX_LIST_ENTRIES
 
 
 class GraphBaseMeta(BaseDbModel):
@@ -2251,6 +2258,24 @@ async def is_graph_version_owner(graph_id: str, version: int, user_id: str) -> b
     )
 
 
+async def get_owned_graph_organizations(
+    user_id: str, graph_ids: list[str]
+) -> dict[str, str | None]:
+    """The organization of the version of each of these graphs that
+    ``get_graph(version=None)`` gives its owner, in one read of the tags.
+
+    Graphs the user has no version of are left out.
+    """
+    if not graph_ids:
+        return {}
+    graphs = await AgentGraph.prisma().find_many(
+        where={"id": {"in": graph_ids}, "userId": user_id},
+        order=_active_else_newest_order(None),
+        distinct=["id"],
+    )
+    return {graph.id: graph.organizationId for graph in graphs}
+
+
 async def assert_graph_within(
     graph_id: str, user_id: str, organization_ids: Collection[str | None]
 ) -> None:
@@ -2887,6 +2912,11 @@ async def __create_graph(
     organization_id: str | None = None,
     team_id: str | None = None,
 ):
+    if len(graph.sub_graphs) > MAX_SUB_GRAPHS_PER_SAVE:
+        raise ValueError(
+            "Workflow has too many sub-workflows: "
+            f"at most {MAX_SUB_GRAPHS_PER_SAVE} are allowed"
+        )
     graphs = [graph] + graph.sub_graphs
     for g in graphs:
         g.links = dedupe_links(g.links)

@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -43,6 +44,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import RateLimitUnavailable, SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools import models as tool_models
+from backend.copilot.tools._test_data import setup_test_data
 from backend.copilot.tools.base import CARD_HINTS
 from backend.copilot.tools.models import (
     AgentOutputResponse,
@@ -90,6 +92,8 @@ def no_tenancy_lookups(mocker: pytest_mock.MockerFixture) -> mock.AsyncMock:
 
 
 usage_snapshot = usage_activation_fixtures.usage_snapshot
+# Re-exported so pytest finds the session-scoped fixture of a user in the DB.
+setup_test_data = setup_test_data
 
 
 async def test_the_server_carries_every_opted_in_tool_with_its_scopes():
@@ -108,6 +112,20 @@ async def test_the_server_carries_every_opted_in_tool_with_its_scopes():
     for name, tool in registered.items():
         expected = [p.value for p in (TOOL_REGISTRY[name].allow_external_use[1] or [])]
         assert (tool.meta or {}).get(META_KEY_REQUIRED_SCOPES) == expected
+
+
+async def test_the_instructions_name_only_tools_the_server_exposes():
+    """A client adds them to every chat, so a tool they name that it can't
+    call sends its model looking for one. Every snake_case word in them is
+    read as a tool name, so a renamed, removed or misspelled tool fails here."""
+    server = create_mcp_server()
+    exposed = {t.name for t in await FastMCP.list_tools(server)}
+    instructions = server.instructions or ""
+
+    named = set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", instructions))
+
+    assert {"get_agent_building_guide", "run_agent", "view_agent_output"} <= named
+    assert named <= exposed, f"named but not exposed: {sorted(named - exposed)}"
 
 
 async def test_the_advertised_schema_names_required_arguments_and_nothing_extra():
@@ -359,6 +377,8 @@ ROLE_CHECKED_TOOLS = {
     "delete_preset",
     "list_schedules",
     "delete_schedule",
+    "pause_schedule",
+    "resume_schedule",
     "run_agent",
     "setup_agent_webhook_trigger",
     "view_agent_output",
@@ -527,6 +547,48 @@ async def test_a_branch_needs_the_permission_for_what_it_does(
     assert f"Missing required permission(s): {missing}" in result.content[0].text
 
 
+@pytest.mark.parametrize(
+    "tool_name, scopes, missing",
+    [
+        ("pause_schedule", [APIKeyPermission.WRITE_SCHEDULE], None),
+        ("pause_schedule", [APIKeyPermission.READ_SCHEDULE], "WRITE_SCHEDULE"),
+        (
+            "resume_schedule",
+            [APIKeyPermission.WRITE_SCHEDULE, APIKeyPermission.RUN_AGENT],
+            None,
+        ),
+        # A resumed schedule starts runs again, as a new one does.
+        ("resume_schedule", [APIKeyPermission.WRITE_SCHEDULE], "RUN_AGENT"),
+        ("resume_schedule", [APIKeyPermission.RUN_AGENT], "WRITE_SCHEDULE"),
+    ],
+)
+async def test_pausing_and_resuming_a_schedule_need_the_permissions_for_it(
+    mocker: pytest_mock.MockerFixture,
+    tool_name: str,
+    scopes: list[APIKeyPermission],
+    missing: str | None,
+):
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(*scopes),
+    )
+    run = mocker.patch.object(
+        type(TOOL_REGISTRY[tool_name]),
+        "_execute",
+        new_callable=mock.AsyncMock,
+        return_value=ErrorResponse(message="stub", session_id=None),
+    )
+
+    result = await _call(tool_name, {"schedule_id": "sched-1"})
+
+    if missing is None:
+        run.assert_awaited_once()
+    else:
+        run.assert_not_called()
+        assert result.isError
+        assert f"Missing required permission(s): {missing}" in result.content[0].text
+
+
 async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
     mocker: pytest_mock.MockerFixture,
 ):
@@ -546,6 +608,24 @@ async def test_an_id_in_another_organization_stops_the_call_before_the_tool(
     assert result.isError
     assert "Folder 'folder-1' not found" in result.content[0].text
     library.return_value.get_folder.assert_awaited_once_with("folder-1", "user-1")
+
+
+async def test_a_list_longer_than_the_tool_takes_stops_the_call_unread(
+    mocker: pytest_mock.MockerFixture,
+):
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(APIKeyPermission.WRITE_LIBRARY),
+    )
+    library = mocker.patch("backend.api.external.v2.mcp_tenancy.library_db")
+    run = mocker.patch.object(type(TOOL_REGISTRY["move_agents_to_folder"]), "_execute")
+
+    result = await _call("move_agents_to_folder", {"agent_ids": ["agent-1"] * 101})
+
+    run.assert_not_called()
+    library.assert_not_called()
+    assert result.isError
+    assert "agent_ids takes at most 100 ids" in result.content[0].text
 
 
 @pytest.mark.parametrize(
@@ -789,6 +869,54 @@ async def test_platform_info_reaches_a_client_without_ottos_instructions(
     assert ("Pro plan" if billing else "Billing is not enabled") in reply["message"]
     for phrase in ("OpenRouter", "Claude SDK", "only mention", "Never direct"):
         assert phrase not in reply["message"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "filename",
+    ["notes.txt", "build_state.json"],
+    ids=["a file", "a name Otto keeps for its own working file"],
+)
+async def test_a_file_one_mcp_call_saves_is_found_by_name_in_the_next(
+    mocker: pytest_mock.MockerFixture,
+    no_tenancy_lookups: mock.AsyncMock,
+    setup_test_data: dict[str, Any],
+    filename: str,
+):
+    """Each MCP call runs in a session made for it alone, so a path can't
+    depend on that session: a name one call saves is the same file to the
+    next, as it is to the v2 files API. The client chose the name, so it is
+    listed even when Otto uses the same name for a working file."""
+    user_id = setup_test_data["user"].id
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=_token(
+            APIKeyPermission.READ_FILES, APIKeyPermission.WRITE_FILES
+        ).model_copy(update={"client_id": user_id}),
+    )
+    mocker.patch.object(
+        TOOL_LIMITERS["write_workspace_file"], "check", new_callable=mock.AsyncMock
+    )
+    path = f"/mcp-{uuid.uuid4().hex[:8]}/{filename}"
+
+    saved = await _call(
+        "write_workspace_file",
+        {"filename": filename, "path": path, "content": "kept"},
+    )
+    read = await _call("read_workspace_file", {"path": path})
+    listed = await _call("list_workspace_files", {})
+    removed = await _call("delete_workspace_file", {"path": path})
+    gone = await _call("read_workspace_file", {"path": path})
+
+    assert not saved.isError, saved.content[0].text
+    written = json.loads(saved.content[0].text)
+    assert written["path"] == path
+    assert not read.isError, read.content[0].text
+    assert json.loads(read.content[0].text)["content"] == "kept"
+    files = json.loads(listed.content[0].text)["files"]
+    assert written["file_id"] in [f["file_id"] for f in files]
+    assert not removed.isError, removed.content[0].text
+    assert gone.isError, gone.content[0].text
 
 
 async def test_a_tool_called_over_mcp_runs_without_waiting_for_an_approval(
