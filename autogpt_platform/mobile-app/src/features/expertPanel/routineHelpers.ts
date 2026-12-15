@@ -45,23 +45,25 @@ export function routineRows({
       routine,
       pausedSummary,
       detail: pausedSummary ?? stateText(routine, nextRun(routine.id, followups), now),
-      cadence: cadenceText(routine, routineZone(routine.id, followups, accountZone, phoneZone)),
+      cadence: cadenceText(routine, routineZone(routine, followups, accountZone, phoneZone)),
     };
   });
 }
 
 /**
- * An armed routine's jobs keep the zone they were set up in, even after the
- * account's changes, so that zone wins; a routine with no jobs yet would get
- * the account's.
+ * A routine that is on runs on jobs that keep the zone they were set up in,
+ * even after the account's changes, so that zone wins. One that is off gets
+ * the account's, which its next jobs will use, whatever stray job is left.
  */
 function routineZone(
-  routineID: string,
+  routine: Routine,
   followups: ScheduleInfo[],
   accountZone: string | null,
   phoneZone: string | null,
 ) {
-  const job = followups.find((item) => item.routine_id === routineID && item.timezone);
+  const job = routine.enabled
+    ? followups.find((item) => item.routine_id === routine.id && item.timezone)
+    : undefined;
   const zone = job?.timezone ?? accountZone;
   return zone && phoneZone ? scheduleZone(zone, phoneZone) : null;
 }

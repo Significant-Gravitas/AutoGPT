@@ -69,7 +69,7 @@ describe("routineRows", () => {
     expect(row.detail).toMatch(/^Next: today 8:30/);
   });
 
-  it("names the zone its jobs were set up in, which the account's later change doesn't move", () => {
+  it("names the zone an armed routine's jobs were set up in, and the account's for one that is off", () => {
     const [armed] = routineRows({
       routines: [routine],
       followups: [{ id: "a", name: "Digest", next_run_time: "", routine_id: "r", timezone: "America/New_York" }],
@@ -77,9 +77,10 @@ describe("routineRows", () => {
       accountZone: "Europe/London",
       phoneZone: "Asia/Tokyo",
     });
+    // A job a failed switch-off left behind doesn't speak for a routine that is off.
     const [unarmed] = routineRows({
       routines: [{ ...routine, enabled: false }],
-      followups: [],
+      followups: [{ id: "a", name: "Digest", next_run_time: "", routine_id: "r", timezone: "America/New_York" }],
       paused: [],
       accountZone: "Europe/London",
       phoneZone: "Asia/Tokyo",
