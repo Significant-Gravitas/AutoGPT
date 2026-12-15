@@ -82,6 +82,7 @@ from backend.executor.input_depth import (
     validate_starting_node_input_depth,
 )
 from backend.executor.nesting import nested_context, resumed_chain
+from backend.executor.run_started import report_started_run
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
@@ -2120,6 +2121,8 @@ async def _add_graph_execution(
                     team_id=team_id,
                 )
                 graph_exec.status = ExecutionStatus.REVIEW
+                # Parked, it still starts once approved, so a retry key keeps it.
+                await report_started_run(graph_exec.id)
                 return graph_exec
 
     # Generate execution context if it's not provided
@@ -2346,6 +2349,10 @@ async def _add_graph_execution(
             stats=GraphExecutionStats(error=err),
         )
         raise
+
+    # On the queue, the run will happen: report it before the next await, so a
+    # call cancelled from here on still leaves its retry key pointing at it.
+    await report_started_run(graph_exec.id)
 
     try:
         await get_async_execution_event_bus().publish(graph_exec)

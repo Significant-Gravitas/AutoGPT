@@ -176,6 +176,23 @@ MCP_TOOL_HINTS: dict[str, ToolAnnotations] = {
         idempotent=True,
         open_world=False,
     ),
+    # A paused schedule starts no runs until it's resumed
+    "pause_schedule": _hints(
+        "Pause a schedule",
+        read_only=False,
+        destructive=True,
+        idempotent=True,
+        open_world=False,
+    ),
+    # A resumed schedule starts runs again, which do whatever the workflow's
+    # blocks do
+    "resume_schedule": _hints(
+        "Resume a schedule",
+        read_only=False,
+        destructive=True,
+        idempotent=True,
+        open_world=True,
+    ),
     # `overwrite` replaces a file, under a new file ID each time
     "write_workspace_file": _hints(
         "Write a file",

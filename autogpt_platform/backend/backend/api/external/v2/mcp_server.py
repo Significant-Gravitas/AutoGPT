@@ -44,13 +44,16 @@ from backend.api.external.middleware import (
 from backend.api.external.v2.errors import error_response
 from backend.api.external.v2.mcp_analytics import instrument as instrument_analytics
 from backend.api.external.v2.mcp_calls import (
+    RETRY_KEY,
     check_arguments,
     check_plan,
     check_spend_allowance,
     check_tool_limits,
     input_schema,
     missing_scopes,
+    take_server_arguments,
 )
+from backend.api.external.v2.mcp_idempotency import ToolReply, run_with_retry_key
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_tenancy import (
     NotInTenant,
@@ -157,9 +160,6 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "bash_exec": "sandboxed shell on platform infrastructure",
     "start_desktop": "sandboxed desktop on platform infrastructure",
     "desktop_browser": "drives the sandboxed desktop's browser",
-    # Not yet classified for external use
-    "pause_schedule": "not yet reviewed for external use",
-    "resume_schedule": "not yet reviewed for external use",
 }
 
 # Tools exposed without any permission, with the reason. A tool that spends
@@ -192,6 +192,24 @@ WELL_KNOWN_PROTECTED_RESOURCE_PATH = (
     f"/.well-known/oauth-protected-resource{MCP_RESOURCE_PATH}"
 )
 
+# What a client adds to its model's context on connecting, in every chat, so it
+# stays short and points to the building guide rather than holding it.
+# mcp_server_test.py fails on a tool named here that the server doesn't expose.
+SERVER_INSTRUCTIONS = (
+    "AutoGPT runs the user's workflows: graphs of blocks that call models, "
+    "services and each other. Find the user's own workflows with "
+    "find_library_agent, and public ones with find_agent. To build one, read "
+    "get_agent_building_guide first, check the JSON with validate_agent_graph, "
+    "save it with create_agent (edit_agent saves a new version), start it with "
+    "run_agent, and read its results with view_agent_output, calling again "
+    "while the run is still going. Every tool needs the user to have an active "
+    "AutoGPT plan. Runs can cost the user's AutoGPT credits, "
+    "and on a zero balance run_agent refuses to start one now; scheduling one "
+    "still works. Files saved with write_workspace_file go to the user's "
+    "AutoGPT workspace. Some tools need permissions your sign-in or key may "
+    "not grant, so you may not see every tool named here."
+)
+
 
 def create_mcp_server() -> FastMCP:
     """Create the MCP server with all eligible Copilot tools registered."""
@@ -209,10 +227,7 @@ def create_mcp_server() -> FastMCP:
     )
     return _ScopeAwareMCP(
         name="autogpt-platform",
-        instructions=(
-            "AutoGPT Platform MCP Server. "
-            "Use these tools to find, create, run, and manage AI agents."
-        ),
+        instructions=SERVER_INSTRUCTIONS,
         token_verifier=ExternalAPITokenVerifier(),
         auth=AuthSettings(
             issuer_url=oauth_issuer(),
@@ -474,8 +489,8 @@ def _create_tool_handler(
     arguments to the advertised schema, its scopes to ``required_scopes`` plus
     whatever the arguments add, the caller's role for a tool that reaches the
     organization's workflows, runs, library or schedules, the ids it names to
-    the credential's organization, the caller to an active plan, and a tool
-    that spends platform money to the caller's allowance.
+    the credential's organization, its retry key, the caller to an active plan,
+    and a tool that spends platform money to the caller's allowance.
     """
     reaches_resources = acts_on_resources(required_scopes)
 
@@ -494,18 +509,18 @@ def _create_tool_handler(
             raise ToolError("Authentication required")
 
         check_arguments(tool, kwargs)
+        # Checked by run_with_retry_key, after the caller's permissions.
+        sent_key = take_server_arguments(tool, kwargs).get(RETRY_KEY)
         if missing := missing_scopes(
             tool, required_scopes, kwargs, access_token.scopes
         ):
             raise ToolError(f"Missing required permission(s): {', '.join(missing)}")
         if reaches_resources and access_token.role_refusal:
             raise ToolError(access_token.role_refusal)
-
-        user_id = access_token.client_id
         strip_tenanted_ids(tool.name, kwargs)
         try:
             await check_ids_in_tenant(
-                tool.name, kwargs, user_id, access_token.organization_id
+                tool.name, kwargs, access_token.client_id, access_token.organization_id
             )
         except NotInTenant as e:
             with answering_external_caller(True):
@@ -513,53 +528,69 @@ def _create_tool_handler(
             return CallToolResult(
                 content=[TextContent(type="text", text=text)], isError=True
             )
-        await check_tool_limits(tool, kwargs, user_id, access_token.organization_id)
-        await check_plan(user_id)
-        if tool.spends_platform_money:
-            await check_spend_allowance(user_id)
 
-        # An automation session: nobody is watching to answer an approval
-        # card, so the credential's scopes are the authorization, as in REST.
-        session = ChatSession.new(
-            user_id,
-            dry_run=False,
-            origin="automation",
-            organization_id=access_token.organization_id,
-            team_id=access_token.team_id,
+        reply = await run_with_retry_key(
+            tool.name,
+            kwargs,
+            sent_key,
+            access_token,
+            lambda: _run_tool(tool, kwargs, access_token),
         )
-        session.external_caller = True
-        session.external_permissions = frozenset(
-            APIKeyPermission(scope) for scope in access_token.scopes
-        )
-        # Tools read the turn, not the origin: without this a missing credential
-        # comes back as a setup card, and an ambiguous one as a question.
-        set_turn_unattended(session, scheduled=False)
-        # Workspace tools take their file scope from the executing session; with
-        # none they confine the call to this new session's empty folder.
-        set_execution_context(user_id, session)
-
-        try:
-            result = await _execute_tool_sync(tool, user_id, session, kwargs)
-        except Exception:
-            # As in chat: the caller gets no internal exception text.
-            logger.exception(f"MCP tool {tool.name} failed")
-            raise ToolError(f"{tool.name} failed unexpectedly; retry shortly")
-
-        parts = []
-        for block in result.get("content", []):
-            if block.get("type") == "text":
-                parts.append(block["text"])
-        text = "\n".join(parts)
         # A refusal or failure must reach the client as one, not as a result.
         # Returned, not raised: FastMCP prefixes a raised error's text, and the
         # docs promise the tool's own JSON object.
-        if result.get("isError"):
+        if reply.is_error:
             return CallToolResult(
-                content=[TextContent(type="text", text=text)], isError=True
+                content=[TextContent(type="text", text=reply.text)], isError=True
             )
-        return text
+        return reply.text
 
     return handler
+
+
+async def _run_tool(
+    tool: BaseTool, kwargs: dict[str, Any], access_token: TenantedAccessToken
+) -> ToolReply:
+    """The caller's limits and plan, then the tool, in a session of its own."""
+    user_id = access_token.client_id
+    await check_tool_limits(tool, kwargs, user_id, access_token.organization_id)
+    await check_plan(user_id)
+    if tool.spends_platform_money:
+        await check_spend_allowance(user_id)
+
+    # An automation session: nobody is watching to answer an approval
+    # card, so the credential's scopes are the authorization, as in REST.
+    session = ChatSession.new(
+        user_id,
+        dry_run=False,
+        origin="automation",
+        organization_id=access_token.organization_id,
+        team_id=access_token.team_id,
+    )
+    session.external_caller = True
+    session.external_permissions = frozenset(
+        APIKeyPermission(scope) for scope in access_token.scopes
+    )
+    # Tools read the turn, not the origin: without this a missing credential
+    # comes back as a setup card, and an ambiguous one as a question.
+    set_turn_unattended(session, scheduled=False)
+    # Workspace tools take their file scope from the executing session; with
+    # none they confine the call to this new session's empty folder.
+    set_execution_context(user_id, session)
+
+    try:
+        result = await _execute_tool_sync(tool, user_id, session, kwargs)
+    except Exception:
+        # As in chat: the caller gets no internal exception text.
+        logger.exception(f"MCP tool {tool.name} failed")
+        raise ToolError(f"{tool.name} failed unexpectedly; retry shortly")
+
+    text = "\n".join(
+        block["text"]
+        for block in result.get("content", [])
+        if block.get("type") == "text"
+    )
+    return ToolReply(text=text, is_error=bool(result.get("isError")))
 
 
 def acts_on_resources(required_scopes: Sequence[str]) -> bool:
