@@ -2464,8 +2464,12 @@ async def get_graph_all_versions(
         return []
 
     if include_subgraphs:
-        # A version past the bound is left out rather than refusing the history.
+        # A version past the bound is left out rather than refusing the history,
+        # but one with every version left out is a refusal: an empty list is how
+        # this function says the workflow does not exist, and it does exist.
         loaded = await get_sub_graphs_of_each(graph_versions)
+        if not loaded:
+            raise SubGraphsTooLargeError(_too_large())
         wanted = [
             (graph, loaded[i]) for i, graph in enumerate(graph_versions) if i in loaded
         ]

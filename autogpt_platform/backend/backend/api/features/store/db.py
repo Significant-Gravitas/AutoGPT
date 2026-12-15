@@ -1754,7 +1754,9 @@ async def review_store_submission(
             reviewed_submission
         )
 
-    except (NotFoundError, PreconditionFailed):
+    except (NotFoundError, PreconditionFailed, SubGraphsTooLargeError):
+        # The global handlers answer these as 404, 412 and 400; wrapping one in
+        # a DatabaseError would answer 500 and log a second event.
         raise
     except Exception as e:
         logger.error(f"Could not create store submission review: {e}")

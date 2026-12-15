@@ -180,6 +180,46 @@ async def test_a_version_past_the_bound_leaves_the_other_versions_listed(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_history_whose_every_version_is_past_the_bound_is_refused(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    # Leaving one version out is right while the others answer, but leaving all
+    # of them out would say the workflow has no versions, which is how this
+    # function says it does not exist, and the route turns that into a 404.
+    async with _saved(_values(4), _values(4)) as (first_sub, second_sub):
+        async with _saved(_runs(first_sub)) as (workflow,):
+            second = _runs(second_sub)
+            second.id = workflow.id
+            await create_graph(second, DEFAULT_USER_ID)
+            monkeypatch.setattr(graph_db, "MAX_SUB_GRAPHS", 0)
+
+            with pytest.raises(SubGraphsTooLargeError):
+                await get_graph_all_versions(
+                    workflow.id, DEFAULT_USER_ID, include_subgraphs=True
+                )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_card_past_the_bound_is_reported_once(
+    server: SpinTestServer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    # The bound reports the hit with its measurement; a reader dropping the card
+    # it cannot build is the same event, not a second one to raise with someone.
+    async with _saved(_values(6)) as (large,):
+        card = await _in_library(server, _runs(large))
+        monkeypatch.setattr(graph_db, "MAX_SUB_GRAPH_ROWS", 5)
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            batch = await _get_many.get_library_agents_by_ids([card], DEFAULT_USER_ID)
+
+    assert batch == []
+    reported = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert [record.name for record in reported] == [graph_db.__name__]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_save_stores_no_sub_workflow_that_is_itself_past_the_bound(
     server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
 ):

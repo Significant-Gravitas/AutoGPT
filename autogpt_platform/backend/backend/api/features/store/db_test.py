@@ -1895,6 +1895,26 @@ def _sub_agent_listed_by(mocker, review_mocks, owning_user_id: str) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_review_lets_the_sub_workflow_bound_through(mocker, review_mocks):
+    """The global handlers answer this one with the documented 400; wrapping it
+    in a DatabaseError would answer 500 and log a second event. Reviewing a
+    submission reads its sub-workflows to list them alongside it."""
+    mocker.patch(
+        "backend.api.features.store.db.foreign_sub_graph_refs",
+        new_callable=AsyncMock,
+        return_value=[],
+    )
+    mocker.patch(
+        "backend.api.features.store.db.get_sub_graphs",
+        new_callable=AsyncMock,
+        side_effect=SubGraphsTooLargeError("too large"),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await _review(is_approved=True)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_reject_does_not_publish_media(mocker, public_media_bucket, review_mocks):
     publish = _publish_mock(mocker, return_value={})
 
