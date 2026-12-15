@@ -635,6 +635,43 @@ def test_delete_schedule_maps_not_found_to_404(
     assert response.status_code == 404
 
 
+def test_a_delete_of_another_accounts_schedule_is_answered_as_a_missing_one(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """A schedule another account owns, which the scheduler refuses to show
+    the caller, gets the same answer as a missing one, as an edit of it does.
+    The schedule is left as it is, its streak with it: nothing is deleted or
+    forgotten."""
+    forget = mocker.patch(
+        "backend.api.features.schedules.routes.forget.forget_scheduled_chat",
+        AsyncMock(),
+    )
+    _patch_scheduler(
+        mocker,
+        get_execution_schedule=AsyncMock(
+            side_effect=NotFoundError("Job #sched-1 not found.")
+        ),
+        delete_schedule=AsyncMock(side_effect=NotFoundError("gone")),
+    )
+    missing = client.delete("/schedules/sched-1")
+    forget.reset_mock()
+    delete = AsyncMock()
+    _patch_scheduler(
+        mocker,
+        get_execution_schedule=AsyncMock(
+            side_effect=NotAuthorizedError("User ID does not match the job's user ID")
+        ),
+        delete_schedule=delete,
+    )
+
+    theirs = client.delete("/schedules/sched-1")
+
+    assert (theirs.status_code, theirs.json()) == (missing.status_code, missing.json())
+    assert missing.status_code == 404
+    delete.assert_not_awaited()
+    forget.assert_not_awaited()
+
+
 def test_update_schedule_rejects_an_empty_timezone(
     mocker: pytest_mock.MockFixture,
 ) -> None:
