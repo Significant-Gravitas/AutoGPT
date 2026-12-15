@@ -75,7 +75,10 @@ class AddToCollectionBlock(CollectionBlockBase):
             default=False,
         )
         create_missing_links: bool = SchemaField(
-            description="A link to a key no row has adds a row with that key.",
+            description=(
+                "A link to a key no row has adds a row with that key. The linked "
+                "collection needs a key field."
+            ),
             default=False,
             advanced=True,
         )

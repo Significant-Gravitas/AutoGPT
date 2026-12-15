@@ -144,10 +144,12 @@ async def delete_rows(
     pointing = await _links_into(tx, user_id, ids | children)
     await _lock_rows(tx, {link.fromRowId for link in pointing})
     await _lock_rows(tx, ids | children)
-    # Under the locks, a child that moved to another parent meanwhile is not ours.
-    current = await _descendants(tx, user_id, ids) - ids
-    await _lock_rows(tx, current - children)
-    children = current
+    # Under the locks, a child that moved to another parent meanwhile is not ours;
+    # read again after every wait, since a row we waited for may have moved.
+    locked = ids | children
+    while (children := await _descendants(tx, user_id, ids) - ids) - locked:
+        await _lock_rows(tx, children - locked)
+        locked |= children
     if children and not with_children:
         raise OwnedRowsError(
             f"Deleting {_rows(len(ids))} would also delete the "
@@ -334,6 +336,9 @@ async def _row_ids(
         row_id = by_id.get(ref) or by_key.get(keys[ref] or "")
         if row_id is None and create_missing:
             row_id = await _add_by_key(tx, target, ref, writer)
+            if (key := keys[ref]) is not None:
+                # Another spelling of this key later in the cell is this row.
+                by_key[key] = row_id
         if row_id is None:
             raise CollectionError(
                 f"Field '{field.name}': '{target.name}' has no row with the key or id '{ref}'"
