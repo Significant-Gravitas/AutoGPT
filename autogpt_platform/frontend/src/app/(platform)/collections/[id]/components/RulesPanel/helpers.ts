@@ -36,7 +36,7 @@ const MOST_CENTS = 1_000_000;
 export function limitLine(rule: CollectionRuleInfo) {
   const cap = rule.monthly_cap_cents;
   if (cap == null) return "No monthly limit";
-  return `Never more than ${formatCents(cap)} a month, give or take one run`;
+  return `Pauses at ${formatCents(cap)} over 30 days; runs already going still finish`;
 }
 
 export function centsFromDollars(text: string) {

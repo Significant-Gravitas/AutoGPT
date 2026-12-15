@@ -253,7 +253,7 @@ test("a rule's monthly limit can be set in dollars, and only to a sum it takes",
   expect(writes[0].body).toEqual({ monthly_cap_cents: 1250 });
 });
 
-test("a rule with a monthly limit says it never spends more, and the limit can be removed", async () => {
+test("a rule with a monthly limit says where it pauses, and the limit can be removed", async () => {
   const writes: Write[] = [];
   serve(writes, [{ ...WON, monthly_cap_cents: 500 }, ADDED]);
   render(<CollectionViewPage />);
@@ -262,7 +262,9 @@ test("a rule with a monthly limit says it never spends more, and the limit can b
   await within(region).findByText("Welcome new customers");
   const won = ruleItem(region, "Welcome new customers");
   expect(
-    won.getByText("Never more than $5.00 a month, give or take one run"),
+    won.getByText(
+      "Pauses at $5.00 over 30 days; runs already going still finish",
+    ),
   ).toBeDefined();
   expect(
     ruleItem(region, "Score new deals").getByText("No monthly limit"),

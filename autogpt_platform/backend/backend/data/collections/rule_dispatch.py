@@ -6,6 +6,7 @@ record that it fired, so a restart or a second pass starts nothing twice. A rule
 over its caps pauses itself, and the changes it skips are not replayed.
 """
 
+import logging
 import uuid
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -35,6 +36,8 @@ from .rule_model import (
     RuleStart,
 )
 from .rule_store import GONE_WORKFLOW
+
+logger = logging.getLogger(__name__)
 
 CLAIM_BATCH = 200
 _COUNTED = ["claimed", "started"]
@@ -325,7 +328,17 @@ async def _over_cap(tx: Any, rule: CollectionRule, now: datetime) -> str | None:
             "across all of them"
         )
     limit = rule.monthlyCapCents
-    if limit is not None and await rule_cost.spent(tx, rule, now) >= limit:
+    if limit is not None and (spent := await rule_cost.spent(tx, rule, now)) >= limit:
+        logger.error(
+            "A collection rule paused at its monthly limit",
+            extra={
+                "user_id": rule.userId,
+                "rule_id": rule.id,
+                "limit": "monthly_cap_cents",
+                "measured": spent,
+                "cap": limit,
+            },
+        )
         return f"Reached its limit of {rule_cost.dollars(limit)} in 30 days"
     return None
 

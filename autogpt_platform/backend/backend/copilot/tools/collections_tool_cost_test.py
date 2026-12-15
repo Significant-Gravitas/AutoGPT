@@ -159,6 +159,8 @@ async def test_a_rate_that_isnt_a_number_of_runs_a_day_is_refused(
         (True, False, {}, True),
         (True, False, {"workflow": "la-2"}, False),
         (True, False, {"runs_per_day": None}, False),
+        # Quoted under a $5.00 limit, so it doesn't cover the rule without one.
+        (True, False, {"monthly_cap_cents": 500}, False),
         (False, True, {}, True),
     ],
 )
@@ -191,8 +193,8 @@ async def test_a_rule_is_set_only_once_the_user_has_seen_what_it_costs(
 
 
 def _differing(args: dict, changes: dict) -> dict:
-    """*args* with the rule's workflow or the rate changed."""
-    rule = {**args["rule"], **{k: v for k, v in changes.items() if k == "workflow"}}
+    """*args* with fields of the rule or the rate changed."""
+    rule = {**args["rule"], **{k: v for k, v in changes.items() if k != "runs_per_day"}}
     rate = changes.get("runs_per_day", args["runs_per_day"])
     return {**args, "rule": rule, "runs_per_day": rate}
 

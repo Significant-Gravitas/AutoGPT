@@ -468,6 +468,7 @@ def _estimated(call: dict, args: dict) -> bool:
         and isinstance(rule, dict)
         and isinstance(estimated, dict)
         and estimated.get("workflow") == rule.get("workflow")
+        and estimated.get("monthly_cap_cents") == rule.get("monthly_cap_cents")
         and called.get("runs_per_day") == args.get("runs_per_day")
     )
 
