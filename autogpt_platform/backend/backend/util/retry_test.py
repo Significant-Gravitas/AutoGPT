@@ -388,3 +388,61 @@ class TestRetryRateLimiting:
 
         # Should have sent exactly one alert at the threshold
         assert mock_client.discord_system_alert.call_count == 1
+
+
+def test_a_retry_a_stop_ended_is_reported_then_raises_its_error(monkeypatch):
+    """`gave_up` hears of retries a stop ended, once, after the last attempt,
+    and the last attempt's error is raised as it would be without it, even
+    when reporting fails. An error that isn't retried isn't reported."""
+    monkeypatch.setattr(retry_module, "_interruptible_sleep", lambda _seconds: None)
+    reported: list[tuple[int, str]] = []
+
+    def gave_up(retry_state) -> None:
+        reported.append(
+            (retry_state.attempt_number, str(retry_state.outcome.exception()))
+        )
+        raise RuntimeError("the report failed too")
+
+    attempts = 0
+
+    @create_retry_decorator(
+        max_attempts=3,
+        retry_if=lambda error: isinstance(error, ConnectionError),
+        gave_up=gave_up,
+    )
+    def call(kind: type[Exception]) -> None:
+        nonlocal attempts
+        attempts += 1
+        raise kind(f"refused {attempts}")
+
+    with pytest.raises(ConnectionError, match="refused 3"):
+        call(ConnectionError)
+    assert (attempts, reported) == (3, [(3, "refused 3")])
+
+    attempts = 0
+    with pytest.raises(ValueError, match="refused 1"):
+        call(ValueError)
+    assert (attempts, reported) == (1, [(3, "refused 3")])
+
+
+def test_a_critical_alert_goes_out_from_a_thread_of_its_own(monkeypatch):
+    """The alert is posted by a thread of its own, so the code that raised it
+    never waits on the notification service."""
+    from backend.util.metrics import DiscordChannel
+
+    posted: list[tuple[str, DiscordChannel, str]] = []
+
+    class Notifications:
+        def discord_system_alert(self, message: str, channel: DiscordChannel):
+            posted.append((message, channel, threading.current_thread().name))
+
+    monkeypatch.setattr(
+        "backend.util.clients.get_notification_manager_client",
+        lambda: Notifications(),
+    )
+
+    retry_module.send_critical_alert_in_background("calls kept failing").join(
+        timeout=_HANG_SECONDS
+    )
+
+    assert posted == [("calls kept failing", DiscordChannel.PLATFORM, "critical-alert")]

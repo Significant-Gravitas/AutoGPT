@@ -50,7 +50,14 @@ from backend.util.metrics import sentry_init
 from backend.util.process import AppProcess, freeze_startup_heap
 from backend.util.request import HTTPServerError as RequestHTTPServerError
 from backend.util.request_credentials import remember_request_credentials
-from backend.util.retry import conn_retry, create_retry_decorator, stop_retry_loops
+from backend.util.retry import (
+    alert_due,
+    conn_retry,
+    create_retry_decorator,
+    is_shutting_down,
+    send_critical_alert_in_background,
+    stop_retry_loops,
+)
 from backend.util.rpc_metrics import (
     CALL_ATTEMPT_HEADER,
     CallsInFlight,
@@ -975,19 +982,27 @@ def get_service_client(
         """*fn*, each attempt counted and numbered (`_counted`), and, for a
         retrying client, sent again as `_sent_again` says, within
         ``RPC_CALL_DEADLINE_SECONDS`` of its first attempt and
-        ``SCOPE_LOCKS_BUSY_ATTEMPTS`` busy answers."""
+        ``SCOPE_LOCKS_BUSY_ATTEMPTS`` busy answers; a call that runs out of
+        either is reported (`_report_given_up`)."""
         if not request_retry:
             return cast(Callable[..., R], _counted(fn))
-        return _numbered_per_call(
-            fn,
-            lambda: create_retry_decorator(
+        service = service_client_type.get_service_type().__name__
+
+        def sending_again() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+            deadline = _CallDeadline()
+            busy = _ScopeLocksBusyAttempts()
+            return create_retry_decorator(
                 max_attempts=None,
                 max_wait=api_comm_max_wait,
                 context="Service communication",
                 retry_if=_sent_again,
-                also_stop=_CallDeadline() | _ScopeLocksBusyAttempts(),
-            ),
-        )
+                also_stop=deadline | busy,
+                gave_up=lambda retry_state: _report_given_up(
+                    service, deadline, busy, retry_state
+                ),
+            )
+
+        return _numbered_per_call(fn, sending_again)
 
     class DynamicClient:
         def __init__(self) -> None:
@@ -1473,10 +1488,50 @@ class _CallDeadline(stop_base):
     as its first attempt starts (`_numbered_per_call`)."""
 
     def __init__(self) -> None:
-        self.expires_at = monotonic() + RPC_CALL_DEADLINE_SECONDS
+        self.started_at = monotonic()
+        self.expires_at = self.started_at + RPC_CALL_DEADLINE_SECONDS
 
     def __call__(self, retry_state: RetryCallState) -> bool:
         return monotonic() + retry_state.upcoming_sleep >= self.expires_at
+
+
+def _report_given_up(
+    service: str,
+    deadline: _CallDeadline,
+    busy: _ScopeLocksBusyAttempts,
+    retry_state: RetryCallState,
+) -> None:
+    """A retrying call stopped sending itself again while its last error was
+    one it sends again for: at its deadline, or at its busy limit. Logged as
+    an error with the service, method, attempts and time taken, and alerted at
+    most once every ``ALERT_RATE_LIMIT_SECONDS`` for each service and method,
+    as the alert at attempt 50 (``EXCESSIVE_RETRY_THRESHOLD``) was before the
+    deadline put it out of reach. Retries stopped for the process's shutdown
+    are neither."""
+    if is_shutting_down():
+        return
+    method = retry_state.args[1] if len(retry_state.args) > 1 else "unknown"
+    outcome = retry_state.outcome
+    error = outcome.exception() if outcome is not None else None
+    limit = "busy limit" if busy.busy >= SCOPE_LOCKS_BUSY_ATTEMPTS else "deadline"
+    attempts = retry_state.attempt_number
+    took = monotonic() - deadline.started_at
+    logger.error(
+        f"{service}.{method} gave up at its {limit} after {attempts} attempts "
+        f"in {took:.0f} s: {type(error).__name__}: {error}"
+    )
+    if alert_due(f"Service call gave up:{service}.{method}"):
+        _send_critical_alert(
+            f"🚨 CRITICAL: Service call gave up: {service}.{method}\n\n"
+            f"{attempts} attempts in {took:.0f} s, ended at its {limit}.\n"
+            f"Last error: {type(error).__name__}: {error}\n\n"
+            f"Calls to {service} kept failing for that long. Investigate it."
+        )
+
+
+# How `_report_given_up` sends its alert: from a thread of its own, so the call
+# that gave up raises at once.
+_send_critical_alert = send_critical_alert_in_background
 
 
 def endpoint_to_sync(

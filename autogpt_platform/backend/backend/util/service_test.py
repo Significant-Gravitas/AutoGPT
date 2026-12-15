@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import re
 import socket
 import sys
 import threading
@@ -1900,6 +1901,123 @@ async def test_a_call_is_sent_again_until_its_deadline_however_many_attempts(
 
     assert len(attempts) > 5
     assert 240 <= attempts[-1] - attempts[0] < 300
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_gives_up_is_logged_and_alerted_once_per_method(
+    fake_clock, alerts, caplog
+):
+    """A call that runs out of its five minutes is logged as an error with
+    its service, method, attempts and time taken, and alerted once for its
+    service and method within the alert's rate limit: two calls to one
+    method and one to another make three errors and two alerts."""
+    asked_again = _answer_raised(shared_errors.RedisError("cache out of reach"))
+    client = await _rollout_client_answered_by(lambda _request: asked_again())
+    try:
+        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+            for call in (client.lookup, client.lookup, client.lookup_calls):
+                with pytest.raises(shared_errors.RedisError):
+                    await asyncio.wait_for(call(), timeout=30)
+    finally:
+        await client.aclose()
+
+    reports = [_gave_up_report(record) for record in caplog.records]
+    assert [report["call"] for report in reports if report] == [
+        "RolloutServiceNewRelease.lookup",
+        "RolloutServiceNewRelease.lookup",
+        "RolloutServiceNewRelease.lookup_calls",
+    ]
+    for report in filter(None, reports):
+        assert report["limit"] == "deadline"
+        assert int(report["attempts"]) > 5
+        assert 240 <= int(report["seconds"]) < 300
+        assert report["error"] == "RedisError: cache out of reach"
+    assert [alert.splitlines()[0] for alert in alerts] == [
+        "🚨 CRITICAL: Service call gave up: RolloutServiceNewRelease.lookup",
+        "🚨 CRITICAL: Service call gave up: RolloutServiceNewRelease.lookup_calls",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_call_stopped_at_its_busy_limit_is_reported_and_an_answer_is_not(
+    fake_clock, alerts, caplog
+):
+    """Busy answers that use up their three tries end the call while its
+    deadline still allowed more: reported as giving up. A method's own error
+    is its answer, not a call that gave up."""
+    busy = _answer_raised(ScopeLocksBusyError("held"))
+    a_bug = _answer_raised(RuntimeError("a bug"))
+    client = await _rollout_client_answered_by(
+        lambda request: busy() if request.url.path == "/lookup" else a_bug()
+    )
+    try:
+        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+            with pytest.raises(ScopeLocksBusyError):
+                await asyncio.wait_for(client.lookup(), timeout=30)
+            with pytest.raises(RuntimeError, match="a bug"):
+                await asyncio.wait_for(client.lookup_calls(), timeout=30)
+    finally:
+        await client.aclose()
+
+    reports = [r for r in map(_gave_up_report, caplog.records) if r]
+    assert [(r["call"], r["limit"], r["attempts"]) for r in reports] == [
+        ("RolloutServiceNewRelease.lookup", "busy limit", "3")
+    ]
+    assert [alert.splitlines()[0] for alert in alerts] == [
+        "🚨 CRITICAL: Service call gave up: RolloutServiceNewRelease.lookup"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_retries_stopped_for_shutdown_are_not_reported(
+    fake_clock, alerts, caplog, monkeypatch
+):
+    """A process told to stop ends its calls' retries at once: the call
+    raises its error, and nothing is logged or alerted as giving up."""
+    told_to_stop = threading.Event()
+    told_to_stop.set()
+    monkeypatch.setattr(retry_module, "_shutdown_event", told_to_stop)
+    asked_again = _answer_raised(shared_errors.RedisError("cache out of reach"))
+    sent = 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        return asked_again()
+
+    client = await _rollout_client_answered_by(answer)
+    try:
+        with caplog.at_level(logging.ERROR, logger=service_module.logger.name):
+            with pytest.raises(shared_errors.RedisError):
+                await asyncio.wait_for(client.lookup(), timeout=30)
+    finally:
+        await client.aclose()
+
+    assert sent == 1
+    assert [r for r in map(_gave_up_report, caplog.records) if r] == []
+    assert alerts == []
+
+
+@pytest.fixture
+def alerts(monkeypatch) -> list[str]:
+    """The critical alerts calls that gave up send, each one's message, with
+    the alerts' rate limit fresh for the test."""
+    sent: list[str] = []
+    monkeypatch.setattr(retry_module, "_alert_rate_limiter", {})
+    monkeypatch.setattr(service_module, "_send_critical_alert", sent.append)
+    return sent
+
+
+def _gave_up_report(record: logging.LogRecord) -> dict[str, str] | None:
+    """The parts of a "gave up" error log, or None for any other record."""
+    found = re.fullmatch(
+        r"(?P<call>\S+) gave up at its (?P<limit>deadline|busy limit) after "
+        r"(?P<attempts>\d+) attempts in (?P<seconds>\d+) s: (?P<error>.*)",
+        record.getMessage(),
+    )
+    if found is None or record.levelno != logging.ERROR:
+        return None
+    return found.groupdict()
 
 
 @pytest.mark.asyncio
