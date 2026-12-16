@@ -220,7 +220,8 @@ describe("In motion", () => {
       within(motion).getByRole("button", { name: /^Trial-to-paid funnel/ }),
     );
     expect(push).toHaveBeenCalledWith(
-      "/copilot?sessionId=chat-t-funnel#task-t-funnel",
+      "/home?sessionId=chat-t-funnel#task-t-funnel",
+      { scroll: false },
     );
   });
 
@@ -315,7 +316,8 @@ describe("Every week", () => {
       }),
     );
     expect(push).toHaveBeenCalledWith(
-      "/copilot?sessionId=chat-t-brief#task-t-brief",
+      "/home?sessionId=chat-t-brief#task-t-brief",
+      { scroll: false },
     );
   });
 

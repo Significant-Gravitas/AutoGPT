@@ -594,6 +594,10 @@ export function ChatMessagesContainer({
             showThreadHeader && floatingControls && "max-lg:pt-20",
             !showThreadHeader && "pt-4",
           )}
+          // With tasks on, the scroll area holds what it draws: screen-reader
+          // text and other positioned rows would otherwise make the wrapper
+          // around it scrollable, and a jump would push the chat up in it.
+          scrollClassName={tasksOn ? "relative" : undefined}
           style={
             bottomContentPadding
               ? { paddingBottom: bottomContentPadding + 24 }

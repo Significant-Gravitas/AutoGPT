@@ -183,7 +183,7 @@ describe("card words", () => {
 
   test("the chat link opens at the task's card", () => {
     expect(taskChatHref(taskView())).toBe(
-      "/copilot?sessionId=chat-max#task-task-1",
+      "/home?sessionId=chat-max#task-task-1",
     );
   });
 });

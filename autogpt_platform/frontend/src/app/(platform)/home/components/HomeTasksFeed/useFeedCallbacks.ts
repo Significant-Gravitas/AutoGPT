@@ -7,9 +7,10 @@ import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
+import { taskChatHref } from "@/app/(platform)/copilot/components/ChatTasks/helpers";
 import type { HomeTasksCallbacks } from "../HomeTasks/handlerTypes";
 import { RETRY_ACTION } from "./cardHelpers";
-import { feedIdeas, ideaAsTask, taskChatHref } from "./helpers";
+import { feedIdeas, ideaAsTask } from "./helpers";
 import { useCardEvents } from "./useCardEvents";
 import { useFeedAnswers } from "./useFeedAnswers";
 import type { useStickyCards } from "./useStickyCards";
@@ -44,9 +45,11 @@ export function useFeedCallbacks({
   // sent again, twice at most, so one blip does not bring it back as New.
   const seen = useMarkTaskSeen({ mutation: { retry: 2 } });
 
-  // The task's chat, opened at the task's card.
+  // The task's chat, opened at the task's card. The chat lands on the card
+  // itself; Next's own scroll to the link's `#task-` would scroll the card
+  // into view first, and every box around it with it.
   function openChat(task: Pick<TaskView, "id" | "session_id">) {
-    router.push(taskChatHref(task));
+    router.push(taskChatHref(task), { scroll: false });
   }
 
   // A result opened from Home has been seen, wherever on Home it was:
@@ -143,8 +146,7 @@ export function useFeedCallbacks({
       if (repeat) openChat(repeat);
     },
     onOpenWorkingTask(task) {
-      if (task.sessionId)
-        router.push(taskChatHref({ id: task.id, session_id: task.sessionId }));
+      if (task.sessionId) openChat({ id: task.id, session_id: task.sessionId });
     },
   } satisfies HomeTasksCallbacks;
 }

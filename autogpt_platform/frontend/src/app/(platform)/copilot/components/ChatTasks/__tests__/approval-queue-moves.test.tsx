@@ -9,7 +9,13 @@ import userEvent from "@testing-library/user-event";
 import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { folder } from "../../ApprovalQueue/__tests__/fixtures";
-import { flags, renderChat, serveChat, tasksRequests } from "./chatHarness";
+import {
+  flags,
+  renderChat,
+  scrolledTo,
+  serveChat,
+  tasksRequests,
+} from "./chatHarness";
 import { assistantRow, chatTasks, taskView, userRow } from "./fixtures";
 
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) =>
@@ -30,6 +36,9 @@ vi.mock(
 vi.mock(
   "../../ChatMessagesContainer/components/AssistantMessageActions",
   async () => (await import("./chatMocks")).actionsMock,
+);
+vi.mock("../../ExpertTaskCard/jumpHighlight", async (importOriginal) =>
+  (await import("./chatMocks")).jumpHighlightMock(importOriginal as never),
 );
 vi.mock(
   "framer-motion",
@@ -59,19 +68,12 @@ function waitingOnQuotes() {
   });
 }
 
-const originalScroll = Element.prototype.scrollIntoView;
-let scrolled: Element[];
-
 beforeEach(() => {
   flags.tasks = true;
-  scrolled = [];
-  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
-    scrolled.push(this);
-  };
+  scrolledTo.length = 0;
 });
 
 afterEach(() => {
-  Element.prototype.scrollIntoView = originalScroll;
   cleanup();
 });
 
@@ -171,7 +173,7 @@ describe("a card that asks, above the end of the chat", () => {
       within(pointer).getByRole("button", { name: "Go to the task" }),
     );
     const card = await findCard();
-    await waitFor(() => expect(scrolled).toEqual([card]));
+    await waitFor(() => expect(scrolledTo).toEqual([card]));
     expect(document.activeElement).toBe(card);
   });
 

@@ -1,6 +1,6 @@
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
-import { taskCardId } from "./helpers";
+import { hasWaitingApproval, taskCardId } from "./helpers";
 import { startIndex, type TaskPlacement } from "./placement";
 import type { ChatRow } from "./rowFacts";
 
@@ -95,6 +95,23 @@ export function whenOnScreen(
   }
   look();
   return () => cancelAnimationFrame(handle);
+}
+
+/** Whether the windowed transcript has the row on the page now. */
+export function isRowOnScreen(scroller: HTMLElement | null, rowId: string) {
+  const scope = scroller ?? (typeof document === "undefined" ? null : document);
+  return Boolean(scope?.querySelector(`[data-key="${CSS.escape(rowId)}"]`));
+}
+
+/** Where a jump to a task that waits on the person's answer lands: the
+ *  newest open ask in the chat (a question, an app to connect), marked
+ *  `data-chat-ask` with tasks on. Null for a task waiting on an approval,
+ *  which its card holds, and for every other task. */
+export function openAskFor(view: TaskView, scroller: HTMLElement | null) {
+  if (!scroller || view.status !== "NEEDS_YOU" || hasWaitingApproval(view))
+    return null;
+  const asks = scroller.querySelectorAll("[data-chat-ask]");
+  return asks.length > 0 ? asks[asks.length - 1] : null;
 }
 
 /** Moves focus to what the page jumped to, so a keyboard or screen reader

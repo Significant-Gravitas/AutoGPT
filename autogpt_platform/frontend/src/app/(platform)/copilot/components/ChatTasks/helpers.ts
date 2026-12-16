@@ -219,9 +219,11 @@ export function nextStepOf(view: TaskView): ExpertTaskNextStep | null {
   return { ask: step.ask, button: step.button, state: step.state };
 }
 
-/** The Expert's chat, opened at the task's card. */
-export function taskChatHref(view: TaskView) {
-  return `/copilot?sessionId=${encodeURIComponent(view.session_id)}#${taskCardId(view.id)}`;
+/** The Expert's chat, opened at the task's card. Straight to Home, where
+ *  the chat lives: /copilot sends there with a redirect that drops the
+ *  `#task-` mark when the app moves there itself. */
+export function taskChatHref(task: Pick<TaskView, "id" | "session_id">) {
+  return `/home?sessionId=${encodeURIComponent(task.session_id)}#${taskCardId(task.id)}`;
 }
 
 export function taskCardId(taskId: string) {

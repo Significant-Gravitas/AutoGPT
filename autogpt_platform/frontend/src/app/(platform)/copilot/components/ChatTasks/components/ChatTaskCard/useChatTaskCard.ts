@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useCopilotUIStore } from "../../../../store";
 import { defaultWorkspaceFileUrl } from "../../../ChatMessagesContainer/helpers";
 import { useChatTasks } from "../../ChatTasksContext";
-import { canTrackAgain, cardFacts } from "../../cardFacts";
+import { canTrackAgain, cardFacts, withoutFiles } from "../../cardFacts";
 import { cardStatus, personOf, teammatesFor } from "../../helpers";
 import { cancelInfo } from "../../cancelInfo";
 import { useTaskActions } from "../../useTaskActions";
@@ -11,8 +11,9 @@ import { useTaskEmailOn } from "../../useTaskEmailOn";
 import { useTaskResultActions } from "../../useTaskResultActions";
 
 /** The card's props, from the task record and what is true right now: the
- *  latest turn's ticks, whether the chat runs, who else is on the team. */
-export function useChatTaskCard(view: TaskView) {
+ *  latest turn's ticks, whether the chat runs, who else is on the team. A
+ *  file the reply right above already shows is left out of the result. */
+export function useChatTaskCard(view: TaskView, filesAbove: string[] = []) {
   const tasks = useChatTasks();
   const actions = useTaskActions();
   const results = useTaskResultActions();
@@ -47,8 +48,10 @@ export function useChatTaskCard(view: TaskView) {
   }
 
   const untracked = view.cancel_reason === "untracked";
+  const facts = cardFacts(view, status, live);
   return {
-    ...cardFacts(view, status, live),
+    ...facts,
+    result: withoutFiles(facts.result, filesAbove),
     person: personOf(view.expert, roster),
     status,
     // Worked on only while a reply runs, which ends with its stream; the

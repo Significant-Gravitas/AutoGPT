@@ -45,12 +45,18 @@ export function useChatTasksState(args: ChatTasksArgs) {
   const query = useChatTasksQuery({ sessionId, enabled, chatRunning });
   const { roster, team } = useTaskTeam(enabled);
   const releaseScroll = useRef<(() => void) | null>(null);
+  const scrollArea = useRef<(() => HTMLElement | null) | null>(null);
   const [pointed, setPointed] = useState<string[]>([]);
   const { tasks, pointers } = query;
 
   const placement = placeTasks({ ...args, tasks, pointers });
   const quotes = quoteUpdates({ rows, sessionId, tasks, turnStats });
-  const jump = useTaskJump({ ...args, placement, releaseScroll });
+  const jump = useTaskJump({
+    ...args,
+    placement,
+    releaseScroll,
+    scrollArea,
+  });
   const awaitedTaskId = useTaskHash({
     enabled,
     sessionId,
@@ -105,6 +111,7 @@ export function useChatTasksState(args: ChatTasksArgs) {
     refetch: query.refetch,
     awaitedTaskId,
     releaseScroll,
+    scrollArea,
     jump,
   };
 }

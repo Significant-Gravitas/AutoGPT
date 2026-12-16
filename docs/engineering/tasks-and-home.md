@@ -1250,7 +1250,13 @@ chat never shows tasks.
 
 - **Where a card goes.** A task's card follows the reply to the message that
   started it (found by `start_sequence`, else by the saved row id), as the
-  prototype shows it under the expert's reply. A task with no start message
+  prototype shows it under the expert's reply. While that first reply runs,
+  the message is still live on the page under the stream's id: a start
+  saved after every row the chat has loaded is a live typed message, the
+  newest one before the live reply's to-do list (or before the end, with no
+  list yet), as the server picks it, since a message can be sent mid-reply.
+  So the card sits under its reply from the first render, not after an
+  earlier reply. A task with no start message
   goes after the last row saved when it began. A start older than the loaded
   messages waits until they are paged in. A handed-out task's pointer card
   follows the reply whose `handoff_to_expert` or `delegate_to_expert` call
@@ -1342,7 +1348,9 @@ chat never shows tasks.
   (the Expert's conclusion, else its result line, else "I finished “…”."),
   in medium weight; up to three points as Home lists them ("What I found",
   none given, no list); the files as Home's quiet `surface-muted` rows with
-  a secondary "Open" (`FileRow`); the counts of the answered actions
+  a secondary "Open" (`FileRow`), leaving out a file the reply right above
+  the card already shows as a chip (one file row in the chat; Home's result
+  card keeps every file); the counts of the answered actions
   ("Decided") under the lead and before the points, where Home puts its
   count line. A view without a lead leads with its result line,
   unless that is the plain one (`plain_result`: "Finished" and the files).
@@ -1433,12 +1441,32 @@ chat never shows tasks.
   `reason: "try_again"`, so the chat gets its own note ("Try again: pick the
   task up from the step that didn't work.") rather than Keep going's; with
   no reason the route sends Keep going's note as before.
-- **Links.** `/copilot?sessionId=<chat>#task-<id>` (Otto's email, Home)
-  scrolls to that card once the chat's tasks are in and the chat has
-  settled, showing the card's loading shape until then. A jump first lets
-  go of the chat's hold on its end, so it is not pulled back down, moves
-  focus to the card, and marks it with a grey outline (`border-strong`)
-  that fades after a moment, also while the card has keyboard focus.
+- **Links.** `/home?sessionId=<chat>#task-<id>` (Home, and the chat's
+  pointer and moved cards) scrolls to that card once the chat's tasks are in
+  and the chat has settled, showing the card's loading shape until then.
+  In-app links go straight to `/home`, where the chat lives: `/copilot`
+  sends there with a redirect that drops the hash on an in-app move. Otto's
+  email keeps its `/copilot?…` link, since a page load keeps the hash
+  across the redirect (and the page puts it back from the query if signing
+  in lost it). In-app links skip Next's own scroll on arrival
+  (`scroll: false`), which would scroll an already drawn card into view
+  first. A jump first lets go of the chat's hold on its end, so it is not
+  pulled back down, then scrolls only the chat's own scroll area, by
+  offset, never `scrollIntoView` (which also scrolled the hidden-overflow
+  wrapper around it, leaving the chat pushed up over a blank pane): the
+  card's top lands where the chat's first message sits, under the
+  Expert's header chip (smoothly, or at once under reduced motion). The
+  windowed transcript is asked to bring a row in only when it is not on
+  the page. With tasks on, the scroll area is `relative`, so screen-reader
+  text and other positioned rows inside it cannot make that wrapper
+  scrollable, and the header chip sits at `top-2`, clear of that room. A
+  task waiting on the person's answer lands on the open question instead
+  (the newest `data-chat-ask` in the chat: a clarifying question or an app
+  to connect in `ChainActionCard`, or an Expert's open opening question,
+  marked with tasks on only); one waiting on an approval lands on its card,
+  which holds it. The jump moves focus to what it landed on and marks it
+  and the card with a grey outline (`border-strong`) that fades after a
+  moment, also while the card has keyboard focus.
 - **Who the answers went to.** With tasks on, the line an answered approval
   leaves in the chat ("Approval answered: … Results sent to Max. … Declined;
   nothing was sent to Max.") and the notes under a held call's row ("Nothing

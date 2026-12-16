@@ -104,11 +104,14 @@ describe("the pointer card in the chat that handed the work over", () => {
     expect(within(card).getByText("Max, Sales Development Rep")).toBeDefined();
     expect(within(card).getByText("Reading the 8 requests")).toBeDefined();
     expect(within(card).getByText("It runs in Max's chat.")).toBeDefined();
-    expect(
-      within(card)
-        .getByRole("link", { name: "Open Max's chat" })
-        .getAttribute("href"),
-    ).toBe("/copilot?sessionId=chat-max#task-task-max");
+    const link = within(card).getByRole("link", { name: "Open Max's chat" });
+    expect(link.getAttribute("href")).toBe(
+      "/home?sessionId=chat-max#task-task-max",
+    );
+    // Max's chat lands on the card itself: Next's own scroll to the
+    // `#task-` mark would first scroll the card, and the boxes around it,
+    // into view.
+    expect(link.getAttribute("data-scroll")).toBe("false");
     expect(screen.queryByTestId("expert-task-card")).toBeNull();
   });
   test("Otto's pointer showing a finished result marks it seen", async () => {

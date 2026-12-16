@@ -240,7 +240,8 @@ describe("A result seen once stays seen", () => {
     expect(seen.urls[0]).toMatch(/\/api\/tasks\/t-agencies\/seen$/);
     await waitFor(() =>
       expect(push).toHaveBeenCalledWith(
-        "/copilot?sessionId=chat-t-agencies#task-t-agencies",
+        "/home?sessionId=chat-t-agencies#task-t-agencies",
+        { scroll: false },
       ),
     );
   });

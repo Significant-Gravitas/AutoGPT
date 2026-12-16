@@ -56,6 +56,23 @@ export function clearTargets(targets: Element[]) {
   }
 }
 
+/** The chat scroll offset that puts `target`'s top where the chat's first
+ *  message sits: under the room its content keeps at the top for the
+ *  Expert's header pill. Clamped to how far the chat scrolls. */
+export function chatScrollTopFor(target: Element, scroller: HTMLElement) {
+  const content = scroller.firstElementChild;
+  const room = content
+    ? parseFloat(getComputedStyle(content).paddingTop) || 0
+    : 0;
+  const top =
+    target.getBoundingClientRect().top -
+    scroller.getBoundingClientRect().top +
+    scroller.scrollTop -
+    room;
+  const end = scroller.scrollHeight - scroller.clientHeight;
+  return Math.max(0, Math.min(Math.round(top), end));
+}
+
 export function presentTargets(targets: (Element | null | undefined)[]) {
   return targets.filter((target): target is Element => Boolean(target));
 }

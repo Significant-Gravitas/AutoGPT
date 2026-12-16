@@ -2,7 +2,9 @@
 
 import { useGetV1ListProviders } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import { Button } from "@/components/atoms/Button/Button";
+import { useContext } from "react";
 import { isAnswered } from "../../helpers/clarifying-questions";
+import { ChatCopyContext } from "../ChatMessagesContainer/ChatCopyContext";
 import { ConnectionsSection } from "./ConnectionsSection";
 import { InputsSection } from "./InputsSection";
 import { QuestionsSection } from "./QuestionsSection";
@@ -44,6 +46,7 @@ export function ChainActionCard({
   isReady,
   onProceed,
 }: Props) {
+  const { tasksOn } = useContext(ChatCopyContext);
   const providersQuery = useGetV1ListProviders({
     query: {
       select: (response) => (response.status === 200 ? response.data : []),
@@ -68,7 +71,11 @@ export function ChainActionCard({
     return null;
 
   return (
-    <div className="my-2 flex flex-col gap-2">
+    // With tasks on, the open ask is where a jump to its task lands.
+    <div
+      className="my-2 flex flex-col gap-2"
+      data-chat-ask={tasksOn && canProceed ? "" : undefined}
+    >
       {(rows.length > 0 || mcp.length > 0) && (
         <ConnectionsSection rows={rows} mcp={mcp} />
       )}

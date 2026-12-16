@@ -25,7 +25,7 @@ interface Props {
 function Trailer({ tasks }: Props) {
   const { placement, awaitedTaskId, isError, asksAbove } = tasks;
   const results = useTaskResultActions();
-  useScrollRelease(tasks.releaseScroll);
+  useScrollRelease(tasks.releaseScroll, tasks.scrollArea);
 
   return (
     <>

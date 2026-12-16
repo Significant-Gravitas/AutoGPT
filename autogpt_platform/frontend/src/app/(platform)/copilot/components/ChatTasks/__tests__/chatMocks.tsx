@@ -43,6 +43,7 @@ function scrollArea() {
     firstElementChild: null,
     getBoundingClientRect: () => new DOMRect(0, 0, 800, 500),
     querySelector: (selector: string) => document.querySelector(selector),
+    querySelectorAll: (selector: string) => document.querySelectorAll(selector),
     scrollTo(options: ScrollToOptions) {
       if (options.behavior === undefined) return;
       scrollAreaScrolls.push(options);
@@ -50,6 +51,26 @@ function scrollArea() {
     },
   };
 }
+
+/** What each jump scrolled the chat's scroll area to, in order. */
+export const scrolledTo: Element[] = [];
+
+/** The jump's offset helper, recording its target: which element the chat
+ *  scrolled to, now that only the scroll area moves. */
+export const jumpHighlightMock = async (
+  importOriginal: () => Promise<
+    typeof import("../../ExpertTaskCard/jumpHighlight")
+  >,
+) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    chatScrollTopFor(target: Element, scroller: HTMLElement) {
+      scrolledTo.push(target);
+      return actual.chatScrollTopFor(target, scroller);
+    },
+  };
+};
 
 export const stickToBottomMock = {
   useStickToBottomContext: () => ({

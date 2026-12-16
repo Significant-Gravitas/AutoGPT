@@ -1,6 +1,9 @@
 import { format } from "date-fns";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
-import type { ExpertTaskStatus } from "../ExpertTaskCard/helpers";
+import type {
+  ExpertTaskResult,
+  ExpertTaskStatus,
+} from "../ExpertTaskCard/helpers";
 import type { TodoItem } from "../TaskProgressBar/helpers";
 import {
   currentLine,
@@ -41,6 +44,19 @@ function nextRunText(value: Date | string | null | undefined) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
   return format(date, "EEE, MMM d, h:mm\u00a0a");
+}
+
+/** The result without the files in `shown`, which the chat already shows
+ *  right above the card; nothing when nothing else is left. */
+export function withoutFiles(
+  result: ExpertTaskResult | null,
+  shown: string[],
+): ExpertTaskResult | null {
+  const all = result?.files ?? [];
+  if (!result || !all.some((file) => shown.includes(file.id))) return result;
+  const files = all.filter((file) => !shown.includes(file.id));
+  if (!result.lead && !result.points?.length && files.length === 0) return null;
+  return { ...result, files };
 }
 
 /** What went wrong, for a stuck task: the action that failed, else the

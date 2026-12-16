@@ -29,7 +29,11 @@ export function PlacedCards({ cards, className }: Props) {
     >
       {cards.map((card) =>
         card.kind === "task" ? (
-          <ChatTaskCard key={card.view.id} view={card.view} />
+          <ChatTaskCard
+            key={card.view.id}
+            view={card.view}
+            filesAbove={card.filesAbove}
+          />
         ) : (
           <ChatPointerCard key={card.view.id} view={card.view} />
         ),

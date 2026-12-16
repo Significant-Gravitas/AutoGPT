@@ -379,7 +379,8 @@ describe("A quiet day", () => {
     expect(within(sheet).getByText("Yesterday")).toBeDefined();
     await user.click(within(sheet).getByRole("button", { name: /Berlin/ }));
     expect(push).toHaveBeenCalledWith(
-      "/copilot?sessionId=chat-t-done#task-t-done",
+      "/home?sessionId=chat-t-done#task-t-done",
+      { scroll: false },
     );
   });
 

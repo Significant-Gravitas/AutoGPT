@@ -4,6 +4,7 @@ import type {
   ExpertTaskCancelReason,
   ExpertTaskMove,
 } from "../ExpertTaskCard/helpers";
+import { taskChatHref } from "./helpers";
 
 interface CancelInfo {
   reason: ExpertTaskCancelReason;
@@ -27,7 +28,10 @@ export function cancelInfo(
       (moved.expert_id && roster.get(moved.expert_id)?.name) ||
       moved.expert_name ||
       "a teammate";
-    const chatHref = `/copilot?sessionId=${encodeURIComponent(moved.session_id)}#task-${moved.task_id}`;
+    const chatHref = taskChatHref({
+      id: moved.task_id,
+      session_id: moved.session_id,
+    });
     return { reason: "reassigned", movedTo: { name, chatHref } };
   }
   if (!view.cancel_reason && stoppedHere) {

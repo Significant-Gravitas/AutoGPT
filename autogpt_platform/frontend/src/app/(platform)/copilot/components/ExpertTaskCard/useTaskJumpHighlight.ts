@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import {
   JUMP_FADE_MS,
   JUMP_HOLD_MS,
+  chatScrollTopFor,
   fadeTargets,
   markTargets,
   presentTargets,
@@ -10,9 +11,12 @@ import {
   type ActiveHighlight,
 } from "./jumpHighlight";
 
-/** Scrolls to where a task started and marks it and its card for a moment.
- *  Under reduced motion the page jumps instead of gliding and the mark
- *  comes and goes without a fade. */
+/** Scrolls the chat to where a task started and marks it and its card for
+ *  a moment. Only the chat's own scroll area moves, by offset: the wrapper
+ *  around it hides its overflow, and a scroll into view would move that too,
+ *  leaving the chat pushed up over a blank pane. Under reduced motion the
+ *  chat jumps instead of gliding and the mark comes and goes without a
+ *  fade. */
 export function useTaskJumpHighlight() {
   const reduceMotion = Boolean(useReducedMotion());
   const active = useRef<ActiveHighlight | null>(null);
@@ -37,13 +41,17 @@ export function useTaskJumpHighlight() {
     return true;
   }
 
-  /** Scrolls the first target into view, then highlights them all. */
-  function jumpTo(targets: (Element | null | undefined)[]) {
+  /** Scrolls the chat's scroll area to the first target, then highlights
+   *  them all. With no scroll area it only highlights. */
+  function jumpTo(
+    targets: (Element | null | undefined)[],
+    scroller: HTMLElement | null,
+  ) {
     const [first] = presentTargets(targets);
     if (!first) return false;
-    first.scrollIntoView({
+    scroller?.scrollTo?.({
+      top: chatScrollTopFor(first, scroller),
       behavior: reduceMotion ? "auto" : "smooth",
-      block: "center",
     });
     return highlight(targets);
   }

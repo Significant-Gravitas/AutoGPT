@@ -160,8 +160,11 @@ describe("Needs you, one decision at a time", () => {
     await user.click(
       within(first).getByRole("button", { name: "Open in chat" }),
     );
+    // The chat lands on the card itself: Next's own scroll to the `#task-`
+    // mark would first scroll the card, and the boxes around it, into view.
     expect(push).toHaveBeenCalledWith(
-      "/copilot?sessionId=chat-t-emails#task-t-emails",
+      "/home?sessionId=chat-t-emails#task-t-emails",
+      { scroll: false },
     );
   });
 
@@ -200,7 +203,8 @@ describe("Needs you, one decision at a time", () => {
       within(question).getByRole("button", { name: "Answer in the chat" }),
     );
     expect(push).toHaveBeenCalledWith(
-      "/copilot?sessionId=chat-t-refund#task-t-refund",
+      "/home?sessionId=chat-t-refund#task-t-refund",
+      { scroll: false },
     );
     expect(
       within(question).queryByRole("button", { name: "Open in chat" }),

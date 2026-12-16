@@ -9,12 +9,14 @@ import { useChatTaskCard } from "./useChatTaskCard";
 
 interface Props {
   view: TaskView;
+  /** Files the reply right above already shows: one file row in the chat. */
+  filesAbove?: string[];
 }
 
 /** A task in its own chat, wired to the record, the running turn and the
  *  approvals it waits on. */
-export function ChatTaskCard({ view }: Props) {
-  const card = useChatTaskCard(view);
+export function ChatTaskCard({ view, filesAbove = [] }: Props) {
+  const card = useChatTaskCard(view, filesAbove);
   const seenRef = useSeenWhenShown(card.unseenResult, card.onSeen);
   return (
     <div ref={seenRef} className="flex w-full">

@@ -1,10 +1,13 @@
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
+import { getMessageArtifacts } from "../ChatMessagesContainer/helpers";
 import { sameInstant } from "./helpers";
 import {
   handedOffChats,
   isAnswerRow,
+  isTypedRow,
   rowCreatedAt,
+  rowSequence,
   type ChatRow,
 } from "./rowFacts";
 
@@ -13,6 +16,9 @@ export interface PlacedCard {
   view: TaskView;
   /** A task living in this chat, or one this chat handed to another. */
   kind: "task" | "pointer";
+  /** Files the reply right above the card already shows, so the card can
+   *  leave them out. */
+  filesAbove: string[];
 }
 
 export interface TaskPlacement {
@@ -34,7 +40,7 @@ interface Args {
   hasMore: boolean;
 }
 
-interface Pending extends PlacedCard {
+interface Pending extends Omit<PlacedCard, "filesAbove"> {
   /** Whose place the card takes: itself, or the task it was moved from. */
   at: TaskView;
   atKind: "task" | "pointer";
@@ -53,12 +59,20 @@ export function placeTasks(args: Args): TaskPlacement {
   for (const card of cardsToPlace(args.tasks, args.pointers)) {
     const anchor = anchorOf(card, args);
     if (anchor === "hidden") continue;
-    const placed = { view: card.view, kind: card.kind };
     placement.shown.add(card.view.id);
     if (anchor === "trailing") {
-      placement.trailing.push(placed);
+      placement.trailing.push({
+        view: card.view,
+        kind: card.kind,
+        filesAbove: [],
+      });
       continue;
     }
+    const placed = {
+      view: card.view,
+      kind: card.kind,
+      filesAbove: filesInReplyAbove(args.rows, anchor),
+    };
     placement.after.set(anchor, [
       ...(placement.after.get(anchor) ?? []),
       placed,
@@ -67,7 +81,8 @@ export function placeTasks(args: Args): TaskPlacement {
   return placement;
 }
 
-/** The row where the task started, by its sequence or its saved row id. */
+/** The row where the task started, by its sequence or its saved row id,
+ *  else the message the person just sent, still live on the page. */
 export function startIndex(
   view: TaskView,
   rows: ChatRow[],
@@ -79,12 +94,55 @@ export function startIndex(
     const index = rows.findIndex((row) => row.id === id);
     if (index >= 0) return index;
   }
-  if (!view.start_message_id) return -1;
-  return rows.findIndex(
-    (row) =>
-      row.role === "user" &&
-      turnStats?.get(row.id)?.rawMessageId === view.start_message_id,
+  if (view.start_message_id) {
+    const index = rows.findIndex(
+      (row) =>
+        row.role === "user" &&
+        turnStats?.get(row.id)?.rawMessageId === view.start_message_id,
+    );
+    if (index >= 0) return index;
+  }
+  return liveStartIndex(view, rows);
+}
+
+/** While its first reply runs, the message that started a task is still
+ *  live, under the id the stream gave it. A start saved after every row the
+ *  chat has loaded is one of those live messages. Like the server, take the
+ *  newest one the person typed before the live reply's to-do list (or
+ *  before the end, with no list yet): a message can be sent mid-reply. */
+function liveStartIndex(view: TaskView, rows: ChatRow[]) {
+  const start = view.start_sequence;
+  if (start == null) return -1;
+  if (rows.some((row) => (rowSequence(row) ?? -1) >= start)) return -1;
+  const plan = rows.findIndex((row) => isLiveRow(row) && holdsTodoList(row));
+  const before = plan >= 0 ? rows.slice(0, plan) : rows;
+  return before.findLastIndex((row) => isLiveRow(row) && isTypedRow(row));
+}
+
+function isLiveRow(row: ChatRow) {
+  return rowSequence(row) === null;
+}
+
+function holdsTodoList(row: ChatRow) {
+  return (
+    row.role === "assistant" &&
+    row.parts.some((part) => part.type === "tool-TodoWrite")
   );
+}
+
+/** The files shown in the reply that ends at `rowId`, the card's row. */
+function filesInReplyAbove(rows: ChatRow[], rowId: string) {
+  const files = new Set<string>();
+  let index = rows.findIndex((row) => row.id === rowId);
+  while (
+    index >= 0 &&
+    rows[index].role === "assistant" &&
+    !isAnswerRow(rows[index])
+  ) {
+    for (const file of getMessageArtifacts(rows[index])) files.add(file.id);
+    index -= 1;
+  }
+  return [...files];
 }
 
 function cardsToPlace(tasks: TaskView[], pointers: TaskView[]): Pending[] {

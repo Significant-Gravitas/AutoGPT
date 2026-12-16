@@ -5,7 +5,9 @@ import type { JumpToMessage } from "../ChatMessagesContainer/components/VirtualT
 import { useTaskJumpHighlight } from "../ExpertTaskCard/useTaskJumpHighlight";
 import {
   focusQuietly,
+  isRowOnScreen,
   nextJumpStep,
+  openAskFor,
   whenOnScreen,
   type JumpTarget,
 } from "./jumpTargets";
@@ -19,6 +21,7 @@ interface Args {
   placement: TaskPlacement;
   jumpRef: MutableRefObject<JumpToMessage | null>;
   releaseScroll: MutableRefObject<(() => void) | null>;
+  scrollArea: MutableRefObject<(() => HTMLElement | null) | null>;
   hasMore: boolean;
   isLoadingMore: boolean;
   onLoadMore?: () => void;
@@ -26,11 +29,14 @@ interface Args {
 
 /** Scrolls to a task's card, and to the message it started from, paging
  *  older messages in until they are there, then marks both for a moment
- *  and moves focus to the card. The chat lets go of its end first, so new
- *  content does not pull it back down. */
+ *  and moves focus to the card. A task waiting on the person's answer lands
+ *  on the open question instead. The chat lets go of its end first, so new
+ *  content does not pull it back down, and only the chat's own scroll area
+ *  moves. */
 export function useTaskJump(args: Args) {
   const { rows, sessionId, turnStats, placement, jumpRef, releaseScroll } =
     args;
+  const { scrollArea } = args;
   const { hasMore, isLoadingMore, onLoadMore } = args;
   const { jumpTo } = useTaskJumpHighlight();
   const target = useRef<JumpTarget | null>(null);
@@ -57,15 +63,25 @@ export function useTaskJump(args: Args) {
     }
     target.current = null;
     releaseScroll.current?.();
-    if (step.rowId && step.rowId !== "trailing") jumpRef.current?.(step.rowId);
+    const scroller = scrollArea.current?.() ?? null;
+    // The windowed transcript is asked only for a row it has unmounted: it
+    // keeps re-centring a row it scrolls to, which would fight the landing.
+    if (
+      step.rowId &&
+      step.rowId !== "trailing" &&
+      !isRowOnScreen(scroller, step.rowId)
+    )
+      jumpRef.current?.(step.rowId);
     stopLooking.current();
     stopLooking.current = whenOnScreen(
       current.view.id,
       step.start,
       (el, card) => {
         releaseScroll.current?.();
-        jumpTo([el, card]);
-        focusQuietly(card ?? el);
+        const area = scrollArea.current?.() ?? null;
+        const ask = current.toStart ? null : openAskFor(current.view, area);
+        jumpTo([el ?? ask, card], area);
+        focusQuietly(ask ?? card ?? el);
       },
     );
   }, [
@@ -76,6 +92,7 @@ export function useTaskJump(args: Args) {
     placement,
     jumpRef,
     releaseScroll,
+    scrollArea,
     hasMore,
     isLoadingMore,
     onLoadMore,

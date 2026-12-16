@@ -173,11 +173,12 @@ describe("giving the task to someone else from its own chat", () => {
     renderChat(ROWS);
     const card = await findCard();
     expect(await within(card).findByText("Given to Sam")).toBeDefined();
-    expect(
-      within(card)
-        .getByRole("link", { name: "Open Sam's chat" })
-        .getAttribute("href"),
-    ).toBe("/copilot?sessionId=chat-sam#task-task-sam");
+    const link = within(card).getByRole("link", { name: "Open Sam's chat" });
+    expect(link.getAttribute("href")).toBe(
+      "/home?sessionId=chat-sam#task-task-sam",
+    );
+    // Sam's chat lands on the card itself, with no scroll from Next first.
+    expect(link.getAttribute("data-scroll")).toBe("false");
     expect(within(card).getByText("Status: Given to Sam")).toBeDefined();
     // The list says where it went: no card reads its task again.
     expect(taskReads.filter((id) => id !== "home")).toEqual([]);

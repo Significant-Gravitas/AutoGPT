@@ -74,9 +74,11 @@ export function CancelledNotice({
       ) : null}
       {moved ? (
         <div className="pt-1.5">
+          {/* The chat lands on the card itself, so Next does not scroll first. */}
           <Button
             as="NextLink"
             href={moved.chatHref}
+            scroll={false}
             variant="secondary"
             size="small"
           >

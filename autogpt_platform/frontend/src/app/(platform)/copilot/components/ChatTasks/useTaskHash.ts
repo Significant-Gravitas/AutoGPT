@@ -11,9 +11,11 @@ interface Args {
   jump: (view: TaskView, toStart: boolean) => void;
 }
 
-/** `/copilot?sessionId=<chat>#task-<id>`, as Otto's email and Home link a
- *  task: once the chat's tasks are in, scroll to that card, once. Returns
- *  the task still being waited for, so the chat can show it loading. */
+/** `/home?sessionId=<chat>#task-<id>`, as Home and the chat's own cards
+ *  link a task (Otto's email links `/copilot?…`, which a page load sends
+ *  here with the mark kept): once the chat's tasks are in, scroll to that
+ *  card, once. Returns the task still being waited for, so the chat can
+ *  show it loading. */
 export function useTaskHash({
   enabled,
   sessionId,

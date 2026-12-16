@@ -43,6 +43,9 @@ export interface ChatTasksValue {
   /** Lets go of the chat's hold on its end, so a jump up stays put. Set by
    *  the scroll area, which owns that hold. */
   releaseScroll: MutableRefObject<(() => void) | null>;
+  /** The chat's own scroll area, the one element a jump scrolls. Set by
+   *  the scroll area. */
+  scrollArea: MutableRefObject<(() => HTMLElement | null) | null>;
   /** Scroll to a task's card, and to where it started with `toStart`. */
   jump: (view: TaskView, toStart: boolean) => void;
 }

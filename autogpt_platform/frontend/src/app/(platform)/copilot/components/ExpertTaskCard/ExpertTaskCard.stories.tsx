@@ -180,7 +180,7 @@ export const GivenToSomeoneElse: Story = {
   args: {
     status: "cancelled",
     cancelReason: "reassigned",
-    movedTo: { name: "Remy", chatHref: "/copilot?sessionId=remy#task-2" },
+    movedTo: { name: "Remy", chatHref: "/home?sessionId=remy#task-2" },
     steps: berlinSteps(2),
   },
 };

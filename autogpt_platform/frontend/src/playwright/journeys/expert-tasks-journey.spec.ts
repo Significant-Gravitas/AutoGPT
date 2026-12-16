@@ -1279,9 +1279,11 @@ test.describe("tasks, flag on", () => {
       await pointerCards(page)
         .getByRole("link", { name: `Open ${expert.name}'s chat`, exact: true })
         .click();
+      // The chat lives on Home, and the link goes straight there, so the
+      // move keeps the card's #task- mark.
       await page.waitForURL(
         (url) =>
-          url.pathname === "/copilot" &&
+          url.pathname === "/home" &&
           url.searchParams.get("sessionId") === task.session_id,
       );
       expect(new URL(page.url()).hash, "the link points at the card").toBe(

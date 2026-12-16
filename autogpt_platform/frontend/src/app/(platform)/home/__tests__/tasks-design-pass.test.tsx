@@ -196,14 +196,14 @@ describe("Home while someone works", () => {
     const sheet = await screen.findByRole("dialog", { name: "Max" });
 
     for (const [title, href] of [
-      ["Find 20 design studios", "/copilot?sessionId=c-studios#task-w1"],
-      ["Quote request follow-ups", "/copilot?sessionId=chat-t-rep#task-t-rep"],
-      ["Plan the offsite", "/copilot?sessionId=chat-t-fin#task-t-fin"],
+      ["Find 20 design studios", "/home?sessionId=c-studios#task-w1"],
+      ["Quote request follow-ups", "/home?sessionId=chat-t-rep#task-t-rep"],
+      ["Plan the offsite", "/home?sessionId=chat-t-fin#task-t-fin"],
     ]) {
       await user.click(
         within(sheet).getByRole("button", { name: new RegExp(title) }),
       );
-      expect(push).toHaveBeenLastCalledWith(href);
+      expect(push).toHaveBeenLastCalledWith(href, { scroll: false });
     }
   });
 

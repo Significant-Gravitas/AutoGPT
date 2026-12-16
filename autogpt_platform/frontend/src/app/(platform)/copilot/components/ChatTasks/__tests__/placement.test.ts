@@ -7,6 +7,7 @@ import {
   assistantRow,
   handoffRow,
   taskView,
+  todoPart,
   userRow,
   wakeRow,
 } from "./fixtures";
@@ -36,7 +37,7 @@ describe("placeTasks", () => {
     const task = taskView({ start_sequence: 2 });
     const placement = place({ tasks: [task] });
     expect(placement.after.get(`${SESSION}-seq-3`)).toEqual([
-      { view: task, kind: "task" },
+      { view: task, kind: "task", filesAbove: [] },
     ]);
     expect(placement.trailing).toEqual([]);
   });
@@ -100,7 +101,7 @@ describe("placeTasks", () => {
       hasMore: false,
     });
     expect(placement.after.get(`${OTTO_SESSION}-seq-1`)).toEqual([
-      { view: pointer, kind: "pointer" },
+      { view: pointer, kind: "pointer", filesAbove: [] },
     ]);
   });
 
@@ -121,7 +122,7 @@ describe("placeTasks", () => {
     });
     const placement = place({ tasks: [old], pointers: [pointer] });
     expect(placement.after.get(`${SESSION}-seq-3`)).toEqual([
-      { view: pointer, kind: "pointer" },
+      { view: pointer, kind: "pointer", filesAbove: [] },
     ]);
     expect(placement.shown.has(old.id)).toBe(false);
   });
@@ -183,6 +184,54 @@ describe("placeTasks", () => {
     expect([...placement.after.keys()]).toEqual(["live-reply"]);
     expect(placement.after.get("live-reply")).toHaveLength(1);
     expect(placement.trailing).toEqual([]);
+  });
+
+  // A message sent while the reply runs is drawn as a promoted bubble that
+  // splits the live reply in two. The server takes the newest message typed
+  // before the to-do list as the task's start.
+  function midReplyRows(listAfterSecondMessage: boolean) {
+    const plan = todoPart([
+      { content: "Put the numbers together", status: "in_progress" },
+    ]);
+    function reply(id: string, text: string, withList: boolean) {
+      const row = assistantRow(0, text);
+      return { ...row, id, parts: withList ? [...row.parts, plan] : row.parts };
+    }
+    return [
+      userRow(0, "What are two and two?"),
+      assistantRow(1, "Four."),
+      { ...userRow(2, "Now put this week's numbers together."), id: "live-a" },
+      reply("live-reply-1", "Sure.", !listAfterSecondMessage),
+      { ...userRow(4, "Use the sales sheet."), id: "promoted-b" },
+      reply("live-reply-2", "Using the sales sheet.", listAfterSecondMessage),
+    ];
+  }
+
+  test("a message sent mid-reply, before the to-do list came, is the start the card follows", () => {
+    const task = taskView({ start_sequence: 6, start_message_id: "db-row-6" });
+    const placement = place({ rows: midReplyRows(true), tasks: [task] });
+    expect([...placement.after.keys()]).toEqual(["live-reply-2"]);
+  });
+
+  test("a message sent mid-reply after the to-do list came does not move the card", () => {
+    const task = taskView({ start_sequence: 2, start_message_id: "db-row-2" });
+    const placement = place({ rows: midReplyRows(false), tasks: [task] });
+    expect([...placement.after.keys()]).toEqual(["live-reply-1"]);
+  });
+
+  test("an older live message kept on the page does not stand in for the newest one", () => {
+    // A message the server took but never saved stays on the page after the
+    // rows are read again; the next message is the one that started the task.
+    const rows = [
+      userRow(0, "What are two and two?"),
+      assistantRow(1, "Four."),
+      { ...userRow(2, "And three and three?"), id: "promoted-kept" },
+      { ...userRow(2, "Now put this week's numbers together."), id: "live-a" },
+      { ...assistantRow(3, "I will put them together."), id: "live-reply" },
+    ];
+    const task = taskView({ start_sequence: 2, start_message_id: "db-row-2" });
+    const placement = place({ rows, tasks: [task] });
+    expect([...placement.after.keys()]).toEqual(["live-reply"]);
   });
 
   test("a live message does not stand in for a start older than the loaded messages", () => {

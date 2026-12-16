@@ -104,11 +104,15 @@ describe("the trial-end receipt, a week with work", () => {
     await user.click(
       within(card).getByRole("button", { name: /December newsletter/ }),
     );
-    expect(push).toHaveBeenLastCalledWith("/copilot?sessionId=chat-f4#task-f4");
+    expect(push).toHaveBeenLastCalledWith("/home?sessionId=chat-f4#task-f4", {
+      scroll: false,
+    });
     await user.click(
       within(card).getByRole("button", { name: /Daily digest of new orders/ }),
     );
-    expect(push).toHaveBeenLastCalledWith("/copilot?sessionId=chat-a1#task-a1");
+    expect(push).toHaveBeenLastCalledWith("/home?sessionId=chat-a1#task-a1", {
+      scroll: false,
+    });
   });
 
   test("Change plan or cancel goes where the plan and the cancel flow live", async () => {

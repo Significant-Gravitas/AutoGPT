@@ -2,9 +2,7 @@ import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { HomeIdea } from "@/app/api/__generated__/models/homeIdea";
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
-import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { TeamMemberState } from "@/app/api/__generated__/models/teamMemberState";
-import { getChatHref } from "@/app/(platform)/copilot/components/SuggestedTasks/helpers";
 import { ANSWERED_ELSEWHERE, expertKey } from "../HomeTasks/helpers";
 import type {
   HomeTaskCardView,
@@ -133,12 +131,6 @@ function skippedSiblings(cards: FeedCard[], skippedHere: string[]) {
       .map(viewIdOf)
       .filter((id) => !skipped.has(id)),
   );
-}
-
-/** The task's chat, opened at the task's card (the chat reads
- *  `#task-<id>`, as its own task links do). */
-export function taskChatHref(task: Pick<TaskView, "id" | "session_id">) {
-  return `${getChatHref(task.session_id)}#task-${task.id}`;
 }
 
 /** A result already seen stays for the calendar day it finished in (the

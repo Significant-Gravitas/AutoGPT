@@ -8,7 +8,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { JUMP_ATTRIBUTE } from "../../ExpertTaskCard/jumpHighlight";
 import { reducedMotion } from "../../ExpertTaskCard/__tests__/framerMotionMock";
-import { flags, renderChat, serveChat } from "./chatHarness";
+import {
+  flags,
+  renderChat,
+  scrollAreaScrolls,
+  scrolledTo,
+  serveChat,
+} from "./chatHarness";
 import {
   SESSION,
   assistantRow,
@@ -38,6 +44,9 @@ vi.mock(
   "../../ChatMessagesContainer/components/AssistantMessageActions",
   async () => (await import("./chatMocks")).actionsMock,
 );
+vi.mock("../../ExpertTaskCard/jumpHighlight", async (importOriginal) =>
+  (await import("./chatMocks")).jumpHighlightMock(importOriginal as never),
+);
 vi.mock(
   "framer-motion",
   async () =>
@@ -64,19 +73,13 @@ const TASK = taskView({
   ],
 });
 
-const originalScroll = Element.prototype.scrollIntoView;
-let scrolled: Element[];
-
 beforeEach(() => {
   flags.tasks = true;
-  scrolled = [];
-  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
-    scrolled.push(this);
-  };
+  scrolledTo.length = 0;
+  scrollAreaScrolls.length = 0;
 });
 
 afterEach(() => {
-  Element.prototype.scrollIntoView = originalScroll;
   reducedMotion.value = false;
   cleanup();
 });
@@ -98,7 +101,7 @@ describe("picking the quote above an update", () => {
     const card = await screen.findByRole("article", {
       name: "Follow up on 10 open quotes",
     });
-    await waitFor(() => expect(scrolled[0]).toBe(startBubble()));
+    await waitFor(() => expect(scrolledTo[0]).toBe(startBubble()));
     expect(startBubble()?.getAttribute(JUMP_ATTRIBUTE)).toBe("on");
     expect(card.getAttribute(JUMP_ATTRIBUTE)).toBe("on");
     expect(document.activeElement).toBe(card);
@@ -106,18 +109,15 @@ describe("picking the quote above an update", () => {
 
   test("with reduced motion the jump does not glide or fade", async () => {
     reducedMotion.value = true;
-    const calls: unknown[] = [];
-    Element.prototype.scrollIntoView = function scrollIntoView(
-      options?: boolean | ScrollIntoViewOptions,
-    ) {
-      calls.push(options);
-    };
     serveChat({ tasks: chatTasks([TASK]) });
     renderChat([...OLDER, ...NEWER]);
     await userEvent.click(await screen.findByTestId("task-quote"));
     await waitFor(() =>
-      expect(calls).toEqual([{ behavior: "auto", block: "center" }]),
+      expect(scrollAreaScrolls).toEqual([
+        { top: expect.any(Number), behavior: "auto" },
+      ]),
     );
+    expect(scrolledTo).toEqual([startBubble()]);
     expect(startBubble()?.classList.contains("transition-shadow")).toBe(false);
   });
 
@@ -136,7 +136,7 @@ describe("picking the quote above an update", () => {
       hasMoreMessages: false,
       onLoadMore,
     });
-    await waitFor(() => expect(scrolled[0]).toBe(startBubble()));
+    await waitFor(() => expect(scrolledTo[0]).toBe(startBubble()));
     expect(onLoadMore).toHaveBeenCalledTimes(1);
   });
 
@@ -161,7 +161,7 @@ describe("picking the quote above an update", () => {
     const card = await screen.findByRole("article", {
       name: "Follow up on 10 open quotes",
     });
-    await waitFor(() => expect(scrolled[0]).toBe(card));
+    await waitFor(() => expect(scrolledTo[0]).toBe(card));
     expect(card.getAttribute(JUMP_ATTRIBUTE)).toBe("on");
   });
 
@@ -171,6 +171,6 @@ describe("picking the quote above an update", () => {
     const quote = await screen.findByTestId("task-quote");
     quote.focus();
     await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(scrolled[0]).toBe(startBubble()));
+    await waitFor(() => expect(scrolledTo[0]).toBe(startBubble()));
   });
 });

@@ -27,7 +27,14 @@ export function PointerActions({
   const openLabel = `Open ${expertName}'s chat`;
   return (
     <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5">
-      <Button as="NextLink" href={chatHref} variant="secondary" size="row">
+      {/* The chat lands on the card itself, so Next does not scroll first. */}
+      <Button
+        as="NextLink"
+        href={chatHref}
+        scroll={false}
+        variant="secondary"
+        size="row"
+      >
         {openLabel}
       </Button>
       {showQuietActions && onReassign && teammates.length > 0 ? (

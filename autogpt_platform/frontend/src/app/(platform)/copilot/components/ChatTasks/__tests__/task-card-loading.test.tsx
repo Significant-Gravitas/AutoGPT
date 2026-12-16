@@ -171,6 +171,29 @@ describe("the chat's tasks while they load or fail", () => {
     );
   });
 
+  test("with tasks on, the Expert's header chip sits clear of the room the chat keeps at its top, where a jump lands a card", async () => {
+    serveChat({ tasks: chatTasks([taskView()]) });
+    renderChat(ROWS);
+    await findCard();
+    const chipRow = screen.getByTestId(
+      "expert-thread-header",
+    ).firstElementChild;
+    expect(chipRow?.className.split(/\s+/)).toContain("top-2");
+    expect(chipRow?.className.split(/\s+/)).not.toContain("top-3");
+  });
+
+  test("with tasks off, the Expert's header chip sits as on dev", async () => {
+    flags.tasks = false;
+    serveChat();
+    renderChat(ROWS);
+    expect(await screen.findByText("Six to nine words.")).toBeDefined();
+    const chipRow = screen.getByTestId(
+      "expert-thread-header",
+    ).firstElementChild;
+    expect(chipRow?.className.split(/\s+/)).toContain("top-3");
+    expect(chipRow?.className.split(/\s+/)).not.toContain("top-2");
+  });
+
   test.each(["copilot", "builder"] as const)(
     "a plain chat (%s) stays a chat: no card and no way to track it",
     async (surface) => {

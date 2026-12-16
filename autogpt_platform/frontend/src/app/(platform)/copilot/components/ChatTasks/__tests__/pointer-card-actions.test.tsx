@@ -136,7 +136,7 @@ describe("acting on the pointer card", () => {
         screen
           .getByRole("link", { name: "Open Sam's chat" })
           .getAttribute("href"),
-      ).toBe("/copilot?sessionId=chat-sam#task-task-sam"),
+      ).toBe("/home?sessionId=chat-sam#task-task-sam"),
     );
     expect(screen.getAllByTestId("task-pointer-card")).toHaveLength(1);
     expect(toast).toHaveBeenCalledWith(
