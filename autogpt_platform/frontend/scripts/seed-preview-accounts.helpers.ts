@@ -82,7 +82,12 @@ export async function closePool(
 }
 
 interface QueryResultLike {
-  rows: { id?: string }[];
+  rows: {
+    id?: string;
+    providerId?: string;
+    accountId?: string;
+    password?: string | null;
+  }[];
   rowCount: number | null;
 }
 
@@ -91,19 +96,74 @@ export interface QueryExecutor {
   query(text: string, params?: unknown[]): Promise<QueryResultLike>;
 }
 
+interface SeedRosterOptions {
+  identityTable: string;
+  accountTable: string;
+  passwordHash: string;
+  /** Whether a stored hash verifies against the configured preview password. */
+  passwordMatches(storedHash: string): Promise<boolean>;
+}
+
+async function hashMatches(
+  passwordMatches: SeedRosterOptions["passwordMatches"],
+  storedHash: string | null | undefined,
+) {
+  if (!storedHash) return false;
+  try {
+    return await passwordMatches(storedHash);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Roster addresses are public, so anyone may have signed up with one before
+ * the first seed, and whatever they created under that identity (API keys,
+ * integrations) would come with it. An identity that already exists is only
+ * trusted as an earlier seed when its one sign-in method is a credential
+ * that verifies against the preview password. Returns why it is not
+ * trusted, or null when it is.
+ */
+async function reasonNotASeed(
+  client: QueryExecutor,
+  userID: string,
+  opts: SeedRosterOptions,
+) {
+  const { rows } = await client.query(
+    `SELECT id, "providerId", "accountId", password FROM ${opts.accountTable}
+     WHERE "userId" = $1`,
+    [userID],
+  );
+  if (rows.length === 0) return "it has no sign-in method";
+  if (rows.length > 1) {
+    const providers = rows.map((row) => row.providerId).join(", ");
+    return `it has ${rows.length} sign-in methods (${providers})`;
+  }
+  const [only] = rows;
+  if (only.providerId !== "credential" || only.accountId !== userID) {
+    return `its sign-in method is ${only.providerId}, not the preview password`;
+  }
+  if (!(await hashMatches(opts.passwordMatches, only.password))) {
+    return "its password is not PREVIEW_ACCOUNTS_PASSWORD";
+  }
+  return null;
+}
+
 /**
  * Seeds the roster into the given (already-open, ideally transactional)
  * client. Extracted from the CLI entry so the orchestration — idempotency,
- * email-match attachment, id-collision refusal, role convergence — is unit
- * testable without a database.
+ * email-match attachment, id-collision refusal, refusal of identities that
+ * are not earlier seeds, role convergence — is unit testable without a
+ * database.
  */
 export async function seedRoster(
   client: QueryExecutor,
-  opts: { identityTable: string; accountTable: string; passwordHash: string },
+  opts: SeedRosterOptions,
 ) {
   const { identityTable, accountTable, passwordHash } = opts;
   let createdIdentities = 0;
   let createdAccounts = 0;
+  const refused: { email: string; reason: string }[] = [];
 
   for (const account of PREVIEW_ACCOUNTS) {
     // Bare ON CONFLICT DO NOTHING arbitrates on ANY constraint, so both
@@ -125,11 +185,11 @@ export async function seedRoster(
     createdIdentities += insertedIdentity.rowCount ?? 0;
 
     // Resolve the id by email AFTER the insert: this is the identity the
-    // credential must attach to whether the row pre-existed, was just
-    // created, or was created by a concurrent run. If it's still absent,
-    // the deterministic id belongs to some other user and the insert
-    // no-opped — attaching a credential to that id would hand the preview
-    // password to an unrelated account, so fail loudly instead.
+    // credential must attach to whether the row pre-existed (possibly under
+    // a legacy id), was just created, or was created by a concurrent run. If
+    // it's still absent, the deterministic id belongs to some other user and
+    // the insert no-opped — attaching a credential to that id would hand the
+    // preview password to an unrelated account, so fail loudly instead.
     const identity = await client.query(
       `SELECT id FROM ${identityTable} WHERE email = $1`,
       [account.email],
@@ -142,39 +202,36 @@ export async function seedRoster(
       );
     }
 
-    // The roster is the source of truth: deliberately converge pre-existing
-    // rows even if a long-lived preview has drifted. An identity that
-    // predates this seeder (older seed generations, or a DB cloned from a
-    // template) may carry the wrong role or an unverified email, and
-    // preview-admin's role='admin' is the property the roster exists to
-    // guarantee. Passwords are deliberately NOT converged (see the entry
-    // script's docstring).
-    if (insertedIdentity.rowCount !== 1) {
+    if (insertedIdentity.rowCount === 1) {
       await client.query(
-        `UPDATE ${identityTable}
-         SET role = $2, "emailVerified" = true, "updatedAt" = now()
-         WHERE id = $1
-           AND (role IS DISTINCT FROM $2 OR "emailVerified" IS DISTINCT FROM true)`,
-        [userID, account.role],
+        `INSERT INTO ${accountTable}
+           (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+         VALUES (gen_random_uuid()::text, $1, 'credential', $1, $2, now(), now())`,
+        [userID, passwordHash],
       );
+      createdAccounts += 1;
+      continue;
     }
 
-    // The guarded insert keeps sequential retries idempotent. Preview CD runs
-    // one seeder per branch DB; cross-process safety would require a partial
-    // credential-only unique index because OAuth allows multiple accounts for
-    // the same user/provider. Existing credentials are never overwritten.
-    const insertedCredential = await client.query(
-      `INSERT INTO ${accountTable}
-         (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
-       SELECT gen_random_uuid()::text, $1, 'credential', $1, $2, now(), now()
-       WHERE NOT EXISTS (
-         SELECT 1 FROM ${accountTable}
-         WHERE "userId" = $1 AND "providerId" = 'credential'
-       )`,
-      [userID, passwordHash],
+    const reason = await reasonNotASeed(client, userID, opts);
+    if (reason) {
+      refused.push({ email: account.email, reason });
+      continue;
+    }
+
+    // The roster is the source of truth: converge an earlier seed even if a
+    // long-lived preview has drifted. One from an older seed generation, or
+    // a DB cloned from a template, may carry the wrong role or an unverified
+    // email, and preview-admin's role='admin' is the property the roster
+    // exists to guarantee.
+    await client.query(
+      `UPDATE ${identityTable}
+       SET role = $2, "emailVerified" = true, "updatedAt" = now()
+       WHERE id = $1
+         AND (role IS DISTINCT FROM $2 OR "emailVerified" IS DISTINCT FROM true)`,
+      [userID, account.role],
     );
-    createdAccounts += insertedCredential.rowCount ?? 0;
   }
 
-  return { createdIdentities, createdAccounts };
+  return { createdIdentities, createdAccounts, refused };
 }

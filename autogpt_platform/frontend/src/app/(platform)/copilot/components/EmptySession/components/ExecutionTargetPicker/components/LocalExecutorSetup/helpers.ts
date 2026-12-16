@@ -48,6 +48,7 @@ export function localExecutorDeployment(
   const deploymentArguments = `--platform-url ${shellArgument(platformURL)} --platform-oauth-url ${shellArgument(oauthURL)}`;
 
   return {
+    oauthURL,
     platformURL,
     installCommands: installCommandsFrom(frontendOrigin),
     authCommand: `autogpt-shim ${deploymentArguments} auth`,

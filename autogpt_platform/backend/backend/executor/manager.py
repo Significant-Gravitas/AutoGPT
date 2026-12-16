@@ -68,6 +68,7 @@ from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
+    retired_system_credential_message,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
@@ -141,6 +142,7 @@ from .utils import (
     LogMetadata,
     NodeExecutionProgress,
     create_execution_queue_config,
+    credentials_fit_field,
     validate_exec,
 )
 
@@ -573,7 +575,8 @@ async def execute_node(
     graph_version = data.graph_version
     node_exec_id = data.node_exec_id
     node_id = data.node_id
-    node_block = node.block
+    # A run keeps its stats on the instance, so it gets one of its own.
+    node_block = node.new_block()
     execution_context = data.execution_context
     creds_manager = execution_processor.creds_manager
 
@@ -588,7 +591,7 @@ async def execute_node(
     )
 
     if node_block.disabled:
-        raise ValueError(f"Block {node_block.id} is disabled and cannot be executed")
+        raise ValueError(node_block.disabled_message())
 
     input_model = cast(type[BlockSchema], node_block.input_schema)
     credential_fields_info = input_model.get_credentials_fields_info()
@@ -739,6 +742,21 @@ async def execute_node(
                 continue  # Block runs without credentials
 
             credentials_meta = input_type(**field_value)
+            field_info = credential_fields_info[field_name]
+            # A simulated step never runs the block, so it never uses the key.
+            if not simulate and not credentials_fit_field(credentials_meta, field_info):
+                raise ValueError(
+                    f"Credentials #{credentials_meta.id} in field '{field_name}' are "
+                    "not of a provider and type this block takes."
+                )
+            if retired := retired_system_credential_message(credentials_meta.id):
+                if simulate:
+                    # A simulated block never uses its key.
+                    input_data[field_name] = None
+                    continue
+                # A run created before a platform key was retired, then
+                # resumed, skipped the validation that explains it.
+                raise ValueError(retired)
             # An expert run uses only the credentials granted to it.
             if execution_context.expert_id is not None and not is_system_credential(
                 credentials_meta.id
@@ -758,7 +776,6 @@ async def execute_node(
             # Write normalized values back so JSON schema validation also passes
             # (model_validator may have fixed legacy formats like "ProviderName.MCP")
             input_data[field_name] = credentials_meta.model_dump(mode="json")
-            field_info = credential_fields_info[field_name]
             if field_info.credential_reference_only:
                 credentials = await creds_manager.get(
                     user_id,
@@ -784,8 +801,9 @@ async def execute_node(
                 )
             except ValueError:
                 # Credential was deleted or doesn't exist.
-                # If the field has a default, run without credentials.
-                if input_model.model_fields[field_name].default is not None:
+                # If the field has a default, or the step is simulated, run without.
+                field = input_model.model_fields[field_name]
+                if simulate or (not field.is_required() and field.default is not None):
                     log_metadata.warning(
                         f"Credentials #{credentials_meta.id} not found, "
                         "running without (field has default)"

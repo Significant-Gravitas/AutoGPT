@@ -13,12 +13,17 @@ program's own doesn't start (local_state's lock).
 
 Signing in and out are the command line's own `auth` and `revoke`, run as
 the daemon is: the tray program holds no token and reads no keychain.
+
+Where Setup installed the program (Windows), it also keeps itself up to
+date (updates.py), says so once after the install (Tray._welcome), and is
+started by Setup and the updater for a few things besides (hooks.py).
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -26,7 +31,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -34,8 +39,9 @@ from pydantic import ValidationError
 
 from .. import install, local_state, packaged, supervise
 from ..config import ConfigFileError, load_config
-from . import model
-from .model import Action, Doing, Facts, View
+from . import hooks, model, updates
+from .model import Action, Asked, Doing, Facts, View
+from .updates import Updates
 
 logger = logging.getLogger(__name__)
 
@@ -43,30 +49,67 @@ logger = logging.getLogger(__name__)
 # and how often it is asked meanwhile.
 STOP_SECONDS = 10.0
 STOP_AGAIN_SECONDS = 1.0
+# What a daemon is taken to have exited with that stopped for an ask to
+# stop if nothing was using the computer which the program no longer waited
+# on (Keeper._takes_the_yes): a code its supervisor starts it again after.
+START_AGAIN = 75
 # How long `--quit` waits for the tray program that runs to be gone.
 QUIT_SECONDS = 30.0
 # Past this size a log is set aside, once, when the tray program starts.
 LOG_BYTES = 5 * 1024 * 1024
 # No console window for anything the tray program starts (Windows).
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# How long the first start's dialog waits for the daemon to say whether
+# this computer is signed in, and for something else that is under way to
+# end before it starts the sign-in a person chose there.
+FIRST_WORD_SECONDS = 10.0
 
-# What turning computer use on allows, in docs/COMPUTER_USE.md's words.
-COMPUTER_USE_TITLE = "Turn on computer use?"
-COMPUTER_USE_TEXT = (
-    "With computer use, Otto operates apps on this computer: it reads windows, clicks, "
-    "types, fills forms, runs menus and drives Chromium pages. It works mostly in the "
-    "background, so the window you are using keeps focus.\n\n"
-    "Turn it on for this computer?"
-)
 SIGN_IN_FAILED = "The sign-in didn't finish. Choose Sign in to try again."
+# Said of the menu's switch that was chosen, by its name there.
 SETTING_NOT_SAVED = (
-    "The computer use setting couldn't be saved. It is as you set it now, and may be as it "
+    "The {} setting couldn't be saved. It is as you set it now, and may be as it "
     "was before the next time AutoGPT starts."
 )
+# The menu's two switches: the name each has in the program's own settings
+# file (tray.json), the option that starts the daemon without it, its
+# entry in the menu, and the setting of the daemon's that it is.
+_SWITCHES = {
+    Action.COMPUTER_USE: (
+        "computer_use",
+        "--disable-computer-use",
+        model.COMPUTER_USE,
+        "enable_computer_use",
+    ),
+    Action.COMMANDS: ("commands", "--disable-shell", model.COMMANDS, "enable_shell"),
+}
+# How often the program's own settings are read before they are given up
+# as unreadable, and how long is waited between two tries: a file that
+# another program has open this moment (Windows) can be read the next.
+SAVED_TRIES = 5
+SAVED_PAUSE_SECONDS = 0.1
 SIGN_OUT_FAILED = "Couldn't sign out. Check the connection to AutoGPT, then try again."
+# Said where an update a person chose in the menu did not go in: the menu
+# goes back to offering it, and would say nothing of why.
+UPDATE_AFTER_A_LOOK = (
+    "AutoGPT is looking for a newer version right now, so the update was not installed. "
+    "Choose it again in a moment."
+)
+UPDATE_OTHER_STAYS = (
+    "This computer's connection to AutoGPT, which was started outside this app, did not "
+    "stop, so the update was not installed. Stop it where it was started, then choose "
+    "the update again."
+)
+UPDATE_NOT_INSTALLED = (
+    "The update could not be installed just now. AutoGPT goes on as it was, and tries "
+    "again later. Open logs, in the menu, has what kept it."
+)
 START_AT_LOGIN_FAILED = "Couldn't change whether AutoGPT starts at login."
 
-_DOING = {Action.SIGN_IN: Doing.SIGNING_IN, Action.SIGN_OUT: Doing.SIGNING_OUT}
+_DOING = {
+    Action.SIGN_IN: Doing.SIGNING_IN,
+    Action.SIGN_OUT: Doing.SIGNING_OUT,
+    Action.UPDATE: Doing.UPDATING,
+}
 
 
 class CantStartAtLogin(Exception):
@@ -85,6 +128,10 @@ class Shell(Protocol):
         """Ask a yes-or-no question in a plain dialog."""
 
     def tell(self, title: str, text: str) -> None: ...
+
+    def ask(self, asked: Asked) -> str | None:
+        """Ask a question with buttons of its own: the one chosen, or None
+        for a dialog closed without one."""
 
     def open_folder(self, folder: Path) -> None: ...
 
@@ -144,10 +191,28 @@ class Keeper:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._process: Any = None
+        # One ask to stop if nothing is using the computer at a time.
+        self._asking = threading.Lock()
+        # Held for the two below, by the thread that waits for the answer
+        # to such an ask and by the one that keeps the daemon.
+        self._answers = threading.Lock()
+        # The daemon that is asked, and the ask, while its answer is
+        # waited for (stop_if_idle).
+        self._waited: tuple[Any, local_state.IdleStop] | None = None
+        # The ask that daemon stopped for, by its own last word, if it did
+        # while that ask was waited for.
+        self._yes: local_state.IdleStop | None = None
 
     @property
     def keeping(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def runs(self) -> bool:
+        """Whether a daemon runs this instant: not between two runs of one
+        that is being started again."""
+        process = self._process
+        return process is not None and process.poll() is None
 
     def start(self) -> None:
         with self._starting:
@@ -173,10 +238,153 @@ class Keeper:
         with self._starting:
             self._closed = self._closed or for_good
             self._stop.set()
+            # An ask to stop if nothing is using the computer that is still
+            # waited for: nobody takes its answer now. Taken back here as
+            # well as by its asker, whose thread a program that is quitting
+            # doesn't wait for.
+            with self._answers:
+                waited = self._waited
+            if waited is not None:
+                local_state.withdraw_stop_if_idle(self._where, waited[1])
             self._end(self._process)
             if self._thread is not None:
                 self._thread.join()
             self._thread = None
+
+    def stop_if_idle(self, quiet: float) -> bool:
+        """Ask the daemon to stop if nothing has been using this computer
+        for `quiet` seconds, and say whether it has ended for that: True
+        once it has, and is not started again.
+
+        Whether anything is using the computer is the daemon's own to say
+        (local_state.ask_to_stop_if_idle): what it writes of itself is a
+        moment old, and a daemon stopped on the strength of that had a
+        request cut off that began in between. One that says no, or gives
+        no answer in the time, is left running.
+
+        True only for a daemon that said yes: it ended with the code that
+        says it stopped because nothing was using the computer
+        (supervise.IDLE_STOP), and its last word, where it could be
+        written, names this ask (_takes_the_yes). One that ended for
+        anything else while it was asked (it was told to stop, its sign-in
+        was taken away, another copy took its connection) has not said so,
+        however cleanly it ended.
+
+        The ask is for the daemon that runs now, by its process and by the
+        name it gave this run of itself, and is taken back when this
+        returns, whatever the answer was."""
+        with self._asking:
+            process, stop = self._process, self._stop
+            if process is None or process.poll() is not None:
+                # None to ask, so none that said yes: not between two runs
+                # of one that is being started again, and not one that
+                # ended a moment ago for a reason of its own (another copy
+                # took its connection, say, and may be in use). What there
+                # is then is the caller's to look at afresh.
+                return False
+            said = None
+            for _unread in range(local_state.REPLACE_TRIES):
+                said = local_state.read(self._where)
+                if said is not None:
+                    break
+                # None yet, or one that is being replaced this instant
+                # (Windows): looked at again before the ask is put off.
+                time.sleep(0.02)
+            if (
+                said is None
+                or said.pid != process.pid
+                or said.phase == local_state.STOPPED
+                or said.run is None
+            ):
+                # It has not said yet which run of it this is, and its
+                # process's number alone is not asked: a later process can
+                # have that.
+                return False
+            try:
+                with self._answers:
+                    ask = local_state.ask_to_stop_if_idle(self._where, process.pid, said.run, quiet)
+                    self._waited, self._yes = (process, ask), None
+            except OSError as exc:
+                logger.warning("The daemon could not be asked to stop if it is idle: %s", exc)
+                return False
+            try:
+                self._wait_for_an_answer(process, ask, stop)
+            finally:
+                # However the wait ended. From here on a stop for this ask
+                # is one nobody waits for (_takes_the_yes).
+                local_state.withdraw_stop_if_idle(self._where, ask)
+                with self._answers:
+                    self._waited = None
+                    yes = self._yes is ask
+            if not yes:
+                return False
+            # Whether it is started again is the supervisor's rule, which
+            # the thread that keeps it applies: not after a stop.
+            thread = self._thread
+            if thread is not None:
+                thread.join(STOP_SECONDS)
+            return not self.keeping
+
+    def _wait_for_an_answer(
+        self, process: Any, ask: local_state.IdleStop, stop: threading.Event
+    ) -> None:
+        """Wait until the daemon has said no to `ask`, has ended, or has
+        done neither in the time it has."""
+        while process.poll() is None:
+            if stop.is_set():
+                # The program stops the daemon for something else: it quits.
+                return
+            if local_state.declined(self._where, ask):
+                return
+            now = time.time()
+            if now > ask.by and local_state.withdraw_stop_if_idle(self._where, ask):
+                # The daemon never came to it, and no longer takes it.
+                logger.warning("The daemon gave no answer when asked to stop if it is idle")
+                return
+            if now > ask.by + STOP_SECONDS:
+                # Taken, with no word since: a no that couldn't be written,
+                # or a stop that is taking long. If it stops yet for this
+                # ask, nothing has taken its place, and it is started again.
+                logger.warning("The daemon neither stopped nor said that this computer is in use")
+                return
+            time.sleep(0.05)
+        # Ended. Why is its last word's to say, which the thread that keeps
+        # it reads before it lets go of the process.
+        give_up = time.monotonic() + STOP_SECONDS
+        while self._process is process and time.monotonic() < give_up:
+            time.sleep(0.005)
+        with self._answers:
+            said_yes = self._yes is ask
+        if not stop.is_set() and not said_yes:
+            logger.warning(
+                "The daemon ended while it was asked to stop if it is idle, and not for that"
+            )
+
+    def _takes_the_yes(self, process: Any) -> bool:
+        """Whether the yes the daemon just ended with (supervise.IDLE_STOP:
+        it stopped because it was asked to if nothing was using the
+        computer, and nothing was) is the answer stop_if_idle waits on. It
+        is then noted here, under the lock stop_if_idle gives up under, and
+        the daemon stays stopped for the update. Otherwise nobody waits on
+        it (the program gave up on the ask, or the yes was to an ask
+        before this one): no update takes the daemon's place, and it is
+        started again.
+
+        Which ask it answered is in its last word. Where that could not be
+        written (a home folder that stalls, a full disk), the yes stands
+        all the same: the daemon decided that nothing was using the
+        computer, and stopped. Left to the last word alone, such a daemon
+        had stopped for an update that then never went in, and nothing
+        started it again."""
+        answered = local_state.stopped_for(self._where, process.pid)
+        with self._answers:
+            waited = self._waited
+            if waited is None or waited[0] is not process:
+                return False
+            if answered is not None and answered != waited[1].id:
+                return False
+            self._yes = waited[1]
+            return True
 
     def _run(self, stop: threading.Event) -> int:
         """One run of the daemon, to its exit code. What it prints goes to
@@ -203,7 +411,13 @@ class Keeper:
                 if stop.is_set():
                     # Asked while the process was being made.
                     self._end(process)
-                return int(process.wait())
+                code = int(process.wait())
+                if code == supervise.IDLE_STOP:
+                    if self._takes_the_yes(process):
+                        return 0
+                    logger.info("The daemon stopped for an update nobody waits with: starting it")
+                    return START_AGAIN
+                return code
             finally:
                 self._process = None
                 self._settle(process)
@@ -286,48 +500,211 @@ class Tray:
         remove_service: Callable[[], install.Uninstalled] = install.uninstall_autostart,
         service_arguments: Callable[[], Sequence[str] | None] = install.autostart_arguments,
         clock: Callable[[], float] = time.time,
-        computer_use_required: bool = False,
+        updates: Updates | None = None,
+        first_start: bool = False,
+        computer_use_fixed: bool | None = None,
+        commands_fixed: bool | None = None,
     ) -> None:
         self.shell = shell
+        # How the program keeps itself up to date, where Setup installed it.
+        self.updates = updates
+        # The first start since Setup: start at login is turned on, and a
+        # dialog says where the icon is.
+        self._first_start = first_start
+        # The question a dialog is showing, for a check without a mouse.
+        self._asking: Asked | None = None
+        # How many dialogs of the program's are up, the first start's
+        # counted from the start that will show it (_a_dialog): while there
+        # is one, no version is put in place unasked.
+        self._dialogs_up = 0
+        self._counting = threading.Lock()
+        # Handed over to the updater: nothing more is started or drawn.
+        self._leaving = False
         # The daemon's state folder, and the tray program's own.
         self.where, self.own, self.logs = where, own, logs
         self._arguments = list(arguments)
         self._popen = popen
         self._remove_service = remove_service
         self._service_arguments = service_arguments
+        # Which of commands and computer use the autostart service for this
+        # program's address runs without, as its command was last read
+        # (_the_service_is_for_this_address): None with no such service.
+        self._service_runs_without: frozenset[str] | None = None
+        # Whether that last reading could tell: that there is no service,
+        # or what its command comes to. Not where the service manager could
+        # not be asked, or the command could not be read.
+        self._service_was_read = False
+        # The switches such a service holds off for as long as it is there:
+        # the menu greys them, as it does what the computer's settings turn
+        # off, since the service says it again at every start.
+        self._held_by_service: set[Action] = set()
+        # Whether what the switches are was not written down the last time
+        # that was tried (_keep): tried again before a service is removed,
+        # and when the program ends.
+        self._unsaved = False
         self._clock = clock
-        # The program's own setting, kept beside the daemon's state: the
-        # daemon is started with computer use when it is on.
-        self._with_computer_use = _saved(where).get("computer_use") is True
-        # On in the settings the daemon reads for itself (a config file, the
-        # environment): leaving the option out when starting it turns
-        # nothing off, so the menu doesn't offer to.
-        self._computer_use_required = computer_use_required
+        # The program's own settings, kept beside the daemon's state:
+        # computer use and commands are on unless one is held off here,
+        # and the daemon is started without the ones that are
+        # (_daemon_command). Held off is what a person turned off in the
+        # menu, what a service this program took the place of ran without,
+        # and both where settings that are there can't be read, since they
+        # may hold such a choice (the person is told: _start). Nothing
+        # turns one of these back on but a person choosing it in the menu.
+        saved = _saved(where)
+        self._settings_not_read = saved is None
+        self._on = {action: _kept_on(saved, name) for action, (name, *_rest) in _SWITCHES.items()}
+        # What the settings the daemon reads for itself (a config file, the
+        # environment) say of each, on or off. Off there is off, and the
+        # menu can't change it. On there is what a computer has anyway: it
+        # keeps the menu from turning one off, and takes nothing back that
+        # is held off here.
+        self._fixed = {Action.COMPUTER_USE: computer_use_fixed, Action.COMMANDS: commands_fixed}
         # Signed out from the menu: the daemon's last word predates that.
         self._signed_out = False
         self._doing: Doing | None = Doing.STARTING
+        # Held to look at what is under way and to say what is now (_begin).
+        self._one_at_a_time = threading.Lock()
         self._ended = False
         # Held while a command is started, and while quitting looks for one.
         self._commands = threading.Lock()
         self._command_process: Any = None
-        self._said: tuple[View, bool] | None = None
+        self._said: tuple[View, bool, Asked | None] | None = None
         # Whether what the tray shows was written down the last time.
         self._kept = False
         self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, shell=shell)
 
     def _daemon_command(self) -> list[str]:
-        setting = ["--enable-computer-use"] if self._with_computer_use else []
-        return supervise.daemon_command([*self._arguments, "start", *setting])
+        """`start`, without each switch that is held off here, whatever
+        the computer's own settings say of it. The option that turns one
+        off outranks a config file or a variable that turns it on, for the
+        daemon as for any `start`: so what is held off is off. Nothing is
+        said of a switch that is not held off: the daemon reads the
+        settings, which may turn it off themselves."""
+        off = [
+            option for action, (_name, option, *_rest) in _SWITCHES.items() if not self._on[action]
+        ]
+        return supervise.daemon_command([*self._arguments, "start", *off])
+
+    def _fixed_for(self, action: Action) -> bool | None:
+        """What the menu takes as fixed for a switch: off where a service
+        that is still there holds it off, else what the computer's own
+        settings say of it."""
+        return False if action in self._held_by_service else self._fixed[action]
+
+    def _in_the_menu(self, action: Action) -> bool:
+        """Whether choosing the switch's entry changes anything: not where
+        something fixes it off, and not where the computer's settings turn
+        it on and it is on. Where they turn it on and it is held off here,
+        the entry is what turns it on."""
+        fixed = self._fixed_for(action)
+        return fixed is None or (fixed is True and not self._on[action])
+
+    def _allowed(self) -> model.Allowed:
+        """What the daemon this program starts lets AutoGPT do, for the
+        first start's dialog."""
+
+        def on(action: Action) -> bool:
+            return self._on[action] and self._fixed_for(action) is not False
+
+        return model.Allowed(
+            computer_use=on(Action.COMPUTER_USE),
+            commands=on(Action.COMMANDS),
+            computer_use_in_menu=self._in_the_menu(Action.COMPUTER_USE),
+            commands_in_menu=self._in_the_menu(Action.COMMANDS),
+        )
 
     def begin(self) -> None:
         self._say(None, False)
         self._in_a_thread(self._start)
 
     def _start(self) -> None:
-        not_at_login = self._take_the_services_place()
+        not_at_login = self._take_the_services_place(at_login=self._first_start)
         self.keeper.start()
-        # Said once the daemon is starting: a dialog waits for its button.
-        self._tell(not_at_login)
+        if self._first_start:
+            # The first start's dialog says whether the program now starts
+            # at login. In a thread of its own, and not as something under
+            # way: the menu is there to be used while the dialog stands.
+            #
+            # Counted as up from here, though it waits a moment for the
+            # daemon's first word: a version that was fetched meanwhile
+            # would go in between that word and the dialog, and the program
+            # that the updater starts is at no first start.
+            welcome = threading.Thread(
+                target=self._welcome, args=(not_at_login,), name="first-start", daemon=True
+            )
+            self._count_dialogs(1)
+            try:
+                welcome.start()
+            except BaseException:
+                self._count_dialogs(-1)
+                raise
+        else:
+            # Said once the daemon is starting: a dialog waits for its button.
+            self._tell(not_at_login)
+            if self._settings_not_read:
+                # The first start's dialog says what is off, in its own
+                # words; a later start says nothing, so this does.
+                self._tell(model.settings_not_read(self._allowed()))
+
+    def _welcome(self, not_at_login: str | None = None) -> None:
+        """Once, at the first start after Setup: say that the program is
+        here, where its icon is and that it now starts at login, or that
+        it could not be made to (`not_at_login`, what turning that on came
+        to), and start the sign-in if that is chosen."""
+        try:
+            self._wait(lambda: self.facts().signed_in is not None)
+            asked = model.welcome(
+                signed_in=bool(self.facts().signed_in),
+                starts_at_login=bool(self.shell.start_at_login()),
+                could_not=not_at_login is not None,
+                allowed=self._allowed(),
+            )
+            self._asking = asked
+            try:
+                chosen = self.shell.ask(asked)
+            finally:
+                self._asking = None
+            if chosen == model.SIGN_IN_NOW and self._wait(lambda: self._doing is None):
+                self.choose(Action.SIGN_IN)
+        except Exception:
+            logger.exception("The first start's dialog could not be shown")
+        finally:
+            # Counted since the start (_start).
+            self._count_dialogs(-1)
+
+    def _count_dialogs(self, change: int) -> None:
+        with self._counting:
+            self._dialogs_up += change
+
+    @contextlib.contextmanager
+    def _a_dialog(self) -> Iterator[None]:
+        """For as long as a dialog of the program's is up: a person is at
+        this computer, and the program does not end under their hands for
+        a version it would put in place unasked (model.by_itself). Every
+        dialog the program shows once it runs is shown inside this, or is
+        counted as the first start's is."""
+        self._count_dialogs(1)
+        try:
+            yield
+        finally:
+            self._count_dialogs(-1)
+
+    def _confirm(self, title: str, text: str) -> bool:
+        with self._a_dialog():
+            return self.shell.confirm(title, text)
+
+    def _show(self, text: str) -> None:
+        with self._a_dialog():
+            self.shell.tell(model.NAME, text)
+
+    def _wait(self, holds: Callable[[], bool]) -> bool:
+        """Wait for `holds`, for FIRST_WORD_SECONDS at most, and say
+        whether it came before the program quit."""
+        give_up = time.monotonic() + FIRST_WORD_SECONDS
+        while not holds() and time.monotonic() < give_up and not self._ended:
+            time.sleep(0.1)
+        return holds() and not self._ended
 
     def _take_the_services_place(self, *, at_login: bool = False) -> str | None:
         """Stop and remove the service `autogpt-shim install` set up, if
@@ -343,11 +720,31 @@ class Tray:
         Where the program can't start at login as it was started, nothing
         is taken away: a service that is there stays what starts the
         connection at login, and this program shows its daemon."""
+        ours = self._the_service_is_for_this_address()
+        if self._service_was_read:
+            # What this reading finds takes the place of what an earlier
+            # one found. Where the service's command could not be read
+            # this time (Task Scheduler couldn't be asked, say), what it
+            # held stays held: "can't be read" is not "gone", and a switch
+            # that a service still holds off was the menu's to turn on.
+            self._held_by_service = set()
+        kept = True
+        if ours and self._service_runs_without is not None:
+            # Before anything else, and whatever comes of taking its
+            # place: this program's daemon is for the same connection.
+            kept = self._keep_off_what_the_service_runs_without(self._service_runs_without)
         cant = self.shell.why_not_at_login()
         if cant is not None:
             logger.warning("Any autostart service is left in place: %s", cant)
             return cant if at_login else None
-        if not self._the_service_is_for_this_address():
+        if not kept:
+            # What the service runs without is off for this run, and is
+            # not written down for the next. The service stays, then: it
+            # is found again at the next start, and says it again.
+            # Removed, it would have left nothing to say so.
+            logger.warning("The autostart service is left in place: its settings were not kept")
+            return self._set_start_at_login(True) if at_login else None
+        if not ours:
             # It connects this computer to another AutoGPT (someone's own
             # platform, say), and each address has a state and a lock of
             # its own: it is no second daemon for this program's
@@ -364,6 +761,7 @@ class Tray:
             logger.info("Took the place of the autostart service: %s", done.service.said)
         if done is not None and done.may_still_run:
             logger.warning("The autostart service may still run: %s", done.service.problem)
+        self._let_go_of_what_a_service_that_is_gone_held()
         if at_login or (done is not None and done.service.found):
             return self._set_start_at_login(True)
         return None
@@ -373,23 +771,116 @@ class Tray:
         AutoGPT this program is for. Also true where there is no service:
         nothing of another address is there to leave alone. False where its
         command can't be read, or names an address that can't be worked
-        out: what can't be told to be this program's own stays."""
+        out: what can't be told to be this program's own stays.
+
+        What such a service runs without is read in the same reading of
+        its command, and kept for the caller (_service_runs_without). A
+        second reading could fail where the first did not, and a service
+        whose address was known and whose settings were not would have
+        been taken for one that turns nothing off."""
+        self._service_runs_without = None
+        self._service_was_read = False
         try:
             arguments = self._service_arguments()
         except (OSError, ValueError) as exc:
             logger.warning("The autostart service's command could not be read: %s", exc)
             return False
         if arguments is None:
+            self._service_was_read = True
             return True
-        theirs = where_of(arguments)
-        if theirs != self.where:
+        read = read_command(arguments)
+        self._service_was_read = read is not None
+        if read is None or read[0] != self.where:
             logger.info(
                 "The autostart service is for another AutoGPT address, and is left in place"
-                if theirs is not None
+                if read is not None
                 else "The autostart service's address could not be worked out; it is left in place"
             )
             return False
+        self._service_runs_without = read[1]
         return True
+
+    def _keep_off_what_the_service_runs_without(self, without: frozenset[str]) -> bool:
+        """A service set up for this address without commands or without
+        computer use (`install --disable-shell`, or `install` in a shell
+        that turned one off) runs without it. This program's daemon is for
+        the same connection, and takes that service's place: it runs
+        without it too, or a person who turned commands off for their
+        service would have them back on by starting the app.
+
+        Each such switch is held off here from now on, whatever the
+        computer's own settings say of it: the service's option outranked
+        a config file that turns commands on, and so does this program's
+        (_daemon_command). While the service is there the menu greys the
+        switch, since the service says it again at every start. Once it
+        is gone the switch is the person's to turn on in the menu.
+
+        Whether all of it is written down, which is what the service may
+        be removed on: read back from the file, and written where the
+        file doesn't say it, so that a write that failed at an earlier
+        try is made again and never taken for done."""
+        held = [
+            action
+            for action, (_name, _option, _entry, setting) in _SWITCHES.items()
+            if setting in without
+        ]
+        newly = [action for action in held if self._on[action]]
+        for action in newly:
+            self._on[action] = False
+            logger.info(
+                "The autostart service runs without %s, and so does this program",
+                _SWITCHES[action][2].lower(),
+            )
+        self._held_by_service = set(held)
+        kept = self._written_down_as_off(held)
+        if newly and self.keeper.keeping:
+            # Asked for from the menu (Start at login), with a daemon of
+            # this program's own running already: it is started again.
+            self.keeper.stop()
+            self.keeper.start()
+        return kept
+
+    def _written_down_as_off(self, actions: Sequence[Action]) -> bool:
+        """Whether the program's settings file says off for each of
+        `actions`, written now where it didn't."""
+
+        def says_so() -> bool:
+            saved = _saved(self.where)
+            return saved is not None and all(
+                saved.get(_SWITCHES[action][0]) is False for action in actions
+            )
+
+        if not actions or says_so():
+            return True
+        return self._keep() is None and says_so()
+
+    def _let_go_of_what_a_service_that_is_gone_held(self) -> None:
+        """Once a service's removal was tried: what it held off is this
+        program's own, and the menu's to change, if the service is gone.
+        By asking for its command again, and not by what the removal said
+        of itself: a service that is still there says off at the next
+        start whatever the menu showed meanwhile."""
+        if not self._held_by_service:
+            return
+        try:
+            there = self._service_arguments() is not None
+        except (OSError, ValueError):
+            there = True
+        if not there:
+            self._held_by_service = set()
+
+    def _keep(self) -> OSError | None:
+        """Write the two switches down, both each time: the file is
+        replaced whole. What kept it from being written, if anything."""
+        kept = {name: self._on[switch] for switch, (name, *_rest) in _SWITCHES.items()}
+        try:
+            local_state.write_file(self.where / "tray.json", json.dumps(kept).encode("utf-8"))
+        except OSError as exc:
+            logger.warning("The switches' settings could not be saved: %s", exc)
+            self._unsaved = True
+            return exc
+        self._unsaved = False
+        return None
 
     def end(self) -> None:
         """Quit: the daemon and a command under way are stopped, and what
@@ -401,12 +892,19 @@ class Tray:
         if process is not None and process.poll() is None:
             process.terminate()
         self.keeper.stop(for_good=True)
+        if self._unsaved:
+            # A switch that could not be written down when it was chosen
+            # (the person was told then) is tried once more: what kept the
+            # file from being written may be gone, and a switch that was
+            # turned off would otherwise be on at the next start.
+            self._keep()
         with contextlib.suppress(OSError):
             (self.own / "status.json").unlink(missing_ok=True)
 
     # ── What the tray shows ──────────────────────────────────────────────
 
     def facts(self) -> Facts:
+        updates = self.updates
         state = local_state.read(self.where, clock=self._clock)
         said = state is not None and (state.live or state.phase == local_state.STOPPED)
         signed_in = state.signed_in if state is not None and said else None
@@ -422,34 +920,57 @@ class Tray:
             keeping=self.keeper.keeping,
             paused=local_state.is_paused(self.where),
             signed_in=signed_in,
-            computer_use=self._with_computer_use,
+            computer_use=self._on[Action.COMPUTER_USE],
             start_at_login=self.shell.start_at_login(),
             doing=self._doing,
-            computer_use_required=self._computer_use_required,
+            update=ready.version if updates is not None and (ready := updates.ready) else None,
+            computer_use_fixed=self._fixed_for(Action.COMPUTER_USE),
+            commands=self._on[Action.COMMANDS],
+            commands_fixed=self._fixed_for(Action.COMMANDS),
+            dialog_up=self._dialogs_up > 0,
         )
 
     def tick(self) -> None:
+        if self._leaving:
+            return
         if local_state.stop_asked(self.own, os.getpid()):
             self.shell.quit()
             return
-        view = model.view(self.facts())
+        facts = self.facts()
+        view, asking = model.view(facts), self._asking
         drawn = self._said
-        if drawn is None or drawn[0] != view or not drawn[1]:
+        if drawn is None or drawn[::2] != (view, asking) or not drawn[1]:
             # Shown again each second while the OS takes no icon.
-            drawn = (view, self.shell.show(view))
+            drawn = (view, self.shell.show(view), asking)
         # Written down when what there is to say changed, and again, with
         # nothing drawn again, for as long as the last write failed: `--quit`
         # finds the program by what is written.
         if drawn != self._said or not self._kept:
             self._say(*drawn)
+        if self.updates is not None:
+            self.updates.tick()
+            if self.updates.due(model.by_itself(facts)):
+                # Nothing is using this computer, by what the daemon last
+                # wrote: it is asked, and the version that waits goes in if
+                # it says the same. Not where something began since the
+                # facts were read: the version waits for the next look.
+                self._begin(Doing.WORKING, self._update_if_idle)
 
-    def _say(self, view: View | None, shown: bool) -> None:
+    def _say(self, view: View | None, shown: bool, asking: Asked | None = None) -> None:
         """Keep what the tray shows in the program's own folder: how
         `--quit` finds the program, and how a check without a mouse reads
-        the icon and the menu."""
+        the icon, the menu and a dialog that is up."""
         said: dict[str, Any] = {"pid": os.getpid(), "shown": shown}
+        if self.updates is not None:
+            said["version"] = self.updates.version
+        if asking is not None:
+            said["dialog"] = {
+                "heading": asking.heading,
+                "text": asking.text,
+                "buttons": list(asking.buttons),
+            }
         if view is not None:
-            self._said = (view, shown)
+            self._said = (view, shown, asking)
             said.update(icon=view.icon.value, tooltip=view.tooltip)
             said["menu"] = [
                 {"label": entry.label, "enabled": entry.enabled, "checked": entry.checked}
@@ -472,24 +993,63 @@ class Tray:
             self.logs.mkdir(parents=True, exist_ok=True)
             self.shell.open_folder(self.logs)
         elif self._doing is None:
-            turning_on = action is Action.COMPUTER_USE and not self._with_computer_use
-            # Asked once, before it is turned on, and not when it is turned off.
-            if turning_on and not self.shell.confirm(COMPUTER_USE_TITLE, COMPUTER_USE_TEXT):
+            question = None
+            # Whether the update would stop a connection the program didn't
+            # start, which is what the person is then asked, and whether
+            # they were asked about cutting a chat's work off at all.
+            stops_other = agreed = False
+            # A switch asks nothing, off or on: both are on from the start,
+            # which the first start's dialog says, and a person who turned
+            # one off and chooses it again knows what it is.
+            if action is Action.UPDATE:
+                facts = self.facts()
+                if model.other_connection(facts):
+                    # A connection the program didn't start would be
+                    # stopped: a person says so first, whatever it is doing.
+                    question = (model.UPDATE_TITLE, model.UPDATE_OTHER_TEXT)
+                    stops_other = agreed = True
+                elif not model.idle(facts):
+                    # A chat's work would be cut off: a person says so first.
+                    question = (model.UPDATE_TITLE, model.UPDATE_TEXT)
+                    agreed = True
+            if question is not None and not self._confirm(*question):
                 return
-            if self._doing is not None:
-                # Something else was chosen while the question stood.
-                return
-            work = {
+            works: dict[Action, Callable[[], None]] = {
+                Action.UPDATE: functools.partial(self._update, stops_other, agreed),
                 Action.SIGN_IN: self._sign_in,
                 Action.SIGN_OUT: self._sign_out,
                 Action.PAUSE: self._pause,
                 Action.RESUME: self._resume,
                 Action.CONNECT: self.keeper.start,
-                Action.COMPUTER_USE: self._switch_computer_use,
+                Action.COMPUTER_USE: functools.partial(self._switch, Action.COMPUTER_USE),
+                Action.COMMANDS: functools.partial(self._switch, Action.COMMANDS),
                 Action.START_AT_LOGIN: self._switch_start_at_login,
-            }[action]
-            self._doing = _DOING.get(action, Doing.WORKING)
-            self._in_a_thread(work)
+            }
+            # Not where something else was chosen while the question stood.
+            self._begin(_DOING.get(action, Doing.WORKING), works[action])
+
+    def _begin(self, doing: Doing, work: Callable[[], None]) -> bool:
+        """Start `work` in a thread of its own, as what is under way, and
+        say whether it was started: not while something else is.
+
+        Looked at and said in one step. The menu and the version that goes
+        in by itself are the drawing thread's, and the first start's
+        sign-in is its dialog's thread's: each looked first and said
+        afterwards, so two could start, a sign-in and an update that ends
+        the program under it, and the first to finish said that nothing
+        was under way.
+
+        And nothing once the program is ending, for the updater or because
+        it was quit: its window is asked to close and is not closed yet,
+        and a pause chosen in that moment was kept for the program the
+        updater starts. A version the updater did not take leaves the
+        program as it was, and the menu with it."""
+        with self._one_at_a_time:
+            if self._doing is not None or self._leaving or self._ended:
+                return False
+            self._doing = doing
+        self._in_a_thread(work)
+        return True
 
     def _in_a_thread(self, work: Callable[[], None]) -> None:
         def run() -> None:
@@ -530,8 +1090,8 @@ class Tray:
         """As `autogpt-shim auth` does it: the browser opens on the
         platform's sign-in page, and the command waits for its answer."""
         failed = self._command("auth") != 0
-        if failed and not self._ended:
-            self.shell.tell(model.NAME, SIGN_IN_FAILED)
+        if failed:
+            self._tell(SIGN_IN_FAILED)
         if not failed:
             self._signed_out = False
             self.keeper.start()
@@ -541,7 +1101,7 @@ class Tray:
         if self._command("revoke") == 0:
             self._signed_out = True
         elif not self._ended:
-            self.shell.tell(model.NAME, SIGN_OUT_FAILED)
+            self._show(SIGN_OUT_FAILED)
             self.keeper.start()
 
     def _pause(self) -> None:
@@ -551,25 +1111,178 @@ class Tray:
         local_state.resume(self.where)
         self.keeper.start()
 
-    def _switch_computer_use(self) -> None:
-        """The daemon takes the setting when it starts, so it is started
-        again with it."""
-        self._with_computer_use = not self._with_computer_use
-        settings = json.dumps({"computer_use": self._with_computer_use}).encode("utf-8")
-        saved = True
-        try:
-            local_state.write_file(self.where / "tray.json", settings)
-        except OSError as exc:
-            logger.warning("The computer use setting could not be saved: %s", exc)
-            saved = False
+    def _switch(self, action: Action) -> None:
+        """Turn computer use or commands off, or on again. The daemon
+        takes the setting when it starts, so it is started again with it.
+
+        Not one that something fixes (_in_the_menu): the menu greys it,
+        and a choice that got here all the same changes nothing."""
+        if not self._in_the_menu(action):
+            return
+        self._on[action] = not self._on[action]
+        entry = _SWITCHES[action][2].lower()
+        saved = self._keep() is None
         if self.keeper.keeping:
             self.keeper.stop()
             self.keeper.start()
         if not saved:
             # Said once the daemon runs as chosen, and not before: turned
-            # off, computer use must be off now, whatever was kept, and a
-            # dialog waits for its button.
-            self.shell.tell(model.NAME, SETTING_NOT_SAVED)
+            # off, it must be off now, whatever was kept, and a dialog
+            # waits for its button.
+            self._show(SETTING_NOT_SAVED.format(entry))
+
+    def _update(self, stops_other: bool = False, agreed: bool = False) -> None:
+        """Put the version that is ready in place, as a person chose in the
+        menu. The daemon is stopped as quitting stops it, the updater is
+        handed the package, and the program ends: the updater waits for
+        that, swaps the program's folder and starts the program again with
+        the options this one was started with. Signed in, paused, starting
+        at login: each is kept outside the program's folder, and is as it
+        was.
+
+        A person who was asked about cutting a chat's work off said yes to
+        it (`agreed`). One who was not asked chose while nothing was using
+        this computer, by what the daemon had written, which is a moment
+        old: a chat's request that began since would be cut off with
+        nobody asked. So the daemon the program keeps is then asked to
+        stop if nothing is using the computer, as for a version that goes
+        in by itself, and where it does not say yes, the person is asked
+        after all (_stops_unasked).
+
+        A daemon the program didn't start is asked to stop as well, where
+        the person agreed to that (`stops_other`), and waited for: the
+        updater would end it with no word, where it runs from the
+        program's folder. The program starts its own afterwards, as after
+        any update. One that nobody was asked about stays, and the version
+        waits.
+
+        Where the updater doesn't take it, the daemon is started again and
+        the program goes on as the version it is. A person chose this, so
+        each way it can come to nothing is said in a dialog: the menu
+        would only go back to offering the update. (A version that goes in
+        by itself says nothing: nobody asked for it.)
+
+        Not while the program is looking for a newer version, which can
+        take as long as a download: asked first, without waiting, and with
+        a look under way nothing is stopped and the version waits
+        (Updates.no_look_meanwhile). From then on no look starts until the
+        version was handed over, or was not."""
+        ready = self.updates
+        if ready is None or ready.ready is None:
+            return
+        with ready.no_look_meanwhile() as free:
+            if not free:
+                ready.put_off_for_a_look()
+                self._show(UPDATE_AFTER_A_LOOK)
+                return
+            kept = self.keeper.keeping
+            if kept and not agreed and not self._stops_unasked():
+                if self._ended or not self._confirm(model.UPDATE_TITLE, model.UPDATE_UNSURE_TEXT):
+                    # Nothing was stopped, and the menu still offers it.
+                    return
+            self.keeper.stop()
+            other = None if kept else local_state.read(self.where, clock=self._clock)
+            if other is not None and other.live:
+                if not stops_other or not self._stop_the_other(other.pid):
+                    logger.warning(
+                        "A connection that was started outside this app is running, so "
+                        "version %s is not put in place",
+                        ready.ready.version,
+                    )
+                    ready.put_off(updates.ASK_AGAIN_SECONDS)
+                    if not self._ended:
+                        # Asked to stop, it did not; or it came up since the
+                        # update was chosen, and nobody was asked about it.
+                        self._show(UPDATE_OTHER_STAYS if stops_other else UPDATE_NOT_INSTALLED)
+                    return
+                kept = True
+            if not self._hand_over(ready, kept) and not self._ended:
+                # The connection is back by now, where there was one.
+                self._show(UPDATE_NOT_INSTALLED)
+
+    def _stops_unasked(self) -> bool:
+        """Whether the daemon the program keeps may be stopped for a
+        version a person chose, with nobody asked about a chat's work: it
+        stopped because nothing was using this computer, by its own word
+        (Keeper.stop_if_idle), or none runs (between two runs).
+
+        By nothing else. One that says no is in use, or was a moment ago.
+        One that can't be asked, or gives no answer, is not known to be
+        idle: what it last wrote of itself is a moment old, also where
+        that says it is paused or connecting, and a daemon that is
+        connecting again can have taken a chat's request since."""
+        return self.keeper.stop_if_idle(model.HELD_SECONDS) or not self.keeper.runs
+
+    def _update_if_idle(self) -> None:
+        """Put the version that is ready in place if nothing is using this
+        computer, with nobody asked: the daemon says whether anything is,
+        and stops only if nothing is (Keeper.stop_if_idle). One that says
+        no runs on, and is asked again after ASK_AGAIN_SECONDS. With no
+        daemon running there is nothing to ask and nothing to cut off.
+
+        The daemon is not asked while the program is looking for a newer
+        version: it would stop, and the version would then wait behind the
+        look with this computer disconnected. Asked first, without waiting
+        (Updates.no_look_meanwhile), and tried again after
+        ASK_AGAIN_SECONDS as well."""
+        ready = self.updates
+        if ready is None or ready.ready is None:
+            return
+        with ready.no_look_meanwhile() as free:
+            if not free:
+                ready.put_off_for_a_look()
+                return
+            kept = self.keeper.keeping
+            if kept:
+                if not self.keeper.stop_if_idle(model.HELD_SECONDS):
+                    logger.info(
+                        "Version %s waits: the daemon did not stop when asked to if nothing "
+                        "is using this computer",
+                        ready.ready.version,
+                    )
+                    ready.put_off(updates.ASK_AGAIN_SECONDS)
+                    return
+                logger.info(
+                    "The daemon stopped for version %s: nothing is using this computer",
+                    ready.ready.version,
+                )
+            if not kept and model.other_connection(self.facts()):
+                # One that something else started came up meanwhile.
+                return
+            with self._one_at_a_time:
+                self._doing = Doing.UPDATING
+            self._hand_over(ready, kept)
+
+    def _hand_over(self, ready: Updates, kept: bool) -> bool:
+        """Hand the version to the updater and end, with the daemon
+        stopped: whether the updater took it. `kept` when there was a
+        connection before: it is started again where nothing was handed
+        over."""
+        if self._ended:
+            return False
+        if ready.put_in_place(self._arguments):
+            self._leaving = True
+            self.shell.quit()
+            return True
+        if kept:
+            self.keeper.start()
+        return False
+
+    def _stop_the_other(self, pid: int) -> bool:
+        """Ask a daemon the program didn't start to stop, as its service
+        manager's signal would, and wait until its process has gone:
+        whether it has, by STOP_SECONDS."""
+        try:
+            local_state.ask_to_stop(self.where, pid)
+        except OSError as exc:
+            logger.warning("The connection could not be asked to stop: %s", exc)
+            return False
+        give_up = time.monotonic() + STOP_SECONDS
+        while local_state.process_runs(pid):
+            if time.monotonic() >= give_up or self._ended:
+                return False
+            time.sleep(0.05)
+        return True
 
     def _set_start_at_login(self, on: bool) -> str | None:
         """Have the OS's tray set it. Where it couldn't, the answer is what
@@ -586,7 +1299,7 @@ class Tray:
 
     def _tell(self, text: str | None) -> None:
         if text is not None and not self._ended:
-            self.shell.tell(model.NAME, text)
+            self._show(text)
 
     def _switch_start_at_login(self) -> None:
         if self.shell.start_at_login():
@@ -597,40 +1310,115 @@ class Tray:
             self._tell(self._take_the_services_place(at_login=True))
 
 
-def where_of(arguments: Sequence[str]) -> Path | None:
-    """The state folder of the AutoGPT address that `autogpt-shim` connects
-    to when it is started with `arguments` (its options, then its command):
-    by the command line's own reading of them, so that it is the folder a
-    daemon started so would use. None where they can't be read.
+def read_command(arguments: Sequence[str]) -> tuple[Path, frozenset[str]] | None:
+    """What a start of `autogpt-shim` with `arguments` (its options, then
+    its command) comes to, by the command line's own reading of them: the
+    state folder of the AutoGPT address it connects to, which is the
+    folder a daemon started so would use, and which of commands and
+    computer use it runs without, by the settings' names (what its options
+    turn off, `--disable-shell`, or the config file it names does). None
+    where they can't be read.
 
-    None as well where the answer hangs on this process's environment. A
+    None as well where the address hangs on this process's environment. A
     service is started by the account's login, not from here: a variable
     set only in the shell this program was started from (the address of a
     preview, say) is not in the service's environment, and read with it a
-    service for the hosted platform looked like one for that preview."""
+    service for the hosted platform looked like one for that preview. What
+    it runs without is read without this environment for the same reason.
+
+    Both from one reading. Read apart, the second reading could fail where
+    the first had not, and "can't tell" was then no different from "turns
+    nothing off"."""
     from .. import cli
 
     try:
         options = cli._build_parser().parse_args(arguments)
+        as_started = cli._build_config(options, environment=False)
         where = local_state.folder(cli._build_config(options))
-        if where != local_state.folder(cli._build_config(options, environment=False)):
+        if where != local_state.folder(as_started):
             logger.warning("A command's address hangs on this program's own environment")
             return None
-        return where
     except (SystemExit, Exception) as exc:
         # argparse ends the program for options it can't read.
-        logger.warning("A command's address could not be worked out: %s", type(exc).__name__)
+        logger.warning("A command could not be worked out: %s", type(exc).__name__)
         return None
+    settings = (setting for _name, _option, _entry, setting in _SWITCHES.values())
+    return where, frozenset(setting for setting in settings if not getattr(as_started, setting))
 
 
-def _saved(where: Path) -> dict[str, Any]:
+def where_of(arguments: Sequence[str]) -> Path | None:
+    """The state folder of the AutoGPT address that `autogpt-shim` connects
+    to when it is started with `arguments`, or None where that can't be
+    told (read_command)."""
+    read = read_command(arguments)
+    return None if read is None else read[0]
+
+
+def started_without(arguments: Sequence[str]) -> frozenset[str] | None:
+    """Which of commands and computer use an `autogpt-shim` started with
+    `arguments` runs without, by the settings' names. None where the
+    command can't be read, which is not the same as none of them: a
+    service that can't be read is nobody's to replace."""
+    read = read_command(arguments)
+    return None if read is None else read[1]
+
+
+def _saved(where: Path) -> dict[str, Any] | None:
     """The tray program's settings for the deployment whose state is in
-    `where`, or none."""
-    try:
-        saved = json.loads((where / "tray.json").read_bytes())
-    except (OSError, ValueError):
-        return {}
-    return saved if isinstance(saved, dict) else {}
+    `where`: none ({}) where it has kept none yet, and None where it has
+    kept some and they can't be read.
+
+    The two are not the same. A computer has computer use and commands on
+    unless a person turned one off, so with nothing kept both are on. With
+    something kept that can't be read (the file is another program's to
+    read just now, its permissions changed, it holds something else), the
+    person may have turned one off, and taking that for "nothing kept"
+    turned it back on without a word. A file that can't be opened is
+    tried a few times first: on Windows one that another program has open
+    this moment can be read the next."""
+    path = where / "tray.json"
+    for attempt in range(SAVED_TRIES):
+        try:
+            held = path.read_bytes()
+        except FileNotFoundError:
+            return {}
+        except OSError as exc:
+            if attempt + 1 < SAVED_TRIES:
+                time.sleep(SAVED_PAUSE_SECONDS)
+                continue
+            logger.warning("The program's own settings can't be read: %s", exc)
+            return None
+        try:
+            saved = json.loads(held)
+        except ValueError as exc:
+            logger.warning("The program's own settings are not what it wrote: %s", exc)
+            return None
+        if not isinstance(saved, dict):
+            logger.warning("The program's own settings are not what it wrote")
+            return None
+        return saved
+    return None
+
+
+def _kept_on(saved: dict[str, Any] | None, name: str) -> bool:
+    """Whether the switch kept as `name` is on, by what was kept (_saved).
+
+    On where nothing was kept of it: a computer has both on unless a
+    person turned one off, and settings from before there was a switch
+    for commands say nothing of them. As it was kept, where that is a
+    plain yes or no. And off where what was kept can't be read, all of it
+    or this one: it may be a no."""
+    if saved is None:
+        return False
+    return saved[name] is True if name in saved else True
+
+
+def _fixed(config: Any, setting: str) -> bool | None:
+    """What the config file or the environment says of `setting`, or None
+    where neither names it. The tray program gives the settings it loads
+    nothing of its own for these two, so one that was set at all was set
+    there, and a daemon the program starts reads the same."""
+    return getattr(config, setting) if setting in config.model_fields_set else None
 
 
 def _set_large_logs_aside(logs: Path) -> None:
@@ -655,7 +1443,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--quit", action="store_true", help="Ask the tray program that is running to quit."
     )
-    args = parser.parse_args(argv)
+    given = sys.argv[1:] if argv is None else list(argv)
+    # Setup and the updater start the program for a moment's work of their
+    # own, which is done before anything of the tray's start.
+    answered = hooks.answer(given)
+    if answered is not None:
+        return answered
+    args = parser.parse_args(given)
     own = local_state.own_folder() / "tray"
     # One tray program for an account: held until this process ends.
     lock, free = local_state.take_lock(own / "lock")
@@ -710,13 +1504,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         shell.tell(model.NAME, local_state.WHY["setting"])
         return 78
+    restarted = hooks.take_restarted()
+    keeps_up_to_date = updates.installed(config.update_source)
+    where = local_state.folder(config)
+    # This program has started no daemon yet: one that runs for this
+    # computer's connection is one that something else started.
+    running = local_state.read(where)
+    if keeps_up_to_date is not None and keeps_up_to_date.begin(
+        arguments, restarted=restarted, daemon_runs=running is not None and running.live
+    ):
+        # A version fetched earlier is being put in place: the updater
+        # waits for this program to end, and starts the new one.
+        return 0
+    first_start = hooks.take_first_start(own)
+    hooks.remember(own, config)
     tray = Tray(
         shell,
         arguments,
-        local_state.folder(config),
+        where,
         own=own,
         logs=logs,
-        computer_use_required=config.enable_computer_use,
+        updates=keeps_up_to_date,
+        first_start=first_start,
+        computer_use_fixed=_fixed(config, "enable_computer_use"),
+        commands_fixed=_fixed(config, "enable_shell"),
     )
     try:
         tray.begin()

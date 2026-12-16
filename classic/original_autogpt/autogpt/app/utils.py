@@ -232,7 +232,15 @@ def set_env_config_value(key: str, value: str) -> None:
 
 
 def is_port_free(port: int, host: str = "127.0.0.1"):
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    # Probe the way hypercorn binds: without IPv6 brackets, so "[::1]" is ::1, with
+    # its address family rule, so "localhost" is IPv4, and with SO_REUSEADDR, so
+    # connections left in TIME_WAIT don't count as in use. Not on Windows: there
+    # SO_REUSEADDR binds over a live listener, and TIME_WAIT doesn't block a bind.
+    host = host.replace("[", "").replace("]", "")
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as s:
+        if sys.platform != "win32":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((host, port))  # Try to bind to the port
             return True  # If successful, the port is free

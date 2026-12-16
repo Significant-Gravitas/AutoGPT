@@ -1,5 +1,6 @@
 "use client";
 import { ChatContainer } from "./components/ChatContainer/ChatContainer";
+import { InterviewSurfaceContext } from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import type { FloatingControls } from "./components/ChatMessagesContainer/components/ThreadHeader";
 import { LocalPCBadge } from "./components/LocalPCBadge/LocalPCBadge";
 import { LocalPCComputerUseConsent } from "./components/LocalPCComputerUseConsent/LocalPCComputerUseConsent";
@@ -118,6 +119,7 @@ function ChatHostView({
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
@@ -162,54 +164,56 @@ function ChatHostView({
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-hidden">
-        <ChatContainer
-          isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}
-          usageFailure={platformLimitFailure}
-          onDismissUsage={dismissAfterProviderChange}
-          usageRefresh={usageRefresh}
-          usage={usage}
-          chatAuthProvider={chatLlmAuthProvider}
-          messages={messages}
-          status={status}
-          error={error}
-          sessionId={sessionId}
-          sessionChatStatus={sessionChatStatus}
-          sessionSentFrom={sessionSentFrom}
-          sessionAutopilotMode={sessionAutopilotMode}
-          isLoadingSession={isLoadingSession}
-          isSessionError={isSessionError}
-          isSessionNotFound={isSessionNotFound}
-          removedChat={removedChat}
-          isCreatingSession={isCreatingSession}
-          isReconnecting={isReconnecting}
-          isFinishProbing={isFinishProbing}
-          isRestoringActiveSession={isRestoringActiveSession}
-          restoreStatusMessage={restoreStatusMessage}
-          activeStreamStartedAt={activeStreamStartedAt}
-          isUserStopping={isUserStopping}
-          onCreateSession={createSession}
-          onSend={onSend}
-          onStartTask={onStartTask}
-          onResendUnconfirmed={onResendUnconfirmed}
-          onStop={stop}
-          onEnqueue={onEnqueue}
-          queuedMessages={queuedMessages}
-          isUploadingFiles={isUploadingFiles}
-          pendingSend={pendingSend}
-          hasMoreMessages={hasMoreMessages}
-          isLoadingMore={isLoadingMore}
-          onLoadMore={loadMore}
-          droppedFiles={droppedFiles}
-          onDroppedFilesConsumed={onDroppedFilesConsumed}
-          turnStats={turnStats}
-          expertIdentity={expertIdentity}
-          isResolvingExpertIdentity={isResolvingExpertIdentity}
-          isAdoptingExpertSession={isAdoptingExpertSession}
-          isKickoffStarting={isKickoffStarting}
-          onBackendTurn={followBackendTurn}
-          floatingControls={floatingControls}
-          isLocalSession={isLocalSession}
-        />
+        <InterviewSurfaceContext value={isInterviewSession}>
+          <ChatContainer
+            isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}
+            usageFailure={platformLimitFailure}
+            onDismissUsage={dismissAfterProviderChange}
+            usageRefresh={usageRefresh}
+            usage={usage}
+            chatAuthProvider={chatLlmAuthProvider}
+            messages={messages}
+            status={status}
+            error={error}
+            sessionId={sessionId}
+            sessionChatStatus={sessionChatStatus}
+            sessionSentFrom={sessionSentFrom}
+            sessionAutopilotMode={sessionAutopilotMode}
+            isLoadingSession={isLoadingSession}
+            isSessionError={isSessionError}
+            isSessionNotFound={isSessionNotFound}
+            removedChat={removedChat}
+            isCreatingSession={isCreatingSession}
+            isReconnecting={isReconnecting}
+            isFinishProbing={isFinishProbing}
+            isRestoringActiveSession={isRestoringActiveSession}
+            restoreStatusMessage={restoreStatusMessage}
+            activeStreamStartedAt={activeStreamStartedAt}
+            isUserStopping={isUserStopping}
+            onCreateSession={createSession}
+            onSend={onSend}
+            onStartTask={onStartTask}
+            onResendUnconfirmed={onResendUnconfirmed}
+            onStop={stop}
+            onEnqueue={onEnqueue}
+            queuedMessages={queuedMessages}
+            isUploadingFiles={isUploadingFiles}
+            pendingSend={pendingSend}
+            hasMoreMessages={hasMoreMessages}
+            isLoadingMore={isLoadingMore}
+            onLoadMore={loadMore}
+            droppedFiles={droppedFiles}
+            onDroppedFilesConsumed={onDroppedFilesConsumed}
+            turnStats={turnStats}
+            expertIdentity={expertIdentity}
+            isResolvingExpertIdentity={isResolvingExpertIdentity}
+            isAdoptingExpertSession={isAdoptingExpertSession}
+            isKickoffStarting={isKickoffStarting}
+            onBackendTurn={followBackendTurn}
+            floatingControls={floatingControls}
+            isLocalSession={isLocalSession}
+          />
+        </InterviewSurfaceContext>
       </div>
       <RateLimitGate
         refreshState={usageRefresh}

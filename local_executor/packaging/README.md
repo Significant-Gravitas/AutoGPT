@@ -20,19 +20,38 @@ release ([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)).
   way, at the version the package's `computer-use` extra names. Only its
   programs go into a build, as its maker built and signed them.
 - `standalone/notices/` — the licence text of each package whose wheel
-  ships none (cua-driver, two of pyobjc's), by name and version. A build
-  stops for a package with neither.
+  ships none (cua-driver, two of pyobjc's, Velopack's), by name and
+  version. A build stops for a package with neither.
+- PyInstaller, which makes the build, leaves a part of itself in every
+  program: its bootloader at the start, its loader and its run-time
+  hooks inside. Its licence is the GPL, version 2 or later, with an
+  exception for exactly that part ("unlimited permission to link or
+  embed compiled bootloader and related files into combinations with
+  other programs, and to distribute those combinations without any
+  restriction coming from the use of those files"), and Apache 2.0 for
+  the run-time hooks. Its wheel ships the text (`COPYING.txt`), which
+  the build puts among the licences as `licenses/pyinstaller-<version>/`
+  (`BUILD_TOOLS` in `scripts/build_standalone.py`). A new version of
+  PyInstaller needs that text read again.
 - `standalone/tools.in` and `tools.txt` — uv, which makes the build's
   environment, pinned the same way.
+- `standalone/vpk.txt` — `vpk`, Velopack's packer, which makes the Windows
+  Setup: pinned by version and by the SHA-256 of its file on nuget.org,
+  at the version `requirements.in` pins of Velopack's Python package,
+  which the Windows app calls. The two move together.
 
 `scripts/build_standalone.py` makes a build for the computer it runs on,
 and `scripts/check_standalone.py` unpacks one and runs it. CI does both
 for every change to the companion, on each OS and processor.
 `scripts/prove_install_script.py` then installs a build with the setup
 card's own command, on Linux, macOS and Windows.
-`scripts/attach_release_downloads.py` is what the release workflow
-attaches the five builds to a platform release with, the list of their
-checksums last.
+`scripts/pack_windows_setup.py` makes the Windows build into the app a
+person installs (Setup, the package an installed app updates from and
+the feed that names it), and `scripts/check_windows_setup.py` opens that
+Setup on the Windows build machine and installs, updates and removes the
+app there. `scripts/attach_release_downloads.py` is what the release
+workflow attaches the five builds and the app's three files to a platform
+release with, the list of their checksums last.
 
 ## Homebrew and Scoop stubs (on hold)
 

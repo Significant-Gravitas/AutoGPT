@@ -8,13 +8,26 @@ from prisma.enums import ReviewStatus
 from backend.api.features.experts.spend_approval import spend_review_id
 from backend.copilot.constants import step_card_id
 from backend.data.human_review import (
+    _CardChat,
+    _WaitingReviewID,
+    cancel_pending_reviews_for_execution,
     get_or_create_human_review,
     get_pending_reviews_for_execution,
     get_pending_reviews_for_user,
     get_reviews,
+    get_waiting_card_chat,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_alert_sync(mocker: pytest_mock.MockFixture):
+    """The real alert sync opens a transaction on the session's client, from these
+    tests' own loops; `notifications/review_alerts_test.py` covers it."""
+    return mocker.patch(
+        "backend.data.human_review.sync_awaiting_review", new=AsyncMock()
+    )
 
 
 @pytest.fixture
@@ -322,12 +335,15 @@ async def test_process_all_reviews_for_execution_success(
         new=AsyncMock(return_value=[updated_review]),
     )
 
-    # Mock get_node_execution to return node with node_id (async function)
+    # Mock the batched node_id resolution (AgentNodeExecution.prisma().find_many)
     mock_node_exec = Mock()
-    mock_node_exec.node_id = "test_node_def_789"
-    mocker.patch(
-        "backend.data.execution.get_node_execution",
-        new=AsyncMock(return_value=mock_node_exec),
+    mock_node_exec.id = "test_node_123"
+    mock_node_exec.agentNodeId = "test_node_def_789"
+    mock_node_exec_prisma = mocker.patch(
+        "backend.data.human_review.AgentNodeExecution.prisma"
+    )
+    mock_node_exec_prisma.return_value.find_many = AsyncMock(
+        return_value=[mock_node_exec]
     )
 
     result = await process_all_reviews_for_execution(
@@ -341,6 +357,11 @@ async def test_process_all_reviews_for_execution_success(
     assert "test_node_123" in result
     assert result["test_node_123"].status == ReviewStatus.APPROVED
     assert result["test_node_123"].node_id == "test_node_def_789"
+
+    # The node id comes from the bare row: nothing is joined to it
+    node_exec_read = mock_node_exec_prisma.return_value.find_many.await_args.kwargs
+    assert node_exec_read["where"]["id"] == {"in": ["test_node_123"]}
+    assert "include" not in node_exec_read
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -462,12 +483,18 @@ async def test_process_all_reviews_mixed_approval_rejection(
         new=AsyncMock(return_value=[approved_review, rejected_review]),
     )
 
-    # Mock get_node_execution to return node with node_id (async function)
-    mock_node_exec = Mock()
-    mock_node_exec.node_id = "test_node_def_789"
-    mocker.patch(
-        "backend.data.execution.get_node_execution",
-        new=AsyncMock(return_value=mock_node_exec),
+    # Mock the batched node_id resolution (AgentNodeExecution.prisma().find_many)
+    mock_node_execs = []
+    for node_exec_id in ["test_node_123", "test_node_456"]:
+        mock_node_exec = Mock()
+        mock_node_exec.id = node_exec_id
+        mock_node_exec.agentNodeId = "test_node_def_789"
+        mock_node_execs.append(mock_node_exec)
+    mock_node_exec_prisma = mocker.patch(
+        "backend.data.human_review.AgentNodeExecution.prisma"
+    )
+    mock_node_exec_prisma.return_value.find_many = AsyncMock(
+        return_value=mock_node_execs
     )
 
     result = await process_all_reviews_for_execution(
@@ -483,6 +510,9 @@ async def test_process_all_reviews_mixed_approval_rejection(
     assert "test_node_456" in result
     assert result["test_node_123"].node_id == "test_node_def_789"
     assert result["test_node_456"].node_id == "test_node_def_789"
+
+    # Both node ids come from one read
+    mock_node_exec_prisma.return_value.find_many.assert_awaited_once()
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -535,3 +565,69 @@ async def test_a_chat_with_legacy_and_new_rows_syncs_one_alert(
     calls = [c.args for c in sync.await_args_list]
     assert len(calls) == 2
     assert set(calls) == {("u1", None, "s1"), ("u1", "g1", None)}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_stopped_run_reads_its_waiting_reviews_by_id_alone(
+    mocker: pytest_mock.MockFixture,
+):
+    mocker.patch(
+        "backend.data.human_review.get_graph_execution_meta",
+        new=AsyncMock(return_value=Mock(graph_id="g1")),
+    )
+    # Each client offers only what the cancel may call: the full rows, which
+    # hold the payloads, are updated and deleted but never read.
+    ids = Mock(spec_set=["find_many"])
+    ids.find_many = AsyncMock(return_value=[Mock(nodeExecId="node-exec-1")])
+    mocker.patch.object(_WaitingReviewID, "prisma", return_value=ids)
+    rows = Mock(spec_set=["update_many", "delete_many"])
+    rows.update_many = AsyncMock(return_value=1)
+    rows.delete_many = AsyncMock(return_value=1)
+    mocker.patch(
+        "backend.data.human_review.PendingHumanReview.prisma", return_value=rows
+    )
+    sync = mocker.patch(
+        "backend.data.human_review.sync_awaiting_review", new=AsyncMock()
+    )
+
+    assert await cancel_pending_reviews_for_execution("ge-1", "u1") == 1
+
+    assert set(_WaitingReviewID.model_fields) == {"nodeExecId"}
+    assert ids.find_many.await_args.kwargs["where"] == {
+        "graphExecId": "ge-1",
+        "userId": "u1",
+        "status": ReviewStatus.WAITING,
+    }
+    assert rows.delete_many.await_args.kwargs["where"] == {
+        "nodeExecId": {"in": [step_card_id("u1", "node-exec-1")]},
+        "userId": "u1",
+    }
+    sync.assert_awaited_once_with("u1", "g1")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_waiting_cards_chat_is_read_from_its_chat_columns_alone(
+    mocker: pytest_mock.MockFixture,
+):
+    cards = Mock(spec_set=["find_many"])
+    cards.find_many = AsyncMock(
+        return_value=[
+            Mock(chatSessionId=None, graphExecId="run-1"),
+            # A card an older deploy wrote in the synthetic-graph shape.
+            Mock(chatSessionId=None, graphExecId="copilot-session-s9"),
+        ]
+    )
+    mocker.patch.object(_CardChat, "prisma", return_value=cards)
+    mocker.patch(
+        "backend.data.human_review.PendingHumanReview.prisma",
+        return_value=Mock(spec_set=[]),
+    )
+
+    assert await get_waiting_card_chat(["card-1", "card-2"], "u1") == "s9"
+
+    assert set(_CardChat.model_fields) == {"chatSessionId", "graphExecId"}
+    assert cards.find_many.await_args.kwargs["where"] == {
+        "nodeExecId": {"in": ["card-1", "card-2"]},
+        "userId": "u1",
+        "status": ReviewStatus.WAITING,
+    }

@@ -38,6 +38,16 @@ const STATUS = {
   },
 } as const;
 
+// A workflow's name can come from its marketplace publisher, so the prompt
+// names the workflow by ID only.
+function buildChatPrompt(workflow: ExpertWorkflowRef) {
+  const libraryID = workflow.library_agent_id ?? workflow.graph_id;
+  if (!libraryID) {
+    return `Tell me about the workflow with expert workflow ID ${workflow.id} and how you use it.`;
+  }
+  return `Tell me about the workflow with library workflow ID ${libraryID} and how you use it. Use find_library_agent with this exact agent_id to look it up.`;
+}
+
 interface Args {
   workflow: ExpertWorkflowRef;
   libraryAgent: LibraryAgent | undefined;
@@ -55,7 +65,7 @@ export function useExpertWorkflowCard({
   const libraryHref = workflow.library_agent_id
     ? `/library/agents/${workflow.library_agent_id}`
     : null;
-  const chatPrompt = `Tell me about the workflow "${name}" and how you use it.`;
+  const chatPrompt = buildChatPrompt(workflow);
 
   function openRun(execution: GraphExecutionMeta) {
     router.push(`${libraryHref}?activeTab=runs&activeItem=${execution.id}`);
