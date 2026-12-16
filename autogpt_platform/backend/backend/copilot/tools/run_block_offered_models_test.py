@@ -8,7 +8,7 @@ import pytest
 
 from backend.copilot.tools.run_block import _offered_models_only
 
-OFFERED = "gpt-4o"
+OFFERED = "gpt-6-luna"
 SWITCHED_OFF = "o3-mini"
 
 
@@ -17,7 +17,7 @@ def llm_model_list(**overrides: Any) -> dict[str, Any]:
         "type": "string",
         "enum": [OFFERED, SWITCHED_OFF],
         "llm_model": True,
-        "llm_model_metadata": {OFFERED: {"title": "GPT-4o"}},
+        "llm_model_metadata": {OFFERED: {"title": "GPT-6 Luna"}},
     }
     return {**node, **overrides}
 

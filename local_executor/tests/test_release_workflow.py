@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -192,6 +193,14 @@ posix = pytest.mark.skipif(sys.platform == "win32", reason="the step is a bash s
         # A second line would be a second line of the job's output.
         ("autogpt-platform-beta-v0.12.2\nother=1", True, "is not a plain tag name"),
         ("autogpt-platform-beta-v0.0.0", False, "has no published release"),
+        # The Windows app takes its version from the tag, and is offered to
+        # an installed app by that number alone.
+        ("autogpt-platform-beta-v0.12", True, "gives no version for the Windows app"),
+        ("autogpt-platform-beta-v0.12.2-rc1", True, "gives no version for the Windows app"),
+        ("autogpt-platform-beta-v0.12.02", True, "gives no version for the Windows app"),
+        ("autogpt-platform-beta-0.12.2", True, "gives no version for the Windows app"),
+        ("autogpt-platform-nightly", True, "gives no version for the Windows app"),
+        ("autogpt-platform-v1.0.0", True, None),
     ],
 )
 def test_the_tag_is_held_to_a_platform_release_that_exists(
@@ -266,8 +275,10 @@ def test_the_downloads_have_no_gate_and_no_tag_of_their_own() -> None:
         assert gone not in release, gone
     assert re.findall(r"\bgh (\w+ \w+)", release) == ["release view"]
     assert "gh api" not in release
-    # The script's two commands, in the order it defines them.
-    assert re.findall(r'"release",\s*"(\w+)"', attach) == ["view", "upload"]
+    # The script's three commands, in the order it defines them: it reads
+    # which files a release has, attaches files, and fetches the Windows
+    # app's files from a release that keeps them.
+    assert re.findall(r'"release",\s*"(\w+)"', attach) == ["view", "upload", "download"]
     for changes in ("--notes", "--title", "--latest", "--draft", "--prerelease", "--target"):
         assert changes not in attach, changes
     assert re.search(r"^cache-mode: none$", release, re.MULTILINE)
@@ -398,6 +409,58 @@ def test_the_build_holds_what_the_package_needs() -> None:
     for requirement in requirements:
         name = re.match(r"[A-Za-z0-9._-]+", requirement)
         assert name and name.group(0).lower() in _locked_names(), requirement
+
+
+def test_the_builds_notices_hold_the_licence_of_what_makes_the_programs(tmp_path: Path) -> None:
+    """PyInstaller's bootloader is the start of every program it writes,
+    and nothing the shim imports names PyInstaller, so its licence text
+    was not among the notices. It is collected by name, and alone: what
+    PyInstaller needs to run is no part of a build."""
+    build = _build_script()
+    assert build.BUILD_TOOLS == ("pyinstaller",)
+    assert "pyinstaller" in _locked_names(), "the build pins it"
+
+    # The environment's own report, with a package this environment holds
+    # standing in for the build tool: its text, and none of what it needs.
+    answer = subprocess.run(
+        [sys.executable, "-I", "-c", build._DESCRIBE, "only:pytest"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    licences = json.loads(answer.stdout)["licences"]
+    packages = {name.rsplit("-", 1)[0] for name in licences}
+    assert "pytest" in packages and not packages & {"pluggy", "iniconfig"}
+    (texts,) = (files for name, files in licences.items() if name.startswith("pytest-"))
+    assert texts and all(Path(text).is_file() for text in texts)
+
+    # One that isn't there stops the build, where it would be left out.
+    missing = subprocess.run(
+        [sys.executable, "-I", "-c", build._DESCRIBE, "only:no-such-build-tool"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert missing.returncode != 0 and "PackageNotFoundError" in missing.stderr
+
+
+def test_the_build_asks_for_the_build_tools_licence_on_every_os(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    build = _build_script()
+    asked: list[list[str]] = []
+
+    def run(command: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
+        asked.append(command)
+        return subprocess.CompletedProcess(command, 0, '{"version": "0", "licences": {}}', "")
+
+    monkeypatch.setattr(build.subprocess, "run", run)
+    for system in ("linux", "darwin", "win32"):
+        monkeypatch.setattr(build.sys, "platform", system)
+        build.describe(Path("python"))
+
+    assert [command[-1] for command in asked] == ["only:pyinstaller"] * 3
+    assert "velopack" in asked[2] and "only:velopack" not in asked[2]
 
 
 def test_the_macos_build_holds_the_frameworks_computer_use_calls() -> None:
@@ -706,12 +769,13 @@ def test_the_release_names_itself_to_the_builds_and_ci_names_none() -> None:
         re.MULTILINE,
     )
     assert "with:" not in _job(_workflow(CI), "standalone")
-    # Through the environment, to the build and to the check of it.
-    assert build.count("          RELEASE: ${{ inputs.release }}\n") == 3
+    # Through the environment, to the build and to the check of it, and on
+    # Windows to the step that makes Setup and the one that proves it.
+    assert build.count("          RELEASE: ${{ inputs.release }}\n") == 5
     assert "${{ inputs.release }}" not in build.replace("RELEASE: ${{ inputs.release }}", "")
     assert 'python scripts/build_standalone.py --out dist --release "$RELEASE"\n' in build
     assert "python scripts/build_standalone.py --out dist\n" in build
-    assert build.count('made_for=(--release "$RELEASE")') == 2
+    assert build.count('made_for=(--release "$RELEASE")') == 4
     assert build.count('check_standalone.py "$ARCHIVE" "${made_for[@]}"') == 2
 
 
@@ -820,6 +884,12 @@ def test_what_is_attached_is_what_the_build_jobs_hashed() -> None:
 # \037 after each argument. `upload` puts files there one by one, refuses
 # one that is there unless --clobber is given, and stops at a file named in
 # $STAND_IN_GH/fails-at, as an upload that fails part of the way does.
+# `download` copies the files named with --pattern into the folder --dir
+# names: as gh does, it fails where none of them is on the release, and
+# gives the ones that are where only some are. It leaves out a file named
+# in $STAND_IN_GH/download-leaves-out, and with $STAND_IN_GH/download-fails
+# there it fails once the files are written, as a download does that
+# breaks off part of the way through the last of them.
 _STAND_IN_GH = r"""#!/bin/sh
 state=$STAND_IN_GH
 { printf '%s\037' "$@"; printf '\n'; } >> "$state/calls"
@@ -877,8 +947,43 @@ case "$2" in
             cp "$argument" "$state/release/$name" || exit 1
         done
         ;;
+    download)
+        shift 3
+        into=.
+        wanted=''
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --repo) shift 2 ;;
+                --dir) into=$2; shift 2 ;;
+                --pattern) wanted="$wanted $2"; shift 2 ;;
+                *)
+                    echo "gh: this stand-in's download knows --pattern, --dir and --repo" >&2
+                    exit 2
+                    ;;
+            esac
+        done
+        found=no
+        for name in $wanted; do
+            if [ -e "$state/download-leaves-out" ] &&
+                [ "$(cat "$state/download-leaves-out")" = "$name" ]; then
+                continue
+            fi
+            if [ -e "$state/release/$name" ]; then
+                cp "$state/release/$name" "$into/$name" || exit 1
+                found=yes
+            fi
+        done
+        if [ "$found" != yes ]; then
+            echo "no assets match the file pattern" >&2
+            exit 1
+        fi
+        if [ -e "$state/download-fails" ]; then
+            echo "HTTP 502: Bad Gateway" >&2
+            exit 1
+        fi
+        ;;
     *)
-        echo "gh: this stand-in knows only 'release view' and 'release upload'" >&2
+        echo "gh: this stand-in knows only 'release view', 'upload' and 'download'" >&2
         exit 2
         ;;
 esac
@@ -898,26 +1003,72 @@ class Release:
         gh.write_text(_STAND_IN_GH, encoding="utf-8")
         gh.chmod(0o755)
         self.dist = folder / "dist"
-        self.names = [_build_script().archive_name(target) for target in _build_script().TARGETS]
-        self.sums = _attach_script().SUMS
+        attach = _attach_script()
+        self.archives = [_build_script().archive_name(target) for target in _build_script().TARGETS]
+        # The Windows app's files: Setup and the package go up with the
+        # archives, and the feed after them.
+        self.setup, self.package, self.feed = attach.windows_app(_A_TAG)
+        self.windows = [self.setup, self.package, self.feed]
+        self.version = attach.version_of_release(_A_TAG)
+        self.names = [*self.archives, self.setup, self.package]
+        self.sums = attach.SUMS
         self.build("this run")
 
+    def feed_of(self, what: str, **changed: object) -> bytes:
+        """The feed of the run `what`, as vpk writes one: it names that
+        run's package, with its SHA-256 and its size. (`BuiltBy` is these
+        tests' own, to tell one run's feed from another's.)"""
+        package = self.content(self.package, what)
+        entry: dict[str, object] = {
+            "PackageId": "AutoGPTLocalPC",
+            "Version": self.version,
+            "Type": "Full",
+            "FileName": self.package,
+            "SHA256": hashlib.sha256(package).hexdigest().upper(),
+            "Size": len(package),
+        }
+        entry.update(changed)
+        return json.dumps({"Assets": [entry], "BuiltBy": what}).encode()
+
+    def content(self, name: str, what: str) -> bytes:
+        """A file as the run `what` built it."""
+        if name == self.feed:
+            return self.feed_of(what)
+        return f"{name}, built by {what}\n".encode()
+
     def build(self, what: str) -> None:
-        """The five archives of a run, and the list of their checksums."""
+        """The files of a run, and the list of their checksums."""
         shutil.rmtree(self.dist, ignore_errors=True)
         self.dist.mkdir()
         lines = []
-        for name in self.names:
-            content = f"{name}, built by {what}\n".encode()
+        for name in (*self.names, self.feed):
+            content = self.content(name, what)
             (self.dist / name).write_bytes(content)
             lines.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
         (self.dist / self.sums).write_text("".join(lines), encoding="ascii", newline="\n")
 
     def has(self, name: str, what: str) -> None:
         """Put a file on the release, as `what` left it."""
-        (self.files / name).write_bytes(f"{name}, built by {what}\n".encode())
+        (self.files / name).write_bytes(self.content(name, what))
 
-    def attach(self, tag: str = _A_TAG) -> subprocess.CompletedProcess[str]:
+    def stops_before_the_list(self) -> dict[str, bytes]:
+        """A first run that attaches everything but the list, which fails
+        to go up: the release has its feed, and what an installed app
+        reads is all there. The release's files, as that run left them."""
+        (self.state / "fails-at").write_text(self.sums, encoding="utf-8")
+        failed = self.attach()
+        assert failed.returncode != 0, failed.stdout + failed.stderr
+        (self.state / "fails-at").unlink()
+        (self.state / "calls").unlink()
+        return self.held()
+
+    def held(self) -> dict[str, bytes]:
+        """Every file on the release, with its bytes."""
+        return {path.name: path.read_bytes() for path in sorted(self.files.iterdir())}
+
+    def attach(
+        self, tag: str = _A_TAG, *, summary: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
         env = {
             name: value
             for name, value in os.environ.items()
@@ -925,6 +1076,8 @@ class Release:
         }
         env.update(PATH=f"{self.stand_ins}{os.pathsep}/usr/bin{os.pathsep}/bin")
         env.update(STAND_IN_GH=str(self.state))
+        if summary is not None:
+            env.update(GITHUB_STEP_SUMMARY=str(summary))
         script = ROOT / "scripts" / "attach_release_downloads.py"
         return subprocess.run(
             [sys.executable, str(script), tag, "--from", str(self.dist)]
@@ -949,7 +1102,12 @@ class Release:
         whose = {}
         for path in sorted(self.files.iterdir()):
             text = path.read_text(encoding="utf-8")
-            if "built by " in text:
+            if path.name == self.feed:
+                try:
+                    whose[path.name] = json.loads(text)["BuiltBy"]
+                except (ValueError, TypeError, KeyError):
+                    whose[path.name] = "no run"
+            elif "built by " in text:
                 whose[path.name] = text.strip().rsplit("built by ", 1)[-1]
         if (self.files / self.sums).is_file() and self.sums not in whose:
             listed = set()
@@ -971,18 +1129,25 @@ def a_release(tmp_path: Path) -> Release:
 def test_the_archives_are_attached_and_the_list_of_checksums_last(a_release: Release) -> None:
     """The install scripts read the list first. While it is not there they
     install nothing from the release, so it goes up once every archive it
-    lists is there."""
+    lists is there. An installed Windows app reads the feed first, and
+    fetches the package it names: the feed goes up after the package."""
     ran = a_release.attach()
 
     assert ran.returncode == 0, ran.stdout + ran.stderr
     on = ["--repo", "an-owner/a-repository"]
-    archives = [str(a_release.dist / name) for name in a_release.names]
+    files = [str(a_release.dist / name) for name in a_release.names]
     assert a_release.calls() == [
         ["release", "view", _A_TAG, *on, "--json", "assets,isDraft"],
-        ["release", "upload", _A_TAG, *archives, *on, "--clobber"],
+        ["release", "upload", _A_TAG, *files, *on, "--clobber"],
+        ["release", "upload", _A_TAG, str(a_release.dist / a_release.feed), *on, "--clobber"],
         ["release", "upload", _A_TAG, str(a_release.dist / a_release.sums), *on, "--clobber"],
     ]
-    assert list(a_release.attached()) == sorted([*a_release.names, a_release.sums])
+    assert a_release.names[-2:] == [
+        "AutoGPTLocalPC-win-x64-Setup.exe",
+        "AutoGPTLocalPC-0.12.2-win-x64-full.nupkg",
+    ]
+    assert a_release.feed == "releases.win-x64.json"
+    assert list(a_release.attached()) == sorted([*a_release.names, a_release.feed, a_release.sums])
     # The list as the build jobs' lines gave it, byte for byte.
     assert (a_release.files / a_release.sums).read_bytes() == (
         a_release.dist / a_release.sums
@@ -993,7 +1158,7 @@ def test_the_archives_are_attached_and_the_list_of_checksums_last(a_release: Rel
 def test_a_release_that_has_the_list_is_left_as_it_is(a_release: Release) -> None:
     """A second run for the same release. Its downloads are there, and
     someone may be installing them: none is replaced."""
-    for name in (*a_release.names, a_release.sums):
+    for name in (*a_release.names, a_release.feed, a_release.sums):
         a_release.has(name, "the first run")
 
     ran = a_release.attach()
@@ -1006,18 +1171,30 @@ def test_a_release_that_has_the_list_is_left_as_it_is(a_release: Release) -> Non
 
 @posix
 def test_what_a_run_that_did_not_finish_left_is_replaced(a_release: Release) -> None:
-    """Archives and no list: nothing has been installed from them, and
-    they may be of a build that was since fixed."""
-    for name in a_release.names[:3]:
+    """Archives and no list: the install scripts take nothing from them,
+    and they may be of a build that was since fixed. Setup and the package
+    likewise, on a release with no feed: an installed app reads the feed
+    first, and fetches nothing without it."""
+    for name in (*a_release.names[:3], a_release.setup, a_release.package):
         a_release.has(name, "a run that failed")
     a_release.has("some-other-file.zip", "the platform")
 
     ran = a_release.attach()
 
     assert ran.returncode == 0, ran.stdout + ran.stderr
-    assert "Replacing what a run that did not finish left" in ran.stdout
+    (replaced,) = (
+        line
+        for line in ran.stdout.splitlines()
+        if line.startswith("Replacing what a run that did not finish left")
+    )
+    for name in (*a_release.names[:3], a_release.setup, a_release.package):
+        assert name in replaced
+    # No file of the release was fetched: with no feed, none is kept.
+    assert "download" not in [call[1] for call in a_release.calls()]
     there = a_release.attached()
-    assert {there[name] for name in (*a_release.names, a_release.sums)} == {"this run"}
+    assert {there[name] for name in (*a_release.names, a_release.feed, a_release.sums)} == {
+        "this run"
+    }
     # What else the release holds is not this workflow's.
     assert there["some-other-file.zip"] == "the platform"
 
@@ -1041,8 +1218,24 @@ def test_a_run_that_fails_while_attaching_leaves_no_list(a_release: Release) -> 
 
     assert again.returncode == 0, again.stdout + again.stderr
     there = a_release.attached()
-    assert sorted(there) == sorted([*a_release.names, a_release.sums])
+    assert sorted(there) == sorted([*a_release.names, a_release.feed, a_release.sums])
     assert set(there.values()) == {"the next run"}
+
+
+@posix
+def test_a_package_that_fails_to_attach_leaves_the_release_without_a_feed(
+    a_release: Release,
+) -> None:
+    """An installed Windows app reads the feed first. A feed on a release
+    without the package it names would send every app to a file that is
+    not there."""
+    (a_release.state / "fails-at").write_text(a_release.names[-1], encoding="utf-8")
+
+    failed = a_release.attach()
+
+    assert failed.returncode != 0
+    there = a_release.attached()
+    assert a_release.feed not in there and a_release.sums not in there
 
 
 @posix
@@ -1052,7 +1245,256 @@ def test_a_list_that_fails_to_attach_leaves_the_release_without_one(a_release: R
     failed = a_release.attach()
 
     assert failed.returncode != 0
-    assert sorted(a_release.attached()) == sorted(a_release.names)
+    assert sorted(a_release.attached()) == sorted([*a_release.names, a_release.feed])
+
+
+def _listed(sums: Path) -> dict[str, str]:
+    """A list of checksums: each file's name, with the SHA-256 it gives."""
+    lines = sums.read_text(encoding="ascii").splitlines()
+    return {name: digest for digest, name in (line.split("  ") for line in lines)}
+
+
+@posix
+def test_a_release_that_has_its_feed_keeps_its_windows_files(a_release: Release) -> None:
+    """A run put everything up but the list. An installed Windows app reads
+    the feed and never the list, so computers can have updated to that
+    package already, and they take a release for newer by its version
+    alone. A second run, whose builds are other bytes under the same
+    version, replaces none of the Windows app's three files: it attaches
+    its archives beside them, and a list that gives each file the release
+    holds."""
+    first = a_release.stops_before_the_list()
+    a_release.build("the next run")
+
+    again = a_release.attach()
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    there = a_release.attached()
+    assert {name: there[name] for name in a_release.windows} == dict.fromkeys(
+        a_release.windows, "this run"
+    )
+    assert {there[name] for name in a_release.archives} == {"the next run"}
+    now = a_release.held()
+    for name in a_release.windows:
+        assert now[name] == first[name], name
+        assert now[name] != (a_release.dist / name).read_bytes(), name
+    # The list gives each of the eight as the release holds it, in the
+    # order this run's list has them.
+    assert _listed(a_release.files / a_release.sums) == {
+        name: hashlib.sha256(now[name]).hexdigest() for name in (*a_release.names, a_release.feed)
+    }
+    assert list(_listed(a_release.files / a_release.sums)) == list(
+        _listed(a_release.dist / a_release.sums)
+    )
+    assert there[a_release.sums] == "the next run and this run"
+
+    # The three are fetched from the release, into a folder that is not the
+    # builds'. Then the archives go up, and the list last. Nothing else.
+    on = ["--repo", "an-owner/a-repository"]
+    view, fetch, archives, the_list = a_release.calls()
+    assert view[:2] == ["release", "view"]
+    patterns = [part for name in a_release.windows for part in ("--pattern", name)]
+    assert fetch[:-3] == ["release", "download", _A_TAG, *patterns, "--dir"]
+    assert fetch[-2:] == on and Path(fetch[-3]) != a_release.dist
+    assert archives == [
+        "release",
+        "upload",
+        _A_TAG,
+        *(str(a_release.dist / name) for name in a_release.archives),
+        *on,
+        "--clobber",
+    ]
+    assert the_list[:3] == ["release", "upload", _A_TAG] and the_list[4:] == [*on, "--clobber"]
+    assert Path(the_list[3]).name == a_release.sums
+    assert Path(the_list[3]).parent != a_release.dist
+    assert "are kept as they are" in again.stdout
+    assert "another build under the same version, are not attached" in again.stdout
+
+
+@posix
+def test_the_job_run_again_with_the_same_builds_finishes_the_release(a_release: Release) -> None:
+    """The job that attaches, run again by itself: its builds are the ones
+    the first try put up. The Windows app's files are not sent again, and
+    the list is this run's own, byte for byte."""
+    first = a_release.stops_before_the_list()
+
+    again = a_release.attach()
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    now = a_release.held()
+    assert now.pop(a_release.sums) == (a_release.dist / a_release.sums).read_bytes()
+    assert now == first
+    sent = [Path(part).name for call in a_release.calls() if call[1] == "upload" for part in call]
+    assert not set(sent) & set(a_release.windows)
+    assert "are this run's own files" in again.stdout
+
+
+@posix
+def test_archives_a_failed_run_left_beside_the_feed_are_replaced(a_release: Release) -> None:
+    """The install scripts read the list first, and there is none: an
+    archive that is there was never installed from, so it is this run's
+    that the list gives."""
+    a_release.stops_before_the_list()
+    a_release.build("the next run")
+    (a_release.files / a_release.archives[4]).unlink()
+
+    again = a_release.attach()
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    (replaced,) = (
+        line
+        for line in again.stdout.splitlines()
+        if line.startswith("Replacing what a run that did not finish left")
+    )
+    assert all(name in replaced for name in a_release.archives[:4])
+    assert not any(name in replaced for name in (a_release.archives[4], *a_release.windows))
+    there = a_release.attached()
+    assert {there[name] for name in a_release.archives} == {"the next run"}
+
+
+@posix
+def test_the_runs_summary_says_which_of_the_three_it_did(
+    a_release: Release, tmp_path: Path
+) -> None:
+    """On the run's page: everything attached, nothing attached, or the
+    archives and the list beside Windows files that were kept."""
+    summary = tmp_path / "summary.md"
+
+    first = a_release.attach(summary=summary)
+    second = a_release.attach(summary=summary)
+    (a_release.files / a_release.sums).unlink()
+    third = a_release.attach(summary=summary)
+
+    for ran in (first, second, third):
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert summary.read_text(encoding="utf-8").split("\n\n")[:3] == [
+        f"Attached the downloads and `{a_release.sums}` to `{_A_TAG}`.",
+        f"`{_A_TAG}` had its `{a_release.sums}` already. Nothing was attached.",
+        f"`{_A_TAG}` had its Windows feed already, so Setup, the package and the feed were "
+        f"kept as they are. Attached the archives and `{a_release.sums}`.",
+    ]
+
+
+def _the_package_gone(release: Release) -> str:
+    (release.files / release.package).unlink()
+    return f"and not {release.package}"
+
+
+def _setup_gone(release: Release) -> str:
+    (release.files / release.setup).unlink()
+    return f"and not {release.setup}"
+
+
+def _the_package_of_another_build(release: Release) -> str:
+    release.has(release.package, "a third run")
+    return "is not the file its releases.win-x64.json names"
+
+
+def _a_package_of_another_size(release: Release) -> str:
+    """The SHA-256 the feed gives, and another size than the file has."""
+    package = (release.files / release.package).read_bytes()
+    (release.files / release.feed).write_bytes(release.feed_of("this run", Size=len(package) + 1))
+    return "is not the file its releases.win-x64.json names"
+
+
+def _a_feed_that_is_no_feed(release: Release) -> str:
+    (release.files / release.feed).write_bytes(b"\xff not a feed\n")
+    return "does not list the one whole package"
+
+
+def _a_feed_that_is_a_list(release: Release) -> str:
+    (release.files / release.feed).write_bytes(b"[1, 2]")
+    return "does not list the one whole package"
+
+
+def _a_feed_of_another_version(release: Release) -> str:
+    (release.files / release.feed).write_bytes(release.feed_of("this run", Version="0.12.3"))
+    return "does not list the one whole package"
+
+
+def _a_feed_that_names_another_file(release: Release) -> str:
+    (release.files / release.feed).write_bytes(
+        release.feed_of("this run", FileName=release.archives[4])
+    )
+    return "does not list the one whole package"
+
+
+def _a_feed_of_a_part_package(release: Release) -> str:
+    (release.files / release.feed).write_bytes(release.feed_of("this run", Type="Delta"))
+    return "does not list the one whole package"
+
+
+def _a_feed_with_no_sha256(release: Release) -> str:
+    (release.files / release.feed).write_bytes(release.feed_of("this run", SHA256=None))
+    return "does not list the one whole package"
+
+
+def _a_feed_whose_size_is_no_number(release: Release) -> str:
+    (release.files / release.feed).write_bytes(release.feed_of("this run", Size=True))
+    return "does not list the one whole package"
+
+
+def _a_feed_with_two_packages(release: Release) -> str:
+    feed = json.loads(release.feed_of("this run"))
+    feed["Assets"] *= 2
+    (release.files / release.feed).write_bytes(json.dumps(feed).encode())
+    return "does not list the one whole package"
+
+
+def _a_download_that_breaks_off(release: Release) -> str:
+    """Every file is written, and gh says the download failed: one of them
+    may be cut short, and nothing but that says so of Setup."""
+    (release.state / "download-fails").write_text("", encoding="utf-8")
+    return "Could not fetch"
+
+
+def _a_download_that_leaves_setup_out(release: Release) -> str:
+    """gh ends with 0 where one of the names it was given matched no file."""
+    (release.state / "download-leaves-out").write_text(release.setup, encoding="utf-8")
+    return "Could not fetch"
+
+
+@posix
+@pytest.mark.parametrize(
+    "change",
+    [
+        _the_package_gone,
+        _setup_gone,
+        _the_package_of_another_build,
+        _a_package_of_another_size,
+        _a_feed_that_is_no_feed,
+        _a_feed_that_is_a_list,
+        _a_feed_of_another_version,
+        _a_feed_that_names_another_file,
+        _a_feed_of_a_part_package,
+        _a_feed_with_no_sha256,
+        _a_feed_whose_size_is_no_number,
+        _a_feed_with_two_packages,
+        _a_download_that_breaks_off,
+        _a_download_that_leaves_setup_out,
+    ],
+    ids=lambda change: change.__name__.strip("_"),
+)
+def test_windows_files_that_cannot_be_held_to_each_other_stop_the_run(
+    a_release: Release, change
+) -> None:
+    """The release has its feed, and what is there besides is not what a
+    run leaves: the package the feed names is gone, or is another file, or
+    the feed is none this build makes. Putting this run's files beside a
+    feed computers may have read would give them a second build under one
+    version, so the run stops, says which, and changes nothing."""
+    a_release.stops_before_the_list()
+    says = change(a_release)
+    before = a_release.held()
+    a_release.build("the next run")
+
+    ran = a_release.attach()
+
+    assert ran.returncode != 0, ran.stdout
+    assert says in ran.stderr, ran.stderr
+    assert "Nothing was attached, and nothing on the release was replaced." in ran.stderr
+    assert "upload" not in [call[1] for call in a_release.calls()]
+    assert a_release.held() == before
 
 
 @posix
@@ -1077,7 +1519,13 @@ def _another_file(release: Release) -> None:
 
 
 def _an_archive_missing(release: Release) -> None:
-    (release.dist / release.names[-1]).unlink()
+    # An archive, and not the last of the names: that is the Windows app's
+    # package since the release has one.
+    (release.dist / release.archives[-1]).unlink()
+
+
+def _the_package_missing(release: Release) -> None:
+    (release.dist / release.package).unlink()
 
 
 def _an_archive_changed(release: Release) -> None:
@@ -1098,6 +1546,30 @@ def _no_list(release: Release) -> None:
     (release.dist / release.sums).unlink()
 
 
+def _the_feed_missing(release: Release) -> None:
+    (release.dist / release.feed).unlink()
+
+
+def _the_feed_changed(release: Release) -> None:
+    (release.dist / release.feed).write_bytes(b"not what was hashed\n")
+
+
+def _setup_missing(release: Release) -> None:
+    (release.dist / "AutoGPTLocalPC-win-x64-Setup.exe").unlink()
+
+
+def _a_package_of_another_version(release: Release) -> None:
+    """The package is named for the release's version: one built as
+    another version is not this release's."""
+    package = release.dist / release.package
+    other = package.with_name(package.name.replace("0.12.2", "0.12.3"))
+    package.rename(other)
+    sums = release.dist / release.sums
+    sums.write_text(
+        sums.read_text(encoding="ascii").replace(package.name, other.name), encoding="ascii"
+    )
+
+
 @posix
 @pytest.mark.parametrize(
     "change",
@@ -1108,15 +1580,20 @@ def _no_list(release: Release) -> None:
         _a_list_with_a_line_too_many,
         _a_list_with_a_name_twice,
         _no_list,
+        _the_feed_missing,
+        _the_feed_changed,
+        _setup_missing,
+        _the_package_missing,
+        _a_package_of_another_version,
     ],
     ids=lambda change: change.__name__.strip("_"),
 )
 def test_builds_that_are_not_the_five_the_list_names_are_not_attached(
     a_release: Release, change
 ) -> None:
-    """Before GitHub is asked anything: the folder holds the five archives
-    and the list of their checksums, each archive is the file the list
-    says it is, and there is nothing else."""
+    """Before GitHub is asked anything: the folder holds the five archives,
+    the Windows app's three files and the list of their checksums, each is
+    the file the list says it is, and there is nothing else."""
     change(a_release)
 
     ran = a_release.attach()
@@ -1134,3 +1611,572 @@ def test_a_tag_that_is_no_plain_name_is_not_attached_to(a_release: Release, tag:
     assert ran.returncode != 0
     assert "is not a release's tag" in ran.stderr
     assert a_release.calls() == []
+
+
+@posix
+def test_a_tag_that_gives_no_version_is_not_attached_to(a_release: Release) -> None:
+    """The Windows app's package is named for the release's version, and
+    an installed app takes a release for newer by that version alone."""
+    ran = a_release.attach("autogpt-platform-beta-v0.12")
+
+    assert ran.returncode != 0
+    assert "gives no version for the Windows app" in ran.stderr
+    assert a_release.calls() == []
+
+
+# ── The Windows app ──────────────────────────────────────────────────────────
+
+
+def _pack_script() -> ModuleType:
+    folder = str(ROOT / "scripts")
+    sys.path.insert(0, folder)
+    try:
+        return importlib.import_module("pack_windows_setup")
+    finally:
+        sys.path.remove(folder)
+
+
+def test_the_first_job_and_the_build_agree_on_which_tags_give_a_version() -> None:
+    """The first job stops a release whose tag gives no version before
+    anything is built, in bash; the build takes the version from the tag,
+    in Python. One pattern, written twice: held to each other here."""
+    check = _job(_workflow(RELEASE), "check")
+    (in_bash,) = re.findall(r"^\s+version='(\^.+\$)'$", check, re.MULTILINE)
+    in_python = _pack_script()._RELEASE_VERSION.pattern
+
+    # Bash's pattern has no (?:...) and no fullmatch: the same without them.
+    assert (
+        in_bash
+        == "^"
+        + in_python.replace("(?:", "(").replace(
+            "((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*))",
+            "(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)",
+        )
+        + "$"
+    )
+    for tag, gives in (
+        ("autogpt-platform-beta-v0.12.1", True),
+        ("autogpt-platform-v1.0.0", True),
+        ("autogpt-platform-beta-v0.12", False),
+        ("autogpt-platform-beta-v0.12.1-rc1", False),
+        ("autogpt-platform-beta-v01.2.3", False),
+    ):
+        assert bool(re.fullmatch(in_python, tag)) is gives, tag
+        assert bool(re.search(in_bash, tag)) is gives, tag
+
+
+def test_the_windows_build_is_made_into_setup_after_it_was_run() -> None:
+    """Setup is made from the archive that was checked, then opened on the
+    machine that made it, and only then are its files' hashes given out
+    and the files kept. No other OS has an app yet."""
+    build = _job(_workflow(STANDALONE), "build")
+
+    # The step that runs the build on Windows is the one for every OS but
+    # Linux, which has a step of its own.
+    assert "      - name: Run the build\n        if: runner.os != 'Linux'\n" in build
+    ran = build.index("scripts/check_standalone.py")
+    packed = build.index('scripts/pack_windows_setup.py "$ARCHIVE" --out dist/setup')
+    proved = build.index('scripts/check_windows_setup.py "$ARCHIVE" --setup dist/setup')
+    given = build.index("id: setup-sum")
+    kept = build.index("name: local-executor-standalone-${{ matrix.target }}-setup")
+    assert ran < packed < proved < given < kept
+    for step in (
+        "Make the Windows Setup",
+        "Install, update and remove the app with Setup (Windows)",
+        "Give the hashes of Setup, the package and the feed to the workflow that called",
+        "Keep Setup, the package and the feed (Windows)",
+    ):
+        after = build[build.index(f"      - name: {step}\n") :]
+        after = after[: after.index("\n\n") if "\n\n" in after else len(after)]
+        assert "        if: runner.os == 'Windows'" in after, step
+    # A release's build takes the release's version, and any other build one
+    # that is no release's, in the step that makes Setup and the one that
+    # proves it alike.
+    assert build.count('made_for=(--release "$RELEASE")') == 4
+    assert build.count('--build-number "$BUILD_NUMBER"') == 2
+
+
+def _gives_out(script: str, folder: Path, **variables: str) -> tuple[int, str]:
+    """Run a step that gives hashes to the workflow that called, as bash
+    runs it, in `folder`: how it ended, and what it gave out."""
+    output = folder / "output"
+    output.write_text("", encoding="utf-8")
+    ran = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        env={"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(output), **variables},
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return ran.returncode, output.read_text(encoding="utf-8")
+
+
+@posix
+@pytest.mark.parametrize("left_out", [None, "Setup.exe", "full.nupkg", ".json", "an empty one"])
+def test_a_hash_that_cant_be_read_stops_the_build_and_is_not_given_out_as_nothing(
+    tmp_path: Path, left_out: str | None
+) -> None:
+    """Read inside the echo that gives it out, a hash that could not be
+    read left the echo to succeed: the build went on, and the workflow
+    that called was given nothing as the hash of a file."""
+    if shutil.which("bash") is None:
+        pytest.skip("this computer has no bash")
+    build = _job(_workflow(STANDALONE), "build")
+    setup = tmp_path / "dist" / "setup"
+    setup.mkdir(parents=True)
+    held = {
+        "AutoGPTLocalPC-win-x64-Setup.exe.sha256": "a" * 64,
+        "AutoGPTLocalPC-0.12.2-win-x64-full.nupkg.sha256": "b" * 64,
+        "releases.win-x64.json.sha256": "c" * 64,
+    }
+    for name, digest in held.items():
+        if left_out is None or not name.endswith(f"{left_out}.sha256"):
+            (setup / name).write_text(
+                "" if left_out == "an empty one" else f"{digest}\n", encoding="ascii"
+            )
+    archive = tmp_path / "autogpt-shim-windows-x86_64.zip"
+    if left_out is None:
+        Path(f"{archive}.sha256").write_text(f"{'d' * 64}\n", encoding="ascii")
+    elif left_out == "an empty one":
+        Path(f"{archive}.sha256").write_text("", encoding="ascii")
+
+    setups = _gives_out(
+        _step_script(
+            build, "Give the hashes of Setup, the package and the feed to the workflow that called"
+        ),
+        tmp_path,
+    )
+    archives = _gives_out(
+        _step_script(build, "Give the archive's hash to the workflow that called"),
+        tmp_path,
+        ARCHIVE=str(archive),
+        TARGET="windows-x86_64",
+    )
+
+    if left_out is None:
+        assert setups == (0, f"setup={'a' * 64}\npackage={'b' * 64}\nfeed={'c' * 64}\n")
+        assert archives == (0, f"windows-x86_64={'d' * 64}\n")
+    else:
+        assert setups[0] != 0 and setups[1] == ""
+        assert archives[0] != 0 and archives[1] == ""
+
+
+class _Expression:
+    """What a workflow's `${{ ... }}` comes to for a run: the part of
+    GitHub's expressions the signing condition is written in. Names are
+    looked up in the run's contexts, `==` and `!=` compare text without
+    regard to case, `&&` and `||` give one of their sides as GitHub's do,
+    and `format` fills `{0}`."""
+
+    _TOKEN = re.compile(r"\s*(?:('(?:[^']|'')*')|(==|!=|&&|\|\||[(),!])|([A-Za-z_][\w.-]*))")
+
+    def __init__(self, text: str, contexts: dict[str, object]) -> None:
+        self._contexts = contexts
+        self._tokens: list[tuple[str, str]] = []
+        at = 0
+        while at < len(text.rstrip()):
+            found = self._TOKEN.match(text, at)
+            assert found, f"not an expression these tests read: {text[at:]!r}"
+            at = found.end()
+            kind = "text" if found[1] is not None else "sign" if found[2] else "name"
+            self._tokens.append((kind, found[1] or found[2] or found[3]))
+        self._at = 0
+
+    @classmethod
+    def value(cls, text: str, contexts: dict[str, object]) -> object:
+        read = cls(text, contexts)
+        value = read._either()
+        assert read._at == len(read._tokens), f"something follows the expression: {text!r}"
+        return value
+
+    def _next(self, sign: str | None = None) -> tuple[str, str] | None:
+        if self._at >= len(self._tokens):
+            return None
+        token = self._tokens[self._at]
+        if sign is not None and token != ("sign", sign):
+            return None
+        self._at += 1
+        return token
+
+    def _either(self) -> object:
+        value = self._both()
+        while self._next("||"):
+            other = self._both()
+            value = value if self._true(value) else other
+        return value
+
+    def _both(self) -> object:
+        value = self._compared()
+        while self._next("&&"):
+            other = self._compared()
+            value = other if self._true(value) else value
+        return value
+
+    def _compared(self) -> object:
+        value = self._one()
+        for sign, same in (("==", True), ("!=", False)):
+            if self._next(sign):
+                return (self._text(value).lower() == self._text(self._one()).lower()) is same
+        return value
+
+    def _one(self) -> object:
+        if self._next("!"):
+            return not self._true(self._one())
+        if self._next("("):
+            value = self._either()
+            assert self._next(")"), "a bracket is not closed"
+            return value
+        token = self._next()
+        assert token is not None, "the expression ends too soon"
+        kind, word = token
+        if kind == "text":
+            return word[1:-1].replace("''", "'")
+        assert kind == "name", f"unexpected {word!r}"
+        if self._next("("):
+            assert word == "format", f"a function these tests don't read: {word}"
+            given = [self._either()]
+            while self._next(","):
+                given.append(self._either())
+            assert self._next(")"), "a bracket is not closed"
+            said = self._text(given[0])
+            for place, one in enumerate(given[1:]):
+                said = said.replace("{%d}" % place, self._text(one))
+            return said
+        value: object = self._contexts
+        for part in word.split("."):
+            # A name a run doesn't have is null, as GitHub has it.
+            value = value.get(part) if isinstance(value, dict) else None
+        return value
+
+    @staticmethod
+    def _true(value: object) -> bool:
+        return value not in (None, False, "", 0)
+
+    @staticmethod
+    def _text(value: object) -> str:
+        if value is None:
+            return ""
+        return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def _a_run(event: str, *, ref: str = "refs/heads/master", release: str = "") -> dict[str, object]:
+    """The contexts of a build job: who called the workflow and how, and
+    the repository's signing variables, each set."""
+    return {
+        "inputs": {"release": release},
+        "github": {
+            "event_name": event,
+            "ref": ref,
+            "event": {"repository": {"default_branch": "master"}},
+        },
+        "vars": {
+            "LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS": "/a /fd SHA256",
+            "LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE": "sign {{file}}",
+            "LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE": "metadata.json",
+        },
+    }
+
+
+def _the_steps_environment(run: dict[str, object], names: list[str]) -> dict[str, object]:
+    """What the step that makes Setup is handed under each of `names` in
+    `run`, by the workflow's own expressions."""
+    standalone = _workflow(STANDALONE)
+    build = _job(standalone, "build")
+    (signs,) = re.findall(r"^      SIGNS: \$\{\{ (.+) \}\}$", build, re.MULTILINE)
+    # A job's `env` is text by the time a step reads it.
+    said = _Expression._text(_Expression.value(signs, run))
+    step = dict(run, env={"SIGNS": said})
+    made = standalone[standalone.index("      - name: Make the Windows Setup\n") :]
+    made = made[: made.index("\n\n")]
+    handed = {}
+    for name in names:
+        (expression,) = re.findall(rf"^\s+{name}: \$\{{\{{ (.+) \}}\}}$", made, re.MULTILINE)
+        handed[name] = _Expression.value(expression, step)
+    return handed
+
+
+def _handed_to_the_build(run: dict[str, object]) -> dict[str, object]:
+    """The signing settings the step that makes Setup is handed in `run`,
+    by the workflow's own expressions."""
+    return _the_steps_environment(run, list(_pack_script().SIGNING))
+
+
+_A_RELEASE = "autogpt-platform-beta-v0.12.1"
+
+
+@pytest.mark.parametrize(
+    ("run", "signs", "why"),
+    [
+        (_a_run("release", ref=f"refs/tags/{_A_RELEASE}", release=_A_RELEASE), True, "a release"),
+        (
+            _a_run("workflow_dispatch", release=_A_RELEASE),
+            True,
+            "started by hand on the default branch, for a release that exists",
+        ),
+        (
+            _a_run("workflow_dispatch", ref="refs/heads/a-fix", release=_A_RELEASE),
+            False,
+            "started by hand on another branch, whose code is not the default branch's",
+        ),
+        (
+            _a_run("workflow_dispatch", ref="refs/tags/master", release=_A_RELEASE),
+            False,
+            "started by hand on a tag that is named as the default branch is",
+        ),
+        (
+            _a_run("pull_request", ref="refs/pull/17659/merge", release=_A_RELEASE),
+            False,
+            "a pull request that changed its caller to pass a release",
+        ),
+        (
+            _a_run("pull_request", ref="refs/pull/17659/merge", release="anything"),
+            False,
+            "a pull request that passes any text for one",
+        ),
+        (
+            _a_run("pull_request_target", release=_A_RELEASE),
+            False,
+            "a pull request's run on the base branch",
+        ),
+        (_a_run("push", release=_A_RELEASE), False, "a push that passes a release"),
+        (_a_run("merge_group", release=_A_RELEASE), False, "the merge queue"),
+        (_a_run("schedule", release=_A_RELEASE), False, "a run on a timer"),
+        (_a_run("pull_request", ref="refs/pull/17659/merge"), False, "a pull request"),
+        (_a_run("push"), False, "a push to a branch"),
+        (_a_run("workflow_dispatch"), False, "started by hand, for no release"),
+        (_a_run("release", ref=f"refs/tags/{_A_RELEASE}"), False, "a release, with no tag passed"),
+    ],
+)
+def test_only_a_releases_own_build_is_handed_the_signing_settings(
+    run: dict[str, object], signs: bool, why: str
+) -> None:
+    """Signing is a setting of the repository, handed to a build by the
+    event that started the run and not by what its caller passes: a
+    published release, or a run started by hand on the default branch.
+    Any other build runs a pull request's code, or a branch's, which must
+    not get to sign as this project. This reads the workflow's own
+    expressions and works them out for each kind of run."""
+    handed = _handed_to_the_build(run)
+    settings = run["vars"]
+    assert isinstance(settings, dict)
+
+    if signs:
+        assert list(handed.values()) == list(settings.values()), why
+    else:
+        assert set(handed.values()) == {""}, why
+
+
+def test_a_build_that_may_sign_is_handed_nothing_where_no_setting_is_made() -> None:
+    run = _a_run("release", ref=f"refs/tags/{_A_RELEASE}", release=_A_RELEASE)
+    run["vars"] = {}
+
+    assert set(_handed_to_the_build(run).values()) == {""}
+
+
+def test_the_signing_settings_are_variables_and_reach_one_step() -> None:
+    """And no secret is handed to a build job."""
+    standalone = _workflow(STANDALONE)
+    pack = _pack_script()
+
+    assert "secrets." not in standalone
+    for setting in pack.SIGNING:
+        assert standalone.count(f"{setting}:") == 1
+    made = standalone[standalone.index("      - name: Make the Windows Setup\n") :]
+    made = made[: made.index("\n\n")]
+    assert all(f"{setting}:" in made for setting in pack.SIGNING)
+    # What a signing variable holds is read in one place each: where it is
+    # handed over, to a build that may sign. Anywhere else it is only asked
+    # whether it is set (the next test), and that in the same step.
+    variables = [
+        f"LOCAL_EXECUTOR{setting.removeprefix('AUTOGPT_SHIM')}" for setting in pack.SIGNING
+    ]
+    for setting, variable in zip(pack.SIGNING, variables):
+        assert (
+            f"          {setting}: ${{{{ env.SIGNS == 'true' && vars.{variable} || '' }}}}\n"
+            in made
+        )
+        assert standalone.count(f"vars.{variable}") == made.count(f"vars.{variable}") == 2
+        assert made.count(f"vars.{variable} != ''") == 1
+    # The step that proves Setup packs later versions of its own, unsigned:
+    # it is handed none of that, and not whether signing is set up. The one
+    # variable it reads names the signer to expect, which is no secret and
+    # signs nothing.
+    proves = standalone[standalone.index("Install, update and remove the app with Setup") :]
+    proves = proves[: proves.index("\n\n")]
+    assert not [setting for setting in (*pack.SIGNING, pack.SIGNING_SET_UP) if setting in proves]
+    assert not [variable for variable in variables if variable in proves]
+    assert re.findall(r"vars\.(\w+)", proves) == ["LOCAL_EXECUTOR_WINDOWS_SIGNER_THUMBPRINT"]
+    assert standalone.count("vars.") == 2 * len(pack.SIGNING) + 1
+    # Neither workflow that calls this one passes anything but the release.
+    for caller in (CI, RELEASE):
+        called = _workflow(caller)
+        assert "SIGN" not in called and "vars." not in called
+
+
+def _told_to_the_build(run: dict[str, object]) -> dict[str, str]:
+    """What the step that makes Setup is told in `run` besides the signing
+    settings: whether signing is set up, and the default branch's name. As
+    text, which is what a step's environment holds."""
+    pack = _pack_script()
+    told = _the_steps_environment(run, [pack.SIGNING_SET_UP, pack.DEFAULT_BRANCH])
+    return {name: _Expression._text(value) for name, value in told.items()}
+
+
+@pytest.mark.parametrize(
+    ("variables", "set_up"),
+    [
+        ({}, "false"),
+        ({"LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS": ""}, "false"),
+        ({"LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS": "/a /fd SHA256"}, "true"),
+        ({"LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE": "sign {{file}}"}, "true"),
+        ({"LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE": "metadata.json"}, "true"),
+        # Not a signing setting: it names who is expected to have signed.
+        ({"LOCAL_EXECUTOR_WINDOWS_SIGNER_THUMBPRINT": "A1" * 20}, "false"),
+    ],
+)
+def test_every_build_is_told_whether_signing_is_set_up_and_never_how(
+    variables: dict[str, str], set_up: str
+) -> None:
+    """True or false, whichever kind of run it is: a pull request's build
+    is told as much as a release's, and from that word alone nothing can
+    be signed."""
+    pack = _pack_script()
+    for event, ref, release in (
+        ("release", f"refs/tags/{_A_RELEASE}", _A_RELEASE),
+        ("workflow_dispatch", "refs/heads/dev", _A_RELEASE),
+        ("pull_request", "refs/pull/17659/merge", ""),
+    ):
+        run = _a_run(event, ref=ref, release=release)
+        run["vars"] = variables
+
+        told = _told_to_the_build(run)
+
+        assert told == {pack.SIGNING_SET_UP: set_up, pack.DEFAULT_BRANCH: "master"}, event
+        assert not [held for held in variables.values() if held and held in told.values()]
+
+
+@pytest.mark.parametrize(
+    ("run", "made", "why"),
+    [
+        (_a_run("release", ref=f"refs/tags/{_A_RELEASE}", release=_A_RELEASE), True, "a release"),
+        (
+            _a_run("workflow_dispatch", release=_A_RELEASE),
+            True,
+            "started by hand on the default branch, for a release that exists",
+        ),
+        (
+            _a_run("workflow_dispatch", ref="refs/heads/dev", release=_A_RELEASE),
+            False,
+            "started by hand on dev, as the runbook's recovery once said to",
+        ),
+        (
+            _a_run("workflow_dispatch", ref="refs/heads/a-fix", release=_A_RELEASE),
+            False,
+            "started by hand on a branch with a fix",
+        ),
+        (
+            _a_run("pull_request", ref="refs/pull/17659/merge", release=_A_RELEASE),
+            False,
+            "a pull request that changed its caller to pass a release",
+        ),
+        (_a_run("pull_request", ref="refs/pull/17659/merge"), True, "a pull request"),
+        (_a_run("push", ref="refs/heads/dev"), True, "a push to a branch"),
+        (_a_run("workflow_dispatch", ref="refs/heads/dev"), True, "CI started by hand"),
+    ],
+)
+def test_a_build_for_a_release_that_is_handed_no_signing_settings_stops_at_the_pack_step(
+    run: dict[str, object], made: bool, why: str
+) -> None:
+    """With the repository set up to sign. The step's environment is worked
+    out from the workflow's own expressions for each kind of run, and the
+    pack script is asked what it does with it: a build that would attach
+    an unsigned Setup, package and feed to a release is not made, and is
+    told to start on the default branch."""
+    pack = _pack_script()
+    environ = {
+        name: _Expression._text(value)
+        for name, value in {**_handed_to_the_build(run), **_told_to_the_build(run)}.items()
+    }
+    inputs = run["inputs"]
+    assert isinstance(inputs, dict)
+    release = inputs["release"] or None
+
+    refused = pack.unsigned_release(release, pack.signing_options(environ), environ)
+
+    assert (refused is None) is made, why
+    if refused is not None:
+        assert f"--ref master -f tag={release}" in refused
+    # The step runs the script, which asks before it does anything else.
+    script = (ROOT / "scripts" / "pack_windows_setup.py").read_text(encoding="utf-8")
+    main = script[script.index("def main() -> None:") :]
+    asks = main.index("    refused = unsigned_release(args.release, signing)\n")
+    assert asks < main.index("shutil.rmtree(work)") < main.index("fetch_vpk(work)")
+    assert "        raise SystemExit(refused)\n" in main[asks:]
+
+
+def test_with_nothing_set_up_to_sign_with_a_run_by_hand_on_any_branch_is_built() -> None:
+    """As every build is so far: unsigned, and attached."""
+    pack = _pack_script()
+    run = _a_run("workflow_dispatch", ref="refs/heads/dev", release=_A_RELEASE)
+    run["vars"] = {}
+    environ = {
+        name: _Expression._text(value)
+        for name, value in {**_handed_to_the_build(run), **_told_to_the_build(run)}.items()
+    }
+
+    assert pack.unsigned_release(_A_RELEASE, pack.signing_options(environ), environ) is None
+
+
+def test_the_expressions_are_read_as_github_reads_them() -> None:
+    """The reader above, held to what GitHub documents of its
+    expressions."""
+    contexts = {"github": {"event_name": "Release", "ref": "refs/heads/master"}, "inputs": {}}
+
+    def value(text: str) -> object:
+        return _Expression.value(text, contexts)
+
+    assert value("github.event_name == 'release'") is True, "without regard to case"
+    assert value("github.event_name != 'release'") is False
+    assert value("inputs.release != ''") is False, "a name that isn't there is null, as ''"
+    assert value("'a' && 'b'") == "b" and value("'' && 'b'") == ""
+    assert value("'a' || 'b'") == "a" and value("'' || 'b'") == "b"
+    assert value("'' && 'b' || 'c'") == "c", "&& binds before ||"
+    assert value("'a' == 'a' && ('' || 'd')") == "d"
+    assert value("github.ref == format('refs/heads/{0}', 'master')") is True
+    assert value("format('{0}-{1}', 'it''s', github.ref)") == "it's-refs/heads/master"
+    assert value("!github.nothing") is True
+    with pytest.raises(AssertionError):
+        value("github.ref ==")
+    with pytest.raises(AssertionError):
+        value("contains(github.ref, 'x')")
+
+
+def test_the_later_version_for_trying_an_update_never_reaches_a_release() -> None:
+    """It is kept for a build that is for no release, under a name the job
+    that attaches doesn't fetch."""
+    standalone = _workflow(STANDALONE)
+    release = _workflow(RELEASE)
+
+    kept = standalone[standalone.index("Keep a later version to try an update with") :]
+    assert "        if: runner.os == 'Windows' && inputs.release == ''\n" in kept
+    assert "          name: local-executor-try-an-update-${{ matrix.target }}\n" in kept
+    assert "pattern: local-executor-standalone-*" in _job(release, "attach")
+    assert "try-an-update" not in release
+
+
+def test_the_windows_apps_files_are_held_to_the_build_jobs_hashes_too() -> None:
+    release = _workflow(RELEASE)
+    standalone = _workflow(STANDALONE)
+    build = _job(standalone, "build")
+    attach = _job(release, "attach")
+
+    for what in ("setup", "package", "feed"):
+        name = f"windows-x86_64-{what}"
+        assert f"        value: ${{{{ jobs.build.outputs.{name} }}}}" in standalone
+        assert f"      {name}: ${{{{ steps.setup-sum.outputs.{what} }}}}" in build
+        assert f"${{{{ needs.build.outputs.{name} }}}}" in attach
+        assert f'"$WINDOWS_X86_64_{what.upper()}"' in attach
+    pack = _pack_script()
+    assert f"cat {pack.SETUP}.sha256" in build and f"cat {pack.FEED}.sha256" in build
+    assert f"{pack.PACK_ID}-*-{pack.CHANNEL}-full.nupkg.sha256" in build

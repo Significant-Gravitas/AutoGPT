@@ -232,10 +232,9 @@ Denied by default:
 - Destructive commands (`rm -rf`, `sudo`)
 - Operations outside the workspace
 
-[docs]: https://docs.agpt.co/autogpt
-[docs/setup]: https://docs.agpt.co/classic/original_autogpt/setup
-[docs/usage]: https://docs.agpt.co/classic/original_autogpt/usage
-[docs/plugins]: https://docs.agpt.co/classic/original_autogpt/plugins
+[docs]: https://agpt.co/docs/classic
+[docs/setup]: https://agpt.co/docs/classic/setup/autogpt-classic-agent-setup
+[docs/usage]: https://agpt.co/docs/classic/setup/usage
 
 ## 📚 Resources
 * 📔 AutoGPT [project wiki](https://github.com/Significant-Gravitas/AutoGPT/wiki)

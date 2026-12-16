@@ -1,6 +1,11 @@
 import type { Locator, Page } from "@playwright/test";
 import { BuildPage } from "../pages/build.page";
-import { currentSessionID, expectChatSettled, startChat } from "./copilot-chat";
+import {
+  currentSessionID,
+  expectChatSettled,
+  FOLLOW_UP_REFUSED_AS_TURN_ENDS,
+  startChat,
+} from "./copilot-chat";
 import { expect, test } from "./fixtures";
 import {
   addMCPTool,
@@ -207,6 +212,12 @@ test.describe("MCP client journey", () => {
       );
     }
   });
+});
+
+test.describe("MCP client journey, in a chat", () => {
+  // The approval's message can reach the queue as Otto's turn ends.
+  test.use({ expectedResponses: [FOLLOW_UP_REFUSED_AS_TURN_ENDS] });
+  test.beforeAll(requireScriptedModel);
 
   test("in a chat, Otto lists the tools of a person's MCP server, asks before running add, and shows the server's answer once they approve", async ({
     page,

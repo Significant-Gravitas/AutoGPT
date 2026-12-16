@@ -72,11 +72,6 @@ export async function captureAnalytics(context: BrowserContext) {
     },
   );
   await context.route(`${CAPTURE_HOST}/**`, (route) => answer(route, sent));
-  // Vercel serves Speed Insights' script, which analytics consent loads;
-  // this stack has none to serve.
-  await context.route("**/_vercel/speed-insights/**", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: "" }),
-  );
   return {
     /** Every request body the browser sent to analytics, in order. */
     sent: () => [...sent],

@@ -43,6 +43,8 @@ TEMPLATE = SimpleNamespace(
     voicePreferences=None,
     boundaries=None,
     toolProfile=None,
+    isDraft=False,
+    accessFlag=None,
     Workflows=[],
 )
 

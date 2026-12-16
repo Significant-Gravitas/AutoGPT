@@ -36,6 +36,15 @@ async function reachesWithin(
   }
 }
 
+// A click on a page still hydrating can be lost: the trigger has no handler
+// yet, or the hydration the press sets off moves it before the release.
+export async function clickUntilOpen(trigger: Locator, dialog: Locator) {
+  await expect(async () => {
+    if (!(await dialog.isVisible())) await trigger.click({ timeout: 2_000 });
+    await expect(dialog).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
+}
+
 /**
  * Waits until one of `outcomes` holds and returns its name, for an action
  * that can end in more than one state: a dialog that asks for more, or the
