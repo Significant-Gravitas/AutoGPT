@@ -12,16 +12,17 @@ import { useIncomingShareSheet } from "./useIncomingShareSheet";
 
 interface Props {
   content: SharedContent;
+  onSend: (send: () => Promise<void>) => void;
   onDone: () => void;
 }
 
 /** A link, text, photo or file shared from another app: who it goes to, a note, Send. */
-export function IncomingShareSheet({ content, onDone }: Props) {
+export function IncomingShareSheet({ content, onSend, onDone }: Props) {
   const styles = useStyles();
   const share = useIncomingShareSheet(content, onDone);
 
   function handleSend() {
-    void share.send();
+    onSend(share.send);
   }
 
   return (

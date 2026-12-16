@@ -32,6 +32,7 @@ jest.mock("@/lib/analytics/client", () => ({
 }));
 // Stands in for the composer: shows the text it starts with and its files.
 jest.mock("@/features/chat/components/Composer", () => {
+  const { useState } = jest.requireActual<typeof import("react")>("react");
   const { Text, View } = jest.requireActual<typeof import("react-native")>("react-native");
   return {
     Composer: ({
@@ -40,14 +41,17 @@ jest.mock("@/features/chat/components/Composer", () => {
     }: {
       initialText?: string;
       attachments?: { name: string; status: string }[];
-    }) => (
-      <View>
-        <Text>{`Composer: ${initialText ?? ""}`}</Text>
-        {attachments.map((item) => (
-          <Text key={item.name}>{`${item.name} (${item.status})`}</Text>
-        ))}
-      </View>
-    ),
+    }) => {
+      const [text] = useState(initialText ?? "");
+      return (
+        <View>
+          <Text>{`Composer: ${text}`}</Text>
+          {attachments.map((item) => (
+            <Text key={item.name}>{`${item.name} (${item.status})`}</Text>
+          ))}
+        </View>
+      );
+    },
   };
 });
 

@@ -55,11 +55,6 @@ export function shareMessage(note: string, text: string | null) {
   return [note.trim(), text ?? ""].filter(Boolean).join("\n\n");
 }
 
-/** One string per share, so a new share opens a fresh sheet. */
-export function shareKey(content: SharedContent) {
-  return [content.text ?? "", ...content.files.map((file) => file.uri)].join("\n");
-}
-
 /** The link the iOS share extension opens the app with; it names no page. */
 export function isShareLink(path: string) {
   return /^[a-z][a-z0-9+.-]*:\/\/dataUrl=/i.test(path);

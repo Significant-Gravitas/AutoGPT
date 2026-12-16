@@ -137,9 +137,7 @@ export function useHomeScreen() {
       const expertID = await recipientID();
       if (expertID === undefined) return false;
       await startChat(text, expertID ?? undefined, files.readyFiles);
-      if (!draft || homeDraftFor(draft.at)) {
-        files.clear();
-      }
+      files.clearSubmitted();
       if (draft) clearHomeDraft(draft.at);
       return true;
     } catch (caught) {

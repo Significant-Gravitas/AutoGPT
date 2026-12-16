@@ -153,6 +153,12 @@ export function useAttachments(sessionID: string | null, initial: UploadedFile[]
     replace([]);
   }
 
+  function clearSubmitted() {
+    const submitted = new Set(items.map((item) => item.id));
+    for (const id of submitted) active.current.delete(id);
+    setItems((current) => current.filter((item) => !submitted.has(item.id)));
+  }
+
   const failure = items.find((item) => item.status === "failed")?.error;
 
   return {
@@ -164,6 +170,7 @@ export function useAttachments(sessionID: string | null, initial: UploadedFile[]
     retry,
     remove,
     clear,
+    clearSubmitted,
   };
 }
 

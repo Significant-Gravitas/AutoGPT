@@ -22,7 +22,10 @@ export type UploadResult =
  * photo shrinks first, and a refusal comes back as the line to show. A lost
  * session throws, so the caller signs out.
  */
-export async function uploadShared(file: PickedFile): Promise<UploadResult> {
+export async function uploadShared(
+  file: PickedFile,
+  isCurrent: () => boolean,
+): Promise<UploadResult | null> {
   let ready = file;
   if (file.shrinkFirst) {
     try {
@@ -31,6 +34,7 @@ export async function uploadShared(file: PickedFile): Promise<UploadResult> {
       return { ok: false, error: UPLOAD_FAILED_MESSAGE };
     }
   }
+  if (!isCurrent()) return null;
   if (isTooLarge(ready)) return { ok: false, error: TOO_LARGE_MESSAGE };
   try {
     const uploaded = await uploadSessionFile(null, ready);

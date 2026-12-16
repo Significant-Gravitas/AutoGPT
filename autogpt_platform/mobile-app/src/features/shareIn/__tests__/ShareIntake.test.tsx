@@ -152,6 +152,7 @@ it("uploads a file and sends it to the expert picked", async () => {
 
   expect(uploadShared).toHaveBeenCalledWith(
     expect.objectContaining({ uri: "file:///group/report.pdf", name: "report.pdf" }),
+    expect.any(Function),
   );
   expect(startChat).toHaveBeenCalledWith("", "expert-1", [
     { id: "file-1", name: "report.pdf" },
@@ -210,6 +211,24 @@ it("keeps a new share open when the earlier upload finishes", async () => {
   expect(screen.getByDisplayValue("Keep this")).toBeTruthy();
   expect(startChat).not.toHaveBeenCalled();
   expect(mockReset).not.toHaveBeenCalled();
+  expect(discardSharedCopies).toHaveBeenCalledWith([
+    expect.objectContaining({ uri: "file:///group/report.pdf" }),
+  ]);
+});
+
+it("uploads a new delivery even when its attachment URI matches a failed send", async () => {
+  jest.mocked(uploadShared)
+    .mockResolvedValueOnce({ ok: true, file: { id: "first", name: "report.pdf", isImage: false } })
+    .mockResolvedValueOnce({ ok: true, file: { id: "second", name: "report.pdf", isImage: false } });
+  jest.mocked(startChat).mockRejectedValueOnce(new Error("offline"));
+  const replaceShare = await openShare(PDF);
+  await press("Send");
+  await replaceShare({ ...PDF });
+  await press("Send");
+  expect(uploadShared).toHaveBeenCalledTimes(2);
+  expect(startChat).toHaveBeenLastCalledWith("", undefined, [
+    { id: "second", name: "report.pdf" },
+  ]);
 });
 
 it("keeps a file that uploaded when the chat couldn't start, and sends it on the retry", async () => {

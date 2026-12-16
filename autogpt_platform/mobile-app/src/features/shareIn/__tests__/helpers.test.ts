@@ -3,7 +3,6 @@ import type { ShareIntent } from "expo-share-intent";
 import {
   isOwnCopy,
   isShareLink,
-  shareKey,
   shareMessage,
   sharedContent,
 } from "../helpers";
@@ -110,10 +109,6 @@ describe("shareMessage", () => {
   });
 });
 
-it("tells shares apart by what they carry", () => {
-  expect(shareKey({ text: "a", files: [] })).not.toBe(shareKey({ text: "b", files: [] }));
-});
-
 describe("isShareLink", () => {
   it("knows the share extension's link and nothing else", () => {
     expect(isShareLink("autogpt-app://dataUrl=autogpt-appShareKey?nonce=1#media")).toBe(true);
@@ -158,6 +153,7 @@ describe("files another app hands over", () => {
   it("reads the share's own copies and files in the phone's shared storage", () => {
     expect(shared("/data/user/0/app/cache/FILE_1.pdf")).toHaveLength(1);
     expect(shared("/storage/emulated/0/Download/report.pdf")).toHaveLength(1);
+    expect(shared("file:///storage/emulated/0/Download/100%25%20done.pdf")).toHaveLength(1);
   });
 
   it.each([

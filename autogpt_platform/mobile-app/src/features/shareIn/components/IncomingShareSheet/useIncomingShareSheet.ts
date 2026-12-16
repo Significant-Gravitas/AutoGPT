@@ -76,8 +76,8 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
         continue;
       }
       setUpload(file.uri, { status: "uploading" });
-      const result = await uploadShared(file);
-      if (!isCurrent()) return null;
+      const result = await uploadShared(file, isCurrent);
+      if (!result || !isCurrent()) return null;
       if (result.ok) {
         setUpload(file.uri, { status: "ready", file: result.file });
         done.push(result.file);
@@ -134,7 +134,7 @@ export function useIncomingShareSheet(content: SharedContent, onDone: () => void
   }
 
   function close() {
-    if (!isSendingRef.current) finish();
+    if (mounted.current && !isSendingRef.current) finish();
   }
 
   function finish() {
