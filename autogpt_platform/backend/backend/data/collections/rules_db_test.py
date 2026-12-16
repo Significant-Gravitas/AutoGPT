@@ -5,7 +5,7 @@ trigger, which is all the store reads to know a write came from that run."""
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 from unittest.mock import AsyncMock
 
 import pytest
@@ -25,7 +25,11 @@ from prisma.models import (
 )
 from pydantic import ValidationError
 
-from backend.copilot.background_task import BACKGROUND_STAGE_KEY, BACKGROUND_TASK_KEY
+from backend.copilot.background_task import (
+    BACKGROUND_STAGE_KEY,
+    BACKGROUND_TASK_KEY,
+    BackgroundStage,
+)
 from backend.data.db import query_raw_with_schema
 from backend.data.user import get_or_create_user
 from backend.util.feature_flag import Flag
@@ -1072,6 +1076,8 @@ async def _chat(
 async def _followed_up(chat: str) -> str:
     """*chat* with a finished background subtask's report as its latest turn, as
     background_task_db appends one."""
+    # rules.py reads copilot's stage by value; a rename there must fail here.
+    assert rules.FOLLOW_UP in get_args(BackgroundStage)
     followup = {BACKGROUND_TASK_KEY: "task-1", BACKGROUND_STAGE_KEY: "followup"}
     await ChatMessage.prisma().create(
         data={
