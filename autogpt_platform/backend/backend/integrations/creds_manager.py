@@ -39,11 +39,7 @@ from backend.integrations.oauth.refresh_failure import (
     report_refresh_failure,
     without_reconnect_required,
 )
-from backend.integrations.providers import (
-    ProviderName,
-    canonical_provider,
-    provider_key,
-)
+from backend.integrations.providers import ProviderName, provider_key
 from backend.util.exceptions import MissingConfigError, SharedCredentialsRefusedError
 from backend.util.settings import Settings
 
@@ -344,15 +340,17 @@ class IntegrationCredentialsManager:
         if provider_matches(credentials.provider, ProviderName.MCP.value):
             return create_mcp_oauth_handler(credentials)
 
-        # The registries key on the canonical value; a stored provider may be an
-        # enum or its Python 3.13 str() form.
-        provider = canonical_provider(provider_key(credentials.provider))
         # Try device handlers first (they don't need client_id/secret lookup)
-        if provider in DEVICE_HANDLERS_BY_NAME:
-            handler_class = DEVICE_HANDLERS_BY_NAME[provider]
+        # `provider` is typed `str` but carries a ProviderName at runtime; prefer the
+        # enum value so the registry lookup matches either form.
+        provider_key = getattr(credentials.provider, "value", None) or str(
+            credentials.provider
+        )
+        if provider_key in DEVICE_HANDLERS_BY_NAME:
+            handler_class = DEVICE_HANDLERS_BY_NAME[provider_key]
             return handler_class()
 
-        return await _get_provider_oauth_handler(provider)
+        return await _get_provider_oauth_handler(credentials.provider)
 
     async def _refresh_locked(
         self,

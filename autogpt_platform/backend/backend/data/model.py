@@ -32,6 +32,7 @@ from pydantic import (
     SecretStr,
     TypeAdapter,
     field_serializer,
+    field_validator,
     model_validator,
 )
 from pydantic_core import (
@@ -427,6 +428,12 @@ class _BaseCredentials(BaseModel):
     title: Optional[str] = None
     is_managed: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    # Rows saved under Python 3.13 carry "ProviderName.X"; every reader sees one form.
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _canonical_provider(cls, provider: Any) -> Any:
+        return canonical_provider(provider) if isinstance(provider, str) else provider
 
     @field_serializer("*")
     def dump_secret_strings(value: Any, _info):

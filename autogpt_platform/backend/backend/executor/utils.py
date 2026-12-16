@@ -791,7 +791,7 @@ async def _validate_node_input_credentials(
                 continue
 
             if (
-                not provider_matches(credentials.provider, credentials_meta.provider)
+                credentials.provider != credentials_meta.provider
                 or credentials.type != credentials_meta.type
             ):
                 logger.warning(

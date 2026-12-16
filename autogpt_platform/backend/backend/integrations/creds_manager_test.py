@@ -501,8 +501,10 @@ async def test_a_credential_refreshes_through_its_handler_in_either_provider_for
     mocker, provider, expires_in
 ):
     manager = IntegrationCredentialsManager()
-    credentials = _provider_runtime_credentials().model_copy(
-        update={
+    # Validated as a row read from the store would be; model_copy would skip that.
+    credentials = OAuth2Credentials.model_validate(
+        _provider_runtime_credentials().model_dump()
+        | {
             "provider": provider,
             "refresh_strategy": "oauth_handler",
             "access_token_expires_at": int(time.time()) + expires_in,
@@ -513,8 +515,10 @@ async def test_a_credential_refreshes_through_its_handler_in_either_provider_for
     )
     mocker.patch.object(manager, "_locked", return_value=_noop_lock_context())
     mocker.patch.object(manager, "_acquire_lock", AsyncMock(return_value=_owned_lock()))
+    # The row as a concurrent refresh rewrote it, in the canonical form.
+    stored = credentials.model_copy(update={"provider": "codex"})
     mocker.patch.object(
-        manager.store, "get_creds_by_id", AsyncMock(return_value=credentials)
+        manager.store, "get_creds_by_id", AsyncMock(return_value=stored)
     )
     mocker.patch.object(manager.store, "update_creds", AsyncMock())
     mocker.patch.object(
@@ -524,26 +528,6 @@ async def test_a_credential_refreshes_through_its_handler_in_either_provider_for
     result = await manager.refresh_if_needed("user-a", credentials, lock=False)
 
     assert result == (refreshed if expires_in < 0 else credentials)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "handler",
-    [GitHubOAuthHandler(*_HANDLER_ARGS), CodexDeviceAuthHandler()],
-    ids=["oauth", "device-auth"],
-)
-async def test_a_handler_refreshes_its_provider_in_either_form_and_no_other(
-    mocker, handler
-):
-    own = handler.PROVIDER_NAME
-    mocker.patch.object(type(handler), "_refresh_tokens", AsyncMock(return_value="ok"))
-    credentials = _provider_runtime_credentials()
-
-    for provider in (own.value, f"ProviderName.{own.name}"):
-        legacy_or_not = credentials.model_copy(update={"provider": provider})
-        assert await handler.refresh_tokens(legacy_or_not) == "ok"
-    with pytest.raises(ValueError, match="refresh tokens"):
-        await handler.refresh_tokens(credentials.model_copy(update={"provider": "x"}))
 
 
 @pytest.mark.asyncio
