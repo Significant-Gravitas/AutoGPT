@@ -5,6 +5,16 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from backend.api.features.orgs import routes
+from backend.util.settings import Settings
+
+
+@pytest.fixture(autouse=True)
+def no_bucket(monkeypatch):
+    """These cover the local media directory, used when no bucket is set."""
+    settings = Settings()
+    monkeypatch.setattr(settings.config, "media_gcs_bucket_name", "")
+    monkeypatch.setattr(settings.config, "private_user_data_bucket", "")
+    monkeypatch.setattr(routes, "Settings", lambda: settings)
 
 
 @pytest.mark.asyncio

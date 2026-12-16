@@ -17,8 +17,8 @@ deletes on the scope it writes into, as the External API's fork does.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from typing import Literal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -26,7 +26,12 @@ import httpx
 import pytest
 from autogpt_libs.auth import OrgAction, RequestContext, TeamAction
 from prisma import Prisma
-from prisma.enums import APIKeyPermission, OrgMemberStatus
+from prisma.enums import (
+    APIKeyPermission,
+    GrantCapability,
+    GrantPrincipalType,
+    OrgMemberStatus,
+)
 from pytest_mock import MockerFixture
 
 from backend.api.external.v2 import tenancy as v2_tenancy
@@ -41,6 +46,7 @@ from backend.api.request_path.conftest import (
     LOCK_WAIT,
     Account,
     Accounts,
+    Workflow,
     held_exclusively,
     waiting_on,
 )
@@ -831,10 +837,10 @@ async def test_an_external_api_fork_into_another_team_holds_that_teams_lock(
     accounts: Accounts,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """The workflow lives in one team and the key acts in another, where the
-    copy goes. A change holding that team's lock, as archiving it does, is
-    under way: the fork waits for it before writing, though the source's
-    team is free, then writes the copy there."""
+    """The workflow lives in one team and is shared with another, where the
+    key acts and the copy goes. A change holding that team's lock, as archiving
+    it does, is under way: the fork waits for it before writing, though the
+    source's team is free, then writes the copy there."""
     me, org_id, team_id = await _team_member(accounts, monkeypatch)
     other_team = await accounts.team(org_id, me)
     workflow = await accounts.workflow(me, org_id, team_id)
@@ -842,20 +848,22 @@ async def test_an_external_api_fork_into_another_team_holds_that_teams_lock(
     monkeypatch.setattr(v2_tenancy, "enforce_entitlement", AsyncMock())
     team_lock = f"tenancy:team:{other_team}"
 
-    async with held_exclusively(team_lock) as commit:
-        forking = asyncio.create_task(
-            api.post(
-                f"/api/v2/library/agents/{workflow.library_agent_id}/fork",
-                headers={"X-API-Key": plaintext},
+    async with _shared_with(workflow, org_id, other_team, me):
+        async with held_exclusively(team_lock) as commit:
+            forking = asyncio.create_task(
+                api.post(
+                    f"/api/v2/library/agents/{workflow.library_agent_id}/fork",
+                    headers={"X-API-Key": plaintext},
+                )
             )
-        )
-        try:
-            waited = await _waits(forking, [team_lock])
-        finally:
-            # The change is the lock holder: commit it before awaiting the fork.
-            await commit()
-            async with asyncio.timeout(LOCK_WAIT):
-                response = await forking
+            try:
+                waited = await _waits(forking, [team_lock])
+            finally:
+                # The change is the lock holder: commit it before awaiting the
+                # fork.
+                await commit()
+                async with asyncio.timeout(LOCK_WAIT):
+                    response = await forking
 
     assert waited, "the fork wrote into a team without holding its lock"
     assert response.status_code == 201, response.text
@@ -863,3 +871,50 @@ async def test_an_external_api_fork_into_another_team_holds_that_teams_lock(
         where={"forkedFromId": workflow.graph_id}
     )
     assert [copy.teamId for copy in copies] == [other_team]
+
+
+async def test_an_external_api_fork_of_another_teams_workflow_is_refused(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Not shared with the team the key is pinned to, the workflow isn't one
+    the key reaches: 404, as if it didn't exist, and no copy is written."""
+    me, org_id, team_id = await _team_member(accounts, monkeypatch)
+    other_team = await accounts.team(org_id, me)
+    workflow = await accounts.workflow(me, org_id, team_id)
+    plaintext = await _a_key(me, org_id, other_team)
+    monkeypatch.setattr(v2_tenancy, "enforce_entitlement", AsyncMock())
+
+    response = await api.post(
+        f"/api/v2/library/agents/{workflow.library_agent_id}/fork",
+        headers={"X-API-Key": plaintext},
+    )
+
+    assert response.status_code == 404, response.text
+    assert await _forks_of(workflow.graph_id) == {}
+
+
+@asynccontextmanager
+async def _shared_with(
+    workflow: Workflow, org_id: str, team_id: str, sharer: Account
+) -> AsyncIterator[None]:
+    """*workflow* shared with team *team_id* while this is open: a grant to
+    view it, following its active version. Removed after, as the workflow
+    can't be deleted while a grant names it."""
+    grant = await prisma.agentgraphgrant.create(
+        data={
+            "agentGraphId": workflow.graph_id,
+            "agentGraphVersion": 1,
+            "followLatest": True,
+            "principalType": GrantPrincipalType.TEAM,
+            "principalId": team_id,
+            "capability": GrantCapability.VIEW,
+            "organizationId": org_id,
+            "createdByUserId": sharer.user_id,
+        }
+    )
+    try:
+        yield
+    finally:
+        await prisma.agentgraphgrant.delete(where={"id": grant.id})

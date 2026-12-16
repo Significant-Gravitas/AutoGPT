@@ -690,10 +690,11 @@ async def get_library_agent_by_store_version_id(
     return library_model.LibraryAgent.from_db(agent, schedule_info=schedule_info)
 
 
-async def get_library_agent_organizations(
+async def get_library_agent_scopes(
     user_id: str, library_agent_ids: list[str]
-) -> dict[str, str | None]:
-    """The organization of each of the user's live library agents among these ids.
+) -> dict[str, tuple[str | None, str | None]]:
+    """The organization and team of each of the user's live library agents
+    among these ids.
 
     Deleted entries and ids that aren't the user's are left out.
     """
@@ -702,7 +703,7 @@ async def get_library_agent_organizations(
     rows = await prisma.models.LibraryAgent.prisma().find_many(
         where={"id": {"in": library_agent_ids}, "userId": user_id, "isDeleted": False}
     )
-    return {row.id: row.organizationId for row in rows}
+    return {row.id: (row.organizationId, row.teamId) for row in rows}
 
 
 async def get_library_agent_id_by_graph_id(

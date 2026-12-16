@@ -53,14 +53,42 @@ async def resolve_graph_grants(
     if team_id_restriction is not None:
         where["principalId"] = team_id_restriction
     grant_rows = await prisma.agentgraphgrant.find_many(where=where)
+    return await _held_by(user_id, grant_rows, capability)
+
+
+async def team_graph_grants(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    *,
+    capability: GrantCapability,
+) -> list[AgentGraphGrant]:
+    """The grants opening any workflow to team *team_id* of *organization_id*
+    that hold for *user_id*: what `resolve_graph_grants` finds for each of
+    them, with that organization and team, for a listing."""
+    grant_rows = await prisma.agentgraphgrant.find_many(
+        where={"organizationId": organization_id, "principalId": team_id}
+    )
+    return await _held_by(user_id, grant_rows, capability)
+
+
+async def _held_by(
+    user_id: str, grant_rows: list[AgentGraphGrant], capability: GrantCapability
+) -> list[AgentGraphGrant]:
+    """The rows among *grant_rows* that open their workflow to *user_id* for
+    *capability*: to a team they are active in, of an organization they are
+    active in, neither only as its billing manager. In the order a read tries
+    them: those following the active version first, then pinned versions,
+    newest first."""
     if not grant_rows:
         return []
 
     for row in grant_rows:
         if row.principalType != GrantPrincipalType.TEAM:
             raise GrantPrincipalNotSupportedError(
-                f"Grant {row.id} on graph {graph_id} has unsupported principal "
-                f"type {row.principalType}; only TEAM principals are enforced"
+                f"Grant {row.id} on graph {row.agentGraphId} has unsupported "
+                f"principal type {row.principalType}; only TEAM principals are "
+                "enforced"
             )
 
     eligible = [

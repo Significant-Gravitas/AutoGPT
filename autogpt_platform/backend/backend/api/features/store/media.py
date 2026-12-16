@@ -114,8 +114,9 @@ async def upload_media(
     """Validate, virus-scan, and upload a media file to GCS.
 
     With `organization_id` it is that organization's avatar, served by the
-    authenticated organization avatar endpoint. Anything else, submission
-    media included, goes to the user's own storage, as upstream keeps it.
+    authenticated organization avatar endpoint from where `org_avatar_bucket`
+    says. Anything else, submission media included, goes to the user's own
+    storage, as upstream keeps it.
     """
     # Get file content for deeper validation
     try:
@@ -199,19 +200,38 @@ async def upload_media(
         await file.seek(0)
 
         media_type = "images" if content_type in ALLOWED_IMAGE_TYPES else "videos"
-        unique_filename = local_media.stored_filename(
-            file.filename or "", content_type, use_file_name and not is_avatar
-        )
+        try:
+            unique_filename = local_media.stored_filename(
+                file.filename or "", content_type, use_file_name and not is_avatar
+            )
+        except ValueError as e:
+            raise store_exceptions.InvalidFileTypeError("Invalid file name") from e
 
         if organization_id:
             safe_org_id = _safe_path_segment(organization_id)
             storage_path = f"orgs/{safe_org_id}/{media_type}/{unique_filename}"
             file_bytes = await file.read()
             await scan_content_safe(file_bytes, filename=unique_filename)
-            local_path = get_local_media_path(storage_path)
-            local_path.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(local_path, "wb") as local_file:
-                await local_file.write(file_bytes)
+            avatar_bucket = org_avatar_bucket(config)
+            if avatar_bucket is None:
+                local_path = get_local_media_path(storage_path)
+                local_path.parent.mkdir(parents=True, exist_ok=True)
+                async with aiofiles.open(local_path, "wb") as local_file:
+                    await local_file.write(file_bytes)
+            else:
+                try:
+                    async with async_storage.Storage() as async_client:
+                        await async_client.upload(
+                            avatar_bucket,
+                            storage_path,
+                            file_bytes,
+                            content_type=content_type,
+                        )
+                except Exception as e:
+                    logger.error(f"GCS storage error: {str(e)}")
+                    raise store_exceptions.StorageUploadError(
+                        "Failed to upload file to storage"
+                    ) from e
             return f"/api/orgs/{quote(safe_org_id, safe='')}/avatar/{quote(unique_filename, safe='')}"
 
         if use_local_storage:
@@ -271,6 +291,17 @@ def _image_type_from_signature(content: bytes) -> str | None:
     if content.startswith(b"RIFF") and content[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+def org_avatar_bucket(config: Config) -> str | None:
+    """Where organization avatars are kept: the private bucket other uploaded
+    media use, when it is a bucket of its own, which every server reads alike.
+    None means the local media directory: with no bucket, and with the legacy
+    single bucket, which also serves public media, so an avatar there could be
+    read without the avatar endpoint's membership check."""
+    if not _serves_private_urls(config):
+        return None
+    return config.resolved_private_user_data_bucket
 
 
 def _serves_private_urls(config: Config) -> bool:

@@ -21,6 +21,12 @@ from .scope_resolution import resolve_memory_scope
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="session")]
 
 
+@pytest.fixture
+def memory_storage_boundary() -> None:
+    """These tests read and write the memory registry in Postgres, so the
+    folder's stand-in for it (conftest) stays out."""
+
+
 @pytest_asyncio.fixture(loop_scope="session")
 async def private_orgs(falkordb_available, monkeypatch):
     # The client is shared with the rest of the session: leave it as found.
