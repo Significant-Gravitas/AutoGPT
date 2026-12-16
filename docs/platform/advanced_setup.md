@@ -1,3 +1,10 @@
+---
+description: Configure a self-hosted AutoGPT Platform's .env files, point it at your own PostgreSQL server, and swap the bundled Redis for an external Redis 7 cluster.
+layout:
+  description:
+    visible: false
+---
+
 # Advanced Setup
 
 The advanced steps below are intended for people with sysadmin experience. If you are not comfortable with these steps, please refer to the [basic setup guide](../platform/getting-started.md).

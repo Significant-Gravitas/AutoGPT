@@ -1,4 +1,5 @@
 import {
+  appleIdTokenSignIn,
   parseStoredSession,
   readSignInFailure,
   readUser,
@@ -105,5 +106,30 @@ describe("sessionCookieHeader", () => {
     expect(
       sessionCookieHeader("abc.s%2Fi%2Bg%3D", "http://localhost:3000"),
     ).toBe(expected);
+  });
+});
+
+describe("appleIdTokenSignIn", () => {
+  it("sends the name Apple gives on the first consent", () => {
+    expect(
+      appleIdTokenSignIn("token", "nonce", {
+        givenName: "Sam",
+        familyName: "Lee",
+      }),
+    ).toEqual({
+      token: "token",
+      nonce: "nonce",
+      user: { name: { firstName: "Sam", lastName: "Lee" } },
+    });
+  });
+
+  it("sends no name when Apple gives none", () => {
+    expect(
+      appleIdTokenSignIn("token", "nonce", { givenName: null, familyName: "" }),
+    ).toEqual({ token: "token", nonce: "nonce" });
+    expect(appleIdTokenSignIn("token", "nonce", null)).toEqual({
+      token: "token",
+      nonce: "nonce",
+    });
   });
 });

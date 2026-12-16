@@ -91,7 +91,7 @@ def team():
     _hireable_roster.cache_clear()
     with (
         patch(f"{_SR}.experts_db", MagicMock(return_value=db)),
-        patch(f"{_SR}.is_skills_feature_enabled", AsyncMock(return_value=False)),
+        patch(f"{_SR}.list_all_skills", AsyncMock(return_value=[])),
         patch(
             "backend.copilot.tools.find_capability.load_connection_state",
             AsyncMock(return_value=ConnectionState()),
@@ -205,7 +205,7 @@ async def test_an_expert_ids_validate_only_answer_is_not_held_by_the_judge(team)
     session.metadata.autopilot_mode = "auto"
     judge = AsyncMock(return_value=ContentVerdict(held=False))
     with (
-        patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)),
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)),
         patch(
             "backend.copilot.gate.reads.get_flag_variant", AsyncMock(return_value=True)
         ),

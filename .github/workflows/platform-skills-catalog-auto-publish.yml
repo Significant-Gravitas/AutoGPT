@@ -1,0 +1,125 @@
+name: AutoGPT Platform - Auto-publish Skills Catalog
+
+# A catalog change merged to dev goes live in dev and production within
+# minutes, without a deploy or a release. Each environment publishes it with
+# the code it runs: dev with dev, production with the commit its newest deploy
+# dispatched.
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "autogpt_platform/catalog/**"
+  # Publishes dev's catalog again, e.g. after a failed run.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+jobs:
+  # A push that also changes code outside the catalog starts the dev deploy,
+  # which publishes after its migrations. Publishing here as well could run
+  # ahead of them. A comparison that fails fails this check, so nothing
+  # publishes dev here.
+  check-dev-deploy:
+    name: Check whether this push deploys dev
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    outputs:
+      deploys: ${{ steps.check.outputs.deploys }}
+    steps:
+      - name: Look for changes outside the catalog
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          DEPLOYS=false
+          if [[ "$EVENT" == push ]]; then
+            # The first 300 files, as the deploy's path filter reads them: a
+            # push the deploy's filter skips is published here.
+            FILES=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename')
+            if grep '^autogpt_platform/' <<< "$FILES" | grep -qv '^autogpt_platform/catalog/'; then
+              DEPLOYS=true
+            fi
+          fi
+          echo "deploys=$DEPLOYS" >> "$GITHUB_OUTPUT"
+
+  resolve:
+    name: Find the code production runs
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      production_sha: ${{ steps.deploy.outputs.sha }}
+    steps:
+      # The production deploy that dispatched a rollout last: a platform
+      # release, or a deploy run by hand from master or dev. Of the ten such
+      # runs started last, across every page of runs, the one whose trigger
+      # job finished last decides, across attempts. A re-run starts a run
+      # again and other updates don't, so an older deploy run again to roll
+      # back counts from when it ran again. Its commit must be on master or
+      # dev.
+      - name: Find the last production deploy
+        id: deploy
+        # bash itself, unlike the default shell, runs with pipefail, so a
+        # failed request inside a pipeline fails the step.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Every page is read before anything is chosen: a page that fails
+          # fails the step.
+          RUNS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=100" \
+            --jq '.workflow_runs[]
+              | select((.event == "release" and ((.head_branch // "") | startswith("autogpt-platform-")))
+                  or (.event == "workflow_dispatch" and (.head_branch == "master" or .head_branch == "dev")))
+              | [(.run_started_at // .created_at), .id, .head_sha] | @tsv')
+          LATEST=""
+          while IFS=$'\t' read -r _ RUN HEAD; do
+            [[ -n "$RUN" ]] || continue
+            AT=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | select(.name == "trigger" and .conclusion == "success") | .completed_at' | sort | tail -n 1)
+            if [[ -n "$AT" && "$AT" > "${LATEST%%$'\t'*}" ]]; then
+              LATEST="$AT"$'\t'"$HEAD"
+            fi
+          done < <(sort -r <<< "$RUNS" | head -n 10)
+          SHA=${LATEST#*$'\t'}
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No platform release or branch deploy among production's deploy runs" >&2; exit 1; }
+          for BASE in master dev; do
+            STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...$BASE" --jq '.status')
+            if [[ "$STATUS" == ahead || "$STATUS" == identical ]]; then
+              echo "Production runs $SHA"
+              echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::error::Production's last deploy is of $SHA, which is on neither master nor dev" >&2
+          exit 1
+
+  publish-dev:
+    name: Publish to dev
+    needs: check-dev-deploy
+    if: needs.check-dev-deploy.outputs.deploys == 'false'
+    uses: $/.github/workflows/platform-skills-catalog-publish.yml
+    with:
+      environment: develop
+      code_ref: ${{ github.sha }}
+      catalog_ref: dev
+    secrets:
+      BACKEND_DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}
+
+  publish-production:
+    name: Publish to production
+    needs: resolve
+    uses: $/.github/workflows/platform-skills-catalog-publish.yml
+    with:
+      environment: production
+      code_ref: ${{ needs.resolve.outputs.production_sha }}
+      catalog_ref: dev
+    secrets:
+      BACKEND_DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}

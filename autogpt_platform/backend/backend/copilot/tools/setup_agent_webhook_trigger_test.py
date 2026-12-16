@@ -37,6 +37,18 @@ _USER = "test-user-trigger"
 _PATH = "backend.copilot.tools.setup_agent_webhook_trigger"
 
 
+@pytest.fixture(autouse=True)
+def _no_default_team(mocker):
+    """A chat without an org reads the user's default one; these tests have none,
+    and without a database the lookup waits on the database manager."""
+    mocker.patch(
+        "backend.copilot.tools.utils.orgs_db",
+        return_value=MagicMock(
+            get_user_default_team=AsyncMock(return_value=(None, None))
+        ),
+    )
+
+
 @pytest.fixture
 def tool():
     return SetupAgentWebhookTriggerTool()
@@ -660,3 +672,29 @@ async def test_an_external_call_files_the_library_entry_in_its_organization(tool
         )
 
     assert library_entry.await_args.args[2:] == ("org-1", "team-1")
+
+
+@pytest.mark.asyncio
+async def test_an_mcp_client_gets_the_webhook_url_in_the_text(tool):
+    """An MCP client has no card with a copy box, so the text carries the URL."""
+    session = make_session(_USER)
+    session.external_caller = True
+    session.organization_id, session.team_id = "org-1", "team-1"
+    graph = _make_graph(manual=True, regular_credentials={})
+    preset = _make_preset(provider="generic_webhook", webhook_id="wh-1")
+    ctxs, _ = _patches(graph, preset=preset)
+    with ctxs[0], ctxs[1], ctxs[2], ctxs[3], ctxs[4]:
+        result = await tool._execute(
+            user_id=_USER, session=session, name="My Trigger", graph_id="graph-1"
+        )
+
+    assert isinstance(result, TriggerSetupResponse)
+    assert result.webhook_url is not None
+    assert result.webhook_url in result.message
+
+
+def test_an_mcp_client_is_told_to_hand_on_the_webhook_url(tool):
+    """Otto's description points at the result card; an MCP client has none."""
+    assert "card" in tool.description
+    assert "card" not in tool.external_description
+    assert "'webhook_url': give it to the user" in tool.external_description

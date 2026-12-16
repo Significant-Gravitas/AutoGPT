@@ -146,6 +146,7 @@ async def test_a_refused_turn_ends_paused_without_running():
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -176,6 +177,7 @@ async def test_an_unreadable_allowance_fails_the_turn_closed():
         error_code=RATE_LIMIT_UNAVAILABLE_CODE,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -302,6 +304,7 @@ async def test_a_block_turn_past_its_allowance_runs_on_credits_and_pays_its_cost
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="automation",
     )
 
 
@@ -392,6 +395,7 @@ async def test_an_unreadable_allowance_fails_a_block_turn_closed_too(credits):
         error_code=RATE_LIMIT_UNAVAILABLE_CODE,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="automation",
     )
 
 
@@ -411,6 +415,7 @@ async def test_an_unreadable_balance_fails_a_block_turn_closed(credits):
         error_code=RATE_LIMIT_UNAVAILABLE_CODE,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="automation",
     )
 
 

@@ -88,6 +88,7 @@ export function RunAgentModal({
     handleCredentialChange,
     handleCredentialAutoSelect,
     clearedFields,
+    scheduleInputs,
     scheduleCredentials,
 
     // Preset/trigger labels
@@ -343,7 +344,7 @@ export function RunAgentModal({
                 isOpen={isScheduleModalOpen}
                 onClose={handleCloseScheduleModal}
                 agent={agent}
-                inputValues={inputValues}
+                inputValues={scheduleInputs}
                 inputCredentials={scheduleCredentials}
                 formCredentials={inputCredentials}
                 onScheduleCreated={handleScheduleCreated}

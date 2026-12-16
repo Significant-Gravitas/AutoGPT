@@ -16,10 +16,6 @@ interface Props extends PropsWithChildren {
   variant?: DialogVariant;
   styling?: CSSProperties;
   className?: string;
-  /** Below lg (the drawer), move focus into the dialog when it opens, as the
-   *  modal above lg always does. Off by default: vaul's drawer leaves focus
-   *  where it was. */
-  autoFocus?: boolean;
 
   forceOpen?: boolean;
   onClose?: (() => void) | undefined;
@@ -39,7 +35,6 @@ function Dialog({
   variant = "default",
   styling,
   className,
-  autoFocus = false,
 
   forceOpen = false,
   onClose,
@@ -82,7 +77,10 @@ function Dialog({
       ) : (
         <Drawer.Root
           shouldScaleBackground
-          autoFocus={autoFocus}
+          // vaul's default leaves focus on the page behind the drawer, where
+          // Tab walks controls hidden from screen readers. The drawer takes
+          // focus as the modal above lg does, and Radix keeps it there.
+          autoFocus
           open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {

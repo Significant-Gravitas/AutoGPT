@@ -79,10 +79,6 @@ function SettingsBillingPage() {
     router.replace(billingTabURL(value, searchParams), { scroll: false });
   }
 
-  useEffect(function setBillingDocumentTitle() {
-    document.title = "Billing – AutoGPT Platform";
-  }, []);
-
   useTopupCheckoutReturn({ topupStatus, activeTab });
 
   useEffect(

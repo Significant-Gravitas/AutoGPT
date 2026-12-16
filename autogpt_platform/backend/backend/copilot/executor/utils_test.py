@@ -20,7 +20,6 @@ from backend.copilot.executor.utils import (
     CoPilotExecutionEntry,
     CoPilotLogMetadata,
     create_copilot_queue_config,
-    declare_pod_cancel_queue,
 )
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.permissions import CopilotPermissions
@@ -53,6 +52,33 @@ async def test_schedule_chat_turn_redispatches_admitted_persisted_message() -> N
     assert turn_id is not None
     append.assert_not_awaited()
     dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stored_message_dispatched_again_hands_the_turn_its_metadata() -> None:
+    """A kickoff dispatched again after its turn failed: the turn carries the
+    stored row's metadata, so the engine knows the row for what it is."""
+    slot = MagicMock(admitted=True)
+
+    @asynccontextmanager
+    async def acquire(*_args, **_kwargs):
+        yield slot
+
+    hidden = {"hidden": True, "kind": "onboarding_interview_kickoff"}
+    dispatch = AsyncMock()
+    with (
+        patch.object(utils, "acquire_turn_slot", new=acquire),
+        patch.object(utils, "dispatch_turn", new=dispatch),
+    ):
+        await utils.schedule_chat_turn(
+            session_id="s1",
+            user_id="u1",
+            message="kickoff",
+            message_metadata=hidden,
+            message_already_persisted=True,
+        )
+
+    assert dispatch.await_args.kwargs["message_metadata"] == hidden
 
 
 @pytest.mark.asyncio
@@ -190,25 +216,6 @@ class TestCreateCopilotQueueConfig:
         assert all(q.exchange != COPILOT_CANCEL_EXCHANGE for q in config.queues)
 
 
-class TestDeclarePodCancelQueue:
-    def test_queue_is_exclusive_auto_delete_and_bound_to_the_fanout(self):
-        channel = MagicMock()
-        name = declare_pod_cancel_queue(channel, "executor-1")
-        channel.queue_declare.assert_called_once_with(
-            queue=name, durable=False, exclusive=True, auto_delete=True
-        )
-        channel.queue_bind.assert_called_once_with(
-            queue=name, exchange=COPILOT_CANCEL_EXCHANGE.name, routing_key=""
-        )
-
-    def test_each_pod_gets_its_own_queue(self):
-        names = {
-            declare_pod_cancel_queue(MagicMock(), executor_id)
-            for executor_id in ("executor-1", "executor-2", "executor-1")
-        }
-        assert len(names) == 3
-
-
 class TestCoPilotLogMetadata:
     def test_creates_logger_with_metadata(self):
         import logging
@@ -309,7 +316,12 @@ async def test_schedule_chat_turn_hands_impersonation_to_the_turn() -> None:
 
 
 @pytest.mark.asyncio
-async def test_schedule_chat_turn_tracks_the_session_channel() -> None:
+@pytest.mark.parametrize(
+    "surface", [None, "onboarding_interview"], ids=["ordinary", "interview"]
+)
+async def test_schedule_chat_turn_tracks_the_session_channel(
+    surface: str | None,
+) -> None:
     # A web message in a session opened from Discord still counts as Discord,
     # the same as the engines report it for turns they save themselves.
     slot = MagicMock(admitted=True)
@@ -332,6 +344,7 @@ async def test_schedule_chat_turn_tracks_the_session_channel() -> None:
             expert_id="expert-1",
             session_origin="interactive",
             session_source_platform="discord",
+            session_surface=surface,
         )
 
     tracked.assert_called_once_with(
@@ -341,6 +354,7 @@ async def test_schedule_chat_turn_tracks_the_session_channel() -> None:
         expert_id="expert-1",
         origin="interactive",
         source_platform="discord",
+        surface=surface,
     )
 
 
