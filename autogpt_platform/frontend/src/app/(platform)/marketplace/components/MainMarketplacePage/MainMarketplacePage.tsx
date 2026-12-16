@@ -13,7 +13,7 @@ import { MainMarketplacePageLoading } from "../MainMarketplacePageLoading";
 import { MarketplaceTabIntro } from "../MarketplaceTabIntro/MarketplaceTabIntro";
 import {
   AGENTS_SECTION_ID,
-  isExpertsListVisit,
+  isSectionVisit,
 } from "../MarketplaceTabIntro/helpers";
 import { SkillsList } from "../SkillsList/SkillsList";
 import { WorkflowsShelf } from "../WorkflowsShelf/WorkflowsShelf";
@@ -27,8 +27,8 @@ export function MainMarkeplacePage() {
   });
   // Unknown until mounted: the hash is client-only, and the intro stays
   // closed until then so server and first client render agree.
-  const [isExpertsVisit, setIsExpertsVisit] = useState<boolean | null>(null);
-  useMountEffect(() => setIsExpertsVisit(isExpertsListVisit()));
+  const [isSectionLink, setIsSectionLink] = useState<boolean | null>(null);
+  useMountEffect(() => setIsSectionLink(isSectionVisit()));
   function openPublishing() {
     setPublishState({ isOpen: true, step: "select", submissionData: null });
   }
@@ -108,7 +108,7 @@ export function MainMarkeplacePage() {
         onStateChange={setPublishState}
       />
       <MarketplaceTabIntro
-        canShow={isExpertsVisit === false && !publishState.isOpen}
+        canShow={isSectionLink === false && !publishState.isOpen}
       />
     </div>
   );

@@ -84,30 +84,33 @@ describe("MainMarketplacePage", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  test("an #experts visit skips the intro without using it up", async () => {
-    onboarding.ready = true;
-    window.history.replaceState(null, "", MARKETPLACE_EXPERTS_HREF);
+  test.each([MARKETPLACE_EXPERTS_HREF, "/marketplace#skills"])(
+    "a visit to %s skips the intro without using it up",
+    async (href) => {
+      onboarding.ready = true;
+      window.history.replaceState(null, "", href);
 
-    const { unmount } = await act(async () => render(<MainMarkeplacePage />));
-    expect(
-      screen.getByRole("heading", { name: /hire an AI expert/i }),
-    ).toBeDefined();
-    expect(screen.queryByTestId("tab-intro-overlay")).toBeNull();
-    expect(
-      screen.queryByRole("dialog", { name: "Workflows ready to work." }),
-    ).toBeNull();
-    expect(onboarding.completeStep).not.toHaveBeenCalled();
-    expect(peekTabIntroSeen("marketplace", "marketplace-intro-user")).toBe(
-      false,
-    );
-    unmount();
+      const { unmount } = await act(async () => render(<MainMarkeplacePage />));
+      expect(
+        screen.getByRole("heading", { name: /hire an AI expert/i }),
+      ).toBeDefined();
+      expect(screen.queryByTestId("tab-intro-overlay")).toBeNull();
+      expect(
+        screen.queryByRole("dialog", { name: "Workflows ready to work." }),
+      ).toBeNull();
+      expect(onboarding.completeStep).not.toHaveBeenCalled();
+      expect(peekTabIntroSeen("marketplace", "marketplace-intro-user")).toBe(
+        false,
+      );
+      unmount();
 
-    window.history.replaceState(null, "", "/marketplace");
-    render(<MainMarkeplacePage />);
-    expect(
-      await screen.findByRole("dialog", { name: "Workflows ready to work." }),
-    ).toBeDefined();
-  });
+      window.history.replaceState(null, "", "/marketplace");
+      render(<MainMarkeplacePage />);
+      expect(
+        await screen.findByRole("dialog", { name: "Workflows ready to work." }),
+      ).toBeDefined();
+    },
+  );
 
   test("renders the expert layout and workflow shelf before flags answer", () => {
     render(<MainMarkeplacePage />);
