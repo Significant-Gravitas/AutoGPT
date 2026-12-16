@@ -3013,6 +3013,18 @@ async def get_folder(
     )
 
 
+async def get_folder_scope(
+    folder_id: str, user_id: str
+) -> tuple[str | None, str | None] | None:
+    """Where *user_id*'s live folder *folder_id* is, its organization and
+    team, for a caller to judge before it reads the folder in that scope
+    (`get_folder`); None for no such folder of theirs."""
+    folder = await prisma.models.LibraryFolder.prisma().find_first(
+        where={"id": folder_id, "userId": user_id, "isDeleted": False}
+    )
+    return (folder.organizationId, folder.teamId) if folder else None
+
+
 async def create_folder(
     user_id: str,
     name: str,

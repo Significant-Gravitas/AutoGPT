@@ -555,20 +555,15 @@ async def test_a_pinned_key_makes_presets_and_schedules_in_its_team(
 async def test_a_key_that_isnt_pinned_still_lists_every_place(
     v2: httpx.AsyncClient, world: World, path: str
 ):
-    """Its owner's rows in both teams and at the organization's home.
-    Folders list one place at a time: the request's."""
-    kind = LISTS[path]
+    """Its owner's rows in both teams and at the organization's home."""
     listed = await v2.get(path, headers=world.unpinned)
 
     assert listed.status_code == 200, listed.text
-    if kind == "folder":
-        assert ids(listed) == world.ids(kind, HOME)
-    else:
-        assert ids(listed) == world.ids(kind, *PLACES)
+    assert ids(listed) == world.ids(LISTS[path], *PLACES)
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("kind", ["graph", "run", "entry", "preset"])
+@pytest.mark.parametrize("kind", list(READS))
 @pytest.mark.parametrize("place", PLACES)
 async def test_a_key_that_isnt_pinned_still_reads_every_place(
     v2: httpx.AsyncClient, world: World, kind: str, place: str
@@ -578,6 +573,79 @@ async def test_a_key_that_isnt_pinned_still_reads_every_place(
     )
 
     assert read.status_code == 200, read.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("key", ["pinned", "unpinned"])
+async def test_a_key_changes_the_folders_it_reaches(
+    v2: httpx.AsyncClient, world: World, key: str
+):
+    """Folders the key makes, in its team when pinned and at the
+    organization's home otherwise: read, renamed, one moved under the other,
+    then both deleted, each where the folder is."""
+    headers = getattr(world, key)
+    made = [
+        await v2.post("/library/folders", headers=headers, json={"name": _name()})
+        for _ in range(2)
+    ]
+    assert [answer.status_code for answer in made] == [201, 201], made[0].text
+    parent, child = (answer.json()["id"] for answer in made)
+    new_name = _name()
+
+    read = await v2.get(f"/library/folders/{parent}", headers=headers)
+    renamed = await v2.patch(
+        f"/library/folders/{parent}", headers=headers, json={"name": new_name}
+    )
+    moved = await v2.post(
+        f"/library/folders/{child}/move",
+        headers=headers,
+        json={"target_parent_id": parent},
+    )
+    deleted = await v2.delete(f"/library/folders/{parent}", headers=headers)
+
+    assert read.status_code == 200, read.text
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["name"] == new_name
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["parent_id"] == parent
+    assert deleted.status_code == 204, deleted.text
+    assert not await prisma.libraryfolder.find_many(
+        where={"id": {"in": [parent, child]}, "isDeleted": False}
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_key_that_isnt_pinned_cant_reach_a_folder_in_a_team_its_owner_left(
+    v2: httpx.AsyncClient, world: World
+):
+    """As the app shows folders: its owner's folder in a team they are no
+    longer active in is neither listed nor read."""
+    team = await prisma.team.create(data={"name": "Team left", "orgId": world.org})
+    await prisma.teammember.create(
+        data={"teamId": team.id, "userId": world.user, "status": "ACTIVE"}
+    )
+    folder = await prisma.libraryfolder.create(
+        data={
+            "name": _name(),
+            "userId": world.user,
+            "organizationId": world.org,
+            "teamId": team.id,
+        }
+    )
+    await prisma.teammember.update_many(
+        where={"teamId": team.id, "userId": world.user}, data={"status": "REMOVED"}
+    )
+
+    listed = await v2.get("/library/folders", headers=world.unpinned)
+    read = await v2.get(f"/library/folders/{folder.id}", headers=world.unpinned)
+
+    assert listed.status_code == 200, listed.text
+    assert folder.id not in ids(listed)
+    assert read.status_code == 404, read.text
+
+
+def _name() -> str:
+    return f"Folder {uuid.uuid4().hex[:8]}"
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -198,8 +198,15 @@ READS = {
     "run": "/runs/{}",
     "entry": "/library/agents/{}",
     "preset": "/library/presets/{}",
+    "folder": "/library/folders/{}",
 }
-LISTS = {"/graphs": "graph", "/runs": "run", "/library/agents": "entry"}
+LISTS = {
+    "/graphs": "graph",
+    "/runs": "run",
+    "/library/agents": "entry",
+    "/library/folders": "folder",
+    "/library/folders/tree": "folder",
+}
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -230,13 +237,13 @@ async def test_a_personal_key_reads_its_owners_rows_in_and_outside_the_team(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("kind", [*READS, "folder"])
+@pytest.mark.parametrize("kind", list(READS))
 @pytest.mark.parametrize("place", ELSEWHERE)
 async def test_a_personal_key_cant_read_rows_elsewhere(
     v2: httpx.AsyncClient, world: World, kind: str, place: str
 ):
     """Not its owner's in the company organization, nor another user's."""
-    path = {**READS, "folder": "/library/folders/{}"}[kind]
+    path = READS[kind]
 
     read = await v2.get(
         path.format(getattr(world.rows[place], kind)), headers=world.key
@@ -284,3 +291,26 @@ async def test_a_personal_key_lists_and_deletes_only_its_owners_schedules(
     for answer in refused:
         assert answer.status_code == 404, answer.text
     assert world.ids("schedule", *ELSEWHERE) <= set(scheduler.jobs)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_personal_key_files_its_owners_entry_in_their_folder(
+    v2: httpx.AsyncClient, world: World
+):
+    """The owner's folder in the personal organization, which the key
+    reaches, takes their entry there."""
+    rows = world.rows[MINE]
+    try:
+        filed = await v2.patch(
+            f"/library/agents/{rows.entry}",
+            headers=world.key,
+            json={"folder_id": rows.folder},
+        )
+
+        assert filed.status_code == 200, filed.text
+        entry = await prisma.libraryagent.find_unique(where={"id": rows.entry})
+        assert entry is not None and entry.folderId == rows.folder
+    finally:
+        await prisma.libraryagent.update(
+            where={"id": rows.entry}, data={"Folder": {"disconnect": True}}
+        )

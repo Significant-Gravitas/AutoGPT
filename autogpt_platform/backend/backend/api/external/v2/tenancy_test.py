@@ -273,16 +273,6 @@ _LISTINGS = {
         Mock(presets=[], pagination=_PAGE),
         {"team_id": (TEAM_A, None), "enforce_team_scope": (True, False)},
     ),
-    "folders": (
-        "backend.api.features.library.db.list_folders",
-        [],
-        {"team_id_restriction": (TEAM_A, None)},
-    ),
-    "folder_tree": (
-        "backend.api.features.library.db.get_folder_tree",
-        [],
-        {"team_id_restriction": (TEAM_A, None)},
-    ),
     "submissions": (
         "backend.api.features.store.db.get_store_submissions",
         Mock(submissions=[], pagination=_PAGE),
@@ -306,7 +296,6 @@ async def test_a_listing_passes_a_pinned_keys_team_to_its_query(
     pinned passes no team, and lists what it did."""
     from .credits import get_cost_summary
     from .library.agents import list_library_agents
-    from .library.folders import get_folder_tree, list_folders
     from .library.presets import list_presets
     from .marketplace import list_submissions
     from .runs import list_reviews, list_runs
@@ -328,8 +317,6 @@ async def test_a_listing_passes_a_pinned_keys_team_to_its_query(
             published=None, favorite=None, page=page, auth=auth
         ),
         "presets": lambda: list_presets(graph_id=None, page=page, auth=auth),
-        "folders": lambda: list_folders(parent_id=None, page=page, auth=auth),
-        "folder_tree": lambda: get_folder_tree(page=page, auth=auth),
         "submissions": lambda: list_submissions(page=page, auth=auth),
         "cost_summary": lambda: get_cost_summary(
             since=None, until=None, top_runs_limit=10, auth=auth
@@ -933,9 +920,14 @@ async def test_org_a_key_cannot_delete_an_org_b_folder(
     from .library.folders import delete_folder
 
     mocker.patch(
-        "backend.api.features.library.db.get_folder",
+        "backend.api.features.library.db.get_folder_scope",
         new_callable=AsyncMock,
-        return_value=Mock(organization_id=ORG_B),
+        return_value=(ORG_B, None),
+    )
+    mocker.patch(
+        "backend.api.external.v2.library.helpers.get_user_team_ids",
+        new_callable=AsyncMock,
+        return_value=[],
     )
     delete = mocker.patch(
         "backend.api.features.library.db.delete_folder", new_callable=AsyncMock

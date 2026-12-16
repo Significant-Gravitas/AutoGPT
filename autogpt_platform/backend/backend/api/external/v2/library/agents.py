@@ -41,7 +41,7 @@ from ..tenancy import (
     require_resource_permission,
     within_tenant,
 )
-from .helpers import assert_can_pay, assert_inputs_match
+from .helpers import assert_can_pay, assert_inputs_match, folder_in_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -123,16 +123,7 @@ async def update_library_agent(
     await _agent_in_tenant(agent_id, auth)
     organization_id, team_id = pinned_scope(auth)
     if request.folder_id:
-        in_tenant(
-            await library_db.get_folder(
-                folder_id=request.folder_id,
-                user_id=auth.user_id,
-                organization_id=organization_id,
-                team_id_restriction=team_id,
-            ),
-            auth,
-            f"Folder #{request.folder_id}",
-        )
+        await folder_in_tenant(request.folder_id, auth)
 
     # Only this organization's entries may give way to the chosen version.
     organization_ids = (
