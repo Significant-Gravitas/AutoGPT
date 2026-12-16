@@ -71,10 +71,9 @@ class ProviderName(str, Enum):
         This enables SDK users to define custom providers without
         modifying the enum.
         """
-        if isinstance(value, str):
-            # A name saved under Python 3.13 as "ProviderName.X" is that provider.
-            if value.startswith("ProviderName."):
-                return cls(canonical_provider(value))
+        # Only stored rows carry Python 3.13's "ProviderName.X", and their readers
+        # canonicalize it first; as input it is refused.
+        if isinstance(value, str) and not value.startswith("ProviderName."):
             # Create a pseudo-member that behaves like an enum member
             pseudo_member = str.__new__(cls, value)
             pseudo_member._name_ = value.upper()

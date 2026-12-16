@@ -422,8 +422,6 @@ class TestCreateScopedUserPasswordCredential:
             ("database", {"scope": "smtp://db.example.com"}),
             ("smtp", {"scope": "smtp://*.example.com"}),
             ("webshare_proxy", {"scope": "smtp://smtp.example.com"}),
-            ("ProviderName.SMTP", {}),
-            ("ProviderName.DATABASE", {}),
         ],
     )
     def test_missing_empty_or_malformed_scope_rejected(
@@ -456,6 +454,15 @@ class TestCreateScopedUserPasswordCredential:
 
         assert resp.status_code == 201
         assert resp.json()["scope"] is None
+
+    @pytest.mark.parametrize(
+        "provider", ["ProviderName.CODEX", "ProviderName.SMTP", "ProviderName.AIRTABLE"]
+    )
+    def test_provider_in_the_python_3_13_form_refused(self, provider: str):
+        resp, create = self._create(provider)
+
+        assert resp.status_code == 422
+        create.assert_not_called()
 
 
 class TestCreateCredentialRejectsBlankSecrets:

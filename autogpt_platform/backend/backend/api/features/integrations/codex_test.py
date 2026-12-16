@@ -346,15 +346,14 @@ def test_codex_callback_rejects_non_ascii_login_id_without_server_error():
     coordinator.complete.assert_not_awaited()
 
 
-@pytest.mark.parametrize("provider", ["codex", "ProviderName.CODEX"])
-def test_client_cannot_post_codex_credentials(provider: str):
+def test_client_cannot_post_codex_credentials():
     with patch("backend.api.features.integrations.router.creds_manager") as manager:
         manager.create = AsyncMock()
         response = client.post(
-            f"/{provider}/credentials",
+            "/codex/credentials",
             json={
                 "id": "injected",
-                "provider": provider,
+                "provider": "codex",
                 "type": "oauth2",
                 "title": "Injected",
                 "access_token": "stolen-access",
