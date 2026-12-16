@@ -729,6 +729,43 @@ async def test_org_a_key_cannot_read_an_org_b_library_agent(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "pinned"])
+@pytest.mark.parametrize("route", ["read", "fork"])
+async def test_a_library_entry_out_of_reach_answers_as_a_missing_one(
+    mocker: pytest_mock.MockFixture, route: str, pinned: bool
+) -> None:
+    """The same 404 and words for an entry in another organization as for
+    one that doesn't exist, a fork's source included, so the answer doesn't
+    say which."""
+    from .library.agents import fork_library_agent, get_library_agent
+
+    lookup = mocker.patch(
+        "backend.api.features.library.db.get_library_agent", new_callable=AsyncMock
+    )
+    mocker.patch(
+        "backend.api.external.v2.tenancy.resolve_graph_grant",
+        new_callable=AsyncMock,
+        return_value=None,
+    )
+    auth = _pinned(ORG_A, TEAM_A) if pinned else _key_for(ORG_A)
+    call = {
+        "read": lambda: get_library_agent(agent_id="la-1", auth=auth),
+        "fork": lambda: fork_library_agent(agent_id="la-1", auth=auth),
+    }[route]
+
+    lookup.return_value = Mock(
+        organization_id=ORG_B, team_id=None, graph_id="g1", graph_version=1
+    )
+    with pytest.raises(NotFoundError) as elsewhere:
+        await call()
+    lookup.side_effect = NotFoundError("Library agent #la-1 not found")
+    with pytest.raises(NotFoundError) as missing:
+        await call()
+
+    assert str(elsewhere.value) == str(missing.value) == "Library entry #la-1 not found"
+
+
+@pytest.mark.asyncio
 async def test_org_a_key_cannot_run_an_org_b_library_agent(
     mocker: pytest_mock.MockFixture,
 ) -> None:

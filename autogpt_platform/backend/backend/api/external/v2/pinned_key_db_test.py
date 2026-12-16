@@ -343,6 +343,26 @@ async def test_a_pinned_key_cant_read_rows_outside_its_team(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("fork", [False, True], ids=["read", "fork"])
+async def test_a_pinned_key_cant_tell_another_teams_entry_from_a_missing_one(
+    v2: httpx.AsyncClient, world: World, fork: bool
+):
+    """Team B's library entry and an id that names nothing answer with the
+    same 404 and words, a fork's source as a read."""
+    call = v2.post if fork else v2.get
+    path = "/library/agents/{}/fork" if fork else "/library/agents/{}"
+    others, missing_id = world.rows[B].entry, _new_id()
+
+    other = await call(path.format(others), headers=world.pinned)
+    missing = await call(path.format(missing_id), headers=world.pinned)
+
+    assert other.status_code == missing.status_code == 404, other.text
+    assert _message(other).replace(others, "#") == _message(missing).replace(
+        missing_id, "#"
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_pinned_key_reads_its_own_teams_run_in_full(
     v2: httpx.AsyncClient, world: World
 ):
@@ -463,6 +483,41 @@ async def test_a_pinned_key_lists_and_deletes_only_its_teams_schedules(
 
     assert own.status_code == 204, own.text
     assert set(scheduler.jobs) == world.ids("schedule", B, HOME)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("key", ["pinned", "unpinned"])
+async def test_a_key_cant_delete_a_schedule_someone_else_owns(
+    v2: httpx.AsyncClient, world: World, scheduler: InProcessScheduler, key: str
+):
+    """A teammate's schedule in team A, which the key lists, answers its
+    delete with the same 404 and words as a schedule that doesn't exist, and
+    stays."""
+    theirs = world.rows[A].model_copy(
+        update={"user": f"teammate-{uuid.uuid4().hex[:8]}", "schedule": _new_id()}
+    )
+    scheduler.hold(theirs)
+    headers = getattr(world, key)
+    missing_id = _new_id()
+
+    listed = await v2.get("/schedules", headers=headers)
+    refused = await v2.delete(f"/schedules/{theirs.schedule}", headers=headers)
+    missing = await v2.delete(f"/schedules/{missing_id}", headers=headers)
+
+    assert theirs.schedule in ids(listed)
+    assert refused.status_code == missing.status_code == 404, refused.text
+    assert _message(refused).replace(theirs.schedule, "#") == _message(missing).replace(
+        missing_id, "#"
+    )
+    assert theirs.schedule in scheduler.jobs
+
+
+def _new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _message(answer: httpx.Response) -> str:
+    return answer.json()["error"]["message"]
 
 
 @pytest.mark.asyncio(loop_scope="session")

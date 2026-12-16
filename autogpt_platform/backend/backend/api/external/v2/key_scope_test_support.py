@@ -185,6 +185,10 @@ class InProcessScheduler:
             team_id=kwargs["team_id"],
         )
 
+    def hold(self, rows: Rows) -> None:
+        """A weekly schedule for *rows*, made by their user, beside the rest."""
+        self.jobs[rows.schedule] = self._job(rows)
+
     def _job(self, rows: Rows) -> MagicMock:
         job = MagicMock()
         job.id = rows.schedule

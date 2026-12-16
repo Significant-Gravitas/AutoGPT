@@ -38,7 +38,6 @@ from prisma.types import (
     AgentNodeCreateInput,
     AgentNodeLinkCreateInput,
     LibraryAgentWhereInput,
-    StoreListingVersionWhereInput,
 )
 from pydantic import (
     BaseModel,
@@ -2061,7 +2060,7 @@ _SUBMITTED_STATUSES: Final = list(SUBMITTED_TO_MARKETPLACE)
 
 def graph_in_library_filter(
     user_id: str,
-    graph_id: str | None,
+    graph_id: str,
     version: int | None,
     *,
     organization_id: str | None = None,
@@ -2072,26 +2071,28 @@ def graph_in_library_filter(
 
     One joined query, not two: `AgentGraph` here is the exact `(id, version)`
     pair, so separate queries could match the library row and the submission
-    on different versions when `version is None`. With no ``graph_id``, every
-    graph the user reads that way, for a listing.
+    on different versions when `version is None`.
     """
-    submitted: StoreListingVersionWhereInput = {
-        "submissionStatus": {"in": _SUBMITTED_STATUSES}
-    }
-    if graph_id is not None:
-        # agentGraphId is redundant -- the relation already pins (id, version)
-        # -- but it gives the subquery an indexed predicate instead of a scan
-        # over every listing version.
-        submitted["agentGraphId"] = graph_id
     where: LibraryAgentWhereInput = {
         "userId": user_id,
+        "agentGraphId": graph_id,
         # Archiving hides an agent, it does not revoke it; isDeleted is the
         # membership signal.
         "isDeleted": False,
-        "AgentGraph": {"is": {"StoreListingVersions": {"some": submitted}}},
+        "AgentGraph": {
+            "is": {
+                "StoreListingVersions": {
+                    # agentGraphId is redundant -- the relation already pins
+                    # (id, version) -- but it gives the subquery an indexed
+                    # predicate instead of a scan over every listing version.
+                    "some": {
+                        "agentGraphId": graph_id,
+                        "submissionStatus": {"in": _SUBMITTED_STATUSES},
+                    }
+                }
+            }
+        },
     }
-    if graph_id is not None:
-        where["agentGraphId"] = graph_id
     if version is not None:
         where["agentGraphVersion"] = version
     if organization_id is not None:

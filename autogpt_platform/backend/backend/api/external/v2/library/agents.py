@@ -320,14 +320,12 @@ async def _fork_source_in_tenant(
     (`reaches_or_shared`)."""
     if auth.team_id_restriction is None:
         return await _agent_in_tenant(agent_id, auth)
-    entry = await library_db.get_library_agent(
-        id=agent_id, user_id=auth.user_id, organization_id=auth.organization_id
-    )
-    if await reaches_or_shared(
+    entry = await _library_entry_or_none(agent_id, auth, auth.organization_id, None)
+    if entry is not None and await reaches_or_shared(
         auth, entry.organization_id, entry.team_id, entry.graph_id, entry.graph_version
     ):
         return entry
-    raise NotFoundError(f"Workflow #{agent_id} not found")
+    raise NotFoundError(f"{_entry_label(agent_id)} not found")
 
 
 async def _agent_in_tenant(agent_id: str, auth: TenantContext) -> InternalLibraryAgent:
@@ -335,12 +333,30 @@ async def _agent_in_tenant(agent_id: str, auth: TenantContext) -> InternalLibrar
     before reading, running or changing one."""
     organization_id, team_id = pinned_scope(auth)
     return in_tenant(
-        await library_db.get_library_agent(
+        await _library_entry_or_none(agent_id, auth, organization_id, team_id),
+        auth,
+        _entry_label(agent_id),
+    )
+
+
+async def _library_entry_or_none(
+    agent_id: str,
+    auth: TenantContext,
+    organization_id: Optional[str],
+    team_id: Optional[str],
+) -> Optional[InternalLibraryAgent]:
+    """The library agent, or None: one that doesn't exist answers as one out
+    of the credentials' reach does, so the answer doesn't say which."""
+    try:
+        return await library_db.get_library_agent(
             id=agent_id,
             user_id=auth.user_id,
             organization_id=organization_id,
             team_id_restriction=team_id,
-        ),
-        auth,
-        f"Agent #{agent_id}",
-    )
+        )
+    except NotFoundError:
+        return None
+
+
+def _entry_label(agent_id: str) -> str:
+    return f"Library entry #{agent_id}"
