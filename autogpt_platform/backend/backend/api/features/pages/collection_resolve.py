@@ -218,7 +218,6 @@ async def _board(
         **base,
         title=section.title,
         group_by=group.name,
-        group_named_from_outside=group.named_from_outside,
         card_title=_column(title, zone),
         card_fields=[_column(f, zone) for f in fields],
         columns=columns,

@@ -91,24 +91,40 @@ async def resolve(
 
 
 async def sync(tx: Any, row: CollectionRow, fields: list[CollectionField]) -> None:
-    """The link table for *row* rebuilt from its cells."""
+    """The link table for *row* brought in line with its cells. Only a new link is
+    written: its insert share-locks the target, which two rows linking to each
+    other would wait on from both sides."""
     links = [f for f in fields if f.type is FieldType.LINK and f.target]
     if not links:
         return
-    await CollectionRowLink.prisma(tx).delete_many(where={"fromRowId": row.id})
     data = row.data if isinstance(row.data, dict) else {}
+    wanted = {
+        (field.name, to_id): field
+        for field in links
+        for to_id in _as_list(data.get(field.name))
+    }
+    current = await CollectionRowLink.prisma(tx).find_many(where={"fromRowId": row.id})
+    kept = {
+        (link.field, link.toRowId)
+        for link in current
+        if (field := wanted.get((link.field, link.toRowId)))
+        and (link.owns, link.toCollectionId) == (field.owns, field.target)
+    }
+    stale = [link.id for link in current if (link.field, link.toRowId) not in kept]
+    if stale:
+        await CollectionRowLink.prisma(tx).delete_many(where={"id": {"in": stale}})
     entries = [
         {
             "userId": row.userId,
             "fromRowId": row.id,
             "fromCollectionId": row.collectionId,
-            "field": field.name,
+            "field": name,
             "toRowId": to_id,
             "toCollectionId": field.target,
             "owns": field.owns,
         }
-        for field in links
-        for to_id in _as_list(data.get(field.name))
+        for (name, to_id), field in wanted.items()
+        if (name, to_id) not in kept
     ]
     if not entries:
         return
@@ -143,8 +159,7 @@ async def delete_rows(
     if not ids:
         return 0
     children = await _descendants(tx, user_id, ids) - ids
-    # The rows linking in before the rows going: an edit of a linking row holds it,
-    # then needs a share lock on its target, so the other order deadlocks.
+    # The rows linking in before the rows going, and an owned row before its parent.
     pointing = await _links_into(tx, user_id, ids | children)
     # History's foreign key waits on a collection an edit holds; sharing them first
     # makes the delete wait before it holds any row the edit needs.
@@ -499,13 +514,34 @@ async def _share_collections(tx: Any, row_ids: set[str]) -> None:
 
 
 async def _lock_rows(tx: Any, ids: set[str]) -> None:
-    if ids:
-        await query_raw_with_schema(
-            'SELECT "id" FROM {schema_prefix}"CollectionRow" '
-            'WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE',
-            sorted(ids),
-            client=tx,
-        )
+    """Locks *ids*, each row before the rows it links to: an edit holds its row,
+    then share-locks the target of a link it adds, so the other order deadlocks."""
+    if not ids:
+        return
+    among = await CollectionRowLink.prisma(tx).find_many(
+        where={"fromRowId": {"in": list(ids)}, "toRowId": {"in": list(ids)}}
+    )
+    linked_from: dict[str, set[str]] = {row_id: set() for row_id in ids}
+    for link in among:
+        if link.fromRowId != link.toRowId:
+            linked_from[link.toRowId].add(link.fromRowId)
+    order: list[str] = []
+    while linked_from:
+        # Rows linked in a loop, which no order covers, go by id.
+        ready = sorted(i for i, by in linked_from.items() if not by) or [
+            min(linked_from)
+        ]
+        order += ready
+        for row_id in ready:
+            del linked_from[row_id]
+        for by in linked_from.values():
+            by.difference_update(ready)
+    await query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"CollectionRow" WHERE "id" = ANY($1::text[]) '
+        'ORDER BY array_position($1::text[], "id") FOR UPDATE',
+        order,
+        client=tx,
+    )
 
 
 async def _collection(tx: Any, user_id: str, ref: str) -> Collection | None:

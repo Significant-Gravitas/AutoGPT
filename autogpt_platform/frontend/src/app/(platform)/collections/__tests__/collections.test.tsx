@@ -127,7 +127,11 @@ function serve(writes: { method: string; url: string; body: unknown }[]) {
   }
   server.use(
     http.get(BASE, () =>
-      HttpResponse.json({ collection: COLLECTION, limits: LIMITS }),
+      HttpResponse.json({
+        collection: COLLECTION,
+        limits: LIMITS,
+        zone: "UTC",
+      }),
     ),
     http.get(`${BASE}/rows`, async ({ request }) => {
       if (new URL(request.url).searchParams.get("waiting") === "true") {
@@ -210,16 +214,24 @@ test("editing a cell sends the value and the version it was edited on", async ()
   );
 });
 
-test("a time shows and edits where the owner is, naming their zone", async () => {
+test("a time shows and edits in the zone the collection carries, naming it", async () => {
   const writes: { method: string; url: string; body: unknown }[] = [];
   serve(writes);
   const standup = row("r3", { what: "Standup", due: "2026-11-18T02:00:00Z" });
   server.use(
+    http.get(BASE, () =>
+      HttpResponse.json({
+        collection: COLLECTION,
+        limits: LIMITS,
+        zone: "America/New_York",
+      }),
+    ),
     http.get(`${BASE}/rows`, () =>
       HttpResponse.json({ rows: [standup], total: 1, waiting: 0 }),
     ),
+    // Not the zone to show: edits are read in the one the collection carries.
     http.get("/api/proxy/api/auth/user/timezone", () =>
-      HttpResponse.json({ timezone: "America/New_York" }),
+      HttpResponse.json({ timezone: "Asia/Tokyo" }),
     ),
   );
   render(<CollectionViewPage />);
