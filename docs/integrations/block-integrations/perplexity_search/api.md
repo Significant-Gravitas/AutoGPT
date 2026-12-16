@@ -1,3 +1,10 @@
+---
+description: Web search with the Perplexity Search API, which returns ranked results with titles, URLs and query-relevant snippets.
+layout:
+  description:
+    visible: false
+---
+
 # Perplexity Search API
 <!-- MANUAL: file_description -->
 Web search with the Perplexity Search API, which returns ranked results with titles, URLs and query-relevant snippets. Needs a Perplexity API key from console.perplexity.ai. Perplexity charges $0.005 per web search request and $0.001 per fast search request. The block runs on your own Perplexity key, and the platform charges no credits for it.
