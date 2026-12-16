@@ -9,13 +9,6 @@ from .query import Params
 CREATED = "2026-11-21 09:00:00.123"
 
 
-def _after(value: str | None, cast: str | None, created: str = CREATED) -> str:
-    mark = paging.Mark(order=None, value=value, created=created, id="row-1")
-    return paging.after(
-        mark, ("r.\"data\" ->> 'n'", cast) if cast else None, False, Params("u", "c")
-    )
-
-
 @pytest.mark.parametrize(
     "value, cast",
     [
@@ -47,3 +40,10 @@ def test_a_cursor_with_a_value_of_another_type_is_refused_by_name(
 ):
     with pytest.raises(CollectionError, match="isn't one this list gave"):
         _after(value, cast, created)
+
+
+def _after(value: str | None, cast: str | None, created: str = CREATED) -> str:
+    mark = paging.Mark(order=None, value=value, created=created, id="row-1")
+    return paging.after(
+        mark, ("r.\"data\" ->> 'n'", cast) if cast else None, False, Params("u", "c")
+    )

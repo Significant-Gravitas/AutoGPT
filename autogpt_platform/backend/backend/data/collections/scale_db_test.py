@@ -6,11 +6,11 @@ Otto's summarize answers without paging."""
 
 import asyncio
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
-from prisma.models import Collection
+from prisma.models import Collection, User
 
 from backend.api.features.collections.routes import csv_pages
 from backend.copilot.tools import collections_tool
@@ -280,7 +280,17 @@ async def test_a_cursor_from_another_order_is_refused(user_id: str):
         await db.query_rows(user_id, collection_id, RowQuery(cursor="not-a-cursor"))
 
 
-async def test_a_later_page_reads_today_as_its_first_page_did(user_id: str):
+@pytest.mark.parametrize(
+    "zone, asked",
+    [(None, date(2031, 3, 4)), ("Asia/Tokyo", None)],
+    ids=["a day asked for", "the owner's day past their midnight"],
+)
+async def test_a_later_page_reads_today_as_its_first_page_did(
+    user_id: str, monkeypatch: pytest.MonkeyPatch, zone: str | None, asked: date | None
+):
+    if zone is not None:
+        # Before any read: the user lookup is cached for five minutes.
+        await User.prisma().update(where={"id": user_id}, data={"timezone": zone})
     created = await db.create_collection(
         user_id,
         "Chores",
@@ -294,17 +304,22 @@ async def test_a_later_page_reads_today_as_its_first_page_did(user_id: str):
     await db.write_rows(
         user_id,
         "Chores",
-        [{"chore": f"C-{n}", "due": "2031-03-04"} for n in range(3)],
+        [{"chore": f"C-{n}", "due": "2031-03-04"} for n in range(3)]
+        + [{"chore": f"N-{n}", "due": "2031-03-05"} for n in range(3)],
         writer=SYNC,
     )
     due_today = [Condition(field="due", op="today")]
 
     # A page section reads "today" in the owner's zone; Load more names no date.
+    monkeypatch.setattr(db, "datetime", _Clock)
+    monkeypatch.setattr(_Clock, "at", datetime(2031, 3, 4, 14, 59, tzinfo=UTC))
     first = await db.query_rows(
         user_id,
         created.id,
-        RowQuery(conditions=due_today, today=date(2031, 3, 4), limit=2),
+        RowQuery(conditions=due_today, today=asked, limit=2),
     )
+    # 23:59 in Tokyo on the 4th for the first page, 00:01 on the 5th for the next.
+    monkeypatch.setattr(_Clock, "at", datetime(2031, 3, 4, 15, 1, tzinfo=UTC))
     rest = await db.query_rows(
         user_id,
         created.id,
@@ -314,6 +329,14 @@ async def test_a_later_page_reads_today_as_its_first_page_did(user_id: str):
     assert first.next_cursor is not None
     assert {r.key for r in first.rows + rest.rows} == {"C-0", "C-1", "C-2"}
     assert rest.total == 3
+
+
+class _Clock(datetime):
+    at = datetime(2031, 3, 4, 14, 59, tzinfo=UTC)
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> datetime:
+        return cls.at.astimezone(tz) if tz else cls.at.replace(tzinfo=None)
 
 
 async def test_the_gin_index_serves_a_status_filter(user_id: str):
