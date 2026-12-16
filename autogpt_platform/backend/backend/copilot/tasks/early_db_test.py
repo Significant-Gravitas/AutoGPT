@@ -25,6 +25,7 @@ from backend.copilot.tasks import early, keeper
 from backend.copilot.tasks.approval_links_db_test import _park
 from backend.copilot.tasks.chat_rows_fixtures import (
     assistant_row,
+    file_written,
     save_rows,
     setup_answer,
     setup_card,
@@ -578,6 +579,80 @@ async def test_the_answer_a_sign_in_reopened_the_task_on_is_logged_once(
         if event.kind == "status_changed"
     ]
     assert changed == [("NEEDS_YOU", "WORKING"), ("WORKING", "NEEDS_YOU")]
+
+
+@pytest.mark.parametrize(
+    "title", ["Plan the trip", "Getting started"], ids=["chat", "opening question"]
+)
+async def test_an_answer_whose_reply_saved_a_file_past_a_sign_in_is_done(
+    user_id, spawned, title
+):
+    """The person answered the question a task with no to-do list waited on
+    (one in the chat, or an Expert's opening question). The reply asked for
+    a GitHub sign-in, which took the task back to Working at once, then did
+    the work another way and saved a file. The keeper settles it on the
+    answer as it would with no sign-in asked: Done, with the file."""
+    chat_id = await new_chat(user_id)
+    await save_rows(
+        chat_id,
+        [
+            user_row(0, _ASK),
+            assistant_row(1, "Which week works for you?"),
+            user_row(2, _ANSWER),
+        ],
+    )
+    draft = task_draft(user_id, chat_id, turn_id="turn-0", steps=(), title=title)
+    task_id = await new_task(draft)
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(
+            status=ExpertTaskStatus.NEEDS_YOU, waiting_on=QUESTION, last_sequence=1
+        ),
+        events=[],
+    )
+    watch = await _watch(chat_id, user_id, "turn-1", _ANSWER)
+    _sign_in_streamed(watch)
+    await asyncio.gather(*spawned)
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    assert (task.status, task.waiting_on) == (
+        ExpertTaskStatus.WORKING,
+        "You to connect GitHub",
+    )
+    await save_rows(
+        chat_id,
+        [
+            *setup_card(3, "call-run", ("github", "GitHub")),
+            *file_written(5, "call-file", "trip.md"),
+            assistant_row(7, "I saved the plan in trip.md."),
+        ],
+    )
+
+    await keep_tasks_after_turn(
+        _turn(user_id, chat_id, turn_id="turn-1", ended_at=_ended(7))
+    )
+
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    assert (task.status, task.waiting_on) == (ExpertTaskStatus.DONE, None)
+    assert task.result is not None
+    assert [file.name for file in task.result.files] == ["trip.md"]
+    events = await expert_tasks.list_task_events(task_id, user_id)
+    answered = [event.data for event in events if event.kind == "answered"]
+    assert answered == [{"kind": "question"}]
+    changed = [
+        (event.data["from"], event.data["to"], event.data.get("reason"))
+        for event in events
+        if event.kind == "status_changed"
+    ]
+    assert changed == [
+        ("NEEDS_YOU", "WORKING", "sign_in_asked"),
+        ("WORKING", "DONE", "answers_settled"),
+    ]
 
 
 async def test_a_question_the_person_has_not_answered_keeps_waiting(user_id, spawned):

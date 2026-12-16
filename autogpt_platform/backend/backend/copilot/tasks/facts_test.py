@@ -267,6 +267,7 @@ async def test_only_the_task_that_holds_the_chat_s_facts_reads_the_reply(
         paused=False,
         waiting_cards={},
         holds_chat_facts=holds_chat_facts,
+        turn_id="turn-1",
     )
 
     assert gathered.rows.conclusion == (

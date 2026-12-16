@@ -214,10 +214,13 @@ where tasks cannot be on), and hands it every chunk beside
   and its step as its standing line, as Home already read it while the chat
   ran. That write logs `status_changed` (reason `sign_in_asked`) and, for a
   question, the person's `answered` entry, which the keeper after the turn
-  no longer sees as waited on. A question a turn the person did not open
-  (a background job's result) is left waiting. Only a task with a step still
-  open is written, under the same keeper rules as a tick; the keeper decides
-  the sign-in after the turn as for any other.
+  no longer sees as waited on. The keeper reads those two entries of the
+  turn instead (`sign_ins.reopened_from_question`), so the answer still
+  settles a task with no steps (rule 7c) and is not logged twice. A
+  question a turn the person did not open (a background job's result) is
+  left waiting. Only a task with a step still open is written, under the
+  same keeper rules as a tick; the keeper decides the sign-in after the
+  turn as for any other.
 
 **After the turn**, the keeper reads the signals from the rows past the
 chat's reading point (`detect_signals`). Both paths act through
@@ -542,7 +545,10 @@ or a schedule still wins:
   approvals-only task otherwise never finished. The person's reply to the
   question the task waited on (the chat's, or the opening question card's)
   is one of its answers, so a question whose answer's reply starts nothing
-  (no to-do list, card, schedule or open question) closes too.
+  (no to-do list, card, schedule or open question) closes too. So does one
+  whose reply asked for a sign-in, which took the task back to Working
+  during the reply, and then finished without it (a file saved after the
+  ask).
 - **The opening question closed quietly (rule 7c, reason `setup_closed`).**
   An Expert's opening question that rule 7c would close while it still has
   the placeholder title, no start message and nothing to show (see below)

@@ -36,7 +36,7 @@ from backend.copilot.tasks.row_reads import (
     picked_on_home,
 )
 from backend.copilot.tasks.rows import tool_calls
-from backend.copilot.tasks.sign_ins import app_named
+from backend.copilot.tasks.sign_ins import app_named, reopened_from_question
 from backend.copilot.tasks.signals import is_typed_by_customer, latest_todo
 from backend.copilot.tasks.start import ChatRead
 from backend.copilot.tasks.words import GETTING_STARTED
@@ -139,6 +139,10 @@ class TaskFacts(BaseModel):
     holds_chat_facts: bool = True
     """The task is the one this run's signals tie to, which takes the chat's
     facts no link ties to a task, the reply among them (``gather_facts``)."""
+    reopened_from_question: bool = False
+    """A sign-in asked during this turn's reply took the task off the
+    question it waited on, back to Working (``early_writes.sign_in_write``):
+    the person answered it, and that write logged the answer."""
 
 
 async def gather_facts(
@@ -149,11 +153,13 @@ async def gather_facts(
     paused: bool,
     waiting_cards: Mapping[str, WaitingCard],
     holds_chat_facts: bool,
+    turn_id: str,
 ) -> TaskFacts:
-    """The facts for *task*, from *read* and what is stored now.
-    *waiting_cards* are the chat's approval cards still waiting, by review
-    id. *holds_chat_facts* says *task* is the one this run's
-    signals tie to, which takes the chat's facts no link ties to a task."""
+    """The facts for *task*, from *read* and what is stored now, after the
+    turn *turn_id*. *waiting_cards* are the chat's approval cards still
+    waiting, by review id. *holds_chat_facts* says *task* is the one this
+    run's signals tie to, which takes the chat's facts no link ties to a
+    task."""
     links = await expert_tasks_db().list_task_links(task.id, task.user_id)
     rows = row_facts(
         read.rows, after_sequence=task.last_sequence, conclude=holds_chat_facts
@@ -180,6 +186,7 @@ async def gather_facts(
         and task.next_step.state == "offered",
         file_reply=task.origin == ExpertTaskOrigin.FILE,
         holds_chat_facts=holds_chat_facts,
+        reopened_from_question=await _reopened(task, turn_id),
     )
 
 
@@ -275,6 +282,21 @@ async def _own_rows(
         return rows.model_copy(update={"held": held})
     own = rows.model_dump(include={"fresh", "customer_wrote_at", "answered_on_home"})
     return RowFacts(**own, held=held)
+
+
+async def _reopened(task: ExpertTask, turn_id: str) -> bool:
+    """Whether a sign-in asked during the reply to *turn_id* took *task*
+    off its question (``sign_ins.reopened_from_question``). Only a task
+    stored Working with words it waits on can be one, so no other is read.
+    False when the read fails: the task stays open, never closed on a guess."""
+    if task.status != ExpertTaskStatus.WORKING or not task.waiting_on:
+        return False
+    try:
+        events = await expert_tasks_db().list_task_events(task.id, task.user_id)
+    except Exception:
+        logger.warning(f"Task {task.id[:8]}: could not read its events")
+        return False
+    return reopened_from_question(events, turn_id)
 
 
 async def _held_by_a_task(user_id: str, answer: HeldAnswer) -> bool:

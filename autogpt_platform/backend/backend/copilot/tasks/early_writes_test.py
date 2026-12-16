@@ -1,12 +1,16 @@
 """What a sign-in asked during the reply writes on the task the turn works on
 (``early_writes.sign_in_write``), from what the keeper stored before it."""
 
+from datetime import UTC, datetime
+
 import pytest
 from prisma.enums import ExpertTaskStatus
 
 from backend.copilot.tasks.early_writes import TurnOpening, sign_in_write
 from backend.copilot.tasks.keeper_fixtures import make_task, steps
+from backend.copilot.tasks.sign_ins import reopened_from_question
 from backend.copilot.tasks.words import QUESTION
+from backend.data.expert_task_models import ExpertTaskEvent, ExpertTaskEventDraft
 
 S = ExpertTaskStatus
 _WORDS = "You to connect GitHub"
@@ -123,3 +127,39 @@ def test_a_working_task_takes_the_words_alone():
     changes, events = made
     assert changes.model_dump(exclude_defaults=True) == {"waiting_on": _WORDS}
     assert events == []
+
+
+def _logged(drafts: list[ExpertTaskEventDraft]) -> list[ExpertTaskEvent]:
+    return [
+        ExpertTaskEvent(
+            id=f"event-{n}",
+            task_id="task-1",
+            user_id="user-1",
+            created_at=datetime(2026, 12, 16, tzinfo=UTC),
+            **draft.model_dump(),
+        )
+        for n, draft in enumerate(drafts)
+    ]
+
+
+@pytest.mark.parametrize(
+    "stored, turn_id, reopened",
+    [
+        pytest.param({"waiting_on": QUESTION}, "turn-2", True, id="its question"),
+        pytest.param({"waiting_on": QUESTION}, "turn-3", False, id="a later turn"),
+        pytest.param(
+            {"waiting_on": "Your OK on 2 actions"}, "turn-2", False, id="approvals"
+        ),
+    ],
+)
+def test_the_keeper_reads_a_question_the_sign_in_took_the_task_off(
+    stored, turn_id, reopened
+):
+    """What the write logs is how the keeper after the turn knows the task
+    waited on its question and the person answered it, which settles the
+    task as it would have with no sign-in asked (level 1's rule 7c)."""
+    task = make_task(status=S.NEEDS_YOU, steps=[], last_sequence=5, **stored)
+    made = sign_in_write(task, _WORDS, _TYPED)
+    assert made is not None
+
+    assert reopened_from_question(_logged(made[1]), turn_id) is reopened

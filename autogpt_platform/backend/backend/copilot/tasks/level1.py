@@ -25,9 +25,11 @@ Rules, first match wins (``docs/engineering/tasks-and-home.md``, "The keeper"):
    closed, and the open steps are kept as to do, never in progress;
 7c. a task with no steps whose completed turn took at least one of its own
    answers -> DONE; the person's reply to the question the task waited on
-   is one of its answers. An Expert's opening question with nothing to
-   show (skipped, or answered by a reply that starts nothing) closes
-   quietly instead: CANCELLED, reason ``setup_closed``;
+   is one of its answers, also when a sign-in asked during the reply took
+   the task off that question (``TaskFacts.reopened_from_question``). An
+   Expert's opening question with nothing to show (skipped, or answered by
+   a reply that starts nothing) closes quietly instead: CANCELLED, reason
+   ``setup_closed``;
 7d. work another chat delegated to a teammate's thread whose turn completed
    with no step open -> DONE: the thread reports in its final message;
 7e. a task a reply that saved a file started, whose turn completed with no
@@ -242,7 +244,7 @@ def _answers_settle(
     it, often renamed; the count of declines is the saved fact that holds."""
     if facts.outcome != "completed":
         return False
-    if not steps and question_answered(facts):
+    if not steps and (question_answered(facts) or facts.reopened_from_question):
         return True
     if not any(answer.outcome in _GIVEN for answer in facts.rows.held):
         return False

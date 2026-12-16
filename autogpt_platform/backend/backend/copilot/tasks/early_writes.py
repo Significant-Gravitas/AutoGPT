@@ -10,7 +10,7 @@ from prisma.enums import ExpertTaskStatus
 
 from backend.copilot.tasks.level1_answers import question_answer
 from backend.copilot.tasks.level1_events import task_event
-from backend.copilot.tasks.sign_ins import all_done
+from backend.copilot.tasks.sign_ins import SIGN_IN_ASKED, all_done
 from backend.copilot.tasks.signals import merge_steps
 from backend.copilot.tasks.words import QUESTION, fallback_standing
 from backend.data.expert_task_models import (
@@ -25,8 +25,6 @@ EarlyWrite = tuple[ExpertTaskChanges, list[ExpertTaskEventDraft]]
 # Stored states a turn opened since takes the task out of, as Home reads it
 # while the chat runs (``views.live_status``).
 _REOPENED = frozenset({S.NEEDS_YOU, S.STUCK})
-# Why a sign-in asked during the reply took the task back to Working.
-SIGN_IN_ASKED = "sign_in_asked"
 
 
 class TurnOpening(NamedTuple):

@@ -1090,3 +1090,66 @@ def test_a_sign_in_names_its_app():
     )
     changes, _ = task_changes(facts, decision, turn_id="t", last_sequence=9, now=NOW)
     assert changes.standing == "Waiting on you to connect GitHub"
+
+
+def _answered_then_filed_without_the_sign_in(**changes) -> TaskFacts:
+    """A task with no to-do list whose reply to the person's typed message
+    asked for a GitHub sign-in, which the start during the reply wrote on it
+    (stored Working with the sign-in words), then saved a file without it."""
+    rows = {
+        "customer_wrote_at": 4,
+        "sign_in_needed": True,
+        "sign_in_app": "GitHub",
+        "filed_after_sign_in": True,
+        "files": [ExpertTaskFile(id="f-1", name="plan.md")],
+    }
+    base = {
+        "steps": [],
+        "waiting_on": _ASKED_IN_THE_REPLY,
+        "standing": None,
+        "rows": rows,
+    }
+    return _facts(**(base | changes))
+
+
+@pytest.mark.parametrize(
+    "placeholder", [False, True], ids=["a question in the chat", "opening question"]
+)
+def test_a_question_a_sign_in_reopened_during_the_reply_settles_with_its_file(
+    placeholder,
+):
+    """The task waited on its question; the person answered, and the reply
+    asked for a sign-in, which took the task back to Working during the
+    reply (``early_writes.sign_in_write``). The work finished without it
+    and saved a file: the answer settles the task as it would have with no
+    sign-in asked, Done with the file. That write logged the answer, so
+    level 1 does not log it again."""
+    facts = _answered_then_filed_without_the_sign_in(
+        reopened_from_question=True, placeholder_title=placeholder
+    )
+
+    decision = derive(facts)
+
+    assert decision is not None
+    assert (decision.status, decision.reason, decision.waiting_on) == (
+        S.DONE,
+        "answers_settled",
+        None,
+    )
+    changes, events = task_changes(
+        facts, decision, turn_id="t", last_sequence=9, now=NOW
+    )
+    assert changes.result is not None
+    assert [file.name for file in changes.result.files] == ["plan.md"]
+    assert "waiting_on" in changes.clear
+    assert [event.data for event in events if event.kind == "answered"] == []
+
+
+def test_a_sign_in_written_on_a_working_task_settles_no_question():
+    """The person wrote while the task was not waiting on a question: the
+    sign-in the reply asked for took nothing back to Working, so nothing
+    was answered and the task stays open, as with no sign-in asked."""
+    decision = derive(_answered_then_filed_without_the_sign_in())
+
+    assert decision is not None
+    assert (decision.status, decision.reason) == (S.WORKING, "working")

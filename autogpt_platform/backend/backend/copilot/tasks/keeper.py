@@ -177,6 +177,7 @@ async def keep_task(
                 paused=turn.paused,
                 waiting_cards=waiting_cards,
                 holds_chat_facts=holds_chat_facts,
+                turn_id=turn.turn_id,
             )
         attempt = await _decide(run, task, facts, earlier)
         if attempt is None:

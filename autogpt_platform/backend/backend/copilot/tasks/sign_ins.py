@@ -13,9 +13,17 @@ from prisma.enums import ExpertTaskStatus
 
 from backend.copilot.tasks.rows import ToolCall
 from backend.copilot.tasks.words import SIGN_IN, card_line
-from backend.data.expert_task_models import ExpertTask, ExpertTaskStep
+from backend.data.expert_task_models import (
+    QUESTION_ASK,
+    ExpertTask,
+    ExpertTaskEvent,
+    ExpertTaskStep,
+)
 
 SIGN_IN_PREFIX = "You to connect "
+# Why a sign-in asked during the reply took the task back to Working
+# (``early_writes.sign_in_write``).
+SIGN_IN_ASKED = "sign_in_asked"
 # The most apps one sign-in's words name; past it, the plain words.
 _MAX_APPS = 2
 APP_MAX_CHARS = 40
@@ -113,6 +121,22 @@ def finished_without_it(
     if steps:
         return all_done(steps)
     return completed and filed_after
+
+
+def reopened_from_question(events: Sequence[ExpertTaskEvent], turn_id: str) -> bool:
+    """Whether a sign-in asked during *turn_id*'s reply took the task off
+    the question it waited on (``early_writes.sign_in_write``): that write
+    logs, in the turn, the move to Working and the person's answer."""
+    turn = [event for event in events if event.turn_id == turn_id]
+    moved = any(
+        event.kind == "status_changed" and event.data.get("reason") == SIGN_IN_ASKED
+        for event in turn
+    )
+    answered = any(
+        event.kind == "answered" and event.data.get("kind") == QUESTION_ASK
+        for event in turn
+    )
+    return moved and answered
 
 
 def all_done(steps: Sequence[ExpertTaskStep]) -> bool:
