@@ -52,7 +52,6 @@ export function QuietDayCard({
           {idea.why ? <WhyNowPill>{idea.why}</WhyNowPill> : null}
           <div className="flex flex-wrap gap-2 pt-4">
             <Button
-              className="flex-auto"
               loading={isStarting}
               disabled={!canStart}
               onClick={() => onStart(idea)}
@@ -62,7 +61,6 @@ export function QuietDayCard({
             {hasAnother ? (
               <Button
                 variant="secondary"
-                className="flex-auto"
                 disabled={isStarting}
                 onClick={onAnother}
               >

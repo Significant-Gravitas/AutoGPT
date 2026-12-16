@@ -25,6 +25,7 @@ from .answered import read_point
 from .cadences import job_cadence, routine_cadences
 from .deliveries import DELIVERIES_WEEKS
 from .models import TaskExpert
+from .question_reads import with_asked_questions
 from .views import TaskCadence, ViewInputs, answers_by_task
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,8 @@ async def load_inputs(
     """Links, chats, why closed ones closed, waiting approval cards (and the
     answers no keeper run has read yet), next runs and cadences for *tasks*;
     for the chat, the messages they started from; for *home*, what each
-    question with choices is about and when each repeat's runs delivered."""
+    question with choices is about, the questions a chat's stored ask cannot
+    say, and when each repeat's runs delivered."""
     links, chats, close_events, start_texts = await asyncio.gather(
         expert_task_reads.list_links_for_tasks([task.id for task in tasks], user_id),
         expert_task_reads.get_task_chats(user_id, [task.session_id for task in tasks]),
@@ -61,11 +63,14 @@ async def load_inputs(
         }
     )
     scheduled = [task for task in tasks if task.status == ExpertTaskStatus.SCHEDULED]
-    cards, (next_runs, cadences), asking_texts, deliveries = await asyncio.gather(
-        _linked_reviews(user_id, review_ids),
-        _schedules(user_id, scheduled, links),
-        _asking_texts(user_id, chats) if home else _not_asking(),
-        _deliveries(user_id, scheduled) if home else _no_deliveries(),
+    cards, (next_runs, cadences), asking_texts, deliveries, chats = (
+        await asyncio.gather(
+            _linked_reviews(user_id, review_ids),
+            _schedules(user_id, scheduled, links),
+            _asking_texts(user_id, chats) if home else _not_asking(),
+            _deliveries(user_id, scheduled) if home else _no_deliveries(),
+            with_asked_questions(user_id, tasks if home else [], chats),
+        )
     )
     reviews, answered = cards or ({}, {})
     inputs = ViewInputs(

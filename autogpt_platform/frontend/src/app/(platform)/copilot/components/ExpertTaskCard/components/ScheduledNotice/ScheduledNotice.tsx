@@ -3,7 +3,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { RepeatIcon } from "@hugeicons/core-free-icons";
 
 interface Props {
-  /** When it runs next, e.g. "Dec 8, 9:00 AM"; unknown leaves it out. */
+  /** When it runs next, e.g. "Fri, Dec 18, 8:00 AM"; unknown leaves it
+   *  out. */
   nextRun?: string | null;
 }
 

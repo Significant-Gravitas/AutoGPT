@@ -1,4 +1,9 @@
-import { ANSWERED_ELSEWHERE, expertKey, needsAnswer } from "./helpers";
+import {
+  ANSWERED_ELSEWHERE,
+  expertKey,
+  isNewResult,
+  needsAnswer,
+} from "./helpers";
 import type { HomeTaskCardView, HomeTeamMemberView } from "./types";
 
 /** An ask answered on this page, and what the answer said. */
@@ -20,14 +25,15 @@ export function getMemberLine(member: HomeTeamMemberView) {
     case "working":
       return member.line ?? "Working";
     case "scheduled":
-      return member.nextRun ? `Next ${member.nextRun}` : "Scheduled";
+      return member.nextRun ?? "Scheduled";
     default:
       return "Ready";
   }
 }
 
 /** The row as the cards still open here say: an answer given on this page
- *  moves its Expert on at once, and a result kept on screen still counts.
+ *  moves its Expert on at once, and a new result kept on screen still
+ *  counts (one seen before does not).
  *  An Expert whose ask was answered here since the feed was read
  *  (*answered*) works on it, with what the answer said, until a read says
  *  more. Members without counts (no feed behind them) are shown as given. */
@@ -41,7 +47,7 @@ export function liveTeam(
     const key = expertKey(member.expert);
     const mine = open.filter((card) => expertKey(card.expert) === key);
     const needs = mine.filter(needsAnswer).length;
-    const results = mine.length - needs;
+    const results = mine.filter(isNewResult).length;
     const { working, scheduled } = member.counts;
     const answer = answered.find(({ card }) => expertKey(card.expert) === key);
     if (needs) return { ...member, state: "needs_you", count: needs };

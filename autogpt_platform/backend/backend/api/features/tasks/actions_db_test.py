@@ -85,7 +85,8 @@ async def test_an_opening_question_stopped_keeps_its_card(
 
 async def test_a_result_seen_before_it_came_is_still_new(user_id, client_for, tasks_on):
     """Only a finished task's result can be seen: marking an open task seen
-    leaves its result new on Home when it finishes."""
+    leaves its result new on Home when it finishes. Seen once it came, it
+    stays on Home for the day, no longer new."""
     task_id = await _task(user_id, await new_chat(user_id))
     async with client_for(user_id) as client:
         early = await client.post(f"/api/tasks/{task_id}/seen")
@@ -101,7 +102,11 @@ async def test_a_result_seen_before_it_came_is_still_new(user_id, client_for, ta
     assert [(c["kind"], c["task"]["id"]) for c in feed["cards"]] == [
         ("result", task_id)
     ]
-    assert seen.json()["seen"] is True and after["cards"] == []
+    assert seen.json()["seen"] is True
+    assert [
+        (c["kind"], c["task"]["id"], c["task"]["seen"]) for c in after["cards"]
+    ] == [("result", task_id, True)]
+    assert after["summary"]["new_results"] == 0
 
 
 async def test_skip_refuses_a_closed_task(user_id, client_for, tasks_on):

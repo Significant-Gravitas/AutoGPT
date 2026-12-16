@@ -12,7 +12,7 @@ import type {
 } from "../HomeTasks/types";
 import { resultLine } from "./cardHelpers";
 import { toExpertView } from "./expertHelpers";
-import { finishedWhen, nextRunText, weekdayTimeText } from "./timeHelpers";
+import { finishedWhen, runText } from "./timeHelpers";
 
 // One task, or one idea, as a row in a list: the feed's sheets and the
 // trial receipt map them the same way.
@@ -52,14 +52,14 @@ export function toScheduledView(
   task: TaskView & { weeks_in_a_row?: number },
   now: Date,
 ): HomeScheduledTaskView {
-  const when = nextRunText(task.next_run_at, now);
+  const next = runText(task.next_run_at, now);
   return {
     id: task.id,
     expert: toExpertView(task.expert),
     title: task.title,
     line: task.standing || "Runs on its own",
-    when: when ? `${when.charAt(0).toUpperCase()}${when.slice(1)}` : undefined,
-    nextRun: weekdayTimeText(task.next_run_at, now),
+    when: next,
+    nextRun: next,
     weeksInARow: task.weeks_in_a_row ?? 0,
   };
 }

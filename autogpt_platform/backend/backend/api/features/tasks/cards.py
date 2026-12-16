@@ -5,14 +5,16 @@ One card per ask. Approvals of the same kind from the same park of one task
 are one card with parts, never across tasks (``approval_group_key``). Order:
 cards that need the customer, the one holding up the most other waiting items
 first, then the oldest; skipped ones behind the rest of those, still shown and
-marked (they still need the customer); then new results, newest first. A task
-whose chat runs a turn asks nothing: it works.
+marked (they still need the customer); then new results, newest first; then
+results already seen that finished in the last day, newest first, so a result
+looked at once stays for the day. A task whose chat runs a turn asks nothing:
+it works.
 """
 
 import hashlib
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from prisma.enums import ExpertTaskStatus
 
@@ -26,6 +28,10 @@ from .models import ApprovalPart, HomeCardKind, HomeTaskCard, TaskView
 from .views import ViewInputs, link_text, waiting_links
 
 S = ExpertTaskStatus
+SEEN_RESULTS_KEPT = timedelta(hours=26)
+"""How long after it finished a seen result is still sent: the longest
+calendar day anywhere is 25 hours, and the browser keeps those that
+finished on its own today."""
 
 
 def compose_cards(
@@ -33,6 +39,7 @@ def compose_cards(
     finished: Sequence[ExpertTask],
     views: dict[str, TaskView],
     inputs: ViewInputs,
+    now: datetime,
 ) -> list[HomeTaskCard]:
     """Every card, in the order Home shows them."""
     asked_in: set[str] = set()
@@ -44,8 +51,26 @@ def compose_cards(
         for card in _needs_cards(task, views[task.id], inputs, asked_in)
     ]
     needs = _with_holds(needs)
-    results = [_result_card(views[task.id]) for task in finished if not task.seen_at]
+    results = [
+        _result_card(views[task.id]) for task in finished if _shows_result(task, now)
+    ]
     return _in_order(needs, results)
+
+
+def is_new_result(card: HomeTaskCard) -> bool:
+    """A result nobody has looked at yet: only these count as new."""
+    return card.kind == "result" and not card.task.seen
+
+
+def _shows_result(task: ExpertTask, now: datetime) -> bool:
+    """A result shows until it is seen, and once seen for the day it
+    finished in. A task closed with nothing to show (seen the moment it
+    finished) never shows."""
+    if task.seen_at is None:
+        return True
+    if task.finished_at is None or task.seen_at == task.finished_at:
+        return False
+    return task.finished_at >= now - SEEN_RESULTS_KEPT
 
 
 def _needs_cards(
@@ -57,11 +82,11 @@ def _needs_cards(
         return []
     cards = _approval_cards(task, view, inputs)
     chat = inputs.chats.get(task.session_id)
-    question = chat.question if chat is not None else None
+    question = card_copy.question_headline(chat) if chat is not None else None
     claims = task.waiting_on == QUESTION or not cards
     if chat is not None and question and claims and task.session_id not in asked_in:
         asked_in.add(task.session_id)
-        cards.append(_question_card(task, view, chat, inputs.asking_texts))
+        cards.append(_question_card(task, view, chat, question, inputs.asking_texts))
     elif not cards and task.waiting_on == SIGN_IN:
         cards.append(_card("setup", view, card_copy.SETUP_ASK, _waiting_since(task)))
     elif not cards and (pause := card_copy.pause_ask(task.waiting_on)):
@@ -77,16 +102,17 @@ def _question_card(
     task: ExpertTask,
     view: TaskView,
     chat: TaskChat,
+    question: str,
     asking_texts: dict[str, AskingText] | None,
 ) -> HomeTaskCard:
-    """The chat's own question, with the choices it offered and what the
-    Expert wrote when it asked: a pick decides on that, so a card that
-    cannot show all of it (too long, more than was read, or not read)
-    offers no choices."""
+    """The chat's own question (the first, when it asked several), with the
+    choices it offered and what the Expert wrote when it asked: a pick
+    decides on that, so a card that cannot show all of it (too long, more
+    than was read, or not read) offers no choices."""
     card = _card(
         "question",
         view,
-        chat.question or "",
+        question,
         chat.question_asked_at or _waiting_since(task),
     )
     written = (asking_texts or {}).get(task.session_id)
@@ -196,7 +222,8 @@ def _in_order(
     return [
         *(card for card in ranked if not card.skipped),
         *(card for card in ranked if card.skipped),
-        *newest,
+        *(card for card in newest if is_new_result(card)),
+        *(card for card in newest if not is_new_result(card)),
     ]
 
 

@@ -17,7 +17,7 @@ import type {
 import { cadenceText } from "./cadenceHelpers";
 import { toExpertView } from "./expertHelpers";
 import { toFinishedView, toScheduledView, toStarterView } from "./rowHelpers";
-import { nextRunText, timeText, toDate, weekdayText } from "./timeHelpers";
+import { runText, timeText, toDate, weekdayText } from "./timeHelpers";
 
 const WEEK_DAYS = 7;
 
@@ -76,7 +76,7 @@ function toScheduledRow(
   now: Date,
 ): HomeScheduledTaskView {
   const row = toScheduledView(task, now);
-  const next = nextRunText(task.next_run_at, now);
+  const next = runText(task.next_run_at, now)?.replace(/^Today/, "today");
   const line =
     cadenceText(task.crons, task.timezone) ??
     (next ? `Next run ${next}` : row.line);

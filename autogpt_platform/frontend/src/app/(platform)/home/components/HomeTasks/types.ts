@@ -101,6 +101,9 @@ export interface HomeTaskResult {
   summary: string;
   files: HomeTaskFile[];
   nextStep: { ask: string; button: string } | null;
+  /** Already looked at: it stays for the day, after the new ones, without
+   *  New, and counts as new nowhere. */
+  seen?: boolean;
 }
 
 export interface HomeTaskCardView {
@@ -153,7 +156,8 @@ export interface HomeTeamMemberView {
   count?: number;
   /** What a working member is doing: "Found 9 of 15". */
   line?: string;
-  /** Next run of a scheduled member: "tomorrow 9:00 AM". */
+  /** Next run of a scheduled member, as the row says it: "Fri, 8:00 AM",
+   *  "Today, 8:00 AM". */
   nextRun?: string;
   /** Everything the member has, when known: the row then counts needs and
    *  results from the cards still open here, so it moves with each answer. */
@@ -176,9 +180,10 @@ export interface HomeScheduledTaskView {
   expert: HomeTaskExpertView;
   title: string;
   line: string;
-  /** "Tomorrow 8 AM". */
+  /** When it runs next, as a sheet's row ends: "Fri, 8:00 AM". */
   when?: string;
-  /** "Mon, 8:00 AM", as Every week ends its row; none when not known. */
+  /** "Fri, 8:00 AM", "Today, 8:00 AM", as Every week ends its row; none
+   *  when not known. */
   nextRun?: string;
   /** Calendar weeks in a row with a delivered run, from recorded runs
    *  only; 0 or absent when none are counted. */

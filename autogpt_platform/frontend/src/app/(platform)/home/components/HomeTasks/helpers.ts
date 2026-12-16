@@ -19,6 +19,16 @@ export function needsAnswer(card: HomeTaskCardView) {
   return card.kind !== "result";
 }
 
+/** A result nobody has looked at yet: one seen stays for the day, but only
+ *  these count as new. */
+export function isNewResult(card: HomeTaskCardView) {
+  return card.kind === "result" && !card.result?.seen;
+}
+
+/** The grid Home's cards sit in: two to a row from 780 px of Home's width,
+ *  so a card with nothing on its right takes one column, as a result does. */
+export const CARD_GRID = "grid gap-3.5 @min-[780px]:grid-cols-2";
+
 export function listNames(names: string[]) {
   if (names.length < 2) return names.join("");
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;

@@ -19,8 +19,9 @@ from prisma.models import (
 from backend.api.features.home.models import HomeDashboardResponse
 from backend.api.features.home.routes import get_home_dashboard
 from backend.api.rest_api import app
-from backend.copilot.tasks.words import approvals_line
-from backend.data import expert_task_reads, expert_tasks
+from backend.copilot.tasks.words import QUESTION, approvals_line
+from backend.copilot.tools.models import ExpertOnboardingResponse, ExpertOnboardingStep
+from backend.data import expert_task_questions, expert_task_reads, expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
     new_expert,
@@ -268,6 +269,65 @@ async def test_home_reads_no_start_messages(user_id, client_for, tasks_on, mocke
     assert feed["cards"][0]["task"]["start_text"] is None
     assert chat_tasks["tasks"][0]["start_text"] == "Book it"
     assert starts.call_count == 1
+
+
+async def test_home_leads_an_opening_question_card_with_its_first_question(
+    user_id, client_for, tasks_on, mocker
+):
+    """An Expert's opening question card stores no question on the chat:
+    Home reads it from the card's row and leads with the first question,
+    the choices staying in the chat. Only Home reads it."""
+    expert = await new_expert(user_id)
+    chat = await new_chat(user_id, expert)
+    task_id = await new_task(
+        task_draft(
+            user_id,
+            chat,
+            expert_id=expert,
+            title="Getting started",
+            steps=(),
+            waiting_on=QUESTION,
+        ),
+        ExpertTaskStatus.NEEDS_YOU,
+    )
+    opening = ExpertOnboardingResponse(
+        message="Which product outcome should I start with?",
+        expert_id=expert,
+        greeting="Hi, I'm Scout.",
+        steps=[
+            ExpertOnboardingStep(
+                question=question, keyword=keyword, options=["One", "Two"]
+            )
+            for question, keyword in (
+                ("Which product outcome should I start with?", "outcome"),
+                ("Which calendar should I read?", "calendar"),
+            )
+        ],
+    )
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": "tool",
+            "content": opening.model_dump_json(),
+            "sequence": 1,
+        }
+    )
+    # The keeper read the chat after the card's turn ended: nothing answered.
+    await ExpertTask.prisma().update(
+        where={"id": task_id}, data={"lastTurnAt": datetime.now(UTC)}
+    )
+    reads = mocker.spy(expert_task_questions, "get_asked_questions")
+
+    async with client_for(user_id) as client:
+        feed = (await client.get("/api/tasks/home")).json()
+        await client.get(f"/api/tasks/chat/{chat}")
+        await client.get(f"/api/tasks/{task_id}")
+
+    [card] = feed["cards"]
+    assert (card["task"]["id"], card["kind"]) == (task_id, "question")
+    assert card["ask"] == "Which product outcome should I start with?"
+    assert card["options"] == []
+    assert reads.call_count == 1
 
 
 async def test_the_oldest_asks_stay_on_home_however_many_tasks_repeat(

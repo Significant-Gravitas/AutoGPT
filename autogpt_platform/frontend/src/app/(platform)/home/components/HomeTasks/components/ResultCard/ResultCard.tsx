@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import { isNewResult } from "../../helpers";
 import type { HomeTaskCardView } from "../../types";
 import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
@@ -20,10 +21,10 @@ interface Props {
   className?: string;
 }
 
-/** A new result, as the mock's Ready for you draws it: what was found in a
+/** A result, as the mock's Ready for you draws it: what was found in a
  *  sentence, up to three points, the file, the steps behind "What I did",
- *  and the one next step as a quiet row at the foot. It needs no answer, so
- *  it has no "Skip for now". */
+ *  and the one next step as a quiet row at the foot. Marked New until it is
+ *  seen. It needs no answer, so it has no "Skip for now". */
 export function ResultCard({
   card,
   handlers,
@@ -44,7 +45,11 @@ export function ResultCard({
         className,
       )}
     >
-      <ExpertByline expert={card.expert} size={40} end={<NewMark />} />
+      <ExpertByline
+        expert={card.expert}
+        size={40}
+        end={isNewResult(card) ? <NewMark /> : null}
+      />
       <Text
         id={headingId}
         tabIndex={-1}

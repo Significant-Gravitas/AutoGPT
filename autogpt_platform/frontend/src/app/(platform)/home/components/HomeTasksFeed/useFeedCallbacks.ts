@@ -50,10 +50,12 @@ export function useFeedCallbacks({
   }
 
   // A result opened from Home has been seen, wherever on Home it was:
-  // the card, a teammate's sheet, its file.
+  // the card, a teammate's sheet, its file. One seen before is not sent
+  // again.
   function markSeen(id: string) {
     const card = cards.get(id);
-    if (card?.kind !== "result" || sticky.wasSeenHere(id)) return;
+    if (card?.kind !== "result" || card.task.seen || sticky.wasSeenHere(id))
+      return;
     sticky.markSeenHere(id);
     seen.mutate({ taskId: card.task.id });
   }

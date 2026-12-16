@@ -89,7 +89,7 @@ export const scheduledOnly: HomeTasksView = emptyView({
       expert: frankie,
       title: "Daily digest of new orders",
       line: "Every weekday at 9:00 AM",
-      when: "Tomorrow 9 AM",
+      when: "Sat, 9:00 AM",
     },
   ],
 });

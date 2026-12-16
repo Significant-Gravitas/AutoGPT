@@ -162,6 +162,7 @@ function toResult(card: HomeTaskCard, task: TaskView): HomeTaskResult {
       name: file.name,
     })),
     nextStep: offered ? { ask: step.ask, button: step.button } : null,
+    seen: Boolean(task.seen),
   };
 }
 

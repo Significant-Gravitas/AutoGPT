@@ -1,5 +1,6 @@
 """The "Your team" row: one state under Otto and each hired Expert, counted
-from the same cards and tasks Home shows, so the row and the cards agree."""
+from the same cards and tasks Home shows, so the row and the cards agree. A
+result already seen stays on Home for the day but is news to nobody."""
 
 from collections import defaultdict
 from collections.abc import Sequence
@@ -8,6 +9,7 @@ from datetime import datetime
 from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel
 
+from .cards import is_new_result
 from .models import (
     HomeFeedSummary,
     HomeTaskCard,
@@ -56,10 +58,10 @@ def compose_team(
     for card in cards:
         key = _key(card.expert)
         people.setdefault(key, card.expert)
-        if card.kind == "result":
-            counts[key].new_results += 1
-        else:
+        if card.kind != "result":
             counts[key].needs_you += 1
+        elif is_new_result(card):
+            counts[key].new_results += 1
     for view in open_views:
         _count_view(counts, people, view)
     rows = [_row(expert, counts[key]) for key, expert in people.items()]
@@ -71,7 +73,7 @@ def summarize(
 ) -> HomeFeedSummary:
     return HomeFeedSummary(
         needs_you=sum(card.kind != "result" for card in cards),
-        new_results=sum(card.kind == "result" for card in cards),
+        new_results=sum(is_new_result(card) for card in cards),
         working=sum(view.live_status == S.WORKING for view in open_views),
         carrying_on=sum(view.answered is not None for view in open_views),
     )

@@ -57,6 +57,7 @@ export function useHomeTasksFeed({
         now: new Date(query.dataUpdatedAt),
         cards: sticky.cards,
         skippedHere: sticky.skippedHere,
+        seenHere: sticky.seenHere,
         ideaIndex,
         startingId: suggestions.sendingId,
         canStart: canStartIdeas && suggestions.isRosterLoaded,

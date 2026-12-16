@@ -49,6 +49,16 @@ export function finishedThisWeek(
   return at !== null && now.getTime() - at.getTime() <= WEEK_MS;
 }
 
+/** Whether a task finished on *now*'s calendar day, in the browser's zone,
+ *  as every "Today" on Home is said. */
+export function finishedToday(
+  finishedAt: Date | string | null | undefined,
+  now: Date,
+) {
+  const at = toDate(finishedAt);
+  return at !== null && isSameDay(at, now);
+}
+
 /** A finished task's day in a list: "Today", "Yesterday", "Mon". */
 export function finishedWhen(
   value: Date | string | null | undefined,
@@ -60,32 +70,18 @@ export function finishedWhen(
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** A next run: "today 3:00 PM", "tomorrow 9:00 AM", "Friday 10:00 AM",
- *  "Dec 12, 9:00 AM". */
-export function nextRunText(
-  value: Date | string | null | undefined,
-  now: Date,
-) {
-  const date = toDate(value);
-  if (!date) return undefined;
-  const time = timeText(date);
-  const days = differenceInCalendarDays(date, now);
-  if (days === 0) return `today ${time}`;
-  if (days === 1) return `tomorrow ${time}`;
-  if (days > 1 && days < 7) return `${format(date, "EEEE")} ${time}`;
-  return `${format(date, "MMM d")}, ${time}`;
-}
-
-/** A next run as a row ends with it: "Mon, 8:00 AM" within the week, else
- *  "Dec 14, 8:00 AM"; none when it is not known. */
-export function weekdayTimeText(
-  value: Date | string | null | undefined,
-  now: Date,
-) {
+/** A next run, as every list on Home says it: "Today, 8:00 AM" on the day,
+ *  "Fri, 8:00 AM" within the week, else "Dec 28, 8:00 AM"; none when it is
+ *  not known. */
+export function runText(value: Date | string | null | undefined, now: Date) {
   const date = toDate(value);
   if (!date) return undefined;
   const days = differenceInCalendarDays(date, now);
   const day =
-    days >= 0 && days < 7 ? format(date, "EEE") : format(date, "MMM d");
+    days === 0
+      ? "Today"
+      : days > 0 && days < 7
+        ? format(date, "EEE")
+        : format(date, "MMM d");
   return `${day}, ${timeText(date)}`;
 }

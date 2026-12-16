@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { getHeading } from "../../heading";
-import { placeOf } from "../../helpers";
+import { isNewResult, placeOf } from "../../helpers";
 import type { HomeTasksCallbacks } from "../../handlerTypes";
 import { liveTeam, waitingNames, workingNames } from "../../teamHelpers";
 import type { HomeTaskCardView, HomeTasksView } from "../../types";
@@ -37,6 +37,7 @@ export function useHomeTasksContent(
   const inMotion = motionRows(view.inMotion, queue.decisions, answered);
   const moving = motionCount(inMotion, team);
   const working = workingNames(team);
+  const newResults = queue.results.filter(isNewResult).length;
   const heading = receipt
     ? getReceiptHeading(receipt, {
         waiting: queue.decisions.length,
@@ -45,14 +46,15 @@ export function useHomeTasksContent(
       })
     : getHeading(view, {
         decisions: queue.decisions,
-        results: queue.results.length,
+        results: newResults,
         inMotion: moving,
         isSkipped: queue.isSkipped,
       });
   useFocusOnMount(headingId, queue.focusFor(FOCUS_HEADING));
   useFocusOnMount(headingId, trial.focus);
   const isQuiet =
-    !queue.open.length &&
+    !queue.decisions.length &&
+    !newResults &&
     !(view.attentionCount ?? 0) &&
     !moving &&
     !view.scheduled.length;

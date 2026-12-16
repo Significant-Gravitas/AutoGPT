@@ -4,7 +4,8 @@ Cards come first (``cards.py``), then the team row that counts them
 (``team.py``), what else needs the customer (the old Home's rows, without the
 approvals and questions a card already shows), the tasks being worked on, the
 finished and scheduled lists, and on a quiet day (nothing needs the customer
-and nothing new) one idea to start, with more behind "Another idea".
+and nothing new; a result already seen does not count) one idea to start, with
+more behind "Another idea".
 """
 
 from collections.abc import Sequence
@@ -17,7 +18,7 @@ from backend.api.features.onboarding_dump.models import SuggestedTask
 from backend.data.expert_task_models import ExpertTask
 
 from .card_copy import idea_ask
-from .cards import compose_cards
+from .cards import compose_cards, is_new_result
 from .deliveries import weeks_in_a_row
 from .models import (
     HomeFeed,
@@ -50,9 +51,9 @@ def compose_home_feed(
         task.id: task_view(task, inputs) for task in [*open_tasks, *finished_tasks]
     }
     open_views = [views[task.id] for task in open_tasks]
-    cards = compose_cards(open_tasks, finished_tasks, views, inputs)
+    cards = compose_cards(open_tasks, finished_tasks, views, inputs, now)
     rows = not_on_cards(attention, cards)
-    quiet = not cards and not rows
+    quiet = is_quiet(cards, rows)
     return HomeFeed(
         cards=cards,
         attention=rows,
@@ -64,6 +65,16 @@ def compose_home_feed(
         in_motion=_in_motion(open_views),
         finished=[views[task.id] for task in finished_tasks[:FINISHED_SHOWN]],
         scheduled=_scheduled(open_views, inputs, now),
+    )
+
+
+def is_quiet(
+    cards: Sequence[HomeTaskCard], attention: Sequence[HomeAttentionItem]
+) -> bool:
+    """Nothing needs the customer and nothing is new: the cards left, if
+    any, are results already seen."""
+    return not attention and not any(
+        card.kind != "result" or is_new_result(card) for card in cards
     )
 
 

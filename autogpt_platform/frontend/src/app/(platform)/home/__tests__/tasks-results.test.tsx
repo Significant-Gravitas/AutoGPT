@@ -125,6 +125,33 @@ describe("A finished task's result on Home", () => {
     ).toBeDefined();
   });
 
+  test("seen here, it stays even when the next read says it was seen and finished yesterday", async () => {
+    const lateLastNight = { ...agencies, finished_at: hoursAgo(17) };
+    const before = askCard("result", lateLastNight, resultCard.ask);
+    const after = askCard(
+      "result",
+      { ...lateLastNight, seen: true },
+      before.ask,
+    );
+    serveFeeds(homeFeed({ cards: [before] }), homeFeed({ cards: [after] }));
+    const seen = capturePosts(/\/api\/tasks\/[^/]+\/seen$/);
+    renderTasksFeed();
+
+    const card = await screen.findByRole("article", { name: before.ask });
+    expect(within(card).getByText("New")).toBeDefined();
+    await waitFor(() => expect(seen.urls).toHaveLength(1));
+
+    await refocus();
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("article", { name: before.ask })).queryByText(
+          "New",
+        ),
+      ).toBeNull(),
+    );
+    expect(seen.urls).toHaveLength(1);
+  });
+
   test("is still marked seen when the first report fails", async () => {
     serveFeeds(withResult);
     const seen: string[] = [];

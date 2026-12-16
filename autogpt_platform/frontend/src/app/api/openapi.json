@@ -32716,7 +32716,7 @@
           "new_results": {
             "type": "integer",
             "title": "New Results",
-            "description": "Result cards."
+            "description": "Result cards not seen yet."
           },
           "working": {
             "type": "integer",

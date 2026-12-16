@@ -19,7 +19,7 @@ from backend.api.features.onboarding_dump import suggested_tasks
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_models import ExpertTask, ExpertTaskEvent
 
-from .feed import compose_home_feed, to_ideas
+from .feed import compose_home_feed, is_quiet, to_ideas
 from .models import HomeFeed, HomeIdea, TaskDetail, TaskExpert, TaskView
 from .receipt import ReceiptReads, compose_receipt, read_receipt
 from .view_reads import load_inputs
@@ -76,7 +76,7 @@ async def load_home_feed(
         )
 
     feed = compose([])
-    quiet = not feed.cards and not feed.attention
+    quiet = is_quiet(feed.cards, feed.attention)
     ideas = (
         await _ideas(user_id, reads.people.experts)
         if quiet or (receipt is not None and receipt.is_empty)

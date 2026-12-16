@@ -17,7 +17,7 @@ from backend.copilot.tools.models import (
     ExpertOnboardingResponse,
     ExpertOnboardingStep,
 )
-from backend.data import expert_task_reads, expert_tasks
+from backend.data import expert_task_questions, expert_task_reads, expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
     new_expert,
@@ -451,7 +451,7 @@ async def test_the_questions_each_chat_last_asked_come_back_in_order(
     await _row(broken, 1, "tool", '{"type": "expert_onboarding", "steps": [')
     await _row(theirs, 1, "tool", _opening_card("Their question?"))
 
-    questions = await expert_task_reads.get_asked_questions(
+    questions = await expert_task_questions.get_asked_questions(
         user_id, [opening, asked_later, plain, broken, theirs]
     )
 
@@ -462,4 +462,4 @@ async def test_the_questions_each_chat_last_asked_come_back_in_order(
         ],
         asked_later: ["Which folder first?", "Which name?"],
     }
-    assert await expert_task_reads.get_asked_questions(user_id, []) == {}
+    assert await expert_task_questions.get_asked_questions(user_id, []) == {}

@@ -234,7 +234,7 @@ class TeamMemberState(BaseModel):
 
 class HomeFeedSummary(BaseModel):
     needs_you: int = Field(description="Cards that need the customer.")
-    new_results: int = Field(description="Result cards.")
+    new_results: int = Field(description="Result cards not seen yet.")
     working: int = Field(description="Tasks working now.")
     carrying_on: int = Field(
         default=0,

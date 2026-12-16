@@ -1,7 +1,7 @@
+import { format } from "date-fns";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { ExpertTaskStatus } from "../ExpertTaskCard/helpers";
 import type { TodoItem } from "../TaskProgressBar/helpers";
-import { formatWhen } from "../ToolChain/resultHelpers";
 import {
   currentLine,
   decisionOf,
@@ -27,12 +27,20 @@ export function cardFacts(
     result: resultOf(view),
     nextStep: nextStepOf(view),
     stuckReason: stuckReasonOf(view),
-    nextRun: view.next_run_at
-      ? formatWhen(new Date(view.next_run_at).toISOString())
-      : null,
+    nextRun: nextRunText(view.next_run_at),
     hasAsk: status === "needs_you" && hasWaitingApproval(view),
     unseenResult: status === "done" && !view.seen,
   };
+}
+
+/** A scheduled task's next run, as its card says it: the weekday, the date
+ *  and the time, "Fri, Dec 18, 8:00 AM". A no-break space keeps "8:00 AM"
+ *  on one line. Null when it is not known. */
+function nextRunText(value: Date | string | null | undefined) {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return format(date, "EEE, MMM d, h:mm\u00a0a");
 }
 
 /** What went wrong, for a stuck task: the action that failed, else the

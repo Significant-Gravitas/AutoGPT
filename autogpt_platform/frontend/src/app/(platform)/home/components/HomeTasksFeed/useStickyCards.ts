@@ -71,6 +71,7 @@ export function useStickyCards(feedCards: HomeTaskCard[] | undefined) {
       setSeenHere((prev) => toggle(prev, id, true));
     },
     wasSeenHere: (id: string) => seenHere.includes(id),
+    seenHere,
     markSkippedHere(id: string) {
       setSkippedHere((prev) => toggle(prev, id, true));
     },

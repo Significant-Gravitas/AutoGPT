@@ -22,7 +22,12 @@ import {
   toScheduledView,
   toStarterView,
 } from "./rowHelpers";
-import { finishedThisWeek, nextRunText, toDate } from "./timeHelpers";
+import {
+  finishedThisWeek,
+  finishedToday,
+  runText,
+  toDate,
+} from "./timeHelpers";
 import type { FeedCard } from "./useStickyCards";
 
 /** How often Home reads the feed: every minute, every 15 seconds while
@@ -44,6 +49,8 @@ interface ViewOptions {
   cards: FeedCard[];
   /** Cards the person skipped on this page, by their id there. */
   skippedHere: string[];
+  /** Results seen on this page, by their id there. */
+  seenHere: string[];
   ideaIndex: number;
   startingId: string | null;
   canStart: boolean;
@@ -52,13 +59,22 @@ interface ViewOptions {
 /** The feed as Home's cards draw it. No API type goes past this file. */
 export function toHomeTasksView(
   feed: HomeFeed,
-  { now, cards, skippedHere, ideaIndex, startingId, canStart }: ViewOptions,
+  {
+    now,
+    cards,
+    skippedHere,
+    seenHere,
+    ideaIndex,
+    startingId,
+    canStart,
+  }: ViewOptions,
 ): HomeTasksView {
   const ideas = feedIdeas(feed).map(toIdeaView);
   const firstVisit = isFirstVisit(feed) && ideas.length > 0;
   const skippedSibling = skippedSiblings(cards, skippedHere);
+  const shown = cards.filter(({ card }) => isShownToday(card, now, seenHere));
   const views = withDistinctLabels(
-    cards.map(({ card, answeredElsewhere }) => ({
+    shown.map(({ card, answeredElsewhere }) => ({
       ...toCardView(card, now),
       id: viewIdOf(card),
       skipped: Boolean(card.skipped) && !skippedSibling.has(viewIdOf(card)),
@@ -125,6 +141,15 @@ export function taskChatHref(task: Pick<TaskView, "id" | "session_id">) {
   return `${getChatHref(task.session_id)}#task-${task.id}`;
 }
 
+/** A result already seen stays for the calendar day it finished in (the
+ *  server sends those of the last day), and one seen on this page stays
+ *  until the person moves on; every other card shows. */
+function isShownToday(card: HomeTaskCard, now: Date, seenHere: string[]) {
+  if (card.kind !== "result" || !card.task.seen) return true;
+  if (seenHere.includes(viewIdOf(card))) return true;
+  return finishedToday(card.task.finished_at ?? card.created_at, now);
+}
+
 /** A card's id on the page. An ask that comes back later (a new question,
  *  a second stop) is a new card, never one already answered here. */
 export function viewIdOf(card: HomeTaskCard) {
@@ -183,7 +208,7 @@ function toTeamView(member: TeamMemberState, now: Date): HomeTeamMemberView {
     // What they are doing; else how much, when it is more than one task.
     line:
       member.line || (working > 1 ? `Working on ${working} tasks` : undefined),
-    nextRun: nextRunText(member.next_run_at, now),
+    nextRun: runText(member.next_run_at, now),
     counts: { working, scheduled: member.scheduled ?? 0 },
     working: (member.working_tasks ?? []).map((task) => ({
       id: task.id,

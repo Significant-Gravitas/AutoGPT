@@ -127,6 +127,10 @@ class TaskChat(BaseModel):
     question_options: list[str] = Field(default_factory=list)
     """The choices that question offered; empty when it offered none."""
     question_allow_multiple: bool = False
+    questions: list[str] = Field(default_factory=list)
+    """Each question of the chat's open ask, as asked, when Home read them:
+    an opening question card stores none on the chat, and several asked
+    together are stored joined."""
 
     @property
     def busy(self) -> bool:

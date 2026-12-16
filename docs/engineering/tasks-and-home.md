@@ -1632,8 +1632,8 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   (`get_subscription_trial`) is read alongside the tasks, and in a trial's
   last day so are the receipt's counts and lists (up to 50 finished and 50
   scheduled, whose views share the bulk reads above). Ideas are read only on
-  a quiet day (no card, no Needs you row) or for a receipt with nothing
-  done. A feed of 50 open tasks makes the same reads as one with a single
+  a quiet day (no card that asks or brings a new result, no Needs you row)
+  or for a receipt with nothing done. A feed of 50 open tasks makes the same reads as one with a single
   task. Code: `sources.py` reads the tasks, `receipt.py` the receipt's,
   `view_reads.py` what their views need besides them.
 - **Needs you rows.** `attention` holds the old Home's rows that no card
@@ -1644,7 +1644,7 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   approval or a question a card already shows is left out.
 - **Cards.** One card per ask: grouped approvals (same task, same subject,
   same park turn; never across tasks), a question, a sign-in (`setup`), a
-  stuck task, a new result. One approval asks its own headline ("OK to
+  stuck task, a result. One approval asks its own headline ("OK to
   create a library folder “Client notes”?"); a group names what it holds when
   the gate's table has a grouped wording for the tool
   (`gate/headline.group_ask`, looked up by the tool's name: "OK to create
@@ -1653,9 +1653,27 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   3?"; see "The words a card asks in" under Approvals). Order: what needs the person, the
   card holding up the most other waiting items first (approvals behind an
   open question in the same chat; the expert's other tasks waiting on a
-  sign-in), then the oldest; then new results, newest first; skipped cards
-  last, still shown and marked.
+  sign-in), then the oldest, skipped ones behind the rest, still shown and
+  marked; then new results, newest first; then results already seen,
+  newest first.
   A task whose chat runs a turn asks nothing.
+- **A question card leads with the question.** Its headline is the
+  question as the Expert asked it, the first when it asked several, and the
+  card is answered in the chat ("Answer in the chat"). The chat's stored
+  question cannot always say it: an opening question card stores none, and
+  several asked together are stored joined by "; ". For those chats only,
+  Home reads each chat's newest asking tool row (an opening question card
+  or `ask_question`'s; `data/expert_task_questions.py`, one query) and leads
+  with its first question. When that read fails or finds nothing, the card
+  says "I need your answer in the chat.".
+- **A seen result stays for the day.** A result is a card until it is
+  seen, and then for the rest of the day it finished in: the feed sends
+  seen results that finished in the last 26 hours (the longest calendar
+  day anywhere is 25), and Home keeps those that finished on the browser's
+  today. A task closed with nothing to show (seen the moment it finished)
+  is never a card. A seen result is news to nobody: it is not counted in
+  `summary.new_results` or the team row's new results, and a day whose only
+  cards are seen results is still a quiet day.
 - **Skip** marks the task and sends its card to the back until its chat's
   next turn; the task still waits and nothing else about it changes.
 - **The team row** has Otto and each hired expert with one state, the
@@ -1667,7 +1685,8 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   waits on the person or is stuck), the step in progress. The row puts needs you first, then new result, then
   working, as the cards come; scheduled and ready keep the roster's order.
   Each Expert carries the `job_title` the rest of the product shows.
-- **Quiet day.** With no card and no "Needs you" row, the feed carries one
+- **Quiet day.** With no card that asks or brings a new result, and no
+  "Needs you" row, the feed carries one
   idea (the first open suggested task, asked in the expert's voice) and up to
   three more behind "Another idea". `HomeIdea.ask` is the sentence stored with
   the idea, as written, else one worded from its title; `HomeIdea.gets` is
@@ -1872,11 +1891,16 @@ and asks for no tasks.
     the old Home's rows (approvals
     from workflows, paused Experts, credits) in one card under it
     (`FeedAttention`, which has no heading of its own). The count is the
-    decisions plus those rows.
-  - **Ready for you** ("2 new"): every new result at once
-    (`ReadyForYouSection`), one card per result in a grid, two columns from
-    780 px of Home's width and one below (the result card, below). Each cell
-    is its own size container.
+    decisions plus those rows. The decision sits in the grid Ready for you
+    uses (`CARD_GRID`): a card with work beside its ask spans both columns,
+    and one with nothing on its right takes one, as a lone result does, so
+    no card is stretched across Home with an empty half.
+  - **Ready for you** ("2 new"): every new result at once, then the results
+    already seen that finished today, without "New" (`ReadyForYouSection`),
+    one card per result in a grid, two columns from 780 px of Home's width
+    and one below (the result card, below). Each cell is its own size
+    container. The count says how many are new, and is left out when none
+    is.
   - **In motion** ("3 tasks"): one row per task being worked on
     (`InMotionList`, from the feed's `in_motion`): the Expert's face, the
     title, one plain line and, when the task has steps, a meter
@@ -1889,19 +1913,28 @@ and asks for no tasks.
     working on it.". A task whose decision is still on the page is left out
     (it shows under Needs you), and an ask answered on this page shows here
     with what the answer said until a read lists its task. The whole row
-    opens the task's chat at its card.
+    opens the task's chat at its card. Below 580 px of Home's width the
+    meter and its count go under the words, as wide as them, and the title
+    holds to two lines.
   - **Every week** ("2 tasks run on their own"): the scheduled tasks as the
     same rows (`EveryWeekList`): "Riley. Runs on its own." (or its standing
     line), plus "Delivered 3 weeks in a row." only when `weeks_in_a_row` is 2
-    or more, and the next run in grey at the end of the row ("Mon, 8:00 AM",
-    "Dec 14, 8:00 AM" past the week; nothing when it is not known). The row
-    opens the task's chat.
+    or more, and the next run in grey at the end of the row ("Today, 8:00
+    AM" on the day, "Fri, 8:00 AM" within the week, "Dec 14, 8:00 AM" past
+    it; nothing when it is not known). Every next run on Home is worded so
+    (`timeHelpers.runText`): the team row says "Fri, 8:00 AM" with no
+    "Next", and the teammate's and the always-on sheets end their rows the
+    same way. The chat's Scheduled card adds the date: "Next run Fri, Dec
+    18, 8:00 AM. Nothing to do until then.". The row opens the task's chat.
   Then Your team, also a section. The trial receipt keeps leading under the
   heading in a trial's last day: while it shows, the sections wait behind
   it (one primary button on the screen) except the old Home's rows, which
   stay in Needs you under it; once it is kept or set aside the sections
   follow. The first visit's starters lead instead when there is no task at
-  all, and the quiet day's idea shows only when every section is empty.
+  all, and the quiet day's idea shows only when nothing needs the person,
+  nothing is new, in motion or repeating (results already seen may still
+  show under Ready for you). Its "Yes, start" and "Another idea" are as
+  wide as their words, as on every other card.
   Under the team row, "N tasks finished this week" stays; the always-on link
   goes, since Every week lists them (it stays while the receipt leads, as
   the way into the receipt's list below 580 px).
@@ -1956,8 +1989,8 @@ and asks for no tasks.
   shows a question's draft above its choices.
 - **The result card** (`ResultCard`) follows the mock's Ready for you, in
   one column with no work pane: the Expert (a 40 px face) with "New" at the
-  end of the byline as the info dot and a grey word (`NewMark`, never a
-  pill, and never "Skipped": results are not skipped); the lead as the
+  end of the byline, until it is seen, as the info dot and a grey word
+  (`NewMark`, never a pill, and never "Skipped": results are not skipped); the lead as the
   card's h4 in the `h5` style, which is the server's `result_lead` (the
   Expert's conclusion, else its result line, else "I finished “…”.", sent as the
   card's ask); what the answered actions came to as one grey line when any
@@ -2091,11 +2124,14 @@ and asks for no tasks.
   through the chat card's `useSeenWhenShown`; once per card; with no
   IntersectionObserver it counts as shown when drawn), and when it is opened
   from Home: "Open in chat" on the card, its row under "New" in a
-  teammate's sheet, or its file. A result seen here stays on screen for the
-  visit when a read drops it. A result
-  that leaves the feed because it was seen somewhere else (the chat, an
-  email) leaves quietly: it is not counted in the "N done" chip and not
-  said to be "Answered elsewhere", which is for asks.
+  teammate's sheet, or its file. A result seen before is not reported shown
+  or marked again. A seen result stays under Ready for you for the day it
+  finished in, after the new ones, without "New", and counts as new nowhere
+  (the heading, the section's count, the team row, the teammate's "New").
+  A result seen here stays on screen for the visit even when a read drops
+  it. A result that leaves the feed (its day is over) leaves quietly: it
+  is not counted in the "N done" chip and not said to be "Answered
+  elsewhere", which is for asks.
 - **While someone works** In motion lists the work and no idea is offered,
   though the feed may carry one. Home reads the feed every 15 seconds while
   someone works, every 5 while a task carries an answer in flight, and every

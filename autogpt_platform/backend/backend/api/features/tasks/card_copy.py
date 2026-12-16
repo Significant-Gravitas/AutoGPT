@@ -10,7 +10,7 @@ from backend.copilot.tasks.level1 import PAUSED, QUESTION
 from backend.copilot.tasks.words import fallback_result, lower_first
 from backend.copilot.turn_pause import PauseReason, TurnPause
 from backend.data.expert_task_models import ExpertTask
-from backend.data.expert_task_reads import AskingText
+from backend.data.expert_task_reads import AskingText, TaskChat
 
 from .answered import TaskAnswered
 from .models import ApprovalPart, HomeCardKind, TaskView
@@ -73,6 +73,18 @@ def stuck_ask(task: ExpertTask) -> str:
     if step:
         return f"I got stuck at “{step}”. Can you take a look?"
     return "I got stuck and stopped. Can you take a look?"
+
+
+def question_headline(chat: TaskChat) -> str | None:
+    """What a question card leads with: the first question the chat asked,
+    as asked, when its questions are known and agree with the open ask;
+    else the open ask as stored. None when the chat asks nothing known."""
+    first = chat.questions[0] if chat.questions else None
+    if chat.question is None:
+        return first
+    if first is not None and "; ".join(chat.questions) == chat.question:
+        return first
+    return chat.question
 
 
 def waiting_ask(waiting_on: str | None) -> str:

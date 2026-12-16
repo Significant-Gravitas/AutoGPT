@@ -10,7 +10,8 @@ interface Props {
 }
 
 /** In motion: one row per task being worked on, with what its Expert is
- *  doing and, when it has steps, how far they have got. */
+ *  doing and, when it has steps, how far they have got: beside the words,
+ *  or under them, full width, on a phone. */
 export function InMotionList({ tasks, onOpen }: Props) {
   const baseId = useId();
   return (
@@ -24,6 +25,7 @@ export function InMotionList({ tasks, onOpen }: Props) {
             title={task.title}
             line={task.line}
             titleId={titleId}
+            endUnder
             onOpen={onOpen && task.sessionId ? () => onOpen(task) : undefined}
             end={
               task.progress ? (

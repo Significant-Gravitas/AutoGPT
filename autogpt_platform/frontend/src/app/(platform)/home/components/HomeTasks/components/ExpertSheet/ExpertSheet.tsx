@@ -15,6 +15,7 @@ import type {
   HomeWorkingTaskView,
 } from "../../types";
 import type { HomeTaskCardHandlers } from "../../handlerTypes";
+import { isNewResult } from "../../helpers";
 import { useSheetSide } from "../../useSheetSide";
 import { AskCard } from "../AskCard/AskCard";
 import { ExpertFace } from "../ExpertByline/ExpertByline";
@@ -38,7 +39,8 @@ interface Props {
   onCloseAutoFocus: (event: Event) => void;
 }
 
-/** One teammate's tasks: what needs you, new results, what is scheduled. */
+/** One teammate's tasks: what needs you, new results, what is scheduled.
+ *  A result seen before is under what they finished, not New. */
 export function ExpertSheet({
   member,
   cards,
@@ -54,7 +56,7 @@ export function ExpertSheet({
 }: Props) {
   const expert = member?.expert;
   const asks = cards.filter((card) => card.kind !== "result");
-  const results = cards.filter((card) => card.kind === "result");
+  const results = cards.filter(isNewResult);
   const working = workingRows(member);
   const isFree =
     !asks.length &&
