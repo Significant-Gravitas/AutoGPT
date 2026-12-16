@@ -117,3 +117,41 @@ async def test_cancel_enrichment_escapes_ids():
         webset_id="ws_needlepoint_q4%3Ftab%3Dreadme", limit=100
     )
     assert outputs["status"] == "canceled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dot_id", [".", ".."])
+@pytest.mark.parametrize(
+    "block,method",
+    [
+        (ExaGetEnrichmentBlock, "get"),
+        (ExaDeleteEnrichmentBlock, "delete"),
+        (ExaCancelEnrichmentBlock, "cancel"),
+    ],
+)
+async def test_dot_segment_enrichment_id_is_rejected(block, method, dot_id):
+    # quote() leaves "." / ".." unchanged and HTTP clients normalize them
+    # away, so an unrejected ".." would retarget e.g. Delete Enrichment at
+    # the delete-webset route. The SDK must never be called.
+    aexa = _mock_exa()
+    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
+        with pytest.raises(ValueError, match="not a valid path segment"):
+            await collect_outputs(
+                block(), webset_id="ws_needlepoint_q4", enrichment_id=dot_id
+            )
+
+    getattr(aexa.websets.enrichments, method).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dot_segment_webset_id_is_rejected():
+    aexa = _mock_exa()
+    with patch("backend.blocks.exa.websets_enrichment.AsyncExa", return_value=aexa):
+        with pytest.raises(ValueError, match="not a valid path segment"):
+            await collect_outputs(
+                ExaDeleteEnrichmentBlock(),
+                webset_id="..",
+                enrichment_id="enr_floss_colors",
+            )
+
+    aexa.websets.enrichments.delete.assert_not_awaited()
