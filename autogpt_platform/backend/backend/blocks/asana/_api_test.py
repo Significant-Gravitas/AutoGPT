@@ -7,10 +7,14 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from pydantic import ValidationError
 
-from backend.blocks.asana._api import AsanaClient, AsanaError
+from backend.blocks.asana._api import TASK_FIELDS, AsanaClient, AsanaError
 from backend.blocks.asana._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.asana._oauth import AsanaOAuthHandler
-from backend.blocks.asana.task_lists import AsanaSearchTasksBlock, search_filters
+from backend.blocks.asana.task_lists import (
+    AsanaListTasksBlock,
+    AsanaSearchTasksBlock,
+    search_filters,
+)
 from backend.blocks.asana.tasks import (
     AsanaCreateTaskBlock,
     AsanaUpdateTaskBlock,
@@ -20,7 +24,7 @@ from backend.blocks.asana.tasks import (
 from backend.copilot.tools.utils import credential_rejection_status
 from backend.sdk import OAuth2Credentials, SecretStr
 from backend.util import json
-from backend.util.request import HTTPServerError
+from backend.util.request import HTTPClientError, HTTPServerError
 
 API = "https://app.asana.com/api/1.0"
 
@@ -175,6 +179,22 @@ async def test_list_tasks_includes_completed_ones_only_when_asked():
 
 
 @pytest.mark.parametrize(
+    "fields, says",
+    [
+        ({"assignee": "me"}, "needs a workspace ID too"),
+        ({"workspace_id": "401"}, "Give a project ID"),
+    ],
+    ids=["person-without-workspace", "workspace-alone"],
+)
+async def test_list_tasks_says_what_is_missing(fields, says):
+    data = AsanaListTasksBlock.Input(credentials=TEST_CREDENTIALS_INPUT, **fields)
+
+    with pytest.raises(ValueError, match=says):
+        async for _ in AsanaListTasksBlock().run(data, credentials=TEST_CREDENTIALS):
+            pass
+
+
+@pytest.mark.parametrize(
     "call, says",
     [
         (lambda c: c.get_task("../users/me"), "digits only"),
@@ -252,6 +272,18 @@ async def test_search_on_a_free_plan_says_it_needs_a_paid_one():
 
     with pytest.raises(AsanaError, match="paid Asana plan"):
         await client.search_tasks("401", {"text": "venue"}, 20)
+
+
+async def test_search_asks_for_the_limit_and_the_task_fields():
+    client, request = _client(_response(200, {"data": []}))
+
+    await client.search_tasks("401", {"text": "venue"}, 20)
+
+    assert request.await_args.kwargs["params"] == {
+        "text": "venue",
+        "opt_fields": TASK_FIELDS,
+        "limit": "20",
+    }
 
 
 async def test_a_bad_request_keeps_asanas_reason():
@@ -430,14 +462,7 @@ async def test_sign_in_stores_the_refresh_token_and_the_users_email():
 
 
 async def test_a_refresh_without_a_new_refresh_token_keeps_the_old_one():
-    old = OAuth2Credentials(
-        provider="asana",
-        access_token=SecretStr("a0"),
-        refresh_token=SecretStr("r0"),
-        access_token_expires_at=0,
-        scopes=["tasks:read"],
-        username="robin@example.com",
-    )
+    old = _signed_in()
     tokens = {"access_token": "a1", "expires_in": 3600, "token_type": "bearer"}
     transport = Mock(post=AsyncMock(return_value=_response(200, tokens)))
     with patch("backend.blocks.asana._oauth.Requests", return_value=transport):
@@ -448,3 +473,30 @@ async def test_a_refresh_without_a_new_refresh_token_keeps_the_old_one():
     assert refreshed.refresh_token is not None
     assert refreshed.refresh_token.get_secret_value() == "r0"
     assert refreshed.username == "robin@example.com"
+
+
+@pytest.mark.parametrize(
+    "status, error",
+    [(400, HTTPClientError), (503, HTTPServerError)],
+    ids=["refused", "outage"],
+)
+async def test_a_failed_refresh_keeps_its_status_and_kind(status, error):
+    reply = _response(status, {"error": "invalid_grant"})
+    transport = Mock(post=AsyncMock(return_value=reply))
+    with patch("backend.blocks.asana._oauth.Requests", return_value=transport):
+        with pytest.raises((HTTPClientError, HTTPServerError)) as caught:
+            await _oauth_handler().refresh_tokens(_signed_in())
+
+    assert type(caught.value) is error
+    assert caught.value.status_code == status
+
+
+def _signed_in() -> OAuth2Credentials:
+    return OAuth2Credentials(
+        provider="asana",
+        access_token=SecretStr("a0"),
+        refresh_token=SecretStr("r0"),
+        access_token_expires_at=0,
+        scopes=["tasks:read"],
+        username="robin@example.com",
+    )

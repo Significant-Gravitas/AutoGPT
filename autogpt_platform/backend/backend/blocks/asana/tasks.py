@@ -11,7 +11,7 @@ from backend.sdk import (
     SchemaField,
 )
 
-from ._api import AsanaClient, AsanaTask, _gid
+from ._api import AsanaClient, AsanaTask, checked_gid
 from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -35,7 +35,7 @@ TEST_TASK = AsanaTask(
 
 
 class AsanaCreateTaskBlock(Block):
-    """Create a task in an Asana project, or in a workspace's My Tasks."""
+    """Create a task in an Asana project, or in a workspace with no project."""
 
     class Input(BlockSchemaInput):
         credentials: AsanaCredentialsInput = asana.credentials_field(
@@ -73,7 +73,8 @@ class AsanaCreateTaskBlock(Block):
             id="0beb1bba-8170-4f59-89ac-722b9476da2c",
             description=(
                 "Create an Asana task with a title, description, assignee and due "
-                "date, in a project (and section) or in a workspace."
+                "date, in a project (and section) or in a workspace. A task in no "
+                "project is private to you and its assignee."
             ),
             categories={BlockCategory.PRODUCTIVITY},
             input_schema=AsanaCreateTaskBlock.Input,
@@ -138,7 +139,7 @@ def create_task_fields(data: AsanaCreateTaskBlock.Input) -> dict[str, Any]:
         raise ValueError("A section belongs to a project: give its project ID too.")
     if data.section_id:
         # The move into the section comes after the create, so check its ID first.
-        _gid(data.section_id)
+        checked_gid(data.section_id)
     fields = task_fields(data.name, data.notes, data.assignee, data.due_on)
     if data.project_id:
         fields["projects"] = [data.project_id]

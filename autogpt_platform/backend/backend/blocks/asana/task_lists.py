@@ -100,8 +100,13 @@ class AsanaListTasksBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: AsanaCredentials, **kwargs
     ) -> BlockOutput:
-        has_person = input_data.assignee and input_data.workspace_id
-        if not (input_data.project_id or input_data.section_id or has_person):
+        place = input_data.project_id or input_data.section_id
+        if input_data.assignee and not place and not input_data.workspace_id:
+            raise ValueError(
+                "Listing a person's tasks needs a workspace ID too, from List Asana "
+                "Workspaces."
+            )
+        if not (place or (input_data.assignee and input_data.workspace_id)):
             raise ValueError(
                 "Give a project ID, a section ID, or an assignee and a workspace ID."
             )

@@ -104,7 +104,7 @@ class AsanaClient:
     async def list_users(self, workspace_id: str, limit: int) -> list[AsanaUser]:
         # This endpoint documents no page size; it returns up to 2,000 users.
         return await self._list(
-            f"/workspaces/{_gid(workspace_id)}/users",
+            f"/workspaces/{checked_gid(workspace_id)}/users",
             AsanaUser,
             limit,
             {"opt_fields": "name,email"},
@@ -118,12 +118,15 @@ class AsanaClient:
         if not include_archived:
             params["archived"] = "false"
         return await self._list(
-            f"/workspaces/{_gid(workspace_id)}/projects", AsanaProject, limit, params
+            f"/workspaces/{checked_gid(workspace_id)}/projects",
+            AsanaProject,
+            limit,
+            params,
         )
 
     async def list_sections(self, project_id: str, limit: int) -> list[AsanaSection]:
         return await self._list(
-            f"/projects/{_gid(project_id)}/sections",
+            f"/projects/{checked_gid(project_id)}/sections",
             AsanaSection,
             limit,
             {"opt_fields": "name"},
@@ -151,9 +154,9 @@ class AsanaClient:
             # "Incomplete, or completed since now" leaves only the open tasks.
             params["completed_since"] = datetime.now(UTC).isoformat()
         if section_id:
-            path = f"/sections/{_gid(section_id)}/tasks"
+            path = f"/sections/{checked_gid(section_id)}/tasks"
         elif project_id:
-            path = f"/projects/{_gid(project_id)}/tasks"
+            path = f"/projects/{checked_gid(project_id)}/tasks"
         else:
             path = "/tasks"
             params |= {"assignee": assignee, "workspace": workspace_id}
@@ -165,14 +168,14 @@ class AsanaClient:
         """Asana's task search, which only premium workspaces may call."""
         body = await self._request(
             "GET",
-            f"/workspaces/{_gid(workspace_id)}/tasks/search",
+            f"/workspaces/{checked_gid(workspace_id)}/tasks/search",
             params={**filters, "opt_fields": TASK_FIELDS, "limit": str(limit)},
         )
         return _items(body, AsanaTask)
 
     async def list_subtasks(self, task_id: str, limit: int) -> list[AsanaTask]:
         return await self._list(
-            f"/tasks/{_gid(task_id)}/subtasks",
+            f"/tasks/{checked_gid(task_id)}/subtasks",
             AsanaTask,
             limit,
             {"opt_fields": TASK_FIELDS},
@@ -180,7 +183,7 @@ class AsanaClient:
 
     async def get_task(self, task_id: str) -> AsanaTask:
         body = await self._request(
-            "GET", f"/tasks/{_gid(task_id)}", params={"opt_fields": TASK_FIELDS}
+            "GET", f"/tasks/{checked_gid(task_id)}", params={"opt_fields": TASK_FIELDS}
         )
         return _item(body, AsanaTask)
 
@@ -197,7 +200,7 @@ class AsanaClient:
     async def create_subtask(self, parent_id: str, fields: dict[str, Any]) -> AsanaTask:
         body = await self._request(
             "POST",
-            f"/tasks/{_gid(parent_id)}/subtasks",
+            f"/tasks/{checked_gid(parent_id)}/subtasks",
             params={"opt_fields": TASK_FIELDS},
             data=fields,
             once=True,
@@ -208,7 +211,7 @@ class AsanaClient:
         # Retried: setting the same fields twice leaves the same task.
         body = await self._request(
             "PUT",
-            f"/tasks/{_gid(task_id)}",
+            f"/tasks/{checked_gid(task_id)}",
             params={"opt_fields": TASK_FIELDS},
             data=fields,
         )
@@ -217,7 +220,7 @@ class AsanaClient:
     async def add_comment(self, task_id: str, text: str) -> AsanaComment:
         body = await self._request(
             "POST",
-            f"/tasks/{_gid(task_id)}/stories",
+            f"/tasks/{checked_gid(task_id)}/stories",
             params={"opt_fields": "text,created_at,created_by.name"},
             data={"text": text},
             once=True,
@@ -227,7 +230,9 @@ class AsanaClient:
     async def add_task_to_section(self, section_id: str, task_id: str) -> None:
         # Retried: a second add leaves the task in the same section.
         await self._request(
-            "POST", f"/sections/{_gid(section_id)}/addTask", data={"task": task_id}
+            "POST",
+            f"/sections/{checked_gid(section_id)}/addTask",
+            data={"task": task_id},
         )
 
     async def _list(
@@ -249,7 +254,7 @@ class AsanaClient:
                 await self._request("GET", path, params=page_params)
             )
             items.extend(model.model_validate(item) for item in page.data)
-            # Asana sends next_page only with a full page; stop on an empty one.
+            # Stop on an empty page even if Asana still sends a next_page.
             if not page.data or len(items) >= limit or page.next_page is None:
                 return items[:limit]
             offset = {"offset": page.next_page.offset}
@@ -279,7 +284,7 @@ class AsanaClient:
         raise AsanaError(message, response.status)
 
 
-def _gid(value: str) -> str:
+def checked_gid(value: str) -> str:
     """An ID from block input, checked before it goes into a URL path."""
     if not _GID.fullmatch(value):
         raise ValueError(f"Asana IDs are digits only, so {value[:40]!r} is not one.")

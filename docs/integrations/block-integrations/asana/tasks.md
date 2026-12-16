@@ -79,7 +79,7 @@ Break a task into steps, such as one subtask per supplier to chase.
 ## Asana Create Task
 
 ### What it is
-Create an Asana task with a title, description, assignee and due date, in a project (and section) or in a workspace.
+Create an Asana task with a title, description, assignee and due date, in a project (and section) or in a workspace. A task in no project is private to you and its assignee.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
