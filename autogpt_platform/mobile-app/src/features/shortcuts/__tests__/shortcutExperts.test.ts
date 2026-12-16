@@ -12,6 +12,16 @@ let mockSession: string | null = "session-a";
 
 jest.mock("@/lib/auth/token", () => ({ sessionMark: () => mockSession }));
 
+jest.mock("expo", () => ({
+  requireOptionalNativeModule: () => ({
+    writeSnapshot: async (text: string) => {
+      mockWrite(text);
+      await mockWriteGate;
+      mockFiles.set(URI, text);
+    },
+  }),
+}));
+
 jest.mock("expo-file-system", () => ({
   Paths: { document: "file:///documents" },
   File: function File(dir: string, name: string) {
@@ -19,11 +29,6 @@ jest.mock("expo-file-system", () => ({
     return {
       get exists() {
         return mockFiles.has(uri);
-      },
-      write: async (text: string) => {
-        mockWrite(text);
-        await mockWriteGate;
-        mockFiles.set(uri, text);
       },
       delete: () => mockFiles.delete(uri),
     };

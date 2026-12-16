@@ -55,13 +55,13 @@ export function useHomeScreen() {
   const linked = useHeldPrompt();
   const files = useAttachments(null);
   const [appliedLinkID, setAppliedLinkID] = useState<number | null>(null);
-  const [draft, setDraft] = useState<{ key: number; text: string; dictate: boolean } | null>(
+  const [draft, setDraft] = useState<{ key: number; text: string } | null>(
     null,
   );
   if (linked && linked.id !== appliedLinkID) {
     setAppliedLinkID(linked.id);
     setSelectedID(linked.expertID);
-    setDraft({ key: linked.id, text: linked.text, dictate: linked.dictate });
+    setDraft({ key: linked.id, text: linked.text });
     files.clear();
     setError(null);
   }

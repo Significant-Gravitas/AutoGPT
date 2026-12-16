@@ -15,7 +15,7 @@ jest.mock("expo-router", () => ({
   router: { navigate: jest.fn(), push: jest.fn() },
 }));
 jest.mock("@/lib/session", () => ({
-  queryClient: { invalidateQueries: jest.fn() },
+  queryClient: { cancelQueries: jest.fn(async () => {}), invalidateQueries: jest.fn() },
   isSessionGone: () => false,
   signOut: jest.fn(),
 }));
@@ -52,26 +52,34 @@ jest.mock("@/features/chat/useAttachments", () => ({
 }));
 // Stands in for the composer: shows the text it starts with, and whether it listens.
 jest.mock("@/features/chat/components/Composer", () => {
+  const { useEffect, useState } = jest.requireActual<typeof import("react")>("react");
   const { Pressable, Text, TextInput, View } =
     jest.requireActual<typeof import("react-native")>("react-native");
   return {
     Composer: ({
       initialText,
-      startsDictating,
+      shouldStartDictation,
       onSend,
     }: {
       initialText?: string;
-      startsDictating?: boolean;
+      shouldStartDictation?: () => boolean;
       onSend: (text: string) => Promise<boolean>;
-    }) => (
-      <View>
-        <TextInput accessibilityLabel="Message" value={initialText ?? ""} />
-        {startsDictating ? <Text>Listening</Text> : null}
-        <Pressable accessibilityRole="button" onPress={() => void onSend(initialText ?? "")}>
-          <Text>Send</Text>
-        </Pressable>
-      </View>
-    ),
+    }) => {
+      const [text] = useState(initialText ?? "");
+      const [listening, setListening] = useState(false);
+      useEffect(() => {
+        if (shouldStartDictation?.()) setListening(true);
+      }, [shouldStartDictation]);
+      return (
+        <View>
+          <TextInput accessibilityLabel="Message" value={text} />
+          {listening ? <Text>Listening</Text> : null}
+          <Pressable accessibilityRole="button" onPress={() => void onSend(text)}>
+            <Text>Send</Text>
+          </Pressable>
+        </View>
+      );
+    },
   };
 });
 jest.mock("@/lib/api/chat", () => ({
@@ -200,6 +208,11 @@ test("the Start Dictation action opens an empty composer that is listening", asy
   expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
   expect(screen.getByLabelText("Message")).toHaveDisplayValue("");
   expect(screen.getByText("Listening")).toBeOnTheScreen();
+
+  await cleanup();
+  await renderHome();
+  expect(await screen.findByText("Talking to Mina")).toBeOnTheScreen();
+  expect(screen.queryByText("Listening")).toBeNull();
 });
 
 test("dictate=1 from any other app keeps the text but never starts the microphone", async () => {
@@ -234,4 +247,21 @@ test("sending goes to the linked expert, and the link is spent", async () => {
   await renderHome();
   expect(await screen.findByText("Talking to Otto")).toBeOnTheScreen();
   expect(screen.queryByDisplayValue("Book the flights")).toBeNull();
+});
+
+test("a send that finishes after a new prompt leaves the new draft held", async () => {
+  let finish = () => {};
+  jest.mocked(startChat).mockReturnValueOnce(new Promise<void>((resolve) => {
+    finish = resolve;
+  }));
+  openLink("autogpt-app://prompt?text=First");
+  await renderHome();
+  await fireEvent.press(screen.getByRole("button", { name: "Send" }));
+  await act(async () => {
+    openLink("autogpt-app://prompt?text=Second");
+    finish();
+  });
+  await cleanup();
+  await renderHome();
+  expect(screen.getByDisplayValue("Second")).toBeOnTheScreen();
 });

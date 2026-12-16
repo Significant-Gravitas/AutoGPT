@@ -1,3 +1,4 @@
+import { requireOptionalNativeModule } from "expo";
 import { File, Paths } from "expo-file-system";
 import { hashKey, type QueryClient } from "@tanstack/react-query";
 import { Platform } from "react-native";
@@ -12,6 +13,9 @@ import { sessionMark } from "@/lib/auth/token";
 // gives it complete file protection, so it can't be read while locked.
 const FILE_NAME = "shortcut-experts.json";
 const EXPERTS_HASH = hashKey(expertKeys.list);
+const native = requireOptionalNativeModule<{
+  writeSnapshot(json: string): Promise<void>;
+}>("AutoGPTShortcutExperts");
 
 let lastWritten: string | null = null;
 // Bumped at every sign-out: a write queued before one never lands after it.
@@ -47,6 +51,7 @@ export function shortcutExpertsJSON(experts: Expert[]) {
 }
 
 function write(experts: Expert[]) {
+  if (!native) return;
   const json = shortcutExpertsJSON(experts);
   const mark = sessionMark();
   // No session: a fetch that finished after a sign-out.
@@ -56,7 +61,7 @@ function write(experts: Expert[]) {
   enqueue(async () => {
     if (startedIn !== epoch || sessionMark() !== mark) return;
     try {
-      await file().write(json);
+      await native.writeSnapshot(json);
     } catch {
       // The actions keep the last list; the next fetch tries again.
       if (startedIn === epoch) lastWritten = null;

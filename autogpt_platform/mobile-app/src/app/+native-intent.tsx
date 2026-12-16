@@ -19,7 +19,8 @@ export function redirectSystemPath({ path }: { path: string; initial: boolean })
     const dictate = link.dictate && !!dictationToken && takeDictationMarker(dictationToken);
     holdPrompt({ ...link, dictate });
     // Home checks the expert against a list fetched after the link came in.
-    void queryClient.invalidateQueries({ queryKey: expertKeys.list });
+    const teamQuery = { queryKey: expertKeys.list, exact: true };
+    void queryClient.cancelQueries(teamQuery).then(() => queryClient.invalidateQueries(teamQuery));
     return "/";
   } catch {
     return path;

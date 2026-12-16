@@ -28,7 +28,7 @@ interface Props {
   /** Starts the field with this text, focused, ready to finish and send. */
   initialText?: string;
   /** Starts listening as soon as it opens, as a dictation shortcut asks. */
-  startsDictating?: boolean;
+  shouldStartDictation?: () => boolean;
 }
 
 export function Composer({
@@ -42,7 +42,7 @@ export function Composer({
   onRemoveAttachment,
   onRetryAttachment,
   initialText,
-  startsDictating,
+  shouldStartDictation,
 }: Props) {
   const styles = useStyles();
   const scheme = useScheme();
@@ -56,7 +56,7 @@ export function Composer({
     onText: (dictated) => setText((prev) => appendDictation(prev, dictated)),
   });
   useMountEffect(() => {
-    if (startsDictating) void dictation.start();
+    if (shouldStartDictation?.()) void dictation.start();
   });
   const hasReadyFile = attachments.some((item) => item.status === "ready");
   // The main button dictates until there is something to send.

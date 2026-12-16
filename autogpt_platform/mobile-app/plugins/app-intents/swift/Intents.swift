@@ -8,7 +8,7 @@ struct SendMessageIntent: AppIntent {
   )
   static let openAppWhenRun = true
   // Its parameters list your team, so never on a locked phone.
-  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
   @Parameter(title: "To", requestValueDialog: "Who is it for?")
   var expert: ExpertEntity
@@ -22,7 +22,7 @@ struct SendMessageIntent: AppIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult {
-    await PromptLink.open(expertID: expert.id, text: message, dictate: false)
+    try await PromptLink.open(expertID: expert.id, text: message, dictate: false)
     return .result()
   }
 }
@@ -34,7 +34,7 @@ struct StartDictationIntent: AppIntent {
   )
   static let openAppWhenRun = true
   // Its parameters list your team, so never on a locked phone.
-  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
   @Parameter(title: "To")
   var expert: ExpertEntity?
@@ -45,7 +45,7 @@ struct StartDictationIntent: AppIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult {
-    await PromptLink.open(expertID: expert?.id, text: "", dictate: true)
+    try await PromptLink.open(expertID: expert?.id, text: "", dictate: true)
     return .result()
   }
 }
@@ -56,7 +56,7 @@ struct ListExpertsIntent: AppIntent {
     "Lists the experts on your team, to pick one for Send Message."
   )
   // Names and roles are not for a locked phone.
-  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+  static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
   func perform() async throws -> some IntentResult & ReturnsValue<[ExpertEntity]> & ProvidesDialog {
     let experts = ExpertStore.load()

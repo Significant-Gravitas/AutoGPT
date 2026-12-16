@@ -29,6 +29,19 @@ const DICTATION_OPTIONS: RecordingOptions = {
 
 type Phase = "idle" | "recording" | "transcribing";
 
+let audioOwner: symbol | null = null;
+let audioMode = Promise.resolve();
+
+function setRecordingMode(allowsRecording: boolean) {
+  const change = audioMode.then(() =>
+    setAudioModeAsync(
+      allowsRecording ? { allowsRecording, playsInSilentMode: true } : { allowsRecording },
+    ),
+  );
+  audioMode = change.catch(() => undefined);
+  return change;
+}
+
 interface Args {
   /** The field's text, sent as context so names come out spelled the same. */
   getDraft: () => string;
@@ -43,6 +56,7 @@ export function useDictation({ getDraft, onText }: Args) {
   const phaseRef = useRef<Phase>("idle");
   const isAudioBusy = useRef(false);
   const isMounted = useRef(true);
+  const owner = useRef(Symbol("dictation"));
   const autoStop = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   function setPhase(next: Phase) {
@@ -61,7 +75,10 @@ export function useDictation({ getDraft, onText }: Args) {
     } catch {
       // Already stopped or released.
     }
-    await setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
+    if (audioOwner === owner.current) {
+      audioOwner = null;
+      await setRecordingMode(false).catch(() => undefined);
+    }
   }
 
   async function start() {
@@ -75,9 +92,14 @@ export function useDictation({ getDraft, onText }: Args) {
         setError(MIC_DENIED_MESSAGE);
         return;
       }
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      audioOwner = owner.current;
+      await setRecordingMode(true);
       await recorder.prepareToRecordAsync();
-      if (!isMounted.current || AppState.currentState === "background") {
+      if (
+        !isMounted.current ||
+        audioOwner !== owner.current ||
+        AppState.currentState === "background"
+      ) {
         await stopRecorder();
         return;
       }

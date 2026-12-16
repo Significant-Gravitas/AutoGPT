@@ -26,7 +26,7 @@ afterEach(async () => {
 });
 
 test("a composer opened by a dictation shortcut starts listening at once", async () => {
-  await render(<Composer onSend={() => true} startsDictating />);
+  await render(<Composer onSend={() => true} shouldStartDictation={() => true} />);
 
   expect(mockStart).toHaveBeenCalledTimes(1);
 });

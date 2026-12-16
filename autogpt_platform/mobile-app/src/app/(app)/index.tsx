@@ -7,11 +7,13 @@ import { HomeRows } from "@/features/home/components/HomeRows";
 import { HomeViewed } from "@/features/home/components/HomeViewed";
 import { RecipientPicker } from "@/features/home/components/RecipientPicker";
 import { useHomeScreen } from "@/features/home/useHomeScreen";
+import { takeHeldDictation } from "@/features/promptLink/heldPrompt";
 import { UsageDataSheet } from "@/features/settings/components/UsageDataSheet";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
 
 export default function HomeScreen() {
   const home = useHomeScreen();
+  const draft = home.draft;
   const styles = useStyles();
   const colors = useColors();
 
@@ -64,9 +66,9 @@ export default function HomeScreen() {
           </Text>
         ) : null}
         <Composer
-          key={home.draft?.key ?? "home"}
-          initialText={home.draft?.text}
-          startsDictating={home.draft?.dictate}
+          key={draft?.key ?? "home"}
+          initialText={draft?.text}
+          shouldStartDictation={draft ? () => takeHeldDictation(draft.key) : undefined}
           onSend={home.submit}
           isDisabled={home.isStarting}
           placeholder={home.placeholder}

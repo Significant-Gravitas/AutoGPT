@@ -12,6 +12,7 @@ export interface HeldPrompt extends PromptLink {
 
 let held: HeldPrompt | null = null;
 let lastID = 0;
+let lastDictationID: number | undefined;
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -44,4 +45,10 @@ export function useHeldPrompt() {
 
 export function getHeldPrompt() {
   return held;
+}
+
+export function takeHeldDictation(id: number) {
+  if (!held?.dictate || held.id !== id || lastDictationID === id) return false;
+  lastDictationID = id;
+  return true;
 }
