@@ -28,12 +28,18 @@ _TEST_USER_ID = "test-user-run-block"
 
 
 @pytest.fixture(autouse=True)
-def _no_pending_reviews():
-    """No test here seeds a review; unstubbed, this lookup is an RPC to a database
-    manager that only an earlier test's ``server`` fixture would have started."""
+def _no_stored_reviews_or_credentials():
+    """No test seeds a review or a credential; unstubbed, each lookup is an RPC to a
+    database manager that only an earlier test's ``server`` fixture starts."""
     reviews = MagicMock()
     reviews.get_pending_reviews_for_chat_session = AsyncMock(return_value=[])
-    with patch("backend.copilot.tools.helpers.review_db", return_value=reviews):
+    with (
+        patch("backend.copilot.tools.helpers.review_db", return_value=reviews),
+        patch(
+            "backend.copilot.tools.helpers.credentials_for_gaps",
+            AsyncMock(return_value=[]),
+        ),
+    ):
         yield
 
 
