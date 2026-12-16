@@ -1,5 +1,5 @@
 {
-  "description": "Asked for a product brief, the expert writes a two-step to-do list whose names use the short form PM, and starts the first step. The to-do tool's answer says which step names use PM, in the same turn. The to-do list starts a task whose card shows those names. expert-tasks-journey.spec.ts follows it (journey 31).",
+  "description": "Asked for a product brief, the expert writes a two-step to-do list whose names use the short form PM, and starts the first step. The to-do list starts a task whose card shows those names; the expert is told at its next turn which step names use PM (task-words-finish.json). expert-tasks-journey.spec.ts follows it (journey 31).",
   "title": "The product brief",
   "turns": [
     {
@@ -32,7 +32,6 @@
       }
     },
     {
-      "expect_tool_results": [{ "tool": "TodoWrite", "contains": "uses PM" }],
       "text": "I am reading the notes now. Tell me to go on and I will finish it.",
       "usage": {
         "input_tokens": 400,
