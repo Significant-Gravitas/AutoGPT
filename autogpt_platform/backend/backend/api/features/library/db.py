@@ -1645,6 +1645,11 @@ async def add_store_agent_to_library_as_admin(
 ############ Folder DB Functions #############
 ##############################################
 
+FOLDER_LIMIT_HIT = "Library folder limit reached"
+
+MAX_FOLDER_DEPTH = 32
+MAX_FOLDERS_PER_USER = 1_000
+
 
 async def list_folders(
     user_id: str,
@@ -1714,11 +1719,20 @@ async def get_folder_tree(
         for folder in all_folders
     }
 
-    # Build the tree structure
+    # Build the tree structure; a folder stored deeper than MAX_FOLDER_DEPTH
+    # (from before the limit, or two racing moves) is listed at the top level.
+    depths = _folder_depths({f.id: f.parentId for f in all_folders})
     root_folders: list[library_model.LibraryFolderTree] = []
     for folder in all_folders:
         tree_folder = folder_map[folder.id]
-        if folder.parentId and folder.parentId in folder_map:
+        # A loop in stored parentage numbers one folder past the cap and the next
+        # from 1, so only a parent exactly one level up keeps the nesting bounded.
+        if (
+            folder.parentId
+            and folder.parentId in folder_map
+            and depths[folder.id] <= MAX_FOLDER_DEPTH
+            and depths[folder.parentId] == depths[folder.id] - 1
+        ):
             folder_map[folder.parentId].children.append(tree_folder)
         else:
             root_folders.append(tree_folder)
@@ -1831,6 +1845,8 @@ async def create_folder(
 
     Raises:
         FolderAlreadyExistsError: If a folder with this name already exists.
+        FolderValidationError: If the folder would be nested too deep, or the
+            user already has MAX_FOLDERS_PER_USER folders.
         NotFoundError: If the parent folder doesn't exist, or is in another
             org or team than the one given.
         NotAuthorizedError: If no team is given and the user isn't an active
@@ -1866,6 +1882,25 @@ async def create_folder(
                     user_id, parent.organization_id, parent.team_id
                 )
             organization_id, team_id = parent.organization_id, parent.team_id
+
+        depths = await _get_folder_depths(user_id)
+        if depths.get(parent_id, 0) >= MAX_FOLDER_DEPTH:
+            _log_limit_hit(
+                user_id, "folder_depth", depths.get(parent_id, 0) + 1, MAX_FOLDER_DEPTH
+            )
+            raise FolderValidationError(
+                f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
+            )
+
+    live_folders = await prisma.models.LibraryFolder.prisma().count(
+        where={"userId": user_id, "isDeleted": False}
+    )
+    if live_folders >= MAX_FOLDERS_PER_USER:
+        _log_limit_hit(user_id, "folder_count", live_folders, MAX_FOLDERS_PER_USER)
+        raise FolderValidationError(
+            f"You can have at most {MAX_FOLDERS_PER_USER:,} folders. "
+            "Delete the ones you no longer need to make room."
+        )
 
     organization_id, team_id = await tenancy_for_new_row(
         user_id, organization_id, team_id
@@ -2056,6 +2091,20 @@ async def move_folder(
         if await _is_descendant_of(target_parent_id, folder_id, user_id):
             raise FolderValidationError("Cannot move folder into its own descendant")
 
+        # The deepest folder of the moved subtree must stay within the limit
+        depths = await _get_folder_depths(user_id)
+        subtree_height = await _subtree_height(folder_id, user_id)
+        if depths.get(target_parent_id, 0) + subtree_height > MAX_FOLDER_DEPTH:
+            _log_limit_hit(
+                user_id,
+                "folder_depth",
+                depths.get(target_parent_id, 0) + subtree_height,
+                MAX_FOLDER_DEPTH,
+            )
+            raise FolderValidationError(
+                f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
+            )
+
     try:
         folder = await prisma.models.LibraryFolder.prisma().update(
             where={"id": folder_id},
@@ -2093,6 +2142,52 @@ def _check_folder_write(
                 for error in bounded_validation_errors(e)
             )
         ) from None
+
+
+def _log_limit_hit(user_id: str, limit: str, measured: int, cap: int) -> None:
+    """Report a folder cap the user just hit. ERROR is the only level the backend's
+    Sentry integration turns into an event, and the text is fixed so hits group."""
+    logger.error(
+        FOLDER_LIMIT_HIT,
+        extra={"user_id": user_id, "limit": limit, "measured": measured, "cap": cap},
+    )
+
+
+async def _get_folder_depths(user_id: str) -> dict[str, int]:
+    """Map each of the user's folders to its nesting depth (1 for a root folder)."""
+    all_folders = await prisma.models.LibraryFolder.prisma().find_many(
+        where={"userId": user_id, "isDeleted": False},
+    )
+    return _folder_depths({f.id: f.parentId for f in all_folders})
+
+
+def _folder_depths(parent_map: dict[str, str | None]) -> dict[str, int]:
+    """Depth of each folder in an ID -> parent ID map (a missing parent is the top).
+
+    Walks each parent chain once, in a loop.
+    """
+    depths: dict[str, int] = {}
+    for folder_id in parent_map:
+        # Walk up to the first ancestor of known depth, then number the path top down
+        path: list[str] = []
+        visited: set[str] = set()
+        current_id: str | None = folder_id
+        while (
+            current_id
+            and current_id in parent_map
+            and current_id not in depths
+            and current_id not in visited  # cycle guard
+        ):
+            visited.add(current_id)
+            path.append(current_id)
+            current_id = parent_map[current_id]
+
+        depth = depths.get(current_id, 0) if current_id else 0
+        for path_id in reversed(path):
+            depth += 1
+            depths[path_id] = depth
+
+    return depths
 
 
 async def _is_descendant_of(
@@ -2190,6 +2285,38 @@ async def delete_folder(
             # Hard-delete folders (children first due to FK constraints)
             for fid in reversed(all_folder_ids):
                 await prisma.models.LibraryFolder.prisma(tx).delete(where={"id": fid})
+
+
+async def _subtree_height(folder_id: str, user_id: str) -> int:
+    """How many levels the subtree rooted at ``folder_id`` occupies, itself included.
+
+    Walked level by level rather than read off ``_folder_depths``, which numbers a
+    loop's folders in walk order: inside one, a folder's own number can exceed its
+    descendants' and the difference then understates the subtree by any amount.
+    """
+    all_folders = await prisma.models.LibraryFolder.prisma().find_many(
+        where={"userId": user_id, "isDeleted": False},
+    )
+
+    children_map: dict[str, list[str]] = {}
+    for folder in all_folders:
+        if folder.parentId:
+            children_map.setdefault(folder.parentId, []).append(folder.id)
+
+    height = 0
+    level = [folder_id]
+    seen = {folder_id}
+    while level:
+        height += 1
+        level = [
+            child
+            for parent in level
+            for child in children_map.get(parent, [])
+            if child not in seen  # a loop stops at its own length
+        ]
+        seen.update(level)
+
+    return height
 
 
 async def _get_descendant_folder_ids(
