@@ -5,6 +5,8 @@ and the schema changes the formulas no longer fit refused."""
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -297,7 +299,7 @@ async def test_an_edit_landing_under_a_refresh_keeps_its_values_and_their_formul
     expected: dict[str, Any],
 ):
     """A line's delete refreshes Annual's total; the owner's edit of Annual
-    arrives after that refresh read Annual, and waits for it."""
+    commits after that refresh read Annual and before it writes."""
     await db.write_rows(
         user_id,
         "Deals",
@@ -307,28 +309,14 @@ async def test_an_edit_landing_under_a_refresh_keeps_its_values_and_their_formul
     await db.write_rows(
         user_id, "Lines", [{"line": "L1", "amount": 100, "deal": "Annual"}], writer=SYNC
     )
-    work_out = computed.work_out_rows
-    editing: list[asyncio.Task[Any]] = []
 
-    async def edit_once_the_refresh_has_read(tx: Any, user: str, plan: Any, rows: Any):
-        # The first rows worked out are the refresh's, just read.
-        if not editing:
-            editing.append(
-                asyncio.create_task(
-                    db.update_row(user_id, "Deals", edit, writer=SYNC, key="Annual")
-                )
-            )
-            await _waited_on_or_done(await _pid(tx), editing[0])
-        return await work_out(tx, user, plan, rows)
-
-    monkeypatch.setattr(computed, "work_out_rows", edit_once_the_refresh_has_read)
-    try:
+    # The first rows worked out are the refresh's, just read.
+    async with _racing(
+        monkeypatch,
+        "work_out_rows",
+        lambda: db.update_row(user_id, "Deals", edit, writer=SYNC, key="Annual"),
+    ):
         await db.delete_rows(user_id, "Lines", keys=["L1"], writer=SYNC)
-        await editing[0]
-    finally:
-        for task in editing:
-            task.cancel()
-        await asyncio.gather(*editing, return_exceptions=True)
 
     annual = await _values(user_id, "Deals", "Annual")
     assert {k: annual.get(k) for k in [*expected, "total"]} == {**expected, "total": 0}
@@ -342,33 +330,19 @@ async def test_a_refresh_crossing_a_formula_change_ends_with_the_new_formula(
     await db.write_rows(
         user_id, "Deals", [{"deal": "Annual", "company": "tidewell.com"}], writer=SYNC
     )
-    work_out = computed.work_out_rows
-    changing: list[asyncio.Task[Any]] = []
     change = SchemaChange(
         change_formulas=[FormulaChange(field="size", formula="company.employees * 10")]
     )
 
-    async def change_the_formula_once_read(tx: Any, user: str, plan: Any, rows: Any):
-        # The first rows worked out are the refresh's, with the formula it read.
-        if not changing:
-            changing.append(
-                asyncio.create_task(
-                    db.change_schema(user_id, crm["deals"], change, writer=OWNER)
-                )
-            )
-            await _waited_on_or_done(await _pid(tx), changing[0])
-        return await work_out(tx, user, plan, rows)
-
-    monkeypatch.setattr(computed, "work_out_rows", change_the_formula_once_read)
-    try:
+    # The first rows worked out are the refresh's, with the formula it read.
+    async with _racing(
+        monkeypatch,
+        "work_out_rows",
+        lambda: db.change_schema(user_id, crm["deals"], change, writer=OWNER),
+    ):
         await db.update_row(
             user_id, "Companies", {"employees": 55}, writer=SYNC, key="tidewell.com"
         )
-        await changing[0]
-    finally:
-        for task in changing:
-            task.cancel()
-        await asyncio.gather(*changing, return_exceptions=True)
 
     assert (await _values(user_id, "Deals", "Annual"))["size"] == 550
 
@@ -378,37 +352,25 @@ async def test_a_formula_collection_made_during_a_retype_of_its_source_waits_for
 ):
     """A new collection's formula multiplies Companies' headcount while the owner
     retypes it to text: the retype, which runs second, sees the new reader."""
-    check = computed.check_change
-    retyping: list[asyncio.Task[Any]] = []
     retype = SchemaChange(change_types=[TypeChange(field="employees", type=TEXT)])
 
-    async def retype_once_checked(tx: Any, *args: Any) -> None:
-        await check(tx, *args)
-        if not retyping:
-            retyping.append(
-                asyncio.create_task(
-                    db.change_schema(user_id, crm["companies"], retype, writer=OWNER)
-                )
+    with pytest.raises(CollectionError, match="Formula 'double'"):
+        # The retype starts once the create's formulas have passed their check.
+        async with _racing(
+            monkeypatch,
+            "check_change",
+            lambda: db.change_schema(user_id, crm["companies"], retype, writer=OWNER),
+            after=True,
+        ):
+            await db.create_collection(
+                user_id,
+                "Accounts",
+                [
+                    FieldSpec(name="company", type=LINK, target="Companies"),
+                    _formula("double", "company.employees * 2"),
+                ],
+                writer=OWNER,
             )
-            await _waited_on_or_done(await _pid(tx), retyping[0])
-
-    monkeypatch.setattr(computed, "check_change", retype_once_checked)
-    try:
-        await db.create_collection(
-            user_id,
-            "Accounts",
-            [
-                FieldSpec(name="company", type=LINK, target="Companies"),
-                _formula("double", "company.employees * 2"),
-            ],
-            writer=OWNER,
-        )
-        with pytest.raises(CollectionError, match="Formula 'double'"):
-            await retyping[0]
-    finally:
-        for task in retyping:
-            task.cancel()
-        await asyncio.gather(*retyping, return_exceptions=True)
 
 
 async def test_a_value_read_through_a_link_follows_the_linked_row(
@@ -610,19 +572,23 @@ async def test_a_retype_moves_the_saved_type_of_a_formula_that_reads_it(
     assert (size.type, after.revision) == (TEXT, before.revision + 1)
 
 
+@pytest.mark.parametrize("change", ["retype", "edit"])
 async def test_changes_to_two_collections_that_read_each_other_both_land(
-    user_id: str, monkeypatch: pytest.MonkeyPatch
+    user_id: str, monkeypatch: pytest.MonkeyPatch, change: str
 ):
-    """Each change moves a formula's type in the other collection, so each saves
-    the other's fields too."""
+    """Left and Right each copy the other's n. A retype of n moves a formula's type
+    in the other collection, so each saves the other's fields too; an edit of a
+    note moves nothing the other reads, so neither refresh locks the other."""
+    note = FieldSpec(name="note", type=TEXT)
     await db.create_collection(
-        user_id, "Left", [FieldSpec(name="n", type=NUMBER)], writer=OWNER
+        user_id, "Left", [FieldSpec(name="n", type=NUMBER), note], writer=OWNER
     )
     await db.create_collection(
         user_id,
         "Right",
         [
             FieldSpec(name="n", type=NUMBER),
+            note,
             FieldSpec(name="peer", type=LINK, target="Left"),
             _formula("copy", "peer.n"),
         ],
@@ -639,32 +605,56 @@ async def test_changes_to_two_collections_that_read_each_other_both_land(
         ),
         writer=OWNER,
     )
+    if change == "edit":
+        # One link each way, between different rows: two rows linking to each other
+        # would wait on each other's row in links.sync, which this doesn't test.
+        (r1,) = (await db.write_rows(user_id, "Right", [{"n": 2}], writer=SYNC)).rows
+        (left, l2) = (
+            await db.write_rows(
+                user_id, "Left", [{"n": 1, "peer": r1.id}, {"n": 3}], writer=SYNC
+            )
+        ).rows
+        (right,) = (
+            await db.write_rows(
+                user_id, "Right", [{"n": 4, "peer": l2.id}], writer=SYNC
+            )
+        ).rows
     met = asyncio.Barrier(2)
     passed: list[str] = []
-    check = computed.check_change
+    # A retype holds its locks at the check, an edit at the refresh of the other.
+    hold = "check_change" if change == "retype" else "refresh_readers"
+    real = getattr(computed, hold)
 
-    async def meet_then_check(tx: Any, user: str, collection_id: str, *rest: Any):
+    async def meet_then(tx: Any, *rest: Any):
         # Each change holds its locks here: it waits for the other to get here
         # too, unless the other is already past or waits on these locks.
         if not passed:
-            (me,) = await query_raw_with_schema(
-                "SELECT pg_backend_pid() AS pid", client=tx
-            )
-            await asyncio.wait_for(_met_or_waited_on(met, me["pid"]), timeout=10)
-        passed.append(collection_id)
-        await check(tx, user, collection_id, *rest)
+            await asyncio.wait_for(_met_or_waited_on(met, await _pid(tx)), timeout=10)
+        passed.append(hold)
+        await real(tx, *rest)
 
-    monkeypatch.setattr(computed, "check_change", meet_then_check)
-    retype = SchemaChange(change_types=[TypeChange(field="n", type=TEXT)])
-    await asyncio.gather(
-        db.change_schema(user_id, "Left", retype, writer=OWNER),
-        db.change_schema(user_id, "Right", retype, writer=OWNER),
-    )
-
+    monkeypatch.setattr(computed, hold, meet_then)
+    if change == "retype":
+        retype = SchemaChange(change_types=[TypeChange(field="n", type=TEXT)])
+        await asyncio.gather(
+            db.change_schema(user_id, "Left", retype, writer=OWNER),
+            db.change_schema(user_id, "Right", retype, writer=OWNER),
+        )
+    else:
+        await asyncio.gather(
+            db.update_row(user_id, "Left", {"note": "a"}, writer=SYNC, row_id=left.id),
+            db.update_row(
+                user_id, "Right", {"note": "b"}, writer=SYNC, row_id=right.id
+            ),
+        )
+        for name, row, text in (("Left", left, "a"), ("Right", right, "b")):
+            stored = await db.get_row(user_id, name, row_id=row.id)
+            assert stored is not None and stored.values["note"] == text
     for name in ("Left", "Right"):
         info = await db.get_collection(user_id, name)
         assert info is not None
-        assert next(f for f in info.fields if f.name == "copy").type is TEXT
+        copy = next(f for f in info.fields if f.name == "copy")
+        assert copy.type is (TEXT if change == "retype" else NUMBER)
     assert len(passed) == 2
 
 
@@ -812,6 +802,37 @@ async def _waited_on_or_done(pid: int, other: asyncio.Future[Any]) -> None:
             pid,
         ):
             await asyncio.sleep(0.02)
+
+
+@asynccontextmanager
+async def _racing(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    call: Callable[[], Awaitable[Any]],
+    *,
+    after: bool = False,
+) -> AsyncIterator[None]:
+    """Patches computed.<name> so its first call starts *call*, before the real one
+    or *after* it, and goes on once *call* waits on that transaction's locks or has
+    ended. On the way out *call* is awaited, raising what it raised."""
+    real = getattr(computed, name)
+    tasks: list[asyncio.Task[Any]] = []
+
+    async def racing(tx: Any, *args: Any) -> Any:
+        result = await real(tx, *args) if after else None
+        if not tasks:
+            tasks.append(asyncio.create_task(call()))
+            await _waited_on_or_done(await _pid(tx), tasks[0])
+        return result if after else await real(tx, *args)
+
+    monkeypatch.setattr(computed, name, racing)
+    try:
+        yield
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _pid(tx: Any) -> int:

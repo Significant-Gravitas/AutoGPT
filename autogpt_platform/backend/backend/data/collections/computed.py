@@ -271,36 +271,51 @@ async def refresh_rows(
     """The formulas of *row_ids* worked out again, and each change saved. Only the
     formula fields are written, and only over the revision read, so a row another
     write changed meanwhile is read and worked out again."""
-    # Shared: no schema change or recompute of this collection runs meanwhile.
-    locked = await _share(tx, user_id, collection.id)
-    if locked is None:
-        return
-    plan = await plan_for(tx, user_id, locked, FieldSet(stored_fields(locked.fields)))
-    if not plan:
-        return
+    plan = await plan_for(
+        tx, user_id, collection, FieldSet(stored_fields(collection.fields))
+    )
+    shared = False
     pending = row_ids
     for _ in range(REFRESH_TRIES):
-        rows = await CollectionRow.prisma(tx).find_many(
-            where={"id": {"in": pending}, "collectionId": locked.id}
-        )
-        worked = await work_out_rows(
-            tx, user_id, plan, [(r.id, _data(r)) for r in rows]
-        )
-        pending = []
-        for row, data in zip(rows, worked):
-            if data == _data(row):
+        if not plan:
+            return
+        changed = await _changed_rows(tx, user_id, collection.id, plan, pending)
+        if changed and not shared:
+            # Shared from the first save, before any of its rows is locked: a formula
+            # change or recompute of it waits, or has committed and is read here.
+            locked = await _share(tx, user_id, collection.id)
+            if locked is None:
+                return
+            moved = formulas_moved(collection, locked)
+            collection, shared = locked, True
+            if moved:
+                plan = await plan_for(
+                    tx, user_id, collection, FieldSet(stored_fields(collection.fields))
+                )
                 continue
+        pending = []
+        for row, data in changed:
             updated = await _write_formulas(tx, row, data, plan)
             if updated is None:
                 pending.append(row.id)
             elif record:
-                await history.computed(tx, row, updated, locked, writer, cause)
+                await history.computed(tx, row, updated, collection, writer, cause)
         if not pending:
             return
     logger.warning(
-        f"Formulas of {len(pending)} rows in collection {locked.id} left to "
+        f"Formulas of {len(pending)} rows in collection {collection.id} left to "
         f"their next write: each changed {REFRESH_TRIES} times under the refresh"
     )
+
+
+async def _changed_rows(
+    tx: Any, user_id: str, collection_id: str, plan: list[Checked], ids: list[str]
+) -> list[tuple[CollectionRow, dict[str, Any]]]:
+    rows = await CollectionRow.prisma(tx).find_many(
+        where={"id": {"in": ids}, "collectionId": collection_id}
+    )
+    worked = await work_out_rows(tx, user_id, plan, [(r.id, _data(r)) for r in rows])
+    return [(row, data) for row, data in zip(rows, worked) if data != _data(row)]
 
 
 async def _write_formulas(
