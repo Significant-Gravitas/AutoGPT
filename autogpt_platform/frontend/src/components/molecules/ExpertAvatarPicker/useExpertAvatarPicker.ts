@@ -18,7 +18,8 @@ interface Args {
   name: string;
   category: ExpertAvatarRequestCategory;
   avatarUrl?: string | null;
-  onPick: (url: string) => void;
+  // Optional for a form that reads `selectedUrl` when it is submitted.
+  onPick?: (url: string) => void;
 }
 
 export function useExpertAvatarPicker({
@@ -74,7 +75,7 @@ export function useExpertAvatarPicker({
   function confirm() {
     setPreviewUrl(selectedUrl);
     generation.reset();
-    onPick(selectedUrl);
+    onPick?.(selectedUrl);
   }
 
   function openFilePicker() {

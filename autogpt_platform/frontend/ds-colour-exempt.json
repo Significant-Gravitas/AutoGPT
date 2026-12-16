@@ -14,7 +14,7 @@
       "reason": "Tailwind 3's reset, vendored unchanged; its border and placeholder greys are overridden by globals.css."
     },
     {
-      "files": "src/app/(platform)/raise/components/ColorStep/helpers.ts",
+      "files": "src/components/molecules/ExpertAvatar/color-options.ts",
       "reason": "The expert colour picker: each option is a Tailwind 3 hue a person picks, saved with the expert (its id names the hue), written as that hue's hex, and its dither ramp."
     },
     {
@@ -57,10 +57,6 @@
     {
       "files": "src/components/molecules/Confetti/Confetti.tsx",
       "reason": "Confetti particle colours: canvas artwork."
-    },
-    {
-      "files": "src/app/(platform)/raise/components/DitheredWaves/helpers.ts",
-      "reason": "The dither shader's colour ramp, uploaded to WebGL as numbers."
     },
     {
       "files": "src/components/molecules/AutopilotAvatar/helpers.ts",

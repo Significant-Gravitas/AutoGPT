@@ -1099,6 +1099,12 @@ const config = {
           from: { transform: "scaleY(0)" },
           to: { transform: "scaleY(1)" },
         },
+        // BlockGridLoader: a slab lifts, settles and rests before its next
+        // turn in the wave.
+        "block-rise": {
+          "0%, 55%, 100%": { transform: "translateY(0)" },
+          "28%": { transform: "translateY(-12px)" },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
@@ -1117,6 +1123,8 @@ const config = {
         "fade-up": "fade-up 320ms cubic-bezier(0.23, 1, 0.32, 1) both",
         "grow-line": "grow-line 500ms cubic-bezier(0.23, 1, 0.32, 1) both",
         orbit: "spin 3.2s linear infinite",
+        "block-rise":
+          "block-rise 1.8s ease-in-out var(--block-delay, 0s) infinite",
       },
     },
   },

@@ -31,6 +31,7 @@ export function ActionButtons({
     >
       {onRetry && (
         <Button
+          type="button"
           onClick={onRetry}
           variant="outline"
           size="small"
@@ -47,6 +48,7 @@ export function ActionButtons({
       )}
 
       <Button
+        type="button"
         onClick={() => handleReportError(responseError, httpError, context)}
         variant="ghost"
         size="small"

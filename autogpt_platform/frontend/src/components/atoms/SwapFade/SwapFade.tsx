@@ -22,16 +22,19 @@ export function SwapFade({
 }: Props) {
   const prefersReducedMotion = useReducedMotion();
 
+  // What leaves goes faster than what arrives: attention is already on the
+  // new content.
+  const leaving = { duration: duration.fast, ease: ease.drawer };
   const states = prefersReducedMotion
     ? {
         initial: { opacity: 0 },
         animate: { opacity: 1 },
-        exit: { opacity: 0 },
+        exit: { opacity: 0, transition: leaving },
       }
     : {
         initial: { opacity: 0, y: 8, filter: "blur(4px)" },
         animate: { opacity: 1, y: 0, filter: "blur(0px)" },
-        exit: { opacity: 0, y: -8, filter: "blur(4px)" },
+        exit: { opacity: 0, y: -8, filter: "blur(4px)", transition: leaving },
       };
 
   return (

@@ -15,6 +15,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { MainMarkeplacePage } from "../components/MainMarketplacePage/MainMarketplacePage";
@@ -111,10 +112,8 @@ describe("Marketplace ExpertsSection", () => {
 
     expect(await screen.findByText("Meet the AI Experts")).toBeDefined();
     expect(
-      screen
-        .getByRole("link", { name: "Create an Expert" })
-        .getAttribute("href"),
-    ).toBe("/raise");
+      screen.getByRole("button", { name: "Create an Expert" }),
+    ).toBeDefined();
     // The card is the link: a shared URL lands on the same profile the
     // marketplace opens, with no dialog in between.
     const card = await screen.findByRole("link", { name: /Maria/ });
@@ -169,7 +168,7 @@ describe("Marketplace ExpertsSection", () => {
 
     expect(await screen.findByText("Meet the AI Experts")).toBeDefined();
     expect(
-      screen.getByRole("link", { name: "Create an Expert" }),
+      screen.getByRole("button", { name: "Create an Expert" }),
     ).toBeDefined();
     expect(await screen.findByRole("link", { name: /Maria/ })).toBeDefined();
     expect(templatesRequested).toBe(true);
@@ -186,13 +185,44 @@ describe("Marketplace ExpertsSection", () => {
 
     await waitFor(
       () => {
-        const raiseLink = screen.getByRole("link", {
-          name: "Create an Expert",
-        });
-        expect(raiseLink.getAttribute("href")).toBe("/raise");
+        expect(
+          screen.getByRole("button", { name: "Create an Expert" }),
+        ).toBeDefined();
         expect(screen.queryByText("Meet the AI Experts")).toBeNull();
       },
       { timeout: 5_000 },
+    );
+  });
+
+  test("a form opened while the shelf loads survives it coming back empty", async () => {
+    let finishLoading = () => {};
+    const held = new Promise<void>((resolve) => {
+      finishLoading = resolve;
+    });
+    server.use(
+      getListExpertTemplatesMockHandler(async () => {
+        await held;
+        return [];
+      }),
+      getListExpertsMockHandler([]),
+    );
+
+    render(<MainMarkeplacePage />);
+
+    try {
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Create an Expert" }),
+      );
+      await userEvent.type(await screen.findByLabelText("Name"), "Nova");
+    } finally {
+      finishLoading();
+    }
+
+    await waitFor(() =>
+      expect(screen.queryByText("Meet the AI Experts")).toBeNull(),
+    );
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(
+      "Nova",
     );
   });
 
@@ -206,10 +236,9 @@ describe("Marketplace ExpertsSection", () => {
 
     render(<MainMarkeplacePage />);
 
-    const raiseLink = await screen.findByRole("link", {
-      name: "Create an Expert",
-    });
-    expect(raiseLink.getAttribute("href")).toBe("/raise");
+    expect(
+      await screen.findByRole("button", { name: "Create an Expert" }),
+    ).toBeDefined();
   });
 
   test("lists the Hub skills a hire comes with on the card, and nothing else", async () => {

@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { DialogCtx, DialogVariant } from "../useDialogCtx";
+import { useHeightTransition } from "../useHeightTransition";
 import { compactStyles, modalStyles } from "./styles";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -43,6 +44,7 @@ export function DialogWrap({
   handleClose,
   handleCloseAutoFocus,
 }: Props) {
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [hasVerticalScrollbar, setHasVerticalScrollbar] = useState(false);
   const isCompact = variant === "compact";
@@ -85,10 +87,14 @@ export function DialogWrap({
     if (isForceOpen || isComposingEvent(event)) event.preventDefault();
   }
 
+  useHeightTransition(popup);
+
   useEffect(() => {
     function update() {
       const el = scrollRef.current;
-      if (!el) return;
+      // Held short of its content while it eases to a new height, the viewport
+      // overflows without needing a scrollbar.
+      if (!el || el.closest("[data-resizing]")) return;
       setHasVerticalScrollbar(el.scrollHeight > el.clientHeight + 1);
     }
     update();
@@ -109,6 +115,7 @@ export function DialogWrap({
         className={modalStyles.overlay}
       />
       <RXDialog.Content
+        ref={setPopup}
         data-dialog-content
         onInteractOutside={handleInteractOutside}
         onPointerDownOutside={handlePointerDownOutside}
@@ -117,6 +124,7 @@ export function DialogWrap({
         onCloseAutoFocus={handleCloseAutoFocus}
         data-slot="dialog-popup"
         className={cn(
+          "group/dialog",
           modalStyles.content,
           isCompact && compactStyles.content,
           className,
@@ -177,7 +185,7 @@ export function DialogWrap({
             ref={scrollRef}
             data-slot="dialog-viewport"
             className={cn(
-              "flex-1 overflow-x-hidden overflow-y-auto px-2",
+              "flex-1 overflow-x-hidden overflow-y-auto px-2 group-data-[resizing]/dialog:overflow-y-hidden",
               scrollbarStyles,
               hasVerticalScrollbar
                 ? "-mr-6 [scrollbar-gutter:stable]"

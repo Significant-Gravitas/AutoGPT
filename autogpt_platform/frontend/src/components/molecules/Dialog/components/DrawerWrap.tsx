@@ -1,9 +1,10 @@
 import { scrollbarStyles } from "@/components/styles/scrollbars";
 import { isComposingEvent } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
-import { PropsWithChildren } from "react";
+import { PropsWithChildren, useState } from "react";
 import { Drawer } from "vaul";
 import { DialogCtx } from "../useDialogCtx";
+import { useHeightTransition } from "../useHeightTransition";
 import { compactStyles, drawerStyles, modalStyles } from "./styles";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -29,6 +30,8 @@ export function DrawerWrap({
   const accessibleTitle = title || "Dialog";
   const hasVisibleTitle = Boolean(title);
   const isCompact = variant === "compact";
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
+  useHeightTransition(popup);
 
   // Mirrors DialogWrap: below the lg breakpoint the same <Dialog> renders as a
   // drawer, and Escape has to behave identically in both.
@@ -59,8 +62,10 @@ export function DrawerWrap({
         className={drawerStyles.overlay}
       />
       <Drawer.Content
+        ref={setPopup}
         data-slot="drawer-popup"
         className={cn(
+          "group/dialog",
           drawerStyles.content,
           isCompact && compactStyles.drawerContent,
           className,
@@ -118,7 +123,7 @@ export function DrawerWrap({
           <div
             data-slot="drawer-viewport"
             className={cn(
-              "flex-1 overflow-x-hidden overflow-y-auto",
+              "flex-1 overflow-x-hidden overflow-y-auto group-data-[resizing]/dialog:overflow-y-hidden",
               scrollbarStyles,
             )}
           >

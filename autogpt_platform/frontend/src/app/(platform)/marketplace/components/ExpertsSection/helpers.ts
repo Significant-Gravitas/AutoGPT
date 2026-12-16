@@ -11,7 +11,7 @@ import {
   SourceCodeIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-import { findColorOption } from "@/app/(platform)/raise/components/ColorStep/helpers";
+import { findColorOption } from "@/components/molecules/ExpertAvatar/color-options";
 import { cn } from "@/lib/utils";
 
 export interface ExpertAccent {

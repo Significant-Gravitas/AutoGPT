@@ -217,16 +217,14 @@ describe("Marketplace category filter over experts", () => {
 
     await userEvent.click(await findCategoryChip("Sales"));
 
-    // The header carries its own "Create an Expert" link, so wait for it to go:
+    // The header carries its own "Create an Expert" button, so wait for it to go:
     // a failure is not an answer about the category, so the fallback stays.
     await waitFor(() =>
       expect(screen.queryByText("Meet the AI Experts")).toBeNull(),
     );
     expect(
-      screen
-        .getByRole("link", { name: "Create an Expert" })
-        .getAttribute("href"),
-    ).toBe("/raise");
+      screen.getByRole("button", { name: "Create an Expert" }),
+    ).toBeDefined();
   });
 });
 

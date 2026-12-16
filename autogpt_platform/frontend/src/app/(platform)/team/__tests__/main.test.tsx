@@ -32,6 +32,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import TeamPage from "../page";
@@ -234,13 +235,59 @@ describe("TeamPage", () => {
 
     render(<TeamPage />);
 
-    const raise = await screen.findByRole("link", { name: "Create an Expert" });
-    expect(raise.getAttribute("href")).toBe("/raise");
+    expect(
+      await screen.findByRole("button", { name: "Create an Expert" }),
+    ).toBeDefined();
     expect(
       screen.getByRole("link", { name: "Hire expert" }).getAttribute("href"),
     ).toBe("/marketplace#experts");
 
     expect(screen.queryByRole("button", { name: "New Pod" })).toBeNull();
+  });
+
+  test("Create an Expert opens the create dialog on the team page", async () => {
+    server.use(getListExpertsMockHandler([hiredMaria]));
+
+    render(<TeamPage />);
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Create an Expert" }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Name")).toBeDefined();
+    expect(
+      within(dialog).getByRole("combobox", { name: "Role" }).textContent,
+    ).toContain("General");
+  });
+
+  test("a /team?create=1 link opens the dialog on its role and closing drops the link", async () => {
+    server.use(getListExpertsMockHandler([hiredMaria]));
+    const onUrlUpdate = vi.fn();
+
+    render(
+      <NuqsTestingAdapter
+        searchParams="?create=1&role=researcher"
+        onUrlUpdate={onUrlUpdate}
+      >
+        <TeamPage />
+      </NuqsTestingAdapter>,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("combobox", { name: "Role" }).textContent,
+    ).toContain("Research");
+
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(onUrlUpdate).toHaveBeenCalled());
+    const lastUpdate = onUrlUpdate.mock.calls.at(-1)?.[0];
+    expect(lastUpdate.searchParams.get("create")).toBeNull();
+    expect(lastUpdate.searchParams.get("role")).toBeNull();
   });
 
   test("renders hired experts with a stat strip instead of chips", async () => {
@@ -1044,11 +1091,11 @@ describe("TeamPage", () => {
       name: "Browse the marketplace",
     });
     expect(link.getAttribute("href")).toBe("/marketplace");
-    for (const createLink of screen.getAllByRole("link", {
-      name: "Create an Expert",
-    })) {
-      expect(createLink.getAttribute("href")).toBe("/raise");
-    }
+    // One in the header and one in the empty state, both opening the dialog.
+    expect(
+      screen.getAllByRole("button", { name: "Create an Expert" }),
+    ).toHaveLength(2);
+    expect(screen.queryByRole("link", { name: "Create an Expert" })).toBeNull();
   });
 
   test("shows an error card and retries when loading experts fails", async () => {

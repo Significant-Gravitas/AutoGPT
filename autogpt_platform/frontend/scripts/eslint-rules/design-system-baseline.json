@@ -235,27 +235,6 @@
   "src/app/(platform)/home/components/RecentWork/components/WorkGroup.tsx": {
     "no-restyle": 1
   },
-  "src/app/(platform)/raise/components/JobTitleStep/JobTitleStep.tsx": {
-    "no-restyle": 1
-  },
-  "src/app/(platform)/raise/components/KitStep/KitBudget.tsx": {
-    "no-restyle": 1
-  },
-  "src/app/(platform)/raise/components/KitStep/KitResultRow.tsx": {
-    "no-restyle": 8
-  },
-  "src/app/(platform)/raise/components/KitStep/KitSearchField.tsx": {
-    "no-restyle": 3
-  },
-  "src/app/(platform)/raise/components/KitStep/KitSearchResults.tsx": {
-    "no-restyle": 1
-  },
-  "src/app/(platform)/raise/components/KitStep/SelectedAttachments.tsx": {
-    "no-restyle": 2
-  },
-  "src/app/(platform)/raise/components/NameStep/NameStep.tsx": {
-    "no-restyle": 1
-  },
   "src/components/atoms/Button/helpers.ts": {
     "no-misused-role": 2
   },
