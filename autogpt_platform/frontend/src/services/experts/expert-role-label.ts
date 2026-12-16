@@ -18,5 +18,5 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 export function getExpertRoleLabel(role: string): string {
-  return ROLE_LABELS[role] ?? role;
+  return Object.hasOwn(ROLE_LABELS, role) ? ROLE_LABELS[role] : role;
 }

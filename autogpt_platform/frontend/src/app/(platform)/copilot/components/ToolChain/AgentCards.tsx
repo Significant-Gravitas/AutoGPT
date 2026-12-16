@@ -12,7 +12,9 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import { useContext } from "react";
 import { useExpertMap } from "../../useExpertMap";
+import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { CARD, HALF, RESULT_GRID, StatusPill } from "./ResultCards";
 import { asObject, inline, resultItemKey, str } from "./resultHelpers";
 import { SubSessionLive, useSubSessionEffectiveStatus } from "./SubSessionLive";
@@ -220,7 +222,10 @@ export function SubSessionCard({
     typeof output.elapsed_seconds === "number" ? output.elapsed_seconds : null;
   const expert = asObject(output.expert);
   const avatarUrl = expert && str(expert, "avatar_url");
-  const { expertsById } = useExpertMap();
+  // The public share page can't read the viewer's roster: it shows the
+  // role the card carries.
+  const chatSurface = useContext(CopilotChatActionsContext)?.chatSurface;
+  const { expertsById } = useExpertMap({ enabled: chatSurface !== "share" });
   const expertId = expert && str(expert, "id");
   const rosterExpert = expertId ? expertsById.get(expertId) : undefined;
   const role = rosterExpert?.role ?? (expert && str(expert, "role"));

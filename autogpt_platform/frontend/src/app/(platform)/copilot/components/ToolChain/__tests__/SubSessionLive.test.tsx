@@ -4,10 +4,11 @@ import type { Expert } from "@/app/api/__generated__/models/expert";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { render, screen } from "@/tests/integrations/test-utils";
-import { cleanup } from "@testing-library/react";
+import { cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { SubSessionCard } from "../AgentCards";
 import { ToolResult } from "../ToolResult";
 
@@ -103,6 +104,29 @@ function renderPendingHandoff() {
         input: { expert_id: "exp-1", prompt: "Size the market" },
       }}
     />,
+  );
+}
+
+function renderAnsweredHandoff(expertId: string) {
+  return (
+    <ToolResult
+      row={{
+        key: "delegate",
+        category: "agent",
+        text: "Teammate handled it",
+        state: "done",
+        tool: "delegate_to_expert",
+        input: { expert_id: expertId, prompt: "Size the market" },
+        output: {
+          status: "completed",
+          expert: {
+            id: expertId,
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+          },
+        },
+      }}
+    />
   );
 }
 
@@ -646,18 +670,7 @@ describe("SubSessionLive", () => {
       ]),
     );
 
-    render(
-      <SubSessionCard
-        output={{
-          status: "completed",
-          expert: {
-            id: "exp-1",
-            name: "Ada",
-            role: "Market & Competitor Intelligence",
-          },
-        }}
-      />,
-    );
+    render(renderAnsweredHandoff("exp-1"));
 
     expect(await screen.findByText("Lead Market Analyst")).toBeDefined();
     expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
@@ -666,20 +679,31 @@ describe("SubSessionLive", () => {
   it("shows the role label on the answered row when the roster lacks the expert", async () => {
     server.use(getListExpertIdentitiesMockHandler([]));
 
-    render(
-      <SubSessionCard
-        output={{
-          status: "completed",
-          expert: {
-            id: "exp-gone",
-            name: "Ada",
-            role: "Market & Competitor Intelligence",
-          },
-        }}
-      />,
-    );
+    render(renderAnsweredHandoff("exp-gone"));
 
     expect(await screen.findByText("Market Research Analyst")).toBeDefined();
     expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("leaves the viewer's roster unread on a shared chat", async () => {
+    let rosterReads = 0;
+    server.use(
+      getListExpertIdentitiesMockHandler(() => {
+        rosterReads += 1;
+        return [rosterExpert({ job_title: "Lead Market Analyst" })];
+      }),
+    );
+
+    render(
+      <CopilotChatActionsProvider onSend={vi.fn()} chatSurface="share">
+        {renderAnsweredHandoff("exp-1")}
+      </CopilotChatActionsProvider>,
+    );
+
+    expect(screen.getByText("Market Research Analyst")).toBeDefined();
+    await expect(
+      waitFor(() => expect(rosterReads).toBeGreaterThan(0), { timeout: 300 }),
+    ).rejects.toThrow();
+    expect(screen.queryByText("Lead Market Analyst")).toBeNull();
   });
 });

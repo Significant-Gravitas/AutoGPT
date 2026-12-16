@@ -14,4 +14,10 @@ describe("getExpertRoleLabel", () => {
   test("keeps other roles unchanged", () => {
     expect(getExpertRoleLabel("My custom role")).toBe("My custom role");
   });
+
+  test("keeps roles named like built-in object keys unchanged", () => {
+    for (const role of ["constructor", "__proto__", "toString"]) {
+      expect(getExpertRoleLabel(role)).toBe(role);
+    }
+  });
 });
