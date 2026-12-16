@@ -27,6 +27,7 @@ from backend.integrations.credentials_store import (
     nvidia_credentials,
     open_router_credentials,
     openai_credentials,
+    openweathermap_credentials,
     replicate_credentials,
     screenshotone_credentials,
     smartlead_credentials,
@@ -775,6 +776,17 @@ def _youtube_transcribe_costs() -> list[BlockCost]:
     ]
 
 
+def _weather_costs() -> list[BlockCost]:
+    # OpenWeatherMap's current-weather call costs next to nothing; 1 credit is
+    # the same floor as Mem0 and the YouTube transcript block.
+    return [
+        BlockCost(
+            cost_amount=1,
+            cost_filter={"credentials": _cred_filter(openweathermap_credentials)},
+        )
+    ]
+
+
 def _claude_code_costs() -> list[BlockCost]:
     # ClaudeCodeBlock: the platform's E2B sandbox, by walltime at the E2B blocks'
     # rate. The model runs on the user's own Anthropic key, so it is not billed.
@@ -932,6 +944,7 @@ _BLOCK_COST_BUILDERS: dict[tuple[str, str], Callable[[], list[BlockCost]]] = {
     ("backend.blocks.youtube", "TranscribeYoutubeVideoBlock"): (
         _youtube_transcribe_costs
     ),
+    ("backend.blocks.search", "GetWeatherInformationBlock"): _weather_costs,
     ("backend.blocks.claude_code", "ClaudeCodeBlock"): _claude_code_costs,
     ("backend.blocks.pinecone", "PineconeInitBlock"): _pinecone_run_costs,
     ("backend.blocks.pinecone", "PineconeQueryBlock"): _pinecone_run_costs,
