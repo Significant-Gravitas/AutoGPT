@@ -1,5 +1,7 @@
-"""With a bucket configured, an organization's avatar lives in the private
-bucket other uploaded media use, so every API server serves the same file."""
+"""With a private bucket of its own configured, an organization's avatar lives
+there, where other uploaded media live, so every API server serves the same
+file. Beside the legacy single bucket, which also serves public media, it stays
+in the local media directory."""
 
 import io
 from unittest.mock import AsyncMock
@@ -96,6 +98,35 @@ async def test_an_avatar_uploaded_on_one_server_is_served_by_another(
     assert response.headers["cache-control"] == "private, no-store"
     assert response.media_type == "image/png"
     assert list(bucket.objects) == [("private-media", f"orgs/org-1/images/{filename}")]
+
+
+@pytest.mark.asyncio
+async def test_beside_a_single_public_bucket_an_avatar_stays_behind_the_endpoint(
+    settings, bucket, tmp_path, monkeypatch
+):
+    """The legacy single bucket also serves public media, so an avatar put
+    there could be read without the avatar endpoint's membership check. It
+    stays in the local media directory and is read from there."""
+    monkeypatch.setattr(settings.config, "media_gcs_bucket_name", "shared-media")
+    monkeypatch.setattr(settings.config, "public_site_media_bucket", "")
+    monkeypatch.setattr(settings.config, "private_user_data_bucket", "")
+    monkeypatch.setattr(settings.config, "media_storage_dir", str(tmp_path))
+    upload = fastapi.UploadFile(
+        filename="logo.png",
+        file=io.BytesIO(PNG),
+        headers=starlette.datastructures.Headers({"content-type": "image/png"}),
+    )
+
+    avatar_url = await routes.store_media.upload_media(
+        "user-1", upload, organization_id="org-1"
+    )
+    org_id, filename = avatar_url.removeprefix("/api/orgs/").split("/avatar/")
+    response = await routes.get_org_avatar(org_id, filename)
+
+    assert b"".join([chunk async for chunk in response.body_iterator]) == PNG
+    assert (tmp_path / "orgs" / "org-1" / "images" / filename).read_bytes() == PNG
+    assert bucket.objects == {}
+    bucket.download_metadata.assert_not_called()
 
 
 @pytest.mark.asyncio

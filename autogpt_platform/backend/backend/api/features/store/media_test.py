@@ -123,11 +123,14 @@ async def test_upload_media_success(mock_settings, mock_storage_client):
     mock_storage_client.upload.assert_called_once()
 
 
-async def test_upload_media_org_scoped_storage_path(mock_settings, mock_storage_client):
+async def test_upload_media_org_scoped_storage_path(
+    mock_settings, mock_storage_client, tmp_path
+):
     """With organization_id set, files land under orgs/{org_id}/ instead of
-    users/{user_id}/ — the org avatar upload path — in the bucket, and only the
-    authenticated avatar endpoint serves them, even where user media gets a
-    direct bucket URL."""
+    users/{user_id}/ — the org avatar upload path — and only the authenticated
+    avatar endpoint serves them. The legacy single bucket also serves public
+    media, so beside it an avatar stays in the local media directory."""
+    mock_settings.config.media_storage_dir = str(tmp_path)
     test_file = fastapi.UploadFile(
         filename="logo.png",
         file=io.BytesIO(b"\x89PNG\r\n\x1a\n"),
@@ -141,12 +144,10 @@ async def test_upload_media_org_scoped_storage_path(mock_settings, mock_storage_
     filename = result.rsplit("/", 1)[-1]
     assert result == f"/api/orgs/org-123/avatar/{filename}"
     assert filename.endswith(".png")
-    mock_storage_client.upload.assert_awaited_once_with(
-        "test-bucket",
-        f"orgs/org-123/images/{filename}",
-        b"\x89PNG\r\n\x1a\n",
-        content_type="image/png",
+    assert (tmp_path / "orgs" / "org-123" / "images" / filename).read_bytes() == (
+        b"\x89PNG\r\n\x1a\n"
     )
+    mock_storage_client.upload.assert_not_called()
 
 
 async def test_org_avatar_goes_to_the_private_bucket_when_storage_is_split(
@@ -173,6 +174,8 @@ async def test_org_avatar_goes_to_the_private_bucket_when_storage_is_split(
 async def test_org_avatar_storage_failure_is_reported(
     mock_settings, mock_storage_client
 ):
+    mock_settings.config.public_site_media_bucket = "public-media"
+    mock_settings.config.private_user_data_bucket = "private-media"
     mock_storage_client.upload.side_effect = _gcs_http_error(503, _URL_CONTAINING_404)
     test_file = fastapi.UploadFile(
         filename="logo.png",

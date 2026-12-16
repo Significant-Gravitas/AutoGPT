@@ -314,8 +314,8 @@ async def get_org_avatar(
     if extension not in _AVATAR_ALLOWED_EXTENSIONS:
         raise HTTPException(404, detail="Avatar not found")
     body: AsyncIterator[bytes] | Iterator[bytes]
-    bucket_name = Settings().config.resolved_private_user_data_bucket
-    if bucket_name:
+    bucket_name = store_media.org_avatar_bucket(Settings().config)
+    if bucket_name is not None:
         storage_path = f"orgs/{safe_org_id}/images/{safe_filename}"
         size = await _stored_avatar_size(bucket_name, storage_path)
         body = submission_media.stream_object(bucket_name, storage_path)
@@ -345,8 +345,8 @@ async def get_org_avatar(
 
 
 async def _stored_avatar_size(bucket_name: str, storage_path: str) -> int:
-    """The size of an avatar kept in the private bucket other uploaded media
-    use, which every server reads alike; 404 when it is not there."""
+    """The size of an avatar kept in a bucket (`store_media.org_avatar_bucket`);
+    404 when it is not there."""
     try:
         metadata = await submission_media.object_metadata(bucket_name, storage_path)
         return int(str(metadata["size"]))
