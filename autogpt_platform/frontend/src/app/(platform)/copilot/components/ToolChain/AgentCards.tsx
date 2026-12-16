@@ -11,6 +11,8 @@ import Link from "next/link";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
+import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import { useExpertMap } from "../../useExpertMap";
 import { CARD, HALF, RESULT_GRID, StatusPill } from "./ResultCards";
 import { asObject, inline, resultItemKey, str } from "./resultHelpers";
 import { SubSessionLive, useSubSessionEffectiveStatus } from "./SubSessionLive";
@@ -218,7 +220,12 @@ export function SubSessionCard({
     typeof output.elapsed_seconds === "number" ? output.elapsed_seconds : null;
   const expert = asObject(output.expert);
   const avatarUrl = expert && str(expert, "avatar_url");
-  const role = expert && str(expert, "role");
+  const { expertsById } = useExpertMap();
+  const expertId = expert && str(expert, "id");
+  const rosterExpert = expertId ? expertsById.get(expertId) : undefined;
+  const role = rosterExpert?.role ?? (expert && str(expert, "role"));
+  const roleLabel =
+    rosterExpert?.jobTitle || (role ? getExpertRoleLabel(role) : null);
   const name =
     (expert && str(expert, "name")) ??
     (background ? "Background subtask" : "Expert");
@@ -234,9 +241,9 @@ export function SubSessionCard({
           className="min-w-0 flex-1 truncate"
         >
           {name}
-          {role && (
+          {roleLabel && (
             <span className="ml-1.5 font-normal text-foreground-subtle">
-              {role}
+              {roleLabel}
             </span>
           )}
         </Text>

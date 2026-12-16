@@ -627,4 +627,59 @@ describe("SubSessionLive", () => {
 
     expect(await screen.findByText("Partnerships")).toBeDefined();
   });
+
+  it("maps a known role to its title when there is no job title", async () => {
+    server.use(
+      getListExpertIdentitiesMockHandler([rosterExpert({ job_title: null })]),
+    );
+
+    renderPendingHandoff();
+
+    expect(await screen.findByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("keeps the job title on the handoff row once the expert answers", async () => {
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        rosterExpert({ job_title: "Lead Market Analyst" }),
+      ]),
+    );
+
+    render(
+      <SubSessionCard
+        output={{
+          status: "completed",
+          expert: {
+            id: "exp-1",
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+          },
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("Lead Market Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
+  it("shows the role label on the answered row when the roster lacks the expert", async () => {
+    server.use(getListExpertIdentitiesMockHandler([]));
+
+    render(
+      <SubSessionCard
+        output={{
+          status: "completed",
+          expert: {
+            id: "exp-gone",
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+          },
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
 });
