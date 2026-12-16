@@ -494,6 +494,25 @@ async def test_copilot_read_of_an_unexpired_rotating_credential_takes_no_lock(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["codex", "ProviderName.CODEX"])
+async def test_an_unexpired_credential_finds_its_handler_in_either_provider_form(
+    provider,
+):
+    manager = IntegrationCredentialsManager()
+    credentials = _provider_runtime_credentials().model_copy(
+        update={
+            "provider": provider,
+            "refresh_strategy": "oauth_handler",
+            "access_token_expires_at": int(time.time()) + 3600,
+        }
+    )
+
+    result = await manager.refresh_if_needed("user-a", credentials, lock=False)
+
+    assert result is credentials
+
+
+@pytest.mark.asyncio
 async def test_locked_refresh_reports_a_credential_type_change(mocker):
     manager = IntegrationCredentialsManager()
     stale = _provider_runtime_credentials().model_copy(
