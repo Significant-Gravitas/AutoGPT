@@ -113,6 +113,23 @@ async def test_an_account_nobody_else_uses_creates_no_placeholder(db):
 
 
 @pytest.mark.asyncio
+async def test_rehoming_only_other_members_listings_clears_the_store_caches(
+    db, monkeypatch
+):
+    rehome = AsyncMock()
+    monkeypatch.setattr(shared_agents, "_rehome_other_members_listings", rehome)
+    departed = SimpleNamespace(id="listing-2", owningUserId="colleague")
+    db.listings.prisma.return_value.find_many = AsyncMock(return_value=[departed])
+    subject = Subject(user_id=USER_ID, sole_org_ids=["org-of-user"])
+
+    await shared_agents.transfer_shared_agents(subject, dry_run=False)
+
+    rehome.assert_awaited_once_with([departed])
+    db.hand_over.assert_not_awaited()
+    db.clear.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_agents_and_listings_go_to_the_placeholder_in_one_transaction(db):
     report = await shared_agents.transfer_shared_agents(SUBJECT, dry_run=False)
 

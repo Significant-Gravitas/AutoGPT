@@ -48,6 +48,7 @@ from backend.api.features.search.embeddings import (
     EMBEDDING_DIM,
     store_content_embedding,
 )
+from backend.api.features.transfers.db import _move_resource
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data.account_deletion import ReopenOutcome, close_account, reopen_account
 from backend.data.account_erasure import ban_record, request, routine
@@ -57,6 +58,7 @@ from backend.data.account_erasure.marketplace import delete_marketplace
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.preflight import find_blockers, load_subject
 from backend.data.account_erasure.shared_agents import (
+    _rehome_other_members_listings,
     plan_transfer,
     transfer_shared_agents,
 )
@@ -783,6 +785,43 @@ async def test_a_departed_members_listing_takes_a_free_slug_in_their_personal_or
 
     for other in (colleague, third):
         await _erase_rows(other)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_listing_transferred_out_after_the_read_keeps_the_transfer(
+    server: SpinTestServer,
+):
+    """The departed members' listings are read before the rehome's transaction,
+    and a transfer both orgs approved can be executed in between: the listing and
+    its versions stay where the transfer left them."""
+    user_id = await _account()
+    colleague = await _account()
+    receiver = await _account()
+    lapsed_org = await _org((user_id, "ACTIVE"), (colleague, "SUSPENDED"))
+    receiving_org, _ = await tenancy_for_new_row(receiver, None)
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": colleague, "name": "Theirs", "organizationId": lapsed_org}
+    )
+    version_id = await _listing(colleague, graph, org_id=lapsed_org)
+    read = await prisma.models.StoreListing.prisma().find_many(
+        where={"owningOrgId": lapsed_org}
+    )
+    moved = await _move_resource("StoreListing", read[0].id, lapsed_org, receiving_org)
+    assert moved == 1
+
+    await _rehome_other_members_listings(read)
+
+    version = await prisma.models.StoreListingVersion.prisma().find_unique_or_raise(
+        where={"id": version_id}, include={"StoreListing": True}
+    )
+    assert version.StoreListing
+    assert (version.StoreListing.owningOrgId, version.organizationId) == (
+        receiving_org,
+        lapsed_org,
+    )
+
+    for account in (user_id, colleague, receiver):
+        await _erase_rows(account)
 
 
 async def _oauth_app(owner_id: str) -> str:

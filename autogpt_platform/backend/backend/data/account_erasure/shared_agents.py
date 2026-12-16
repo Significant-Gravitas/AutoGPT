@@ -166,6 +166,7 @@ async def transfer_shared_agents(subject: Subject, *, dry_run: bool) -> StepRepo
         await _rehome_other_members_listings(members_listings)
     if subject.shared_graph_ids:
         await _transfer(subject)
+    if members_listings or subject.shared_graph_ids:
         _clear_store_caches()
     return _report(counts, dry_run)
 
@@ -195,17 +196,24 @@ async def _rehome_other_members_listings(listings: list[StoreListing]) -> None:
             slug = await _free_slug(
                 tx, listing.slug, listing.id, listing.owningUserId, org_id
             )
-            await StoreListing.prisma(tx).update(
-                where={"id": listing.id},
-                data={"OwningOrg": {"connect": {"id": org_id}}, "slug": slug},
+            # Only from where it was read: a transfer executed since then stands.
+            moved = await StoreListing.prisma(tx).update_many(
+                where={
+                    "id": listing.id,
+                    "owningOrgId": listing.owningOrgId,
+                    "owningUserId": listing.owningUserId,
+                },
+                data={"owningOrgId": org_id, "slug": slug},
             )
-            await StoreListingVersion.prisma(tx).update_many(
-                where={"storeListingId": listing.id}, data={"organizationId": org_id}
-            )
+            if moved:
+                await StoreListingVersion.prisma(tx).update_many(
+                    where={"storeListingId": listing.id},
+                    data={"organizationId": org_id},
+                )
 
 
 def _clear_store_caches() -> None:
-    """So the marketplace shows the new creator now rather than within the
+    """So the marketplace shows the moved listings now rather than within the
     caches' five minutes. Best effort: the transfer is already committed, and
     a rerun has nothing left to transfer, so failing the step would help
     nobody."""
