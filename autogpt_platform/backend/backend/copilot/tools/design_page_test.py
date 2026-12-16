@@ -279,7 +279,6 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
             "kind": "collection_board",
             "index": 1,
             "group_by": "stage",
-            "group_named_from_outside": from_outside,
             "card_title": note,
             "card_fields": [deal],
             "columns": [],

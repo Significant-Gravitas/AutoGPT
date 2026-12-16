@@ -37374,11 +37374,6 @@
             "title": "Title"
           },
           "group_by": { "type": "string", "title": "Group By" },
-          "group_named_from_outside": {
-            "type": "boolean",
-            "title": "Group Named From Outside",
-            "default": false
-          },
           "card_title": { "$ref": "#/components/schemas/PageTableColumn" },
           "card_fields": {
             "items": { "$ref": "#/components/schemas/PageTableColumn" },
